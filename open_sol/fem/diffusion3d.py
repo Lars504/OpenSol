@@ -10,7 +10,7 @@ solve by a solver of the PCGSolver protocol on the run backend. FEMDiffusionPhys
 import numpy as np
 
 from ..core.backend import to_host
-from ..core.constants import FACES_3D
+from ..core.constants import FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.fv_diffusion import BCSide
 from ..core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ..core.monitors import FieldProbe
@@ -333,7 +333,7 @@ class FEMDiffusionPhysicsBase3D(FEMDiffusionPhysicsCommon):
 
     def _init_fem(self, domain, order, linear_solver, label, unknown_name, anchor_text, remedy_text,
                   require_anchors=True) -> None:
-        if getattr(domain, 'grid_kind', 'tensor') != 'tetrahedra':
+        if getattr(domain, 'grid_kind', TENSOR_MESH) != TETRAHEDRON_MESH:
             raise ValueError(f'{label()}: this finite-element solver needs a tetrahedron mesh '
                              '(fem.domain3d.TetrahedronDomain)')
         self.domain = domain

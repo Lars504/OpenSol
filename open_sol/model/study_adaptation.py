@@ -9,6 +9,7 @@ import numpy as np
 
 from ..core import gpu_memory, host_memory
 from ..core.backend import to_host
+from ..core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ..core.error_indicators import interpolation_indicator, relative_field
 from ..core.renderer import primary_field_info
 from .expressions import evaluate_parameters
@@ -138,7 +139,7 @@ def _stage_name(level):
 
 def _cells_text(estimates, meshes):
     """'mesh: 40,000 cells' per refined mesh (the others named 'fixed')."""
-    return ', '.join(f"{name}: {estimate.n_cells:,} {'elements' if estimate.kind != 'tensor' else 'cells'}"
+    return ', '.join(f"{name}: {estimate.n_cells:,} {'elements' if estimate.kind != TENSOR_MESH else 'cells'}"
                      f"{'' if name in meshes else ' (fixed)'}" for name, estimate in estimates.items())
 
 
@@ -201,7 +202,7 @@ def _built_triangles(session, spec, mesh_name) -> tuple:
     """(fem TriangleMesh, smallest element order of its physics' solvers (default 2)) of a built triangle mesh; (None,
     2) for a tensor mesh."""
     domain = session.domains.get(mesh_name)
-    if domain is None or domain.grid_kind != 'triangles':
+    if domain is None or domain.grid_kind != TRIANGLE_MESH:
         return None, 2
     orders = [int(getattr(session.physics[physics.name], 'order', 2)) for physics in spec.physics_on(mesh_name)
               if physics.name in session.physics]
@@ -214,7 +215,7 @@ def _built_counts(session, estimates) -> tuple:
     cells, window = {}, {}
     for name, estimate in estimates.items():
         domain = session.domains.get(name) if session is not None else None
-        if domain is not None and domain.grid_kind != 'tensor':
+        if domain is not None and domain.grid_kind != TENSOR_MESH:
             cells[name] = int(domain.mesh.n_elements)
             window[name] = int(np.count_nonzero(domain.window_elements()))
         else:
@@ -246,7 +247,7 @@ def mesh_indicator(session, spec, mesh_name, estimate, registry, emit):
     physics on it its solver's error_indicator() (optional hook, same layout; the only source on triangles) or the
     interpolation indicator of its PhysicsType.indicator_fields (() = the primary output field),
     each physics scaled to a unit total; a physics that gives none is skipped (warning)."""
-    if estimate.kind == 'triangles':
+    if estimate.kind == TRIANGLE_MESH:
         widths, shape = None, (session.domains[mesh_name].mesh.n_elements,)
     else:
         widths = window_widths(estimate)

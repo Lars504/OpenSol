@@ -12,7 +12,7 @@ import numpy as np
 
 from ..core import gpu_memory
 from ..core.backend import array_module_of, cp, to_host
-from ..core.constants import C0
+from ..core.constants import C0, TENSOR_MESH
 from ..core.damped_iteration import AndersonHistory
 from ..core.kernels import axis_first_reduce
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
@@ -28,8 +28,8 @@ from .builder import build as build_model, external_memory_record, run_memory_re
 from .meshing import element_meshes_kept
 from .definition_helpers import wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
-from .schema import (FREQUENCY_DOMAIN_STUDY, RESULT_KINDS, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry,
-                     known_physics, resolve_values)
+from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                     Issue, Param, StudyType, get_registry, known_physics, resolve_values)
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
@@ -974,7 +974,7 @@ def _extrapolated_fields(latest, warm_state, name, value):
 
 def _mesh_key(session):
     """{mesh name: (cell widths per axis, window slices) or an element mesh's digest} of every built mesh."""
-    return {name: (domain.mesh.digest if domain.grid_kind != 'tensor'
+    return {name: (domain.mesh.digest if domain.grid_kind != TENSOR_MESH
                    else ([np.array(widths) for widths in domain.cell_widths()], domain.physical_window()))
             for name, domain in session.domains.items()}
 
@@ -2071,7 +2071,7 @@ def register(registry):
         validate=_with_parity_sectors(), time_counts=_time_dependent_counts,
         final_state_settings={'output_interval': 0.0, 'n_snapshots': 1}))
     registry.register_study(StudyType(
-        'stationary', 'Stationary',
+        STATIONARY_STUDY, 'Stationary',
         summary='Solves the steady state of every physics, repeating coupled physics until they agree. Time-domain '
                 'wave physics cannot use it.',
         description='Steady solve of every physics at t = 0; coupled physics repeat until the primary fields reach '
@@ -2113,14 +2113,14 @@ def register(registry):
                     'last iterate. Default stored fields include <field>_re / _im (|field|^2 per wavelength). The last '
                     'wavelength stays the live state; feature results hold every wavelength (sorted by wavelength; '
                     'snapshot labels keep the solve order).',
-        params=_FREQUENCY_DOMAIN_PARAMS, background_study='stationary', run=_run_frequency_domain,
+        params=_FREQUENCY_DOMAIN_PARAMS, background_study=STATIONARY_STUDY, run=_run_frequency_domain,
         validate=_with_parity_sectors(_validate_frequency_domain), coupled_points=True, supports_adaptation=True,
         supports_solved_physics=True,
         feedback_alternative='use a stationary study for one wavelength, a parameter sweep over the wavelength for '
                              'several', time_counts=_frequency_domain_counts,
         solver_protocols=(HarmonicSolver, PulsedHarmonicSolver)))
     registry.register_study(StudyType(
-        'mode_analysis', 'Mode analysis',
+        MODE_ANALYSIS_STUDY, 'Mode analysis',
         summary='Computes the guided modes of a waveguide cross-section at one wavelength. Any heat or current physics '
                 'is first solved to a steady state, so the modes see, for example, a heated waveguide.',
         description='Every mode physics (em_modes) computes n_modes modes at its wavelength setting (xy = the '
@@ -2132,7 +2132,7 @@ def register(registry):
                     'faces add the parity ("mode k [x_lo symmetric]: ..."). Afterwards each em_modes physics shows its '
                     'mode_number mode; ticks = the mode snapshots. n_eff versus a parameter: a sweep with a derived '
                     'value of mode_table; versus wavelength: frequency_domain.',
-        params=_MODE_ANALYSIS_PARAMS, background_study='stationary', run=_run_mode_analysis,
+        params=_MODE_ANALYSIS_PARAMS, background_study=STATIONARY_STUDY, run=_run_mode_analysis,
         validate=_with_parity_sectors(), supports_adaptation=True, supports_solved_physics=True,
         time_counts=_fixed_point_counts, solver_protocols=(ModeSolver,)))
     from . import (study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,

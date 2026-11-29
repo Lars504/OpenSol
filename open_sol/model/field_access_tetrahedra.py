@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ..core.constants import FACES_3D
+from ..core.constants import FACES_3D, TETRAHEDRON_MESH
 from ..core.mirror import mirror_faces, touch_factor
 from .field_access import ElementAccess, cut_plane, mode_volume_ratio
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData
@@ -30,7 +30,7 @@ class TetrahedraAccess(ElementAccess):
 
     def mesh_arrays(self):
         """{kind, points, tets}."""
-        return {'kind': 'tetrahedra', 'points': np.array(self.domain.mesh.points, dtype=np.float64),
+        return {'kind': TETRAHEDRON_MESH, 'points': np.array(self.domain.mesh.points, dtype=np.float64),
                 'tets': np.array(self.domain.mesh.tets, dtype=np.int32)}
 
     # ---- fields ----

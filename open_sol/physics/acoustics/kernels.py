@@ -3,6 +3,8 @@ velocity and stress updates with the CPML memory variables, coefficient rebuild,
 pressure / strain helpers, the monoclinic c16 / c26 stress and the piezoelectric stress / polarisation / bound charge.
 Every kernel is a core.kernels twin (numpy twin of the same call on the cpu backend, numba twins of the single-precision
 velocity / stress updates); half_storage kernels stay gpu."""
+import weakref
+
 import numpy as np
 
 from ...core.backend import cp
@@ -943,10 +945,42 @@ def _probe_record_host(vx, vy, sxx, syy, sxy, stt, cells, codes, samples, row_co
         target[base + k] = value
 
 
+# (unique cells, inverse) of each source index array the host scatter twins see, found once per array (sources build
+# their index arrays once; the first call makes the array read-only so a later write fails instead of going stale; the
+# twins take the cupy call's arguments, so the map is keyed by the array): id(index) -> (weakref to index, n, unique
+# cells, inverse or None when the cells are distinct)
+_SCATTER_CELLS = {}
+
+
+def _scatter_cells(index, n):
+    """(unique cells, inverse map or None for distinct cells) of index[:n], computed on the first call per array."""
+    entry = _SCATTER_CELLS.get(id(index))
+    if entry is None or entry[0]() is not index or entry[1] != n:
+        for key in [key for key, (ref, *_) in _SCATTER_CELLS.items() if ref() is None]:
+            del _SCATTER_CELLS[key]
+        index.flags.writeable = False
+        unique, inverse = np.unique(index[:n], return_inverse=True)
+        entry = (weakref.ref(index), n, unique, None if unique.size == n else inverse.reshape(-1))
+        _SCATTER_CELLS[id(index)] = entry
+    return entry[2], entry[3]
+
+
+def _add_at_cells(field, index, n, values):
+    """field.flat[index[:n]] += values (real), repeated cells summed like the kernels' atomicAdd: distinct cells add in
+    place, repeated ones through one bincount over the unique cells (summed in float64, added in the field dtype)."""
+    unique, inverse = _scatter_cells(index, n)
+    flat = _flat(field)
+    if inverse is None:
+        flat[index[:n]] += values
+    else:
+        flat[unique] += np.bincount(inverse, weights=values, minlength=unique.size).astype(flat.dtype, copy=False)
+
+
 def _scatter_add_host(field, coefficient, index, weight, n, value):
-    """numpy twin of acoustic_scatter_add (np.add.at: repeated indices add like atomicAdd)."""
-    cells = index[:int(n)]
-    np.add.at(_flat(field), cells, _flat(coefficient)[cells] * weight[:int(n)] * value)
+    """numpy twin of acoustic_scatter_add (repeated indices add like atomicAdd: _add_at_cells)."""
+    n = int(n)
+    cells = index[:n]
+    _add_at_cells(field, index, n, _flat(coefficient)[cells] * weight[:n] * value)
 
 
 def _table_value(table, step_counter, table_start, table_length):
@@ -998,17 +1032,18 @@ def _volume_scatter_host(axisymmetric):
         sxx, syy = args[:2]
         stt = args[2] if axisymmetric else None
         c11, c12, c22, index, weight, n, value = args[3 if axisymmetric else 2:]
-        cells = index[:int(n)]
+        n = int(n)
+        cells = index[:n]
         a, b, c = _flat(c11)[cells], _flat(c12)[cells], _flat(c22)[cells]
         if axisymmetric:
-            rate = weight[:int(n)] * value / np.float32(3.0)
-            np.add.at(_flat(sxx), cells, -(a + 2.0 * b) * rate)
-            np.add.at(_flat(syy), cells, -(c + 2.0 * b) * rate)
-            np.add.at(_flat(stt), cells, -(a + 2.0 * b) * rate)
+            rate = weight[:n] * value / np.float32(3.0)
+            _add_at_cells(sxx, index, n, -(a + 2.0 * b) * rate)
+            _add_at_cells(syy, index, n, -(c + 2.0 * b) * rate)
+            _add_at_cells(stt, index, n, -(a + 2.0 * b) * rate)
         else:
-            rate = weight[:int(n)] * value
-            np.add.at(_flat(sxx), cells, np.float32(-0.5) * (a + b) * rate)
-            np.add.at(_flat(syy), cells, np.float32(-0.5) * (b + c) * rate)
+            rate = weight[:n] * value
+            _add_at_cells(sxx, index, n, np.float32(-0.5) * (a + b) * rate)
+            _add_at_cells(syy, index, n, np.float32(-0.5) * (b + c) * rate)
     return volume_scatter
 
 

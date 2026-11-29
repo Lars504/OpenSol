@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ..core.backend import to_host
-from ..core.constants import DTYPE, FACES_3D
+from ..core.constants import DTYPE, FACES_3D, TENSOR_MESH
 from ..core.grid_transfer import GridTransfer
 from ..core.metric import window_metric, window_metric_3d
 from ..core.mirror import field_parity, image_sign, mirror_faces, touch_factor
@@ -49,7 +49,7 @@ class TensorAccess(FieldAccess):
     def mesh_arrays(self):
         """{kind, x_edges, y_edges(, z_edges)}: the window cell edges in Domain coordinates (logical r - radius_min /
         angle on polar windows)."""
-        return {'kind': 'tensor', **{f'{axis}_edges': np.array(axis_edges, dtype=np.float64)
+        return {'kind': TENSOR_MESH, **{f'{axis}_edges': np.array(axis_edges, dtype=np.float64)
                                      for axis, axis_edges in zip(COORDINATE_AXES, window_edges(self.domain))}}
 
     # ---- fields ----

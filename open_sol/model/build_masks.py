@@ -4,7 +4,7 @@ tetrahedra."""
 import numpy as np
 
 from ..core.backend import to_host
-from ..core.constants import DTYPE
+from ..core.constants import DTYPE, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from .geometry import (GEOMETRY_KINDS, bounding_box, box_window, perimeter_mask as geometry_perimeter_mask,
                        perimeter_weights as geometry_perimeter_weights, rasterize, rasterize_box, rasterize_mapped,
                        rasterize_mapped_box, rasterize_window)
@@ -14,7 +14,7 @@ def mesh_masks(ctx):
     """The MeshMasks of ctx's mesh: by grid kind, a tensor grid also by dimensions and DomainMap (polar / spherical
     windows, 1D lines and cylindrical sectors are mapped)."""
     kind = ctx.domain.grid_kind
-    if kind != 'tensor':
+    if kind != TENSOR_MESH:
         return ELEMENT_MASKS[kind](ctx)
     if ctx.domain.dimensions == 3:
         return SectorMasks(ctx) if ctx.domain_map.mapped else BoxMasks(ctx)
@@ -362,4 +362,4 @@ class TetrahedraMasks(MeshMasks):
         return np.unique(np.concatenate(tagged).astype(np.int64)) if tagged else np.zeros(0, dtype=np.int64)
 
 
-ELEMENT_MASKS = {'triangles': TriangleMasks, 'tetrahedra': TetrahedraMasks}   # grid kind -> MeshMasks class
+ELEMENT_MASKS = {TRIANGLE_MESH: TriangleMasks, TETRAHEDRON_MESH: TetrahedraMasks}   # grid kind -> MeshMasks class

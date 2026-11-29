@@ -17,11 +17,12 @@ import math
 import re
 from dataclasses import dataclass, fields, replace
 
+from ..core.constants import TENSOR_MESH
 from ..solvers.roles import BACKENDS, PRECISIONS, SOLVER_ROLES, resolved_precision
 from .definition_helpers import PHYSICS_DRIVE_FEATURES
-from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY,
-                     STATIONARY_STUDY, TIME_DEPENDENT_STUDY, known_physics, resolved_solvers, solver_backend,
-                     solver_grid)
+from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY,
+                     NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY,
+                     TIME_DEPENDENT_STUDY, known_physics, resolved_solvers, solver_backend, solver_grid)
 from .time_estimate import estimation_runs, study_counts
 
 # row kind -> row label (left margin of the chart); study rows are 'study' too, one per study step
@@ -341,7 +342,7 @@ class _Builder:
 
     def add_mesh_steps(self, mesh_name, estimate, start, end):
         mesh_spec = next((mesh for mesh in self.spec.meshes if mesh.name == mesh_name), None)
-        kind = getattr(mesh_spec, 'kind', 'tensor')
+        kind = getattr(mesh_spec, 'kind', TENSOR_MESH)
         facts = [('Kind', str(kind))] + _mesh_facts(estimate)
         users = [physics.name for physics in self.spec.physics_on(mesh_name)]
         facts.append(('Used by', ', '.join(users) or 'nothing'))
@@ -689,7 +690,7 @@ def _value_text(value, unit):
 def _mesh_subtitle(kind, estimate):
     if estimate is None:
         return f'{kind}, no estimate'
-    if getattr(estimate, 'kind', 'tensor') == 'tensor':
+    if getattr(estimate, 'kind', TENSOR_MESH) == TENSOR_MESH:
         axes = [estimate.nx, estimate.ny] + ([estimate.nz] if getattr(estimate, 'z_edges', None) is not None else [])
         return f"{' x '.join(str(int(count)) for count in axes)} cells"
     elements = getattr(estimate, 'n_elements', getattr(estimate, 'n_cells', 0))
@@ -701,7 +702,7 @@ def _mesh_facts(estimate):
     if estimate is None:
         return [('Estimate', 'not available (see the Validation tab)')]
     facts = []
-    if getattr(estimate, 'kind', 'tensor') == 'tensor':
+    if getattr(estimate, 'kind', TENSOR_MESH) == TENSOR_MESH:
         facts.append(('Cells (with padding)', f'{int(estimate.n_cells):,}'))
         facts.append(('Window cells', ' x '.join(str(int(count)) for count in estimate.window_axis_cells)))
         facts.append(('Cell size', f'{estimate.dx_min:.4g} - {estimate.dx_max:.4g} m'))
@@ -767,7 +768,7 @@ def _study_steps(spec, study_type, counts, run_time, registry):
              'Per wavelength solve_harmonic(omega) of every harmonic physics in solve order and one snapshot '
              "'lambda = <nm> nm'; the last wavelength stays live. A coupled scan (a coupling reads a harmonic "
              'physics) re-solves every physics per wavelength instead.', [])]
-    if name == 'mode_analysis':
+    if name == MODE_ANALYSIS_STUDY:
         return background + [('Mode solve', '', 'solve_modes() of every mode physics, then one snapshot per mode '
                                                 "number ('mode k: n_eff = ...').", [])]
     if name == EIGENFREQUENCY_STUDY:
@@ -784,7 +785,7 @@ def _study_steps(spec, study_type, counts, run_time, registry):
         return background + drives + [('Frequency loop', f'{points} frequencies' if points else '',
                               'One driven solve per frequency (reduced / modal sweeps where chosen) and one snapshot '
                               'per frequency.', [])]
-    if name == 'optimization':
+    if name == OPTIMIZATION_STUDY:
         iterations = values.get('iterations')
         return [('Optimization loop', f'up to {iterations} iterations' if iterations else '',
                  'scipy L-BFGS-B over the design-region densities: per evaluation the densities are written to eps, '
@@ -794,10 +795,10 @@ def _study_steps(spec, study_type, counts, run_time, registry):
         return background + [('Mechanical and optical solves', '',
                               'Mechanical eigenmodes and the optical modes / resonances of the physics the coupling '
                               'feature names, then the optomechanical coupling g0 per pair.', [])]
-    if name == 'thermal_noise':
+    if name == THERMAL_NOISE_STUDY:
         return background + [('Thermal noise', '', 'Mode solve of the optics and the heat response that weighs the '
                                                    'thermal fluctuations into the noise spectra.', [])]
-    if name == 'nonlinear_frequency_domain':
+    if name == NONLINEAR_STUDY:
         return background + [('Harmonic balance', '', 'Newton iterations on the coupled harmonic channels until the '
                                                       'residual tolerance.', [])]
     return background + [(study_type.label, '', (study_type.summary or study_type.description)

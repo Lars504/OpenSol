@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from ..core.constants import TRIANGLE_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
 from ..model.spec import DomainSpec, GeometrySpec, MeshSpec, ModelSpec
@@ -35,7 +36,7 @@ def _geometry():
 def _spec() -> ModelSpec:
     spec = ModelSpec(title='Self-test: periodic triangle mesh', domain=DomainSpec(size_x=_CELL, size_y=_CELL))
     spec.geometry = _geometry()
-    spec.meshes = [MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_H)]
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_H)]
     return spec
 
 

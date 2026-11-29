@@ -8,6 +8,7 @@ from functools import partial
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.backend import cupy_installed
+from ..core.constants import TENSOR_MESH
 from ..model.expressions import (CONSTANT_DESCRIPTIONS, FUNCTION_DESCRIPTIONS, ExpressionError, error_message,
                                  evaluate_parameters, evaluate_scalar)
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, Z_PARAM_NAMES, plane_axes
@@ -934,7 +935,8 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
 
     def _set_physics_mesh(self, physics_name, value):
         if value == _NEW_MESH_ENTRY:
-            self._document_op(lambda: self._document.add_mesh('tensor', physics_name), f'New mesh for {physics_name}')
+            self._document_op(lambda: self._document.add_mesh(TENSOR_MESH, physics_name),
+                              f'New mesh for {physics_name}')
             return
         if self._document_op(lambda: self._document.set_physics_mesh(physics_name, value), f'Set {physics_name} mesh'):
             self._schedule(rebuild=True)   # triangle-only settings follow the mesh kind

@@ -7,6 +7,7 @@ from pathlib import Path, PurePath
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import FieldInfo
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
 from ..model.spec import ModelSpec
@@ -26,8 +27,9 @@ _CONVERGENCE_FILE = 'convergence.json'
 _MESHES_FILE = 'meshes.npz'
 MESHES_FORMAT = 'open_sol.meshes'       # meshes.npz metadata 'format' (S7.2: the meshes the fields live on)
 MESHES_FORMAT_VERSION = 1
-_MESH_ARRAY_NAMES = {'tensor': ('x_edges', 'y_edges', 'z_edges'), 'triangles': ('points', 'triangles', 'pml_faces'),
-                     'tetrahedra': ('points', 'tets')}
+_MESH_ARRAY_NAMES = {TENSOR_MESH: ('x_edges', 'y_edges', 'z_edges'),
+                     TRIANGLE_MESH: ('points', 'triangles', 'pml_faces'),
+                     TETRAHEDRON_MESH: ('points', 'tets')}
 
 
 # ---- JSON ----

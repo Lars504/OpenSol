@@ -3,7 +3,7 @@ solid's optomechanical_coupling features (em_modes modes or em_fdfd_ez / _hz / _
 modes, the g0 tables, then one labelled snapshot per mechanical mode."""
 import time
 
-from .schema import OPTOMECHANICS_STUDY, Issue, Param, StudyType
+from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OptomechanicalSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
                     _log_eigen_solve, _numbered_snapshots, _refuse_stepping_background, _reselect_first_resonance,
@@ -182,7 +182,7 @@ def register(registry):
         summary='Computes a light mode and the vibration modes of a structure, and how strongly each vibration '
                 'shifts the light frequency (vacuum optomechanical coupling rate). Heat or current physics are first '
                 'solved to a steady state.',
-        description=_DESCRIPTION, params=_PARAMS, background_study='stationary', run=_run_optomechanics,
+        description=_DESCRIPTION, params=_PARAMS, background_study=STATIONARY_STUDY, run=_run_optomechanics,
         validate=_validate_optomechanics, supports_solved_physics=True,
         feedback_alternative='the optical and mechanical modes are only tabulated, not fed back',
         time_counts=_time_counts, solver_protocols=(ModeSolver, EigenfrequencySolver)))

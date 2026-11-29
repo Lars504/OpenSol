@@ -6,13 +6,13 @@ from dataclasses import asdict
 
 from ..core.constants import C0
 from ..core.wavelengths import wavelength_label
-from .schema import StudyType
+from .schema import NONLINEAR_STUDY, STATIONARY_STUDY, StudyType
 from .solver_hooks import NonlinearSolver
 from .study import (_FEEDBACK_ROUNDS_PARAM, Cancelled, LogEvent, _SolverWarnings, _background_fixed_point_params,
                     _background_stage, _count_progress, _feedback_couplings, _feedback_rounds, _log_solve_summaries,
                     _select, _solver_roles)
 
-STUDY_NAME = 'nonlinear_frequency_domain'
+STUDY_NAME = NONLINEAR_STUDY
 _CHANNEL_STAGE = 'Channel solves'
 _FEEDBACK_STAGE = 'Feedback rounds'
 _TICK_UNIT = 'channel solve'
@@ -183,7 +183,7 @@ def register(registry):
         STUDY_NAME, 'Nonlinear frequency domain',
         summary='Solves nonlinear optics at several coupled wavelengths, such as a pump and its second harmonic. Any '
                 'heat or current physics is first solved to a steady state.',
-        description=_DESCRIPTION, params=_PARAMS, background_study='stationary',
+        description=_DESCRIPTION, params=_PARAMS, background_study=STATIONARY_STUDY,
         run=_run_nonlinear_frequency_domain, solution_feedback=True,
         feedback_alternative='feed a nonlinear physics back through a coupling into a background physics instead (e.g. '
                              'em_heat_joule into heat)', solver_protocols=(NonlinearSolver,)))

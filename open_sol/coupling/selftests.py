@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ..core.constants import C0
-from ..model.schema import SelfTestCase
+from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ..model.selftest_helpers import PERIODIC_Y, cell_centre, float_list, single_value, vertical_line, with_exact_cg
 from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                           MeshSpec, ModelSpec, PhysicsSpec, StudySpec)
@@ -194,7 +194,7 @@ def _strip_spec(run_name, dndT, em_type='em_fdfd_ez', alpha=0.0, transfer_slots=
         physics=[_em_physics(_LINE_CELLS, em_type), _heat_physics()],
         couplings=[CouplingSpec('joule', 'em_heat_joule', _EM, _HEAT), *_thermo_optic_couplings(transfer_slots)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary', settings=dict(_STUDY)),
+        study=StudySpec(type=STATIONARY_STUDY, settings=dict(_STUDY)),
         derived_values=[DerivedValueSpec('P_absorbed', 'absorbed_power', [_SLAB], 'integral'),
                         DerivedValueSpec('T_max', 'T', [], 'max')])
 
@@ -220,7 +220,7 @@ def _currents_strip_spec(run_name, dndT):
         couplings=[CouplingSpec('joule', 'currents_heat_joule', _CURRENTS, _HEAT),
                    CouplingSpec('thermo_optic', 'heat_em_thermo_optic', _HEAT, _EM)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary', settings=dict(_STUDY)),
+        study=StudySpec(type=STATIONARY_STUDY, settings=dict(_STUDY)),
         derived_values=[DerivedValueSpec('P_joule', f'{_CURRENTS}_q_joule', ['all'], 'integral'),
                         DerivedValueSpec('T_max', 'T', [], 'max')]), [_CURRENTS])
 
@@ -271,7 +271,7 @@ def _fdtd_strip_spec(run_name, with_heat, thermo_optic, duration=_FDTD_DURATION)
         physics=physics,
         couplings=couplings,
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': duration}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
 
 
 def _fdtd_specs():

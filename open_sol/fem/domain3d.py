@@ -6,7 +6,7 @@ import hashlib
 
 import numpy as np
 
-from ..core.constants import DTYPE
+from ..core.constants import DTYPE, TETRAHEDRON_MESH
 from ..core.material_grid import MaterialGrid
 from ..core.metric import CARTESIAN
 from .sampling3d import PointLocator3D
@@ -20,7 +20,7 @@ class TetrahedronDomain:
     """Tetrahedron mesh + MaterialGrid of one value per element (decision D12 as triangles); coordinates in m from the
     window corner, the PML shell outside the window."""
 
-    grid_kind = 'tetrahedra'   # core Domain / Domain3D: 'tensor'
+    grid_kind = TETRAHEDRON_MESH   # core Domain / Domain3D: 'tensor'
     mesh_name = ''             # the model mesh it was built from (model.builder sets it)
     dimensions = 3
 

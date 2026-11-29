@@ -7,6 +7,7 @@ from functools import partial
 
 from PySide6 import QtCore, QtWidgets
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.mesh import SEGMENT_PROFILES
 from ..core.time_estimate import format_seconds
 from ..model.expressions import ExpressionError, evaluate_scalar
@@ -183,23 +184,23 @@ def _axis_cell_mode(axis_spec):
 def _tensor_graded(mesh_spec):
     """True when the mesh is graded by the tensor rules (per-axis refinement sizes, per-axis options): rectangular
     cells, builtin and swept tetrahedra (model meshing.graded_window_edges; swept: only z, the layers)."""
-    return mesh_spec.kind not in FREE_MESH_KINDS or (mesh_spec.kind == 'tetrahedra' and (
+    return mesh_spec.kind not in FREE_MESH_KINDS or (mesh_spec.kind == TETRAHEDRON_MESH and (
         mesh_spec.mesher == 'builtin' or mesh_spec.sweep_axis == 'z'))
 
 
 def _window_axis_edges(estimate, axis):
     """Float64 window cell edges (physical frame, 0 .. length) of a MeshEstimate along axis (builtin tetrahedra: the
     sizing's axis edges without the shell); None without one (or for a triangle / gmsh tetrahedron mesh)."""
-    if estimate is not None and estimate.kind == 'tetrahedra' and estimate.sizing.axis_edges:
+    if estimate is not None and estimate.kind == TETRAHEDRON_MESH and estimate.sizing.axis_edges:
         sizing = estimate.sizing
         edges = sizing.axis_edges['xyz'.index(axis)]
         n_lo, n_hi = (round(sizing.pml_widths[f'{axis}_{side}'] / sizing.h_max) for side in ('lo', 'hi'))
         return edges[n_lo:len(edges) - n_hi]
-    if estimate is not None and estimate.kind == 'tetrahedra' and axis == 'z' and len(estimate.sizing.layer_edges):
+    if estimate is not None and estimate.kind == TETRAHEDRON_MESH and axis == 'z' and len(estimate.sizing.layer_edges):
         sizing = estimate.sizing   # swept prism layers: the z layer planes without the shell
         n_lo, n_hi = (round(sizing.pml_widths[f'z_{side}'] / sizing.h_max) for side in ('lo', 'hi'))
         return sizing.layer_edges[n_lo:len(sizing.layer_edges) - n_hi]   # a float64 array (meshing.layer_edges)
-    if estimate is None or estimate.kind != 'tensor':
+    if estimate is None or estimate.kind != TENSOR_MESH:
         return None
     edges = {'x': estimate.x_edges, 'y': estimate.y_edges, 'z': estimate.z_edges}[axis]
     if edges is None:
@@ -246,7 +247,7 @@ def _smallest_automatic_size(estimate):
 
 def _automatic_sizes_text(estimate):
     """Lines of the 'Automatic sizes' group: the base size, each refined object's size and how much finer, the rule."""
-    size_name = 'Maximum element size' if estimate.kind != 'tensor' else 'Cell size'
+    size_name = 'Maximum element size' if estimate.kind != TENSOR_MESH else 'Cell size'
     lines = [f"{size_name} {format_quantity(estimate.auto_dx, 'm')}"]
     for object_name, size in estimate.auto_refinements:
         lines.append(f"    {object_name}: {format_quantity(size, 'm')}  ({estimate.auto_dx / size:.3g} × finer)")
@@ -462,7 +463,7 @@ class MeshFormMixin:
         by_wavelength = estimate is None or estimate.auto_rule in ('', 'wavelength')
         mesh_form.set_row_enabled('wavelength_min', auto)
         mesh_form.set_row_enabled('points_per_wavelength', auto and by_wavelength and mesh_spec.dx is None)
-        kind_defaults = MESH_KIND_DEFAULTS.get(mesh_spec.kind, MESH_KIND_DEFAULTS['tensor'])
+        kind_defaults = MESH_KIND_DEFAULTS.get(mesh_spec.kind, MESH_KIND_DEFAULTS[TENSOR_MESH])
         for name in ('max_ratio', 'points_per_wavelength'):
             mesh_form.set_placeholder(name, f'{kind_defaults[name]:g}  (default)')
         max_ratio = resolved.get('max_ratio')
@@ -522,12 +523,12 @@ class MeshFormMixin:
         """'Triangles' / 'Tetrahedra' group of an element mesh form: Build mesh (the mesher alone, on the worker;
         the industry-standard build-all step) and the state of the elements the canvas shows (tetrahedra: cut by its
         shown plane)."""
-        noun = 'tetrahedra' if kind == 'tetrahedra' else 'triangles'
-        auto_limit = AUTO_PREVIEW_MAX_TETRAHEDRA if kind == 'tetrahedra' else AUTO_PREVIEW_MAX_ELEMENTS
+        noun = 'tetrahedra' if kind == TETRAHEDRON_MESH else 'triangles'
+        auto_limit = AUTO_PREVIEW_MAX_TETRAHEDRA if kind == TETRAHEDRON_MESH else AUTO_PREVIEW_MAX_ELEMENTS
         button = QtWidgets.QPushButton('Build mesh')
         button.setToolTip(rich_tooltip(
             f'Make the {noun} of this mesh now and show them in the mesh view, without building the model'
-            + (' (cut by the shown layer or cut plane).' if kind == 'tetrahedra' else '.')
+            + (' (cut by the shown layer or cut plane).' if kind == TETRAHEDRON_MESH else '.')
             + f'\n\nBuilding the model makes the same {noun} (the mesher gives the same mesh for the same model).'))
         status = wrapped_label(text_format=QtCore.Qt.TextFormat.PlainText)
         box = QtWidgets.QGroupBox(noun.capitalize())
@@ -552,7 +553,7 @@ class MeshFormMixin:
             elif drawing is not None:
                 data = drawing.lines
                 source = 'built with the model' if drawing.source == 'built' else 'Build mesh'
-                if drawing.kind == 'tetrahedra':
+                if drawing.kind == TETRAHEDRON_MESH:
                     quality_text = (f', smallest radius ratio {data.smallest_quality:.2g}'
                                     + (f' ({data.n_poor:,} poor elements)' if data.n_poor else ''))
                 else:
@@ -604,7 +605,7 @@ class MeshFormMixin:
         for column, param in enumerate((_REFINEMENT_DX, _REFINEMENT_MARGIN), start=1):
             grid.addWidget(param_row_label(param), 0, column)
         object_entries = [(geometry_object.name, geometry_object.name) for geometry_object in spec.geometry]
-        gmsh_tetrahedra = mesh_spec.kind == 'tetrahedra' and mesh_spec.mesher == 'gmsh'
+        gmsh_tetrahedra = mesh_spec.kind == TETRAHEDRON_MESH and mesh_spec.mesher == 'gmsh'
         for index, refinement in enumerate(mesh_spec.refinements):
             # main row, then the per-axis sizes (tensor meshes, or while set), then where (gmsh tetrahedra, or while set)
             row = 3 * index + 1
@@ -806,7 +807,7 @@ class MeshFormMixin:
         memory_lines.append(_time_estimate_text(*document.time_estimate()))
         if not used:
             memory_lines.insert(0, 'Not built: no physics runs on this mesh.')
-        if estimate.kind == 'triangles':
+        if estimate.kind == TRIANGLE_MESH:
             sizing = estimate.sizing
             lines = [f'{estimate.n_elements:,} triangles, {estimate.n_nodes:,} nodes (the built mesh)'
                      if estimate.counts_built else
@@ -817,7 +818,7 @@ class MeshFormMixin:
                      'The memory estimate is that of these triangles.' if estimate.counts_built else
                      'The triangles themselves are made by Build mesh or when the model is built; the memory '
                      'estimate then uses their real number.']
-        elif estimate.kind == 'tetrahedra':
+        elif estimate.kind == TETRAHEDRON_MESH:
             sizing = estimate.sizing
             swept = bool(sizing.sweep_axis)
             builtin = sizing.mesher == 'builtin' and not swept

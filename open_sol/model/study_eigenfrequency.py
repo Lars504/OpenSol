@@ -4,7 +4,7 @@ snapshot per
 resonance number."""
 import math
 
-from .schema import EIGENFREQUENCY_STUDY, Issue, Param, StudyType
+from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, MultiShiftEigenSolver
 from .study import (_PARITY_SECTORS_PARAM, _background_fixed_point_params, _background_stage, _log_eigen_solve,
                     _numbered_snapshots, _reselect_first_resonance, _scipy_issues, _selected_physics,
@@ -234,7 +234,7 @@ def register(registry):
                 'a steady state. Accurate only near that wavelength. For solid mechanics and membranes it finds the vibration '
                 'frequencies and mode shapes.',
         description=_DESCRIPTION,
-        params=_EIGENFREQUENCY_PARAMS, background_study='stationary', run=_run_eigenfrequency,
+        params=_EIGENFREQUENCY_PARAMS, background_study=STATIONARY_STUDY, run=_run_eigenfrequency,
         validate=_with_parity_sectors(_validate_eigenfrequency), supports_adaptation=True,
         supports_solved_physics=True,
         feedback_alternative='use a stationary study with a source to couple the FDFD field into other physics',

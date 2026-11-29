@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .schema import SelfTestCase
+from .schema import MODE_ANALYSIS_STUDY, STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import failed_count_result, with_exact_cg
 from .selftests_conformal import (
     _AREA_TOLERANCE, _BESSEL_ZERO, _CAVITY_CELL, _CAVITY_CENTRE, _CAVITY_RADIUS, _CAVITY_SIZE, _FRACTION_TOLERANCE,
@@ -140,7 +140,7 @@ def _outline_spec(kind):
             FeatureSpec('cold', 'fixed_temperature_domain', ['shell'], {'temperature': _T_OUTER}), edge])],
         mesh=MeshSpec(mode='uniform', dx=_HEAT_CELL),
         solver_defaults=SolverDefaultsSpec(conformal_boundaries=True),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _outline_specs():
@@ -217,7 +217,7 @@ def _switch_spec():
             FeatureSpec('heating', 'heat_source', ['ring'], {'Q': _SOURCE_DENSITY})])],
         mesh=MeshSpec(mode='uniform', dx=_HEAT_CELL),
         solver_defaults=SolverDefaultsSpec(conformal_boundaries=True),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _switch_specs():
@@ -249,7 +249,7 @@ def _pipe_spec():
             FeatureSpec('metal', 'pec_domain', ['metal']), FeatureSpec(_PIPE_TABLE, 'mode_table')])],
         mesh=MeshSpec(mode='uniform', dx=_CAVITY_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu', conformal_boundaries=True),
-        study=StudySpec(type='mode_analysis'))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
 
 
 def _pipe_errors(results):

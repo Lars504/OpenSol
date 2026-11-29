@@ -2,6 +2,7 @@
 value, its estimates (document.at_sweep_values) and status line, and Build mesh at that value (GUI thread)."""
 from PySide6 import QtCore, QtWidgets
 
+from ..core.constants import TETRAHEDRON_MESH
 from ..model.expressions import error_message
 from ..model.schema import FREE_MESH_KINDS, solver_backend
 from ..model.study import sweep_values_of
@@ -179,7 +180,7 @@ class SweepSlidersMixin:
             self._sweep_status.setStyleSheet(_OVER_BUDGET_STYLE)
             return
         if mesh.kind in FREE_MESH_KINDS:
-            noun = 'tetrahedra' if mesh.kind == 'tetrahedra' else 'triangles'
+            noun = 'tetrahedra' if mesh.kind == TETRAHEDRON_MESH else 'triangles'
             size = (f'{mesh.n_elements:,} {noun} (built)' if mesh.counts_built else
                     f'about {mesh.n_elements:,} {noun} (from the sizes; Build mesh counts them)')
         else:

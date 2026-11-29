@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..core.backend import default_backend_name
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.time_estimate import format_seconds
 from ..core.time_profile import profile_path, profile_text, run_profile
 from ..core.wavelengths import resolved_wavelengths
@@ -202,11 +203,11 @@ def _mesh_record(mesh):
               'auto_rule': mesh.auto_rule, 'custom_axes': list(mesh.custom_axes),
               'line_blocks': {axis: list(layout) for axis, layout in mesh.line_blocks.items()},
               'line_block_hint': line_block_hint(mesh)}
-    if mesh.kind == 'tensor':
+    if mesh.kind == TENSOR_MESH:
         return {'nx': mesh.nx, 'ny': mesh.ny, 'nz': mesh.nz, **record}
     return {'nx': None, 'ny': None, 'nz': 1, **record, 'n_elements': mesh.n_elements, 'n_nodes': mesh.n_nodes,
             'n_edges': mesh.n_edges, 'pml_widths': dict(mesh.sizing.pml_widths),
-            **({'n_faces': mesh.n_faces} if mesh.kind == 'tetrahedra' else {})}
+            **({'n_faces': mesh.n_faces} if mesh.kind == TETRAHEDRON_MESH else {})}
 
 
 def _mesh_records(spec, parameters, meshes, mesh_errors, by_mesh):
@@ -223,9 +224,9 @@ def _mesh_records(spec, parameters, meshes, mesh_errors, by_mesh):
         part = by_mesh.get(mesh_spec.name)
         records.append({
             'name': mesh_spec.name, 'kind': mesh_spec.kind, 'mode': mesh_spec.mode,
-            'shape': (None if mesh is None or mesh.kind != 'tensor'
+            'shape': (None if mesh is None or mesh.kind != TENSOR_MESH
                       else [mesh.nx, mesh.ny] + ([mesh.nz] if mesh.z_edges is not None else [])),
-            'elements': None if mesh is None or mesh.kind == 'tensor' else mesh.n_elements,
+            'elements': None if mesh is None or mesh.kind == TENSOR_MESH else mesh.n_elements,
             'cells': None if mesh is None else mesh.n_cells,
             'dx_min': None if mesh is None else mesh.dx_min, 'dx_max': None if mesh is None else mesh.dx_max,
             'max_ratio': max_ratio, 'physics': [physics.name for physics in spec.physics_on(mesh_spec.name)],

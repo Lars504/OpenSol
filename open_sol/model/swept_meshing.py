@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..core.constants import FACES
+from ..core.constants import FACES, TETRAHEDRON_MESH
 from ..fem.mesh3d import PLANE_TOLERANCE
 from ..fem.prism_layers import periodic_order_key, swept_counts, swept_tetrahedron_mesh
 from .geometry import (GEOMETRY_KINDS, PRISM_KINDS, ResolvedShape, _footprint, contains_points_3d, domain_size,
@@ -93,7 +93,7 @@ def swept_mesh_problem(mesh_spec, three_d) -> str:
     """'' when a MeshSpec with sweep_axis 'z' fits swept prism layers, else the first problem (not a tetrahedron mesh,
     size_points, x / y axes options, face sizes off the z faces)."""
     from ..core.constants import FACES_3D
-    if not three_d or mesh_spec.kind != 'tetrahedra':
+    if not three_d or mesh_spec.kind != TETRAHEDRON_MESH:
         return "sweep_axis 'z' applies to tetrahedron meshes only (3D Cartesian models); set it to 'none'"
     if mesh_spec.size_points:
         return ("size_points do not apply to swept prism layers (sweep_axis 'z': in-plane sizes come from dx and the "

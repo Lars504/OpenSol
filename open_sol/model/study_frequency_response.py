@@ -6,7 +6,7 @@ frequency of a list in Hz, one labelled snapshot per frequency (setting snapshot
 import time
 
 from .definition_helpers import study_frequencies
-from .schema import FREQUENCY_RESPONSE_STUDY, Issue, Param, StudyType
+from .schema import FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import FrequencyResponseSolver, PhysicsDriveSolver, ReducedSweepSolver
 from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _frequency_range_issues, _physics_text, _scipy_issues, _selected_physics,
@@ -312,7 +312,7 @@ def register(registry):
         summary='Solves the steady vibration of a structure or membrane driven at a list of frequencies, for example the '
                 'electrical admittance of a piezoelectric resonator. Any heat or current physics is first solved to a '
                 'steady state.',
-        description=_DESCRIPTION, params=_PARAMS, background_study='stationary', run=_run_frequency_response,
+        description=_DESCRIPTION, params=_PARAMS, background_study=STATIONARY_STUDY, run=_run_frequency_response,
         validate=_with_parity_sectors(_validate_frequency_response), supports_solved_physics=True,
         feedback_alternative='the frequency response study feeds no harmonic solution back into other physics',
         time_counts=_time_counts, solver_protocols=(FrequencyResponseSolver,)))

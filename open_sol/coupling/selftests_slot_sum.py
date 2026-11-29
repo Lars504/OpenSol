@@ -2,7 +2,7 @@
 strip of coupling/selftests.py; the summed slot and the superposition of the linear heat problem. No physics imports."""
 import numpy as np
 
-from ..model.schema import SelfTestCase
+from ..model.schema import STATIONARY_STUDY, SelfTestCase
 from ..model.selftest_helpers import max_relative_error, with_exact_cg
 from ..model.spec import CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, \
     PhysicsSpec, StudySpec
@@ -53,7 +53,7 @@ def _superposition_spec(run_name, optical, resistive):
         physics=physics,
         couplings=couplings,
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary', settings=dict(_STUDY)),
+        study=StudySpec(type=STATIONARY_STUDY, settings=dict(_STUDY)),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max')]), [_CURRENTS] if resistive else [])
 
 

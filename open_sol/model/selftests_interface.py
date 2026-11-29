@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .schema import SelfTestCase
+from .schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from .selftest_helpers import scaled_worst_result
 from .spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
                    SelectionSpec, SolverDefaultsSpec, StudySpec)
@@ -224,7 +224,7 @@ def _mirror_extremes_spec():
                              features=[FeatureSpec('resonances', 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=_CAVITY_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': 1}),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
         derived_values=[DerivedValueSpec('Ez_max', field_name, operation='max'),
                         DerivedValueSpec('Ez_min', field_name, operation='min'),
                         DerivedValueSpec('x_max', 'x', operation='max'),

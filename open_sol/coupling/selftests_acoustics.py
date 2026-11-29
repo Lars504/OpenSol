@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ..model.schema import SelfTestCase
+from ..model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ..model.selftest_helpers import cell_centre, vertical_line
 from ..model.spec import CouplingSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 
@@ -78,7 +78,7 @@ def _optic_spec(em_type, tensor=False):
                                   'delay': _OPTIC_DELAY})])],
         couplings=[CouplingSpec('acousto_optic', ACOUSTO_OPTIC_TYPE_NAME, _ACOUSTICS, _EM)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _OPTIC_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _OPTIC_DURATION}))
 
 
 def _optic_specs():
@@ -103,7 +103,7 @@ def _shear_spec(em_type, tensor):
                                   'direction': 'y'})])],
         couplings=[CouplingSpec('acousto_optic', ACOUSTO_OPTIC_TYPE_NAME, _ACOUSTICS, _EM)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _SHEAR_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _SHEAR_DURATION}))
 
 
 def _shear_specs():

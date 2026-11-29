@@ -3,6 +3,7 @@
 template; no physics imports, specs built fresh."""
 import numpy as np
 
+from ..model.schema import STATIONARY_STUDY
 from ..model.selftest_helpers import with_exact_cg
 from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                           MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
@@ -60,7 +61,7 @@ def _pockels_strip_spec(run_name, biased):
         couplings=[CouplingSpec('pockels', POCKELS_TYPE_NAME, _ELECTROSTATICS, _EM,
                                 params={'field_component': 'y'})],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _pockels_strip_specs():
@@ -209,6 +210,6 @@ def ln_phase_modulator_spec():
                      FeatureSpec('electrode_minus', 'terminal', ['electrode_minus'], {'voltage': '-V_bias / 2'})])],
         couplings=[CouplingSpec('pockels', POCKELS_TYPE_NAME, _ELECTROSTATICS, _EM, params={'field_component': 'x'})],
         mesh=MeshSpec(mode='uniform', dx=_MODULATOR_CELL),
-        study=StudySpec(type='stationary', sweep=SweepSpec('V_bias', list(_MODULATOR_VOLTAGES))),
+        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('V_bias', list(_MODULATOR_VOLTAGES))),
         derived_values=[DerivedValueSpec('phase', 'phase_positive', operation='last', source=f'{_EM}.through'),
                         DerivedValueSpec('E_x_core', f'{_ELECTROSTATICS}_E_x', ['core_section'], 'mean')])

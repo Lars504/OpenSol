@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from ..core.constants import TETRAHEDRON_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
 from ..model.spec import DomainSpec, GeometrySpec, MeshFaceSizeSpec, MeshSpec, ModelSpec, RefinementSpec
@@ -175,8 +176,8 @@ def _meshspec_checks(add):
                      domain=DomainSpec(size_x=1.0 * um, size_y=1.0 * um, size_z=0.5 * um))
     spec.geometry = [GeometrySpec('slab', 'box', {'x0': 0.2 * um, 'y0': 0.2 * um, 'z0': 0.1 * um, 'x1': 0.8 * um,
                                                   'y1': 1.4 * um, 'z1': 0.2 * um})]
-    plain_mesh = MeshSpec(name='tets', kind='tetrahedra', mode='uniform', dx=0.1 * um, mesher='gmsh')
-    refined = MeshSpec(name='tets', kind='tetrahedra', mode='uniform', dx=0.1 * um, mesher='gmsh',
+    plain_mesh = MeshSpec(name='tets', kind=TETRAHEDRON_MESH, mode='uniform', dx=0.1 * um, mesher='gmsh')
+    refined = MeshSpec(name='tets', kind=TETRAHEDRON_MESH, mode='uniform', dx=0.1 * um, mesher='gmsh',
                        face_sizes=[MeshFaceSizeSpec('z_hi', 0.03 * um, distance=0.02 * um),
                                    MeshFaceSizeSpec('slab', 0.04 * um, face='z_lo'),
                                    MeshFaceSizeSpec('slab', 0.05 * um)],
@@ -376,7 +377,7 @@ def _ring_spec(refined, where='inside', title='Self-test: composite refinement')
                      GeometrySpec('hole', 'cylinder_z', dict(cylinder, r=_RING_HOLE)),
                      GeometrySpec('ring', 'difference', {'base': 'outer', 'subtract': ['hole']})]
     refinements = [RefinementSpec('ring', _RING_SIZE, where=where)] if refined else []
-    spec.meshes = [MeshSpec(name='tets', kind='tetrahedra', mode='nonuniform', dx=_H_MAX, max_ratio=_GROWTH,
+    spec.meshes = [MeshSpec(name='tets', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_H_MAX, max_ratio=_GROWTH,
                             mesher='gmsh', refinements=refinements)]
     return spec
 
@@ -441,7 +442,7 @@ def _builtin_timing_checks(add):
                      domain=DomainSpec(size_x=0.3 * um, size_y=0.3 * um, size_z=0.3 * um))
     spec.geometry = [GeometrySpec('cube', 'box', {'x0': 0.1 * um, 'y0': 0.1 * um, 'z0': 0.1 * um, 'x1': 0.2 * um,
                                                   'y1': 0.2 * um, 'z1': 0.2 * um})]
-    spec.meshes = [MeshSpec(name='tets', kind='tetrahedra', mode='uniform', dx=0.1 * um, mesher='builtin')]
+    spec.meshes = [MeshSpec(name='tets', kind=TETRAHEDRON_MESH, mode='uniform', dx=0.1 * um, mesher='builtin')]
     lines = []
     tetrahedralize(spec, {}, get_registry(), 'tets', log=lambda level, text: lines.append((level, text)))
     add('builtin_timing_logged', len(lines) == 1 and lines[0][0] == 'info' and 'Kuhn split' in lines[0][1]

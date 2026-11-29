@@ -5,7 +5,7 @@ import hashlib
 
 import numpy as np
 
-from ..core.constants import DTYPE
+from ..core.constants import DTYPE, TRIANGLE_MESH
 from ..core.material_grid import MaterialGrid
 from ..core.metric import CARTESIAN
 from .assembly import element_areas
@@ -24,7 +24,7 @@ class TriangleDomain:
     """Triangle mesh + MaterialGrid of one value per element (decision D12); coordinates in m from the window corner,
     the PML layer ring outside it (mesh.pml_faces)."""
 
-    grid_kind = 'triangles'   # core Domain / Domain3D: 'tensor'
+    grid_kind = TRIANGLE_MESH   # core Domain / Domain3D: 'tensor'
     mesh_name = ''            # S7.2: the model mesh it was built from (model.builder sets it)
     dimensions = 2
 

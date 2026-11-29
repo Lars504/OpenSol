@@ -10,12 +10,14 @@ from ..core.mirror import (MIRROR_SIGNS, combine_sector_fields, combine_sector_p
                            combine_sector_totals, field_parity, mirror_faces, sector_specs, unfold_field)
 from .analytic import derived_curve_result, derived_references, is_curve_source, result_value
 from .expressions import ExpressionError, compile_expression, evaluate_scalar, referenced_names
+from .schema import EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY
 from .session import Snapshot, earlier_derived_names, live_snapshot_index
 from .study import (LogEvent, SweepStep, _RunFailure, _SweepTable, _build_and_run, _collect_baseline,
                     _emit_study_failed, _fail_sweep_setup, _feature_results, _record_failure, summed_runs,
                     sweep_value_spec, sweep_values_of)
 
-EIGEN_STUDIES = ('mode_analysis', 'eigenfrequency')   # numbered solutions merged sector by sector, nothing combined
+# numbered solutions merged sector by sector, nothing combined
+EIGEN_STUDIES = (MODE_ANALYSIS_STUDY, EIGENFREQUENCY_STUDY)
 _COUNT_KEYS = ('n_modes', 'n_resonances')             # summary counts of the eigen studies (sum over the sectors)
 # source-free operations that return a field-free expression's value (field reductions of a constant, 'expression')
 _CONSTANT_OPERATIONS = ('mean', 'max', 'min', 'at', 'expression')

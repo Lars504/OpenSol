@@ -4,7 +4,8 @@ Mauranyapin M-E1 perforated cell <sigma> / sigma_0 = 0.7186 and its Bloch band a
 eigenfrequency studies with solved_physics ['membrane']."""
 import math
 
-from ..model.schema import SelfTestCase
+from ..core.constants import TRIANGLE_MESH
+from ..model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ..model.selftest_helpers import float32_value, scaled_worst_result
 from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                           MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
@@ -30,9 +31,9 @@ def _film_model(title, size, mesh_h, materials, solid_features, solid_settings, 
                              features=list(solid_features)),
                  PhysicsSpec(_MEMBRANE, _MEMBRANE_TYPE, features=membrane_features)],
         couplings=[CouplingSpec(_COUPLING, TENSION_COUPLING, _SOLID, _MEMBRANE, params=dict(coupling_params))],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=mesh_h)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=mesh_h)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': n_modes}, solved_physics=[_MEMBRANE]),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': n_modes}, solved_physics=[_MEMBRANE]),
         derived_values=[DerivedValueSpec('N_xx_integral', f'{_MEMBRANE}_tension_xx', [], 'integral'),
                         DerivedValueSpec('N_yy_integral', f'{_MEMBRANE}_tension_yy', [], 'integral')])
 
@@ -216,10 +217,10 @@ def _band_spec(direction, index):
                  PhysicsSpec(_MEMBRANE, _MEMBRANE_TYPE, settings=membrane_settings,
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],
         couplings=[CouplingSpec(_COUPLING, TENSION_COUPLING, _SOLID, _MEMBRANE, params={'thickness': _CELL_FILM})],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_CELL_MESH_H, mirror_x=True,
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CELL_MESH_H, mirror_x=True,
                          mirror_y=True)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _BAND_MODES}, solved_physics=[_MEMBRANE]),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BAND_MODES}, solved_physics=[_MEMBRANE]),
         derived_values=[DerivedValueSpec('N_xx_integral', f'{_MEMBRANE}_tension_xx', [], 'integral'),
                         DerivedValueSpec('N_yy_integral', f'{_MEMBRANE}_tension_yy', [], 'integral'),
                         DerivedValueSpec('N_xy_integral', f'{_MEMBRANE}_tension_xy', [], 'integral'),

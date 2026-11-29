@@ -1,6 +1,6 @@
 """Ready-made example models ('New from template'): the built-in ones plus those definition modules register;
 every template validates without errors."""
-from .schema import TemplateEntry, get_registry
+from .schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, TemplateEntry, get_registry
 from .spec import (OUTER_FACES, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                    MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec)
 
@@ -24,7 +24,7 @@ def _dielectric_cylinder():
             FeatureSpec('transmitted_flux', 'flux_monitor', ['flux_line'],
                         {'wavelength_start': 400e-9, 'wavelength_stop': 800e-9, 'n_wavelengths': 41})])],
         meshes=[MeshSpec(mode='uniform', dx=20e-9)],
-        study=StudySpec(type='time_dependent', settings={'duration': 150e-15, 'output_interval': 2.5e-15}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 150e-15, 'output_interval': 2.5e-15}))
 
 
 def _gold_nanodisk():
@@ -47,7 +47,7 @@ def _gold_nanodisk():
             FeatureSpec('near_field', 'dft_monitor', ['near_field_box'], dict(spectral)),
             FeatureSpec('far_field', 'far_field', ['far_field_box'], dict(spectral, n_angles=360))])],
         meshes=[MeshSpec(mode='uniform', dx=2e-9)],
-        study=StudySpec(type='time_dependent', settings={'duration': 60e-15}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 60e-15}))
 
 
 def _joule_heating():
@@ -71,7 +71,7 @@ def _joule_heating():
         couplings=[CouplingSpec('joule', 'em_heat_joule', 'em', 'heat'),
                    CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', 'em')],
         meshes=[MeshSpec(mode='uniform', dx=10e-9)],
-        study=StudySpec(type='time_dependent', settings={'duration': 300e-15}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 300e-15}),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max'),
                         DerivedValueSpec('T_disk', 'T', ['disk'], 'mean'),
                         # heat Q = last window-averaged J.E power (em absorbed_power shows that window after a run)
@@ -94,7 +94,7 @@ def _transient_heat_sink():
             FeatureSpec('heat_sink', 'temperature', ['y_lo'], {'temperature': 293.15}),
             FeatureSpec('heater_temperature', 'temperature_probe', ['probe_point'])])],
         meshes=[MeshSpec(mode='uniform', dx=20e-6)],
-        study=StudySpec(type='time_dependent', settings={'duration': 0.05, 'output_interval': 0.01}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 0.05, 'output_interval': 0.01}),
         derived_values=[DerivedValueSpec('T_heater_max', 'T', ['heater'], 'max')])
 
 
@@ -112,7 +112,7 @@ def _nonlinear_conduction():
             FeatureSpec('heater', 'heat_source', ['core'], {'Q': 'Q0'}),
             FeatureSpec('walls', 'temperature', list(OUTER_FACES), {'temperature': 300.0})])],
         meshes=[MeshSpec(mode='uniform', dx=10e-6)],
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max'),
                         DerivedValueSpec('T_mean', 'T', [], 'mean')])
 

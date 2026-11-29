@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from ..core.constants import AXISYMMETRIC, AZIMUTHAL_ORDER_SETTING, FACES_3D, GEOMETRY_SETTING
+from ..core.constants import (AXISYMMETRIC, AZIMUTHAL_ORDER_SETTING, FACES_3D, GEOMETRY_SETTING, TENSOR_MESH,
+                              TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.fv_diffusion import BCSide
 from ..core.mirror import AXIS_UNFOLD_TYPES, MIRROR_SIGNS, mirror_faces
 from ..core.monitors import probe_result
@@ -18,8 +19,8 @@ from ..solvers.roles import SolverRole, resolved_precision
 from .expressions import TIME_NAMES, Expression, ExpressionError, evaluate_scalar, referenced_names
 from .geometry import (bounding_box, domain_object_rasterizer, domain_size_z, expand_entities, perimeter_weights,
                        point_z, preview_pixel_centers)
-from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, Issue, Param, feature_path,
-                     known_physics, resolve_values, state_field_names)
+from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Issue,
+                     Param, feature_path, known_physics, resolve_values, state_field_names)
 
 
 def evaluates_to(value, parameters, predicate):
@@ -345,7 +346,7 @@ def cg_iteration_issues(vctx, solver_values, path, all_cell_sink=False):
     (skipped with a volumetric sink on every cell, which bounds the condition number)."""
     max_iterations = (solver_values or {}).get('max_iterations')
     mesh = vctx.mesh
-    if not max_iterations or mesh is None or all_cell_sink or mesh.kind != 'tensor':   # triangles: no cell axes
+    if not max_iterations or mesh is None or all_cell_sink or mesh.kind != TENSOR_MESH:   # triangles: no cell axes
         return []
     longest_window_axis = max(mesh.window_axis_cells)
     cold_start_iterations = CG_ITERATIONS_PER_AXIS_CELL * longest_window_axis
@@ -378,8 +379,8 @@ CG_ELASTIC_3D_LINEAR_ROLE = SolverRole('spd', 'pcg', precisions=('single', 'doub
                                                         'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                        mixed_preconditioners=('jacobi', 'multigrid'),
                                        backend_defaults={'gpu': ('pcg', {'precision': 'mixed'})},
-                                       grid_defaults={'tetrahedra': ('sparse_direct', {})},
-                                       auto_back_ends={'tetrahedra': 'cudss_mixed'})
+                                       grid_defaults={TETRAHEDRON_MESH: ('sparse_direct', {})},
+                                       auto_back_ends={TETRAHEDRON_MESH: 'cudss_mixed'})
 # ... of the DiffusionSystem types (heat, electric_currents, electrostatics, magnetostatics): an assembled scalar CSR,
 # so a pcg node may also run 'mixed' or the multigrid preconditioner (2D solid mechanics: block Jacobi only); Automatic
 # on the gpu backend: pcg with multigrid (with solver_defaults.precision 'mixed'
@@ -399,10 +400,11 @@ CG_DIFFUSION_LINEAR_ROLE = SolverRole('spd', 'pcg', default_settings={'precondit
                                       backend_defaults={'cpu': ('sparse_direct', {})},
                                       grid_defaults={'line': ('banded', {}),
                                                      'tensor_3d': ('pcg', {'preconditioner': 'multigrid'}),
-                                                     'triangles': ('sparse_direct', {}),
-                                                     'tetrahedra': ('sparse_direct', {})},
-                                      study_defaults={('time_dependent', 'tensor'): ('sparse_direct', {})},
-                                      auto_back_ends={'tensor': 'cudss', 'triangles': 'cudss', 'tetrahedra': 'cudss'})
+                                                     TRIANGLE_MESH: ('sparse_direct', {}),
+                                                     TETRAHEDRON_MESH: ('sparse_direct', {})},
+                                      study_defaults={(TIME_DEPENDENT_STUDY, TENSOR_MESH): ('sparse_direct', {})},
+                                      auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss',
+                                                      TETRAHEDRON_MESH: 'cudss'})
 
 
 def _linear_dtype_name(solvers) -> str:
@@ -594,7 +596,7 @@ def _direct_diffusion_size_issues(vctx, path, back_end='scipy_splu', components=
 MAGNETIC_AC_DIRECT_BACK_ENDS = ('auto', 'scipy_splu', 'cudss') + HOST_DIRECT_DOUBLE_BACK_ENDS
 MAGNETIC_AC_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                      setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
-                                     auto_back_ends={'triangles': 'cudss'})
+                                     auto_back_ends={TRIANGLE_MESH: 'cudss'})
 # ... of em_fdfd_ez / _hz: also a line_block node (Automatic stays sparse_direct) and the
 # opt-in cuDSS back ends (tensor: LDL^T of the symmetrised D A, plan reused across wavelengths and material changes;
 # triangles: LDL^T of the FEM pencil; physics/em sub file FDFD) and the host direct ones (the same LDL^T on the host);
@@ -603,14 +605,14 @@ MAGNETIC_AC_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('do
 FDFD_DIRECT_BACK_ENDS = ('auto', 'scipy_splu', 'cusolver_qr', 'cudss', 'cudss_mixed') + HOST_DIRECT_BACK_ENDS
 FDFD_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double', 'mixed'), opt_in_types=('line_block',),
                               setting_choices={'back_end': FDFD_DIRECT_BACK_ENDS},
-                              auto_back_ends={'tensor': 'cudss', 'triangles': 'cudss'})
+                              auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'})
 # ... of drift_diffusion, em_fdfd_bor and em_fdfd_conical: the same back ends, double only (cuDSS: drift_diffusion a
 # real LU of every Newton Jacobian, BOR an LDL^T of its complex symmetric operator, conical of D A; plan reused while
 # the pattern holds; physics/semiconductor and physics/em sub files); back_end 'auto' = cudss on the gpu backend (B1a;
 # BOR / conical drive on tensor meshes only, drift_diffusion also on triangles)
 CUDSS_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                setting_choices={'back_end': FDFD_DIRECT_BACK_ENDS},
-                               auto_back_ends={'tensor': 'cudss', 'triangles': 'cudss'})
+                               auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'})
 # ... of em_fdfd_nonlinear: the FDFD back ends, but no auto_back_ends: 'auto' stays host SuperLU (each channel keeps
 # its factor, recycled by GMRES across picard Kerr / carrier sweeps; ~1e4-unknown strips: a SuperLU solve ~0.2 ms beats
 # cuDSS's per-solve overhead and ~15 ms plan per channel). cudss / cudss_mixed are opt-in for large grids (a device
@@ -1113,7 +1115,7 @@ def _apply_inward_flux_elements(ctx, solver, feature_spec, value, selection):
     """Triangle / tetrahedron-mesh inward flux: Neumann on the window faces, an edge / face source on the object
     outlines / interfaces (both re-set per step for a value of t)."""
     handle = []   # the outline condition, made at the first value
-    tetrahedra = ctx.domain.grid_kind == 'tetrahedra'
+    tetrahedra = ctx.domain.grid_kind == TETRAHEDRON_MESH
 
     def set_inward_flux(inward_flux):
         for face in selection.outer_faces:
@@ -1198,7 +1200,7 @@ def make_point_probe(quantity, unit):
             if len(selection.objects) != 1:
                 raise ValueError(f"{quantity} probe '{feature_spec.name}' needs exactly one point object, "
                                  f"got {len(selection.objects)}")
-            if ctx.domain.grid_kind == 'tetrahedra':
+            if ctx.domain.grid_kind == TETRAHEDRON_MESH:
                 return solver.add_probe_at(ctx.point_position(selection.objects[0]))
             return solver.add_probe_node(ctx.point_node(selection.objects[0]))
         cells = point_cells(ctx, feature_spec, selection)
@@ -1386,12 +1388,12 @@ def mesh_kind_of(vctx, physics_spec):
 
 def on_triangles(vctx, physics_spec) -> bool:
     """True when the physics runs on a MeshSpec kind 'triangles' (False for an unknown mesh name)."""
-    return mesh_kind_of(vctx, physics_spec) == 'triangles'
+    return mesh_kind_of(vctx, physics_spec) == TRIANGLE_MESH
 
 
 def on_tetrahedra(vctx, physics_spec) -> bool:
     """True when the physics runs on a MeshSpec kind 'tetrahedra' (False for an unknown mesh name)."""
-    return mesh_kind_of(vctx, physics_spec) == 'tetrahedra'
+    return mesh_kind_of(vctx, physics_spec) == TETRAHEDRON_MESH
 
 
 # ---- 'azimuthal_order' setting of the axisymmetric DiffusionSystem types (symmetry 2.14; heat, potential) ----

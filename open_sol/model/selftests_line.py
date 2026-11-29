@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ..core.constants import EPS0
-from .schema import SelfTestCase, SelfTestVariant
+from .schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from .selftest_helpers import cell_edges, solver_role, worst_error
 from .spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                    PhysicsSpec, StudySpec)
@@ -55,7 +55,7 @@ def _specs(kind):
             FeatureSpec('source', 'heat_source', ['all'], {'Q': _POWER_DENSITY}),
             FeatureSpec('sink', 'temperature', ['x_hi'], {'temperature': _T_FACE})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('source_power', 'heat_Q_ext', [], 'integral'),
                         DerivedValueSpec('core_volume', '1', ['core'], 'integral')])
     radius_min = 0.0 if kind == 'cartesian' else _SHELL_INNER
@@ -69,7 +69,7 @@ def _specs(kind):
             FeatureSpec('inner', 'voltage', ['x_lo'], {'voltage': _VOLTAGE}),
             FeatureSpec('outer', 'voltage', ['x_hi'], {'voltage': 0.0})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
     return {_HEAT: heat, _CAPACITOR: capacitor}
 
 

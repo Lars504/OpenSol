@@ -7,8 +7,8 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from ..core.constants import FACES, FACES_3D
 from .expressions import (ExpressionError, compile_expression, is_identifier, is_reserved_name,
                           rename_in_expression, reserved_name_message)
-from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, known_physics, output_field_names, scalar_output_names,
-                     state_field_names)
+from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, TIME_DEPENDENT_STUDY, known_physics, output_field_names,
+                     scalar_output_names, state_field_names)
 
 # version 2 adds DomainSpec.size_z and the geometry z params (3D); version 1 files load unchanged (read as version 2)
 SPEC_VERSION = 2
@@ -306,7 +306,7 @@ class SweepSpec:
 class StudySpec:
     """settings = values of the StudyType params; stored_fields 'physics.component' ([] -> every output field);
     stored_cuts: 3D cut planes [axis, position] snapshots store besides the mid-height z cut."""
-    type: str = 'time_dependent'
+    type: str = TIME_DEPENDENT_STUDY
     settings: dict = field(default_factory=dict)
     stored_fields: list = field(default_factory=list)
     sweep: SweepSpec | None = None

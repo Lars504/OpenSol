@@ -241,6 +241,7 @@ def explicit_step_estimate(context, label, dt_limit, launches, write_fraction=0.
     solve); counter = its own step counter (default: the runner ticks)."""
     memory = context.memory
     steady = float(memory.gpu_steady) if memory is not None else 0.0
+    # 'frequency_domain' = model.schema.FREQUENCY_DOMAIN_STUDY, spelled out: this module imports no package module
     run = float(memory.gpu_run) if memory is not None and context.study.type == 'frequency_domain' else 0.0
     launches = int(launches)
     if not numba or numba_items is None or memory is None:

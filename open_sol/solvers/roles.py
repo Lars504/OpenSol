@@ -15,7 +15,9 @@ PRECISIONS = {'single': 'single precision', 'double': 'double precision', 'mixed
               'half_storage': 'half-precision storage'}
 # a 'line' (1D model, one cell across: symmetry 2.20) and a 'tensor_3d' (a 3D model's
 # tensor mesh: its own kind only so that grid_defaults can differ from 2D) are tensor meshes, so solvers and physics
-# declaring 'tensor' fit them too (solver_misfit); 'triangles' / 'tetrahedra' = a MeshSpec of that kind (FEM)
+# declaring 'tensor' fit them too (solver_misfit); 'triangles' / 'tetrahedra' = a MeshSpec of that kind (FEM). The
+# mesh kinds are spelled out (= core.constants TENSOR_MESH / TRIANGLE_MESH / TETRAHEDRON_MESH): roles imports no
+# package module
 GRID_KINDS = {'tensor': 'rectilinear (uniform or graded) mesh', 'line': '1D line of cells (a 1D model)',
               'tensor_3d': '3D rectilinear (uniform or graded) mesh',
               'triangles': 'triangle (finite element) mesh', 'tetrahedra': 'tetrahedron (finite element) mesh'}

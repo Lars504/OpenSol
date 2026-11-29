@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..core.constants import C0, FACES
+from ..core.constants import C0, FACES, TENSOR_MESH
 from ..core.mesh import has_uniform_spacing
 from ..core.renderer import primary_field_info
 from .common import (color_limits, edges_from_centers, length_unit, normalised_db, probe_spectrum, safe_ratio,
@@ -660,7 +660,7 @@ class Visualizer:
 
     def _frame(self):
         domain = self.domain
-        if getattr(domain, 'dimensions', 2) != 2 or getattr(domain, 'grid_kind', 'tensor') != 'tensor':
+        if getattr(domain, 'dimensions', 2) != 2 or getattr(domain, 'grid_kind', TENSOR_MESH) != TENSOR_MESH:
             raise NotImplementedError('the Visualizer draws 2D tensor-grid Simulations only; plot 3D or triangle / '
                                       'tetrahedron fields from Session / Results FieldData (plot_field_array)')
         extent = tuple(float(value) for value in domain.physical_extent())

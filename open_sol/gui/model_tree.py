@@ -5,6 +5,7 @@ from functools import partial
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core.constants import TENSOR_MESH
 from ..materials import REGISTRY as MATERIAL_LIBRARY
 from ..model.geometry import GEOMETRY_KINDS, consumed_objects
 from ..model.schema import (FEATURE_CATEGORIES, ISSUE_LEVELS, MESH_KINDS, MESH_PARAMS, PHYSICS_GROUPS, SOLVER_ROLES,
@@ -844,7 +845,7 @@ class ModelTree(QtWidgets.QTreeWidget):
             action.setIcon(mesh_swatch_icon(mesh_color(spec, mesh.name)))
         mesh_menu.addSeparator()
         self._add_action(mesh_menu, 'New mesh for this physics',
-                         partial(self.document.add_mesh, 'tensor', physics_name),
+                         partial(self.document.add_mesh, TENSOR_MESH, physics_name),
                          tooltip='Add an automatic mesh sized for this physics alone and move the physics onto it.',
                          label=f'New mesh for {physics_name}')
 

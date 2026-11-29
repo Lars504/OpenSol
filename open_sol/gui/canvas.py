@@ -10,7 +10,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
-from ..core.constants import FACES
+from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.domain import containing_cell
 from ..core.mesh import has_uniform_spacing
 from ..model.expressions import error_message
@@ -1029,7 +1029,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             model.mesh = mesh
             # a polar / spherical mesh has logical (r, angle) cells, a triangle mesh none: no rectilinear cell frame
             # (snapping, readout)
-            model.cells = (_CellFrame.from_estimate(mesh) if mesh.kind == 'tensor' and mesh.domain_map is None
+            model.cells = (_CellFrame.from_estimate(mesh) if mesh.kind == TENSOR_MESH and mesh.domain_map is None
                            else None)
         self._evaluate_layers(model, spec, parameters)
         cut = None
@@ -1496,9 +1496,9 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
 
     def _draw_pml(self, model):
         """Grey PML ring of the shown plane from the mesh estimate; returns legend lines."""
-        if model.mesh is not None and model.mesh.kind == 'triangles':
+        if model.mesh is not None and model.mesh.kind == TRIANGLE_MESH:
             return self._draw_triangle_ring(model)
-        if model.mesh is not None and model.mesh.kind == 'tetrahedra':
+        if model.mesh is not None and model.mesh.kind == TETRAHEDRON_MESH:
             return self._draw_tetrahedra_shell(model)
         cells = model.cells
         if cells is None or (model.view != 'xy' and cells.z_edges is None):
@@ -1940,12 +1940,12 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         the tensor cells of the results' last mesh refinement level (set_results_meshes), else the document's current
         mesh estimate; one legend line."""
         drawing = self._mesh_store.built_drawing(model.mesh_name) if self._mesh_store is not None else None
-        if drawing is not None and drawing.kind == 'tetrahedra':
+        if drawing is not None and drawing.kind == TETRAHEDRON_MESH:
             return self._draw_tetrahedron_cut(model, drawing)[:1]
         if drawing is not None:
             return self._draw_triangle_lines(model, drawing)[:1]
         adapted = self._results_meshes.get(model.mesh_name)
-        if adapted is not None and adapted.kind == 'tensor':
+        if adapted is not None and adapted.kind == TENSOR_MESH:
             cells = _CellFrame.from_estimate(adapted) if adapted.domain_map is None else None
             lines = self._draw_mesh(replace(model, mesh=adapted, cells=cells))[:1]
             return [f'{html.escape(self._results_level_text.capitalize())}: {line}' for line in lines]
@@ -1955,9 +1955,9 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         """Grid lines of the shown plane over the full grid (PML included; side views: the graded z cells) and the
         window outline; triangle meshes: the built / previewed triangles (else the estimate); legend lines."""
         cells, mesh = model.cells, model.mesh
-        if mesh is not None and mesh.kind == 'triangles':
+        if mesh is not None and mesh.kind == TRIANGLE_MESH:
             return self._draw_triangle_mesh(model)
-        if mesh is not None and mesh.kind == 'tetrahedra':
+        if mesh is not None and mesh.kind == TETRAHEDRON_MESH:
             return self._draw_tetrahedron_mesh(model)
         if mesh is not None and model.domain_map is not None:
             return self._draw_mapped_mesh(model)
@@ -2076,9 +2076,9 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         plane_extent = model.plane_extent() if model.size_x is not None else None
         stretched = model.view != 'xy' and self._stretch_z
         ring_extent = None   # element meshes: the absorbing ring's / shell's outer edge
-        if not field_mode and model.mesh is not None and model.mesh.kind == 'triangles':
+        if not field_mode and model.mesh is not None and model.mesh.kind == TRIANGLE_MESH:
             ring_extent = tuple(model.mesh.extent)
-        elif not field_mode and model.mesh is not None and model.mesh.kind == 'tetrahedra':
+        elif not field_mode and model.mesh is not None and model.mesh.kind == TETRAHEDRON_MESH:
             ring_extent = self._tetrahedra_plane_extent(model)
         plane_key = (model.view, plane_extent, model.scale, stretched)
         pml_cells = tuple(sorted(model.mesh.npml_sides.items())) if model.mesh is not None else None

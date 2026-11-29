@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..core.backend import array_module, sparse_module, to_host
-from ..core.constants import DTYPE
+from ..core.constants import DTYPE, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.fv_diffusion import BCSide
 from ..core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
                                     combine, host_real_lu_bytes)
@@ -830,7 +830,7 @@ class FEMDiffusionPhysicsBase(FEMDiffusionPhysicsCommon):
 
     def _init_fem(self, domain, order, linear_solver, axisymmetric, label, unknown_name, anchor_text, remedy_text,
                   require_anchors=True) -> None:
-        if getattr(domain, 'grid_kind', 'tensor') != 'triangles':
+        if getattr(domain, 'grid_kind', TENSOR_MESH) != TRIANGLE_MESH:
             raise ValueError(f'{label()}: the finite-element solver needs a triangle mesh (fem.domain.TriangleDomain)')
         self.domain = domain
         self.xp = domain.xp
@@ -885,7 +885,7 @@ def lagrange_entries_per_dof(mesh, order) -> float:
     nodes, edges, elements = int(mesh.n_nodes), int(mesh.n_edges), int(mesh.n_elements)
     if int(order) == 1:
         return (nodes + 2 * edges) / max(nodes, 1)
-    if getattr(mesh, 'kind', '') == 'tetrahedra':   # Euler V - E + F - T = 1 when the estimate has no faces
+    if getattr(mesh, 'kind', '') == TETRAHEDRON_MESH:   # Euler V - E + F - T = 1 when the estimate has no faces
         faces = int(getattr(mesh, 'n_faces', 0)) or edges + elements - nodes + 1
         return (nodes + 7 * edges + 12 * faces + 6 * elements) / max(nodes + edges, 1)
     return (nodes + 7 * edges + 12 * elements) / max(nodes + edges, 1)
@@ -1064,7 +1064,7 @@ def fem_time_system(mesh, order) -> tuple:
     return n_dofs, lagrange_entries_per_dof(mesh, order)
 
 
-_LOCAL_DOFS = {('triangles', 1): 3, ('triangles', 2): 6, ('tetrahedra', 1): 4, ('tetrahedra', 2): 10}
+_LOCAL_DOFS = {(TRIANGLE_MESH, 1): 3, (TRIANGLE_MESH, 2): 6, (TETRAHEDRON_MESH, 1): 4, (TETRAHEDRON_MESH, 2): 10}
 _SOLVE_ELEMENT_BYTES = 32         # per element: source transfers to float64, their sum, T upload and T0 add
 _SOLVE_LOCAL_BYTES = 64           # per element dof: P0 load (cached integrals x source, bincount) and centroid gather
 _SOLVE_UNKNOWN_BYTES = 48         # per unknown: load copy, rhs gather - lift, solution scatter
@@ -1078,7 +1078,8 @@ def fem_solve_host_ops(mesh, order, transient) -> tuple:
     from ..core.time_estimate import HostStream, PythonCalls, Transfer   # lazy: estimates are CPU work of the model
     unknowns, entries = fem_time_system(mesh, order)
     elements = float(mesh.n_elements)
-    local = _LOCAL_DOFS[('tetrahedra' if getattr(mesh, 'kind', '') == 'tetrahedra' else 'triangles', int(order))]
+    kind = TETRAHEDRON_MESH if getattr(mesh, 'kind', '') == TETRAHEDRON_MESH else TRIANGLE_MESH
+    local = _LOCAL_DOFS[(kind, int(order))]
     stream = elements * (_SOLVE_ELEMENT_BYTES + _SOLVE_LOCAL_BYTES * local) + _SOLVE_UNKNOWN_BYTES * unknowns
     if transient:   # C/dt u_old: one host CSR product (8 B value + 4 B index per entry, vector read and written)
         stream += unknowns * (12.0 * entries + 16.0)

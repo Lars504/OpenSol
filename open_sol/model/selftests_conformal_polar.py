@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .schema import SelfTestCase
+from .schema import STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import failed_count_result, with_exact_cg
 from .selftests_conformal_cuts import _FAR_CELLS, _RING_TOLERANCE_CELLS, _WALL_RING_CELLS, profile_band_errors
 from .spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -124,7 +124,7 @@ def _polar_heat_spec(kind):
             FeatureSpec('cold', 'fixed_temperature_domain', ['shell'], {'temperature': _T_OUTER}), edge])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu', conformal_boundaries=True),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _polar_heat_specs():
@@ -195,7 +195,7 @@ def _sphere_spec():
             FeatureSpec('ground', 'terminal', ['shell'], {'voltage': 0.0})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu', conformal_boundaries=True),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _sphere_error(results):

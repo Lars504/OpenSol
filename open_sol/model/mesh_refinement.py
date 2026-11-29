@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from .geometry import GEOMETRY_KINDS, axis_parallel_faces, domain_map, domain_size, domain_size_z
 from .meshing import (MESH_ESTIMATE_ERRORS, UNIFORM_AUTO_DIVISORS, _auto_sizes, _axis_plans, _explicit_refinements,
                       _features_requiring_uniform_mesh, estimate_mesh, mesh_values)
@@ -44,8 +45,8 @@ def frozen_mesh_spec(spec, mesh_spec, parameters, registry, shapes):
         mode, refinements = ('uniform', []) if auto.rule == 'uniform_flow' else ('nonuniform',
                                                                                   auto.refinements + refinements)
     axes = []   # tensor meshes, builtin and swept tetrahedra (meshing.graded_window_edges) grade by them
-    graded_builtin = mesh['kind'] == 'tetrahedra' and (mesh['mesher'] == 'builtin' or mesh['sweep_axis'] == 'z')
-    if mode != 'uniform' and (mesh['kind'] == 'tensor' or graded_builtin):
+    graded_builtin = mesh['kind'] == TETRAHEDRON_MESH and (mesh['mesher'] == 'builtin' or mesh['sweep_axis'] == 'z')
+    if mode != 'uniform' and (mesh['kind'] == TENSOR_MESH or graded_builtin):
         size_x, size_y = domain_size(spec, parameters)
         size_z = domain_size_z(spec, parameters)
         lengths = {'x': size_x, 'y': size_y} if size_z is None else {'x': size_x, 'y': size_y, 'z': size_z}
@@ -90,7 +91,7 @@ def adaptive_mesh_spec(spec, frozen, estimate, parts, growth, anisotropic, param
     estimate.n_cells, turned into axis bands at about half the local width (BAND_MARGIN_CELLS on each side); None
     when no cell has a positive indicator. Triangles: adaptive_triangle_spec (parts = eta^2 per element of
     triangle_mesh, the built fem TriangleMesh). ValueError in 3D or for a mesh that must stay uniform."""
-    if frozen.kind == 'triangles':
+    if frozen.kind == TRIANGLE_MESH:
         if triangle_mesh is None:
             raise ValueError(f"mesh '{frozen.name}': adaptive refinement of a triangle mesh needs the built mesh")
         return adaptive_triangle_spec(spec, frozen, triangle_mesh, parts, element_order, growth, parameters, registry,
@@ -329,7 +330,7 @@ def with_bands(mesh_spec, bands):
 
 def window_cells(estimate) -> int:
     """Cells of an estimate inside the physical window (padding excluded); triangles: the elements."""
-    if estimate.kind != 'tensor':
+    if estimate.kind != TENSOR_MESH:
         return int(estimate.n_cells)
     return int(math.prod(estimate.window_axis_cells))
 

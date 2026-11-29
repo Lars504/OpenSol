@@ -3,7 +3,8 @@ round trip; never saved) and the recipes on a synthetic profile (pricing, count 
 post-run time_check warnings, every template estimated without a failing recipe)."""
 import math
 
-from .schema import SelfTestCase
+from ..core.constants import TRIANGLE_MESH
+from .schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import DomainSpec, GeometrySpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec, SweepSpec
 
@@ -159,7 +160,7 @@ def _check_quick_profile(results_by_name):
     add('dict_round_trip', profile_from_dict(json.loads(json.dumps(profile.as_dict()))) == profile)
     add('profile_text', profile.key in profile_text(profile), profile_text(profile))
 
-    spec = _spec('heat', StudySpec(type='stationary'))
+    spec = _spec('heat', StudySpec(type=STATIONARY_STUDY))
     spec.solver_defaults.backend = 'cpu'
     estimate, message = estimate_time(spec, {}, get_registry(), profile=profile)
     add('heat_priced', estimate is not None and not estimate.not_estimated and _priced_well(estimate)
@@ -198,7 +199,7 @@ def _check_recipes(results_by_name):
     _time_check_checks(add, te)
     _cudss_2d_checks(add, te, profile)
 
-    heat = _spec('heat', StudySpec(type='stationary'))
+    heat = _spec('heat', StudySpec(type=STATIONARY_STUDY))
     estimate, message = estimate_time(heat, {}, registry, profile=profile)
     add('heat_stationary', estimate is not None and not estimate.not_estimated and _priced_well(estimate)
         and any(item.label.startswith("physics 'p'") for item in estimate.items),
@@ -234,7 +235,7 @@ def _check_recipes(results_by_name):
         and math.isclose(sweep_overheads['output'].seconds_guess, single['output'].seconds_guess, rel_tol=_PRICE_RTOL),
         {name: [te.item_text(item) for item in part.items] for name, part in single.items()})
 
-    fdtd = _spec('em_fdtd_ez', StudySpec(type='time_dependent', settings={'duration': _DURATION}))
+    fdtd = _spec('em_fdtd_ez', StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
     estimate, message = estimate_time(fdtd, {}, registry, profile=profile)
     steps = [item for item in (estimate.items if estimate is not None else ()) if item.unit == 'step']
     expected_steps = round(_DURATION / estimate.dt_limit) if estimate is not None else None
@@ -289,11 +290,11 @@ def _time_check_checks(add, te):
 
 def _triangle_spec(mirror=False, mesher='builtin'):
     """Stationary heat on a 4 x 4 um triangle mesh (h 0.5 um) with a rectangle 'core' of width w centred in x."""
-    spec = _spec('heat', StudySpec(type='stationary'))
+    spec = _spec('heat', StudySpec(type=STATIONARY_STUDY))
     spec.parameters = [ParameterSpec('w', 1e-6), ParameterSpec('power', 1.0)]
     spec.geometry = [GeometrySpec('core', 'rectangle', {'x0': '2e-6 - w/2', 'y0': 1e-6, 'x1': '2e-6 + w/2',
                                                         'y1': 3e-6})]
-    spec.meshes = [MeshSpec(kind='triangles', mode='uniform', dx=_TRIANGLE_H, mirror_x=mirror, mesher=mesher)]
+    spec.meshes = [MeshSpec(kind=TRIANGLE_MESH, mode='uniform', dx=_TRIANGLE_H, mirror_x=mirror, mesher=mesher)]
     return spec
 
 
@@ -356,7 +357,7 @@ def _check_build_estimate(results_by_name):
     _, shaped_mesher = build_items(shaped, 'triangle mesher')
     add('geometry_sweep_meshes_each', len(shaped_mesher) == 3, [item.label for item in shaped_mesher])
     key = meshing.element_mesh_key(meshing.estimate_mesh(base, parameters, registry).sizing,
-                                   meshing.element_window_size(base, parameters, 'triangles'),
+                                   meshing.element_window_size(base, parameters, TRIANGLE_MESH),
                                    resolve_geometry(base, parameters))
     _, kept_mesher = build_items(free, 'triangle mesher', per_run=True, kept_mesh_keys={mesh_name: key})
     _, stale_mesher = build_items(free, 'triangle mesher', per_run=True, kept_mesh_keys={mesh_name: 'another mesh'})

@@ -5,6 +5,7 @@ import copy
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from ..core.constants import TENSOR_MESH
 from ..model.expressions import evaluate_parameters, error_message
 from ..model.meshing import MESH_ESTIMATE_ERRORS, estimate_mesh
 from ..model.spec import ModelSpec
@@ -146,8 +147,8 @@ class ConvergenceTabMixin:
         try:
             kind = spec.mesh_by_name(mesh_name).kind
         except KeyError:
-            kind = 'tensor'
-        return 'Cells' if kind == 'tensor' else 'Elements'
+            kind = TENSOR_MESH
+        return 'Cells' if kind == TENSOR_MESH else 'Elements'
 
     def _adapted_mesh_estimates(self, report, last_level):
         """({mesh name: estimate}, level text) of the refined meshes the results were computed on when they are not

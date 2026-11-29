@@ -1,6 +1,7 @@
 """SolverType definitions ('pcg', 'line_block', 'sparse_direct', 'banded', 'arpack_shift_invert', 'block_eigen',
 'explicit_kernels') and register(registry). Imports no cupy at module level; get_registry() imports it after
 model.study, before the physics definitions."""
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import Issue, Param, solver_backend
 from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, explicit_kernels, host_direct, line_block,
                multigrid, pcg, sparse_direct)
@@ -191,7 +192,7 @@ PCG = SolverType(
                 'pcg node and assign it (physics solvers {"linear": "<node name>"}).',
     summary='Iterative solver for diffusion and elasticity problems: fast and memory-light on large meshes.',
     operators=('spd',), backends=('gpu', 'cpu'), precisions=('double', 'single', 'mixed'),
-    grids=('tensor', 'triangles', 'tetrahedra'),
+    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),
     create=_create_pcg, validate=_validate_pcg, memory_estimate=_empty_memory_estimate, time_estimate=pcg.time_estimate)
 
 LINE_BLOCK_PARAMS = (
@@ -233,7 +234,7 @@ LINE_BLOCK = SolverType(
             '(axisymmetric) wave models and for elongated 2D frequency-domain light models. On the CPU backend the '
             'automatic solver is faster.',
     operators=('spd', 'complex_symmetric', 'general'), backends=('gpu', 'cpu'), precisions=('mixed', 'double'),
-    grids=('tensor',), create=_create_line_block, memory_estimate=_empty_memory_estimate,
+    grids=(TENSOR_MESH,), create=_create_line_block, memory_estimate=_empty_memory_estimate,
     time_estimate=line_block.time_estimate)
 
 _SPARSE_DIRECT_LABELS = {'auto': 'Automatic', 'scipy_splu': 'Direct solver on the processor',
@@ -354,7 +355,8 @@ SPARSE_DIRECT = SolverType(
     summary='Exact solver for wave, semiconductor and frequency-sweep problems: robust, memory grows quickly with the '
             'mesh.',
     operators=('spd', 'complex_symmetric', 'general'), backends=('gpu', 'cpu'), precisions=('double',),
-    grids=('tensor', 'triangles', 'tetrahedra'), create=_create_sparse_direct, validate=_validate_sparse_direct,
+    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH), create=_create_sparse_direct,
+    validate=_validate_sparse_direct,
     memory_estimate=_empty_memory_estimate, backend_misfit=sparse_direct.backend_misfit,
     time_estimate=direct_estimates.time_estimate,
     opt_in_settings={'back_end': sparse_direct.CUDSS_BACK_ENDS + host_direct.HOST_DIRECT_BACK_ENDS},
@@ -489,7 +491,7 @@ ARPACK_SHIFT_INVERT = SolverType(
                 "Lanczos on K^-1 M at 0 without a factor, each K^-1 one PCG solve of its 'linear' solver.",
     summary='Finds the modes or resonances closest to a target value.',
     operators=('spd', 'complex_symmetric', 'general'), backends=('gpu', 'cpu'), precisions=('double',),
-    grids=('tensor', 'triangles', 'tetrahedra'), create=_create_arpack, validate=_validate_arpack,
+    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH), create=_create_arpack, validate=_validate_arpack,
     memory_estimate=_empty_memory_estimate, backend_misfit=arpack_shift_invert.backend_misfit,
     time_estimate=arpack_shift_invert.time_estimate, unavailable_choices=_arpack_unavailable)
 
@@ -553,7 +555,7 @@ BLOCK_EIGEN = SolverType(
                 "(tensor) meshes, eigenfrequency study (the lowest modes; arpack_shift_invert's Lanczos there runs "
                 'one inner PCG solve per step). Both backends.',
     summary='Finds the lowest vibration modes without a factorisation: fast and memory-light on large 3D meshes.',
-    operators=('spd',), backends=('gpu', 'cpu'), precisions=block_eigen.PRECISIONS, grids=('tensor',),
+    operators=('spd',), backends=('gpu', 'cpu'), precisions=block_eigen.PRECISIONS, grids=(TENSOR_MESH,),
     create=_create_block_eigen, memory_estimate=_empty_memory_estimate, time_estimate=block_eigen.time_estimate)
 
 
@@ -592,7 +594,7 @@ EXPLICIT_KERNELS = SolverType(
     summary='Time stepping on the graphics card (or the processor for small 2D light models), in single or double '
             'precision or with half-precision field storage.',
     operators=('spd', 'complex_symmetric', 'general'), backends=('gpu', 'cpu'),
-    precisions=explicit_kernels.PRECISIONS, grids=('tensor',), create=_create_explicit_kernels,
+    precisions=explicit_kernels.PRECISIONS, grids=(TENSOR_MESH,), create=_create_explicit_kernels,
     memory_estimate=_empty_memory_estimate, backend_misfit=explicit_kernels.backend_misfit,
     time_estimate=explicit_kernels.time_estimate)
 

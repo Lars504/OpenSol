@@ -6,7 +6,7 @@ import numbers
 import types
 from dataclasses import MISSING, asdict, fields, is_dataclass
 
-from ..core.constants import FACE_LABELS
+from ..core.constants import FACE_LABELS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import primary_field_info
 from ..materials import REGISTRY as MATERIAL_LIBRARY
 from ..materials.crystal_tensors import CRYSTALS
@@ -1922,7 +1922,7 @@ def _mesh_section(physics_types):
     uniform_features = [f'{physics_type.name}.{feature.name}' for physics_type in physics_types
                         for feature in physics_type.features if feature.requires_uniform_mesh]
     on_triangles, on_tetrahedra = ([physics_type.name for physics_type in physics_types if kind in physics_type.grids]
-                                   for kind in ('triangles', 'tetrahedra'))
+                                   for kind in (TRIANGLE_MESH, TETRAHEDRON_MESH))
     return {
         'about': 'ModelSpec.meshes sets the cell sizes, one MeshSpec per mesh; each physics runs on one '
                  '(PhysicsSpec.mesh, "" = the first). check.json reports the resulting grids (cells, dx range, dt, '
@@ -2457,7 +2457,7 @@ def _feature_blocks(physics_name, entry, shared):
     facts = [f"Category {entry['category']}", f'selection {_selection_text(entry)}']
     if entry['requires_uniform_mesh']:
         facts.append('requires a uniform mesh (see mesh)')
-    if entry['grids'] != ['tensor']:
+    if entry['grids'] != [TENSOR_MESH]:
         facts.append(f"mesh kinds {_names_text(entry['grids'])}")
     if entry['precisions']:
         facts.append(f"stepper precisions {_names_text(entry['precisions'])} only (see solvers)")

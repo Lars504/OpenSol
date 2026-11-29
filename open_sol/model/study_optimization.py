@@ -4,12 +4,12 @@ import time
 
 import numpy as np
 
-from .schema import Issue, Param, StudyType
+from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType
 from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver
 from .study import (_LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
                     _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress)
 
-STUDY_NAME = 'optimization'
+STUDY_NAME = OPTIMIZATION_STUDY
 _DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (also em_eme's)
 _OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / physics.eme.definition feature type
 _EVALUATIONS_PER_ITERATION = 5             # L-BFGS-B maxfun = this x max_iterations (line-search trials included)

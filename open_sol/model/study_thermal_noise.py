@@ -5,13 +5,13 @@ import math
 import time
 
 from .definition_helpers import study_frequencies
-from .schema import Param, StudyType
+from .schema import STATIONARY_STUDY, THERMAL_NOISE_STUDY, Param, StudyType
 from .solver_hooks import ModeSolver, ThermalNoiseSolver
 from .study import (_MODE_STAGE, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _frequency_range_issues, _physics_text,
                     _refuse_stepping_background, _scipy_issues, _solve_mode_snapshots)
 
-STUDY_NAME = 'thermal_noise'
+STUDY_NAME = THERMAL_NOISE_STUDY
 _NOISE_STAGE = 'Noise spectra'
 
 
@@ -141,7 +141,7 @@ def register(registry):
         summary='Computes the spectrum of temperature-fluctuation (thermorefractive) noise seen by light in a '
                 'waveguide cross-section, for example light scattered into a guided mode. The waveguide modes are '
                 'solved first.',
-        description=_DESCRIPTION, params=_THERMAL_NOISE_PARAMS, background_study='stationary',
+        description=_DESCRIPTION, params=_THERMAL_NOISE_PARAMS, background_study=STATIONARY_STUDY,
         run=_run_thermal_noise, validate=_validate_thermal_noise,
         feedback_alternative='the thermal noise study feeds no solution back into other physics',
         solver_protocols=(ThermalNoiseSolver, ModeSolver)))

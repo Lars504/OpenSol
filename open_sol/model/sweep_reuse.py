@@ -3,12 +3,13 @@ the ParameterFollower that re-sets a following feature value, physics setting or
 per sweep value."""
 import dataclasses
 
+from ..core.constants import TETRAHEDRON_MESH
 from .expressions import COORDINATE_NAMES, ExpressionError, evaluate_scalar, referenced_names
 from .geometry import GEOMETRY_KINDS
-from .schema import TIME_DEPENDENT_STUDY, known_physics, state_field_names
+from .schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, known_physics, state_field_names
 from .solver_hooks import RerunSolver
 
-REUSE_REFUSED_STUDIES = (TIME_DEPENDENT_STUDY, 'optimization')   # their run state is no rerun of a kept build
+REUSE_REFUSED_STUDIES = (TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY)   # their run state is no rerun of a kept build
 # Param kinds whose values are numbers / expressions (the others hold names or choices)
 _EXPRESSION_KINDS = frozenset({'float', 'int', 'float_list', 'points', 'table', 'expression'})
 # keys of free-form spec dicts (meshes, domain, material entries) that hold names or choices, never expressions
@@ -154,7 +155,7 @@ def _material_follows(spec, registry, name, names, state_names) -> bool:
     backgrounds and subpixel averages are taken from the build's permittivity)."""
     if not names.isdisjoint(state_names):
         return False   # a DynamicMaterialUpdate writes it
-    if spec.is_3d and any(mesh_spec.kind != 'tetrahedra' for mesh_spec in spec.meshes):
+    if spec.is_3d and any(mesh_spec.kind != TETRAHEDRON_MESH for mesh_spec in spec.meshes):
         return False   # 3D tensor materials are painted per z-slab run: no region mask is kept
     for _, physics_type in known_physics(spec, registry):
         for param in physics_type.material_properties:

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
 from ..core.metric import ring_angle
 from ..materials import REGISTRY as MATERIAL_LIBRARY, crystal_entries
@@ -33,19 +34,17 @@ from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
                       plain_roles_text, size_points_problem)
 from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
-                     GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, SOURCE_FREE_DERIVED_OPERATIONS,
-                     INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES, FREE_MESH_KINDS, MESH_KIND_DEFAULTS,
-                     MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS,
-                     GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES,
-                     PRECISIONS, SELECTION_KINDS, SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS,
-                     SOLVER_ROLES, Issue, ValidationContext, check_value,
-                     conformal_boundaries_physics, coupling_role_text, coupling_type_accepts, coupling_writes,
-                     default_precision_ignored, effective_coupling_every, with_default_precision, with_node_precision,
-                     feature_precision_misfit, fill_defaults, get_registry, memory_check_level,
-                     output_field_names, param_visible, restricted_feature_precisions, short_repr, solver_backend,
-                     solver_grid, solver_misfit,
-                     state_field_names,
-                     subpixel_smoothing_physics, valid_every)
+                     GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICS_STUDY,
+                     SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
+                     FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS,
+                     GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
+                     SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES,
+                     THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
+                     coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
+                     effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
+                     fill_defaults, get_registry, memory_check_level, output_field_names, param_visible,
+                     restricted_feature_precisions, short_repr, solver_backend, solver_grid, solver_misfit,
+                     state_field_names, subpixel_smoothing_physics, valid_every)
 from .spec import OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
 from .symmetry_check import symmetry_issues
 from .triangle_meshing import mirror_mismatch
@@ -60,7 +59,7 @@ _ENTITY_KIND_TEXT = {'domain': "a domain object or 'all'", 'boundary': 'an outer
 _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'point': point_entities,
                     'line': line_entities, 'interface': interface_entities}   # selection kind -> entity listing
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
-_ONE_MESH_STUDIES = ('thermal_noise', 'optomechanics', 'nonlinear_frequency_domain')
+_ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY, NONLINEAR_STUDY)
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
 
 
@@ -712,7 +711,7 @@ class _Validator:
         """The tensor estimate of vctx.mesh (the default mesh, or the current physics' inside on_mesh) the coverage
         checks rasterise on; None without one (failed estimate, a triangle mesh)."""
         mesh = self.vctx.mesh
-        return mesh if mesh is not None and mesh.kind == 'tensor' else None
+        return mesh if mesh is not None and mesh.kind == TENSOR_MESH else None
 
     def _check_object_cells(self, path, entities):
         """Warn at path for each selected domain object that contains no window cell centre of the mesh estimate."""
@@ -1117,11 +1116,11 @@ class _Validator:
         if mesh_spec.dx is None and mesh_spec.mode != 'auto':
             self.error(path, f"the cell size (dx) is required in mode {mesh_spec.mode} (empty only in auto mode, where "
                              'the automatic rule alone then sizes the cells)')
-        triangles = mesh_spec.kind == 'triangles'
+        triangles = mesh_spec.kind == TRIANGLE_MESH
         element_kind = mesh_spec.kind if mesh_spec.kind in FREE_MESH_KINDS else None
         # builtin tetrahedra are graded by the tensor planner (meshing.graded_window_edges): tensor refinement rules
         # (swept prism layers too, along z: meshing.swept_meshing refuses dx_x / dx_y unlike dx)
-        sized_kind = None if mesh_spec.kind == 'tetrahedra' and (mesh_spec.mesher == 'builtin'
+        sized_kind = None if mesh_spec.kind == TETRAHEDRON_MESH and (mesh_spec.mesher == 'builtin'
                                                                  or mesh_spec.sweep_axis == 'z') else element_kind
         if mesh_spec.refinements:
             if mesh_spec.mode == 'uniform':
@@ -1132,7 +1131,7 @@ class _Validator:
         if mesh_spec.axes and mesh_spec.mode == 'uniform' and sized_kind is None:   # meshing checks axis entries
             self.info(path, 'mesh axes options are ignored in uniform mode (used in nonuniform and auto modes)')
         if mesh_spec.size_points:
-            problem = size_points_problem(mesh_spec.size_points, 3 if mesh_spec.kind == 'tetrahedra' else 2)
+            problem = size_points_problem(mesh_spec.size_points, 3 if mesh_spec.kind == TETRAHEDRON_MESH else 2)
             if element_kind is None:
                 self.error(path, 'size_points apply to triangle ([x, y, h]) and tetrahedron ([x, y, z, h]) meshes '
                                  f'only (adaptive refinement writes them on triangles); remove them for kind '
@@ -1143,11 +1142,11 @@ class _Validator:
         if mirrors and not triangles:
             self.error(path, f"{' / '.join(mirrors)} apply to triangle meshes only; set them false for kind "
                              f'{mesh_spec.kind}')
-        if mesh_spec.sweep_axis not in ('none', None) and mesh_spec.kind != 'tetrahedra':
+        if mesh_spec.sweep_axis not in ('none', None) and mesh_spec.kind != TETRAHEDRON_MESH:
             self.error(path, f"sweep_axis applies to tetrahedron meshes only; set it to 'none' for kind "
                              f'{mesh_spec.kind}')
         if mesh_spec.face_sizes:
-            if mesh_spec.kind != 'tetrahedra':
+            if mesh_spec.kind != TETRAHEDRON_MESH:
                 self.error(path, f'face_sizes apply to tetrahedron meshes only; remove them for kind {mesh_spec.kind} '
                                  '(use refinements)')
             else:
@@ -1155,7 +1154,7 @@ class _Validator:
                     self._check_face_size(path, index, face_size)
         if triangles:
             self._check_triangle_mesh(path, mesh_spec)
-        elif mesh_spec.kind == 'tetrahedra':
+        elif mesh_spec.kind == TETRAHEDRON_MESH:
             self._check_tetrahedron_mesh(path, mesh_spec)
         if not used:
             self.warning(path, 'no physics uses this mesh, so it is not built: assign it to a physics (physics mesh) '
@@ -1171,7 +1170,7 @@ class _Validator:
         if mesh.note:   # meshing: why the grid differs from the requested mode
             self.info(path, mesh.note)
         self._check_element_floor(path, mesh_spec, mesh)
-        if (mesh.kind == 'tetrahedra' and mesh.sizing.mesher == 'builtin' and not mesh.sizing.sweep_axis
+        if (mesh.kind == TETRAHEDRON_MESH and mesh.sizing.mesher == 'builtin' and not mesh.sizing.sweep_axis
                 and mesh.sizing.edge_sizes):
             self.warning(path, f"mesher 'builtin' ignores the edge sizes the physics ask for along "
                                f"{', '.join(repr(name) for name in sorted(mesh.sizing.edge_sizes))} (e.g. electrode "
@@ -1179,7 +1178,7 @@ class _Validator:
         for axis in mesh.custom_axes:   # custom edges / segments are not graded by max_ratio
             axis_spec = next(entry for entry in mesh_spec.axes if entry.axis == axis)
             raw_limit = next(value for value in (axis_spec.max_ratio, mesh_spec.max_ratio,
-                                                 MESH_KIND_DEFAULTS['tensor']['max_ratio']) if value is not None)
+                                                 MESH_KIND_DEFAULTS[TENSOR_MESH]['max_ratio']) if value is not None)
             limit, _ = self._scalar(raw_limit)
             ratio = largest_adjacent_ratio(mesh, axis)
             if limit is not None and ratio > limit * (1.0 + 1e-6):
@@ -1201,7 +1200,7 @@ class _Validator:
         if mesh.kind not in FREE_MESH_KINDS:
             return
         sizing = mesh.sizing
-        if mesh.kind == 'tetrahedra' and sizing.mesher == 'builtin' and not sizing.sweep_axis:
+        if mesh.kind == TETRAHEDRON_MESH and sizing.mesher == 'builtin' and not sizing.sweep_axis:
             return
         sizes = dict(sizing.object_sizes)
         for name, size in sizing.surface_sizes.items():
@@ -1222,7 +1221,7 @@ class _Validator:
     def _check_triangle_mesh(self, path, mesh_spec):
         """Kind 'triangles': a 2D Cartesian model, no tensor-only options (axes error, outer grading warning), the
         gmsh program when chosen; subpixel smoothing / conformal boundaries do not apply (info)."""
-        self._check_element_mesh_space(path, 'triangles', 2)
+        self._check_element_mesh_space(path, TRIANGLE_MESH, 2)
         if mesh_spec.axes:
             self.error(path, 'mesh axes options apply to tensor meshes only; remove them for triangles')
         outer = [name for name in ('outer_dx', 'outer_ratio') if getattr(mesh_spec, name) is not None]
@@ -1230,7 +1229,7 @@ class _Validator:
             self.warning(path, f"{' / '.join(outer)} grade tensor meshes only and are ignored on triangles (the "
                                'element sizes grow by max_ratio up to dx)')
         self._check_gmsh_found(path, mesh_spec, '')
-        self._model_wide_flags_info(path, 'triangles', 'the elements follow material boundaries and curved walls')
+        self._model_wide_flags_info(path, TRIANGLE_MESH, 'the elements follow material boundaries and curved walls')
         sizes = self.vctx.domain_size
         if sizes is None or self.spec.dimensions != 2:
             return
@@ -1250,7 +1249,7 @@ class _Validator:
         """Kind 'tetrahedra': a 3D Cartesian model; gmsh: no tensor-only options (axes error, outer grading warning)
         and the gmsh program; builtin (tensor-graded bricks): no size_points, an info; subpixel smoothing / conformal
         boundaries do not apply (info)."""
-        self._check_element_mesh_space(path, 'tetrahedra', 3)
+        self._check_element_mesh_space(path, TETRAHEDRON_MESH, 3)
         swept = mesh_spec.sweep_axis == 'z'   # prism layers: meshing refuses their other rules
         builtin = mesh_spec.mesher == 'builtin' and not swept
         if swept:
@@ -1271,18 +1270,18 @@ class _Validator:
                             'sizes, face_sizes, per-axis options; then flat object faces are element faces, else '
                             'equal cubes); curved objects are tagged per element (a staircase; h_min unused); mesher '
                             "'gmsh' follows spheres and cylinders")
-        self._model_wide_flags_info(path, 'tetrahedra', 'gmsh elements follow spheres, boxes and cylinders')
+        self._model_wide_flags_info(path, TETRAHEDRON_MESH, 'gmsh elements follow spheres, boxes and cylinders')
 
     def _check_element_mesh_space(self, path, kind, dimensions):
         """Error unless the model is a dimensions-D Cartesian one (kind 'triangles' 2D / 'tetrahedra' 3D), naming the
         kind that fits."""
         if self.spec.dimensions == dimensions and self.spec.domain.coordinates == 'cartesian':
             return
-        fitting = {2: 'triangles', 3: 'tetrahedra'}.get(self.spec.dimensions, 'tensor')
-        noun = 'triangle' if kind == 'triangles' else 'tetrahedron'
+        fitting = {2: TRIANGLE_MESH, 3: TETRAHEDRON_MESH}.get(self.spec.dimensions, TENSOR_MESH)
+        noun = 'triangle' if kind == TRIANGLE_MESH else 'tetrahedron'
         self.error(path, f'{noun} meshes need a {dimensions}D Cartesian domain (this model: {self.spec.dimensions}D, '
                          f"coordinates '{self.spec.domain.coordinates}'); use kind "
-                         f"{fitting if fitting != kind else 'tensor'}")
+                         f"{fitting if fitting != kind else TENSOR_MESH}")
 
     def _check_gmsh_found(self, path, mesh_spec, builtin_note) -> bool:
         """Error (True) when mesher 'gmsh' is chosen and the gmsh program is not found; builtin_note follows the
@@ -1430,7 +1429,7 @@ class _Validator:
         """RefinementSpec.where 'edges' / 'surface': gmsh tetrahedra only (error); a warning when gmsh gets nothing to
         size (no domain object, primitives without a gmsh solid, spheres for 'edges')."""
         place = refinement.where
-        if element_kind != 'tetrahedra':   # _check_mesh passes None for tensor meshes and builtin tetrahedra
+        if element_kind != TETRAHEDRON_MESH:   # _check_mesh passes None for tensor meshes and builtin tetrahedra
             self.error(path, f"{label}: where '{place}' applies to tetrahedron meshes with mesher 'gmsh' only (a size "
                              "field along the object's edges / at its surface); use 'inside'")
             return

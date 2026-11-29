@@ -7,7 +7,8 @@ import tempfile
 
 import numpy as np
 
-from .schema import FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, SelfTestCase
+from ..core.constants import TETRAHEDRON_MESH
+from .schema import FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from .selftest_helpers import relative_error
 from .spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                    PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
@@ -73,7 +74,7 @@ def _string_sweep_specs():
                                  features=[FeatureSpec('ends', 'fixed', ['x_lo', 'x_hi']),
                                            FeatureSpec('load', 'body_force', ['all'],
                                                        {'f_x': 0.0, 'f_y': 0.0, 'f_z': 'q0'})])],
-            meshes=[MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=size_y, mesher='builtin')],
+            meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=size_y, mesher='builtin')],
             solver_defaults=SolverDefaultsSpec(backend='cpu'),
             derived_values=[DerivedValueSpec('u_z_mean', 'u_z', [], 'mean'),
                             DerivedValueSpec('u_z_max', 'u_z', [], 'max')],
@@ -262,7 +263,7 @@ def _check_reuse_blockers(_results_by_name):
         'x-dependent load': (set_body_force('q0*x/1e-6'), {('feature', 'solid', 'load')}),
         'unrelated parameter': (lambda spec: spec.materials[0].properties.__setitem__(
             'youngs_modulus', '250e9*q_unrelated'), set()),
-        'time_dependent study': (lambda spec: setattr(spec.study, 'type', 'time_dependent'), {('study',)}),
+        'time_dependent study': (lambda spec: setattr(spec.study, 'type', TIME_DEPENDENT_STUDY), {('study',)}),
     }
     failed = []
     for name, (change, expected) in cases.items():

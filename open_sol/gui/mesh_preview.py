@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from PySide6 import QtCore
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import ledger_time_text
 from ..model.geometry import resolve_geometry
 from ..model.meshing import built_mesh_counts, element_mesh_key, element_window_size, kept_element_mesh_counts
@@ -18,7 +19,7 @@ AUTO_PREVIEW_MAX_ELEMENTS = 200_000   # the mesh view meshes triangle estimates 
 AUTO_PREVIEW_MAX_TETRAHEDRA = 50_000  # ... tetrahedron estimates (gmsh -3 is slower)
 _AUTO_PREVIEW_DELAY_MS = 400          # quiet time after the last edit before an automatic preview starts
 _KEPT_PREVIEWS = 3                    # previews kept per mesh name (the model's and a few sweep values': host data)
-_ELEMENT_NAMES = {'triangles': 'triangles', 'tetrahedra': 'tetrahedra'}
+_ELEMENT_NAMES = {TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
 
 
 @dataclass(frozen=True, eq=False)
@@ -29,12 +30,12 @@ class MeshDrawing:
     lines: object               # viz.common.TriangleMeshLines (triangles) | TetrahedronMeshData (tetrahedra)
     source: str                 # 'built' (the worker session's mesh) | 'preview' (the mesh form's Build mesh)
     seconds: float | None = None   # mesher wall time of a preview
-    kind: str = 'triangles'
+    kind: str = TRIANGLE_MESH
     counts: dict | None = None  # meshing.built_mesh_counts (the document's memory estimate uses them)
 
 
 def _mesh_data(mesh, kind):
-    return tetrahedron_mesh_data(mesh) if kind == 'tetrahedra' else triangle_mesh_lines(mesh)
+    return tetrahedron_mesh_data(mesh) if kind == TETRAHEDRON_MESH else triangle_mesh_lines(mesh)
 
 
 def _built_mesh_drawings(session) -> dict:
@@ -44,12 +45,12 @@ def _built_mesh_drawings(session) -> dict:
 
     drawings, shapes = {}, None
     for name, domain in session.domains.items():
-        kind = getattr(domain, 'grid_kind', 'tensor')
+        kind = getattr(domain, 'grid_kind', TENSOR_MESH)
         if kind not in FREE_MESH_KINDS:
             continue
         if shapes is None:
             shapes = resolve_geometry(session.spec, session.parameters)
-        sizing = (tetrahedron_sizing if kind == 'tetrahedra' else triangle_sizing)(
+        sizing = (tetrahedron_sizing if kind == TETRAHEDRON_MESH else triangle_sizing)(
             session.spec, session.spec.mesh_by_name(name), session.parameters, session.registry, shapes)
         size = element_window_size(session.spec, session.parameters, kind)
         drawings[name] = (element_mesh_key(sizing, size, shapes), kind, _mesh_data(domain.mesh, kind),
@@ -198,7 +199,7 @@ class ElementMeshStore(QtCore.QObject):
         estimate = self._source(estimates).mesh_estimate(mesh_name)[0]
         if estimate is None or estimate.kind not in FREE_MESH_KINDS or self.failure(mesh_name, estimates):
             return False
-        limit = AUTO_PREVIEW_MAX_TETRAHEDRA if estimate.kind == 'tetrahedra' else AUTO_PREVIEW_MAX_ELEMENTS
+        limit = AUTO_PREVIEW_MAX_TETRAHEDRA if estimate.kind == TETRAHEDRON_MESH else AUTO_PREVIEW_MAX_ELEMENTS
         if estimate.n_elements > limit:
             return False
         self._auto_requests[mesh_name] = estimates   # the last asked-for inputs of each mesh

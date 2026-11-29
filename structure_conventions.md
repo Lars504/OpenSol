@@ -104,8 +104,12 @@ first bring the background physics (those without the study's hook) to a station
 ## 2. General gotchas
 
 - Shared names come from their constants, never string literals in code: study names `model.schema.*_STUDY`, mesh
-  kinds `schema.MESH_KINDS` / `core.constants.FREE_MESH_KINDS`, faces `FACES` / `FACES_3D`, mirror signs
-  `core.mirror.MIRROR_SIGNS` (physics / feature type names stay literals).
+  kinds `core.constants.TENSOR_MESH / TRIANGLE_MESH / TETRAHEDRON_MESH` (tuples `schema.MESH_KINDS` /
+  `core.constants.FREE_MESH_KINDS`), faces `FACES` / `FACES_3D`, mirror signs `core.mirror.MIRROR_SIGNS`. A mesh-kind
+  or study-name literal is never written out in code (comparisons, defaults, dict keys, `grids=` tuples, StudySpec
+  types, selftests too); only modules kept free of package imports (`solvers.roles`, `core.time_estimate`, the
+  solver profiler's `problems.py`) spell them. Text (messages, help, comments) and physics / feature type names stay
+  literals.
 
 ### Arrays, coordinates
 - Per-cell state: float32 (`DTYPE`) arrays of the run backend (`domain.xp`: cupy on 'gpu', numpy on 'cpu'; code
@@ -163,14 +167,14 @@ first bring the background physics (those without the study's hook) to a station
   feature-result callbacks) act on its own mesh (`Session` docstring): a result callback never assumes the first mesh.
   Per-kind behaviour lives in `session.access` (`model/field_access*.py`) and `ctx.masks` (`model/build_masks.py`): a
   new mesh kind or window map is a new subclass of each, never a `grid_kind` branch in Session or BuildContext.
-- Element meshes (`core.constants.FREE_MESH_KINDS`: 'triangles', 'tetrahedra' (3D Cartesian only); code testing "not
-  tensor" tests membership there, never == 'triangles'; model sub file "Triangle meshes" / "Tetrahedron meshes", fem
-  sub file): a `TriangleDomain` / `TetrahedronDomain` has a per-element MaterialGrid and no tensor accessors (3D code
-  branches on `domain.grid_kind` before physical_window / cell_centers / object_box_mask); boundary selections are
+- Element meshes (`core.constants.FREE_MESH_KINDS`: TRIANGLE_MESH, TETRAHEDRON_MESH (3D Cartesian only); code testing
+  "not tensor" tests membership there, never == TRIANGLE_MESH; model sub file "Triangle meshes" / "Tetrahedron meshes",
+  fem sub file): a `TriangleDomain` / `TetrahedronDomain` has a per-element MaterialGrid and no tensor accessors (3D
+  code branches on `domain.grid_kind` before physical_window / cell_centers / object_box_mask); boundary selections are
   faces (`ctx.boundary_faces`), points are located (`ctx.point_position`), never nodes. A physics there keeps every
-  state() array and source slot per element ((n_elements,): centroid values / element means), `field_dofs(name)`
-  their P0 DofMap, so state-dependent materials, same-mesh couplings and contributor buffers see per-element arrays;
-  its create branches on `ctx.domain.grid_kind` (the type keeps its name) and its renderer feeds the Session through
+  state() array and source slot per element ((n_elements,): centroid values / element means), `field_dofs(name)` their
+  P0 DofMap, so state-dependent materials, same-mesh couplings and contributor buffers see per-element arrays; its
+  create branches on `ctx.domain.grid_kind` (the type keeps its name) and its renderer feeds the Session through
   `fem_field(component)`.
 - MeshSpec.sweep_axis 'z' (swept prism layers, model sub file) is neither the Kuhn split nor gmsh 3D: code branching
   on `sizing.mesher` checks `sizing.sweep_axis` first.

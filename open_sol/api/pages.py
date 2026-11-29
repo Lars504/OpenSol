@@ -5,6 +5,7 @@ import warnings
 
 import numpy as np
 
+from ..core.constants import TETRAHEDRON_MESH
 from ..core.mirror import AXIS_UNFOLD_TYPES, field_parity, field_plane_signs, image_sign, mirror_faces, unfold_faces
 from ..core.wavelengths import wavelength_label
 from ..model.definition_helpers import is_axisymmetric
@@ -571,7 +572,7 @@ class ResultsPages:
         size (its sample lattice is finer than the elements)."""
         volume = self.session.volume(component, physics=physics)
         record = next(record for record in self.session.mesh_records() if physics in record['physics'])
-        min_step = 0.5 * float(record['dx_min']) if record['kind'] == 'tetrahedra' else None
+        min_step = 0.5 * float(record['dx_min']) if record['kind'] == TETRAHEDRON_MESH else None
         return reduced_volume(ViewerVolume(values=volume.values, centres=volume.centres), n_frames, min_step)
 
     def _page_mirror_faces(self, physics):

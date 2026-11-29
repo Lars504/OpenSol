@@ -13,7 +13,7 @@ from functools import partial
 import numpy as np
 
 from ..core import host_memory
-from ..core.constants import C0, FACES, FACES_3D, FREE_MESH_KINDS, Z_FACES
+from ..core.constants import C0, FACES, FACES_3D, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH, Z_FACES
 from ..core.domain import Domain, containing_cell
 from ..core.domain3d import Domain3D
 from ..core.grid import DEFAULT_COURANT_FACTOR, courant_time_step, edges_from_widths, uniform_cell_count
@@ -105,7 +105,7 @@ class MeshEstimate:
     # angle - angle_min [rad]; dx_min / dx_max physical lengths, dt None); None on a Cartesian grid
     domain_map: object = None
     name: str = 'mesh'                    # the MeshSpec it describes
-    kind: str = 'tensor'
+    kind: str = TENSOR_MESH
     auto_rule: str = ''                   # auto mode: 'wavelength', 'physics' (physics-controlled) or 'uniform_flow'
     auto_dx: float | None = None          # auto mode: the base cell size its rule chose [m]
     auto_refinements: tuple = ()          # auto mode: (object, size [m]) its rule refines, finer than auto_dx
@@ -188,7 +188,7 @@ class TriangleMeshEstimate:
     dx_max: float
     extent: tuple                 # (x0, x1, y0, y1) [m] of the meshed region, absorbing ring included
     note: str = ''
-    kind: str = 'triangles'
+    kind: str = TRIANGLE_MESH
     dt: float | None = None
     nz: int = 1
     dz_cells: None = None
@@ -242,7 +242,7 @@ class TetrahedronMeshEstimate(TriangleMeshEstimate):
     meshed box, PML shell included; material_elements = estimated elements each spec material paints (the builder's
     paint order on centres clamped into the window), e.g. a solid's share of the dofs."""
     n_faces: int = 0
-    kind: str = 'tetrahedra'
+    kind: str = TETRAHEDRON_MESH
     npml_sides: dict = field(default_factory=lambda: {face: 0 for face in FACES_3D})
 
 
@@ -323,9 +323,9 @@ def estimate_mesh(spec, parameters, registry=None, mesh=None, shapes=None):
     mesh_spec = spec.mesh_by_name(default_mesh_name(spec) if mesh is None else mesh)
     shapes = resolve_geometry(spec, parameters, errors={}) if shapes is None else shapes
     kind = mesh_values(mesh_spec, parameters)['kind']
-    if kind == 'triangles':
+    if kind == TRIANGLE_MESH:
         return _triangle_estimate(spec, mesh_spec, parameters, registry, shapes)
-    if kind == 'tetrahedra':
+    if kind == TETRAHEDRON_MESH:
         return _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes)
     plan = _plan(spec, parameters, registry, shapes, mesh_spec)
     if plan.mapped_widths is not None:
@@ -538,7 +538,7 @@ def element_mesh_key(sizing, size, shapes) -> str:
 def element_window_size(spec, parameters, kind) -> tuple:
     """(size_x, size_y(, size_z)) [m] of the window an element mesh of `kind` covers."""
     size = tuple(domain_size(spec, parameters))
-    return size + (domain_size_z(spec, parameters),) if kind == 'tetrahedra' else size
+    return size + (domain_size_z(spec, parameters),) if kind == TETRAHEDRON_MESH else size
 
 
 def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log=None):
@@ -549,7 +549,7 @@ def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log
     mesh_spec = spec.mesh_by_name(default_mesh_name(spec) if mesh is None else mesh)
     shapes = resolve_geometry(spec, parameters) if shapes is None else shapes
     kind = mesh_values(mesh_spec, parameters)['kind']
-    if kind == 'tetrahedra':
+    if kind == TETRAHEDRON_MESH:
         from .tetrahedral_meshing import tetrahedralize
         mesher = partial(tetrahedralize, log=log)
         sizing = tetrahedron_sizing(spec, mesh_spec, parameters, registry, shapes)
@@ -594,16 +594,16 @@ def with_built_counts(estimate, counts):
 def has_estimated_counts(estimate) -> bool:
     """True for an element mesh estimate whose counts are still size-based; tensor estimates and the builtin
     tetrahedra (grid boxes split into 6) are exact."""
-    kind = getattr(estimate, 'kind', 'tensor')
+    kind = getattr(estimate, 'kind', TENSOR_MESH)
     if kind not in FREE_MESH_KINDS or estimate.counts_built:
         return False
-    return not (kind == 'tetrahedra' and estimate.sizing.mesher == 'builtin' and not estimate.sizing.sweep_axis)
+    return not (kind == TETRAHEDRON_MESH and estimate.sizing.mesher == 'builtin' and not estimate.sizing.sweep_axis)
 
 
 def awaits_built_mesh(estimate) -> bool:
     """True for an element mesh estimate not yet counted on its built mesh: size-based counts, or exact builtin
     tetrahedra counts still without the built mesh's factor count (MeshEstimate.dissection)."""
-    return getattr(estimate, 'kind', 'tensor') in FREE_MESH_KINDS and not estimate.counts_built
+    return getattr(estimate, 'kind', TENSOR_MESH) in FREE_MESH_KINDS and not estimate.counts_built
 
 
 def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None, log=None) -> dict:
@@ -633,7 +633,7 @@ def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh
         if reused and log is not None:
             log('info', f"mesh '{mesh_spec.name}': reused the {element_grid.n_elements:,} {kind} made earlier from "
                         'the same mesh settings and geometry (not meshed again)')
-        if kind == 'triangles':
+        if kind == TRIANGLE_MESH:
             from ..fem.domain import TriangleDomain
             return TriangleDomain(element_grid)
         from ..fem.domain3d import TetrahedronDomain
@@ -1401,7 +1401,7 @@ def triangle_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) -> 
         model_text = f'{spec.dimensions}D' if spec.dimensions != 2 else window_map.grid_text
         raise ValueError(f"mesh '{mesh_spec.name}': triangle meshes need a 2D Cartesian domain (this model: "
                          f"{model_text}); use kind 'tensor'{' or tetrahedra' if spec.dimensions == 3 else ''}")
-    return _element_sizing(TriangleSizing, FACES, 'triangles', spec, mesh_spec, parameters, registry, shapes)
+    return _element_sizing(TriangleSizing, FACES, TRIANGLE_MESH, spec, mesh_spec, parameters, registry, shapes)
 
 
 def tetrahedron_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) -> TetrahedronSizing:
@@ -1414,7 +1414,7 @@ def tetrahedron_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) 
         raise ValueError(f"mesh '{mesh_spec.name}': tetrahedron meshes need a 3D Cartesian domain (this model: "
                          f"{spec.dimensions}D, coordinates '{spec.domain.coordinates}'); use kind 'tensor'"
                          f"{' or triangles' if spec.dimensions == 2 else ''}")
-    return _element_sizing(TetrahedronSizing, FACES_3D, 'tetrahedra', spec, mesh_spec, parameters, registry, shapes)
+    return _element_sizing(TetrahedronSizing, FACES_3D, TETRAHEDRON_MESH, spec, mesh_spec, parameters, registry, shapes)
 
 
 def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters, registry, shapes):
@@ -2410,7 +2410,7 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
     view = _spec_with_physics(spec, on_mesh) if several else spec
     regions = _material_region_infos(view, shapes, mesh, present_types)
     parts = [_model_arrays_estimate(spec, registry, mesh, present_types, None if not several else names)]
-    if mesh.kind == 'tensor':   # subpixel smoothing and conformal boundaries are moot on triangles
+    if mesh.kind == TENSOR_MESH:   # subpixel smoothing and conformal boundaries are moot on triangles
         parts += [subpixel_memory_estimate(view, registry, shapes, mesh),
                   conformal_memory_estimate(view, registry, shapes, mesh)]
     for physics_spec in on_mesh:
@@ -2472,7 +2472,7 @@ def mesh_transfers(spec, registry, meshes) -> list:
         if source is None or target is None:
             continue
         kind = 'interpolate' if coupling_type.mesh_transfer == 'field' else coupling_type.value_kind
-        if source.kind == 'tensor' and target.kind == 'tensor':
+        if source.kind == TENSOR_MESH and target.kind == TENSOR_MESH:
             axes = ('x_edges', 'y_edges') if source.z_edges is None else ('x_edges', 'y_edges', 'z_edges')
             nnz, size = grid_transfer_estimate([getattr(source, axis) for axis in axes],
                                                [getattr(target, axis) for axis in axes], kind)
@@ -2496,7 +2496,7 @@ def _material_region_infos(spec, shapes, mesh, present_types):
             except (ValueError, TypeError):   # reported by validate
                 dispersion = []
             models = [pole.get('model') for pole in dispersion if isinstance(pole, dict)]
-        bounds = _selection_bounds(spec, material.selection, shapes, mesh) if mesh.kind == 'tensor' else ()
+        bounds = _selection_bounds(spec, material.selection, shapes, mesh) if mesh.kind == TENSOR_MESH else ()
         regions.append(MaterialRegionInfo(material.name, selection_cells(spec, material.selection, shapes, mesh),
                                           models.count('drude'), models.count('lorentz'), bounds))
     return tuple(regions)
@@ -2505,7 +2505,7 @@ def _material_region_infos(spec, shapes, mesh, present_types):
 def selection_cells(spec, entities, shapes, mesh):
     """Full-grid cells of the union bounding box of the selected objects (_selection_bounds; 0 when no object
     resolves); a triangle mesh: its elements times the box's share of the meshed area."""
-    if mesh.kind == 'tensor':
+    if mesh.kind == TENSOR_MESH:
         return _bounds_cells(_selection_bounds(spec, entities, shapes, mesh))
     try:
         expanded = expand_entities(spec, entities)

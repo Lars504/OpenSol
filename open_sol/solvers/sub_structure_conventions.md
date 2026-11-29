@@ -33,7 +33,9 @@ Root rules: structure_conventions.md "Solver roles".
 - Automatic = `SolverRole.automatic(backend, grid, study)` (all required; study None = without study_defaults). The
   grid is `schema.solver_grid(spec, physics_spec)`, also required by `solver_misfit`, so no caller judges a 1D line or
   an FEM mesh as 'tensor'. 'line' (1D) and 'tensor_3d' are tensor meshes a declared 'tensor' fits (test
-  `roles.TENSOR_GRID_KINDS`, never == 'tensor'); 'tensor_3d' exists only so grid_defaults can differ from 2D.
+  `roles.TENSOR_GRID_KINDS`, never == TENSOR_MESH); 'tensor_3d' exists only so grid_defaults can differ from 2D.
+  `solvers.roles` imports no package module (contract solver_roles_pure), so its GRID_KINDS / TENSOR_GRID_KINDS spell
+  the mesh kinds out: they must equal `core.constants.TENSOR_MESH / TRIANGLE_MESH / TETRAHEDRON_MESH`.
   grid_defaults win over backend_defaults, so a backend default (the solids' gpu pcg 'mixed') holds on tensor meshes
   only. Role data and the measurements behind each choice sit at the roles (shared ones in model.definition_helpers,
   solid_mechanics' own in physics.mechanics.definition), not here.
@@ -261,7 +263,7 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
 Layout, iteration, mixed phases, stall rules, the dense path and the callback contract: block_eigen.py header,
 `lowest`, `block_bytes`, `time_estimate`.
 - Opt-in only: SolverType `opt_in_roles=('eigen',)`, offered by `definition_helpers.eigen_role(block_eigen=True)`
-  (operator 'spd', precisions double / mixed); grids ('tensor',), so a triangle / tetrahedra physics misfits it. A new
+  (operator 'spd', precisions double / mixed); grids (TENSOR_MESH,), so a triangle / tetrahedra physics misfits it. A new
   consumer (today: grep `block_eigen=True`): such a role, a dispatch on `isinstance(eigen_solver, BlockEigenSolver)`
   where it calls the eigen runtime (`ElasticSystem3D.lowest_modes`), block callbacks of one launch each, exactly the
   eigenpairs it keeps (no EXTRA_EIGENVALUES margin), validation of what LOBPCG cannot do (interior targets, bands, zero

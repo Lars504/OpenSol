@@ -7,6 +7,7 @@ from dataclasses import dataclass, field as dataclass_field
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict
@@ -21,7 +22,7 @@ from .schema import FIELD_DERIVED_OPERATIONS, GLOBAL_DERIVED_OPERATION, output_f
 
 VOLUME_MAX_BYTES = 2 ** 30   # Session.volume default size guard of the host float32 values
 CANVAS_NATIVE_CELLS = 4_000_000   # canvas_field(): graded Cartesian planes up to this many cells come native
-ELEMENT_ACCESS = {'triangles': TriangleAccess, 'tetrahedra': TetrahedraAccess}   # grid kind -> FieldAccess class
+ELEMENT_ACCESS = {TRIANGLE_MESH: TriangleAccess, TETRAHEDRON_MESH: TetrahedraAccess}   # grid kind -> FieldAccess class
 
 
 @dataclass
@@ -269,7 +270,7 @@ class Session:
         """FieldAccess of this view's mesh (cached): by grid kind, a tensor window also by its DomainMap (1D line,
         polar / spherical, Cartesian)."""
         if self._access is None:
-            if self.domain.grid_kind != 'tensor':
+            if self.domain.grid_kind != TENSOR_MESH:
                 access_class = ELEMENT_ACCESS[self.domain.grid_kind]
             else:
                 access_class = (LineAccess if self.domain_map.line else MappedAccess if self.domain_map.mapped

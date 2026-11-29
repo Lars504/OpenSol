@@ -8,6 +8,7 @@ from dataclasses import fields
 
 from PySide6 import QtCore
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.renderer import primary_field_info
 from ..io.model_io import load_model, save_model
 from ..materials import REGISTRY as MATERIAL_LIBRARY
@@ -774,7 +775,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
                 solvers[role] = solver_name
         self.mutate('physics', assign, label=f'Set {physics_name} {role} solver')
 
-    def add_mesh(self, kind='tensor', physics=None) -> str:
+    def add_mesh(self, kind=TENSOR_MESH, physics=None) -> str:
         """Add a mesh of MeshSpec kind `kind` in automatic mode (the industry-standard physics-controlled default;
         tetrahedra: mesher gmsh when it is installed) and select it; with `physics` it is named '<physics>_mesh' and
         that physics moves onto it in the same edit ('New mesh for this physics')."""
@@ -785,7 +786,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
         if physics is not None:
             self.spec.physics_by_name(physics)   # KeyError for an unknown physics
         name = self._new_mesh_name('mesh', preferred=f'{physics}_mesh' if physics is not None else None)
-        mesher = 'gmsh' if kind == 'tetrahedra' and find_gmsh() is not None else 'builtin'
+        mesher = 'gmsh' if kind == TETRAHEDRON_MESH and find_gmsh() is not None else 'builtin'
 
         def add(spec):
             spec.meshes.append(MeshSpec(name=name, kind=kind, mode='auto', dx=None, mesher=mesher))   # the rule alone

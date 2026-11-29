@@ -2,6 +2,7 @@
 derived-curve errors against their tolerances, flags and the ranked report; api.selftest_examples runs the examples."""
 import math
 
+from ..core.constants import TENSOR_MESH
 from .analytic import parameters_with
 from .expressions import ExpressionError, evaluate_scalar
 from .schema import MESH_KIND_DEFAULTS
@@ -174,7 +175,7 @@ def _cell_size(mesh_spec, parameters):
         return evaluate_scalar(mesh_spec.dx, parameters)
     points = mesh_spec.points_per_wavelength
     if points is None:
-        points = MESH_KIND_DEFAULTS.get(mesh_spec.kind, MESH_KIND_DEFAULTS['tensor'])['points_per_wavelength']
+        points = MESH_KIND_DEFAULTS.get(mesh_spec.kind, MESH_KIND_DEFAULTS[TENSOR_MESH])['points_per_wavelength']
     return 1.0 / evaluate_scalar(points, parameters)
 
 
