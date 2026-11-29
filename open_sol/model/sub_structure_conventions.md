@@ -84,14 +84,15 @@ templates, describe. Current state, no changelog.
   selftest's. run_all_profilers loads the file alone (no open_sol import): no package import at its module level. The
   parsed-units store is keyed by the file's sha1, so an edit to the unit rules lives in this file or changes
   `_units_store_key`. `wall_times` feed the progress estimate: api.selftest / selftest_examples decide reuse for every
-  phase up front (`api._SelftestPlan`; --all plans the examples before the first case), so a new run path goes through
-  the plan's start / finish or the numbering and estimates drift.
+  phase up front (`api.selftest_runner._SelftestPlan`; --all plans the examples before the first case), so a new run
+  path goes through the plan's start / finish or the numbering and estimates drift.
 - Selftest subsets and reports: api `selftest(heavy=False | True | None)`; `--all` = both, then the examples once
   (each on its own backend; a 'gpu' one is `skipped_backend` without a usable GPU); named cases run whatever their
   flag; built-ins run in every unnamed subset, in a named run only when named. Files: `api.SELFTEST_REPORT_FILES`
   (`--all` writes light and heavy, split by case) and `selftest_report_analytic.json`; a run rewrites only its own,
-  through `api._write_report_keeping_timings` (the old status / wall_time per case go to `<stem>_prev.json`, one run
-  back), so run times compare across branches; a reused case keeps its old wall_time, so compare `--reset` runs.
+  through `selftest_runner._write_report_keeping_timings` (the old status / wall_time per case go to
+  `<stem>_prev.json`, one run back), so run times compare across branches; a reused case keeps its old wall_time, so
+  compare `--reset` runs.
 - CLI time split ('build / study / output / other'): 'other' = the check's Session reads plus per-run plumbing
   (release_session's `gc.collect()`, validation, estimates, run directory). A large 'other' on few runs is the check's
   reads, usually tetrahedron point location: check code sampling its own lattice per component re-pays it; read
@@ -100,7 +101,8 @@ templates, describe. Current state, no changelog.
   none left the variants still judge the case (record `variants_only`, report warning). A check({}) case using cupy
   declares ('gpu',); one comparing both backends itself declares ('cpu', 'gpu') and skips its gpu half by
   `gpu_available()`. A variant repeats only `SelfTestVariant.runs` when set (a cpu variant leaving out a 3D direct
-  solve): code repeating a variant's runs takes them from api `_variant_specs`, never `case.specs()` directly.
+  solve): code repeating a variant's runs takes them from `api.selftest_runner.variant_specs`, never `case.specs()`
+  directly.
 - Timing: a study of several runs (sweep values, refinement levels, parity sectors, estimation points) sums ticks /
   study_seconds and merges time_check through `study.summed_runs` (a new multi-run loop uses it too; `solvers` stays
   the last run's), and `run_study` sums builds into `build_seconds_total`, else the selftest split counts only the

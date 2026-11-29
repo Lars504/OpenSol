@@ -22,6 +22,7 @@ import cupy as cp                                          # noqa: E402
 from cupy.cuda import memory_hook                          # noqa: E402
 from nvmath.sparse.advanced import DirectSolver            # noqa: E402
 from open_sol import api                                   # noqa: E402
+from open_sol.api import selftest_runner                   # noqa: E402
 from open_sol.model import study as study_module           # noqa: E402
 from open_sol.model.builder import estimate_gap, estimate_verdict   # noqa: E402
 from open_sol.solvers import cudss_factor                  # noqa: E402
@@ -308,8 +309,9 @@ for _module in list(sys.modules.values()):
 
 
 # --- selftest run wrapper ---------------------------------------------------------------------------------------------
-original_selftest_run = api._selftest_run
-original_registered_case = api._registered_case
+# patched on the module that looks them up (module globals of api.selftest_runner; the api facade only re-exports)
+original_selftest_run = selftest_runner._selftest_run
+original_registered_case = selftest_runner._registered_case
 STARTED = {}
 
 
@@ -362,8 +364,8 @@ def registered_case(case, *args, **kwargs):
     return record
 
 
-api._selftest_run = selftest_run
-api._registered_case = registered_case
+selftest_runner._selftest_run = selftest_run
+selftest_runner._registered_case = registered_case
 
 
 # --- report -----------------------------------------------------------------------------------------------------------

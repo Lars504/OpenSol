@@ -710,7 +710,7 @@ class SelfTestVariant:
     # roles the precision applies to; () = every role whose resolved solver type has a 'precision' setting
     roles: tuple = ()
     # run names of specs() the variant repeats (e.g. a cpu variant leaving out a 3D direct solve the cpu cannot hold);
-    # () = every run; a name specs() lacks raises at the variant's run (api._variant_specs)
+    # () = every run; a name specs() lacks raises at the variant's run (api.selftest_runner.variant_specs)
     runs: tuple = ()
 
     def __post_init__(self):

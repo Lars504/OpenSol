@@ -506,8 +506,9 @@ def run_columns_table(run_parts, run_walls):
 def case_specs(case_name, runs=None, variant=None):
     """{run name: ModelSpec} of a registered selftest case (runs: only those names; variant: that SelfTestVariant's
     moved specs, as api.selftest runs them), each tagged with its SelftestOrigin (the solution check)."""
-    from open_sol import api
-    registry = api.get_registry()
+    from open_sol.api.selftest_runner import variant_specs
+    from open_sol.model.schema import get_registry
+    registry = get_registry()
     cases = {case.name: case for case in registry.selftests()}
     if case_name not in cases:
         raise KeyError(f'no selftest case {case_name!r}')
@@ -517,7 +518,7 @@ def case_specs(case_name, runs=None, variant=None):
         variants = {entry.name: entry for entry in case.variants}
         if variant not in variants:
             raise KeyError(f"case {case_name!r} has no variant {variant!r} (has: {', '.join(variants) or 'none'})")
-        specs = api._variant_specs(case, variants[variant], registry)   # its runs only (SelfTestVariant.runs)
+        specs = variant_specs(case, variants[variant], registry)   # its runs only (SelfTestVariant.runs)
     if runs:
         unknown = [name for name in runs if name not in specs]
         if unknown:
@@ -927,6 +928,8 @@ def solution_checks(profiled, save_arrays):
     repeat per (case, variant, --compare value), on Results read back from the run folders (api selftest record keys,
     'runs' {case run: profiled run}); runs with no SelftestOrigin get one 'unchecked' record."""
     from open_sol import api
+    from open_sol.api.selftest_runner import CHECK_KEYS, case_record, set_error, set_outcome
+    from open_sol.model.schema import get_registry
     groups, records, units = {}, [], set()
     own = [label for label, spec, _, _ in profiled if getattr(spec, ORIGIN_ATTRIBUTE, None) is None]
     if own:
@@ -937,12 +940,12 @@ def solution_checks(profiled, save_arrays):
         if origin is not None:
             groups.setdefault((origin.case, origin.variant, origin.setting), []).append(
                 (origin.run, label, run_dir, status))
-    cases = {case.name: case for case in api.get_registry().selftests()}
+    cases = {case.name: case for case in get_registry().selftests()}
     for (case_name, variant_name, setting), members in groups.items():
         case = cases[case_name]
         units |= _check_units(case)
         group = case_name + (f'/{variant_name}' if variant_name else '') + (f' {setting}' if setting else '')
-        record = {**api._case_record(case_name, case.label, ''), 'group': group, 'variant': variant_name,
+        record = {**case_record(case_name, case.label, ''), 'group': group, 'variant': variant_name,
                   'setting': setting, 'runs': {case_run: label for case_run, label, _, _ in members}}
         del record['description']
         names = [case_run for case_run, _, _, _ in members]
@@ -960,13 +963,13 @@ def solution_checks(profiled, save_arrays):
             try:
                 results_by_name = {case_run: api.Results.load(run_dir) for case_run, _, run_dir, _ in members}
                 outcome = case.check(results_by_name)
-                missing = [key for key in api._CHECK_KEYS if key not in outcome]
+                missing = [key for key in CHECK_KEYS if key not in outcome]
                 if missing:
                     raise ValueError(f"check() of '{case_name}' returned no {', '.join(missing)}")
                 tolerance = (float(outcome['tolerance']) if variant_name is None else
                              next(entry.tolerance for entry in case.variants if entry.name == variant_name))
-                api._set_outcome(record, outcome['measured'], outcome['expected'], float(outcome['error']),
-                                 tolerance, outcome['details'])
+                set_outcome(record, outcome['measured'], outcome['expected'], float(outcome['error']),
+                            tolerance, outcome['details'])
             except Exception as exc:   # one broken group is reported; the other groups are still checked
                 if isinstance(exc, KeyError) and absent:
                     record.update(status='unchecked', message=f'check() needs case runs not profiled {absent} '
@@ -974,7 +977,7 @@ def solution_checks(profiled, save_arrays):
                 elif isinstance(exc, ValueError) and 'live' in str(exc):   # Results.field(plane=) / result(**options)
                     record.update(status='unchecked', message=f'check() needs live Results: {exc}')
                 else:
-                    api._set_error(record, exc)
+                    set_error(record, exc)
         record['wall_time'] = time.perf_counter() - start
         records.append(record)
     return records, units

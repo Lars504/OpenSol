@@ -56,10 +56,10 @@ frequency_domain wavelengths). A coupled solve at one wavelength is the stationa
   - any 1D result overlaid as one curve per value, with a legend "P = v".
 
   For xy results it plots only the FIRST series (`_sweep_curve`, `gui/results.py:225-241`).
-- **Headless**: `ResultsData.sweep_results` (`api.py:446-448`); results.npz stores each value's results under
-  `sweep/<index>/<key>/...` (`io/results_io.py:266`); summary.json keeps digests (`api.py:512`). `Results` has no
-  sweep accessor, `viz/result_plots.py` draws no sweep figure, and the CLI prints the derived values per value
-  (`__main__.py:327`).
+- **Headless**: `ResultsData.sweep_results` (`api/run_pipeline.py` `_run_summary`); results.npz stores each value's
+  results under `sweep/<index>/<key>/...` (`io/results_io.py:266`); summary.json keeps digests (`_sweep_record`).
+  `Results` has no sweep accessor, `viz/result_plots.py` draws no sweep figure, and the CLI prints the derived values
+  per value (`__main__.py:327`).
 - **frequency_domain feedback**: frequency_domain refuses couplings and material properties that read the harmonic
   (FDFD) physics (`model/validate.py:611-641`, `model/study.py:574-580`). The background (heat) is solved once, and
   every wavelength sees the same temperature, so absorption cannot feed back.

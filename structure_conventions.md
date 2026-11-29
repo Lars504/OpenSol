@@ -21,8 +21,9 @@ folders you work in by its Contents line ranges). Folders:
 ```
 open_sol/
 ├── __init__.py      # public scripting API; imports without cupy (core.backend stand-ins; nothing allocates at import)
-├── api.py           # headless (no Qt) entry points: describe, template / load / save, check, scene_figure, run,
-│                    # selftest, Results, RunError
+├── api/             # headless (no Qt) entry points: describe, template / load / save, check, scene_figure, run,
+│                    # selftest, Results, RunError (__init__ re-exports them from check_report, run_pipeline,
+│                    # results, pages (export_html), selftest_runner and common)
 ├── __main__.py      # CLI over api: describe | template | check | run | show | selftest | mesh-study | profile;
 │                    # exit 0 ok / 1 model, run, selftest or doc-check failure / 2 usage
 ├── api_reference.md # describe() text for agents ('## Contents' of line ranges: read it in offset / limit slices);
@@ -430,8 +431,8 @@ first bring the background physics (those without the study's hook) to a station
 
 ## 3. Sub files (`sub_structure_conventions.md`)
 
-- `open_sol/`: api.run (GPU thread, private copy, failures), Results lifetime, parameters of drawn results, one
-  `_figure_jobs`, describe entries of new api / CLI arguments.
+- `open_sol/`: api package layout (facade, submodule names, patching), api.run (GPU thread, private copy, failures),
+  Results lifetime, parameters of drawn results, one `_figure_jobs`, describe entries of new api / CLI arguments.
 - `open_sol/mesh_study/`: parts, records and labels, variants.
 - `open_sol/fem/`: layout and imports, mesh data, built-in mesher, gmsh, elements and geometry, dofs and assembly
   (FixedPatternCsr, block patterns, device tangents, Bloch), domain / sampling / transfers, scalar diffusion (2D and
