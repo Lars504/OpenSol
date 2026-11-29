@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
-from ...model.definition_helpers import optimization_evaluations
+from ...model.definition_helpers import optimization_evaluations, spec_merged_materials
 from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
                              known_physics)   # STATIONARY_STUDY re-exported for definition3d
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
@@ -658,15 +658,7 @@ def lossy_materials(context):
     """True when a material sets sigma_e / sigma_m or carries Drude / Lorentz poles (complex section operators)."""
     if context.material_sets('sigma_e') or context.material_sets('sigma_m'):
         return True
-    from ...materials import effective_material_data   # lazy: materials imports physics.em
-    for material in context.spec.materials:
-        try:
-            _, dispersion = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, KeyError, TypeError):   # reported by validate
-            continue
-        if dispersion:
-            return True
-    return False
+    return any(poles for _, _, poles in spec_merged_materials(context.spec))   # None: reported by validate
 
 
 def eme_solves(context):

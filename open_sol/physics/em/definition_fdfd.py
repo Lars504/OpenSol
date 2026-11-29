@@ -10,8 +10,9 @@ from ...core.memory_estimate import BOOL_BYTES, MemoryEstimate, window_cell_coun
 from ...core.renderer import FieldInfo
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (FDFD_LINEAR_ROLE, eigen_factorization, eigen_role, evaluates_to,
-                                         host_direct_back_end, linear_solver_cudss, optimization_evaluations,
-                                         resolved_back_end, selected_material_sets, validate_points_inside)
+                                         host_direct_back_end, linear_solver_cudss, merged_materials,
+                                         optimization_evaluations, resolved_back_end, selected_material_sets,
+                                         validate_points_inside)
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, coupling_writes, feature_path,
                              known_physics, solver_backend)
 from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY,
@@ -780,16 +781,11 @@ def _off_diagonal_issues(vctx, physics_spec, path):
     eps_xy_update): the design writes eps_xx / eps_yy and the gradient holds eps_xy fixed."""
     if vctx.study_type != OPTIMIZATION_STUDY:
         return []
-    from ...materials import effective_material_data   # lazy: materials imports physics.em
     sources = [f"coupling '{coupling.name}'" for coupling in vctx.spec.couplings
                if coupling.enabled and coupling.target == physics_spec.name
                and OFF_DIAGONAL_SLOT in coupling_writes(vctx, coupling)]
-    for material in vctx.spec.materials:
-        if not material.selection:
-            continue
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:   # reported at the material
+    for material, properties, _ in merged_materials(vctx):
+        if not material.selection or properties is None:   # None: reported at the material
             continue
         if evaluates_to(properties.get(OFF_DIAGONAL_ARRAY), vctx.parameters, lambda value: value != 0.0):
             sources.append(f"material '{material.name}'")

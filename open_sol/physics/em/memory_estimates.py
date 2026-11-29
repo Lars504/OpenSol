@@ -8,7 +8,8 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYT
                                      FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_lu_bytes,
                                      phase_before_items, window_cell_count)
 from ...model.definition_helpers import (eigen_factorization, eigen_subspace_size, host_direct_back_end,
-                                         linear_solver_cudss, resolved_back_end, resolved_stepper_precision)
+                                         linear_solver_cudss, resolved_back_end, resolved_stepper_precision,
+                                         spec_merged_materials)
 from ...model.definition_resonance import point_trace_items
 from ...model.schema import resolve_values, solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
@@ -137,15 +138,7 @@ def real_cross_section_operator(settings_values, context):
         return False
     if context.material_sets('sigma_e') or context.material_sets('sigma_m'):
         return False
-    from ...materials import effective_material_data   # lazy: materials imports physics.em
-    for material in context.spec.materials:
-        try:
-            _, dispersion = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, KeyError, TypeError):   # reported by validate
-            continue
-        if dispersion:
-            return False
-    return True
+    return not any(poles for _, _, poles in spec_merged_materials(context.spec))   # None: reported by validate
 
 
 def resonance_search_items(backend, unknowns, n_wanted, n_basis, own_cudss, filter_entries, scaled_block=None):

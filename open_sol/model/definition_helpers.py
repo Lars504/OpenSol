@@ -1269,23 +1269,55 @@ def preview_selection_mask(vctx, selection, max_cells=None):
     return mask
 
 
-def selected_material_data(spec, unresolved=False) -> list:
-    """[(MaterialSpec, merged properties, poles)] of the spec materials with a selection, library / crystal data merged
-    as the builder does; a material whose data does not resolve (reported at the material) is left out, or listed with
-    properties and poles None when `unresolved`."""
+# ---- spec materials merged as the builder merges them ----
+# What materials.effective_material_data raises for a material the model got wrong: ValueError (unknown library, wrong
+# property / dispersion types, malformed crystal or nk_fit entry) and TypeError (an unhashable value of a hand-edited
+# file, e.g. a list as crystal name: model.validate's crystal check catches the same). model.validate reports both at
+# the material, so the helpers below list that material as unresolved; any other exception is a bug and raises.
+MATERIAL_MERGE_ERRORS = (ValueError, TypeError)
+
+
+def spec_merged_materials(spec) -> list:
+    """[(MaterialSpec, merged properties, poles)] of every spec material in spec order, merged as the builder does
+    (materials.effective_material_data: library, crystal entry, nk_fit); properties and poles None when the merge
+    refuses the material (MATERIAL_MERGE_ERRORS, reported at the material). Uncached (estimators: a frozen TimeContext
+    keeps nothing); validate callbacks take merged_materials."""
     from ..materials import effective_material_data   # lazy: materials imports physics.em
-    selected = []
+    merged = []
     for material in spec.materials:
-        if not material.selection:
-            continue
         try:
             properties, poles = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:
-            if unresolved:
-                selected.append((material, None, None))
-            continue
-        selected.append((material, properties, poles))
-    return selected
+        except MATERIAL_MERGE_ERRORS:
+            properties = poles = None
+        merged.append((material, properties, poles))
+    return merged
+
+
+def merged_materials(vctx) -> list:
+    """spec_merged_materials(vctx.spec) kept on the ValidationContext, so the validate callbacks of every type merge
+    once per validation (renewed when spec.materials is another list; the merge reads nothing else). The entries are
+    shared between callers: read-only."""
+    kept = getattr(vctx, '_merged_materials', None)
+    if kept is None or kept[0] is not vctx.spec.materials:
+        kept = (vctx.spec.materials, spec_merged_materials(vctx.spec))
+        vctx._merged_materials = kept   # a plain attribute of this context (not a dataclass field)
+    return kept[1]
+
+
+def possible_material_names(spec, predicate) -> list:
+    """Names of the spec materials whose merged properties satisfy predicate(properties), plus every material the merge
+    refuses (reported at the material: it may), e.g. the materials joining a FEM system for
+    fem.diffusion.painted_fraction."""
+    return [material.name for material, properties, _ in spec_merged_materials(spec)
+            if properties is None or predicate(properties)]
+
+
+def selected_material_data(spec, unresolved=False) -> list:
+    """[(MaterialSpec, merged properties, poles)] of the spec materials with a selection (spec_merged_materials); a
+    material whose data does not resolve (reported at the material) is left out, or listed with properties and poles
+    None when `unresolved`."""
+    return [entry for entry in spec_merged_materials(spec)
+            if entry[0].selection and (unresolved or entry[1] is not None)]
 
 
 def selected_material_sets(vctx, names) -> bool:

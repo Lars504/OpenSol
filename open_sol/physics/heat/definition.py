@@ -20,9 +20,9 @@ from ...model.definition_helpers import (
     conducting_fraction, conducts, cross_term_materials, element_order, evaluates_to,
     face_conflicts, geometry_param, held_object_conflicts, indefinite_cross_term_issue, is_axisymmetric,
     linear_solver_direct, linear_solver_mixed, linear_solver_multigrid, linear_solver_precision, make_apply_inward_flux, make_point_probe,
-    mapped_domain_issues, material_follows_state, mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
+    mapped_domain_issues, material_follows_state, merged_materials, mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
     optional_material_param, outline_full_grid, own_mirror_face_conflicts, outline_pieces_of, perimeter_flux_weights, plain_number, point_cells,
-    reports_model_checks, selected_material_data, time_following_values, uses_time, validate_points_inside,
+    possible_material_names, reports_model_checks, selected_material_data, time_following_values, uses_time, validate_points_inside,
 )
 from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
@@ -558,7 +558,6 @@ def _heat_physics(spec):
 def _material_issues(vctx, physics_spec, path):
     """k / rho / cp / k_xy (xy^2 < xx*yy) checks over the spec materials, reported once (by the first heat physics);
     rho / cp are checked when any heat physics is transient."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     spec = vctx.spec
     if not reports_model_checks(vctx, physics_spec, PHYSICS_TYPE_NAME):
         return []
@@ -566,10 +565,8 @@ def _material_issues(vctx, physics_spec, path):
     parameters = vctx.parameters
     issues, conducting = [], []
     selected_conductor = False
-    for material in spec.materials:
-        try:   # as the builder merges it
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:   # unknown library / malformed properties (reported at the material): may conduct
+    for material, properties, _ in merged_materials(vctx):   # as the builder merges them
+        if properties is None:   # unknown library / malformed properties (reported at the material): may conduct
             conducting.append(True)
             selected_conductor = selected_conductor or bool(material.selection)
             continue
@@ -899,19 +896,10 @@ def _operator_follows_state(context, transient) -> bool:
 def _active_fraction(context, mesh, transient) -> float:
     """Element share of the materials joining the FEM heat system (k > 0; transient: rho and cp set; an out-of-plane
     convection loss: all), fem.diffusion.painted_fraction (1 without material_elements)."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     if any(feature.enabled and feature.type == 'out_of_plane_convection' for feature in context.physics_spec.features):
         return 1.0
-    names = []
-    for material in context.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, TypeError):   # reported by validate: may conduct
-            names.append(material.name)
-            continue
-        if conducts(properties, context.parameters, 'k') or (transient and 'rho' in properties and 'cp' in properties):
-            names.append(material.name)
-    return painted_fraction(mesh, names)
+    return painted_fraction(mesh, possible_material_names(context.spec, lambda properties: (
+        conducts(properties, context.parameters, 'k') or (transient and 'rho' in properties and 'cp' in properties))))
 
 
 def _memory_estimate(settings_values, mesh, context):

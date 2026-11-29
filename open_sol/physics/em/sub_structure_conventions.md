@@ -149,7 +149,8 @@ type's vocabulary and refusals are in its help texts and validation.
   rows asked 6.5 GB); scale stored entries (`_column_scaled`, `_kept_entries`, `_entry_rows`).
 - Slab modes (`slab_modes`, A3; branch, normalisation, overlap and degenerate pairs: its header and docstrings): never
   force Im k_t <= 0 (header); compare asymmetric lines only after `align_phase`; complex lines above
-  `DENSE_COMPLEX_MAX_CELLS` shift-invert near max Re q and can miss modes far above it.
+  `DENSE_COMPLEX_MAX_CELLS` shift-invert near max Re q and can miss modes far above it (an ARPACK failure there is a
+  RuntimeWarning and a dense O(n^3) solve: slab_modes has no solver, so no runtime_warnings list).
 - Mode ports (`mode_ports`; span ends: `PortLine`): PortLine serves FDTD and FDFD ports and never reads
   `physics.engine`. ModeSource is a one-sided TFSF line exact at f0 only: fraction_* report off-f0 leakage as
   reflection / transmission loss (help texts say so); it warns above bandwidth 0.6 (env cos is no Hilbert partner of

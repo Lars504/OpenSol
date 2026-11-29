@@ -72,7 +72,10 @@ exception is an edit there, not here. The ones that shape everyday code:
   so `get_registry()` (GUI, check, describe) loads only the selftests modules that hold templates (`TEMPLATE_SOURCES`).
 - `get_registry()` imports model.study, solvers.definition, every `physics/<pkg>/definition.py`, then
   `coupling.definitions` (which discovers every `coupling/definitions_*.py`), calling each `register`: a new physics
-  package or coupling topic needs no central edit; calling `get_registry()` inside a `register` raises.
+  package or coupling topic needs no central edit; calling `get_registry()` inside a `register` raises. A physics
+  `register` sees only the packages before it in name order: whatever depends on another package's types (couplings,
+  templates) registers from a `coupling/definitions_*.py` (it gets every registered physics); a selftest loader reads
+  `registry.physics_types()` when it runs.
 - model.study imports model.builder at module level: nothing builder / session imports may import model.study. `api`
   is imported only by the package root, `__main__` and mesh_study (a few others inside functions); gui by nothing.
 - Cycles are broken by an import inside a function (e.g. coupling.definitions' `definitions_*`, model.meshing's

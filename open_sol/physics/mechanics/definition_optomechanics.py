@@ -1,11 +1,11 @@
 """Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the
-optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py. No cupy
-at module level."""
+optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py (the
+templates by coupling/definitions_mechanics.py, per registered EM type). No cupy at module level."""
 import numpy as np
 
 from ...core.constants import FACES
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
-from ...model.definition_helpers import evaluates_to
+from ...model.definition_helpers import evaluates_to, merged_materials
 from ...model.schema import FeatureType, Issue, Param, feature_path, subpixel_smoothing_physics
 from .definition_common import OPTOMECHANICS_STUDY, TED_FEATURE, held_faces, plain_value
 from .optomechanics import (NORMALISATIONS, OPTOMECHANICS_TABLE_COLUMNS, SCATTERING, OptomechanicalCoupling,
@@ -275,14 +275,15 @@ def _material_facts(vctx):
     """Per spec material as the builder merges it: (stiff, photoelastic, optical key, crystal tensor used); stiff /
     photoelastic True when possibly non-zero (expressions count), key = plain (eps_r, eps_xx, eps_yy, eps_zz, eps_xy,
     sigma_e), ('poles', index) with poles, None when not plain numbers; None for a material that does not merge."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     parameters = vctx.parameters
     facts = []
-    for index, material in enumerate(vctx.spec.materials):
+    for index, (material, properties, poles) in enumerate(merged_materials(vctx)):
+        if properties is None:   # reported at the material
+            facts.append(None)
+            continue
         try:
-            properties, poles = effective_material_data(material.library, material.properties, material.dispersion)
             tensor = crystal_photoelastic_tensor(material)
-        except ValueError:
+        except ValueError:   # malformed crystal entry: reported at the material
             facts.append(None)
             continue
         stiff = any(evaluates_to(properties.get(name), parameters, lambda value: value > 0.0)

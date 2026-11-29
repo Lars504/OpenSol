@@ -6,29 +6,29 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 33-38
 - open_sol/core/: lines 40-76
-- open_sol/coupling/: lines 78-104
-- open_sol/fem/: lines 106-175
-- open_sol/gui/: lines 177-198
-- open_sol/io/: lines 200-204
-- open_sol/materials/: lines 206-224
-- open_sol/mesh_study/: lines 226-236
-- open_sol/model/: lines 238-308
-- open_sol/physics/: lines 310-312
-- open_sol/physics/acoustics/: lines 314-332
-- open_sol/physics/em/: lines 334-454
-- open_sol/physics/em/solvers/: lines 456-479
-- open_sol/physics/em3d/: lines 481-517
-- open_sol/physics/eme/: lines 519-536
-- open_sol/physics/fluid/: lines 538-549
-- open_sol/physics/heat/: lines 551-576
-- open_sol/physics/magnetic/: lines 578-609
-- open_sol/physics/mechanics/: lines 611-705
-- open_sol/physics/membrane/: lines 707-725
-- open_sol/physics/nlfd/: lines 727-746
-- open_sol/physics/potential/: lines 748-765
-- open_sol/physics/semiconductor/: lines 767-780
-- open_sol/solvers/: lines 782-797
-- open_sol/viz/: lines 799-808
+- open_sol/coupling/: lines 78-105
+- open_sol/fem/: lines 107-176
+- open_sol/gui/: lines 178-199
+- open_sol/io/: lines 201-205
+- open_sol/materials/: lines 207-225
+- open_sol/mesh_study/: lines 227-237
+- open_sol/model/: lines 239-309
+- open_sol/physics/: lines 311-313
+- open_sol/physics/acoustics/: lines 315-333
+- open_sol/physics/em/: lines 335-455
+- open_sol/physics/em/solvers/: lines 457-480
+- open_sol/physics/em3d/: lines 482-518
+- open_sol/physics/eme/: lines 520-537
+- open_sol/physics/fluid/: lines 539-550
+- open_sol/physics/heat/: lines 552-577
+- open_sol/physics/magnetic/: lines 579-610
+- open_sol/physics/mechanics/: lines 612-706
+- open_sol/physics/membrane/: lines 708-726
+- open_sol/physics/nlfd/: lines 728-747
+- open_sol/physics/potential/: lines 749-766
+- open_sol/physics/semiconductor/: lines 768-781
+- open_sol/solvers/: lines 783-798
+- open_sol/viz/: lines 800-809
 
 ## open_sol/
 
@@ -83,6 +83,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definitions_acoustics.py`: Coupling types between elastic_waves and the frequency-domain EM types: acoustics_em_acousto_optic (elastic strain -> EM index, an E13 'index' contributor) and em_acoustics_photoacoustic (absorbed light -> heating_power, a 'sum' ...
 - `definitions_fluid.py`: Coupling type laminar_flow -> heat: fluid_heat_convection, an E13 'sum' contributor of the advective heat source (transform physics/fluid/convection.py); discovered and registered by definitions.register.
 - `definitions_magnetic.py`: Magnetic coupling types: magnetic_heat_induction (magnetic_fields_ac -> heat, E13 'sum' into volumetric_power) and magnetic_solid_lorentz_force (magnetostatics / magnetic_fields_ac -> solid_mechanics, 'sum' into body_force_x / _y; ...
+- `definitions_mechanics.py`: Coupling types of the 2D solid with the EM types: solid_em_strain_optic (solid_mechanics strain -> the index slots of every registered family-'em' type, an E13 'index' contributor) and em_solid_optical_force (em_fdfd_ez -> the solid's body ...
 - `definitions_membrane.py`: Coupling type solid_mechanics -> membrane: solid_membrane_tension, the relaxed plane-stress film stress times its thickness (N_ij = h sigma_ij per element) overwriting the membrane's coupled tension slots; discovered and registered by ...
 - `definitions_phase_change.py`: Coupling type heat -> EM: heat_em_phase_change, the heat temperature history driving the phase_change_medium features (physics/em/phase_change.py) of an in-plane EM physics; discovered and registered by definitions.register.
 - `definitions_piezo.py`: Coupling type electrostatics_acoustics_piezo (piezoelectric drive: the electrostatics E into the elastic_waves electric_field_x / _y slots; two-way by default: the bound charge of the strain back into the electrostatics, re-solved inside ...
@@ -447,7 +448,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_sphere.py`: Self-tests of the spherically symmetric FDFD (em_fdfd_sphere): CPU checks of physics/em/spherical_multipoles (Mie coefficients and cross sections of a dielectric sphere, a PEC sphere cavity vs Bessel zeros, dipole powers in vacuum and the ...
 - `selftests_symmetry.py`: Model-run self-tests of the symmetry tools of the 2D EM types: mirror unfolding and totals (half vs full domain, symmetry 2.5), TFSF boxes opening onto a mirror plane (FDFD and FDTD), parity sectors (scripted, inside one study, with a ...
 - `sheet_conductivity.py`: 2D-material sheet conductivity sigma_s(omega) [S] of the FDFD conducting_sheet (host numpy, scipy inside a function): 'constant' or 'graphene_kubo' (Kubo intraband Drude + interband with temperature smearing), and the ConductingSheet ...
-- `slab_modes.py`: 1D slab (line-cut) eigenmodes of the 2D Yee stencil for mode sources and monitors (A3): numpy, scipy imported lazily with numpy fallbacks, never cupy. exp(+j omega t): a mode toward +normal varies as exp(-j k s), Re k > 0 (propagating) or ...
+- `slab_modes.py`: 1D slab (line-cut) eigenmodes of the 2D Yee stencil for mode sources and monitors (A3): numpy and scipy (imported inside functions), never cupy. exp(+j omega t): a mode toward +normal varies as exp(-j k s), Re k > 0 (propagating) or Im k < ...
 - `sources.py`: Electromagnetic source injection for 2D FDTD (E_z and H_z polarisations): TFSF plane waves and current-calibrated soft sources
 - `spherical_multipoles.py`: Spherically symmetric frequency-domain EM (em_fdfd_sphere): the radial equation of one multipole term (family 'er' / 'hr', order l) on the radial cells of a 1D spherical domain, its exact outgoing-wave boundary, plane-wave (Mie) and dipole ...
 - `subpixel_smoothing.py`: Kottke / Farjadpour averaging of one 2D EM physics' current eps on the build's interface locations (core.interface_geometry): 1 / eps_d = n_d^2 <1/eps> + (1 - n_d^2) / <eps> over the two materials of the location (E_z: <eps>), reapplied in ...
@@ -617,13 +618,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `brillouin_drive.py`: Runtime of the brillouin_scattering feature (frequency_response): the bound optical fields of every scan position sampled at the solid's quadrature points, the complex drive columns, the per-frequency FDT records and the result.
 - `bvd.py`: Butterworth-Van Dyke fit of a resonator admittance Y(f) (host numpy, scipy inside the fit): C0 with a dielectric loss tangent in parallel with the motional R1 - L1 - C1 branch, by least squares from a closed-form start.
 - `coupling.py`: Heat -> solid mechanics transfer: the heat temperature rise T - T0 into the solid's temperature_rise slot (T0 of the heat physics is the stress-free temperature).
-- `definition.py`: Model-layer definitions of the 'solid_mechanics' physics type (static plane strain: features, validation, memory estimate; settings and material vocabulary from definition_common), the solid couplings (heat_solid_thermal_strain also ...
+- `definition.py`: Model-layer definitions of the 'solid_mechanics' physics type (static plane strain: features, validation, memory estimate; settings and material vocabulary from definition_common), the heat_solid_thermal_strain coupling (also targets ...
 - `definition3d.py`: Model-layer definition of the 'solid_mechanics_3d' physics type (static 3D elasticity on a Domain3D or a tetrahedron mesh and its vibration modes: features, validation, memory / time estimates) plus its template and selftests; ...
 - `definition_bloch2d.py`: Model-layer pieces of the 2D solid's Bloch / Floquet unit cells (solid_mechanics settings periodic_x / periodic_y, bloch_kx / bloch_ky): the settings, their validation rules and the estimator flags; definition.py wires them into the type ...
 - `definition_brillouin.py`: Model-layer definition of the solid_mechanics feature brillouin_scattering (spontaneous Brillouin spectrum of the frequency_response study): params, validation, apply, result and the memory / run-time items; registered by definition.py.
 - `definition_common.py`: Model-layer pieces shared by the solid_mechanics (2D) and solid_mechanics_3d definitions: the build's linear solver, the material vocabulary (one Param object per name), support helpers, the CPU material / state / modal-study / prestress ...
 - `definition_frequency_response.py`: Model-layer pieces of the 2D solid_mechanics frequency response and anisotropic stiffness: the admittance feature, their validation rules and the host memory items; imported by definition.py.
-- `definition_optomechanics.py`: Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py
+- `definition_optomechanics.py`: Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py (the templates by ...
 - `definition_viscoelastic.py`: Model-layer rules and estimate counts of the solids' viscoelastic moduli and formulation setting (FEM meshes, frequency_response): the validation of the relaxed shear / bulk moduli, the frequency-dependent properties (viscosity, relaxation ...
 - `fields.py`: MechanicsFields2D: full-grid displacement, strain, stress and electric output arrays plus the coupled temperature-rise and body-force slots of solid_mechanics.
 - `fields3d.py`: Full-grid float32 fields of the 3D solid (outputs in kernels3d order, coupled / applied inputs) on the domain's array module; no cupy import, so definition3d can import the names.

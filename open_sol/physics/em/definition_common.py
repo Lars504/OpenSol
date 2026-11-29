@@ -9,8 +9,8 @@ from ...core import time_estimate as te
 from ...core.constants import C0, EPS0, FACE_LABELS, FACES, MU0
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
-from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, study_duration,
-                                         validate_points_inside)
+from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, merged_materials,
+                                         study_duration, validate_points_inside)
 from ...model.expressions import (FIELD_COORDINATE_NAMES, ExpressionError, evaluate_scalar,
                                   referenced_names)
 from ...model.geometry import line_orientation, preview_pixel_centers
@@ -1426,11 +1426,9 @@ def _material_issues(vctx, em_types):
                                   if any(param.name == name for params in em_params for param in params))
     em_type_names = ', '.join(physics_type.name for physics_type in em_types)
     issues = []
-    for material in vctx.spec.materials:
+    for material, properties, dispersion in merged_materials(vctx):
         path = ('material', material.name)
-        try:
-            properties, dispersion = _effective_material(material)
-        except ValueError:   # unknown library / malformed properties: reported by the generic material checks
+        if properties is None:   # unknown library / malformed properties: reported by the generic material checks
             continue
         for index, pole in enumerate(dispersion):
             try:

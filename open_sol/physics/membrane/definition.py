@@ -22,7 +22,8 @@ from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_SETTING,
                                          KEPT_SOLUTION_BYTES_PER_DOF, SQUEEZE_FILM_GAS_PARAMS, cudss_external,
                                          eigen_factorization, eigen_role, eigen_search_counts, element_order,
-                                         evaluates_to, harmonic_frequency_items, host_direct_back_end, on_triangles,
+                                         evaluates_to, harmonic_frequency_items, host_direct_back_end,
+                                         merged_materials, on_triangles,
                                          scalar_harmonic_build_items, optional_material_param,
                                          reduced_sweep_memory_items, reports_model_checks, resolved_back_end,
                                          selected_material_data, squeeze_film_gas_issues, validate_points_inside)
@@ -788,16 +789,8 @@ def _material_issues(vctx, physics_spec, path, one_d):
 def _materials_setting(vctx, name) -> list:
     """Names of the spec materials whose effective properties set `name` (any value, any selection: as
     meshing.optional_material_arrays, which allocates the array the solver reads as present)."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
-    names = []
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:   # reported at the material
-            continue
-        if properties.get(name) is not None:
-            names.append(material.name)
-    return names
+    return [material.name for material, properties, _ in merged_materials(vctx)
+            if properties is not None and properties.get(name) is not None]   # None: reported at the material
 
 
 def _ring_layers(vctx, physics_spec):

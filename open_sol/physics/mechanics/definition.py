@@ -1,7 +1,8 @@
 """Model-layer definitions of the 'solid_mechanics' physics type (static plane strain: features, validation, memory
-estimate; settings and material vocabulary from definition_common), the solid couplings (heat_solid_thermal_strain also
-targets solid_mechanics_3d of definition3d, registered from here), plus the template and selftests. Loaded lazily by the
-registry (physics/mechanics/__init__.py must not import it)."""
+estimate; settings and material vocabulary from definition_common), the heat_solid_thermal_strain coupling (also
+targets solid_mechanics_3d of definition3d), plus the templates and selftests. Loaded lazily by the registry
+(physics/mechanics/__init__.py must not import it); the couplings with the EM types and the optomechanics templates
+register from coupling/definitions_mechanics.py, which sees every registered EM type."""
 from dataclasses import replace
 from functools import partial
 
@@ -14,9 +15,8 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, I
                                      host_real_lu_bytes)
 from ...core.monitors import probe_result
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
-from ...coupling.coupling_term import CouplingGroup, CouplingTerm
-from ...coupling.index_terms import after_source_step, index_contributor, index_slots, target_type, writes_index_slots
-from ..em.index_reference import INDEX_SLOTS
+from ...coupling.coupling_term import CouplingTerm
+from ...coupling.index_terms import after_source_step
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, DIFFUSION_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
                                          cg_solver_issues, coupling_target, cudss_external, eigen_factorization,
@@ -25,7 +25,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          evaluates_to, frequency_sweep_counts, geometry_param, host_direct_back_end,
                                          is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_precision,
-                                         on_triangles, own_mirror_face_conflicts, point_cells,
+                                         merged_materials, on_triangles, own_mirror_face_conflicts, point_cells,
                                          reduced_sweep_memory_items,
                                          reduced_sweep_time_items, validate_points_inside)
 from ...model.expressions import Expression, ExpressionError
@@ -71,9 +71,8 @@ from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL
 from .piezo import ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS
 from .pml2d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, pml_padding
 from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICS_STUDY,
-                                       backward_scattering, optomechanics_cases, register_optomechanics_templates)
+                                       backward_scattering, optomechanics_cases)
 from .modal import EXTRA_EIGENVALUES
-from .optical_force import make_optical_force_transforms
 from .renderer import SolidRenderer
 from .selftests import HEATED_WAVEGUIDE_STRESS_DESCRIPTION, HEATED_WAVEGUIDE_STRESS_LABEL, heated_waveguide_stress_spec
 from .selftests_thermoelastic import SILICON_BEAM_TED_DESCRIPTION, SILICON_BEAM_TED_LABEL, silicon_beam_ted_spec
@@ -82,16 +81,15 @@ from .solver import (GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_ST
                      SolidMechanicsPhysics)
 from .solver_common import SupportRegion
 from .solver_fem import DISCRETIZATIONS, SolidMechanicsFEMPhysics
-from .strain_optic import make_strain_optic_transform
 
 SOLID_TYPE_NAME = 'solid_mechanics'                      # = selftests.SOLID_TYPE_NAME (selftests never import this)
 SOLID_3D_TYPE_NAME = 'solid_mechanics_3d'                # = selftests_3d.SOLID_3D_TYPE_NAME
 THERMAL_STRAIN_COUPLING = 'heat_solid_thermal_strain'    # = selftests.THERMAL_STRAIN_COUPLING
+# the couplings with the EM types (registered by coupling/definitions_mechanics.py)
 STRAIN_OPTIC_COUPLING = 'solid_em_strain_optic'          # = selftests.STRAIN_OPTIC_COUPLING
 OPTICAL_FORCE_COUPLING = 'em_solid_optical_force'        # = selftests.OPTICAL_FORCE_COUPLING
 HEAT_TYPE_NAME = 'heat'
-_FDFD_EZ_TYPE_NAME = 'em_fdfd_ez'        # source of the optical force (E_z phasor)
-_CROSS_SECTION_EM_TYPE = 'em_modes'      # the EM type whose xy plane is a cross-section like the solid's
+_EM_FAMILY = 'em'
 _COMPONENT_NAMES = ('x', 'y')
 _HELD_COMPONENT_NAMES = ('x', 'y', 'z')   # held components of the displacement features (z: U_phi, m >= 1)
 _TRIANGLES = 'triangles'
@@ -752,7 +750,7 @@ def _piezo_issues(vctx, physics_spec, settings_values, path):
                                            'reference and the coupled system is singular'))
     issues.extend(piezo_material_issues(vctx, physics_spec, path, PIEZO_ARRAYS,
                                         "(no stiffness, no coupling): set youngs_modulus / poisson_ratio, the c_ij or "
-                                        "a {'model': 'crystal'} entry", ValueError))
+                                        "a {'model': 'crystal'} entry"))
     return issues
 
 
@@ -2402,14 +2400,11 @@ def _create_thermal_strain(ctx, coupling_spec, values, every):
 
 def _validate_thermal_strain(vctx, coupling_spec, values):
     """Info when no selected material sets a thermal expansion (the writer rule is model.validate's)."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     path = ('coupling', coupling_spec.name)
     issues = []
     expands = False
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None:   # reported at the material: may expand
             expands = True
             continue
         if material.selection and any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)
@@ -2441,128 +2436,12 @@ HEAT_SOLID_THERMAL_STRAIN = CouplingType(
     mesh_transfer='value', value_kind='interpolate')
 
 
-# ---- coupling: solid -> EM strain-optic index (E13 'index' contributor) ----
-def _create_strain_optic(ctx, coupling_spec, values, every):
-    """One 'index' contributor per index slot of the target type, a CouplingGroup when several."""
-    return index_contributor(ctx, coupling_spec, every, 'strain_xx',
-                             lambda slot: make_strain_optic_transform(slot, values['deformation']))
 
 
-def _validate_strain_optic(vctx, coupling_spec, values):
-    """Error without an index slot on the target; info for an in-plane (top-view) EM target and when nothing changes."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
-    path = ('coupling', coupling_spec.name)
-    physics_type = target_type(vctx, coupling_spec)
-    if physics_type is None:
-        return []
-    if not index_slots(physics_type):
-        return [Issue('error', path, f"target physics '{coupling_spec.target}' ({physics_type.name}) has no "
-                                     f"permittivity slot ({', '.join(INDEX_SLOTS)})")]
-    issues = []
-    source = next((physics for physics in vctx.spec.physics if physics.name == coupling_spec.source), None)
-    source_values = (vctx.values(SOLID_MECHANICS.settings, source.settings) if source is not None else None) or {}
-    if is_axisymmetric(source_values):
-        issues.append(Issue('info', path,
-                            f"'{coupling_spec.source}' is axisymmetric: the hoop strain is the zz strain of the index "
-                            'change (eps_phiphi of an (r, z) EM target), while the deformation term sqrt(1 + strain_xx '
-                            '+ strain_yy) leaves the hoop stretch out'))
-    elif physics_type.name != _CROSS_SECTION_EM_TYPE and source_values.get('out_of_plane') != PLANE_STRESS:
-        issues.append(Issue('info', path,
-                            f"'{coupling_spec.target}' is an in-plane EM physics: the solid's plane strain (eps_zz = 0) "
-                            'describes a structure long along z; a top view of a thin film is closer to plane stress '
-                            "(the solid's out_of_plane setting), else the out-of-plane strain and its index change are "
-                            'approximate there'))
-    photoelastic = False
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:
-            photoelastic = True
-            continue
-        if material.selection and any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)
-                                      for name in ('photoelastic_p11', 'photoelastic_p12')):
-            photoelastic = True
-    if values['deformation']:
-        issues.append(Issue('info', path, 'deformation on: the stretch image n sqrt(1 + strain_xx + strain_yy) is exact '
-                                          'for isotropic in-plane strain only; under uniaxial strain (e_xx != e_yy) '
-                                          'the anisotropic part of the transformation-optics image (mu or eps_xx / '
-                                          'eps_yy) is left out, a first-order phase error along the stretched axis'))
-    if not photoelastic and not values['deformation']:
-        issues.append(Issue('warning', path, 'no selected material sets photoelastic_p11 / photoelastic_p12 and '
-                                             'deformation is off: the coupling changes no index'))
-    return issues
-
-
-def _strain_optic_coupling_type(em_types):
-    """solid_em_strain_optic from solid_mechanics to every registered family-'em' type (sorted names em_types)."""
-    return CouplingType(
-        STRAIN_OPTIC_COUPLING, 'Strain-optic effect (solid mechanics -> electromagnetic waves)', SOLID_TYPE_NAME,
-        em_types,
-        params=(Param('deformation', 'bool', True, label='Include deformation',
-                      help='Also map the deformation onto the fixed grid: n x sqrt(1 + strain_xx + strain_yy) (total '
-                           'strain; the phase-index convention of heat_em_thermo_optic, which then drops its (1 + alpha '
-                           'dT) factor on the same EM physics). Off: the photoelastic part only. Exact for isotropic '
-                           'in-plane strain only: a stretch e_xx != e_yy has an anisotropic image (E_z: mu_xx, mu_yy x '
-                           '(1 -/+ (e_xx - e_yy)); H_z: eps_xx, eps_yy alike) no index slot holds, so the phase along a '
-                           "stretched axis (a strip under uniaxial tension, a ring's hoop strain) is off to first order "
-                           'in e_xx - e_yy.',
-                      tip='Also account for the structure growing or shrinking, not only for the stress-induced '
-                          'index change.'),),
-        summary='Changes the refractive index of a wave physics from the strain of the solid mechanics: stress-induced '
-                'birefringence and the stretching of the structure.',
-        description='Strain-optic effect: each transfer writes, per permittivity component ii of the EM type (E_z '
-                    'types: zz; H_z types: xx, yy; em_modes: all three), dn_ii = (n0_ii + dn_pe) sqrt(1 + w (strain_xx '
-                    '+ strain_yy)) - n0_ii, dn_pe = -1/2 n0_ii^3 (photoelastic_p11 e_ii + photoelastic_p12 (e_jj + '
-                    'e_kk)) of the elastic strain e = elastic_strain_* (strain - alpha dT, e_zz = -alpha_zz dT: a '
-                    'measured dn/dT already contains the free thermal expansion), w = 1 with deformation (void cells: '
-                    '0). Isotropic or cubic (axes along x, y, z) p11 / p12; the shear term p44 strain_xy is not '
-                    'modelled. An E13 index contributor: with heat_em_thermo_optic / electrostatics_em_pockels on the '
-                    'same physics the slot gets eps = (n0 + sum of dn)^2, all with one every. Plane strain is exact for '
-                    'a cross-section (em_modes); an in-plane EM target gets a validation info. Stationary: after the '
-                    'solid solve; frequency_domain / mode_analysis: once after the background solve. Source '
-                    f'solid_mechanics only ({SOLID_3D_TYPE_NAME}: not modelled).',
-        create=_create_strain_optic,
-        validate=_validate_strain_optic,
-        writes=writes_index_slots)
-
-
-# ---- coupling: em_fdfd_ez -> solid optical force ----
-def _writes_optical_force(vctx, coupling_spec):
-    return {'body_force_x': 'sum', 'body_force_y': 'sum'}
-
-
-def _create_optical_force(ctx, coupling_spec, values, every):
-    """CouplingGroup of the two E13 'sum' body-force terms sharing one OpticalForceDensity."""
-    force_x, force_y = make_optical_force_transforms(ctx.domain)
-    terms = [CouplingTerm(coupling_spec.source, 'ez_re', coupling_spec.target, slot, transform, every=1,
-                          name=f'{coupling_spec.name}.{slot}', contribution='sum')
-             for slot, transform in (('body_force_x', force_x), ('body_force_y', force_y))]
-    return CouplingGroup(terms, every=every, name=coupling_spec.name,
-                         after_source_step=after_source_step(ctx, coupling_spec, every))
-
-
-OPTICAL_FORCE_TYPE = CouplingType(
-    OPTICAL_FORCE_COUPLING, 'Optical force (electromagnetic waves -> solid mechanics)', _FDFD_EZ_TYPE_NAME,
-    SOLID_TYPE_NAME,
-    summary='Applies the force light exerts on material boundaries (radiation pressure, gradient force) to the solid '
-            'mechanics. Needs a frequency-domain wave physics with the electric field out of the plane.',
-    description='Optical (Maxwell-stress) force density f = -(eps0 / 4) |E_z|^2 grad eps_r, time-averaged (peak '
-                'phasor E_z of the last em_fdfd_ez solve; non-magnetic; electrostriction, the absorption force and the '
-                'sigma_e / pole part of eps ignored), as a face jump: each cell face carries -(eps0 / 4) |E_z|^2 (eps_r '
-                'jump) x its length, split between its solid cells (c11 > 0, else youngs_modulus > 0) per area, so a '
-                "dielectric boundary's force lands in full in the solid beside it (|E_z|^2 is continuous there). Adds "
-                'into body_force_x / _y (sums with magnetic_solid_lorentz_force, one every; no field_transfer into '
-                "those slots). em_fdfd_ez only (em_fdfd_hz's in-plane E has a discontinuous normal part). Use a "
-                'stationary study (frequency_domain does not feed harmonic solutions back).',
-    create=_create_optical_force,
-    writes=_writes_optical_force,
-    # across meshes: computed on the EM mesh (the solid's stiffness painted there too), N/m^3 moved conservatively
-    mesh_transfer='value', partner_materials=True)
-
-
-def _selftest_cases(em_types):
+def _selftest_cases(registry):
     """The 2D solid SelfTestCases (optomechanics and CPU-vs-GPU included; the em_fdfd_ez strain-optic / optical-force
-    chains only inside solid_optics_cpu_gpu; imported on the first registry.selftests(), not by get_registry)."""
+    chains only inside solid_optics_cpu_gpu; imported on the first registry.selftests(), not by get_registry); the EM
+    cases follow the family-'em' types registered by then (every physics package, whatever its name order)."""
     from .selftests import SELFTEST_CASES
     from .selftests_anisotropy import ANISOTROPY_CASES
     from .selftests_backend import backend_cases
@@ -2586,6 +2465,8 @@ def _selftest_cases(em_types):
     from .selftests_brillouin_drive import BRILLOUIN_DRIVE_CASES
     from .selftests_brillouin_spectrum import BRILLOUIN_SPECTRUM_CASES
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
+    em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
+                            if physics_type.family == _EM_FAMILY))
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + REDUCED_SWEEP_CASES
@@ -2596,19 +2477,13 @@ def _selftest_cases(em_types):
 
 def register(registry):
     """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), the
-    heat_solid_thermal_strain coupling (both targets), solid_em_strain_optic (with family-'em' types) and
-    em_solid_optical_force (with em_fdfd_ez), the 'heated_waveguide_stress', 'silicon_beam_thermoelastic_damping',
-    'solid_bloch_band_diagram' and the optomechanics templates
-    (definition_optomechanics), then the 2D selftest loader (bound to the registered em types)."""
+    heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress',
+    'silicon_beam_thermoelastic_damping' and 'solid_bloch_band_diagram' templates, then the 2D selftest loader (it
+    reads the registered EM types when it runs). The couplings with the EM types and the optomechanics templates:
+    coupling/definitions_mechanics.py (registered after every physics package)."""
     registry.register_physics(SOLID_MECHANICS)
     definition3d.register(registry)
     registry.register_coupling(HEAT_SOLID_THERMAL_STRAIN)
-    physics_types = registry.physics_types()
-    em_types = tuple(sorted(physics_type.name for physics_type in physics_types if physics_type.family == 'em'))
-    if em_types:
-        registry.register_coupling(_strain_optic_coupling_type(em_types))
-    if any(physics_type.name == _FDFD_EZ_TYPE_NAME for physics_type in physics_types):
-        registry.register_coupling(OPTICAL_FORCE_TYPE)
     registry.register_template(
         'heated_waveguide_stress', HEATED_WAVEGUIDE_STRESS_LABEL, HEATED_WAVEGUIDE_STRESS_DESCRIPTION,
         heated_waveguide_stress_spec,
@@ -2623,5 +2498,4 @@ def register(registry):
         BAND_TEMPLATE_2D, BAND_DIAGRAM_LABEL, BAND_DIAGRAM_DESCRIPTION, solid_bloch_band_diagram_spec,
         summary='Band diagram of a 2D phononic crystal: one cell of a square lattice of holes in silicon, its in-plane '
                 'vibration frequencies for each wave number along x.')
-    register_optomechanics_templates(registry, em_types)
-    registry.register_selftests(partial(_selftest_cases, em_types))
+    registry.register_selftests(partial(_selftest_cases, registry))

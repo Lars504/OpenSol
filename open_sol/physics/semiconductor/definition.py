@@ -12,8 +12,8 @@ from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, 
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, axisymmetric_issues,
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
                                          host_direct_back_end, is_axisymmetric, linear_solver_cudss,
-                                         material_follows_state, mirror_feature_issues, numpy_calls,
-                                         reports_model_checks, resolved_back_end)
+                                         material_follows_state, merged_materials, mirror_feature_issues,
+                                         numpy_calls, reports_model_checks, resolved_back_end)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                               resolve_values)
@@ -208,14 +208,11 @@ _SCALAR_OUTPUTS_HELP = (
 def _material_issues(vctx, physics_spec, path):
     """Model-wide (first drift_diffusion physics): error when no material sets n_intrinsic > 0; warning per
     semiconductor material without any mobility."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     if not reports_model_checks(vctx, physics_spec, DRIFT_DIFFUSION_TYPE_NAME):
         return []
     issues, any_semiconductor = [], False
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:   # reported at the material
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None:   # reported at the material
             any_semiconductor = True
             continue
         if not evaluates_to(properties.get('n_intrinsic'), vctx.parameters, lambda value: value > 0.0):

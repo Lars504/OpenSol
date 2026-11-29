@@ -7,8 +7,8 @@ from dataclasses import replace
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (conducting_fraction, eigen_search, enabled_feature_entities, evaluates_to,
-                                         material_follows_state, mirror_feature_issues, optional_material_param,
-                                         reports_model_checks)
+                                         material_follows_state, merged_materials, mirror_feature_issues,
+                                         optional_material_param, reports_model_checks)
 from ...model.expressions import ExpressionError, evaluate_scalar
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY,
@@ -597,7 +597,7 @@ def symmetry_issues(vctx, physics_spec, feature_spec, settings_params, faces_all
     if not axes:
         return issues
     parameters = vctx.parameters
-    for material, properties in merged_materials(vctx):
+    for material, properties, _ in merged_materials(vctx):
         if properties is None or not material.selection:   # a failed merge is reported at the material
             continue
         values = {name: plain_value(properties.get(name), parameters) for name in tensor_names}
@@ -692,17 +692,14 @@ def nonlinear_state_infos(vctx, path, static_refused) -> list:
     return []
 
 
-def piezo_material_issues(vctx, physics_spec, path, piezo_arrays, void_text, merge_errors) -> list:
+def piezo_material_issues(vctx, physics_spec, path, piezo_arrays, void_text) -> list:
     """Warnings per selected material setting piezo_e* (any of piezo_arrays) without youngs_modulus or c11 > 0 (void:
-    void_text says what remains) and when no selected material sets one (a material whose merge raises merge_errors
-    counts as piezoelectric: reported at the material)."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
+    void_text says what remains) and when no selected material sets one (a material whose merge fails counts as
+    piezoelectric: reported at the material)."""
     issues = []
     piezo_materials = []
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except merge_errors:   # reported at the material
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None:   # reported at the material
             piezo_materials.append(material.name)
             continue
         if not (material.selection and any(properties.get(name) is not None for name in piezo_arrays)):
@@ -738,33 +735,9 @@ def mixed_formulation(vctx, settings_values) -> bool:
             and settings_values.get('formulation', DISPLACEMENT) == MIXED)
 
 
-def merged_materials(vctx) -> list:
-    """[(material, merged properties or None)] of every spec material as the builder merges it (library, crystal
-    entry; None when merging fails: reported at the material), kept on the ValidationContext so the validate helpers
-    merge once per validation."""
-    kept = getattr(vctx, '_merged_mechanics_materials', None)
-    if kept is None or kept[0] is not vctx.spec.materials:
-        kept = (vctx.spec.materials, spec_merged_materials(vctx.spec))
-        vctx._merged_mechanics_materials = kept   # a plain attribute of this context (not a dataclass field)
-    return kept[1]
-
-
-def spec_merged_materials(spec) -> list:
-    """merged_materials of a spec without the context cache (the estimators: a frozen TimeContext keeps none)."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
-    merged = []
-    for material in spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, TypeError):
-            properties = None
-        merged.append((material, properties))
-    return merged
-
-
 def materials_setting(vctx, names) -> list:
     """Names of the selected spec materials (merged) that set any of the property names (e.g. the c_ij entries)."""
-    return [material.name for material, properties in merged_materials(vctx)
+    return [material.name for material, properties, _ in merged_materials(vctx)
             if properties is not None and material.selection
             and any(properties.get(name) is not None for name in names)]
 
@@ -778,7 +751,7 @@ def material_issues(vctx, physics_spec, path, type_name, element_name, tensor=Fa
     parameters = vctx.parameters
     issues, stiff = [], []
     selected_stiff = False
-    for material, properties in merged_materials(vctx):
+    for material, properties, _ in merged_materials(vctx):
         if properties is None:   # reported at the material: may be stiff
             stiff.append(True)
             selected_stiff = selected_stiff or bool(material.selection)
@@ -821,7 +794,7 @@ def modal_study_issues(vctx, physics_spec, path, modal_studies, thermal_strain_c
     stiffness_names = 'youngs_modulus, c11, shear_modulus or bulk_modulus' if tensor else 'youngs_modulus'
     if fluid:
         stiffness_names += ', or a viscosity'
-    for material, properties in merged_materials(vctx):
+    for material, properties, _ in merged_materials(vctx):
         if properties is None or not (material.selection and _stiff(properties, vctx.parameters, tensor, fluid)):
             continue
         density = properties.get('rho')
@@ -873,7 +846,7 @@ def prestress_issues(vctx, physics_spec, settings_values, path, fem, refused_zz=
         issues.append(Issue('error', path, 'stress_stiffening is not available with piezoelectric on (the coupled '
                                            'pencil has no geometric stiffness yet)'))
     if refused_zz is not None:
-        for material, properties in merged_materials(vctx):
+        for material, properties, _ in merged_materials(vctx):
             if properties is not None and material.selection and evaluates_to(
                     properties.get('initial_stress_zz'), vctx.parameters, lambda value: value != 0.0):
                 issues.append(Issue('error', ('material', material.name),
@@ -1020,7 +993,7 @@ def _validate_thermoelastic_damping(vctx, physics_spec, feature_spec, values):
         refused.append('an azimuthal_order other than 0')
     if refused:
         issues.append(Issue('error', path, f"thermoelastic_damping does not model {', '.join(refused)}"))
-    for material, properties in merged_materials(vctx):
+    for material, properties, _ in merged_materials(vctx):
         if properties is None or not material.selection:
             continue
         solid = any(properties.get(name) not in (None, 0, 0.0) for name in ('youngs_modulus', 'c11'))

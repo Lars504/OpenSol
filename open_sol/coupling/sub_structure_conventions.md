@@ -55,6 +55,11 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
 ## Registered coupling types
 - Each `definitions*.py` `register` registers its types only when their partner types are registered (its docstring
   says when); `api_reference.md` lists them with endpoints, slots and cross-mesh class (`mesh_transfer=`).
+- A coupling (or template) whose partners come from another physics package registers here, never in a physics
+  `register`, which sees only the packages before it in name order: `definitions_mechanics.py` (solid_em_strain_optic
+  to every family-'em' type, em_solid_optical_force, the optomechanics templates of
+  physics/mechanics/definition_optomechanics). A physics definition keeps only couplings with fixed endpoint names
+  (heat_solid_thermal_strain in physics/mechanics/definition.py).
 
 ## Couplings across meshes
 - `CouplingType.mesh_transfer` / `value_kind` / `partner_materials` (comments in model/schema.py): 'field' transforms

@@ -22,8 +22,8 @@ from ...fem.elastic_drives import DRIVE_DEGREE, projection_iterations
 from ...fem.quadrature import gauss_line, triangle_rule
 from ...model.definition_helpers import (ORDER_SPLIT_READERS, azimuthal_order_of, element_order, evaluates_to,
                                          frequency_response_values, frequency_sweep_counts, is_axisymmetric,
-                                         mesh_kind_of, order_split_reads, plain_number, preview_selection_mask,
-                                         study_frequencies)
+                                         merged_materials, mesh_kind_of, order_split_reads, plain_number,
+                                         preview_selection_mask, spec_merged_materials, study_frequencies)
 from ...model.geometry import (domain_object_boxes, domain_size, expand_entities, preview_pixel_centers,
                                resolve_geometry)
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, coupling_writes, feature_path,
@@ -32,7 +32,7 @@ from .brillouin import (_CHUNK_VALUES, ANTI_STOKES_SERIES, AZIMUTHAL_PARTS, DB_S
                         IMAGE_TOLERANCE, MAX_REFERENCE_CELLS, MIN_PADDING, PSD_SERIES, REFERENCE_SERIES, REFERENCES,
                         SCAN_COLUMNS, STOKES_SERIES, X_LABEL, Y_LABEL, homogeneous_padding, scan_positions)
 from .brillouin_drive import LINE_BIN, BrillouinDrive
-from .definition_common import ROLLER_FEATURES, held_faces, merged_materials, plain_value, spec_merged_materials
+from .definition_common import ROLLER_FEATURES, held_faces, plain_value
 from .definition_optomechanics import _PHOTOELASTIC_NAMES, _crystal_regions, crystal_photoelastic_tensor
 from .definition_viscoelastic import _ELEMENT_MODULI_BYTES
 from .viscoelastic import MIXED
@@ -375,7 +375,7 @@ def _material_data(vctx, indices):
     for index in indices:
         if index <= 0 or index > len(merged):
             continue
-        material, properties = merged[index - 1]
+        material, properties, _ = merged[index - 1]
         try:
             tensor = crystal_photoelastic_tensor(material)
         except (ValueError, TypeError, KeyError):   # reported at the material
@@ -1407,7 +1407,7 @@ def _homogeneous_padded_cells(context, feature, drive_cells, box, frequencies) -
     _reference_padding; MIN_PADDING^2 x the box cells when none resolves (validate reports the run's refusals)."""
     expanded = set(_expanded(context.spec, feature.selection) or ())
     largest = MIN_PADDING * MIN_PADDING
-    for material, properties in spec_merged_materials(context.spec):
+    for material, properties, _ in spec_merged_materials(context.spec):
         names = set(material.selection or ())
         if not names or not ('all' in expanded or 'all' in names or names & expanded):
             continue

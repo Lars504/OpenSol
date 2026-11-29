@@ -7,10 +7,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `solver3d.py`; element meshes: `FEMSolidCommon` under `solver_fem.py` / `solver_fem3d.py`. A tensor solver writes
   outputs only through `_show_outputs` (or `_extend_into_pml` after its own extra writes): a bare `_write_outputs`
   leaves the PML ring stale.
-- Definitions: `definition_common.py` (pieces both types share), `definition.py` (2D type, every solid coupling,
-  registers definition3d), `definition3d.py`. A solid that `StudySpec.solved_physics` leaves out is a stationary
-  background: validate / estimators rebind their context by `definition_common.background_context`, create reads
-  `solid_study`; a new study check goes through them, never `spec.study.type` of an unbound context.
+- Definitions: `definition_common.py` (pieces both types share), `definition.py` (2D type, heat_solid_thermal_strain,
+  registers definition3d), `definition3d.py`; the couplings with the EM types (solid_em_strain_optic,
+  em_solid_optical_force) and the optomechanics templates register from `coupling/definitions_mechanics.py`, which
+  sees every EM type whatever the package name order (a physics register sees only the packages before it). The 2D
+  selftest loader reads the registered EM types when it runs, never at register. A solid that
+  `StudySpec.solved_physics` leaves out is a stationary background: validate / estimators rebind their context by
+  `definition_common.background_context`, create reads `solid_study`; a new study check goes through them, never
+  `spec.study.type` of an unbound context.
 - Type catalogue: `solid_mechanics` (default 'solid'; shares alpha / alpha_xx / alpha_yy and their arrays with heat,
   adds alpha_zz; rho read only by the modal and frequency_response studies; youngs_modulus / poisson_ratio /
   photoelastic_p11 / _p12 are elastic_waves' Param objects, `material_params.py`; optional c_ij, piezoelectric,
@@ -414,7 +418,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 
 ## Couplings and optics hooks
 - heat_solid_thermal_strain, solid_em_strain_optic and em_solid_optical_force: formulas, writers and limits in their
-  CouplingType descriptions (definition.py).
+  CouplingType descriptions (definition.py, coupling/definitions_mechanics.py).
 - `material_params.py`: Params used verbatim by elastic_waves (edit the help there). `strain_optic_index_shift` is
   public (acousto-optic reuses it); `photoelastic_tensor_index_shift` / `photoelastic_shear_permittivity_shift` and
   their rows serve only acoustics: the solid coupling stays isotropic and writes no eps_xy.

@@ -24,9 +24,9 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
                                          eigen_search_counts, eigen_subspace_size, host_direct_back_end,
                                          element_order, linear_solver_mixed, linear_solver_multigrid,
-                                         linear_solver_precision, on_tetrahedra, own_mirror_face_conflicts,
-                                         point_cells, reduced_sweep_memory_items, validate_points_inside,
-                                         validated_linear_precision)
+                                         linear_solver_precision, merged_materials, on_tetrahedra,
+                                         own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
+                                         spec_merged_materials, validate_points_inside, validated_linear_precision)
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS, arnoldi_basis_size
@@ -542,8 +542,7 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
                                            'bloch_k != 0 needs none)'))
     issues.extend(piezo_material_issues(vctx, physics_spec, path, PIEZO_TENSOR_ARRAYS_3D,
                                         "(no stiffness, no coupling, only its permittivity): set youngs_modulus / "
-                                        "poisson_ratio, the c_IJ or a {'model': 'crystal', 'plane': 'full'} entry",
-                                        (ValueError, TypeError)))
+                                        "poisson_ratio, the c_IJ or a {'model': 'crystal', 'plane': 'full'} entry"))
     return issues
 
 
@@ -849,7 +848,6 @@ def _mirror_issues(vctx, physics_spec):
     """Warning per Roller feature (a possible half-model symmetry plane) and selected material whose c_IJ / piezo_e* /
     eps_dc_* entries are not symmetric under the reflection normal to its faces (crystal_tensors.mirror_violation; a
     Symmetry feature's are errors: definition_common.symmetry_issues)."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     from ...materials.crystal_tensors import (FULL_PERMITTIVITY_PROPERTIES, FULL_PIEZO_PROPERTIES,
                                               FULL_STIFFNESS_PROPERTIES, mirror_violation)
     rollers = [feature for feature in physics_spec.features if feature.enabled and feature.type == 'roller']
@@ -857,10 +855,8 @@ def _mirror_issues(vctx, physics_spec):
         return []
     tensor_names = (*FULL_STIFFNESS_PROPERTIES, *FULL_PIEZO_PROPERTIES, *FULL_PERMITTIVITY_PROPERTIES)
     materials = []
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, TypeError):   # reported at the material
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None:   # reported at the material
             continue
         values = {name: plain_value(properties.get(name), vctx.parameters) for name in tensor_names}
         if material.selection and any(value is not None for value in values.values()):
@@ -1105,7 +1101,6 @@ def _solid_fraction(spec, mesh, settings_values=None) -> float:
     """Share of the estimated elements painted by a material with stiffness (youngs_modulus, c11, shear_modulus or
     bulk_modulus set; formulation mixed in a frequency response also a viscosity: a liquid joins the solid): where the
     displacement dofs live (TetrahedronMeshEstimate.material_elements; 1 without them)."""
-    from ...materials import effective_material_data   # materials imports physics.em
     painted = getattr(mesh, 'material_elements', None)
     if not painted or not int(mesh.n_elements):
         return 1.0
@@ -1113,10 +1108,8 @@ def _solid_fraction(spec, mesh, settings_values=None) -> float:
     if _mixed_response(settings_values, spec):
         names += ('viscosity',)
     stiff = 0.0
-    for material in spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, TypeError):   # reported by validate
+    for material, properties, _ in spec_merged_materials(spec):
+        if properties is None:   # reported by validate
             continue
         if any(properties.get(name) is not None and not (isinstance(properties.get(name), (int, float))
                                                           and properties.get(name) == 0)
