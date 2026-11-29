@@ -868,9 +868,10 @@ def _run_summary(results, outcome, collector, stack_dft):
         stored_keys = _primary_field_keys(session)
     else:
         stored_keys = []
-    field_digests = {} if session is None else _field_digests(session, stored_keys, data.fields)
+    field_digests = {} if session is None else _field_digests(session, stored_keys, data.fields, collector)
     result_digests = ({} if session is None or build_summary is None
-                      else _result_digests(session, build_summary.feature_results, data.results, stack_dft))
+                      else _result_digests(session, build_summary.feature_results, data.results, stack_dft,
+                                           collector))
     sweep = study.get('sweep')
     if sweep is not None:
         data.sweep_results = list(sweep['results'])
@@ -892,6 +893,9 @@ def _run_summary(results, outcome, collector, stack_dft):
         t_end = study_summary.get('t_end')
     else:
         t_end = None if session is None else session.time
+    # before the dict: their failed digests log warnings, which summary 'warnings' must hold
+    sweep_record = None if sweep is None else _sweep_record(sweep, sweep_curve_errors, collector)
+    sector_record = None if sectors is None else _sector_record(sectors, collector)
     summary = {
         'open_sol_version': __version__,
         'status': outcome.status,
@@ -924,8 +928,8 @@ def _run_summary(results, outcome, collector, stack_dft):
         'derived_curves': {} if no_curves else _derived_curve_records(results),
         'fixed_point': study.get('fixed_point'),
         'derived_series': study.get('derived_series'),
-        'sweep': None if sweep is None else _sweep_record(sweep, sweep_curve_errors),
-        'parity_sectors': None if sectors is None else _sector_record(sectors),
+        'sweep': sweep_record,
+        'parity_sectors': sector_record,
         'stored_fields': stored_keys,
         'meshes': mesh_records or [],
         'field_meshes': dict(stored_meshes or {}),
@@ -947,22 +951,34 @@ def _run_summary(results, outcome, collector, stack_dft):
     return summary
 
 
-def _field_digests(session, keys, records):
-    """'physics.component' -> field_digest (or {'error'}) of each key; the host FieldRecords go into records."""
+def _field_digests(session, keys, records, collector):
+    """'physics.component' -> field_digest (or {'error'}, logged as a warning; a GPU OOM raises) of each key; the
+    host FieldRecords go into records."""
     digests = {}
     for key in keys:
         try:
             physics, _, component = key.partition('.')
             records[key] = _host_field_record(session, physics, component)
             digests[key] = json_safe(field_digest(records[key]))
-        except Exception as exc:   # one failing field must not cost the rest of the report
-            digests[key] = {'error': _error_text(exc)}
+        except Exception as exc:   # one failing field must not cost the rest of the report; text only
+            digests[key] = {'error': _digest_failure(collector, f'field {key}', exc)}
     return digests
 
 
-def _result_digests(session, feature_results, results, stack_dft):
-    """'physics.feature' -> result_digest (or {'kind', 'error'}); the host result dicts go into results. dft_fields:
-    stack_dft stacks 'intensity_all' now and takes the maxima from it, else fetches them one frequency at a time."""
+def _digest_failure(collector, what, exc):
+    """Error text of a failed summary digest, logged as one warning line; a GPU OOM re-raises (the device state is
+    the run's problem, not one digest's)."""
+    if gpu_memory.is_out_of_memory(exc):
+        raise exc
+    text = _error_text(exc)
+    collector.add_line('warning', f'summary: {what} not digested ({text})')
+    return text
+
+
+def _result_digests(session, feature_results, results, stack_dft, collector):
+    """'physics.feature' -> result_digest (or {'kind', 'error'}, logged as a warning; a GPU OOM raises); the host
+    result dicts go into results. dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it, else
+    fetches them one frequency at a time."""
     digests = {}
     for physics, feature, kind in feature_results:
         key = f'{physics}.{feature}'
@@ -974,8 +990,8 @@ def _result_digests(session, feature_results, results, stack_dft):
             elif kind == 'dft_fields':
                 max_intensity = _dft_max_intensity(session, physics, feature, len(result['frequency']))
             digests[key] = json_safe(result_digest(result, max_intensity=max_intensity))
-        except Exception as exc:   # one failing result must not cost the rest of the report
-            digests[key] = {'kind': kind, 'error': _error_text(exc)}
+        except Exception as exc:   # one failing result must not cost the rest of the report; text only
+            digests[key] = {'kind': kind, 'error': _digest_failure(collector, f'result {key}', exc)}
     return digests
 
 
@@ -1051,21 +1067,23 @@ def _uncompared_curve(exc):
     return {'max': math.nan, 'rms': math.nan, 'n_points': 0, 'note': _error_text(exc)}
 
 
-def _result_digest_list(results_per_run):
-    """[{key: result_digest or {kind, error}}] of a list of {'physics.feature': result dict} (sweep values, sectors)."""
+def _result_digest_list(results_per_run, collector, what):
+    """[{key: result_digest or {kind, error}}] of a list of {'physics.feature': result dict} (sweep values, sectors;
+    what(index) names an entry in the warning a failed digest logs; a GPU OOM raises)."""
     digests = []
-    for run_results in results_per_run:
+    for index, run_results in enumerate(results_per_run):
         run_digests = {}
         for key, result in run_results.items():
             try:
                 run_digests[key] = json_safe(result_digest(result))
-            except Exception as exc:   # one failing digest must not cost the table
-                run_digests[key] = {'kind': result.get('kind'), 'error': _error_text(exc)}
+            except Exception as exc:   # one failing digest must not cost the table; text only
+                run_digests[key] = {'kind': result.get('kind'),
+                                    'error': _digest_failure(collector, f'{what(index)} result {key}', exc)}
         digests.append(run_digests)
     return digests
 
 
-def _sweep_record(sweep, curve_errors):
+def _sweep_record(sweep, curve_errors, collector):
     """summary.json 'sweep' block: parameter, values, derived (+ reference / error) columns, per-value curve errors and
     result digests, failed values, per-value fixed-point convergence, derived series and the model build count (+
     sector_derived of a parity-sector sweep, snapshot_times / snapshot_labels per value with keep_fields)."""
@@ -1077,7 +1095,8 @@ def _sweep_record(sweep, curve_errors):
             'derived': {name: list(values) for name, values in sweep['derived'].items()},
             'reference': {name: list(values) for name, values in sweep.get('reference', {}).items()},
             'error': {name: list(values) for name, values in sweep.get('error', {}).items()},
-            'curve_error': curve_errors, 'results': _result_digest_list(sweep['results']),
+            'curve_error': curve_errors,
+            'results': _result_digest_list(sweep['results'], collector, lambda index: f'sweep value {index}'),
             'failed': [{'index': entry['index'], 'value': float(entry['value']), 'message': entry['message']}
                        for entry in sweep['failed']],
             'converged': list(sweep['converged']),
@@ -1087,15 +1106,16 @@ def _sweep_record(sweep, curve_errors):
                                    for per_value in sweep['sector_derived']]} if 'sector_derived' in sweep else {})}
 
 
-def _sector_record(sectors):
+def _sector_record(sectors, collector):
     """summary.json 'parity_sectors' block (model.study_sectors): mirror faces, sector labels / statuses, whether the
     derived values were combined, per-sector derived values, result digests (per sector and of the combined results)
     and the sector of every snapshot."""
     return {'faces': list(sectors['faces']), 'labels': list(sectors['labels']), 'status': list(sectors['status']),
             'combined': bool(sectors['combined']),
             'derived': {name: list(values) for name, values in sectors['derived'].items()},
-            'results': _result_digest_list(sectors['results']),
-            'combined_results': _result_digest_list([sectors.get('combined_results') or {}])[0],
+            'results': _result_digest_list(sectors['results'], collector, lambda index: f'parity sector {index}'),
+            'combined_results': _result_digest_list([sectors.get('combined_results') or {}], collector,
+                                                    lambda index: 'combined parity sectors')[0],
             'snapshot_sectors': list(sectors['snapshot_sectors'])}
 
 

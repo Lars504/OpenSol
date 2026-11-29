@@ -530,11 +530,12 @@ def solve_noise_monitor(heat, monitor, physics_by_name, frequencies, operator_fo
         shift_length_weights = np.tile([length_weight for _, length_weight in samples], frequencies.size)
         shifts = [(2.0 * math.pi * frequency, wavenumber) for frequency in frequencies for wavenumber, _ in samples]
         combined, parts = operator.shifted_spectral_densities(part_weights or [weight], shifts, shift_done)
-        psd = np.zeros(frequencies.size)
-        np.add.at(psd, shift_frequencies, shift_length_weights * combined)
+        # real float64 densities: summed per frequency by bincount
+        psd = np.bincount(shift_frequencies, weights=shift_length_weights * combined, minlength=frequencies.size)
         part_psd = np.zeros((len(part_names), frequencies.size))
         for part_index in range(len(part_names)):
-            np.add.at(part_psd[part_index], shift_frequencies, shift_length_weights * parts[:, part_index])
+            part_psd[part_index] = np.bincount(shift_frequencies, weights=shift_length_weights * parts[:, part_index],
+                                               minlength=frequencies.size)
         psd *= mirror_factor
         part_psd *= mirror_factor
         variance = mirror_factor * axial_norm * operator.variance_per_length(weight)

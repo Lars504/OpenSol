@@ -43,6 +43,8 @@ _PROFILE_HINT = 'Draw a line over the field view to plot a profile, or choose th
 _FLUX_QUANTITY = 'flux toward +x / +y'   # Spectra quantity name of a flux_spectrum's power (sign convention)
 _SPECTRUM_SHOW_CHOICES = ('Results', 'Ratio to reference')   # Spectra Show combo; index 1 = ratios
 _FLUX_SERIES = 'power'   # AnalyticCurveSpec.series of a flux spectrum's power (_FLUX_QUANTITY)
+_FLUX_PER_CW_QUANTITY = 'continuous-wave flux toward +x / +y'   # Spectra quantity of a flux spectrum's power_per_cw
+_FLUX_QUANTITY_SERIES = {_FLUX_QUANTITY: _FLUX_SERIES, _FLUX_PER_CW_QUANTITY: 'power_per_cw'}   # -> curve series
 _HZ_DFT_QUANTITY = 'abs(H_z)^2'   # DFT tab label of an H_z monitor's 'hz_intensity'
 _CURVE_ERRORS = USER_ERRORS + (TypeError,)   # a failing analytic curve: reported in the view's error line, not drawn
 _DRAWN_PROFILE = '(drawn line)'   # Line profile combo entry of the canvas profile tool
@@ -233,9 +235,13 @@ def _dft_intensity_choices(result):
 
 
 def _spectrum_quantities(result):
-    """{quantity: (values, unit)} of a spectral result: a flux spectrum's power (_FLUX_QUANTITY), else the xy series."""
+    """{quantity: (values, unit)} of a spectral result: a flux spectrum's power (_FLUX_QUANTITY) and power_per_cw when
+    present (_FLUX_PER_CW_QUANTITY, W/m as io.model_io), else the xy series."""
     if result.get('kind') == 'flux_spectrum':
-        return {_FLUX_QUANTITY: (result['power'], result.get('unit', 'a.u.'))}
+        quantities = {_FLUX_QUANTITY: (result['power'], result.get('unit', 'a.u.'))}
+        if 'power_per_cw' in result:
+            quantities[_FLUX_PER_CW_QUANTITY] = (result['power_per_cw'], 'W/m')
+        return quantities
     series_units = result.get('series_units') or {}
     return {name: (values, series_units.get(name, '')) for name, values in result['series'].items()}
 
@@ -2309,16 +2315,21 @@ class ResultsPanel(QtWidgets.QWidget):
         return plots
 
     def _spectrum_overlays(self, plot, drawn):
-        """Analytic curves of each drawn result: its flux / series curves, with ratios its ratio curves."""
+        """Analytic curves of each drawn result: its flux / series curves (a flux spectrum's series '' curves on the
+        power plot only), with ratios its ratio curves."""
         ratios = self._spectrum_shows_ratios()
         for series, color in drawn.drawn:
             key = split_key(series)
             result = self._results.get(key)
+            any_series = True
             if ratios:
                 target_series = RATIO_SERIES
+            elif result.get('kind') == 'flux_spectrum':
+                target_series = _FLUX_QUANTITY_SERIES[drawn.name]
+                any_series = target_series == _FLUX_SERIES   # series '' = power (analytic.feature_curve)
             else:
-                target_series = _FLUX_SERIES if result.get('kind') == 'flux_spectrum' else drawn.name
-            self._draw_feature_curves(plot, key, result, color, target_series, drawn.x_scale,
+                target_series = drawn.name
+            self._draw_feature_curves(plot, key, result, color, target_series, drawn.x_scale, any_series=any_series,
                                       report=self._spectrum_view.add_error)
 
     def _ratio_plots(self):

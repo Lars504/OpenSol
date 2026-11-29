@@ -1171,7 +1171,7 @@ class PressureAcousticsFEMPhysics(AcousticHarmonicBase):
                              'the fluid (in a rigid obstacle or a non-fluid element)')
         basis = lagrange_basis(self.order, reference[None, :])[0][0]
         vector = np.zeros(self.full.n_dofs, dtype=np.complex128)
-        np.add.at(vector, self.full.element_dofs[element], basis * (value / self._ring()))
+        vector[self.full.element_dofs[element]] += basis * (value / self._ring())   # one element: distinct dofs
         return vector
 
     def _point_weights(self, element, reference) -> tuple:

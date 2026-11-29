@@ -1,5 +1,5 @@
-"""1D slab (line-cut) eigenmodes of the 2D Yee stencil for mode sources and monitors (A3): numpy, scipy imported lazily
-with numpy fallbacks, never cupy. exp(+j omega t): a mode toward +normal varies as exp(-j k s), Re k > 0 (propagating)
+"""1D slab (line-cut) eigenmodes of the 2D Yee stencil for mode sources and monitors (A3): numpy and scipy (imported
+inside functions), never cupy. exp(+j omega t): a mode toward +normal varies as exp(-j k s), Re k > 0 (propagating)
 or Im k < 0 (evanescent)."""
 # Operator on the active cells of a SlabLine (face k = lo face of cell k; F_0 / F_m from the end conditions):
 #   F_k = face_weight[k] face_inverse_spacing[k] / face_stretch[k] (u_k - u_{k-1})
@@ -17,8 +17,8 @@ or Im k < 0 (evanescent)."""
 # turn a guided mode whose evanescent tail reaches a PML (its eigenvalue gets a tiny Im of either sign, the end-wall
 # reflection phase-rotated by the stretch) into a backward one and sort it last.
 import cmath
-import importlib
 import math
+import warnings
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -31,7 +31,7 @@ _POLARIZATIONS = ('ez', 'hz')
 # Diagonal share of an end face's conductance b: dirichlet (ghost 0) b, neumann (flux 0) 0, odd (ghost -u) 2 b,
 # periodic b on both end cells plus the corner coupling b.
 _END_DIAGONAL_FACTOR = {'dirichlet': 1.0, 'neumann': 0.0, 'odd': 2.0, 'periodic': 1.0}
-DENSE_COMPLEX_MAX_CELLS = 600   # larger complex systems use scipy shift-invert (dense numpy eig without scipy)
+DENSE_COMPLEX_MAX_CELLS = 600   # larger complex systems use scipy shift-invert
 _SHIFT_RELATIVE_OFFSET = 1e-6    # shift-invert sigma this far above (omega_t/C0)^2 max Re q: never exactly singular
 # Dense complex lines: numpy eigvals, then inverse iteration (scipy solve_banded, O(m) per step) for the ranked vectors
 # only, at least two steps (one passes the residual test while the vector still carries ~1e-9 of its neighbours); a
@@ -192,14 +192,6 @@ def _symmetrised_tridiagonal(rho, diagonal, coupling, corner):
     return sqrt_rho, diagonal / rho, coupling / (sqrt_rho[:-1] * sqrt_rho[1:]), t_corner
 
 
-def _optional_scipy(submodule):
-    """scipy.<submodule>, or None when scipy is not importable."""
-    try:
-        return importlib.import_module(f'scipy.{submodule}')
-    except ImportError:
-        return None
-
-
 def _dense_matrix(diagonal, coupling, corner):
     """(n, n) symmetric tridiagonal matrix plus the periodic corner entries (added, so n <= 2 sums them)."""
     n_cells = diagonal.size
@@ -218,10 +210,9 @@ def _real_symmetric_eigenpairs(diagonal, coupling, corner, n_wanted):
     of the dense matrix."""
     n_cells = diagonal.size
     n_wanted = min(n_wanted, n_cells)
-    scipy_linalg = _optional_scipy('linalg') if corner == 0 and n_cells > 1 else None
-    if scipy_linalg is not None:
-        return scipy_linalg.eigh_tridiagonal(diagonal, coupling, select='i',
-                                             select_range=(n_cells - n_wanted, n_cells - 1))
+    if corner == 0 and n_cells > 1:
+        from scipy.linalg import eigh_tridiagonal
+        return eigh_tridiagonal(diagonal, coupling, select='i', select_range=(n_cells - n_wanted, n_cells - 1))
     eigenvalues, eigenvectors = np.linalg.eigh(_dense_matrix(diagonal, coupling, corner))
     return eigenvalues[n_cells - n_wanted:], eigenvectors[:, n_cells - n_wanted:]
 
@@ -285,15 +276,14 @@ def _inverse_iteration_eigenpairs(diagonal, coupling, n_wanted, complex_stretch,
 
 def _complex_eigenpairs(diagonal, coupling, corner, n_wanted, shift, complex_stretch, eigenvalue_scale):
     """Eigenpairs of a complex symmetric T, PML modes (complex_stretch cells) dropped: above DENSE_COMPLEX_MAX_CELLS
-    cells the 2 n_wanted + 10 nearest the real shift (scipy shift-invert), else (or when ARPACK fails) the n_wanted
-    top-ranked by _inverse_iteration_eigenpairs; all by dense numpy eig with a corner, without scipy or when that fails."""
+    cells the 2 n_wanted + 10 nearest the real shift (scipy shift-invert), else (or when ARPACK fails: a
+    RuntimeWarning) the n_wanted top-ranked by _inverse_iteration_eigenpairs; all by dense numpy eig with a corner or
+    when that fails."""
     n_cells = diagonal.size
     n_nearest = 2 * n_wanted + 10
-    sparse_linalg = None
     if n_cells > DENSE_COMPLEX_MAX_CELLS and n_nearest < n_cells - 1:
-        sparse_linalg = _optional_scipy('sparse.linalg')
-    if sparse_linalg is not None:
-        scipy_sparse = importlib.import_module('scipy.sparse')
+        import scipy.sparse as scipy_sparse
+        import scipy.sparse.linalg as sparse_linalg
         index = np.arange(n_cells)
         rows = [index, index[:-1], index[1:]]
         columns = [index, index[1:], index[:-1]]
@@ -307,9 +297,11 @@ def _complex_eigenpairs(diagonal, coupling, corner, n_wanted, shift, complex_str
         try:
             return _drop_pml_modes(*sparse_linalg.eigs(matrix, k=n_nearest, sigma=shift, which='LM',
                                                        maxiter=MAX_RESTARTS), complex_stretch)
-        except RuntimeError:   # ARPACK non-convergence or a singular factorisation: the dense solve is equivalent
-            pass
-    if corner == 0 and n_cells > 1 and _optional_scipy('linalg') is not None:
+        except RuntimeError as exc:   # ARPACK non-convergence or a singular factorisation: dense solve, equivalent
+            warnings.warn(f'slab modes: shift-invert ARPACK failed on a {n_cells}-cell complex line '
+                          f'({type(exc).__name__}: {exc}); solved densely instead (O(n^3))', RuntimeWarning,
+                          stacklevel=3)
+    if corner == 0 and n_cells > 1:
         pairs = _inverse_iteration_eigenpairs(diagonal, coupling, n_wanted, complex_stretch, eigenvalue_scale)
         if pairs is not None:
             return pairs
@@ -390,14 +382,14 @@ def _tridiagonal_scale(diagonal, coupling, corner):
 
 def _shifted_solve(diagonal, coupling, corner, shift, rhs):
     """(T - shift I)^-1 rhs: scipy solve_banded (partial pivoting, O(m)) without a corner, else dense numpy solve."""
-    scipy_linalg = _optional_scipy('linalg') if corner == 0 and diagonal.size > 1 else None
-    if scipy_linalg is None:
+    if corner != 0 or diagonal.size == 1:
         return np.linalg.solve(_dense_matrix(diagonal - shift, coupling, corner), rhs)
+    from scipy.linalg import solve_banded
     bands = np.zeros((3, diagonal.size), dtype=np.complex128)
     bands[0, 1:] = coupling
     bands[1] = diagonal - shift
     bands[2, :-1] = coupling
-    return scipy_linalg.solve_banded((1, 1), bands, rhs, check_finite=False)
+    return solve_banded((1, 1), bands, rhs, check_finite=False)
 
 
 def _rayleigh_quotient_iteration(diagonal, coupling, corner, eigenvalue, vector):

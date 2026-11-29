@@ -9,7 +9,9 @@ Sub file of the root `structure_conventions.md` (read that first). Gotchas of ap
   case leaves unset. With out_dir only argument errors (an unreadable model file's OSError included) and
   KeyboardInterrupt escape (every other failure is status 'failed' with summary.json + log.txt); without, a failed
   build re-raises its exception (model errors: ModelError with `.issues`), a failed run raises RunError, and
-  'timeout' (max_wall_time, checked at study checkpoints only) returns partial results.
+  'timeout' (max_wall_time, checked at study checkpoints only) returns partial results. A summary digest (field,
+  result, sweep / sector result) that fails is an {'error'} entry plus one warning line, the status unchanged; a GPU
+  OOM there re-raises (a post-run failure), never an error entry.
 - A live Results holds its session (GPU memory) until `close()` / `with`. `r = run(...)` in a loop builds next to the
   old session: `run` warns (log + RuntimeWarning) while earlier Results are live, and a close skips its leak check
   while a later-built Results is live.

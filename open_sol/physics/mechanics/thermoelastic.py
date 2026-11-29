@@ -98,6 +98,7 @@ def _tensor_problem(solver):
     if getattr(solver, 'guided', False) or getattr(solver, 'piezoelectric', False):
         raise ValueError(f'{label}: thermoelastic damping is not available for guided (2.5D) or piezoelectric modes')
     import scipy.sparse
+    from ...fem.assembly import scatter_local
     nx, ny = system.element_shape
     ny_nodes = system.node_shape[1]
     solid = np.array(to_host(solver._solid), dtype=bool)
@@ -133,10 +134,7 @@ def _tensor_problem(solver):
         value = betas[0] * strain_xx + betas[1] * strain_yy + betas[2] * shear
         if axisymmetric:
             value = value + betas[3] * np.einsum('qa,ma->mq', shape, u_x) / radius
-        local = np.einsum('mq,qa->ma', value * weights, shape)
-        result = np.zeros(n_nodes, dtype=local.dtype)
-        np.add.at(result, nodes, local)
-        return result
+        return scatter_local(n_nodes, nodes, np.einsum('mq,qa->ma', value * weights, shape))
 
     k_x = k_xx[i_index, j_index][:, None, None, None]
     k_y = k_yy[i_index, j_index][:, None, None, None]

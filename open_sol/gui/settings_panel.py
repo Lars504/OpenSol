@@ -43,7 +43,8 @@ from .forms import (DERIVED_OPERATION_LABELS, ERROR_COLOR, HINT_COLOR, SELECTION
                     mark_invalid, param_row_label, parse_number_or_text, rich_tooltip, selection_entries,
                     set_param_help, tip_label, value_text, wrapped_label)
 from .canvas import DRAGGABLE_KINDS
-from .document import ESTIMATION_NODE, MESHES_NODE, harmonic_channel_names, issue_node_path, solver_fits, solver_users
+from .document import (ESTIMATION_NODE, MESHES_NODE, EstimateFailure, harmonic_channel_names, issue_node_path,
+                       solver_fits, solver_users)
 from .estimation_form import EstimationFormMixin
 from .helpers import (coupling_mesh_text, evaluation_mesh, memory_estimate_text, mesh_badge_html, mesh_color,
                       mesh_kind_problem, mesh_kind_shown, mesh_summary_text, mesh_swatch_html, physics_mesh_name,
@@ -823,8 +824,10 @@ def _feature_params(physics, feature_type, space=''):
 
 def _time_estimate_text(estimate, message=''):
     """Mesh-node line of the estimated run time on this computer (a range when it rests on guessed iteration counts),
-    or why there is none."""
+    or why there is none (the error of an estimate that raised: validation never runs the time estimate)."""
     if estimate is None:
+        if isinstance(message, EstimateFailure):
+            return f'Run time: not estimated: {message}'
         if not message:
             return 'Run time: not available (see the Validation tab)'
         return ('Run time: not estimated; measure this computer once with "python -m open_sol profile" '

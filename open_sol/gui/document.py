@@ -79,6 +79,23 @@ _STUDY_FIELDS = frozenset(study_field.name for study_field in fields(StudySpec))
 _STEPS_PER_SOLVE_BESIDE_COURANT_DT = 500
 
 
+class EstimateFailure(str):
+    """Message of an estimate that raised (a model error or a crashing callback), unlike a reason such as a missing
+    machine profile: views show it as an error."""
+
+
+def _guarded_estimate(owner, compute, failed):
+    """compute(), or failed(EstimateFailure message) when it raises a model error (MESH_ESTIMATE_ERRORS) or crashes in
+    a definition callback (traceback to the log; owner names the estimate in the message)."""
+    try:
+        return compute()
+    except MESH_ESTIMATE_ERRORS as exc:
+        return failed(EstimateFailure(error_message(exc)))
+    except Exception as exc:   # crashing definition callback: traceback to the log, views get a message
+        sys.excepthook(*sys.exc_info())
+        return failed(EstimateFailure(internal_error_text(owner, exc)))
+
+
 class SpecEstimates:
     """Cached CPU checks of one spec (parameters, mesh / memory / time estimates, issues); the host class provides
     spec, registry, _cached, _element_counts, memory_budget and host_memory_budget."""
@@ -120,13 +137,9 @@ class SpecEstimates:
         def estimate():
             if name is None:
                 return None, 'the model has no mesh'
-            try:
-                return estimate_mesh(self.spec, self.parameters(), self.registry, name), None
-            except MESH_ESTIMATE_ERRORS as exc:
-                return None, error_message(exc)
-            except Exception as exc:   # crashing definition callback: traceback to the log, views get a message
-                sys.excepthook(*sys.exc_info())
-                return None, internal_error_text('the mesh estimate', exc)
+            return _guarded_estimate('the mesh estimate',
+                                     lambda: (estimate_mesh(self.spec, self.parameters(), self.registry, name), None),
+                                     lambda message: (None, str(message)))   # validation reports it
         return self._cached(('sized_mesh_estimate', name), estimate)
 
     def element_mesh_key(self, name) -> tuple:
@@ -171,33 +184,27 @@ class SpecEstimates:
             if not estimates or any(mesh is None for mesh in estimates.values()):
                 return None, {}, None
             by_mesh = {}
-            try:
+
+            def fitted():
                 memory, plain_roles = fitted_memory_estimate(self.spec, self.parameters(), self.registry, estimates,
                                                              self.memory_budget, by_mesh=by_mesh,
                                                              host_budget=self.host_memory_budget)
                 return memory, by_mesh, plain_roles
-            except MESH_ESTIMATE_ERRORS:
-                return None, {}, None
-            except Exception:   # crashing estimator: traceback to the log, validation reports it
-                sys.excepthook(*sys.exc_info())
-                return None, {}, None
+            return _guarded_estimate('the memory estimate', fitted,
+                                     lambda _message: (None, {}, None))   # validation reports why
         return self._cached('memory_estimate', estimate)
 
     def time_estimate(self):
         """(model.time_estimate TimeEstimate or None, message) of the whole study on the cached used-mesh estimates (a
         sweep: each value on its own mesh) and the stored machine profile (CPU), cached per revision; (None, '') when a
-        mesh estimate fails."""
+        mesh estimate fails, (None, EstimateFailure) when the time estimate itself raises."""
         def estimate():
             estimates, _errors = self.used_mesh_estimates()
             if not estimates or any(mesh is None for mesh in estimates.values()):
                 return None, ''
-            try:
-                return estimate_time(self.spec, self.parameters(), self.registry, estimates)
-            except MESH_ESTIMATE_ERRORS:
-                return None, ''
-            except Exception:   # crashing recipe: traceback to the log
-                sys.excepthook(*sys.exc_info())
-                return None, ''
+            return _guarded_estimate('the run-time estimate',
+                                     lambda: estimate_time(self.spec, self.parameters(), self.registry, estimates),
+                                     lambda message: (None, message))
         return self._cached('time_estimate', estimate)
 
     def plain_roles(self):
@@ -207,20 +214,17 @@ class SpecEstimates:
     def run_time_estimate(self):
         """(TimeEstimate or None, message) of one study run at the model's parameter values (estimate_time per_run:
         counters kept, so solver items name their role) on the cached used-mesh estimates and plain roles; the solve
-        flow chart's per-step items. Cached per revision; (None, '') when a mesh or the memory estimate fails."""
+        flow chart's per-step items. Cached per revision; (None, '') when a mesh or the memory estimate fails, (None,
+        EstimateFailure) when the time estimate itself raises."""
         def estimate():
             estimates, _errors = self.used_mesh_estimates()
             memory = self.memory_estimate()
             if not estimates or any(mesh is None for mesh in estimates.values()) or memory is None:
                 return None, ''
-            try:
-                return estimate_time(self.spec, self.parameters(), self.registry, estimates, per_run=True,
-                                     plain_roles=self.plain_roles())
-            except MESH_ESTIMATE_ERRORS:
-                return None, ''
-            except Exception:   # crashing recipe: traceback to the log
-                sys.excepthook(*sys.exc_info())
-                return None, ''
+            return _guarded_estimate('the run-time estimate',
+                                     lambda: estimate_time(self.spec, self.parameters(), self.registry, estimates,
+                                                           per_run=True, plain_roles=self.plain_roles()),
+                                     lambda message: (None, message))
         return self._cached('run_time_estimate', estimate)
 
     def time_overheads(self) -> dict:
@@ -231,14 +235,10 @@ class SpecEstimates:
             memory = self.memory_estimate()
             if not estimates or any(mesh is None for mesh in estimates.values()) or memory is None:
                 return {}
-            try:
-                return estimate_overheads(self.spec, self.parameters(), self.registry, estimates, per_run=True,
-                                          memory=memory)
-            except MESH_ESTIMATE_ERRORS:
-                return {}
-            except Exception:   # crashing estimator: traceback to the log
-                sys.excepthook(*sys.exc_info())
-                return {}
+            return _guarded_estimate('the run-time overheads estimate',
+                                     lambda: estimate_overheads(self.spec, self.parameters(), self.registry, estimates,
+                                                                per_run=True, memory=memory),
+                                     lambda _message: {})   # the study estimate (time_estimate) reports the error
         return self._cached('time_overheads', estimate)
 
     def issues(self) -> list:
