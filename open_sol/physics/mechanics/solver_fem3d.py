@@ -40,20 +40,20 @@ from ...fem.elements3d import lagrange_basis_3d
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ...fem.mixed_elasticity3d import (assemble_pressure_terms_3d, nodal_pressure_3d, pressure_at_3d,
                                        pressure_space_3d)
-from ...fem.reduced_outputs import field_policy, wants_fields
+from ...fem.reduced_outputs import wants_fields
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import centroid_values_3d, evaluate_lagrange_3d
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .bloch3d import bloch_cell_3d
 from .fields3d import (ELECTRIC_OUTPUT_ARRAYS_3D, ENERGY_OUTPUT_ARRAYS_3D, HARMONIC_IMAG_FIELDS_3D, INPUT_ARRAYS_3D,
                        OUTPUT_ARRAYS_3D, PRESSURE_FIELDS_3D, SOURCE_SLOTS_3D)
-from .frequency_response import REACTION_WORK, FrequencyPoint, FrequencyTerm, HarmonicSystem
+from .frequency_response import REACTION_WORK, FrequencyPoint, HarmonicSystem
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS_3D, EXPANSION_ARRAYS, ISOTROPIC_PATTERN_3D,
                         LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_TENSOR_ARRAYS_3D, PIEZO_DEFAULTS_3D,
                         PIEZO_TENSOR_ARRAYS_3D, PRESTRESS_ARRAYS_3D, PRESTRESS_NAMES, STIFFNESS_ARRAYS,
-                        STIFFNESS_TENSOR_ARRAYS_3D, VISCOELASTIC_ARRAYS, lame_coefficients, lame_from_moduli)
+                        STIFFNESS_TENSOR_ARRAYS_3D, VISCOELASTIC_ARRAYS)
 from .modal import ModalPencil, MultiShiftModes
-from .nonlinear_start import NonlinearStart, solve_from_start
+from .nonlinear_start import NonlinearStart
 from .piezo import ELECTRODE_CONNECTIONS, RESISTIVE_LOAD, Electrode, PiezoSystem
 from .piezo_fem3d import (block_layout, check_permittivity_3d, coupled_mass_3d, coupled_operator_3d,
                           permittivity_tensor_3d, piezo_tensor_3d, potential_active)
@@ -64,9 +64,8 @@ from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOpera
 from .stiffness3d import (check_positive_definite_3d, element_stiffness_3d, harmonic_matrix_pair_3d, stress_3d,
                           thermal_stress_3d, unit_modulus_matrix_3d)
 from .system_fem3d import ElasticFEMSystem3D
-from .tangent_update import TangentPolicy, newton_proposer
-from .viscoelastic import (DISPLACEMENT, FORMULATIONS, MIXED, element_moduli, group_indices, harmonic_parts,
-                           member_mask, parameter_groups)
+from .tangent_update import TangentPolicy
+from .viscoelastic import DISPLACEMENT, FORMULATIONS, MIXED, group_indices, member_mask, parameter_groups
 
 _EXPANSION_NAMES = ('alpha_xx', 'alpha_yy', 'alpha_zz')
 # MaterialGrid arrays the kept static state (prestress) depends on; another changed array (optics) keeps it
@@ -86,8 +85,6 @@ _SURFACE_STRESS = ('stress_xx', 'stress_yy', 'stress_zz', 'stress_xy', 'stress_x
 _SURFACE_STRAIN = ('strain_xx', 'strain_yy', 'strain_zz', 'strain_xy', 'strain_xz', 'strain_yz')
 # initial-stress force share on the free dofs above which sigma0 counts as not self-equilibrated with the supports
 _UNBALANCED_INITIAL_STRESS = 1e-6
-# Newton scale floor: the largest displacement counts at least this fraction of the mesh extent (a zero solution)
-_NEWTON_SCALE_FLOOR = 1e-12
 
 
 class _ElementFields:
@@ -364,11 +361,6 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         if re_solve or dt is None or not math.isfinite(dt):
             self._record_probes(t)
 
-    def _refuse_mixed(self, what) -> None:
-        """ValueError for the mixed formulation outside a frequency response."""
-        if self.formulation == MIXED:
-            raise ValueError(f'{self._label()}: formulation mixed runs in the frequency_response study only, not {what}')
-
     def _static_refused(self) -> str:
         """Why the solid has no static solve ('' when it has one): periodic axes, an elastic PML or free rigid
         motions (call after an assembly)."""
@@ -417,40 +409,13 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             return None
         return StressField(prescribed=initial, thermal=thermal_stress)
 
-    def _nonlinear_state(self, with_loads=True):
-        """(displacement (n_dofs, 3), residual f_int - f_ext (3 n_dofs,)) of the geometrically nonlinear static state:
-        Newton on f_int(u) = int (B + B_NL)^T S dV = f_ext (S = C E(u) + sigma0 - beta dT) over load_steps increments of
-        the dead loads and held values (with_loads False: no loads, holds at 0, sigma0 - beta dT alone); each step the
-        damped loop of core.damped_iteration on the fixed pattern of TangentAssembler3D (tangent_update: a factorisation
-        per iteration, or kept while the residual falls fast; tangent_update.newton_proposer). Start (nonlinear_start):
-        a sweep seed or the last converged state of this assembly, ramped from its load and held values (the cold ramp
-        from u = 0 when it fails), else u = 0."""
+    def _newton_layout(self) -> tuple:
+        """FEMSolidCommon._nonlinear_state hook: (held active dofs bool (n_dofs, 3) on the full map, the active flat
+        unknowns bool (3 n_dofs,): a start state is zeroed off them)."""
         system = self.system
-        n_vector = COMPONENTS * system.full.n_dofs
-        fixed_stress = self._fixed_stress(thermal=True)   # sigma0 and the thermal strain are static in both kinds
-        external = self._external_load() if with_loads else np.zeros(n_vector)
-        target = system.fixed_values() if with_loads else np.zeros(n_vector)
-        held = (system.held & system.active[:, None]).reshape(-1)
-        assembler = self._tangent_assembler_3d()
-        window = np.asarray(self.domain.mesh.window, dtype=np.float64)
-        floor = _NEWTON_SCALE_FLOOR * float(np.max(window[3:] - window[:3]))
-        scale = np.array(floor)   # max |proposal| of the latest Newton step: updated in place by propose
-        latest = {}               # 'state', 'force': the displacement of the latest internal force and that force
-        policy = self._tangent_policy
-        policy.reset()            # the runtime may have factorised K or a pencil since the last Newton solve
-        propose_for = newton_proposer(policy, assembler, system, fixed_stress, held, system.free, scale, floor, latest)
-        state, self._nonlinear_record = solve_from_start(self._nonlinear_start, with_loads, self._newton,
-                                                         self.load_steps, propose_for, scale, external, target,
-                                                         on_cold_ramp=policy.reset,
-                                                         active=np.repeat(system.active, COMPONENTS))
-        policy.reset()            # release the held tangent values
-        if latest and np.array_equal(latest['state'], state):
-            force = latest['force']
-        else:
-            force = assembler.force(state, initial_stress=fixed_stress)
-        return state.reshape(-1, COMPONENTS), force - external
+        return system.held & system.active[:, None], np.repeat(system.active, COMPONENTS)
 
-    def _tangent_assembler_3d(self):
+    def _newton_assembler(self):
         """fem.elasticity3d.TangentAssembler3D of the last assembly (solid elements, free set), built on first use; on
         the GPU with a cuDSS 'linear' back end a device assembler (tangents assembled and refactorised there)."""
         if self._tangent_assembler is None:
@@ -492,8 +457,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         elif with_loads and self.geometric_nonlinearity:
             self._static_solve()
             stress = None
-            tangent = self._tangent_assembler_3d().tangent(system.unknown,
-                                                           initial_stress=self._fixed_stress(thermal=True))
+            tangent = self._newton_assembler().tangent(system.unknown, initial_stress=self._fixed_stress(thermal=True))
             text = ('geometric nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear static state '
                     f'(every load, initial stress and thermal strain; {self._nonlinear_text()})')
         elif with_loads:
@@ -514,7 +478,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         elif self.geometric_nonlinearity:
             displacement, _ = self._nonlinear_state(with_loads=False)
             stress = None
-            tangent = self._tangent_assembler_3d().tangent(displacement, initial_stress=background)
+            tangent = self._newton_assembler().tangent(displacement, initial_stress=background)
             text = ('geometric nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear state of the '
                     f'initial stress and thermal strain (holds at 0, loads are the drive; {self._nonlinear_text()})')
         else:
@@ -542,7 +506,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         back_end = self.system.runtime.back_end
         return (back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
                 and getattr(self.eigen_solver, 'factorization', None) == back_end and not self.piezoelectric
-                and not self._loss_values(LOSS_ARRAYS[0], self._solid).any())
+                and not self._loss_factors().any())
 
     def _take_pencil_factor(self):
         factor, self._pencil_factor = self._pencil_factor, None
@@ -937,7 +901,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     def _stiffness_loss(self, stretched=True):
         """Host CSR eta K of the solid elements (mechanical_loss_factor; an elastic PML shell stretched as K unless
         stretched is False); None when every eta is 0."""
-        eta = self._loss_values(LOSS_ARRAYS[0], self._solid)
+        eta = self._loss_factors()
         if not eta.any():
             return None
         material = eta[:, None, None] * self._stiffness
@@ -1021,21 +985,16 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
 
     # --- frequency_response study hooks -----------------------------------------
 
-    def reset_frequency_response(self):
-        """Forget the FrequencyPoints, frequency probe and support reaction records of an earlier frequency_response run
-        (the study calls it first)."""
-        self.frequency_points = []
-        for record, _, _ in self.frequency_probes:
-            record.clear()
-        for record in self._harmonic_reactions.values():
-            record.clear()
-        self.reduced_sweep, self._field_policy, self._unpublished_frequency = None, None, None
-        self._unpublished_solution = None
-        self._record_rows = None
+    def _clear_harmonic_plans(self):
+        """reset_frequency_response hook: the reduced models of the elastic HarmonicSystem and the PiezoSystem."""
         if self._harmonic is not None:
             self._harmonic.clear_reduced()
         if self._piezo_system is not None:
             self._piezo_system.clear_harmonic_plan()
+
+    def _current_harmonic(self):
+        """The elastic HarmonicSystem (dropped with its harmonic operators: _drop_harmonic), or None."""
+        return self._harmonic
 
     def _harmonic_inputs(self):
         """(load, HarmonicOperators) of a driven solve: the checks, assembly, harmonic operators, relaxed prestress and
@@ -1108,32 +1067,16 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             rows.append(np.flatnonzero(selected.ravel()))
         return np.concatenate(rows) if rows else np.zeros(0, dtype=np.int64)
 
-    def plan_frequency_response(self, frequencies, options):
-        """ReducedSweepSolver hook (after reset_frequency_response): options {method, tolerance, moments, max_points,
-        modal_count, fields}; 'direct' -> None (only the field policy, R6), else the HarmonicSystem's reduced model over
-        frequencies [Hz] (piezo: the PiezoSystem's) with the record rows precomputed -> its info dict."""
-        method = options.get('method', 'direct')
-        if method == 'direct':
-            self._field_policy = field_policy(options, frequencies)
-            return None
-        frequencies = np.asarray(frequencies, dtype=np.float64).ravel()
-        if not (frequencies.size and np.all(np.isfinite(frequencies)) and np.all(frequencies > 0.0)):
-            raise ValueError(f'{self._label()}: a reduced frequency sweep needs frequencies > 0 Hz')
-        load, operators = self._harmonic_inputs()
-        omegas = 2.0 * math.pi * frequencies
-        reduced = dict(tolerance=options.get('tolerance', 1e-6), moments=options.get('moments', 4),
-                       max_points=options.get('max_points', 40), modal_count=options.get('modal_count', 20),
-                       eigen_solver=self.eigen_solver, label=self._label())
+    def _plan_reduced(self, omegas, method, load, operators, reduced):
+        """plan_frequency_response hook: the reduced model of the HarmonicSystem (piezo: the PiezoSystem's) over omegas
+        [rad/s] with the record rows precomputed -> its info dict."""
         rows = self._harmonic_output_rows()
         if self.piezoelectric:
-            info = self._piezo_system.plan_harmonic(omegas, method, operators.mass, operators.loss, load,
+            return self._piezo_system.plan_harmonic(omegas, method, operators.mass, operators.loss, load,
                                                     self.system.held_values, self._piezo_counters, rows=rows,
                                                     **reduced)
-        else:
-            info = self._harmonic.plan_reduced(omegas, method, self._harmonic_fixed(operators), load, **reduced)
-            self._harmonic.set_output_rows(rows)
-        self._field_policy = field_policy(options, frequencies)
-        self.reduced_sweep = info
+        info = self._harmonic.plan_reduced(omegas, method, self._harmonic_fixed(operators), load, **reduced)
+        self._harmonic.set_output_rows(rows)
         return info
 
     def solve_frequency_response(self, frequency):
@@ -1166,22 +1109,6 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self._unpublished_frequency = None if fields else frequency
         # elastic direct: the HarmonicSystem keeps the solution (last_solution); piezoelectric direct: kept here
         self._unpublished_solution = None if fields or planned or not self.piezoelectric else solution
-
-    def publish_frequency_response(self):
-        """ReducedSweepSolver hook: show the last solved frequency when the field policy skipped it (the kept direct
-        solution: the piezoelectric one here, the elastic one in the HarmonicSystem; or a re-solve of the reduced
-        model)."""
-        frequency, self._unpublished_frequency = self._unpublished_frequency, None
-        solution, self._unpublished_solution = self._unpublished_solution, None
-        if frequency is None:
-            return
-        omega = 2.0 * math.pi * frequency
-        if solution is None and self.reduced_sweep is None and self._harmonic is not None:
-            solution = self._harmonic.last_solution()
-        if solution is None:
-            load, operators = self._harmonic_inputs()
-            solution, _ = self._harmonic_solve(omega, load, operators)
-        self._show_frequency_response(solution, omega)
 
     def _show_frequency_response(self, solution, omega):
         """Show a response over every unknown (mixed: x = [u; p], the pressure unknowns on the operators' space)."""
@@ -1304,88 +1231,28 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         n_elements = self.domain.n_elements
         groups = parameter_groups(moduli, self._solid, label)
         indices = group_indices(groups, n_elements)
-        # booked (estimate): the unit-shear D_g CSR per group (float64, full numbering 3 n_u), transient until embedded
+        # booked (estimate): the unit-shear D_g CSR per group (_unit_group_stiffness), transient until embedded
         # (mixed_harmonic_operators)
-        deviatoric = [matrices[0] for matrices in assemble_elastic_stiffness_groups_3d(
-            system.full, [unit_modulus_matrix_3d('shear', n_elements)], indices, len(groups))]
+        deviatoric = [matrices[0] for matrices in self._unit_group_stiffness(('shear',), indices, len(groups))]
         space = pressure_space_3d(mesh, indices, len(groups))
         coupling, pressure_masses = assemble_pressure_terms_3d(system.full, space)
         return mixed_harmonic_operators(groups, deviatoric, coupling, pressure_masses, space,
                                         system.mass(self._solid_density('a frequency response')), system.free,
                                         np.ones(space.n_dofs, dtype=bool), None, label)
 
-    def _viscoelastic_terms(self) -> tuple:
-        """(FrequencyTerm tuple, ViscoelasticGroup tuple) of the omega-dependent members: per parameter group the excess
-        G*_g - G0 (1 + j eta) on the unit-shear stiffness D_g and K*_g - K0 (1 + j eta) on the unit-bulk V_g (only the
-        parts that depend on omega; the relaxed part is inside K + j L), one gradient pass for every group; (), ()
-        without frequency-dependent members. ValueError with a prestress (not linear in the moduli)."""
-        moduli = self._viscoelastic_moduli()   # refreshes _frequency_elements after a viscoelastic material change
-        elements = self._frequency_elements
-        if moduli is None or elements is None or not elements.any():
-            return (), ()
-        if self.prestressed:
-            raise ValueError(f'{self._label()}: frequency-dependent moduli are not available with stress_stiffening or '
-                             'geometric_nonlinearity')
-        groups = parameter_groups(moduli, elements, self._label)
-        parts = tuple(part for part in ('shear', 'bulk')
-                      if any(group.law(part).frequency_dependent for group in groups))
+    def _unit_group_stiffness(self, parts, indices, n_groups):
+        """[per group [CSR per part]] of the unit-modulus stiffness ('shear': G = 1 deviatoric, 'bulk': K = 1) of each
+        parameter group (indices: group per element, -1 outside), one gradient pass for every group (the viscoelastic
+        group terms, the mixed D_g)."""
         n_elements = self.domain.n_elements
-        # booked (estimate): the group CSRs (float64, full numbering) of every (group, part), kept with the operators
-        matrices = assemble_elastic_stiffness_groups_3d(
-            self.system.full, [unit_modulus_matrix_3d(part, n_elements) for part in parts],
-            group_indices(groups, n_elements), len(groups))
-        terms = []
-        for group, group_matrices in zip(groups, matrices):
-            for part, matrix in zip(parts, group_matrices):
-                law = group.law(part)
-                if law.frequency_dependent:
-                    terms.append(FrequencyTerm(matrix, law.excess, f'{part} modulus excess of group {group.index}'))
-        return tuple(terms), groups
+        # booked (estimate): the group CSRs (float64, full numbering 3 n_u) of every (group, part), kept with the
+        # operators (mixed D_g: transient until embedded)
+        return assemble_elastic_stiffness_groups_3d(
+            self.system.full, [unit_modulus_matrix_3d(part, n_elements) for part in parts], indices, n_groups)
 
-    def _viscoelastic_moduli(self):
-        """viscoelastic.ElementModuli of the current materials (kept until an assembly or a viscoelastic material
-        change; None without any modulus / viscoelastic array: _frequency_elements None since the last assembly, and
-        the arrays are allocated at the build)."""
-        if self._moduli is None and self._frequency_elements is not None:
-            materials = self.domain.materials
-            window = self._elastic_elements
-            youngs_modulus = np.where(window, _host(materials.youngs_modulus), 0.0)
-            poisson_ratio = np.where(window, _host(materials.poisson_ratio), 0.0)
-            self._moduli = element_moduli(materials, window, youngs_modulus, poisson_ratio, self._label,
-                                          required=self.formulation == MIXED)
-            if self._moduli is not None and self.formulation == DISPLACEMENT:   # a changed viscosity / branch
-                self._frequency_elements = self._solid & self._moduli.frequency_dependent
-        return self._moduli
-
-    def _harmonic_moduli(self, omega, viscoelastic):
-        """(C', C'') (n, 6, 6) of C*(omega) for the complex-correct outputs of a shown response / damped mode: eta C and
-        (viscoelastic: a frequency response) the group laws of the omega-dependent members; None when C* = C. Mixed:
-        the deviatoric pair 2 G* dev eps of every member (its group law, eta included; the pressure unknowns carry the
-        volumetric part)."""
-        if self.formulation == MIXED:
-            if not (viscoelastic and omega):
-                raise ValueError(f'{self._label()}: formulation mixed shows frequency responses only')
-            shear, bulk = harmonic_parts(self._viscoelastic_moduli(), self._solid, omega)
-            return harmonic_matrix_pair_3d(self._stiffness, shear, bulk, np.zeros(self.domain.n_elements), self._solid,
-                                           deviatoric=True)
-        moduli = self._viscoelastic_moduli() if viscoelastic and omega else None
-        frequency = None if moduli is None else self._frequency_elements
-        frequency = None if frequency is None or not frequency.any() else frequency
-        eta = self._host_input('loss_factor', lambda: self._loss_values(LOSS_ARRAYS[0], self._solid))
-        if not eta.any() and frequency is None:
-            return None
-        shear = bulk = None
-        if frequency is not None:
-            shear, bulk = harmonic_parts(moduli, frequency, omega)
-        return harmonic_matrix_pair_3d(self._stiffness, shear, bulk, eta, frequency)
-
-    def _loss_values(self, name, elements):
-        """Host float64 loss array `name` (LOSS_ARRAYS) on the bool element mask, 0 elsewhere (0 when no material set
-        it)."""
-        materials = self.domain.materials
-        if name not in set(materials.property_names()):
-            return np.zeros(self.domain.n_elements)
-        return np.where(elements, _host(getattr(materials, name)), 0.0)
+    def _harmonic_pair(self, shear, bulk, loss, members, deviatoric=False):
+        """FEMSolidCommon._harmonic_moduli hook: stiffness3d.harmonic_matrix_pair_3d of the last assembly."""
+        return harmonic_matrix_pair_3d(self._stiffness, shear, bulk, loss, members, deviatoric=deviatoric)
 
     def _write_complex_outputs(self, solution, omega=None, viscoelastic=True, pressure=None, space=None):
         """Write the real parts of a complex solution (a response, a Bloch mode) over every (coupled) dof into the
@@ -1485,33 +1352,11 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         started = time.perf_counter()
         materials = self.domain.materials
         window = self._elastic_elements
-        youngs_modulus = np.where(window, _host(materials.youngs_modulus), 0.0)
-        poisson_ratio = np.where(window, _host(materials.poisson_ratio), 0.0)
-        elastic = youngs_modulus > 0.0
-        out_of_range = elastic & ((poisson_ratio <= -1.0) | (poisson_ratio >= 0.5))
-        if out_of_range.any():
-            raise ValueError(f"{self._label()}: poisson_ratio must lie in (-1, 0.5) in every element with youngs_modulus "
-                             f"> 0; found values from {poisson_ratio[elastic].min():.6g} to "
-                             f'{poisson_ratio[elastic].max():.6g}')
-        lame_lambda, mu = lame_coefficients(youngs_modulus * elastic, poisson_ratio * elastic)
-        moduli = element_moduli(materials, window, youngs_modulus, poisson_ratio, self._label,
-                                required=self.formulation == MIXED)
-        if moduli is not None and moduli.moduli_route.any():   # G0 / K0 route (K0 unset: deviatoric, mixed only)
-            route = moduli.moduli_route
-            route_lambda, route_mu = lame_from_moduli(moduli.shear, np.where(np.isfinite(moduli.bulk), moduli.bulk,
-                                                                             0.0))
-            lame_lambda, mu = np.where(route, route_lambda, lame_lambda), np.where(route, route_mu, mu)
+        lame_lambda, mu, moduli = self._relaxed_lame()
         names = set(materials.property_names())
         tensor = {name: np.where(window, _host(getattr(materials, name)), np.nan)
                   for name in STIFFNESS_TENSOR_ARRAYS_3D if name in names}
-        if moduli is not None and tensor:   # set entries: finite (NaN unset) / nonzero outside the isotropic pattern
-            tensor_set = np.any([np.isfinite(values) if name in ISOTROPIC_PATTERN_3D
-                                 else np.isfinite(values) & (values != 0.0) for name, values in tensor.items()], axis=0)
-            mixed_routes = tensor_set & (moduli.moduli_route | moduli.frequency_dependent)
-            if mixed_routes.any():
-                raise ValueError(f'{self._label()}: {int(mixed_routes.sum())} element(s) set c_ij entries together with '
-                                 'shear_modulus / bulk_modulus or viscoelastic moduli (viscosity, relaxation branches): '
-                                 'the viscoelastic law is isotropic')
+        self._refuse_mixed_routes(tensor, moduli, ISOTROPIC_PATTERN_3D)
         stiffness = element_stiffness_3d(lame_lambda, mu, tensor)
         check_positive_definite_3d(stiffness, self._label)
         self._drop_host_inputs()   # beta and the solid-masked inputs follow the new stiffness

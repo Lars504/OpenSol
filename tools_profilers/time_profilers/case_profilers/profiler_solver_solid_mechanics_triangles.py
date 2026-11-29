@@ -30,7 +30,7 @@ ELASTICITY = 'open_sol.fem.elasticity'
 MODAL = 'open_sol.physics.mechanics.modal'
 HARMONIC = 'open_sol.physics.mechanics.frequency_response:HarmonicSystem'
 PARTS = STUDY_PARTS + SOLVER_ROLE_PARTS + tuple((f'{PHYSICS}.{method}', f'physics: {method}') for method in (
-    'prepare', 'finalize', 'step', '_static_solve', '_nonlinear_state', '_tangent_assembler_2d', 'solve_static_state',
+    'prepare', 'finalize', 'step', '_static_solve', '_nonlinear_state', '_newton_assembler', 'solve_static_state',
     '_pencil_stiffness', '_initial_stress', '_thermal_rows', '_fixed_stress', 'reaction', 'solve_eigenfrequencies',
     'solve_eigenfrequencies_targets', 'solve_eigenfrequencies_band', '_modal_pencil', 'select_resonance',
     '_stiffness_loss', 'reset_frequency_response', '_harmonic_inputs', '_harmonic_system', '_harmonic_solve',

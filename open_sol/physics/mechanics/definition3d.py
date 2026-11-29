@@ -10,9 +10,8 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D
 from ...core.mirror import feature_mirror_faces, mirror_faces
-from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, combine,
-                                     host_counted_lu_bytes, host_real_lu_bytes)
+from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES,
+                                     MemoryEstimate, combine, host_real_lu_bytes)
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...core.kernels import numba_available
 from ...fem.elasticity3d import (TANGENT_DEVICE_GRADIENT_CACHE_BYTES, TANGENT_GRADIENT_CACHE_BYTES,
@@ -22,7 +21,7 @@ from ...fem.fixed_pattern import EXPAND_ENTRIES
 from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_totals
 from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM, SQUEEZE_FILM_GAS_PARAMS,
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
-                                         eigen_search_counts, eigen_subspace_size, host_direct_back_end,
+                                         eigen_search_counts, host_direct_back_end,
                                          element_order, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
@@ -30,8 +29,7 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS, arnoldi_basis_size
-from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_label, host_direct_precision,
-                                    solver_host_bytes, superlu_bytes_scale)
+from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
@@ -48,6 +46,9 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 register_support, resonance_table_feature, solid_linear_solver, solid_study,
                                 stiffness_follows_state, support_holders, support_result, symmetry_issues,
                                 thermoelastic_damping_feature, union_masks)
+from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
+                                   eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
+                                   harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICS_STUDY
 from .definition_viscoelastic import (scaled_fill, viscoelastic_counts, viscoelastic_issues, viscoelastic_memory_items,
@@ -619,44 +620,6 @@ def _tensor_issues(vctx, physics_spec, settings_values, path):
                             f"eigen factorization '{factorization}' is ignored on a rectangular-cell mesh: the modes "
                             "come from matrix-free shift-invert with 'linear' PCG solves, no factor"))
     return issues
-
-
-def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, symmetric=True,
-                      complex_values=False, fill=None) -> tuple:
-    """Host items of a factor booked by its SuperLU heuristic: ((superlu_label, bytes),) for any name but a MUMPS /
-    PARDISO back end / factorization (host_direct.HOST_DIRECT_BACK_ENDS; eigen names through eigen_host_direct first),
-    which gets the bytes x host_direct.superlu_bytes_scale with the library's factor kind in place of 'SuperLU L + U'
-    in the label, plus its own copies beside the library factor (host_direct.solver_host_bytes of n_unknowns and the
-    stored entries: equilibrated operator, row scale; mixed: GMRES vectors), as fem_system_estimate books them
-    (uncalibrated; also used by definition). fill: a counted cudss_factor.FactorFill (factor_fill on a built mesh)
-    replaces the SuperLU heuristic bytes for MUMPS / PARDISO (nested-dissection orderings, as the count)."""
-    if name not in HOST_DIRECT_BACK_ENDS:
-        return ((superlu_label, int(superlu_bytes)),)
-    library = factor_label(name)
-    kind = f"{library} {'LDL^T' if symmetric else 'LU'}"
-    label = superlu_label.replace('SuperLU L + U', kind).replace('SuperLU', kind)
-    counted_entries = getattr(fill, 'entries', None)
-    if counted_entries is not None:
-        superlu_bytes = host_counted_lu_bytes(counted_entries, n_unknowns)   # complex128 L + U of the counted triangle
-        if not complex_values:
-            superlu_bytes = superlu_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
-        label = label.replace('heuristic', 'counted fill')
-    return ((f"{label} ({'' if counted_entries is not None else 'SuperLU heuristic '}scaled, uncalibrated)",
-             int(superlu_bytes * superlu_bytes_scale(name, symmetric=symmetric, complex_values=complex_values))),
-            (f'{library} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
-             solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric,
-                               mixed=host_direct_precision(name) == 'mixed')))
-
-
-def eigen_host_direct(solvers, unknowns):
-    """The MUMPS / PARDISO factorization the 'eigen' runtime factors a pencil of `unknowns` with (S5c,
-    ArpackShiftInvertSolver.factorization_for: a *_mixed one below MIXED_EIGEN_MIN_UNKNOWNS factors in double), else
-    None (also used by definition)."""
-    from ...solvers.arpack_shift_invert import MIXED_EIGEN_MIN_UNKNOWNS
-    name = host_direct_back_end(solvers, role='eigen')
-    if name is not None and host_direct_precision(name) == 'mixed' and int(unknowns) < MIXED_EIGEN_MIN_UNKNOWNS:
-        return double_of(name)
-    return name
 
 
 def _linear_type_issues(vctx, physics_spec, path, tetrahedra):
@@ -1350,7 +1313,6 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         return te.combine(parts + ([] if films is None else [films]))
     if context.study.type == FREQUENCY_RESPONSE_STUDY:   # the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items
-        from .definition import _FEM_ASSEMBLY_BYTES_PER_COO, _FEM_ASSEMBLY_CALLS, _pattern_sum_stream   # imports us
         sweep = frequency_sweep_counts(context)
         # unknowns / nnz: the saddle point with formulation mixed (_tetrahedra_unknowns / _entries); the viscoelastic
         # group terms and mixed blocks priced from the code (definition_viscoelastic; the host assembly price per COO
@@ -1361,8 +1323,8 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
             local=10 if order == 2 else 4, factorizations=sweep['factorizations'],
             kind=sweep['factorizations_kind'], field_points=sweep['field_points'],
             back_end=None if linear is None else linear.values.get('back_end'),
-            assembly_bytes_per_coo=_FEM_ASSEMBLY_BYTES_PER_COO, assembly_calls=_FEM_ASSEMBLY_CALLS,
-            pattern_sum_stream=_pattern_sum_stream, output_ops=(),
+            assembly_bytes_per_coo=FEM_ASSEMBLY_BYTES_PER_COO, assembly_calls=FEM_ASSEMBLY_CALLS,
+            pattern_sum_stream=pattern_sum_stream, output_ops=(),
             loss=bool(context.material_sets(LOSS_ARRAYS[0])))
         work = context.solver_work('linear', unknowns=unknowns, solves=sweep['solves'], solves_kind=sweep['solves_kind'],
                                    factorizations=sweep['factorizations'],
@@ -1482,8 +1444,6 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     per study, the cuDSS 'linear' / 'eigen' pool items (kept or per solve) and factors outside the pool (body notes)."""
     # piezoelectric: the coupled operator (not K) is factored, Lanczos vectors span the coupled unknowns; a Bloch cell
     # with bloch_k != 0, an elastic PML, a loss or a resistive_load electrode: a complex pencil (x 2 host items)
-    from .definition import (LINEAR_STATIC_STATE_PHASE, eigen_basis_counts, eigen_device_items,   # definition imports
-                             factor_fill, harmonic_pencil_items, linear_factor_items)             # us
     order = element_order(settings_values)
     local = 10 if order == 2 else 4
     elements = int(mesh.n_elements)
@@ -1777,7 +1737,6 @@ def _eigen_host_items(context, dofs, rigid_motions=0, pml=False, basis_on_device
     (eigsh ncv; basis_on_device: the device Krylov-Schur holds the basis, the eigenvectors stay), ARPACK work vectors,
     the free-dof index copy and the kept mode shapes (float64 over every dof); rigid_motions asked on top (pml: the
     shell doubles the asked eigenvalues, ModalPencil._n_wanted)."""
-    from .definition import eigen_basis_counts   # definition imports us
     n_wanted, n_basis = eigen_basis_counts(context, dofs, rigid_motions, pml)
     n_resonances = modal_kept_count(context)   # several targets / a band keep more mode shapes
     basis = ((f'eigenvectors ({n_wanted} vectors; the basis is on the device)', n_wanted * FLOAT64_BYTES * dofs)

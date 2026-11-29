@@ -117,9 +117,25 @@ def harmonic_stiffness_pair(stiffness, shear, bulk, loss, frequency_elements, de
     return ElementStiffness(storage_values, *flags), ElementStiffness(loss_values, *flags)
 
 
+def check_plane_stiffness(stiffness, label, axisymmetric, plane_strain, condition):
+    """ValueError for c_ij entries the 2D formulation cannot take (both mesh kinds): c16 / c26 / c36 in an axisymmetric
+    solid, and a block it reads that is not positive definite (axisymmetric: rr, zz, hoop and rz shear; planar
+    plane_strain: the in-plane 126 block; any other planar `condition` (plane stress, generalized plane strain): 1236
+    with the zz row). label: () -> the physics' name."""
+    if axisymmetric:
+        if stiffness.monoclinic:
+            raise ValueError(f'{label()}: an axisymmetric solid takes orthotropic c_ij only (c16 = c26 = c36 = 0): the '
+                             'hoop terms have no shear coupling')
+        check_positive_definite(stiffness, '1236', label, 'axisymmetric: rr, zz, hoop and rz shear')
+    elif plane_strain:
+        check_positive_definite(stiffness, '126', label, 'plane strain: in-plane block')
+    else:
+        check_positive_definite(stiffness, '1236', label, f'{condition}: with the zz row')
+
+
 def check_positive_definite(stiffness, rows, label, what):
     """ValueError when the symmetric block of Voigt `rows` (e.g. '1236') is not positive definite in a solid cell of an
-    anisotropic ElementStiffness (isotropic cells are, by the poisson_ratio check)."""
+    anisotropic ElementStiffness (isotropic cells are, by the poisson_ratio check); label: () -> the physics' name."""
     if not stiffness.anisotropic:
         return
     solid = np.asarray(to_host(stiffness.solid), dtype=bool)
@@ -136,7 +152,7 @@ def check_positive_definite(stiffness, rows, label, what):
     indefinite = eigenvalues[:, 0] <= _DEFINITE_TOLERANCE * scale
     if indefinite.any():
         names = ', '.join(f'c{row}{column}' for a, row in enumerate(rows) for column in rows[a:])
-        raise ValueError(f'{label}: {int(np.count_nonzero(indefinite))} solid cell(s) have a stiffness that is not '
+        raise ValueError(f'{label()}: {int(np.count_nonzero(indefinite))} solid cell(s) have a stiffness that is not '
                          f'positive definite ({what}: the symmetric block of {names}); check the c_ij entries (a '
                          'crystal entry is positive definite, a hand-written set may not be)')
 

@@ -21,7 +21,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
                                          cg_solver_issues, coupling_target, cudss_external, eigen_factorization,
                                          eigen_role,
-                                         eigen_search_counts, eigen_subspace_size,
+                                         eigen_search_counts,
                                          evaluates_to, frequency_sweep_counts, geometry_param, host_direct_back_end,
                                          is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_precision,
@@ -31,12 +31,11 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
-                             Issue, Param, PhysicsType, SolverRole, feature_path, solver_backend)
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size
+                             Issue, Param, PhysicsType, SolverRole, feature_path)
+from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from . import definition3d
-from .definition3d import eigen_host_direct, host_factor_items
 from .coupling import make_temperature_rise_transform
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
@@ -57,6 +56,9 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 pml_crossing_issues, prestress_issues, register_support, resonance_table_feature,
                                 solid_linear_solver, solid_study, stiffness_follows_state, support_holders,
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
+from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
+                                   eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
+                                   harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream)
 from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, anisotropy_issues,
                                             frequency_response_host_items, frequency_response_issues)
 from .definition_viscoelastic import (scaled_fill, viscoelastic_counts, viscoelastic_issues, viscoelastic_memory_items,
@@ -1183,61 +1185,6 @@ def _prestress_solved(settings_values, context, with_loads) -> bool:
     return _static_state_solved(dict(settings_values, stress_stiffening=prestressed), context, with_loads)
 
 
-LINEAR_STATIC_STATE_PHASE = 'static state'   # the 'linear' factor solve_static_state releases before the pencils
-
-
-def factor_fill(mesh, order, unknowns, components, dimensions):
-    """The fill argument of cudss_factor.factor_device_bytes for a Lagrange operator of `unknowns` dofs (components per
-    node) on an element mesh: a FactorFill counted on the built mesh (MeshEstimate.dissection: nested-dissection node
-    pairs at this element order x components^2, scaled by the factored share of the mesh's dofs), else `dimensions`
-    (the growth law: size-based counts have no mesh to count on; also used by definition3d)."""
-    dissection = getattr(mesh, 'dissection', None)
-    if dissection is None:
-        return dimensions
-    from ...solvers.cudss_factor import FactorFill
-    share = min(float(unknowns) / max(components * dissection.n_nodes(order), 1), 1.0)
-    return FactorFill(components ** 2 * dissection.node_pairs(order) * share)
-
-
-def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, refreshed=False) -> tuple:
-    """(run items, transient items, cuDSS factors) of system_fem.DirectElasticSystem's 'linear' K_ff / tangent factor;
-    kept False: solve_static_state releases it before the pencils (phase 'static state'); refreshed: host Newton
-    tangents refactorise it on its pattern (the device value refresh; also used by definition3d)."""
-    if not on_gpu:
-        return [], [], []
-    from ...solvers.cudss_factor import (CUDSS_SOLVE_PHASE, index_map_bytes, operator_copy_bytes, refresh_peak_bytes,
-                                         solve_buffer_bytes, solve_peak_bytes)
-    from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-    phase = 'static factorisation' if kept else LINEAR_STATIC_STATE_PHASE
-    solution = ('linear free-dof solution vector (float64)', FLOAT64_BYTES * dofs)
-    if back_end not in CUDSS_BACK_ENDS:   # host SuperLU of a downloaded copy: _solve_free uploads the reduced K_ff CSR
-        csr = ('reduced K_ff CSR uploaded for the factor (float64)',   # for the factorize call only
-               FLOAT64_BYTES * entries + INT32_BYTES * (entries + dofs + 1))
-        return ([solution], [(phase, *csr)], []) if kept else ([], [(phase, *csr), (phase, *solution)], [])
-    # CudssFactorization kept by the DiffusionDirectSolver until the next assembly, planned from the host K_ff
-    # (_solve_free -> factorize_host_operator(symmetric_known=True): equilibration and lower-triangle take on the
-    # host), so the pool holds its equilibrated lower-triangle CSR and diagonal (mixed: + the float32 factor copy), the
-    # rhs buffer and row scale, and a solve's vectors: no device CSR of K_ff, index maps or symmetry check.
-    # refreshed (CudssFactorization.refactorize on the planned pattern = the device value refresh): its index maps
-    # stay, its uploaded and equilibrated values are a phase. A re-assembled K_ff on an unchanged free set refreshes
-    # the same way (not booked: no setting tells it; the run ledger shows it as unaccounted).
-    mixed = back_end == 'cudss_mixed'
-    values = ('linear cuDSS equilibrated lower-triangle CSR, diagonal, rhs buffer and row scale',
-              operator_copy_bytes(dofs, entries, FLOAT64_BYTES, symmetric=True, mixed=mixed)
-              + solve_buffer_bytes(dofs, FLOAT64_BYTES, mixed))
-    solving = ('linear cuDSS solve vectors (mixed: the GMRES basis)', solve_peak_bytes(dofs, FLOAT64_BYTES, mixed))
-    maps = ('linear cuDSS index maps of the refreshed pattern', index_map_bytes(dofs, entries, symmetry_check=False))
-    refresh = ('linear cuDSS refactorisation (uploaded and equilibrated values)',
-               refresh_peak_bytes(entries, FLOAT64_BYTES, symmetry_check=False, n_unknowns=dofs, mixed=mixed))
-    factors = [('linear cuDSS factor of K_ff', dofs, entries, FLOAT64_BYTES, dimensions, mixed)]
-    if kept:   # a solve's vectors (and a refresh's values) are phases of their own
-        held = [solution, values] + ([maps] if refreshed else [])
-        return held, [(CUDSS_SOLVE_PHASE, *solving)] + ([(phase, *refresh)] if refreshed else []), factors
-    # released before the pencils: its whole life is one phase
-    group = [values, solving, solution] + ([maps, refresh] if refreshed else [])
-    return [], [(phase, label, size) for label, size in group], factors
-
-
 def _fem_memory_estimate(settings_values, mesh, context):
     """Triangle mesh: per-element float32 fields, host assembly / factor / eigen items per study, the cuDSS 'linear' and
     'eigen' pool items (kept, or transient per solve) and their factors outside the pool (notes in the body)."""
@@ -1534,14 +1481,6 @@ def _piezo_host_items(context, nodes, modal):
     return tuple(items)
 
 
-def eigen_basis_counts(context, dofs, rigid_motions=0, pml=False) -> tuple:
-    """(n_wanted, n_basis) of one modal.ModalPencil shift solve: n_resonances + EXTRA_EIGENVALUES + rigid motions (+
-    n_resonances again with an elastic PML shell, ModalPencil._n_wanted) and the eigs / eigsh basis (also definition3d)."""
-    n_resonances = modal_resonance_count(context)
-    n_wanted = max(min(n_resonances * (2 if pml else 1) + EXTRA_EIGENVALUES + int(rigid_motions), dofs - 1), 1)
-    return n_wanted, arnoldi_basis_size(n_wanted, dofs, eigen_subspace_size(context.solvers))
-
-
 def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False):
     """Host items of modal.solve_modes: K, M, K - sigma M copies, the SuperLU factor (cuDSS: eigen_device_items), the
     Arnoldi / Lanczos basis (the 'eigen' solver's ncv; basis_on_device: the device Krylov-Schur holds it, booked by
@@ -1559,103 +1498,6 @@ def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_
                (n_basis + n_wanted) * FLOAT64_BYTES * dofs),))
     return (('eigen host K, M and shifted copies (float64 CSR)', 5 * csr_entry_bytes * entries), *factor, *basis,
             (f'mode shapes ({n_resonances} x float64)', n_resonances * FLOAT64_BYTES * dofs))
-
-
-# DevicePencil set-up transients per stored entry beside the term uploads and the int64 lower take
-# (sparse_direct.DevicePencil.__init__): the device symmetry check (int64 rows, columns, keys and argsort permutation)
-_SYMMETRY_CHECK_BYTES = 32
-
-
-# Transient phases of a modal pencil (ModalPencil.release() after each solve / search), in the order the code runs
-# them (arpack_shift_invert eigsh_shifted / eigs_shifted): the DevicePencil upload before the factor is planned; eigs
-# only: the factorisation, before ShiftPencil.device_mass and the Arnoldi basis exist (eigsh uploads M before it); the
-# Arnoldi solve with the factor, the mass product and (eigs) the device Krylov-Schur basis
-EIGEN_SETUP_PHASE = 'eigen pencil set-up'
-EIGEN_FACTOR_PHASE = 'eigen factorisation'
-EIGEN_PHASE = 'eigen solve'
-
-
-def eigen_device_items(context, dofs, entries, value_bytes, terms=2, term_bytes=None, symmetric=True, checked=False,
-                       dimensions=2, complex_eigs=False, n_basis=0, mass_entries=None) -> tuple:
-    """(transient items by phase, host items, cuDSS factors, {factor label: its phases}, basis_on_device) of the eigen
-    ShiftPencil (modal.ModalPencil) on a cuDSS factorization; ((), (), (), {}, False) on SuperLU. complex_eigs: the
-    eigs_shifted path (a complex pencil: PML, loss, loaded electrodes; else eigsh_shifted), whose device matvec runs the
-    device Krylov-Schur on n_basis vectors when device_arnoldi_fits; mass_entries: stored entries of M itself (None:
-    the pencil's, an upper bound; a vector Lagrange mass: entries / components; also used by definition3d)."""
-    from ...solvers.arpack_shift_invert import (DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
-                                                arnoldi_basis_bytes)
-    from ...solvers.cudss_factor import index_map_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
-    factorization = eigen_factorization(context.solvers)
-    if factorization not in CUDSS_FACTORIZATIONS:
-        return (), (), (), {}, False
-    term_bytes = value_bytes if term_bytes is None else term_bytes
-    # S5c (ArpackShiftInvertSolver.factorization_for): a small cudss_mixed pencil factors in double on the host route
-    switched = factorization == 'cudss_mixed' and dofs < MIXED_EIGEN_MIN_UNKNOWNS
-    mixed = factorization == 'cudss_mixed' and not switched
-    buffers = ('eigen cuDSS rhs buffer and row scale', solve_buffer_bytes(dofs, value_bytes, mixed))
-    solve_vectors = ('eigen cuDSS one solve\'s vectors', solve_peak_bytes(dofs, value_bytes, mixed))
-    factor_label = 'eigen cuDSS factor of K - sigma M'
-    factors = ((factor_label, dofs, entries, value_bytes, dimensions, mixed),)
-    host_items = (('eigen shift pencil term values and diagonals', terms * term_bytes * (entries + dofs)),)
-    if not (entries >= DEVICE_PENCIL_MIN_ENTRIES and not switched):
-        # a factor of the host K - sigma M: its lower-triangle (LU: full) CSR copies in the pool; host ARPACK
-        copies = ('eigen cuDSS lower-triangle CSR copies',
-                  operator_copy_bytes(dofs, entries, value_bytes, symmetric=symmetric, mixed=mixed))
-        items = tuple((EIGEN_PHASE, label, size) for label, size in (buffers, solve_vectors, copies))
-        return items, host_items, factors, {factor_label: EIGEN_PHASE}, False
-    # DevicePencil (terms of term_bytes, R4: a symmetric one keeps the lower triangle with its diagonal, (entries +
-    # dofs) / 2 values per term), counted array by array; DevicePencil.__init__ takes the lower triangle of a vouched
-    # symmetric pencil on the host (nothing beyond the stored terms), else it holds the full terms, the int64 lower
-    # take and the new lower terms together
-    lower = (entries + dofs) // 2 if symmetric else entries
-    stored = ('eigen DevicePencil stored terms', terms * term_bytes * lower)
-    upload = ('eigen DevicePencil upload transients (full terms, lower take, symmetry check)',
-              0 if symmetric and not checked else
-              terms * term_bytes * entries + (8 * lower if symmetric else 0)
-              + (int((_SYMMETRY_CHECK_BYTES + 2 * term_bytes) * entries) if checked else 0))
-    # the CudssFactorization planned from the pencil's device values (refactorize_device_lower: the lower triangle's
-    # index maps alone; refactorize_device_values of a full-pattern pencil: rows, columns and diagonal slots; the
-    # planned CSR shares their index arrays: no CSR copies on top), the equilibrated values (symmetric: lower triangle
-    # + diagonal; mixed: + the half-size factor copy)
-    maps = ('eigen cuDSS index maps of the pencil pattern',
-            index_map_bytes(dofs, entries, symmetry_check=False, lower_only=symmetric, symmetric=symmetric))
-    values = ('eigen cuDSS equilibrated values (symmetric: lower triangle and diagonal)',
-              (value_bytes + (value_bytes // 2 if mixed else 0)) * lower + (value_bytes * dofs if symmetric else 0))
-    # factorize_pencil keeps the combined pencil values until the new factor is probed (a full-pattern pencil: or the
-    # float64 row-scale gathers and their product of its equilibration, if larger)
-    combined = ('eigen combined pencil values of one factorisation',
-                value_bytes * lower if symmetric else max(value_bytes, 3 * FLOAT64_BYTES) * entries)
-    # ShiftPencil.device_mass: the host M uploaded on its own pattern (values of the pencil dtype, int32 indices /
-    # indptr); the product vectors
-    mass_entries = entries if mass_entries is None else int(mass_entries)
-    mass = ('eigen device mass product (M on its own pattern: values, int32 indices, vectors)',
-            (value_bytes + INT32_BYTES) * mass_entries + INT32_BYTES * (dofs + 1) + 3 * value_bytes * dofs)
-    basis_on_device, basis_bytes = (arnoldi_basis_bytes(dofs, n_basis, solver_backend(context.spec),
-                                                        device_matvec=True) if complex_eigs else (False, 0))
-    basis = (f'eigen device Krylov-Schur basis ({n_basis} + 3 x complex128)', basis_bytes if basis_on_device else 0)
-    phases = {EIGEN_SETUP_PHASE: [stored, upload],
-              EIGEN_PHASE: [stored, maps, values, buffers, solve_vectors, mass, basis]}
-    factor_phases = [EIGEN_PHASE]
-    if complex_eigs:   # eigs: the factor is planned and probed before device_mass() and the Arnoldi basis exist
-        phases[EIGEN_FACTOR_PHASE] = [stored, maps, values, buffers, solve_vectors, combined]
-        factor_phases.append(EIGEN_FACTOR_PHASE)
-    else:   # eigsh: the factorisation runs with the mass product already uploaded
-        phases[EIGEN_PHASE].append(combined)
-    items = tuple((phase, label, size) for phase, group in phases.items() for label, size in group)
-    return items, host_items, factors, {factor_label: tuple(factor_phases)}, basis_on_device
-
-
-def harmonic_pencil_items(dofs, entries, back_end, term_value_bytes) -> list:
-    """Pool run items of the kept frequency_response.HarmonicSystem on a cuDSS 'linear' runtime (DevicePencil, solve
-    vectors, kept solution; no CSR copies: see eigen_device_items; also used by definition3d)."""
-    from ...solvers.cudss_factor import solve_buffer_bytes, solve_peak_bytes
-    from ...solvers.sparse_direct import device_pencil_bytes
-    mixed = back_end == 'cudss_mixed'
-    return [('frequency response cuDSS rhs buffer, row scale and one solve\'s vectors (complex)',
-             solve_buffer_bytes(dofs, 16, mixed) + solve_peak_bytes(dofs, 16, mixed)),
-            ('frequency response DevicePencil terms, index maps and per-frequency transients',
-             device_pencil_bytes(entries, term_value_bytes, symmetric=True)),
-            ('frequency response kept device solution (complex)', 16 * dofs)]
 
 
 # run-time estimate of the tensor solid's kept frequency_response.HarmonicSystem (solver._kept_harmonic, private host
@@ -1787,19 +1629,15 @@ def _static_counts(settings_values, context):
 
 
 # triangle-mesh run-time recipe (solver_fem, host float64; uncalibrated: compare with the time split of the solid_fem_*
-# selftests): host bytes per COO entry of one assembly (element B^T C B by quadrature, COO -> CSR, dof maps, the
-# rigid-mode graph), host bytes per element and local dof of one solve's loads and outputs (stress / body / traction
-# loads, strains at the local dof points and centroids, nodal averages, device copies), SuperLU time and solve scales
-# over the 2D 5-point curves at the vector unknowns (= the memory fill heuristic _FEM_FILL_FACTOR)
-_FEM_ASSEMBLY_BYTES_PER_COO = 300
-_FEM_ASSEMBLY_CALLS = 200
+# selftests; the assembly price: definition_estimates.FEM_ASSEMBLY_BYTES_PER_COO / FEM_ASSEMBLY_CALLS): host bytes per
+# element and local dof of one solve's loads and outputs (stress / body / traction loads, strains at the local dof
+# points and centroids, nodal averages, device copies), SuperLU time and solve scales over the 2D 5-point curves at the
+# vector unknowns (= the memory fill heuristic _FEM_FILL_FACTOR)
 _FEM_SOLVE_BYTES_PER_LOCAL = 1500
 _FEM_SOLVE_CALLS = 150
 # host CSR passes (read + write of the entry bytes each), counted from the code: scipy A[free][:, free] = the row take,
-# the column map and the column take; fem.assembly.pattern_sum / pattern_combination = tocoo of each part, the
-# concatenation, the COO -> CSR counting sort, its index sort and the duplicate sum
+# the column map and the column take (pattern_sum: definition_estimates.CSR_REBUILD_PASSES)
 _RESTRICT_PASSES = 3
-_CSR_REBUILD_PASSES = 5
 # geometric nonlinearity: Newton iterations per load step (a priori: a linear predictor and quadratic convergence to the
 # default 1e-8 take ~4-6) and the host numpy bytes per COO entry of one tangent + internal-force assembly (the
 # total-Lagrangian rule: P1 degree 2, P2 degree 4, axisymmetric degree 6; operator, stress and K_sigma passes);
@@ -1840,7 +1678,7 @@ def _fem_time_estimate(settings_values, mesh, context):
     unknowns = float(components * (int(mesh.n_nodes) + (int(mesh.n_edges) if discretization == 'quadratic' else 0)))
     coo_entries = float(elements * (components * local) ** 2)
     entries = coo_entries / _FEM_COO_PER_CSR_ENTRY
-    assembly_ops = (te.HostStream(_FEM_ASSEMBLY_BYTES_PER_COO * coo_entries), te.PythonCalls(_FEM_ASSEMBLY_CALLS))
+    assembly_ops = (te.HostStream(FEM_ASSEMBLY_BYTES_PER_COO * coo_entries), te.PythonCalls(FEM_ASSEMBLY_CALLS))
     io_ops = (te.HostStream(_FEM_SOLVE_BYTES_PER_LOCAL * local * elements), te.PythonCalls(_FEM_SOLVE_CALLS))
     scales = dict(factor_scale=_FEM_FILL_FACTOR, solve_scale=_FEM_FILL_FACTOR)
     study = context.study.type
@@ -1902,7 +1740,7 @@ def _fem_time_estimate(settings_values, mesh, context):
                              assembly_ops),
                  te.TimeItem('mass and loss assembly', 'assembly', extra_operators, 'exact', assembly_ops),
                  te.TimeItem('harmonic pencil terms on one pattern (once)', 'assembly', 1.0, 'exact',
-                             (_pattern_sum_stream(int(extra_operators) + 1, 2 * FLOAT64_BYTES, pencil_entries),)),
+                             (pattern_sum_stream(int(extra_operators) + 1, 2 * FLOAT64_BYTES, pencil_entries),)),
                  te.TimeItem('harmonic rhs of the held values', 'factorisation', sweep['factorizations'],
                              sweep['factorizations_kind'], host_rhs),
                  te.TimeItem('outputs (full solution products)', 'frequency', sweep['field_points'], 'exact',
@@ -1911,8 +1749,8 @@ def _fem_time_estimate(settings_values, mesh, context):
                      viscoelastic, local=local, factorizations=sweep['factorizations'],
                      kind=sweep['factorizations_kind'], field_points=sweep['field_points'],
                      back_end=None if linear is None else linear.values.get('back_end'),
-                     assembly_bytes_per_coo=_FEM_ASSEMBLY_BYTES_PER_COO, assembly_calls=_FEM_ASSEMBLY_CALLS,
-                     pattern_sum_stream=_pattern_sum_stream, output_ops=io_ops,
+                     assembly_bytes_per_coo=FEM_ASSEMBLY_BYTES_PER_COO, assembly_calls=FEM_ASSEMBLY_CALLS,
+                     pattern_sum_stream=pattern_sum_stream, output_ops=io_ops,
                      loss=bool(context.material_sets(LOSS_ARRAYS[0]))),
                  *reduced_sweep_time_items(sweep, pencil_unknowns))
         unknowns, entries = pencil_unknowns, pencil_entries   # the factorised saddle point (mixed)
@@ -1954,17 +1792,11 @@ def _fem_pencil_items(entries, assembly_ops, loss, complex_pencil) -> tuple:
         items += [te.TimeItem('loss stiffness assembly', 'assembly', 1.0, 'exact', assembly_ops),
                   te.TimeItem('complex K (1 + j eta) pattern sum', 'assembly', 1.0, 'exact',
                               (te.HostStream(2 * 3 * FLOAT64_BYTES * entries),
-                               _pattern_sum_stream(2, value_bytes, entries)))]
+                               pattern_sum_stream(2, value_bytes, entries)))]
     passes = _RESTRICT_PASSES + (0 if complex_pencil else 1)
     items.append(te.TimeItem('pencil free-dof restriction (K, M)', 'matrix', 2.0, 'exact',
                              (te.HostStream(2 * passes * (value_bytes + INT32_BYTES) * entries), te.PythonCalls(20))))
     return tuple(items)
-
-
-def _pattern_sum_stream(parts, value_bytes, entries):
-    """HostStream of a pattern_sum / pattern_combination of `parts` CSR operators of `entries` each (COO int32 rows and
-    columns, _CSR_REBUILD_PASSES read + write passes)."""
-    return te.HostStream(2 * _CSR_REBUILD_PASSES * parts * (value_bytes + 2 * INT32_BYTES) * entries)
 
 
 def _static_state_solved(settings_values, context, with_loads) -> bool:
@@ -1996,7 +1828,7 @@ def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_op
     estimates = [te.TimeEstimate((
         te.TimeItem('geometric stiffness K_sigma assembly', 'assembly', 1.0, 'exact', assembly_ops + io_ops),
         te.TimeItem('K + K_sigma pattern sum', 'assembly', 1.0, 'exact',
-                    (_pattern_sum_stream(2, value_bytes, entries),))))]
+                    (pattern_sum_stream(2, value_bytes, entries),))))]
     if solved:   # the unstretched real K: scipy K[free][:, free], then its CSR to the run backend (system_fem._solve_free)
         csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
         static_items = [te.TimeItem('static state: free-dof restriction and upload', 'solve', 1.0, 'exact',
@@ -2023,7 +1855,7 @@ def _fem_newton_time(settings_values, context, unknowns, entries, coo_entries, s
     count_kind = 'guess' if kind == 'exact' else kind
     assembly = te.TimeItem('tangent and internal force assembly', 'iteration', iterations, count_kind,
                            (te.HostStream(_FEM_TANGENT_BYTES_PER_COO[discretization] * coo_entries),
-                            te.PythonCalls(_FEM_ASSEMBLY_CALLS)), per_step=per_step)
+                            te.PythonCalls(FEM_ASSEMBLY_CALLS)), per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
         'linear', unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=2, solves=iterations,
         solves_kind=count_kind, factorizations=iterations, factorizations_kind=count_kind, per_step=per_step,

@@ -7,8 +7,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `solver3d.py`; element meshes: `FEMSolidCommon` under `solver_fem.py` / `solver_fem3d.py`. A tensor solver writes
   outputs only through `_show_outputs` (or `_extend_into_pml` after its own extra writes): a bare `_write_outputs`
   leaves the PML ring stale.
+- Logic both FEM solids share is a `FEMSolidCommon` template method with small per-dimension hooks (relaxed Lame pair,
+  c_ij / moduli-route refusal, viscoelastic moduli and group terms, harmonic output moduli, the Newton static state,
+  frequency-response reset / plan / publish; hook list in the class), never a copy in each solver: a fix to one kind
+  goes there or into its hook. Both 2D solvers (tensor, triangles) check the c_ij set of their out-of-plane condition
+  through `stiffness.check_plane_stiffness`.
 - Definitions: `definition_common.py` (pieces both types share), `definition.py` (2D type, heat_solid_thermal_strain,
-  registers definition3d), `definition3d.py`; the couplings with the EM types (solid_em_strain_optic,
+  registers definition3d), `definition3d.py`, `definition_estimates.py` (estimate pieces both FEM estimators share:
+  section "Memory estimates"); the couplings with the EM types (solid_em_strain_optic,
   em_solid_optical_force) and the optomechanics templates register from `coupling/definitions_mechanics.py`, which
   sees every EM type whatever the package name order (a physics register sees only the packages before it). The 2D
   selftest loader reads the registered EM types when it runs, never at register. A solid that
@@ -423,13 +429,14 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   public (acousto-optic reuses it); `photoelastic_tensor_index_shift` / `photoelastic_shear_permittivity_shift` and
   their rows serve only acoustics: the solid coupling stays isotropic and writes no eps_xy.
 
-## Memory estimates (definition.py, definition3d.py; model sub file "Memory estimate parts")
-- Every FEM solid estimator books its factors through the shared helpers, never items of its own: definition.py
-  `linear_factor_items` (the 'linear' K_ff / tangent factor, kept or phase 'static state'), `eigen_basis_counts`,
-  `eigen_device_items` (the ModalPencil phases in the order arpack_shift_invert allocates), `harmonic_pencil_items`,
-  `factor_fill`; definition3d `host_factor_items` / `eigen_host_direct` (MUMPS / PARDISO). What each item holds and
-  why: their comments. definition imports definition3d at module level, so definition3d imports these inside its
-  estimators.
+## Memory estimates (definition.py, definition3d.py, definition_estimates.py; model sub file "Memory estimate parts")
+- Every FEM solid estimator books its factors through the shared helpers of `definition_estimates.py`, never items of
+  its own: `linear_factor_items` (the 'linear' K_ff / tangent factor, kept or phase 'static state'),
+  `eigen_basis_counts`, `eigen_device_items` (the ModalPencil phases in the order arpack_shift_invert allocates),
+  `harmonic_pencil_items`, `factor_fill`, `host_factor_items` / `eigen_host_direct` (MUMPS / PARDISO); the run-time
+  recipes take the host assembly price (`FEM_ASSEMBLY_BYTES_PER_COO` / `_CALLS`) and `pattern_sum_stream` from there.
+  What each item holds and why: their comments. Both definitions import it at module level (definition imports
+  definition3d, so a piece both need never lives in either definition).
 - Viscoelastic group terms and mixed u-p blocks: `definition_viscoelastic` (`viscoelastic_counts`,
   `viscoelastic_memory_items`, `viscoelastic_time_items`), shared by both estimators. The factorised pencil of mixed is
   the saddle point: every frequency-response item takes `ViscoelasticCounts.unknowns` / `entries`, the factor fill is
