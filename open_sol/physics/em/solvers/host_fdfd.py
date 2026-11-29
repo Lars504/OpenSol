@@ -9,7 +9,7 @@ from ....core.constants import C0, DTYPE
 from ....core.gpu_memory import format_bytes
 from ....core.wavelengths import wavelength_label
 from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
-from ....solvers.cudss_factor import CudssAccuracyError
+from ....solvers.cudss_factor import CudssAccuracyError, is_cudss_factor
 from ....solvers.host_direct import is_host_direct_factor
 from ....solvers.sparse_direct import (CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver,
                                        scipy_available)
@@ -18,7 +18,7 @@ from ..harmonic import write_float32
 from ..materials import DrudePole, LorentzPole, material_solution_state, restore_material_solution
 from ..placement import window_cell
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
-from .kept_factor import KeptFactor, is_cudss
+from .kept_factor import KeptFactor
 
 SUPERLU_TEXT = 'host SuperLU'
 # MaterialGrid arrays the assembly reads (a change re-reads the materials)
@@ -35,7 +35,7 @@ def fell_back_to_superlu(linear_solver, error, n_unknowns) -> bool:
 
 def direct_text(factorization):
     """solve_summary text of a 'linear' solver factor: its cuDSS / MUMPS / PARDISO description, else host SuperLU."""
-    if is_cudss(factorization) or is_host_direct_factor(factorization):
+    if is_cudss_factor(factorization) or is_host_direct_factor(factorization):
         return factorization.description
     return SUPERLU_TEXT
 
@@ -241,7 +241,7 @@ class HostFDFDBase:
 
     def _keep_cudss_plan(self, factorization):
         """Keep a cuDSS factor no longer solved with as _cudss_previous (an older kept one released); others: no-op."""
-        if is_cudss(factorization):
+        if is_cudss_factor(factorization):
             self._cudss_previous.keep(factorization)
 
     def _retire_factorization(self):
@@ -277,7 +277,7 @@ class HostFDFDBase:
         else:
             self._release_kept_cudss()
             factorization = linear.factorize_host(operator)
-        self.host_factor_bytes = None if is_cudss(factorization) else factorization.host_bytes
+        self.host_factor_bytes = None if is_cudss_factor(factorization) else factorization.host_bytes
         self.last_factor_seconds = linear.last_factor_seconds
         return factorization
 

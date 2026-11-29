@@ -849,7 +849,7 @@ class MainWindow(QtWidgets.QMainWindow):
                  if kind == 'mode_shapes' and physics == field.physics]
         if len(modes) == 1:   # a mode of this physics: the animation shows it in motion
             return modes[0]
-        if field.component.startswith('dft_'):   # results._dft_field_data: a DFT intensity map, not a field
+        if field.component.startswith('dft_'):   # results_spectra._dft_field_data: a DFT intensity map, not a field
             return self.results_panel.shown_dft_key
         return f'{field.physics}.{field.component}'
 

@@ -10,7 +10,7 @@ import numpy as np
 from ...core.backend import array_module, host_copy, ndimage_module, sparse_module, to_host, write_host_into
 from ...core.constants import DTYPE
 from ...core.error_indicators import compliance, face_jump_indicator
-from ...core.solver_base import PhysicsSolver
+from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.reduced_outputs import field_policy
 from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
@@ -876,19 +876,22 @@ class SolidMechanicsBase(PhysicsSolver):
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the stiffness, a support, a load or an input changed (always at the first call); probes
         sample after a re-solve and at every dt = inf call, never on unchanged time steps."""
-        t = 0.0 if t is None else float(t)
         system = self.system
-        re_solve = system.operator_dirty or self._loads_dirty or system.n_solves == 0
-        if re_solve:
-            if system.operator_dirty:
-                self._assemble()
-            self._build_rhs()
-            self._solve_system()
-            self._show_outputs()
-            self._loads_dirty = False
-        if re_solve or dt is None or not math.isfinite(dt):
-            for probe in self.probes:
-                probe.record(self.fields, t)
+        quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._re_solve,
+                          self._record_probes)
+
+    def _re_solve(self):
+        """Assembly when dirty, the load vector, one solve and the shown outputs."""
+        if self.system.operator_dirty:
+            self._assemble()
+        self._build_rhs()
+        self._solve_system()
+        self._show_outputs()
+        self._loads_dirty = False
+
+    def _record_probes(self, t, replace_same_time):
+        for probe in self.probes:
+            probe.record(self.fields, t, replace_same_time)
 
     def dt_limit(self) -> float:
         return math.inf

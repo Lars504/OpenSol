@@ -205,7 +205,7 @@ first bring the background physics (those without the study's hook) to a station
 - Contract: `core.solver_base.PhysicsSolver` plus `renderer()` (not on the ABC, but called); `state()` keys are
   public, unknown slots raise. Quasi-static solvers (steady heat, potential, FDFD) have dt_limit inf, solve in
   `step(t, inf)` and record probes with `replace_same_time=t > 0.0` (a re-solve at the same time replaces the sample):
-  a new one writes its step as `core.solver_base.quasi_static_step` (magnetic, potential do), never a copy.
+  a new one writes its step as `core.solver_base.quasi_static_step` (magnetic, potential, mechanics do), never a copy.
 - Studies reach solvers only through the runtime-checkable Protocols of `model/solver_hooks.py` (`isinstance`, never
   `hasattr`). The builder raises right after create when a solver satisfies none of the `StudyType.solver_protocols`
   of a study its type lists, so a new solver variant of a type needs the hooks of every study the type lists (unless

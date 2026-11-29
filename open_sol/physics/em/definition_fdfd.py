@@ -706,7 +706,7 @@ def _validate_flux_monitor(vctx, physics_spec, feature_spec, values):
 
 def direct_solver_issues(vctx, physics_spec, settings_values, path):
     """The resolved 'linear' sparse_direct solver: on Automatic its scipy rule (a node reports it itself); the back
-    end's size limit (solvers.sparse_direct.size_issue, which the solver enforces too): error beyond, warning near."""
+    end's size limit (direct_estimates.size_issue, which the solver enforces too): error beyond, warning near."""
     solvers = vctx.solvers(physics_spec)
     resolved = (solvers or {}).get('linear')
     if resolved is None or resolved.solver_type.name != 'sparse_direct':

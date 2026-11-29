@@ -78,7 +78,7 @@ _FF_ANGLES = 36
 _FF_MIN_PATTERN = 0.25                # compare only where cos^2(angle) >= this (away from the nulls along z)
 _HALF_STORAGE_VARIANT = 'half_storage'
 _HALF_STORAGE_TOLERANCE = 0.06        # the 1-2 % discretisation error plus the fp16 storage noise (~1e-3 per field)
-_HALF_STORAGE_NODE = f'{_HALF_STORAGE_VARIANT}_{_PHYSICS_NAME}_stepper'   # node name of api._variant_spec
+_HALF_STORAGE_NODE = f'{_HALF_STORAGE_VARIANT}_{_PHYSICS_NAME}_stepper'   # node name of selftest_runner._variant_spec
 
 
 def _column_spec(title, layer_z, material, courant=DEFAULT_COURANT, direction='+z'):

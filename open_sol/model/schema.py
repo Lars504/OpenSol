@@ -701,8 +701,8 @@ class TemplateEntry:
 
 @dataclass(frozen=True)
 class SelfTestVariant:
-    """A repeat of a SelfTestCase's runs on another backend and / or solver precision, passed against its own
-    tolerance: api.selftest re-runs specs() (or only its `runs`) moved by api._variant_spec and re-uses check()."""
+    """A repeat of a SelfTestCase's runs on another backend and / or solver precision, passed against its own tolerance:
+    api.selftest re-runs specs() (or only its `runs`) moved by api.selftest_runner._variant_spec and re-uses check()."""
     name: str                       # identifier, unique within the case (report key, run directory variant_<name>)
     tolerance: float                # replaces the tolerance check() returns
     backend: str | None = None      # 'cpu' | 'gpu': solver_defaults.backend of every run; None = the specs' own

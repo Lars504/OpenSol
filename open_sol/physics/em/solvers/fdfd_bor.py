@@ -19,6 +19,7 @@ from ..bor_line_block import bor_layout, driven_factorization, order_factorizati
 from ..boundaries import BCType, solver_boundary_config
 from ..fdfd_line_block import WavelengthBatchPlan
 from ....solvers.line_block import LineBlockFactorization, LineBlockSolver, RejectedLineBlockSolve
+from ....solvers.cudss_factor import is_cudss_factor
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS
 from ..bor_focused_beam import BORFocusedBeam, bor_focused_beam_line
@@ -32,7 +33,6 @@ from ..placement import box_cells, flux_line_cells, port_cells, window_cell
 from ..renderer_bor import BORRenderer
 from ..yee_grid import cpml_grading_cell_size
 from .host_fdfd import HostFDFDBase, direct_text
-from .kept_factor import is_cudss
 
 BOR_POLARIZATION = 'bor'          # no in-plane polarisation (sheet placement helpers refuse it)
 BOR_MATERIAL_SCHEMA_KEY = 'modes'   # EM_MATERIAL_SCHEMAS key: eps_r (E_phi), eps_xx (E_r), eps_yy (E_z), mu_r, sigmas
@@ -493,7 +493,7 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
             raise ValueError(f"BORPhysics driven order sum: mode ports ({', '.join(ports)}) belong to one azimuthal "
                              'order; clear driven_orders or remove them')
         system = self._refresh_system()   # the assembly at omega (its azimuthal_order system is reused when listed)
-        if is_cudss(self._factorization):
+        if is_cudss_factor(self._factorization):
             self._retire_factorization()   # the order terms refactorise it (one device factor at a time)
         assembly = self.assembly
         orders = self._driven_orders

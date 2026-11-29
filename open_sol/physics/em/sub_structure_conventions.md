@@ -262,19 +262,19 @@ type's vocabulary and refusals are in its help texts and validation.
   refuses a QR workspace over half the free device memory. A solve cannot be cancelled (Progress before each solve,
   cancel acts between). The study logs `solve_summary()` (not on the ABC) after the first solve. The HarmonicSystem
   keeps A on the device on both back ends (TFSF / mode rhs need it).
-- cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` =
-  `stretched_cell_areas`; a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change
-  keeps the factor as `_cudss_previous` (for its plan; its device memory stays during the next assembly) and
-  refactorises it in place (`previous=`). Kept factors (fdfd_2d, host_fdfd, fdfd_2d_fem) live in a
-  `solvers/kept_factor.KeptFactor` (keep releases an older one first, take_previous hands it on), never a bare
-  attribute; the cuDSS test is `kept_factor.is_cudss`. An adjoint solve on a general LU factorises the transpose
+- cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` = `stretched_cell_areas`;
+  a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change keeps the factor as
+  `_cudss_previous` (for its plan; its device memory stays during the next assembly) and refactorises it in place
+  (`previous=`). Kept factors (fdfd_2d, host_fdfd, fdfd_2d_fem) live in a `solvers/kept_factor.KeptFactor` (keep
+  releases an older one first, take_previous hands it on), never a bare attribute; the cuDSS test is
+  `solvers.cudss_factor.is_cudss_factor`. An adjoint solve on a general LU factorises the transpose
   (`_transposed_solve`: one extra factor outside the pool, not estimated). Triangles: `factorize_host(symmetric=True,
   row_scale=system.equilibration, previous=)`. Automatic = cuDSS on the gpu with nvmath (B1a, solvers sub file); an
   'auto' runtime that cuDSS refuses falls back to SuperLU and fdfd_2d / fdfd_2d_fem / fdfd_bor / fdfd_conical free
   `_cudss_previous`. Deferred checks: fdfd_2d driven + transposed factorize and host_fdfd `_factorize_operator` refresh
   with `defer_check=True`, so CudssAccuracyError comes from the solve: fdfd_2d `_solve_linear` and host_fdfd
-  `_checked_solve_host` (BOR / conical driven solves, BOR order sums) catch it, ask `host_fdfd.fell_back_to_superlu`
-  and refactorise on SuperLU. A new refresh path passes defer_check only with that catch; fdfd_2d_fem and every other
+  `_checked_solve_host` (BOR / conical driven solves, BOR order sums) catch it, ask `host_fdfd.fell_back_to_superlu` and
+  refactorise on SuperLU. A new refresh path passes defer_check only with that catch; fdfd_2d_fem and every other
   `factorize_host(previous=)` caller has none, so its refreshes stay probed. BOR's C^T W C - k0^2 M also passes
   `symmetric_by_construction` (canonicalised in place + `symmetric_known`, no asymmetry check), conical (D A) not.
   Self-tests comparing with "SuperLU" (em_fdfd_cudss, selftests_fdfd line_block, em_bor_cudss_driven,

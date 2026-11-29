@@ -29,11 +29,11 @@ coordinate rules stay in the root file.
   reads. Between jobs: `release_all` (gc + cuFFT plan cache, cleared only when non-empty: cupy's `clear()` of an
   empty cache is a full `gc.collect`).
 - Outside the cupy pool: the cusolver_qr workspace (`direct_estimates.check_solver_size`), every cuDSS factor (its own
-  plan estimate in `cudss_factor`; estimated as MemoryEstimate gpu_external) and MUMPS / PARDISO factors (host memory
-  outside numpy, guarded against HOST_FRACTION of `host_memory.available_bytes()`, no guard when None): numpy-based
-  checks (`owned_bytes(backend='cpu')`, the cpu MemoryLedger's tracemalloc) do not see them. `Simulation.memory_report`
-  counts a shared array for its first owner and lists CPU factorisations (`host_factor_bytes`) separately; the model
-  path reports those only in the study log.
+  plan estimate `direct_estimates.factor_device_bytes`; estimated as MemoryEstimate gpu_external) and MUMPS / PARDISO
+  factors (host memory outside numpy, guarded against HOST_FRACTION of `host_memory.available_bytes()`, no guard when
+  None): numpy-based checks (`owned_bytes(backend='cpu')`, the cpu MemoryLedger's tracemalloc) do not see them.
+  `Simulation.memory_report` counts a shared array for its first owner and lists CPU factorisations
+  (`host_factor_bytes`) separately; the model path reports those only in the study log.
 - cpu backend: `MemoryLedger(backend='cpu')` traces numpy bytes with tracemalloc (the builder `stop()`s it in a
   finally) against the same gpu_steady / gpu_build_peak estimate; there is no run-memory record on the cpu (tracing
   would slow the run). `memory_estimate.diffusion_system_estimate` books the host factors of its `direct` options (all

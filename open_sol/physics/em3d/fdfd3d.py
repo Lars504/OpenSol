@@ -202,7 +202,7 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
     def solve_eigenfrequencies(self, n_resonances):
         """eigenfrequency study hook: up to n_resonances resonances nearest the wavelength setting (squared-Cayley
         shift-invert on the system assembled there; host SuperLU (or MUMPS / PARDISO, the same rule) under
-        sparse_direct.vector_3d_size_issue, or cuDSS under its own device check) -> EigenSolve."""
+        direct_estimates.vector_3d_size_issue, or cuDSS under its own device check) -> EigenSolve."""
         self.eigen_solve = None
         system = self._refresh_system()
         issue = (None if self.eigen_solver.factorization in CUDSS_FACTORIZATIONS

@@ -221,7 +221,7 @@ def nedelec_unknowns(mesh, settings_values) -> int:
 
 
 def _size_issues(vctx, physics_spec, settings_values, path):
-    """sparse_direct.vector_3d_size_issue of 3 E unknowns per grid cell (PML and ghosts included; PEC / mirror drops
+    """direct_estimates.vector_3d_size_issue of 3 E unknowns per grid cell (PML and ghosts included; PEC / mirror drops
     make it an upper figure), on tetrahedra of the Nedelec unknowns x fem3d.YEE_EQUIVALENT_UNKNOWNS (+ a SuperLU warning
     above NEDELEC_SUPERLU_SLOW_BYTES of counted fill on a built mesh); none for a cudss eigen factorization."""
     mesh = vctx.mesh
@@ -385,7 +385,7 @@ def live_unknowns_estimate(mesh, config) -> int:
 
 @lru_cache(maxsize=16)
 def _box_fill(shape, unknowns_per_cell, yee_faces=False):
-    """sparse_direct.box_dissection_entries of a grid shape (cached: a Python loop over the dissection boxes)."""
+    """direct_estimates.box_dissection_entries of a grid shape (cached: a Python loop over the dissection boxes)."""
     from ...solvers.direct_estimates import box_dissection_entries
     return box_dissection_entries(shape, unknowns_per_cell, yee_faces=yee_faces)
 
@@ -402,7 +402,7 @@ def _arnoldi_sizes(context, unknowns):
 def _cudss_eigen_items(factorization, unknowns, entries, general, label, fill=3):
     """(EIGEN_PHASE items, external items, external extra) of solve_resonances' own cuDSS factor (freed after the
     solve): CSR copies (LDL^T lower triangle; Bloch: the whole LU matrix) and solve vectors; nothing without cuDSS.
-    fill: the 3D growth law (3) or a counted cudss_factor.FactorFill."""
+    fill: the 3D growth law (3) or a counted direct_estimates.FactorFill."""
     if factorization not in CUDSS_FACTORIZATIONS:
         return (), [], 0
     mixed = eigen_mixed(factorization, unknowns)

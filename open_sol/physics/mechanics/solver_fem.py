@@ -19,7 +19,7 @@ from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.metric import ring_angle
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver
+from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.assembly import assemble_load, nodal_average, pattern_sum
 from ...fem.dofs import bloch_prolongation, lagrange_dofs
 from ...fem.elasticity import (AXIS_TOLERANCE, CENTROID, COMPONENTS, StressField, TangentAssembler,
@@ -381,13 +381,9 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
                        else 'eigenfrequency and frequency_response studies')
             raise ValueError(f'{self._label()}: {only} is solved by the {studies} only (no stationary or '
                              'time-dependent solve)')
-        t = 0.0 if t is None else float(t)
         system = self.system
-        re_solve = system.operator_dirty or self._loads_dirty or system.n_solves == 0
-        if re_solve:
-            self._static_solve()
-        if re_solve or dt is None or not math.isfinite(dt):
-            self._record_probes(t)
+        quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
+                          self._record_probes)
 
     def _static_solve(self):
         """The static solve of every load, prescribed displacement, initial stress and input (assembling first when
@@ -1816,13 +1812,13 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
             values[dofs.elements] = centre[name][:, 0]
             self._derived_centroids[name] = values
 
-    def _record_probes(self, t):
+    def _record_probes(self, t, replace_same_time):
         self._ensure_outputs(probe.field_component for probe in self.probes)
         full_ids = self.system.full_dofs.global_ids
         for probe in self.probes:
             values = self._nodal.get(probe.field_component)
             value = 0.0 if values is None else values[np.searchsorted(full_ids, probe.ix)]
-            probe.record_value(np.float32(value), t)
+            probe.record_value(np.float32(value), t, replace_same_time)
 
 
 class SolidFEMRenderer(SolidRenderer):

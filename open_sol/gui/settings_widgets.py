@@ -1,5 +1,5 @@
-"""Small form builders shared by SettingsPanel and its form mixins (mesh_form, material_form, results_form): slots,
-button rows, group boxes and the issue level colours (GUI thread)."""
+"""Small form builders shared by SettingsPanel and its form mixins (mesh_form, material_form, result_settings_form):
+slots, button rows, group boxes and the issue level colours (GUI thread)."""
 from PySide6 import QtCore, QtWidgets
 
 from .forms import ERROR_COLOR, growing_form

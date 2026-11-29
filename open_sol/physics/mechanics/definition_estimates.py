@@ -28,9 +28,9 @@ LINEAR_STATIC_STATE_PHASE = 'static state'   # the 'linear' factor solve_static_
 
 
 def factor_fill(mesh, order, unknowns, components, dimensions):
-    """The fill argument of cudss_factor.factor_device_bytes for a Lagrange operator of `unknowns` dofs (components per
-    node) on an element mesh: a FactorFill counted on the built mesh (MeshEstimate.dissection: nested-dissection node
-    pairs at this element order x components^2, scaled by the factored share of the mesh's dofs), else `dimensions`
+    """The fill argument of direct_estimates.factor_device_bytes for a Lagrange operator of `unknowns` dofs (components
+    per node) on an element mesh: a FactorFill counted on the built mesh (MeshEstimate.dissection: nested-dissection
+    node pairs at this element order x components^2, scaled by the factored share of the mesh's dofs), else `dimensions`
     (the growth law: size-based counts have no mesh to count on)."""
     dissection = getattr(mesh, 'dissection', None)
     if dissection is None:
@@ -196,7 +196,7 @@ def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, s
     which gets the bytes x host_direct.superlu_bytes_scale with the library's factor kind in place of 'SuperLU L + U'
     in the label, plus its own copies beside the library factor (host_direct.solver_host_bytes of n_unknowns and the
     stored entries: equilibrated operator, row scale; mixed: GMRES vectors), as fem_system_estimate books them
-    (uncalibrated). fill: a counted cudss_factor.FactorFill (factor_fill on a built mesh) replaces the SuperLU
+    (uncalibrated). fill: a counted direct_estimates.FactorFill (factor_fill on a built mesh) replaces the SuperLU
     heuristic bytes for MUMPS / PARDISO (nested-dissection orderings, as the count)."""
     if name not in HOST_DIRECT_BACK_ENDS:
         return ((superlu_label, int(superlu_bytes)),)

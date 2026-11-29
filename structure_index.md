@@ -4,38 +4,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## Contents
 
-- open_sol/: lines 33-38
-- open_sol/core/: lines 40-76
-- open_sol/coupling/: lines 78-105
-- open_sol/fem/: lines 107-176
-- open_sol/gui/: lines 178-199
-- open_sol/io/: lines 201-205
-- open_sol/materials/: lines 207-225
-- open_sol/mesh_study/: lines 227-237
-- open_sol/model/: lines 239-309
-- open_sol/physics/: lines 311-313
-- open_sol/physics/acoustics/: lines 315-333
-- open_sol/physics/em/: lines 335-455
-- open_sol/physics/em/solvers/: lines 457-480
-- open_sol/physics/em3d/: lines 482-518
-- open_sol/physics/eme/: lines 520-537
-- open_sol/physics/fluid/: lines 539-550
-- open_sol/physics/heat/: lines 552-577
-- open_sol/physics/magnetic/: lines 579-610
-- open_sol/physics/mechanics/: lines 612-706
-- open_sol/physics/membrane/: lines 708-726
-- open_sol/physics/nlfd/: lines 728-747
-- open_sol/physics/potential/: lines 749-766
-- open_sol/physics/semiconductor/: lines 768-781
-- open_sol/solvers/: lines 783-798
-- open_sol/viz/: lines 800-809
+- open_sol/: lines 34-38
+- open_sol/api/: lines 40-48
+- open_sol/core/: lines 50-87
+- open_sol/coupling/: lines 89-116
+- open_sol/fem/: lines 118-187
+- open_sol/gui/: lines 189-224
+- open_sol/io/: lines 226-230
+- open_sol/materials/: lines 232-250
+- open_sol/mesh_study/: lines 252-262
+- open_sol/model/: lines 264-335
+- open_sol/physics/: lines 337-339
+- open_sol/physics/acoustics/: lines 341-359
+- open_sol/physics/em/: lines 361-481
+- open_sol/physics/em/solvers/: lines 483-507
+- open_sol/physics/em3d/: lines 509-545
+- open_sol/physics/eme/: lines 547-564
+- open_sol/physics/fluid/: lines 566-577
+- open_sol/physics/heat/: lines 579-604
+- open_sol/physics/magnetic/: lines 606-637
+- open_sol/physics/mechanics/: lines 639-734
+- open_sol/physics/membrane/: lines 736-754
+- open_sol/physics/nlfd/: lines 756-775
+- open_sol/physics/potential/: lines 777-794
+- open_sol/physics/semiconductor/: lines 796-809
+- open_sol/solvers/: lines 811-828
+- open_sol/viz/: lines 830-839
 
 ## open_sol/
 
 - `__init__.py`: Open_sol - GPU 2D / 3D multiphysics (FDTD / FDFD electromagnetics, modes, heat, currents / electrostatics, semiconductors, mechanics, acoustics, fluid): ModelSpec -> validate -> build -> run_study
 - `__main__.py`: Command line python -m open_sol describe | template | check | profile | run | show | selftest | mesh-study; every command leaves a file
-- `api.py`: Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results. run and live Results use the GPU on the calling thread: never mix them with a GUI BackendWorker in one process.
 - `simulation.py`: Simulation scripting API: a Domain with named physics solvers and couplings stepped by one MultiphysicsRunner (Simulation(size_x, size_y, dx) = the single 2D EM-FDTD convenience path).
+
+## open_sol/api/
+
+- `__init__.py`: Headless interface for agents and scripts (no Qt): describe, template / load / save, check, run, selftest, Results. run and live Results use the GPU on the calling thread: never mix them with a GUI BackendWorker in one process
+- `check_report.py`: check (the CPU-only model report: issues, meshes, memory, run-time, study and solver estimates -> check.json) and profile_machine (the machine profile of the run-time estimate).
+- `common.py`: Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log and error texts) and its model-file entry points: template / load / save, the 3D scene_figure.
+- `pages.py`: Web page data of Results (export_html): the field, flow, deformed-shape, body-of-revolution, volume, mirror and DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read.
+- `results.py`: Results: the outcome of run() (live: holds the GPU session until close()) or Results.load (a saved run directory): fields, snapshots, feature / sweep / sector results, figures (one _figure_jobs), save and close
+- `run_pipeline.py`: run (build + run a spec on the calling thread -> Results + run directory) and its pipeline: event collector, progress printer, study execution, final status, post-run summary (digests, curve errors), figures and fallback report
+- `selftest_runner.py`: selftest (built-in CPU cases, then the registered SelfTestCases and their variants) and selftest_examples (examples with an analytic comparison): planning, cache reuse, run records (timing, VRAM, counts, time estimates), reports.
 
 ## open_sol/core/
 
@@ -69,8 +79,9 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `renderer.py`: FieldInfo (label, unit, colormap, mirror parity of one field component), polar relabelling and the PhysicsRenderer ABC that maps a solver's state to fields over the physical window.
 - `resonance.py`: Harmonic inversion of time-stepped probe signals (the resonance_monitor of every time-stepped physics), host numpy only: mix the band down, Kaiser anti-alias FIR, decimate, matrix pencil -> frequency, decay rate, Q, amplitude and phase per ...
 - `selftests_harmonic_probe.py`: Self-test check of core.harmonic_probe (CPU, no model run): record / replace / keep-both / series round trip; the SelfTestCase that runs it lives in model.selftests_analytic, which passes its SubChecks.add (core imports no model).
-- `solver_base.py`: PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements.
+- `solver_base.py`: PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements. quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf).
 - `sources.py`: Temporal envelopes (GaussianPulse, ContinuousWave, RickerWavelet), their sampled DFT spectra and the soft PointSource / LineSource field injections of the FDTD steppers.
+- `step_graphs.py`: StepGraphCache: the CUDA graph cache of the launch-bound steppers (fixed-argument launch blocks replayed as graphs after one eager run per key; a failed capture warns and stays eager).
 - `time_estimate.py`: CPU run-time estimates: the op catalogue, TimeItem / TimeEstimate, pricing by a machine profile and the post-run time_check
 - `time_profile.py`: Machine profile of the run-time estimate: microbenchmarks per backend, stored as measured (size, seconds) curves in the user's cache folder and priced by log-log interpolation
 - `wavelengths.py`: Wavelength-range rule and the 'lambda = <nm> nm' label shared by studies, EM definitions and renderers.
@@ -181,6 +192,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__main__.py`: Entry point of ``python -m open_sol.gui [model.json]``.
 - `app.py`: GUI entry point: Qt application set-up, uncaught exceptions routed to the Messages tab, and the document / worker bridge / main window wiring.
 - `canvas.py`: ModelCanvas: geometry, mesh and field views of a ModelDocument (pyqtgraph) with editable ROIs and draw tools
+- `canvas_common.py`: Canvas names shared by ModelCanvas and its mixins (canvas_sweep, canvas_field_image, canvas_interaction): the position params of movable objects, the side-view edit hint, the display pixel limit and _PassiveScatter.
+- `canvas_field_image.py`: Canvas field image layer (a ModelCanvas mixin): the shown FieldData's display image, colour bar levels and the zoomed detail image resampled after a zoom or pan (GUI thread, numpy only).
+- `canvas_interaction.py`: Canvas editing interaction (a ModelCanvas mixin): the editable ROI of the current object, clicks and hit tests, the draw tools (rubber band, polygon) and the line profile ROI (GUI thread).
+- `canvas_sweep.py`: Canvas sweep sliders (a ModelCanvas mixin): one slider per swept parameter above the legend, the shown sweep value, its estimates (document.at_sweep_values) and status line, and Build mesh at that value (GUI thread).
 - `document.py`: Qt model document: the edited ModelSpec with undo/redo, file state, the current tree node and node operations
 - `estimation_form.py`: Parameter estimation node (StudySpec.estimation): the study form's group, the node's form (a SettingsPanel mixin), its editors and texts (GUI thread, CPU only).
 - `estimation_results.py`: Results panel 'Estimation' tab (summary 'estimation' of a parameter estimation): fitted values with standard errors, measured versus model values, and plots of the misfit and the parameters over the runs (GUI thread).
@@ -188,13 +203,23 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `forms.py`: Qt editors for model values (GUI thread, CPU only): ExpressionEdit, per-Param editors, ParamForm, SelectionPicker
 - `helpers.py`: Small GUI helpers shared by main_window, model_tree, settings_panel, canvas and results: user-error handling, file-dialog folders, the study-finished text and the mesh colours / texts (S7.2: which mesh a physics or field uses).
 - `main_window.py`: Main window: model canvas in the centre, model tree / settings / results / 3D preview docks, Messages / Validation / Progress tabs, menus and a toolbar with progress + ETA; every GPU job goes through the WorkerBridge.
+- `material_form.py`: Material nodes: the Materials root and the material form (a SettingsPanel mixin) with its property, frequency dependence (dispersion poles) and crystal data editors and texts (GUI thread, CPU only).
+- `mesh_form.py`: Mesh nodes (ModelSpec.meshes): the Meshes overview and the mesh form (a SettingsPanel mixin) with its size, refinement and axis editors, memory override, element mesh build and estimate texts (GUI thread, CPU only).
 - `mesh_preview.py`: Element meshes for display: the worker session's built triangle / tetrahedron meshes and mesher previews of the mesh form ('Build mesh'), kept as host data (viz.common.TriangleMeshLines, or TetrahedronMeshData the canvas cuts by its shown ...
 - `model_tree.py`: Model tree: the spec's nodes (8.1 paths) with issue icons, context menus that call document node operations and in-place rename; a deferred rebuild runs only when the structural signature changed.
 - `plot_controls.py`: Result plot box: a pyqtgraph PlotWidget over the tabs 'Axes' (log x / y, fixed limits, tick steps; axis widths, ticks, grid), 'Curves' (per curve show, legend text, colour, line, line width, marker, marker size; legend below), 'Labels' ...
 - `plot_view.py`: ResultPlotView: one result curve plot with its toolbar (owner widgets, plot / unit / series combos, Export curve data, Compare data) over a PlotPanel (its Exports tab: Export plot) and note / error lines; it draws the xy dicts its owner ...
 - `preview_3d.py`: 3D preview dock (view_3d C): perspective mplot3d picture of the document's 3D model (model.scene_3d drawn by viz.scene_figure), redrawn 300 ms after an edit and only while visible; drag to turn, Reset view, Export image; optionally the ...
+- `result_settings_form.py`: Result settings nodes (derived values, analytic and derived curves, derived plots) and the Results node: their forms (a SettingsPanel mixin) and texts (GUI thread, CPU only).
 - `results.py`: ResultsPanel: field selection, snapshots and export plus result tabs (probes, spectra, far field, DFT, curves & tables, derived values, derived curves, sweep, line profile; hidden without content)
+- `results_common.py`: Worker-side snapshot reads, texts, the reference pen and the curve error types shared by ResultsPanel and its tab mixins (results_field, results_spectra, results_sweep, results_profile, results_convergence).
+- `results_convergence.py`: Results panel Convergence tab (a ResultsPanel mixin): the mesh refinement levels of summary 'convergence' as a table and plots, the adapted meshes shown on the canvas and Keep adapted mesh (GUI thread).
+- `results_field.py`: Results panel Field tab (a ResultsPanel mixin): field and cut plane choice, session fields shown on the canvas, snapshots, kept sweep values, snapshot replay and the field / volume export writers (GUI thread; session reads through ...
+- `results_profile.py`: Results panel Line profile tab (a ResultsPanel mixin): profiles along an analytic curve's line or the canvas' drawn line, read from the session or a snapshot on the worker, and their export (GUI thread).
+- `results_spectra.py`: Results panel Probes, Spectra, Far field and DFT tabs (a ResultsPanel mixin): their plots, overlays, controls and texts (GUI thread; DFT maps fetched through bridge.call).
+- `results_sweep.py`: Results panel Sweep tab (a ResultsPanel mixin): plots of the sweep values' results (analytic.sweep_quantities) with their analytic and reference overlays (GUI thread).
 - `settings_panel.py`: SettingsPanel: the editor form of the document's current model-tree node (GUI thread, CPU only)
+- `settings_widgets.py`: Small form builders shared by SettingsPanel and its form mixins (mesh_form, material_form, result_settings_form): slots, button rows, group boxes and the issue level colours (GUI thread).
 - `solve_flow_view.py`: Solve flow window (Solvers > Show solve flow): the model.solve_flow chart of the document drawn as boxes and arrows, and for the clicked step its solver choice, memory items and run-time items with the ops they are priced from.
 - `worker_bridge.py`: Qt adapter of model.worker.BackendWorker: a 30 ms timer drains its events and latest-value slots (progress, live output, GPU memory) and re-emits them as GUI-thread signals; build/run jobs are tracked by their final events.
 
@@ -246,6 +271,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_helpers.py`: Validate / apply helpers shared by the physics definition.py modules (point features, outer-face and held-object conflicts, parameter-evaluable predicates, the xy-tensor bound, the study duration, the wavelength-range check, the solver ...
 - `definition_resonance.py`: Shared 'resonance_monitor' feature row of the time-stepped physics with a point probe (em_fdtd_ez / _hz / _3d, elastic_waves): band / start Params, apply / result / validate callbacks over a physics' ResonanceProbe declaration, and the ...
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary, the material library and the templates: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
+- `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
 - `estimation.py`: Parameter estimation parts that need no model run (StudySpec.estimation): the resolved setup and its checks (shared by validate and model.study_estimation), the weighted residuals of targets and measured curves, and fit statistics.
 - `expressions.py`: Safe arithmetic expressions over parameters, coordinates and physics fields (numpy / cupy generic).
 - `field_access.py`: FieldAccess: the grid-kind part of the Session reads of one mesh view (fields, cuts, profiles, volumes, derived-value reductions), implemented per kind by field_access_tensor, field_access_triangles and field_access_tetrahedra.
@@ -369,7 +395,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `dispersion.py`: Complex permittivity eps(omega) of the FDTD material arrays in the exp(+j omega t) convention (lossy: Im < 0), one component at a time; H_z face values come from yee_grid.face_average of eps, sigma_e and the mask weights.
 - `effective_index.py`: Effective-index (2.5D) collapse of a vertical layer stack (B4): the guided mode of the stack, solved by the A3 slab mode solver on a fine 1D grid across the layers, gives n_eff; a 2D top view then uses eps = n_eff^2
 - `eigenfrequency.py`: A6 eigenfrequency solve of an assembled FDFD system (host numpy / scipy; with an own cuDSS factor the operator applications and the Krylov-Schur basis run on the GPU, cupy inside the solver): shift-invert Arnoldi about the target omega; ...
-- `fdfd_line_block.py`: Line-block layout of the 2D FDFD Helmholtz operator (solvers/line_block in the 'linear' role of em_fdfd_ez / _hz): block axis rule, layout, wavelength batch size and CPU byte counts; numpy at module level.
+- `fdfd_line_block.py`: Line-block layout of the 2D FDFD Helmholtz operator (solvers/line_block in the 'linear' role of em_fdfd_ez / _hz): block axis rule, layout, the wavelength batch plan of every line-block physics (WavelengthBatchPlan) and CPU byte counts; ...
 - `fdfd_monitors.py`: Harmonic monitors of the FDFD physics: record(physics, system) after every solve keeps one value per omega (a repeated omega overwrites); the result functions list the recorded wavelengths in ascending order.
 - `fdfd_ports.py`: Slab-mode ports of the FDFD physics (A4b-3): the one-sided ModeSourcePhasor, the HarmonicModeMonitor and their results; port geometry, mode selection, warnings and the mode table are shared with the FDTD ports (mode_ports).
 - `fdfd_sources.py`: Phasor sources of the FDFD physics: add_to_rhs(rhs, physics, system) adds one feature's current at system.omega to the complex128 (nx, ny) right-hand side of the run backend; glyph attributes as the FDTD sources (the Visualizer draws them).
@@ -476,6 +502,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `fem_em_base.py`: Shared contract of the EM physics on a TriangleDomain (em_modes, em_fdfd_ez / _hz, em_fdfd_bor and em_fdfd_conical on a 'triangles' mesh): TriangleEMPhysics holds the per-element state, slots, host materials, the PEC-keyed layout, poles / ...
 - `harmonic_shell.py`: Contract members shared by the 2D FDFD physics on Yee grids (FDFDPhysics) and on triangles (FEMFDFDPhysics): HarmonicEMShell holds omega, the float32 state arrays, the permittivity slots (with hz eps_xy_update), the loss protocol and the ...
 - `host_fdfd.py`: Shared members of the host-solved Yee harmonic physics (em_fdfd_bor's BORPhysics, em_fdfd_conical's ConicalPhysics): HostFDFDBase holds omega, the float32 display fields and state, the permittivity slots, the loss protocol, the stationary ...
+- `kept_factor.py`: KeptFactor (a direct factor no longer solved with, kept only so the next factorisation of the same pattern refactorises it in place: its cuDSS plan / host direct analysis), shared by the FDFD physics.
 - `modes_2d.py`: Cross-section eigenmodes on a Domain (xy = waveguide cross-section, propagation along z): ModePhysics solves the full-vector modes on the host (cross_section_modes) and exposes one of them; table / dispersion monitors record every solve.
 - `modes_fem.py`: Cross-section eigenmodes on a TriangleDomain (em_modes on a 'triangles' mesh): FEMModePhysics solves physics/em/fem_modes on the host and exposes the selected mode per element (state) and as nodal / per-element fem_field coefficients ...
 
@@ -623,6 +650,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_bloch2d.py`: Model-layer pieces of the 2D solid's Bloch / Floquet unit cells (solid_mechanics settings periodic_x / periodic_y, bloch_kx / bloch_ky): the settings, their validation rules and the estimator flags; definition.py wires them into the type ...
 - `definition_brillouin.py`: Model-layer definition of the solid_mechanics feature brillouin_scattering (spontaneous Brillouin spectrum of the frequency_response study): params, validation, apply, result and the memory / run-time items; registered by definition.py.
 - `definition_common.py`: Model-layer pieces shared by the solid_mechanics (2D) and solid_mechanics_3d definitions: the build's linear solver, the material vocabulary (one Param object per name), support helpers, the CPU material / state / modal-study / prestress ...
+- `definition_estimates.py`: Memory / run-time estimate pieces both FEM solid estimators share (definition.py triangles, definition3d.py tetrahedra): the 'linear' K_ff / tangent factor items and their fill, the ModalPencil basis counts and cuDSS phases, the kept ...
 - `definition_frequency_response.py`: Model-layer pieces of the 2D solid_mechanics frequency response and anisotropic stiffness: the admittance feature, their validation rules and the host memory items; imported by definition.py.
 - `definition_optomechanics.py`: Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py (the templates by ...
 - `definition_viscoelastic.py`: Model-layer rules and estimate counts of the solids' viscoelastic moduli and formulation setting (FEM meshes, frequency_response): the validation of the relaxed shear / bulk moduli, the frequency-dependent properties (viscosity, relaxation ...
@@ -788,6 +816,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `block_eigen.py`: 'block_eigen' solver type runtime (role 'eigen'): the factor-free preconditioned block eigensolver (LOBPCG with soft locking, row-block storage and chunked in-place updates) of the lowest eigenpairs of a symmetric pencil K x = lambda M x ...
 - `cudss_factor.py`: cuDSS sparse LU / LDL^T / Cholesky on the device (nvmath-python DirectSolver): the 'cudss' / 'cudss_mixed' factorizations of arpack_shift_invert and back ends of sparse_direct, a sparse_direct.Factorization stand-in. numpy only at module ...
 - `definition.py`: SolverType definitions ('pcg', 'line_block', 'sparse_direct', 'banded', 'arpack_shift_invert', 'block_eigen', 'explicit_kernels') and register(registry)
+- `diffusion_direct.py`: DiffusionDirectSolver, the PCGSolver protocol of the DiffusionSystem / FEM systems over a sparse_direct runtime (one real factor per assembly, exact solves), and ExactSolveRecord, the record it shares with banded. numpy only at module ...
+- `direct_estimates.py`: Size, memory, fill and run-time rules of the sparse direct back ends: the host size limits and the cusolver_qr workspace (validation and solver refusals), DevicePencil and cuDSS pool / factor bytes, the box nested-dissection fill count and ...
 - `explicit_kernels.py`: 'explicit_kernels' solver type runtime (role 'stepper'): the settings bundle of an explicit time-stepping engine; the engine stays the loop. single = float32 fields; double = float64 fields and arithmetic (em_fdtd_ez / em_fdtd_hz); ...
 - `host_direct.py`: Host multicore sparse direct factors by MUMPS (python-mumps) and MKL PARDISO (pydiso): back ends mumps / pardiso (+ _mixed) of sparse_direct and arpack_shift_invert
 - `line_block.py`: 'line_block' shifted-solver runtime: batched block-tridiagonal direct solves of (K + sum_i s_i M_i + sum_j t_j N_j) x = b, M_i diagonal, N_j sparse block-tridiagonal, on line-ordered grid unknowns: per shift a block Thomas factorisation ...

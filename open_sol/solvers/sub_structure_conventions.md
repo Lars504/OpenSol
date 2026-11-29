@@ -43,7 +43,7 @@ Root rules: structure_conventions.md "Solver roles".
   creation (a later solver_defaults change does not reach them); JSON nodes without one follow it.
 - Study defaults (`SolverRole.study_defaults`, e.g. a kept sparse_direct factor in 2D diffusion / solid transients):
   `meshing.fitted_memory_estimate` resolves them without the study when the factor does not fit (`plain_roles`). The
-  builder (`_fitted_estimate`), api.check and the GUI document fit once and hand the same plain_roles to
+  builder, api.check and the GUI document fit once (`model.estimates.estimate_model`) and hand the same plain_roles to
   `resolved_solvers`, `estimate_memory`, `validate` and `estimate_time`: all but validate default to frozenset() and
   would silently resolve the study default. A self-test counting CG iterations in a 2D transient pins a pcg node.
 - Runtimes take `backend=` from `SolverRequest.backend` and work on that backend's arrays only

@@ -417,9 +417,9 @@ def viscoelastic_counts(spec, parameters, settings_values, mesh, components, loc
 
 
 def scaled_fill(fill, counts):
-    """The factor fill argument of a mixed saddle point: a counted cudss_factor.FactorFill of the u block (definition
-    factor_fill on the u unknowns) times counts.fill_scale; a growth-law dimension (an int) unchanged (the true
-    unknowns and entries carry it)."""
+    """The factor fill argument of a mixed saddle point: a counted direct_estimates.FactorFill of the u block
+    (definition factor_fill on the u unknowns) times counts.fill_scale; a growth-law dimension (an int) unchanged (the
+    true unknowns and entries carry it)."""
     entries = getattr(fill, 'entries', None)
     if entries is None or not counts.mixed:
         return fill

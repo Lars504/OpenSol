@@ -21,7 +21,7 @@ from ..conformal_pec import build_conformal_fdfd
 from ..design_density import DesignRegion, paint_regions
 from ..eigenfrequency import solve_resonances
 from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, ArpackShiftInvertSolver
-from ....solvers.cudss_factor import CudssAccuracyError
+from ....solvers.cudss_factor import CudssAccuracyError, is_cudss_factor
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ....solvers.line_block import LineBlockFactorization, LineBlockSolver, RejectedLineBlockSolve
 from ....solvers.direct_estimates import host_size_back_end, qr_workspace_bytes, size_issue
@@ -50,7 +50,7 @@ from ..yee_grid import cell_row, cpml_grading_cell_size, face_average, face_pec,
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
 from .harmonic_shell import COMPONENT_UNITS, HarmonicEMShell
 from .host_fdfd import fell_back_to_superlu
-from .kept_factor import KeptFactor, is_cudss
+from .kept_factor import KeptFactor
 
 
 def _window_faces(faces, axis, window, periodic, wrap_factor, xp):
@@ -569,7 +569,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             factorization = self._factorization
             if factorization is not None and not (factorization.recyclable and self._factored_omega == self.omega):
                 self._factorization = None
-                if is_cudss(factorization):   # kept for its plan: the next factorisation refactorises it in place
+                if is_cudss_factor(factorization):   # kept for its plan: refactorised in place next
                     self._cudss_previous.keep(factorization)
             self._transposed_previous.keep(self._transposed_factorization)
             self._transposed_factorization = None
@@ -804,7 +804,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             self._factored_omega = self.system.omega
             self._factorization_current = True
         try:
-            if transpose and is_cudss(self._factorization) and not self._factorization.symmetric:
+            if transpose and is_cudss_factor(self._factorization) and not self._factorization.symmetric:
                 return self._transposed_solve(flat_rhs)
             return self._factorization.solve(flat_rhs, transpose=transpose)
         except CudssAccuracyError as error:   # a refreshed factor's deferred check missed at this, its first solve
@@ -817,7 +817,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         """Release every cuDSS factor of this physics (driven, transposed, kept for a plan) after an 'auto' fall_back."""
         for name in ('_factorization', '_transposed_factorization'):
             factorization = getattr(self, name)
-            if is_cudss(factorization):
+            if is_cudss_factor(factorization):
                 factorization.release()   # idempotent: a failed deferred check released it already
                 setattr(self, name, None)
         self._factorization_current = False

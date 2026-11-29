@@ -25,7 +25,7 @@ from ...core.constants import DTYPE, EPS0, FACES_3D
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver
+from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.assembly import pattern_sum
 from ...fem.dofs import bloch_prolongation
 from ...fem.dofs3d import lagrange_dofs_3d
@@ -353,13 +353,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the stiffness, a support, a load or an input changed (always at the first call); probes
         sample after a re-solve and at every dt = inf call."""
-        t = 0.0 if t is None else float(t)
         system = self.system
-        re_solve = system.operator_dirty or self._loads_dirty or system.n_solves == 0
-        if re_solve:
-            self._static_solve()
-        if re_solve or dt is None or not math.isfinite(dt):
-            self._record_probes(t)
+        quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
+                          self._record_probes)
 
     def _static_refused(self) -> str:
         """Why the solid has no static solve ('' when it has one): periodic axes, an elastic PML or free rigid
@@ -1763,10 +1759,10 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             self._write_element_field(name, window, centre[name][:, 0])
         self._release_point_values('electric')
 
-    def _record_probes(self, t):
+    def _record_probes(self, t, replace_same_time):
         self._ensure_outputs(probe.field_component for probe, _, _ in self.probes)
         for probe, element, reference in self.probes:
             values = self._nodal.get(probe.field_component)
             value = 0.0 if values is None else float(evaluate_lagrange_3d(self.system.full, values, np.array([element]),
                                                                           reference[None, :], gradients=False)[0][0])
-            probe.record_value(np.float32(value), t)
+            probe.record_value(np.float32(value), t, replace_same_time)

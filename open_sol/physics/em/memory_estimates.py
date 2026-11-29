@@ -176,8 +176,8 @@ def _resonance_search(context, n_resonances, unknowns, own_cudss, filter_entries
 
 
 def cudss_factor_items(label, n_unknowns, entries, dimensions=2, mixed=False, general=False, value_bytes=16):
-    """(external items, external extra) of one cuDSS factor (cudss_factor.factor_device_bytes on the full pattern;
-    general: an LU, cudss_factor.CUDSS_LU_OVER_LDLT x the symmetric fit)."""
+    """(external items, external extra) of one cuDSS factor (direct_estimates.factor_device_bytes on the full pattern;
+    general: an LU, direct_estimates.CUDSS_LU_OVER_LDLT x the symmetric fit)."""
     permanent, extra = factor_device_bytes(n_unknowns, entries, value_bytes, dimensions, mixed, symmetric=not general)
     kind = 'LU' if general else 'LDL^T'
     precision = 'mixed' if mixed else 'double'
@@ -185,8 +185,8 @@ def cudss_factor_items(label, n_unknowns, entries, dimensions=2, mixed=False, ge
 
 
 def cudss_kept_bytes(n_unknowns, entries, mixed=False, symmetric=True, value_bytes=COMPLEX128_BYTES) -> int:
-    """Pool bytes one complex cuDSS plan keeps: its CSR copies (cudss_factor.operator_copy_bytes), rhs buffer and row
-    scale (solve_buffer_bytes)."""
+    """Pool bytes one complex cuDSS plan keeps: its CSR copies (direct_estimates.operator_copy_bytes), rhs buffer and
+    row scale (solve_buffer_bytes)."""
     return (operator_copy_bytes(n_unknowns, entries, value_bytes, symmetric, mixed)
             + solve_buffer_bytes(n_unknowns, value_bytes, mixed))
 

@@ -1,10 +1,5 @@
 """KeptFactor (a direct factor no longer solved with, kept only so the next factorisation of the same pattern
-refactorises it in place: its cuDSS plan / host direct analysis) and is_cudss, shared by the FDFD physics."""
-
-
-def is_cudss(factorization) -> bool:
-    """Whether a factor is a cudss_factor.CudssFactorization (both precisions: back_end 'cudss')."""
-    return getattr(factorization, 'back_end', None) == 'cudss'
+refactorises it in place: its cuDSS plan / host direct analysis), shared by the FDFD physics."""
 
 
 class KeptFactor:

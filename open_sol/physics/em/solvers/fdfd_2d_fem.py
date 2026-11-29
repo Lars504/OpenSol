@@ -8,6 +8,7 @@ import numpy as np
 
 from ....core.backend import to_host
 from ....core.constants import C0, EPS0, MU0
+from ....solvers.cudss_factor import is_cudss_factor
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS, is_host_direct_factor
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..eigenfrequency import element_region_rows
@@ -21,7 +22,7 @@ from ..placement import PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, require_polarizat
 from ..renderer import FDFDRendererEz, FDFDRendererHz
 from .fem_em_base import TriangleEMPhysics
 from .harmonic_shell import COMPONENT_UNITS, HarmonicEMShell, harmonic_state_names
-from .kept_factor import KeptFactor, is_cudss
+from .kept_factor import KeptFactor
 
 # renderer fields served on triangles (the Yee renderer's names; adjoint / design / phase-change fields stay tensor)
 _TRIANGLE_FIELDS = {
@@ -268,7 +269,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         """fem_fdfd.FEMFDFDSystem at omega, reassembled (and the driven factor dropped) when dirty."""
         if self._system_dirty or self.system is None:
             self.system = None
-            if is_cudss(self._factorization) or is_host_direct_factor(self._factorization):
+            if is_cudss_factor(self._factorization) or is_host_direct_factor(self._factorization):
                 self._cudss_previous.keep(self._factorization)   # for its plan / analysis (_solve); older one released
             self._factorization = None
             self.system = assemble_fem_fdfd(self._current_layout(), self._materials(self._omega), self._omega)

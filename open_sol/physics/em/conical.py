@@ -110,7 +110,8 @@ class ConicalEigenSolve(EigenSolve):
 
 
 def size_issue_for(nx, ny):
-    """(level, text) of the host SuperLU size rule for 3 nx ny unknowns (sparse_direct.size_issue), None when fine; CPU."""
+    """(level, text) of the host SuperLU size rule for 3 nx ny unknowns (direct_estimates.size_issue), None when fine;
+    CPU."""
     return size_issue('scipy_splu', nx, ny, False, False, unknowns_per_cell=3, remedy=_SIZE_REMEDY)
 
 
