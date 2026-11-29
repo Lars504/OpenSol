@@ -15,7 +15,7 @@ REGISTER_FUNCTION = 'register'   # definition modules' register(registry), run b
 PHYSICS_RUNTIME_LAYERS = ('gui.*', 'api', 'io.*', 'viz.*', 'simulation', 'mesh_study.*', 'model.meshing',
                           'model.builder', 'model.build_masks', 'model.study', 'model.study_*', 'model.session',
                           'model.field_access*',
-                          'model.validate', 'model.worker', 'model.templates', 'model.describe')
+                          'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe')
 SELFTEST_MODULES = ('*.selftests*',)   # selftests, selftests_x, selftests3d (not selftest_helpers / _cache)
 # (definition, selftests module) pairs imported in get_registry because the module holds templates (labels,
 # descriptions, factories); every other selftests module loads only on registry.selftests()
@@ -165,7 +165,8 @@ CONTRACTS = (
     Contract('model_analytic', 'model.analytic imports only model.expressions at module level (GUI-thread safe)',
              importers=('model.analytic',), scope='module', only=('model.expressions',)),
     Contract('builder_session_no_study', 'model.study imports the builder: builder / session (and the field_access '
-             'modules) never import model.study', importers=('model.builder', 'model.session', 'model.field_access*'),
+             'modules, model.estimates) never import model.study',
+             importers=('model.builder', 'model.session', 'model.field_access*', 'model.estimates'),
              never=('model.study', 'model.study_*')),
     Contract('field_access_below_session', 'model.field_access* never import model.session (Session imports them; '
              'they reach it through FieldAccess.view)', importers=('model.field_access*', 'model.field_data'),

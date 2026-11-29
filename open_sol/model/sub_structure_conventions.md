@@ -31,9 +31,16 @@ templates, describe. Current state, no changelog.
   `built_parameters(spec, summary)` (also after a cancelled sweep), Sweep tab overlays over `parameters_with(spec,
   parameter, value)`. Snapshots hold the mid-height cut, so validate refuses a line curve's plane + snapshot; a 3D
   segment's profile is stored per snapshot (`Snapshot.segments`, results.npz 'snapshot/<i>/segment/<name>/'; parity
-  sectors keep half profiles and mean them for linear signed fields in the combined snapshot). `sweep_value_curve` /
-  `sweep_overlay_xy` are the one rule of GUI Sweep overlays and api sweep figures. Result keys 'physics.feature' follow
-  `rename_physics` / `ModelSpec.rename_result_key`; a deleted feature leaves a dangling key (validation error).
+  sectors keep half profiles and mean them for linear signed fields in the combined snapshot). Result keys
+  'physics.feature' follow `rename_physics` / `ModelSpec.rename_result_key`; a deleted feature leaves a dangling key
+  (validation error).
+- Result curves: `analytic.result_curves` is the one result-dict -> curves rule (GUI Probes / Spectra / Far field tabs,
+  io `read_curve_data`, `sweep_value_curve` selects from it; `FAR_FIELD_DB_FLOOR`, `FAR_FIELD_SERIES` and far-field
+  plot names by `core.wavelengths.wavelength_label` live there); its series names ('power', 'power_per_cw', the
+  component) are AnalyticCurveSpec.series keys: never rename them. `sweep_quantities` (what a sweep plots, in order)
+  and `sweep_overlay_xy` (one curve per value + series -> value index) are the one rule of the GUI Sweep tab and api
+  sweep figures (api draws no 'final' / 'table' entries). power_per_cw is labelled `FLUX_PER_CW_UNIT` 'W/m' although
+  em_fdtd_3d / BOR fluxes report W: results carry no per-cw unit yet (open).
 - Derived curves (`DerivedCurveSpec`, `analytic.derived_curve` / `derived_curve_plots`): expression names = parameters +
   input aliases (shadowing) + x; `rename_parameter` skips every name that shadows parameters
   (`ModelSpec._parameter_shadows`) and refuses a new name one of them would shadow; `rename_derived_curve` follows the
@@ -199,9 +206,16 @@ templates, describe. Current state, no changelog.
 - Swept prism layers (MeshSpec.sweep_axis 'z'): `model/swept_meshing.py` (rules in its header, user rules in the
   sweep_axis help, refusals `swept_mesh_problem` / `swept_refinement_problem`), fem `prism_layers`. The footprint
   goes through `triangle_meshing._plain_parts(..., size_field=)`: a change to the 2D mesher path reaches swept meshes.
+- Estimate sequence: one `estimates.estimate_model` per spec (parameters and geometry once, used meshes, estimate_memory
+  with parts per mesh / physics, `fitted_memory_estimate` -> plain roles; the run-time stages on first call) feeds
+  validate (`estimates=`), build, api.check / `_specs_time_estimate` and the GUI (cached per revision and budget);
+  `with_meshes(built)` reruns the memory stages on built meshes. A stage that raised is kept as a `StageError`
+  (MESH_ESTIMATE_ERRORS: the message; anything else `internal`: `internal_error_text`, and the GUI's
+  `report_internal` gets the traceback): readers report it, never re-run the stage to find it, and a new consumer
+  takes a ModelEstimates instead of a try / except around its own estimate calls.
 - Memory estimate (`meshing.estimate_memory`; parts per mesh: `_mesh_memory`): MESH_ESTIMATE_ERRORS are model errors
-  reported at their node (check_memory then stays silent), any other exception an internal-error Issue at
-  ('meshes',). Three budget checks: validate `check_memory` (`memory_verdict`: issues at ('mesh', the largest part);
+  reported at their node (check_memory then stays silent), any other exception (in the estimate or its fit) an
+  internal-error Issue at ('meshes',). Three budget checks: validate `check_memory` (`memory_verdict`: issues at ('mesh', the largest part);
   80 % warnings, the 8 GiB host warning without a host budget), `_sweep_value_problem` (each sweep value, at
   ('study',)) and study_adaptation `_memory_problem` (each next level, stops the refinement). All judge
   `fitted_memory_estimate` (an over-budget study default resolves without its study: solvers sub file "Model path")

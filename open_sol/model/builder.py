@@ -21,7 +21,8 @@ from .expressions import (FIELD_COORDINATE_NAMES, THREE_D_COORDINATE_NAMES, TIME
 from .build_masks import mesh_masks
 from .definition_helpers import uses_time
 from .geometry import (GEOMETRY_KINDS, cross_section_runs, domain_map, domain_object_rasterizer, expand_entities,
-                       paint_material_index, point_z, resolve_geometry)
+                       paint_material_index, point_z)
+from .estimates import estimate_model
 from .meshing import make_domain, mesh_material_types, optional_material_arrays, physics_settings
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
 from .boundary_locator import geometry_locator
@@ -544,7 +545,6 @@ def build(spec, registry=None, log=None, live_parameters=()) -> Session:
 
 def _build(spec, registry, log, live_parameters):
     """build() inside its element mesh scope."""
-    from .meshing import awaits_built_mesh
     from .validate import validate
     start = time.perf_counter()
     registry = registry if registry is not None else get_registry()
@@ -556,50 +556,35 @@ def _build(spec, registry, log, live_parameters):
         budget = max(budget - gpu_memory.pool_used_bytes(), 0)
     host_budget = host_memory.available_bytes()
     # refuse a model that does not fit; the available RAM already excludes what live sessions hold on the host.
-    # One parameter evaluation and one mesh / memory estimate serve validate, the ledger check and the time / build
-    # estimates (None: validate estimates and reports; parameters None: reported at their node below).
-    try:
-        parameters = evaluate_parameters(spec.parameters)
-    except Exception:
-        parameters = None
-    mesh_estimate, memory_estimate, cached_shapes, memory_by_physics = _cached_estimates(spec, registry, parameters)
+    # One estimate_model (parameters and geometry once; D1 4b: a study default whose kept direct factor exceeds the
+    # GPU / host budget resolves as the other studies' Automatic) serves validate, the ledger check and the time /
+    # build estimates; a failed stage is validate's to report.
+    estimates = estimate_model(spec, registry, budget, host_budget)
     meshing_seconds = 0.0
-    if (memory_estimate is not None and mesh_estimate
-            and all(estimate is not None for estimate in mesh_estimate.values())
-            and any(awaits_built_mesh(estimate) for estimate in mesh_estimate.values())):
+    if estimates.study_memory is not None and estimates.awaits_built_meshes():
         # element meshes not yet built: size-based counts (a size-field integral: too high or too low, e.g. 0.36x on a
         # graded 5 mm mesh) and factor fills without a mesh to count on (MeshEstimate.dissection): every other error
-        # first (no mesher run for a model that fails anyway), then the meshes are built (kept for the domain stage, so
-        # no second mesher run) and the memory judgement and ledger check are on their counts
-        _raise_errors(validate(spec, registry, mesh_estimate=mesh_estimate, memory_estimate=memory_estimate))
+        # first (no budgets: no mesher run for a model that fails anyway), then the meshes are built (kept for the
+        # domain stage, so no second mesher run) and the memory judgement and ledger check are on their counts
+        _raise_errors(validate(spec, registry, estimates=estimates))
         meshing_start = time.perf_counter()
-        mesh_estimate, memory_estimate, memory_by_physics = _built_estimates(spec, registry, mesh_estimate,
-                                                                             cached_shapes, log, parameters)
+        estimates = _built_estimates(spec, registry, estimates, log)
         meshing_seconds = time.perf_counter() - meshing_start
-    unfitted_estimate = memory_estimate   # the build-time estimate prices the study's own solvers
-    # D1 4b: a study default (kept direct factor) over the GPU / host budget resolves as the other studies' Automatic
-    memory_estimate, plain_roles = _fitted_estimate(spec, registry, mesh_estimate, memory_estimate, budget,
-                                                    cached_shapes, parameters, host_budget)
-    issues = validate(spec, registry, mesh_estimate=mesh_estimate, memory_budget=budget,
-                      memory_estimate=memory_estimate, host_budget=host_budget, plain_roles=plain_roles)
-    plain_roles = plain_roles or frozenset()
-    if plain_roles:   # the time recipes read the fitted solvers' parts
-        memory_by_physics = None
+    issues = validate(spec, registry, memory_budget=budget, host_budget=host_budget, estimates=estimates)
     _raise_errors(issues)
     for issue in issues:
         log(issue.level, f'{node_label(issue.path)}: {issue.message}')
     validated = time.perf_counter()
 
-    if parameters is None:
-        with _issue_at(('parameters',)):
-            parameters = evaluate_parameters(spec.parameters)
-    geometry_errors = {}
-    shapes = (cached_shapes if cached_shapes is not None   # the same parameters, resolved without errors
-              else resolve_geometry(spec, parameters, errors=geometry_errors))
-    if geometry_errors:
-        raise ModelError([Issue('error', ('geometry', name), message) for name, message in geometry_errors.items()])
+    if estimates.inputs.parameter_errors:   # validate reports them: fail loudly if it did not
+        raise ModelError([Issue('error', ('parameters',), f"parameter '{name}': {message}")
+                          for name, message in estimates.inputs.parameter_errors.items()])
+    if estimates.inputs.geometry_errors:
+        raise ModelError([Issue('error', ('geometry', name), message)
+                          for name, message in estimates.inputs.geometry_errors.items()])
+    parameters, shapes, plain_roles = estimates.parameters, estimates.shapes, estimates.plain_roles
 
-    estimate = _memory_estimate(spec, parameters, registry, log, memory_estimate)
+    estimate = _memory_estimate(estimates, log)
     from .meshing import kept_element_mesh_keys
     kept_mesh_keys = kept_element_mesh_keys()   # before meshing: the build estimate skips a mesher run reusing one
     ledger = gpu_memory.MemoryLedger(backend=solver_backend(spec))   # cpu: traced numpy bytes (tracemalloc)
@@ -617,14 +602,12 @@ def _build(spec, registry, log, live_parameters):
         ledger.stop()
     session.build_memory = _memory_record(ledger, estimate, compare=True)
     log('info', gpu_memory.ledger_time_text(session.build_memory))
-    _log_build_estimate(spec, parameters, registry, mesh_estimate, session.build_memory, kept_mesh_keys, log, shapes,
-                        unfitted_estimate)
+    _log_build_estimate(spec, estimates, session.build_memory, kept_mesh_keys, log)
     check_message = _estimate_check_message(session.build_memory)
     if check_message:
         log('warning', check_message)
         session.warnings.append(check_message)
-    session.time_estimate = _time_estimate(spec, parameters, registry, mesh_estimate, log, shapes, plain_roles,
-                                           memory_by_physics)
+    session.time_estimate = _time_estimate(estimates, log)
     return session
 
 
@@ -650,59 +633,40 @@ def _warm_cudss(spec, registry):
         warm_cudss_library()
 
 
-def _fitted_estimate(spec, registry, mesh_estimate, memory_estimate, budget, shapes, parameters, host_budget):
-    """(memory estimate, plain_roles) of meshing.fitted_memory_estimate against the build's GPU and host budgets;
-    (memory_estimate, None) when it cannot be judged here (validate then fits and reports)."""
-    from . import meshing
-    if (memory_estimate is None or parameters is None or not mesh_estimate
-            or any(mesh is None for mesh in mesh_estimate.values())):
-        return memory_estimate, None
-    try:
-        return meshing.fitted_memory_estimate(spec, parameters, registry, mesh_estimate, budget,
-                                              estimate=memory_estimate, shapes=shapes, host_budget=host_budget)
-    except Exception:
-        return memory_estimate, None
-
-
-def _time_estimate(spec, parameters, registry, mesh_estimate, log, shapes=None, plain_roles=frozenset(),
-                   memory_parts=None):
-    """model.time_estimate of one study run (CPU, priced on the stored machine profile), logged; None without a
-    profile; a failing estimate is logged as a warning (a recipe bug), never stops the build. memory_parts: the
-    build's by_physics memory estimate on these meshes and solvers (None: estimated again)."""
-    from .time_estimate import estimate_time
-    try:
-        estimate, message = estimate_time(spec, parameters, registry, mesh_estimate, per_run=True, shapes=shapes,
-                                          plain_roles=plain_roles, memory_parts=memory_parts)
-    except Exception as exc:
-        log('warning', f'run-time estimate failed (no time check for this run): {_exception_message(exc)}')
+def _time_estimate(estimates, log):
+    """ModelEstimates.run_time of one study run (CPU, priced on the stored machine profile; the build's meshes, plain
+    roles and physics parts), logged; None without a profile; a failed estimate is logged as a warning (a recipe bug),
+    never stops the build."""
+    result = estimates.run_time()
+    if result.error is not None:
+        log('warning', f'run-time estimate failed (no time check for this run): {result.error}')
         return None
-    log('info', estimate.text(count=3) if estimate is not None else message)
-    return estimate
+    log('info', result.estimate.text(count=3) if result.estimate is not None else result.message)
+    return result.estimate
 
 
-def _log_build_estimate(spec, parameters, registry, mesh_estimate, build_memory, kept_mesh_keys, log, shapes=None,
-                        memory=None):
-    """Log the build-time estimate of this run (time_estimate.estimate_overheads per_run, the mesher left out for a
-    kept mesh; memory: the build's memory estimate on these meshes, None = estimated again) against the ledger's stage
-    seconds; nothing without a machine profile, a failure as a warning."""
-    from .time_estimate import build_time_text, estimate_overheads
-    try:
-        build_part = estimate_overheads(spec, parameters, registry, mesh_estimate, per_run=True,
-                                        kept_mesh_keys=kept_mesh_keys, shapes=shapes, memory=memory).get('build')
-        if build_part is None:
-            return
-        names = [mesh_spec.name for mesh_spec in spec.used_meshes()]
-        owners = {name: _mesh_owner('domain', name, len(names) > 1) for name in names}
-        log('info', build_time_text(build_part, build_memory.get('seconds') or (), owners))
-    except Exception as exc:   # an estimator bug never stops the build
-        log('warning', f'build-time estimate failed: {_exception_message(exc)}')
+def _log_build_estimate(spec, estimates, build_memory, kept_mesh_keys, log):
+    """Log the build-time estimate of this run (ModelEstimates.run_overheads: per_run on the study's own solvers, the
+    mesher left out for a kept mesh) against the ledger's stage seconds; nothing without a machine profile, a failure
+    as a warning."""
+    from .time_estimate import build_time_text
+    overheads, error = estimates.run_overheads(kept_mesh_keys)
+    if error is not None:   # an estimator bug never stops the build
+        log('warning', f'build-time estimate failed: {error}')
+        return
+    build_part = overheads.get('build')
+    if build_part is None:
+        return
+    names = [mesh_spec.name for mesh_spec in spec.used_meshes()]
+    owners = {name: _mesh_owner('domain', name, len(names) > 1) for name in names}
+    log('info', build_time_text(build_part, build_memory.get('seconds') or (), owners))
 
 
 def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_parameters=(),
                   plain_roles=frozenset()):
     """GPU part of build (per mesh: domain, materials, subpixel geometry; then solvers, physics, features, updates,
     couplings), each stage tracked by ledger; per-mesh stages are labelled '<stage> <mesh>' when there are several;
-    plain_roles: of _fitted_estimate (resolved_solvers)."""
+    plain_roles: of the build's ModelEstimates (resolved_solvers)."""
     mesh_names = [mesh_spec.name for mesh_spec in spec.used_meshes()]
     several = len(mesh_names) > 1
     backend = solver_backend(spec)
@@ -1203,30 +1167,6 @@ def _named_evaluation(label, evaluate):
 
 
 # ---- GPU memory: estimate and ledger ----
-def _cached_estimates(spec, registry, parameters):
-    """({used mesh name: estimate}, MemoryEstimate, resolved geometry, {physics: its MemoryEstimate} for the time
-    recipes) of the spec on its evaluated parameters for validate, the ledger check and the build (geometry resolved
-    once), None where one fails (validate then estimates again and reports the failure at its node; the geometry is
-    None unless it resolved without errors)."""
-    from . import meshing
-    if parameters is None:
-        return None, None, None, None
-    try:
-        geometry_errors = {}
-        shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
-        shapes = None if geometry_errors else shapes
-        mesh_estimate = meshing.estimate_meshes(spec, parameters, registry, shapes)
-    except Exception:
-        return None, None, None, None
-    by_physics = {}
-    try:
-        memory = meshing.estimate_memory(spec, parameters, registry, mesh_estimate, by_physics=by_physics,
-                                         shapes=shapes)
-    except Exception:
-        return mesh_estimate, None, shapes, None
-    return mesh_estimate, memory, shapes, by_physics
-
-
 def _raise_errors(issues):
     """ModelError of the error-level issues, if any."""
     errors = [issue for issue in issues if issue.level == 'error']
@@ -1234,56 +1174,47 @@ def _raise_errors(issues):
         raise ModelError(errors)
 
 
-def _built_estimates(spec, registry, mesh_estimate, shapes, log, parameters):
-    """({mesh name: estimate with its element mesh built and counted}, their MemoryEstimate or None when it fails:
-    validate reports why, its {physics: MemoryEstimate} or None): the numbers the memory judgement, the build ledger
-    check and the time recipes are on; the meshes stay kept for the domain stage."""
+def _built_estimates(spec, registry, estimates, log):
+    """estimates (validated: no geometry errors) with every element mesh built and counted
+    (ModelEstimates.with_meshes): the numbers the memory judgement, the build ledger check and the time recipes are
+    on; the meshes stay kept for the domain stage. A mesher failure is a ModelError at its mesh."""
     from . import meshing
-    with _issue_at(('geometry',)):
-        shapes = resolve_geometry(spec, parameters) if shapes is None else shapes
     built = {}
-    for name, estimate in mesh_estimate.items():
+    for name, estimate in estimates.meshes.items():
         with _issue_at(('mesh', name)):
-            built.update(meshing.built_mesh_estimates(spec, parameters, registry, {name: estimate}, shapes, log))
+            built.update(meshing.built_mesh_estimates(spec, estimates.parameters, registry, {name: estimate},
+                                                      estimates.shapes, log))
         if built[name] is not estimate and meshing.has_estimated_counts(estimate):
             log('info', f"mesh '{name}': {built[name].n_elements:,} {estimate.kind} built before the memory check (the "
                         f'sizes gave an estimate of {estimate.n_elements:,})')
-    by_physics = {}
-    try:
-        return built, meshing.estimate_memory(spec, parameters, registry, built, by_physics=by_physics,
-                                              shapes=shapes), by_physics
-    except Exception:
-        return built, None, None
+    return estimates.with_meshes(built)
 
 
-def _memory_estimate(spec, parameters, registry, log, estimate=None):
+def _memory_estimate(estimates, log):
     """{gpu_steady, gpu_build_peak, gpu_run, gpu_external, external_extra, external_peak, host, items / run_items /
-    external_items [[label, bytes]], transient_items / external_transient_items [[phase, label, bytes]]} of
-    meshing.estimate_memory (CPU; estimate: an already
-    computed one); a failing estimate is logged as a warning (an estimator bug), never stops the build (None then)."""
-    from . import meshing
-    try:
-        if estimate is None:
-            estimate = meshing.estimate_memory(spec, parameters, registry,
-                                               meshing.estimate_meshes(spec, parameters, registry))
-        return {'gpu_steady': _optional_bytes(estimate.gpu_steady),
-                'gpu_build_peak': _optional_bytes(estimate.gpu_build_peak),
-                'gpu_run': _optional_bytes(estimate.gpu_run),
-                'gpu_external': _optional_bytes(estimate.gpu_external),
-                'external_extra': _optional_bytes(estimate.external_extra),
-                'host': _optional_bytes(estimate.host),
-                'items': [[str(label), _optional_bytes(size)] for label, size in (estimate.items or ())],
-                'run_items': [[str(label), _optional_bytes(size)] for label, size in (estimate.run_items or ())],
-                'transient_items': [[str(phase), str(label), _optional_bytes(size)]
-                                    for phase, label, size in (estimate.transient_items or ())],
-                'external_items': [[str(label), _optional_bytes(size)]
-                                   for label, size in (estimate.external_items or ())],
-                'external_transient_items': [[str(phase), str(label), _optional_bytes(size)]
-                                             for phase, label, size in (estimate.external_transient_items or ())],
-                'external_peak': _optional_bytes(estimate.external_peak)}
-    except Exception as exc:
-        log('warning', f'GPU memory estimate failed (no estimate check for this build): {_exception_message(exc)}')
+    external_items [[label, bytes]], transient_items / external_transient_items [[phase, label, bytes]]} of the
+    build's fitted memory estimate (ModelEstimates.memory); a failed estimate (a model error validate left at its
+    node) is logged as a warning, never stops the build (None then)."""
+    estimate = estimates.memory
+    if estimate is None:
+        error = estimates.first_mesh_error() or estimates.memory_error or 'no used mesh'
+        log('warning', f'GPU memory estimate failed (no estimate check for this build): {error}')
         return None
+    return {'gpu_steady': _optional_bytes(estimate.gpu_steady),
+            'gpu_build_peak': _optional_bytes(estimate.gpu_build_peak),
+            'gpu_run': _optional_bytes(estimate.gpu_run),
+            'gpu_external': _optional_bytes(estimate.gpu_external),
+            'external_extra': _optional_bytes(estimate.external_extra),
+            'host': _optional_bytes(estimate.host),
+            'items': [[str(label), _optional_bytes(size)] for label, size in (estimate.items or ())],
+            'run_items': [[str(label), _optional_bytes(size)] for label, size in (estimate.run_items or ())],
+            'transient_items': [[str(phase), str(label), _optional_bytes(size)]
+                                for phase, label, size in (estimate.transient_items or ())],
+            'external_items': [[str(label), _optional_bytes(size)]
+                               for label, size in (estimate.external_items or ())],
+            'external_transient_items': [[str(phase), str(label), _optional_bytes(size)]
+                                         for phase, label, size in (estimate.external_transient_items or ())],
+            'external_peak': _optional_bytes(estimate.external_peak)}
 
 
 def _memory_record(ledger, estimate, compare):

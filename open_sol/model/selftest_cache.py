@@ -29,7 +29,8 @@ MODULE_UNIT = '<module>'   # a file's module-level code: imports, constants, ker
 UNTRACKED_PATHS = ('api.py', '__main__.py', 'model/builder.py', 'model/validate.py', 'model/schema.py',
                    'model/spec.py', 'model/session.py', 'model/study.py', 'model/study_adaptation.py', 'model/expressions.py', 'model/definition_helpers.py',
                    'model/sweep_reuse.py',
-                   'model/describe.py', 'model/meshing.py', 'model/time_estimate.py', 'model/symmetry_check.py',
+                   'model/describe.py', 'model/meshing.py', 'model/estimates.py', 'model/time_estimate.py',
+                   'model/symmetry_check.py',
                    'core/memory_estimate.py', 'core/time_estimate.py', 'materials/__init__.py', 'io/', 'gui/')
 _NONFINITE_FLOATS = {'nan': math.nan, 'inf': math.inf, '-inf': -math.inf}   # read_json text of non-finite floats
 _ROOT = os.path.normcase(str(Path(__file__).resolve().parents[1]))   # the open_sol package folder

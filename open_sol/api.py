@@ -33,18 +33,17 @@ from .model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, built
                              derived_curve_plots, feature_curve, feature_curve_samples, field_plane_height,
                              is_segment_3d, line_cell_curve_values, line_curve, line_endpoints,
                              line_plane, parameters_with, snapshot_index, split_key, sweep_curve_values,
-                             sweep_overlay_xy, sweep_richardson, sweep_simulated, sweep_table_xy, sweep_value_curve,
-                             table_xy)
+                             sweep_derived_xy, sweep_overlay_xy, sweep_quantities, sweep_richardson, sweep_simulated,
+                             sweep_table_xy, table_xy)
 from .model.builder import ESTIMATE_FLOOR_BYTES, build as build_model, estimate_gap, estimate_verdict
 from .model.describe import REFERENCE_FILE, REGENERATE_COMMAND, TEMPLATES_FILE, describe, reference_files
 from .model.definition_helpers import is_axisymmetric
+from .model.estimates import estimate_model
 from .model.expressions import error_message, evaluate_parameters
 from .model.geometry import domain_map
 from .model.import_contracts import check as check_import_contracts, rule_text
 from .model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
-from .model.meshing import (MESH_ESTIMATE_ERRORS, built_mesh_estimates, estimate_memory, estimate_mesh,
-                            estimate_meshes, fitted_memory_estimate, line_block_hint, mesh_transfers,
-                            mesh_values, physics_settings)
+from .model.meshing import built_mesh_estimates, line_block_hint, mesh_transfers, mesh_values, physics_settings
 from .model.scene_3d import build_scene, object_cut_targets, plane_outlines
 from .model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, ISSUE_LEVELS,
                            OPTOMECHANICS_STUDY, TIME_DEPENDENT_STUDY, Issue, get_registry, node_label, resolve_values,
@@ -60,9 +59,8 @@ from .model.study import (BuildFailed, Built, LiveFrame, LiveResults, LogEvent, 
                           StudyFinished, StudyStarted, SweepStep, SweepValueDone, field_meshes, release_session,
                           run_study, tick_count_text)
 from .model.study_sectors import ordered_sector_specs
-from .model.time_estimate import estimate_overheads, estimate_time, estimated_runs, stored_profile
 from .model.templates import make_template, template_entries, template_model
-from .model.validate import internal_error_text, refused_on_estimated_counts, validate
+from .model.validate import refused_on_estimated_counts, validate
 from .viz.common import line_profile
 from .viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, ViewerGeometry, ViewerLayer, ViewerMirror,
                                ViewerMotion, ViewerQuantity, ViewerRevolution, ViewerVectors, ViewerVolume,
@@ -211,39 +209,24 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
             _apply_parameters(model_spec, parameters)
         except KeyError as exc:   # reported, then the spec is checked without the overrides
             override_issues = [Issue('error', ('parameters',), error_message(exc))]
-        parameter_values = evaluate_parameters(model_spec.parameters, errors={})
-        for mesh_spec in model_spec.used_meshes():
-            try:
-                meshes[mesh_spec.name] = estimate_mesh(model_spec, parameter_values, registry, mesh_spec.name)
-            except MESH_ESTIMATE_ERRORS as exc:
-                mesh_errors[mesh_spec.name] = error_message(exc)
-            except Exception as exc:   # a crashing definition callback (domain_requirements), reported as validate does
-                mesh_errors[mesh_spec.name] = internal_error_text('the mesh estimate', exc)
-        if meshes and not mesh_errors:
-            try:
-                memory = estimate_memory(model_spec, parameter_values, registry, meshes, by_mesh=by_mesh)
-            except Exception:   # model errors and crashing estimators: validate reports them
-                memory, by_mesh = None, {}
-            transfers = mesh_transfers(model_spec, registry, meshes)
-        if not mesh_errors and refused_on_estimated_counts(model_spec, meshes, memory, memory_budget, host_budget):
-            meshes, memory, by_mesh, override_issues = _judged_estimates(
-                model_spec, registry, parameter_values, meshes, memory, by_mesh, override_issues)
-        plain_roles = None   # D1 4b: the build's fit guard on these estimates (None: validate fits itself)
-        if memory is not None and not mesh_errors:
-            try:
-                memory, plain_roles = fitted_memory_estimate(model_spec, parameter_values, registry, meshes,
-                                                             memory_budget, estimate=memory, by_mesh=by_mesh,
-                                                             host_budget=host_budget)
-            except Exception:   # model errors and crashing estimators: validate reports them
-                plain_roles = None
-        issues = override_issues + validate(model_spec, registry, mesh_estimate=meshes, mesh_error=mesh_errors,
-                                            memory_budget=memory_budget, memory_estimate=memory,
-                                            host_budget=host_budget, memory_parts=by_mesh or None,
-                                            plain_roles=plain_roles)
+        # one estimate sequence (D1 4b: the build's fit guard) for validate and the report; a failed stage is
+        # validate's to report
+        estimates = estimate_model(model_spec, registry, memory_budget, host_budget)
+        if estimates.meshes_ok:
+            transfers = mesh_transfers(model_spec, registry, estimates.meshes)
+        if refused_on_estimated_counts(model_spec, estimates.meshes, estimates.study_memory, memory_budget,
+                                       host_budget):
+            estimates, override_issues = _judged_estimates(model_spec, registry, estimates, override_issues)
+        issues = override_issues + validate(model_spec, registry, memory_budget=memory_budget, host_budget=host_budget,
+                                            estimates=estimates)
+        parameter_values, meshes = estimates.parameters, estimates.estimated_meshes()
+        mesh_errors = {name: str(error) for name, error in estimates.mesh_errors.items() if error is not None}
+        memory = estimates.memory
+        by_mesh = estimates.memory_parts if memory is not None else {}
         study = _study_estimate(model_spec, registry, parameter_values, list(meshes.values()))
-        solvers = _solver_report(model_spec, registry, parameter_values, plain_roles or frozenset())
-        if meshes and not mesh_errors and memory is not None:
-            time_record, time_issue = _time_report(model_spec, parameter_values, registry, meshes, max_wall_time)
+        solvers = _solver_report(model_spec, registry, parameter_values, estimates.plain_roles)
+        if estimates.meshes_ok and memory is not None:
+            time_record, time_issue = _time_report(estimates, max_wall_time)
             issues.append(time_issue)
     counts = {level: sum(1 for issue in issues if issue.level == level) for level in ISSUE_LEVELS}
     used = [] if model_spec is None else model_spec.used_meshes()
@@ -270,39 +253,33 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     return report
 
 
-def _judged_estimates(spec, registry, parameters, meshes, memory, by_mesh, issues):
-    """(meshes, memory, by_mesh, issues) for the final memory judgement of check: the element meshes built and counted
-    (meshing.built_mesh_estimates) unless the model has another error; a mesher failure keeps the estimates and adds
-    its error Issue."""
-    if any(issue.level == 'error' for issue in validate(spec, registry, mesh_estimate=meshes, memory_estimate=memory)):
-        return meshes, memory, by_mesh, issues   # no mesher run for a model that fails anyway
+def _judged_estimates(spec, registry, estimates, issues):
+    """(estimates, issues) for the final memory judgement of check: the element meshes built and counted
+    (meshing.built_mesh_estimates, then ModelEstimates.with_meshes) unless the model has another error; a mesher
+    failure keeps the estimates and adds its error Issue."""
+    if any(issue.level == 'error' for issue in validate(spec, registry, estimates=estimates)):
+        return estimates, issues   # no mesher run for a model that fails anyway
     try:
-        built = built_mesh_estimates(spec, parameters, registry, meshes)
-        built_parts = {}
-        return built, estimate_memory(spec, parameters, registry, built, by_mesh=built_parts), built_parts, issues
-    except Exception as exc:
-        return meshes, memory, by_mesh, issues + [Issue('error', ('meshes',), 'the element meshes could not be built '
-                                                        f'for the memory check: {error_message(exc)}')]
+        built = built_mesh_estimates(spec, estimates.parameters, registry, estimates.meshes, estimates.shapes)
+    except Exception as exc:   # a mesher failure (gmsh, a refused geometry) is reported, never raised
+        return estimates, issues + [Issue('error', ('meshes',), 'the element meshes could not be built for the memory '
+                                                                f'check: {error_message(exc)}')]
+    return estimates.with_meshes(built), issues
 
 
-def _time_report(spec, parameters, registry, meshes, max_wall_time=None):
-    """(check.json time_estimate record or None, its Issue): info with the estimate text, or why there is none; a
-    warning when its shortest run time exceeds max_wall_time."""
-    runs = None
-    try:
-        if stored_profile(solver_backend(spec))[0] is not None:   # each run's meshes once, for both estimates
-            runs = estimated_runs(spec, parameters, registry, meshes)
-        estimate, message = estimate_time(spec, parameters, registry, meshes, runs=runs)
-    except Exception as exc:   # model errors are validate's; a crashing recipe must not cost the report
-        return None, Issue('info', ('study',), f'run time not estimated: {error_message(exc)}')
+def _time_report(estimates, max_wall_time=None):
+    """(check.json time_estimate record or None, its Issue): info with the estimate text (and the build of every run,
+    meshing included), or why there is none; a warning when its shortest run time exceeds max_wall_time."""
+    result = estimates.study_time()
+    if result.error is not None:   # model errors are validate's; a crashing recipe must not cost the report
+        return None, Issue('info', ('study',), f'run time not estimated: {result.error}')
+    estimate = result.estimate
     if estimate is None:
-        return None, Issue('info', ('study',), message)
+        return None, Issue('info', ('study',), result.message)
     record = dict(estimate.as_dict(), build=None)
-    build_text = ''
-    try:   # the build of every run (meshing included); a failure costs only this part
-        build_part = estimate_overheads(spec, parameters, registry, meshes, runs=runs).get('build')
-    except Exception:   # model errors are validate's
-        build_part = None
+    overheads, overheads_error = estimates.study_overheads()   # a failure costs only this part
+    build_part = overheads.get('build')
+    build_text = '' if overheads_error is None else f'; build not estimated: {overheads_error}'
     if build_part is not None:
         record['build'] = build_part.as_dict()
         build_text = f'; build estimated {format_seconds(build_part.seconds_guess)}'
@@ -1562,19 +1539,15 @@ class Results:
         sweep = self._sweep_summary()
         parameter, values = sweep['parameter'], sweep['values']
         if quantity == 'derived':
-            order = np.argsort(np.asarray(values, dtype=np.float64))
-            xy = {'kind': 'xy', 'x': np.asarray(values, dtype=np.float64)[order], 'x_label': parameter, 'x_unit': '',
-                  'y_label': 'Derived value',
-                  'series': {name: np.asarray(column, dtype=np.float64)[order]
-                             for name, column in sweep['derived'].items()},
-                  'series_units': dict.fromkeys(sweep['derived'], '')} if sweep['derived'] else None
+            xy = (dict(sweep_derived_xy(parameter, values, sweep['derived']), y_label='Derived value')
+                  if sweep['derived'] else None)
             heading = f'Derived values vs {parameter}'
         elif quantity.startswith(_DERIVED_SERIES_QUANTITY):
             name = quantity[len(_DERIVED_SERIES_QUANTITY):]
-            xy = sweep_overlay_xy(parameter, values, sweep.get('derived_series') or [], name)
+            xy, _value_indices = sweep_overlay_xy(parameter, values, sweep.get('derived_series') or [], name)
             heading = f'{name} along the study, per {parameter}'
         else:
-            xy = sweep_overlay_xy(parameter, values, self.sweep_result(quantity), series or '')
+            xy, _value_indices = sweep_overlay_xy(parameter, values, self.sweep_result(quantity), series or '')
             heading = f"{quantity}{f' {series}' if series else ''} per {parameter}"
         if xy is None:
             raise ValueError(f"no sweep value has a curve of {quantity!r}{f' series {series!r}' if series else ''}")
@@ -1602,16 +1575,14 @@ class Results:
         derived_series = data.summary.get('derived_series')
         xy_with_series = {key for key, result in data.results.items()
                           if series and result.get('kind') == 'xy' and series in result.get('series', {})}
-        sweep_with_series = {key for value_results in data.sweep_results for key, result in value_results.items()
-                             if series and sweep_value_curve(result, series) is not None}
         return ([(key, lambda path, key=key: self._field_figure(key, path)) for key in data.fields]
                 + [(key, lambda path, key=key: self._result_figure(
                     key, path, series=series if key in xy_with_series else None)) for key in data.results]
                 + ([('derived_series', lambda path, xy=derived_series: save_result_figure(
                     xy, path, title='Derived values along the study'))] if derived_series else [])
-                + [(stem, lambda path, quantity=quantity: self.sweep_figure(
-                    quantity, path, series=series if quantity in sweep_with_series else None))
-                   for stem, quantity in self._sweep_figure_jobs()]
+                + [(stem, lambda path, quantity=quantity, sweep_series=sweep_series: self.sweep_figure(
+                    quantity, path, series=sweep_series))
+                   for stem, quantity, sweep_series in self._sweep_figure_jobs(series)]
                 + [(f'derived_{plot}', lambda path, plot=plot, xy=xy: save_result_figure(xy, path, title=plot))
                    for plot, xy in derived_plots]
                 + [(f"{key}_vs_{x_column or 'row'}",
@@ -1622,18 +1593,21 @@ class Results:
                 + [(stem, lambda path, stem=stem, render=render: render(stem, path))
                    for stem, render in _scene_figure_jobs(self)])
 
-    def _sweep_figure_jobs(self):
-        """[(figure stem, sweep_figure quantity)] of a sweep run: sweep_derived, sweep_<key> per result with a curve,
-        sweep_series_<name> per derived-series name; [] without a sweep."""
+    def _sweep_figure_jobs(self, series=None):
+        """[(figure stem, sweep_figure quantity, its series)] of a sweep run from analytic.sweep_quantities (its
+        'final' and 'table' entries have no figure): sweep_derived, sweep_<key> per result with a curve (series: the
+        CLI --series where that result has it, else None), sweep_series_<name> per derived-series name; [] without a
+        sweep."""
         sweep = self._data.summary.get('sweep')
         if not sweep:
             return []
-        jobs = [('sweep_derived', 'derived')] if sweep.get('derived') else []
-        keys = dict.fromkeys(key for value_results in self._data.sweep_results for key, result in value_results.items()
-                             if sweep_value_curve(result) is not None)
-        names = dict.fromkeys(name for xy in sweep.get('derived_series') or [] if xy for name in xy['series'])
-        return (jobs + [(f'sweep_{key}', key) for key in keys]
-                + [(f'sweep_series_{name}', f'{_DERIVED_SERIES_QUANTITY}{name}') for name in names])
+        quantities = sweep_quantities(sweep, self._data.sweep_results)
+        jobs = [('sweep_derived', 'derived', None)] if any(kind == 'derived' for kind, _, _ in quantities) else []
+        keys = dict.fromkeys(name for kind, name, _ in quantities if kind == 'result')
+        with_series = {name for kind, name, choice in quantities if kind == 'result' and series and choice == series}
+        return (jobs + [(f'sweep_{key}', key, series if key in with_series else None) for key in keys]
+                + [(f'sweep_series_{name}', f'{_DERIVED_SERIES_QUANTITY}{name}', None)
+                   for kind, name, _ in quantities if kind == 'series'])
 
     def sector_result(self, physics, feature=None, combined=False):
         """Result dict of (physics, feature) or 'physics.feature' per parity sector of a parity_sectors run
@@ -3295,17 +3269,16 @@ def _specs_time_estimate(specs, registry, save_arrays=True):
     phases = {phase: dict.fromkeys(_SECONDS_KEYS, 0.0) for phase in _TIME_PHASES}
     n_estimated, messages, not_estimated, outdated = 0, [], [], ''
     for spec in specs:
-        try:
-            parameters = evaluate_parameters(spec.parameters, errors={})
-            meshes = estimate_meshes(spec, parameters, registry)
-            runs = (estimated_runs(spec, parameters, registry, meshes)   # each run's meshes once, for both estimates
-                    if stored_profile(solver_backend(spec))[0] is not None else None)
-            estimate, message = estimate_time(spec, parameters, registry, meshes, runs=runs)
-            parts = ({} if estimate is None
-                     else dict(estimate_overheads(spec, parameters, registry, meshes, save_arrays=save_arrays,
-                                                  runs=runs), study=estimate))
-        except Exception as exc:   # a model error is the run's to report
-            estimate, message = None, _error_text(exc)
+        # meshes only: the study estimate takes its memory per run; a failed stage is the run's to report
+        estimates = estimate_model(spec, registry, memory=False)
+        result = estimates.study_time()
+        estimate, message, error = result.estimate, result.message, result.error
+        parts = {}
+        if estimate is not None:
+            overheads, error = estimates.study_overheads(save_arrays)
+            parts = dict(overheads, study=estimate)
+        if error is not None:
+            estimate, message = None, error.typed_text()
         if estimate is None:
             messages.append(message)
             continue

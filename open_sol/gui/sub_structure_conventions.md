@@ -3,10 +3,11 @@
 Sub file of the root `structure_conventions.md`. GUI gotchas.
 
 - Thread rule: the GUI thread calls only model.spec / schema / expressions, geometry with numpy, validate,
-  `meshing.estimate_mesh`, `time_estimate.estimate_time`, templates, io, the registry and `gpu_memory.format_bytes`; GPU
-  work goes through `WorkerBridge.call(fn)` (worker side: model sub file "Worker"; cupy in the returned value fails the
-  task). Its callbacks are dropped once the document is replaced (`advance_generation`, called by ResultsPanel on
-  `replaced`) unless `keep_if_replaced` (Save run, View in browser: they act on the run they captured).
+  `model.estimates` (mesh, memory and time estimates: `document.model_estimates()`), templates, io, the registry and
+  `gpu_memory.format_bytes`; GPU work goes through `WorkerBridge.call(fn)` (worker side: model sub file "Worker"; cupy
+  in the returned value fails the task). Its callbacks are dropped once the document is replaced
+  (`advance_generation`, called by ResultsPanel on `replaced`) unless `keep_if_replaced` (Save run, View in browser:
+  they act on the run they captured).
 - Bridge state (`WorkerBridge.results_spec`, `last_build_summary`, `last_study_summary`; when each is cleared: its
   handler) says whether a session / finished run exists: File > Save run, View in browser and the results panel read
   it (a sweep whose last value failed leaves no session: the banner names the cause, session fetches are skipped).
@@ -73,8 +74,9 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Memory budget: `solver_defaults.memory_check` is edited only by the mesh form's 'Override memory warning' tick box
   (`settings_panel._MEMORY_OVERRIDE`), shown on the mesh the budget issue is reported at (`document.memory_verdict()`)
   while over a budget or overridden. Built element counts (previews, built meshes, the meshes a failed build kept)
-  reach the estimates through `document.set_element_counts` (mesh_preview); its `issues_invalidated` (also a > 5 %
-  budget change) is what SettingsPanel refreshes on. Compute stays refused on an over-budget error until the override
+  reach the estimates through `document.set_element_counts` (mesh_preview); it and a > 5 % budget change drop the
+  cached `model_estimates` (memory, plain roles and every time estimate with it) and emit `issues_invalidated`, which
+  SettingsPanel refreshes on. Compute stays refused on an over-budget error until the override
   is ticked or the built counts fit.
 - Meshes (it must always be clear which mesh a physics uses): `MESHES_NODE` between Couplings and Solvers, one
   ('mesh', name) child per ModelSpec.meshes entry (rename / delete / move are 'all' edits; meshes[0] is the default, so

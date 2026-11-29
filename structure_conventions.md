@@ -330,7 +330,8 @@ first bring the background physics (those without the study's hook) to a station
 - Estimates mirror the solver: a setting where 0 = auto is resolved through the solver's own resolver (e.g.
   `fluid.solver.steady_march_steps`), never used raw. Every memory budget check judges
   `meshing.fitted_memory_estimate` through `meshing.backend_memory` at `schema.memory_check_level(spec)` (model sub
-  file "Memory estimate").
+  file "Memory estimate"); a reader of a spec's mesh / memory / time estimates takes one `estimates.estimate_model`
+  (failed stages kept as text: model sub file "Estimate sequence"), never its own guarded copy of the sequence.
   A new physics / allocating feature MUST add its memory estimator (`PhysicsType.memory_estimate` /
   `FeatureType.memory_estimate`), counted from its own allocations (not the MaterialGrid arrays): the big arrays the
   solver holds, summed where they are held together, sizes derived from the code (stencil entry counts, dtypes),

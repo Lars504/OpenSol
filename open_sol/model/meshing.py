@@ -2300,19 +2300,20 @@ def estimate_memory(spec, parameters, registry=None, mesh_estimate=None, by_mesh
 
 
 def fitted_memory_estimate(spec, parameters, registry, mesh_estimate, memory_budget, estimate=None, by_mesh=None,
-                           shapes=None, host_budget=None) -> tuple:
+                           shapes=None, host_budget=None, by_physics=None) -> tuple:
     """(MemoryEstimate, plain_roles): the study_default_roles resolve without their study (D1 4b) when that estimate is
     lower and a kept cuDSS factor's gpu estimate exceeds memory_budget, or a host factor's host estimate (backend_memory)
     exceeds host_budget (None: the available RAM); a host factor over the host SuperLU size limit always; else
-    frozenset(). estimate: a given one."""
+    frozenset(). estimate: a given one (by_mesh / by_physics then hold its parts, replaced when roles change)."""
     if estimate is None:
-        estimate = estimate_memory(spec, parameters, registry, mesh_estimate, by_mesh=by_mesh, shapes=shapes)
+        estimate = estimate_memory(spec, parameters, registry, mesh_estimate, by_mesh=by_mesh, by_physics=by_physics,
+                                   shapes=shapes)
     if memory_budget and solver_backend(spec) != 'cpu' and estimate.device_peak > memory_budget:
         roles = study_default_roles(spec, registry, parameters)
         fitted = _plain_estimate(spec, parameters, registry, mesh_estimate, shapes, estimate, roles,
                                  lambda memory: memory.device_peak)
         if fitted is not None:
-            return _with_parts(fitted, by_mesh), roles
+            return _with_parts(fitted, by_mesh, by_physics), roles
     host_roles = study_default_roles(spec, registry, parameters, host=True)
     if not host_roles:
         return estimate, frozenset()
@@ -2321,32 +2322,35 @@ def fitted_memory_estimate(spec, parameters, registry, mesh_estimate, memory_bud
         fitted = _plain_estimate(spec, parameters, registry, mesh_estimate, shapes, estimate, host_roles,
                                  lambda memory: backend_memory(spec, memory).host)
         if fitted is not None:
-            return _with_parts(fitted, by_mesh), host_roles
+            return _with_parts(fitted, by_mesh, by_physics), host_roles
     oversize = _over_direct_size_limit(spec, parameters, registry, mesh_estimate, shapes, host_roles)
     if not oversize:
         return estimate, frozenset()
     fitted = _plain_estimate(spec, parameters, registry, mesh_estimate, shapes, estimate, oversize, None)
-    return _with_parts(fitted, by_mesh), oversize
+    return _with_parts(fitted, by_mesh, by_physics), oversize
 
 
 def _plain_estimate(spec, parameters, registry, mesh_estimate, shapes, estimate, roles, peak):
-    """(estimate, by_mesh parts) with roles resolved without their study; None without roles or when peak (a
-    MemoryEstimate -> bytes; None: no test) of it is not below that of estimate."""
+    """(estimate, by_mesh parts, by_physics parts) with roles resolved without their study; None without roles or when
+    peak (a MemoryEstimate -> bytes; None: no test) of it is not below that of estimate."""
     if not roles:
         return None
-    parts = {}
-    plain = estimate_memory(spec, parameters, registry, mesh_estimate, by_mesh=parts, shapes=shapes, plain_roles=roles)
+    parts, physics_parts = {}, {}
+    plain = estimate_memory(spec, parameters, registry, mesh_estimate, by_mesh=parts, by_physics=physics_parts,
+                            shapes=shapes, plain_roles=roles)
     if peak is not None and peak(plain) >= peak(estimate):
         return None
-    return plain, parts
+    return plain, parts, physics_parts
 
 
-def _with_parts(fitted, by_mesh):
-    """The fitted estimate of _plain_estimate, its per-mesh parts copied into by_mesh (when given)."""
-    plain, parts = fitted
-    if by_mesh is not None:
-        by_mesh.clear()
-        by_mesh.update(parts)
+def _with_parts(fitted, by_mesh, by_physics=None):
+    """The fitted estimate of _plain_estimate, its per-mesh / per-physics parts copied into by_mesh / by_physics (when
+    given)."""
+    plain, parts, physics_parts = fitted
+    for target, source in ((by_mesh, parts), (by_physics, physics_parts)):
+        if target is not None:
+            target.clear()
+            target.update(source)
     return plain
 
 

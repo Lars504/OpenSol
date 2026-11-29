@@ -2,7 +2,6 @@
 validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks."""
 import math
 import os
-import traceback
 from collections import Counter
 from dataclasses import dataclass
 
@@ -28,8 +27,9 @@ from .geometry import (DOMAIN_COORDINATES, GEOMETRY_KINDS, array_overlap, bounda
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
                        Z_PARAM_NAMES,
                        z_param_set)
+from .estimates import estimate_model, internal_error_text
 from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR,
-                      backend_memory, boundary_config_difference_text, estimate_memory, estimate_mesh, estimate_meshes,
+                      backend_memory, boundary_config_difference_text, estimate_meshes,
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
                       plain_roles_text, size_points_problem)
 from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
@@ -64,19 +64,22 @@ _ONE_MESH_STUDIES = ('thermal_noise', 'optomechanics', 'nonlinear_frequency_doma
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
 
 
-def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, memory_estimate=None,
-             host_budget=None, memory_parts=None, plain_roles=None):
+def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, host_budget=None,
+             estimates=None):
     """Issues of the model in GUI tree order (errors block building); CPU only, never raises for model errors.
-    mesh_estimate / mesh_error: cached meshing estimates {mesh name: estimate} / failure messages {mesh name: text}, or
-    one estimate / message of the default mesh; the missing used meshes are estimated here; memory_budget: GPU pool
-    budget [bytes] (None: no GPU memory check); memory_estimate: a cached meshing.estimate_memory result of those
-    meshes (else computed); host_budget: available host RAM [bytes] (core.host_memory.available_bytes; None: only the
-    fixed LARGE_HOST_BYTES warning); memory_parts: that estimate's by_mesh parts, naming the mesh a budget issue is
-    reported at (None: computed when one is reported); plain_roles: the caller's meshing.fitted_memory_estimate of
-    that estimate (None: fitted here against memory_budget)."""
+    memory_budget: GPU pool budget [bytes] (None: no GPU memory check); host_budget: available host RAM [bytes]
+    (core.host_memory.available_bytes; None: only the fixed LARGE_HOST_BYTES warning); estimates: the caller's
+    estimates.estimate_model of spec (its inputs, meshes, memory estimate, parts and plain roles; fitted to its own
+    budgets, which may differ from the two checked here), else estimate_model here against these budgets, on
+    mesh_estimate / mesh_error (cached estimates {mesh name: estimate} / failure texts {mesh name: text}, or one of the
+    default mesh; the missing used meshes are estimated)."""
     registry = get_registry() if registry is None else registry
-    return _Validator(spec, registry, mesh_estimate, mesh_error, memory_budget, memory_estimate, host_budget,
-                      memory_parts, plain_roles).run()
+    if estimates is None:
+        estimates = estimate_model(spec, registry, memory_budget, host_budget, meshes=mesh_estimate,
+                                   mesh_errors=mesh_error)
+    elif mesh_estimate is not None or mesh_error is not None:
+        raise TypeError('validate: pass mesh_estimate / mesh_error inside estimates, not beside them')
+    return _Validator(spec, registry, estimates, memory_budget, host_budget).run()
 
 
 @dataclass(frozen=True)
@@ -125,28 +128,24 @@ def refused_on_estimated_counts(spec, mesh_estimates, estimate, memory_budget=No
 class _Validator:
     """One validation pass: partial evaluation (parameters, geometry, mesh) in __init__, the checks in run()."""
 
-    def __init__(self, spec, registry, mesh_estimate, mesh_error, memory_budget=None, memory_estimate=None,
-                 host_budget=None, memory_parts=None, plain_roles=None):
+    def __init__(self, spec, registry, estimates, memory_budget=None, host_budget=None):
         self.spec = spec
         self.registry = registry
         self.memory_budget = memory_budget
         self.host_budget = host_budget
-        self.memory_estimate = memory_estimate
-        self.memory_parts = memory_parts
+        self.estimates = estimates
         self.issues = []
         self.n_errors = 0
-        parameter_errors, geometry_errors = {}, {}
-        parameters = evaluate_parameters(spec.parameters, errors=parameter_errors)
-        shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
-        meshes, mesh_errors = _mesh_estimates(spec, registry, parameters, mesh_estimate, mesh_error, shapes)
+        inputs = estimates.inputs
+        meshes, mesh_errors = dict(estimates.meshes), dict(estimates.mesh_errors)
         default_name = next(iter(meshes), '')
-        self.vctx = ValidationContext(spec=spec, registry=registry, parameters=parameters,
-                                      parameter_errors=parameter_errors, shapes=shapes,
-                                      geometry_errors=geometry_errors, mesh=meshes.get(default_name),
+        self.vctx = ValidationContext(spec=spec, registry=registry, parameters=inputs.parameters,
+                                      parameter_errors=inputs.parameter_errors, shapes=inputs.shapes,
+                                      geometry_errors=inputs.geometry_errors, mesh=meshes.get(default_name),
                                       mesh_error=mesh_errors.get(default_name), study_type=spec.study.type,
                                       state_names=state_field_names(spec, registry), meshes=meshes,
                                       mesh_errors=mesh_errors, mesh_name=default_name)
-        self.vctx.plain_roles = self._plain_roles(plain_roles)
+        self.vctx.plain_roles = estimates.plain_roles
         self.state_names = frozenset(self.vctx.state_names)
         self.output_names = output_field_names(spec, registry)   # {field name: (physics, field)}, read-only
         self.objects = _first_by_name(spec.geometry)
@@ -157,27 +156,6 @@ class _Validator:
         self.scalar_names = set()   # '<physics>_<scalar>' of valid scalar outputs (check_physics; derived values)
         self.mesh_inputs_ok = True  # False when physics settings / boundary providers (mesh estimate inputs) fail
         self.empty_object_messages = {}   # (mesh name, domain object) -> warning when it selects no cell, else None
-
-    def _plain_roles(self, given):
-        """given, else meshing.fitted_memory_estimate's roles against memory_budget / host_budget (the fitted estimate
-        replaces memory_estimate then); frozenset() when the meshes or the estimate fail (reported by their checks)."""
-        if given is not None:
-            return frozenset(given)
-        meshes = self.vctx.meshes
-        if not meshes or any(mesh is None for mesh in meshes.values()):
-            return frozenset()
-        parts = {} if self.memory_parts is not None else None
-        try:
-            estimate, roles = fitted_memory_estimate(self.spec, self.vctx.parameters, self.registry, meshes,
-                                                     self.memory_budget, estimate=self.memory_estimate, by_mesh=parts,
-                                                     shapes=self.vctx.shapes, host_budget=self.host_budget)
-        except Exception:   # check_memory estimates again and reports the failure
-            return frozenset()
-        if self.memory_estimate is None or roles:
-            self.memory_estimate = estimate
-        if roles:
-            self.memory_parts = parts
-        return roles
 
     def run(self):
         self.check_names()
@@ -1363,27 +1341,23 @@ class _Validator:
                                    f"physics on one mesh (now: {', '.join(sorted(set(meshes.values())))})")
 
     def check_memory(self):
-        """meshing.estimate_memory of every used mesh against memory_budget and host_budget (above: an issue at
-        memory_check_level, error by default; warning above MEMORY_WARN_FRACTION; no GPU budget: no GPU check; no host
-        budget: LARGE_HOST_BYTES warning), at the ('mesh', name) of memory_verdict (the largest part); on the cpu
-        backend the device estimate counts against host_budget too. An error on size-based element counts says so:
-        build always meshes first and judges the built counts, api.check when refused_on_estimated_counts. Roles the
-        fit guard resolved without their study default get an info line at their physics."""
+        """The memory estimate of every used mesh (estimates.memory, fitted) against memory_budget and host_budget
+        (above: an issue at memory_check_level, error by default; warning above MEMORY_WARN_FRACTION; no GPU budget: no
+        GPU check; no host budget: LARGE_HOST_BYTES warning), at the ('mesh', name) of memory_verdict (the largest
+        part); on the cpu backend the device estimate counts against host_budget too. An error on size-based element
+        counts says so: build always meshes first and judges the built counts, api.check when
+        refused_on_estimated_counts. Roles the fit guard resolved without their study default get an info line at
+        their physics. An estimate or fit that crashed is an error at ('meshes',); a model error in them is reported at
+        its own node."""
         for physics_name in dict.fromkeys(physics for physics, _ in sorted(self.vctx.plain_roles)):
             self.info(('physics', physics_name), plain_roles_text(
                 [entry for entry in self.vctx.plain_roles if entry[0] == physics_name]))
-        if not self.vctx.meshes or any(mesh is None for mesh in self.vctx.meshes.values()):
-            return
-        whole_estimate = self.memory_estimate
+        for stage_error in (self.estimates.memory_error, self.estimates.fit_error):
+            if stage_error is not None and stage_error.internal:
+                self.error(('meshes',), str(stage_error))
+        whole_estimate = self.estimates.memory
         if whole_estimate is None:
-            try:
-                whole_estimate = estimate_memory(self.spec, self.vctx.parameters, self.registry, self.vctx.meshes,
-                                                 shapes=self.vctx.shapes, plain_roles=self.vctx.plain_roles)
-            except MESH_ESTIMATE_ERRORS:
-                return   # the failing input is reported at its own node
-            except Exception as exc:   # a crashing memory_estimate callback must not take down validation
-                self.error(('meshes',), internal_error_text('the memory estimate', exc))
-                return
+            return
         estimate = backend_memory(self.spec, whole_estimate)   # cpu: the device arrays live in RAM, one host budget
         budget = None if solver_backend(self.spec) == 'cpu' else self.memory_budget
         host_budget = self.host_budget
@@ -1393,7 +1367,7 @@ class _Validator:
         if not (gpu_close or host_close or host_large):
             return
         verdict = memory_verdict(self.spec, self.vctx.meshes, whole_estimate, self.memory_budget, host_budget,
-                                 self._memory_parts())
+                                 self.estimates.memory_parts)
         path = ('mesh', verdict.mesh)
         refuses = memory_check_level(self.spec) == 'error'
         over_issue = self.error if refuses else self.warning
@@ -1427,19 +1401,6 @@ class _Validator:
                                                    + (override if over else ''))
         elif host_large:
             self.warning(path, _host_memory_text(estimate, None))
-
-    def _memory_parts(self):
-        """{used mesh name: its part of the memory estimate} for memory_verdict: the caller's memory_parts, {} with
-        one mesh (the issue is its own), else estimated here ({} when that fails: the first used mesh)."""
-        if self.memory_parts is not None or len(self.vctx.meshes) < 2:
-            return self.memory_parts or {}
-        parts = {}
-        try:
-            estimate_memory(self.spec, self.vctx.parameters, self.registry, self.vctx.meshes, by_mesh=parts,
-                            shapes=self.vctx.shapes, plain_roles=self.vctx.plain_roles)
-        except Exception:   # check_memory already has the whole estimate: only the node of its issue is at stake
-            return {}
-        return parts
 
     def _check_refinement(self, path, index, refinement, element_kind=None):
         """One mesh refinement; element_kind 'triangles' / 'tetrahedra': a maximum element size (no per-axis sizes,
@@ -2650,29 +2611,6 @@ class _Validator:
 
 
 # ---- module helpers ----
-def _mesh_estimates(spec, registry, parameters, mesh_estimate, mesh_error, shapes=None):
-    """({used mesh name: estimate | None}, {name: failure message | None}) in spec.used_meshes order: the given ones (a
-    dict, or one estimate / message of the default mesh; a given estimate wins over a message), the rest estimated
-    here on shapes (a crashing definition callback becomes an internal-error message)."""
-    names = [mesh_spec.name for mesh_spec in spec.used_meshes()]
-    default = names[0] if names else ''
-    given = (mesh_estimate if isinstance(mesh_estimate, dict) else {} if mesh_estimate is None
-             else {getattr(mesh_estimate, 'name', default): mesh_estimate})
-    given_errors = mesh_error if isinstance(mesh_error, dict) else {default: mesh_error} if mesh_error else {}
-    meshes, errors = {}, {}
-    for name in names:
-        estimate, message = given.get(name), given_errors.get(name) or None
-        if estimate is None and message is None:
-            try:
-                estimate = estimate_mesh(spec, parameters, registry, name, shapes)
-            except MESH_ESTIMATE_ERRORS as exc:
-                message = error_message(exc)
-            except Exception as exc:   # a crashing definition callback (domain_requirements) must not escape
-                message = internal_error_text('the mesh estimate', exc)
-        meshes[name], errors[name] = estimate, None if estimate is not None else message
-    return meshes, errors
-
-
 def _gmsh_found():
     """True when the gmsh program is available: OPEN_SOL_GMSH names an existing file, or gmsh is on the PATH."""
     import shutil
@@ -2763,10 +2701,3 @@ def _name_problem(name, category):
     if not is_identifier(name):
         return f'{name!r} is not a valid {category} name (letters, digits and _, not starting with a digit)'
     return None
-
-
-def internal_error_text(owner, exc):
-    """Issue text for an exception raised inside a definition callback: type, message and raising file:line."""
-    frames = traceback.extract_tb(exc.__traceback__)
-    location = f' ({os.path.basename(frames[-1].filename)}:{frames[-1].lineno})' if frames else ''
-    return f'internal error in {owner}: {type(exc).__name__}: {exc}{location}'
