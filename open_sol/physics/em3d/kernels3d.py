@@ -701,15 +701,15 @@ def _update_e_numba(numba):
                     dhz_y, dhy_z, dhx_z = hz0 - ly * hz_y, hy0 - lz * hy_z, hx0 - lz * hx_z
                     dhz_x, dhx_y = hz0 - lx * hz_x, hx0 - ly * hx_y
                     dhy_x = rfh[i] * hy0 - lx * rfh[im] * hy_x
-                    ca, cb = _numba_face_scalar(t_ex[m], t_ex[mat[ip, j, k]], t_sig[m], t_sig[mat[ip, j, k]], wlx[i],
+                    ca, cb = _numba_face_scalar(t_ex[m], t_ex[mat[ip, j, k]], t_sig[m], t_sig[mat[ip, j, k]], wlx[i],   # noqa: F821 (global set by _publish_numba_face_scalar)
                                                 wux[i], dt, eps0, smoothed_x)
                     cb_x = cb * h_to_e
                     value_x = ca * ex[i, j, k] + cb_x * (dhz_y * iey[j] * irfh[i] - dhy_z * iez[k])
-                    ca, cb = _numba_face_scalar(t_ey[m], t_ey[mat[i, jp, k]], t_sig[m], t_sig[mat[i, jp, k]], wly[j],
+                    ca, cb = _numba_face_scalar(t_ey[m], t_ey[mat[i, jp, k]], t_sig[m], t_sig[mat[i, jp, k]], wly[j],   # noqa: F821 (global set by _publish_numba_face_scalar)
                                                 wuy[j], dt, eps0, smoothed_y)
                     cb_y = cb * h_to_e
                     value_y = ca * ey[i, j, k] + cb_y * (dhx_z * iez[k] - dhz_x * iex[i])
-                    ca, cb = _numba_face_scalar(t_ez[m], t_ez[mat[i, j, kp]], t_sig[m], t_sig[mat[i, j, kp]], wlz[k],
+                    ca, cb = _numba_face_scalar(t_ez[m], t_ez[mat[i, j, kp]], t_sig[m], t_sig[mat[i, j, kp]], wlz[k],   # noqa: F821 (global set by _publish_numba_face_scalar)
                                                 wuz[k], dt, eps0, smoothed_z)
                     cb_z = cb * h_to_e
                     value_z = ca * ez[i, j, k] + cb_z * (dhy_x * iex[i] - dhx_y * iey[j]) * irce[i]

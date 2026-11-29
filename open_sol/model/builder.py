@@ -947,11 +947,11 @@ def _apply_static_materials_3d(ctx, property_params, expanded_selections, materi
                     deferred.append((region, param, expression, owned_arrays))
                     continue
                 if expression is not None and not expression.names.isdisjoint(THREE_D_COORDINATE_NAMES):
-                    _named_evaluation(name, lambda: _write_z_planes_3d(ctx, expression, window, region_mask, param,
+                    _named_evaluation(name, lambda: _write_z_planes_3d(ctx, expression, window, region_mask, param,   # noqa: F821 (called before the del)
                                                                        owned_arrays))
                     continue
                 if expression is not None and not expression.names.issubset(ctx.parameters):
-                    value = _named_evaluation(name, lambda: _xy_values_3d(ctx, expression, window, region_mask,
+                    value = _named_evaluation(name, lambda: _xy_values_3d(ctx, expression, window, region_mask,   # noqa: F821 (called before the del)
                                                                           param))
                 else:
                     value = _named_evaluation(name, lambda: ctx.eval_field(raw_value, bounds_param=param))

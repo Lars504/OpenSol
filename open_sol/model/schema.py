@@ -20,8 +20,8 @@ from ..core.metric import GRIDS
 from ..core.renderer import FieldInfo
 from ..core.backend import cupy_installed
 from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,   # pure (no model imports):
-                             SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported
-                             unavailable_reason)
+                             SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
+                             unavailable_reason)   # noqa: F401 (re-exported)
 from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, evaluate_parameters,
                           evaluate_scalar, is_identifier)
 

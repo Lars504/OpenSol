@@ -110,6 +110,9 @@ first bring the background physics (those without the study's hook) to a station
   types, selftests too); only modules kept free of package imports (`solvers.roles`, `core.time_estimate`, the
   solver profiler's `problems.py`) spell them. Text (messages, help, comments) and physics / feature type names stay
   literals.
+- `ruff check --select F open_sol tools_profilers examples` stays clean. Its F821 false positives (a lambda / nested
+  def called before the enclosing scope `del`s the name; numba dispatchers published through `globals()`) carry a
+  `# noqa: F821 (reason)`; a package-level re-export carries `# noqa: F401 (re-exported)` or sits in `__all__`.
 
 ### Arrays, coordinates
 - Per-cell state: float32 (`DTYPE`) arrays of the run backend (`domain.xp`: cupy on 'gpu', numpy on 'cpu'; code

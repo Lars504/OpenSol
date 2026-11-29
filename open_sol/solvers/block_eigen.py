@@ -385,7 +385,7 @@ class _Lobpcg:
     def _phase(self, tolerance, iteration_limit, single):
         """LOBPCG iterations on the current stores to `tolerance` (wanted rows); (iterations, relative residuals,
         converged, stalled)."""
-        b, k = self.b, self.k
+        k = self.k
         history = []
         stall_window = STALL_ITERATIONS if single else DOUBLE_STALL_ITERATIONS
         iterations = 0

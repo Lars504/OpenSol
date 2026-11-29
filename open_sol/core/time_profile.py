@@ -366,7 +366,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
         points = []
         for elements in _sizes(1e3, largest):
             arrays = [xp.full(elements, 1.0 + index, dtype=np.float32) for index in range(5)]
-            points.append((5.0 * 4 * elements, _best_seconds(lambda: kernel(*arrays), synchronize)))
+            points.append((5.0 * 4 * elements, _best_seconds(lambda: kernel(*arrays), synchronize)))   # noqa: F821 (called before the del)
             del arrays
         return tuple(points)
 
@@ -388,7 +388,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
                 a, b = xp.full(elements, 0.25, dtype=dtype), xp.full(elements, 0.25, dtype=dtype)
                 out = xp.empty(elements, dtype=dtype)
                 points.append((4.0 * ARITHMETIC_STEPS * elements,
-                               _best_seconds(lambda: arithmetic(a, b, out), synchronize)))
+                               _best_seconds(lambda: arithmetic(a, b, out), synchronize)))   # noqa: F821 (called before the del)
                 del a, b, out
             curves[f'arith_float{bits}'] = tuple(points)
 
@@ -402,7 +402,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
     points = []
     for elements in _sizes(1e3, largest):
         a, b = xp.ones(elements, dtype=np.float64), xp.ones(elements, dtype=np.float64)
-        points.append((2.0 * 8 * elements, _best_seconds(lambda: dot(a, b), synchronize)))
+        points.append((2.0 * 8 * elements, _best_seconds(lambda: dot(a, b), synchronize)))   # noqa: F821 (called before the del)
         del a, b
     curves['dot'] = tuple(points)
 
@@ -417,7 +417,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
         rows, nnz = host.shape[0], host.nnz
         # gpu: the solvers' own CSR RawKernel (pcg / multigrid products), not cupyx's per-call descriptor setup
         product = _device_csr_product(matrix) if backend == 'gpu' else matrix.dot
-        points.append((nnz * 12.0 + rows * 20.0, _best_seconds(lambda: product(vector), synchronize)))
+        points.append((nnz * 12.0 + rows * 20.0, _best_seconds(lambda: product(vector), synchronize)))   # noqa: F821 (called before the del)
         del matrix, vector, host, product
     curves['spmv'] = tuple(points)
 
@@ -437,7 +437,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
         points = []
         for batch in (1, 8, 64, 512) if not quick else (1, 16, 128):
             blocks = module.ones((batch, 64, 64), dtype=np.float64)
-            points.append((2.0 * batch * 64 ** 3, _best_seconds(lambda: module.matmul(blocks, blocks), sync)))
+            points.append((2.0 * batch * 64 ** 3, _best_seconds(lambda: module.matmul(blocks, blocks), sync)))   # noqa: F821 (called before the del)
             del blocks
         return tuple(points)
 
@@ -448,7 +448,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
     points = []
     for batch in (1, 8, 64, 512) if not quick else (1, 16, 128):
         blocks = xp.ones((batch, 64, 64), dtype=np.complex64)
-        points.append((8.0 * batch * 64 ** 3, _best_seconds(lambda: xp.matmul(blocks, blocks), synchronize)))
+        points.append((8.0 * batch * 64 ** 3, _best_seconds(lambda: xp.matmul(blocks, blocks), synchronize)))   # noqa: F821 (called before the del)
         del blocks
     curves['gemm_single'] = tuple(points)
 
@@ -462,13 +462,13 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
             points = []
             for batch in (1, 8, 64) if not quick else (1, 16):
                 blocks = dominant_blocks((batch, block, block), dtype)
-                points.append((float(batch), _best_seconds(lambda: xp.linalg.inv(blocks), synchronize)))
+                points.append((float(batch), _best_seconds(lambda: xp.linalg.inv(blocks), synchronize)))   # noqa: F821 (called before the del)
                 del blocks
             curves[f'block_inverse{suffix}_{block}'] = tuple(points)
         points = []
         for block in MATRIX_INVERSE_SIZES[:2] if quick else MATRIX_INVERSE_SIZES:   # one matrix per call, per block size
             matrix = dominant_blocks((block, block), dtype)
-            points.append((float(block), _best_seconds(lambda: xp.linalg.inv(matrix), synchronize)))
+            points.append((float(block), _best_seconds(lambda: xp.linalg.inv(matrix), synchronize)))   # noqa: F821 (called before the del)
             del matrix
         curves[f'matrix_inverse{suffix}'] = tuple(points)
 
@@ -476,7 +476,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
     points = []
     for elements in _sizes(1e3, int(2e7 * scale)):
         source, target = np.ones(elements), np.empty(elements)
-        points.append((16.0 * elements, _best_seconds(lambda: np.copyto(target, source), lambda: None)))
+        points.append((16.0 * elements, _best_seconds(lambda: np.copyto(target, source), lambda: None)))   # noqa: F821 (called before the del)
         del source, target
     curves['host_stream'] = tuple(points)
 
@@ -492,12 +492,12 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
             kept = {}
 
             def factorize():
-                kept['factor'] = _host_superlu(csc)
+                kept['factor'] = _host_superlu(csc)   # noqa: F821 (called before the del)
             # a warm-up call (first-call imports / allocations), then the best of 2
             lu_points.append((float(unknowns), _best_seconds(factorize, lambda: None, repeats=2, minimum_seconds=0.0)))
             factor = kept['factor']
             rhs = np.ones(unknowns, dtype=dtype)
-            solve_points.append((float(unknowns), _best_seconds(lambda: factor.solve(rhs), lambda: None, repeats=3)))
+            solve_points.append((float(unknowns), _best_seconds(lambda: factor.solve(rhs), lambda: None, repeats=3)))   # noqa: F821 (called before the del)
             del factor, csc
         curves[f'host_lu_{dimensions}d{suffix}'] = tuple(lu_points)
         curves[f'host_solve_{dimensions}d{suffix}'] = tuple(solve_points)
@@ -552,7 +552,7 @@ def _cudss_curves(quick, report) -> dict:
                 pencil = DevicePencil(host.indptr, host.indices, [host.data.real, identity], symmetric=True)
 
                 def refactorize_device():
-                    kept['factor'] = pencil_solver.factorize_pencil(pencil, (1.0, 0.1j), previous=kept['factor'])
+                    kept['factor'] = pencil_solver.factorize_pencil(pencil, (1.0, 0.1j), previous=kept['factor'])   # noqa: F821 (called before the del)
                 device_points.append((unknowns, _best_seconds(refactorize_device, lambda: None, repeats=2,
                                                               minimum_seconds=0.0)))
                 del pencil
