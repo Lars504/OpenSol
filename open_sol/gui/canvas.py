@@ -1,6 +1,7 @@
 """ModelCanvas: geometry, mesh and field views of a ModelDocument (pyqtgraph) with editable ROIs and draw tools.
 GUI thread only: CPU geometry (numpy), document.mesh_estimate(name) of the active mesh, triangle line sets of the
-mesh_preview store and FieldData from the worker; never cupy."""
+mesh_preview store and FieldData from the worker; never cupy. Sweep sliders, the field image layer and the ROI /
+draw tools are mixins (canvas_sweep, canvas_field_image, canvas_interaction)."""
 import html
 import math
 from dataclasses import dataclass, field, replace
@@ -12,34 +13,30 @@ import pyqtgraph as pg
 from ..core.constants import FACES
 from ..core.domain import containing_cell
 from ..core.mesh import has_uniform_spacing
-from ..model.expressions import ExpressionError, error_message
-from ..model.geometry import (GEOMETRY_KINDS, PRISM_KINDS, bounding_box, consumed_objects, domain_map,
-                              domain_size_z, expand_entities, is_array_copy, line_orientation, material_preview,
-                              outline, point_z,
+from ..model.expressions import error_message
+from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
+                              expand_entities, is_array_copy, line_orientation, material_preview, outline, point_z,
                               preview_pixel_centers, rasterize, rasterize_window, resolve_geometry, section_mask,
                               vertical_section, z_extent)
 from ..model.interface_sampling import interface_objects, interface_selection, object_outline
-from ..model.schema import FREE_MESH_KINDS, fill_defaults, known_physics, solver_backend
+from ..model.schema import fill_defaults, known_physics
 from ..model.spec import outer_faces
-from ..model.study import sweep_values_of
-from ..viz.common import (color_limits, containing_cells, edges_from_centers, length_unit, line_profile,
-                          tetrahedron_mesh_cut)
+from ..viz.common import containing_cells, edges_from_centers, length_unit, tetrahedron_mesh_cut
 from ..viz.visualization import DARK_CMAPS
 from .document import COMPUTED_RESULTS_NODE, MESHES_NODE, harmonic_channel_polarizations, mesh_of_node
-from .forms import display_label, face_cell_counts_text, format_quantity, rich_tooltip, wrapped_label
-from .helpers import (coupling_mesh_text, field_mesh_name, memory_estimate_text, mesh_badge_html, mesh_color,
-                      mesh_summary_text, several_meshes)
+from .forms import face_cell_counts_text, format_quantity, rich_tooltip, wrapped_label
+from .helpers import coupling_mesh_text, field_mesh_name, mesh_badge_html, mesh_color, mesh_summary_text, several_meshes
 from .mesh_preview import AUTO_PREVIEW_MAX_ELEMENTS, AUTO_PREVIEW_MAX_TETRAHEDRA
 from .plot_controls import PlotPanel, log_tick_strings
+from .canvas_common import _DISPLAY_PIXELS_MAX, _POSITION_PARAMS, _PassiveScatter, _SIDE_VIEW_EDIT_HINT
+from .canvas_field_image import FieldImageMixin
+from .canvas_interaction import InteractionMixin
+from .canvas_sweep import SweepSlidersMixin
 
 TOOLS = ('select', 'rectangle', 'circle', 'ellipse', 'polygon', 'point', 'line', 'profile')
 _DRAG_TOOLS = frozenset({'rectangle', 'circle', 'ellipse', 'line'})
 # tree node (first path element) -> the view selecting it shows; ('mesh',) matches every ('mesh', name) node
 _NODE_VIEWS = {MESHES_NODE: 'mesh', ('mesh',): 'mesh', COMPUTED_RESULTS_NODE: 'field'}
-# Params that place an editable object; an expression in any of them locks the ROI
-_POSITION_PARAMS = {'rectangle': ('x0', 'y0', 'x1', 'y1'), 'circle': ('cx', 'cy', 'r'),
-                    'ellipse': ('cx', 'cy', 'a', 'b', 'angle'), 'polygon': ('points',), 'point': ('x', 'y'),
-                    'line': ('x0', 'y0', 'x1', 'y1')}
 DRAGGABLE_KINDS = frozenset(_POSITION_PARAMS)   # geometry kinds the canvas can move (settings panel drag hint)
 
 MATERIAL_COLORS = ('#8dd3c7', '#ffffb3', '#bebada', '#fb8072', '#80b1d3', '#fdb462', '#b3de69', '#fccde5',
@@ -49,14 +46,9 @@ CATEGORY_COLORS = {'source': '#d62728', 'probe': '#2ca02c', 'monitor': '#ff7f0e'
 _CATEGORY_SYMBOLS = {'source': 'star', 'probe': 'o'}
 HIGHLIGHT_COLOR = '#ffa000'
 _HOVER_COLOR = '#00a8d8'                # hovered settings selection entry / model tree node (dashed)
-_ROI_COLOR = '#e6550d'
-_DRAW_COLOR = '#0050c8'
-_PROFILE_COLOR = '#c000c0'
 _FACE_LABEL_COLOR = '#204a87'
 _CUT_LINE_COLOR = '#7a3db8'
 _LAYER_SHADE_RGBA = (0, 80, 200, 30)
-_SWEEP_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # a sweep value spec / estimate that fails
-_OVER_BUDGET_STYLE = 'color:#b02a37;'
 
 # 3D views: Top = the xy layers, Front / Side = vertical cuts at y = const / x = const (scene axes (u, v))
 _VIEWS = (('xy', 'Top (xy)'), ('xz', 'Front (xz at y)'), ('yz', 'Side (yz at x)'))
@@ -65,24 +57,14 @@ _VIEW_CUT_AXIS = {'xz': 'y', 'yz': 'x'}            # side view -> axis its cut p
 _VIEW_NAMES = {'xz': 'Front', 'yz': 'Side'}
 _VIEW_FACES = {'xy': FACES, 'xz': ('x_lo', 'x_hi', 'z_lo', 'z_hi'),   # outer faces on the (lo u, hi u, lo v, hi v)
                'yz': ('y_lo', 'y_hi', 'z_lo', 'z_hi')}                 # edges of the view
-_SIDE_VIEW_EDIT_HINT = 'Front / Side views select and highlight only: draw and move shapes in the Top (xy) view.'
-
-_HIT_TOLERANCE_PX = 6          # click distance to a face / outline (boundary selections, outline picking)
-_NEAREST_TOLERANCE_PX = 12     # click distance to a point / line object
-_MIN_DRAG_PX = 3               # shorter rubber-band drags are ignored
-_SNAP_TAN = math.tan(math.radians(10.0))   # lines within 10 deg of an axis snap to it (Shift = free)
-_SCENE_DECIMALS = 3            # edited / drawn coordinates round to 1e-3 scene units, finer when a pixel is smaller
 _MATERIAL_PREVIEW_CELLS = 400
 _INTERFACE_OUTLINE_SAMPLES = 2000   # interface selection outlines: sample spacing = plane size / this
 _INTERFACE_BAND_PX = 6              # width of the shaded read side of an interface selection [preview pixels]
 _GRID_LINES_MAX = 300          # mesh grid lines drawn per axis
-_DISPLAY_PIXELS_MAX = 4_000_000
 _DETAIL_DELAY_MS = 60          # zoom / pan settle time before the field detail image is resampled
 _INFO_BOX_MIN_LINES = 2        # text lines always kept below the plot (banner, mesh badge, legend; more scroll)
 _MIN_FRAME_FRACTION = 0.5      # fitted view frame: each side at least this fraction of the largest it can be
 _COLORBAR_AXIS_WIDTH = 64     # px of the colour bar's tick labels, fixed so new levels do not resize the plot
-_DETAIL_MARGIN = 0.25          # detail image: the visible range padded by this fraction of the view per side
-_NATIVE_PROFILE_SAMPLES = 20_000   # drawn line profiles (exact field cells): at most this many samples
 
 
 # ---- module helpers ----
@@ -91,19 +73,6 @@ def _field_view(field_data):
     plane = getattr(field_data, 'plane', None)
     axis = None if plane is None else plane[0]
     return next((view for view, cut_axis in _VIEW_CUT_AXIS.items() if cut_axis == axis), 'xy')
-
-
-def _polyline_distance(x, y, polyline):
-    """Shortest distance from (x, y) to an (N, 2) polyline (a single vertex is a point)."""
-    if len(polyline) == 1:
-        return math.hypot(x - polyline[0, 0], y - polyline[0, 1])
-    starts, ends = polyline[:-1], polyline[1:]
-    segment = ends - starts
-    offset = np.array([x, y]) - starts
-    length_squared = np.maximum(np.einsum('ij,ij->i', segment, segment), 1e-300)
-    fraction = np.clip(np.einsum('ij,ij->i', offset, segment) / length_squared, 0.0, 1.0)
-    closest = starts + fraction[:, None] * segment
-    return float(np.min(np.hypot(closest[:, 0] - x, closest[:, 1] - y)))
 
 
 def _face_segments(size_u, size_v, faces=FACES):
@@ -179,14 +148,6 @@ class _NativeCells:
         return self.values[np.ix_(*self.cell_indices(x_display, y_display))]
 
 
-def _finest_cell(centers, lo, hi):
-    """Smallest centre spacing among the cells overlapping [lo, hi] [m] (inf for a single cell)."""
-    first = max(0, int(np.searchsorted(centers, lo)) - 1)
-    last = min(centers.size - 1, int(np.searchsorted(centers, hi)))
-    spacing = np.diff(centers[first:last + 1])
-    return float(spacing.min()) if spacing.size else math.inf
-
-
 def _display_grid(field_data):
     """(values on a uniform display grid of at most _DISPLAY_PIXELS_MAX cells, extent [m], _NativeCells or None):
     float64 stays float64 (DFT maps ~1e-35 would underflow float32), others float32; non-uniform cell centres are
@@ -222,19 +183,6 @@ def _display_grid(field_data):
     return native.resample(x0, x1, y0, y1, n_x, n_y), extent, native
 
 
-def _uses_expressions(params, kind):
-    """True when a position param of the object is an expression (text) and the ROI must stay locked."""
-    for name in _POSITION_PARAMS[kind]:
-        value = params.get(name)
-        if isinstance(value, str):
-            return True
-        if name == 'points' and isinstance(value, (list, tuple)):
-            if any(isinstance(coordinate, str) for point in value if isinstance(point, (list, tuple))
-                   for coordinate in point):
-                return True
-    return False
-
-
 def _enabled_features(spec, physics, physics_type):
     """Yield (feature, feature_type, entities) of the physics' enabled features; unresolvable ones are skipped."""
     for feature in physics.features:
@@ -246,21 +194,6 @@ def _enabled_features(spec, physics, physics_type):
         except (KeyError, ValueError, TypeError):
             continue
         yield feature, feature_type, entities
-
-
-def _snap_segment(anchor, moving):
-    """`moving` snapped so anchor -> moving is horizontal / vertical when within 10 degrees of it."""
-    delta_x, delta_y = moving[0] - anchor[0], moving[1] - anchor[1]
-    if abs(delta_y) <= _SNAP_TAN * abs(delta_x):
-        return moving[0], anchor[1]
-    if abs(delta_x) <= _SNAP_TAN * abs(delta_y):
-        return anchor[0], moving[1]
-    return moving
-
-
-def _ellipse_polyline(cx, cy, semi_x, semi_y, n_segments=96):
-    theta = np.linspace(0.0, 2.0 * np.pi, n_segments + 1)
-    return np.column_stack([cx + semi_x * np.cos(theta), cy + semi_y * np.sin(theta)])
 
 
 def _layer_bounds(shapes, size_z):
@@ -494,14 +427,6 @@ class _EvaluatedModel:
         return self._preview_masks[name]
 
 
-class _PassiveScatter(pg.ScatterPlotItem):
-    """Marker overlay that lets clicks through (ScatterPlotItem accepts clicks on its spots, so the ViewBox
-    would never see a click on a glyph, a highlight or a polygon vertex)."""
-
-    def mouseClickEvent(self, ev):
-        ev.ignore()
-
-
 class _CanvasViewBox(pg.ViewBox):
     """ViewBox routing left clicks and left drags of the draw tools to the canvas (pan / menu otherwise)."""
 
@@ -553,24 +478,7 @@ class _PlotArea(QtWidgets.QWidget):
         self.resized.emit()
 
 
-def _nearest_index(values, value) -> int:
-    """Index of the entry of values closest to value."""
-    return min(range(len(values)), key=lambda position: abs(values[position] - value))
-
-
-def _sweep_axes(spec) -> tuple:
-    """((parameter, (values...)), ...) of the study's swept parameters, one canvas slider each; () without a sweep or
-    when its values fail (validation reports why)."""
-    if spec.study.sweep is None:
-        return ()
-    try:
-        parameter, values = sweep_values_of(spec)
-    except _SWEEP_ERRORS:
-        return ()
-    return ((parameter, tuple(float(value) for value in values)),)
-
-
-class ModelCanvas(QtWidgets.QWidget):
+class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidgets.QWidget):
     """Central view: geometry (materials, PML, labels, glyphs, editable ROI), mesh, or a FieldData with colour bar."""
 
     cursor_info = QtCore.Signal(str)
@@ -929,13 +837,6 @@ class ModelCanvas(QtWidgets.QWidget):
             if self.mode == 'field':
                 self._schedule_refresh()
 
-    def _shown_sweep_value(self):
-        """((parameter, value), ...) the canvas shows: the running sweep's, else in the field view the shown results'
-        sweep value, else the sliders' (_sweep_value); None = the document's parameters."""
-        if self._running_sweep_value is None and self.mode == 'field' and self._results_sweep_value is not None:
-            return (self._results_sweep_value,)
-        return self._sweep_value
-
     def set_mesh_store(self, store):
         """Source of the elements drawn in the mesh view and by 'Show mesh' (mesh_preview.ElementMeshStore)."""
         self._mesh_store = store
@@ -946,155 +847,6 @@ class ModelCanvas(QtWidgets.QWidget):
             self._update_sweep_status()
             if self.mode != 'geometry':
                 self._schedule_refresh()
-
-    # ---- sweep sliders (one per swept parameter, above the legend) ----
-    @property
-    def _sweep_value(self):
-        """((parameter, value), ...) the canvas shows: the running sweep's value, else the sliders' chosen values; None
-        = the document's parameters."""
-        if self._running_sweep_value is not None:
-            return (self._running_sweep_value,)
-        pairs = tuple((parameter, values[self._sweep_choice[parameter]]) for parameter, values in self._sweep_axes
-                      if parameter in self._sweep_choice)
-        return pairs or None
-
-    def _value_estimates(self):
-        """document.SweepValueEstimates of the shown sweep values; None at the document's parameters or when the values
-        cannot be set (a running sweep's parameter gone)."""
-        values = self._shown_sweep_value()
-        if values is None:
-            return None
-        estimates = self._document.at_sweep_values(values)
-        try:
-            estimates.spec
-        except _SWEEP_ERRORS:
-            return None
-        return estimates
-
-    def _sync_sweep_controls(self):
-        """Rebuild the slider rows when the swept parameters or their values changed; drop gone choices."""
-        axes = _sweep_axes(self._document.spec)
-        counts = dict(axes)
-        self._sweep_choice = {parameter: index for parameter, index in self._sweep_choice.items()
-                              if parameter in counts and index < len(counts[parameter])}
-        if axes != self._sweep_axes:
-            self._sweep_axes = axes
-            self._rebuild_sweep_rows()
-        self._sweep_box.setVisible(bool(axes))
-
-    def _rebuild_sweep_rows(self):
-        layout = self._sweep_layout
-        while layout.count():
-            widget = layout.takeAt(0).widget()
-            if widget is not None and widget not in (self._sweep_buttons, self._sweep_status):
-                widget.blockSignals(True)
-                widget.deleteLater()
-        self._sweep_rows = {}
-        label_width = self.fontMetrics().horizontalAdvance('running value 88 of 88: -8.88888e-88')
-        for row, (parameter, values) in enumerate(self._sweep_axes):
-            slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
-            slider.setRange(0, len(values) - 1)   # one tick per sweep value; the model value is no position
-            slider.setPageStep(1)
-            slider.setTickPosition(QtWidgets.QSlider.TickPosition.TicksBelow)
-            slider.setToolTip(rich_tooltip(
-                f'Show the geometry, materials and mesh with {parameter} at one of its sweep values (Model values: '
-                'back to the model). Only the view changes: the model, its validation and Compute keep the model '
-                'value.'))
-            slider.valueChanged.connect(lambda index, parameter=parameter: self._on_sweep_slider(parameter, index))
-            value_label = QtWidgets.QLabel()
-            value_label.setMinimumWidth(label_width)
-            layout.addWidget(QtWidgets.QLabel(f'Sweep {parameter}:'), row, 0)
-            layout.addWidget(slider, row, 1)
-            layout.addWidget(value_label, row, 2)
-            self._sweep_rows[parameter] = (slider, value_label)
-        row = len(self._sweep_axes)
-        layout.addWidget(self._sweep_buttons, row, 0)
-        layout.addWidget(self._sweep_status, row, 1, 1, 2)
-        self._update_sweep_labels()
-
-    def _update_sweep_labels(self):
-        """Value texts and handles of the sliders (at the model value: the nearest sweep value's position); a running
-        sweep moves its parameter's slider and disables them all."""
-        running = self._running_sweep_value
-        base = self._document.parameters()
-        for parameter, values in self._sweep_axes:
-            slider, label = self._sweep_rows[parameter]
-            slider.setEnabled(running is None)
-            index = self._sweep_choice.get(parameter)
-            if running is not None and running[0] == parameter:
-                index = _nearest_index(values, running[1])
-                text = f'running value {index + 1} of {len(values)}: {running[1]:.6g}'
-            elif index is None:
-                model_value = base.get(parameter)
-                numeric = isinstance(model_value, (int, float))
-                index = _nearest_index(values, model_value) if numeric else 0
-                text = f'model value: {model_value:.6g}' if numeric else 'model value'
-            else:
-                text = f'value {index + 1} of {len(values)}: {values[index]:.6g}'
-            slider.blockSignals(True)
-            slider.setValue(index)
-            slider.blockSignals(False)
-            label.setText(text)
-        self._sweep_reset_button.setEnabled(running is None and bool(self._sweep_choice))
-
-    def _on_sweep_slider(self, parameter, index):
-        if index == self._sweep_choice.get(parameter):
-            return
-        self._sweep_choice[parameter] = index
-        self._update_sweep_labels()
-        self._schedule_refresh()
-
-    def _reset_sweep_choice(self):
-        if self._sweep_choice:
-            self._sweep_choice = {}
-            self._update_sweep_labels()
-            self._schedule_refresh()
-
-    def _build_sweep_mesh(self):
-        """Build mesh at the shown sweep values (the mesh store's preview) and switch to the mesh view."""
-        if self._mesh_store is None or self._model.mesh_name is None:
-            return
-        refusal = self._mesh_store.request_preview(self._model.mesh_name, log=True, estimates=self._value_estimates())
-        if refusal:
-            self._set_edit_message(refusal)
-        elif self.mode != 'mesh':
-            self._set_mode('mesh')
-        self._update_sweep_status()
-
-    def _update_sweep_status(self):
-        """Build mesh button and the size / memory line of the active mesh at the shown sweep values."""
-        if not self._sweep_axes:
-            return
-        estimates = self._value_estimates()
-        source = self._document if estimates is None else estimates
-        name = self._model.mesh_name
-        try:
-            mesh, problem = source.mesh_estimate(name)
-            memory = source.memory_estimate() if mesh is not None else None
-            verdict = source.memory_verdict() if memory is not None else None
-            backend = solver_backend(source.spec)
-        except _SWEEP_ERRORS as exc:
-            mesh, problem = None, error_message(exc)
-        element = mesh is not None and mesh.kind in FREE_MESH_KINDS and self._mesh_store is not None
-        self._sweep_mesh_button.setVisible(element)
-        if element:
-            self._sweep_mesh_button.setEnabled(self._running_sweep_value is None
-                                               and not self._mesh_store.pending(name, estimates))
-        where = f"Mesh '{name}'" if several_meshes(self._document.spec) else 'Mesh'
-        if mesh is None:
-            self._sweep_status.setText(f'{where}: {problem}')
-            self._sweep_status.setStyleSheet(_OVER_BUDGET_STYLE)
-            return
-        if mesh.kind in FREE_MESH_KINDS:
-            noun = 'tetrahedra' if mesh.kind == 'tetrahedra' else 'triangles'
-            size = (f'{mesh.n_elements:,} {noun} (built)' if mesh.counts_built else
-                    f'about {mesh.n_elements:,} {noun} (from the sizes; Build mesh counts them)')
-        else:
-            size = f'{int(mesh.n_cells):,} cells'
-        over = verdict is not None and verdict.over
-        memory_text = memory_estimate_text(memory, source.memory_budget, source.host_memory_budget, backend)
-        self._sweep_status.setText(f'{where}: {size}. {memory_text}' + (': over the limit.' if over else '.'))
-        self._sweep_status.setStyleSheet(_OVER_BUDGET_STYLE if over else '')
 
     # ---- document signals ----
     def _on_document_replaced(self):
@@ -2314,104 +2066,6 @@ class ModelCanvas(QtWidgets.QWidget):
             lines.append(f'Grid lines thinned: every {r_step}th arc, every {angle_step}th ray.')
         return lines
 
-    def _update_field_image(self):
-        field_data = self._current_field
-        if field_data is None:
-            return
-        values, extent = self._display
-        info = field_data.info
-        symmetric = info.signed if self._symmetric is None else self._symmetric
-        limit_values = self._native.values if self._native is not None else values   # every native cell counts
-        low, high = color_limits(limit_values if self._color_range is None else self._color_range, symmetric)
-        self.plot_panel.axis_controls.show_color_range(low, high)
-        fixed_low, fixed_high = self.plot_panel.axis_controls.color_limits()   # the Figure box's colour row
-        chosen_low = low if fixed_low is None else fixed_low
-        chosen_high = high if fixed_high is None else fixed_high
-        if chosen_low < chosen_high:
-            low, high = chosen_low, chosen_high
-        elif fixed_low is not None or fixed_high is not None:
-            self.plot_panel.axis_controls.mark_color_limits_invalid()
-        log_scale = self.plot_panel.axis_controls.color_log() and high > 0.0
-        self._field_log_floor = None
-        if log_scale:
-            if low <= 0.0:   # start at the field's smallest positive value, at least a decade below the highest
-                field_values = np.asarray(limit_values, dtype=np.float64)
-                positive = field_values[np.isfinite(field_values) & (field_values > 0.0)]
-                low = float(positive.min()) if positive.size else high * 1e-6
-                low = min(low, high * 0.1)
-            self._field_log_floor = low
-            low, high = math.log10(low), math.log10(high)
-        self._colorbar.axis.setLogMode(log_scale)
-        self._field_levels = (low, high)
-        self._field_image.setImage(self._color_values(values), autoLevels=False, levels=(low, high),
-                                   rect=self._scene_rect(extent))
-        cmap_name = self._colormap_name or info.cmap
-        if cmap_name != self._colorbar_cmap:
-            self._colorbar.setColorMap(self._colormap(cmap_name))
-            self._colorbar_cmap = cmap_name
-        self._colorbar.rounding = 10.0 ** math.floor(math.log10(high - low)) / 100.0
-        self._colorbar.setLevels((low, high))
-        unit = f' ({info.unit})' if info.unit and info.unit != '1' else ''
-        time_text = f'  |  {display_label(field_data.time_label)}' if field_data.time_label else ''
-        spec = self._document.spec
-        mesh_name = field_mesh_name(field_data, spec) if several_meshes(spec) else ''
-        mesh_text = f"  |  mesh '{mesh_name}'" if mesh_name else ''
-        # mesh refinement: the session's state and last-level snapshots (kept earlier levels are labelled 'level k: ')
-        level_text = (f'  |  {self._results_level_text}' if self._results_level_text
-                      and not str(field_data.time_label or '').startswith('level ') else '')
-        self._plot.setTitle(html.escape(f'{field_data.physics}: {info.label}{unit}{time_text}{mesh_text}{level_text}'))
-        self._reset_view_if_needed(self._model)
-        self._update_field_detail()   # at once: a stale detail of the previous field must not linger
-        self.plot_panel.apply()       # the new title in the figure style
-
-    def _color_values(self, values):
-        """Image values of field values on the colour scale: as they are, or log10 with values below the log floor
-        (zero, negative) at the floor."""
-        if self._field_log_floor is None:
-            return values
-        return np.log10(np.maximum(np.asarray(values, dtype=np.float64), self._field_log_floor))
-
-    def _schedule_field_detail(self, *args):
-        """View range changed: resample the detail image once the zoom / pan settles (field view, native cells)."""
-        if self.mode == 'field' and self._native is not None:
-            self._detail_timer.start()
-        elif self._detail_image.isVisible():
-            self._detail_image.hide()
-
-    def _update_field_detail(self):
-        """Non-uniform field: its native cells resampled onto the visible range (padded by _DETAIL_MARGIN) at the
-        coarser of half the finest visible cell and a screen pixel, drawn over the whole-window image; hidden where
-        that image already resolves the visible cells."""
-        native = self._native
-        if self.mode != 'field' or native is None or self._display is None or not self._field_image.isVisible():
-            self._detail_image.hide()
-            return
-        values, (x0, x1, y0, y1) = self._display
-        scale = self._model.scale
-        (u_lo, u_hi), (v_lo, v_hi) = ((lo * scale, hi * scale) for lo, hi in self._view_box.viewRange())
-        lo_x, hi_x, lo_y, hi_y = max(x0, u_lo), min(x1, u_hi), max(y0, v_lo), min(y1, v_hi)
-        if lo_x >= hi_x or lo_y >= hi_y:
-            self._detail_image.hide()
-            return
-        ratio = self._graphics.devicePixelRatioF()   # physical screen pixels per logical one
-        screen_x, screen_y = (size * scale / ratio for size in self._view_box.viewPixelSize())
-        base_x, base_y = (x1 - x0) / values.shape[0], (y1 - y0) / values.shape[1]
-        pixel_x = min(base_x, max(0.5 * _finest_cell(native.x_centers, lo_x, hi_x), screen_x))
-        pixel_y = min(base_y, max(0.5 * _finest_cell(native.y_centers, lo_y, hi_y), screen_y))
-        if pixel_x >= base_x and pixel_y >= base_y:   # the whole-window image resolves this range already
-            self._detail_image.hide()
-            return
-        margin_x, margin_y = _DETAIL_MARGIN * (u_hi - u_lo), _DETAIL_MARGIN * (v_hi - v_lo)
-        lo_x, hi_x = max(x0, lo_x - margin_x), min(x1, hi_x + margin_x)
-        lo_y, hi_y = max(y0, lo_y - margin_y), min(y1, hi_y + margin_y)
-        n_x, n_y = max(1, math.ceil((hi_x - lo_x) / pixel_x)), max(1, math.ceil((hi_y - lo_y) / pixel_y))
-        shrink = math.sqrt(min(1.0, _DISPLAY_PIXELS_MAX / (n_x * n_y)))
-        n_x, n_y = max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
-        self._detail_image.setImage(self._color_values(native.resample(lo_x, hi_x, lo_y, hi_y, n_x, n_y)),
-                                    autoLevels=False,
-                                    levels=self._field_levels, rect=self._scene_rect((lo_x, hi_x, lo_y, hi_y)))
-        self._detail_image.show()
-
     # ---- view range ----
     def _reset_view_if_needed(self, model):
         """Fit the view when the view plane, domain size, scale or stretch changed, or the geometry / mesh view's PML
@@ -2500,510 +2154,6 @@ class ModelCanvas(QtWidgets.QWidget):
             old = self._graphics.geometry()
         self._info_box.setGeometry(0, old.height() + spacing, area_width, max(area_height - old.height() - spacing, 0))
         self._update_browser_button()
-
-    # ---- editable ROI ----
-    def _sync_roi(self, model):
-        """Editable ROI for the current ('geometry', name) node, recreated from the spec values on every redraw (never
-        during a drag: the document changes only on change-finished)."""
-        self._roi_hint = ''
-        target_shape = None
-        node = self._document.current_node
-        if self.mode != 'field' and node and node[0] == 'geometry' and len(node) == 2:
-            shape = model.shapes.get(node[1])
-            if shape is not None and model.view != 'xy':
-                self._roi_hint = _SIDE_VIEW_EDIT_HINT
-            elif shape is not None and shape.kind in _POSITION_PARAMS:
-                try:
-                    params = self._document.spec.geometry_object(shape.name).params
-                except KeyError:
-                    params = None
-                if isinstance(params, dict) and _uses_expressions(params, shape.kind):
-                    self._roi_hint = f"'{shape.name}' is positioned by expressions: edit it in the settings panel."
-                elif shape.values.get('axis', 'z') != 'z':   # its x, y are not the drawn plane's
-                    self._roi_hint = (f"'{shape.name}' is extruded along {shape.values['axis']}: edit it in the "
-                                      f"settings panel.")
-                elif isinstance(params, dict):
-                    target_shape = shape
-        self._remove_roi()
-        if target_shape is not None:
-            self._create_roi(target_shape)
-
-    def _create_roi(self, shape):
-        inverse_scale = 1.0 / self._model.scale
-        values = {name: value * inverse_scale for name, value in shape.values.items()
-                  if name not in ('points', 'angle', 'axis', 'sidewall_angle')
-                  and value is not None}   # unset 3D z params are None
-        pen = pg.mkPen(_ROI_COLOR, width=2)
-        kind = shape.kind
-        if kind == 'rectangle':
-            roi = pg.RectROI((values['x0'], values['y0']), (values['x1'] - values['x0'], values['y1'] - values['y0']),
-                             pen=pen)
-            roi.addScaleHandle([0.0, 0.0], [1.0, 1.0])
-            roi.addScaleHandle([1.0, 0.0], [0.0, 1.0])
-            roi.addScaleHandle([0.0, 1.0], [1.0, 0.0])
-        elif kind == 'circle':
-            radius = values['r']
-            roi = pg.CircleROI((values['cx'] - radius, values['cy'] - radius), (2 * radius, 2 * radius), pen=pen)
-        elif kind == 'ellipse':
-            roi = pg.EllipseROI(self._ellipse_origin(values, shape.values['angle']),
-                                (2 * values['a'], 2 * values['b']), angle=shape.values['angle'], pen=pen)
-        elif kind == 'polygon':
-            roi = pg.PolyLineROI([(x * inverse_scale, y * inverse_scale) for x, y in shape.values['points']],
-                                 closed=True, pen=pen)
-        elif kind == 'line':
-            roi = pg.LineSegmentROI([(values['x0'], values['y0']), (values['x1'], values['y1'])], pen=pen)
-        else:
-            roi = pg.TargetItem(pos=(values['x'], values['y']), size=16, movable=True, pen=pen)
-        if kind == 'point':
-            roi.sigPositionChangeFinished.connect(self._commit_roi)
-        else:
-            roi.sigRegionChangeFinished.connect(self._commit_roi)
-        roi.setZValue(20)
-        self._plot.addItem(roi, ignoreBounds=True)
-        self._roi = roi
-        self._roi_target = (shape.name, kind)
-
-    @staticmethod
-    def _ellipse_origin(scene_values, angle_degrees):
-        """Scene position of an ellipse ROI's local origin: centre - R(angle) (a, b)."""
-        angle = math.radians(angle_degrees)
-        semi_a, semi_b = scene_values['a'], scene_values['b']
-        return (scene_values['cx'] - (semi_a * math.cos(angle) - semi_b * math.sin(angle)),
-                scene_values['cy'] - (semi_a * math.sin(angle) + semi_b * math.cos(angle)))
-
-    def _remove_roi(self):
-        if self._roi is not None:
-            self._roi.blockSignals(True)       # no late change-finished commit from a removed ROI
-            self._plot.removeItem(self._roi)
-        self._roi = None
-        self._roi_target = None
-
-    def _commit_roi(self, *args):
-        """One document.mutate('geometry', ...) with the ROI's position (see _roi_params; on change-finished only)."""
-        if self._roi is None:
-            return
-        name, kind = self._roi_target
-        try:
-            params = self._roi_params(name, kind)
-        except ValueError as exc:
-            self._report_refused_edit(f'Edit {name}: {error_message(exc)}')
-            self._schedule_refresh()
-            return
-
-        def apply(spec):
-            spec.geometry_object(name).params.update(params)
-
-        try:
-            self._document.mutate('geometry', apply, label=f'Edit {name}', origin=self)
-        except (ValueError, KeyError, ExpressionError) as exc:
-            self._report_refused_edit(f'Edit {name}: {error_message(exc)}')
-        self._schedule_refresh()      # snaps the ROI to the stored (rounded) values
-
-    def _roi_params(self, name, kind):
-        """Spec params [m] read back from the ROI: a param within half a pixel of its stored value keeps it, a moved one
-        is rounded by _to_si (a drag never re-rounds what it did not move). ValueError on a degenerate shape."""
-        roi = self._roi
-        scale = self._model.scale
-        previous = self._model.shapes.get(name)
-        stored = dict(previous.values) if previous is not None else {}
-        half_pixel = 0.5 * max(self._view_box.viewPixelSize())
-
-        def si(scene_value, stored_si=None, axis=None):
-            if stored_si is not None and abs(scene_value - stored_si / scale) <= half_pixel:
-                return float(stored_si)
-            return self._to_si(scene_value, axis)
-
-        if kind == 'rectangle':
-            position, size = roi.pos(), roi.size()
-            x0, x1 = sorted((position.x(), position.x() + size.x()))
-            y0, y1 = sorted((position.y(), position.y() + size.y()))
-            if previous is not None:
-                stored['x0'], stored['x1'] = sorted((stored['x0'], stored['x1']))
-                stored['y0'], stored['y1'] = sorted((stored['y0'], stored['y1']))
-            params = {'x0': si(x0, stored.get('x0'), 'x'), 'y0': si(y0, stored.get('y0'), 'y'),
-                      'x1': si(x1, stored.get('x1'), 'x'), 'y1': si(y1, stored.get('y1'), 'y')}
-            if params['x0'] == params['x1'] or params['y0'] == params['y1']:
-                raise ValueError('rectangle has zero width or height')
-            return params
-        if kind in ('circle', 'ellipse'):
-            size = roi.size()
-            center = roi.mapToParent(QtCore.QPointF(0.5 * size.x(), 0.5 * size.y()))
-            center_params = {'cx': si(center.x(), stored.get('cx')), 'cy': si(center.y(), stored.get('cy'))}
-            if kind == 'circle':
-                params = {**center_params, 'r': si(0.5 * abs(size.x()), stored.get('r'))}
-                if not params['r'] > 0:
-                    raise ValueError('circle radius is zero')
-                return params
-            angle = (roi.angle() + 180.0) % 360.0 - 180.0
-            stored_angle = stored.get('angle')
-            if stored_angle is not None and abs(angle - ((stored_angle + 180.0) % 360.0 - 180.0)) <= 1e-9:
-                angle_param = float(stored_angle)
-            else:
-                angle_param = round(angle, _SCENE_DECIMALS) + 0.0
-            params = {**center_params, 'a': si(0.5 * abs(size.x()), stored.get('a')),
-                      'b': si(0.5 * abs(size.y()), stored.get('b')), 'angle': angle_param}
-            if not (params['a'] > 0 and params['b'] > 0):
-                raise ValueError('ellipse semi-axis is zero')
-            return params
-        if kind == 'polygon':
-            vertices = [roi.mapToParent(handle.pos()) for handle in roi.getHandles()]
-            if len(vertices) < 3:
-                raise ValueError('polygon needs at least 3 vertices')
-            stored_points = stored.get('points') or []
-            if len(stored_points) == len(vertices):   # same vertices: per coordinate
-                return {'points': [[si(vertex.x(), x, 'x'), si(vertex.y(), y, 'y')]
-                                   for vertex, (x, y) in zip(vertices, stored_points)]}
-            points = []   # a vertex was added / removed: keep whole stored vertices that did not move
-            for vertex in vertices:
-                kept = next(([float(x), float(y)] for x, y in stored_points
-                             if abs(vertex.x() - x / scale) <= half_pixel and abs(vertex.y() - y / scale) <= half_pixel),
-                            None)
-                points.append(kept if kept is not None
-                              else [self._to_si(vertex.x(), 'x'), self._to_si(vertex.y(), 'y')])
-            return {'points': points}
-        if kind == 'line':
-            start, end = (roi.mapToParent(handle.pos()) for handle in roi.getHandles()[:2])
-            start, end = (start.x(), start.y()), (end.x(), end.y())
-            free = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
-            if not free and previous is not None:
-                old_start = (stored['x0'] / scale, stored['y0'] / scale)
-                old_end = (stored['x1'] / scale, stored['y1'] / scale)
-                # the endpoint that moved less is the anchor; the dragged one snaps
-                if math.dist(start, old_start) <= math.dist(end, old_end):
-                    end = _snap_segment(start, end)
-                else:
-                    start = _snap_segment(end, start)
-            params = {'x0': si(start[0], stored.get('x0')), 'y0': si(start[1], stored.get('y0')),
-                      'x1': si(end[0], stored.get('x1')), 'y1': si(end[1], stored.get('y1'))}
-            if (params['x0'], params['y0']) == (params['x1'], params['y1']):
-                raise ValueError('line has zero length')
-            return params
-        position = roi.pos()
-        return {'x': si(position.x(), stored.get('x')), 'y': si(position.y(), stored.get('y'))}
-
-    def _to_si(self, scene_value, axis=None):
-        """Scene coordinate -> metres with a clean decimal representation, rounded to the finer of 1e-3 scene units and
-        one significant digit of the screen pixel size (so zooming in allows finer shapes). With axis 'x' / 'y' / 'z'
-        (a rectangle / polygon / prism edge) a value on a uniform mesh's cell centre moves up one rounding step: no
-        float32 tie."""
-        pixel = min(self._view_box.viewPixelSize())
-        decimals = _SCENE_DECIMALS
-        if math.isfinite(pixel) and pixel > 0:
-            decimals = max(decimals, -math.floor(math.log10(pixel)))
-        exponent = int(round(math.log10(self._model.scale)))
-        rounded = round(float(scene_value), decimals)
-        value = float(f'{rounded:.{decimals}f}e{exponent}') + 0.0
-        if axis is not None and self._on_cell_centre(value, axis, 10.0 ** (exponent - decimals)):
-            value = float(f'{rounded + 10.0 ** -decimals:.{decimals}f}e{exponent}') + 0.0
-        return value
-
-    def _on_cell_centre(self, value, axis, step):
-        """True when `value` [m] lies within 1e-3 `step` of a cell centre along axis 'x' / 'y' / 'z' of a uniform
-        mesh."""
-        model = self._model
-        if model.cells is None or not model.mesh.uniform:
-            return False
-        centres = model.cells.centers(axis)
-        if centres is None:   # z of a 2D mesh
-            return False
-        index = int(np.searchsorted(centres, value))
-        nearest = centres[max(0, index - 1):index + 1]
-        return nearest.size > 0 and float(np.min(np.abs(nearest - value))) <= 1e-3 * step
-
-    # ---- mouse: clicks, hit tests, draw tools ----
-    def _handle_click(self, view_position, double, modifiers=QtCore.Qt.KeyboardModifier.NoModifier):
-        if self._model.size_x is None:
-            return
-        tool = self._tool
-        side_view = self._model.view != 'xy'
-        if side_view and tool in ('point', 'polygon'):
-            self._set_edit_message(_SIDE_VIEW_EDIT_HINT)
-        elif tool == 'point':
-            self._add_object('point', {'x': self._to_si(view_position.x()), 'y': self._to_si(view_position.y())})
-        elif tool == 'polygon':
-            if double:
-                self._finish_polygon()
-            else:
-                self._polygon_vertices.append((view_position.x(), view_position.y()))
-                self._update_polygon_preview(None)
-        elif tool == 'select' and self.mode != 'field':
-            # a double click must not toggle twice (side views: it picks the layer); field-view and profile clicks
-            # never edit the model
-            if double:
-                if side_view:
-                    self._pick_layer(view_position.y() * self._model.scale)
-                return
-            control = bool(modifiers & QtCore.Qt.KeyboardModifier.ControlModifier)
-            shift = bool(modifiers & QtCore.Qt.KeyboardModifier.ShiftModifier)
-            self._select_at(view_position.x() * self._model.scale, view_position.y() * self._model.scale, control,
-                            shift)
-
-    def _select_at(self, x, y, control=False, shift=False):
-        """With a selecting node current: toggle the eligible entity hit (Ctrl: only 'all'; Ctrl elsewhere selects the
-        object instead, a miss only explains). Without one: select the object under (x, y) (scene point [m]: (u, v)
-        of a side view); Shift adds it to / removes it from the selected objects."""
-        document = self._document
-        node = document.current_node
-        try:
-            wanted_kind = document.selection_kind(node) if node else None
-        except (KeyError, ValueError):
-            wanted_kind = None
-        if wanted_kind is not None:
-            entity = self._hit_entity(x, y, wanted_kind, self._feature_type_of(node))
-            if entity is not None and (entity == 'all') == control:
-                try:
-                    document.toggle_selection_entity(node, entity)
-                except (ValueError, KeyError, ExpressionError) as exc:
-                    self._report_refused_edit(f'Toggle {entity}: {error_message(exc)}')
-                return
-            if not control:
-                self._set_edit_message("Ctrl+click on empty space toggles 'all' (the whole domain)."
-                                       if entity == 'all' else
-                                       f'No eligible {wanted_kind} here; Ctrl+click selects the object.')
-                return
-        name = self._hit_object(x, y)
-        if name is not None:
-            if self._edit_message:
-                self._set_edit_message('')     # drop a stale miss hint
-            if shift and wanted_kind is None:
-                document.toggle_geometry_group(name)
-            else:
-                document.select(('geometry', name))
-
-    def _tolerance(self, pixels):
-        """`pixels` screen pixels in metres at the current zoom."""
-        pixel_width, pixel_height = self._view_box.viewPixelSize()
-        return pixels * max(pixel_width, pixel_height) * self._model.scale
-
-    def _nearest_outline(self, x, y, names, tolerance):
-        """Object whose outline passes within tolerance of (x, y), nearest (later on ties); composites by probing."""
-        model = self._model
-        best_name, best_distance = None, tolerance
-        for name in names:
-            polylines = model.outlines.get(name, [])
-            if polylines:
-                distance = min(_polyline_distance(x, y, polyline) for polyline in polylines)
-            elif GEOMETRY_KINDS[model.shapes[name].kind].composite and model.near_boundary(name, x, y, tolerance):
-                distance = tolerance
-            else:
-                continue
-            if distance <= best_distance:
-                best_name, best_distance = name, distance
-        return best_name
-
-    def _feature_type_of(self, node):
-        """FeatureType of a ('feature', physics, name) node, else None (its object kinds / face rules limit hits)."""
-        if not node or node[0] != 'feature' or len(node) != 3:
-            return None
-        try:
-            physics = self._document.spec.physics_by_name(node[1])
-            return self._registry.physics_type(physics.type).feature_type(physics.feature(node[2]).type)
-        except KeyError:
-            return None
-
-    def _hit_entity(self, x, y, kind, feature_type=None):
-        """Entity of selection kind `kind` under (x, y) [m] that feature_type accepts (None: any), or None."""
-        model = self._model
-        object_kinds = feature_type.object_kinds if feature_type is not None else ()
-
-        def eligible(names):
-            return [name for name in names if not object_kinds or model.shapes[name].kind in object_kinds]
-
-        if kind == 'boundary':
-            tolerance = self._tolerance(_HIT_TOLERANCE_PX)
-            if feature_type is None or feature_type.allow_outer_faces:
-                distances = {face: _polyline_distance(x, y, segment)
-                             for face, segment in model.face_segments().items()}
-                face = min(distances, key=distances.get)
-                if distances[face] <= tolerance:
-                    return face
-            if feature_type is not None and not feature_type.allow_interior:
-                return None
-            return self._nearest_outline(x, y, eligible(model.objects('domain', include_consumed=False)), tolerance)
-        if kind == 'domain':
-            if not model.inside_domain(x, y):
-                return None
-            for name in reversed(eligible(model.objects('domain', include_consumed=False))):
-                if model.contains(name, x, y):
-                    return name
-            return None if object_kinds else 'all'
-        if kind in ('point', 'line'):
-            return self._nearest_outline(x, y, eligible(model.objects(kind)), self._tolerance(_NEAREST_TOLERANCE_PX))
-        return None
-
-    def _hit_object(self, x, y):
-        """Geometry object under (x, y) [m]: nearest point/line, else nearest outline, else last containing object."""
-        model = self._model
-        name = self._nearest_outline(x, y, model.objects('point') + model.objects('line'),
-                                     self._tolerance(_NEAREST_TOLERANCE_PX))
-        if name is None:
-            name = self._nearest_outline(x, y, model.objects('domain'), self._tolerance(_HIT_TOLERANCE_PX))
-        if name is None:
-            name = next((candidate for candidate in reversed(model.objects('domain'))
-                         if model.contains(candidate, x, y)), None)
-        return name
-
-    def _handle_drag(self, start, current, is_start, is_finish, modifiers):
-        """Rubber band of the rectangle / circle / ellipse / line tools; adds the object when the drag ends."""
-        if is_start:
-            self._drag_cancelled = False       # a cancel only applies to the drag it interrupted
-        if self._drag_cancelled or self._model.size_x is None:
-            self._drag_cancelled = self._drag_cancelled and not is_finish
-            return
-        if self._model.view != 'xy':   # side views do not draw (v1)
-            if is_start:
-                self._set_edit_message(_SIDE_VIEW_EDIT_HINT)
-            return
-        kind = self._tool
-        free = bool(modifiers & QtCore.Qt.KeyboardModifier.ShiftModifier)
-        start, current = (start.x(), start.y()), (current.x(), current.y())
-        params, preview = self._drawn_shape(kind, start, current, free)
-        if self._rubber_band is None:
-            self._rubber_band = pg.PlotCurveItem(pen=pg.mkPen(_DRAW_COLOR, width=2, style=QtCore.Qt.PenStyle.DashLine))
-            self._rubber_band.setZValue(30)
-            self._plot.addItem(self._rubber_band, ignoreBounds=True)
-        self._rubber_band.setData(x=preview[:, 0], y=preview[:, 1])
-        if not is_finish:
-            return
-        self._remove_rubber_band()
-        pixel_width, pixel_height = self._view_box.viewPixelSize()
-        dragged_pixels = max(abs(current[0] - start[0]) / pixel_width, abs(current[1] - start[1]) / pixel_height)
-        if params is not None and dragged_pixels >= _MIN_DRAG_PX:
-            self._add_object(kind, params)
-
-    def _drawn_shape(self, kind, start, end, free):
-        """(params [m] or None when degenerate, (N, 2) scene preview) of a rubber-band drag start -> end."""
-        si = self._to_si
-        if kind == 'rectangle':
-            x0, x1 = sorted((start[0], end[0]))
-            y0, y1 = sorted((start[1], end[1]))
-            params = {'x0': si(x0, 'x'), 'y0': si(y0, 'y'), 'x1': si(x1, 'x'), 'y1': si(y1, 'y')}
-            preview = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]])
-            valid = params['x0'] != params['x1'] and params['y0'] != params['y1']
-        elif kind == 'circle':
-            radius = math.dist(start, end)
-            params = {'cx': si(start[0]), 'cy': si(start[1]), 'r': si(radius)}
-            preview = _ellipse_polyline(start[0], start[1], radius, radius)
-            valid = params['r'] > 0
-        elif kind == 'ellipse':
-            center = (0.5 * (start[0] + end[0]), 0.5 * (start[1] + end[1]))
-            semi_a, semi_b = 0.5 * abs(end[0] - start[0]), 0.5 * abs(end[1] - start[1])
-            params = {'cx': si(center[0]), 'cy': si(center[1]), 'a': si(semi_a), 'b': si(semi_b), 'angle': 0.0}
-            preview = _ellipse_polyline(center[0], center[1], semi_a, semi_b)
-            valid = params['a'] > 0 and params['b'] > 0
-        else:   # line
-            end = end if free else _snap_segment(start, end)
-            params = {'x0': si(start[0]), 'y0': si(start[1]), 'x1': si(end[0]), 'y1': si(end[1])}
-            preview = np.array([start, end])
-            valid = (params['x0'], params['y0']) != (params['x1'], params['y1'])
-        return (params if valid else None), preview
-
-    def _add_object(self, kind, params):
-        layer = self._model.layer
-        if layer is not None:   # 3D: drawn on the shown layer (exact bounds: rounding would split the layer)
-            if kind in PRISM_KINDS:
-                params = {**params, 'z0': layer[0], 'z1': layer[1]}
-            elif kind in ('point', 'line'):
-                params = {**params, 'z': self._model.layer_z}
-        try:
-            self._document.add_geometry(kind, params)
-        except (ValueError, KeyError, ExpressionError) as exc:
-            kind_text = GEOMETRY_KINDS[kind].label.lower() if kind in GEOMETRY_KINDS else kind
-            self._report_refused_edit(f'Add {kind_text}: {error_message(exc)}')
-            return
-        self.set_tool('select')
-
-    def _update_polygon_preview(self, cursor):
-        """Polyline through the polygon vertices (plus the cursor position while hovering)."""
-        points = self._polygon_vertices + ([cursor] if cursor is not None else [])
-        if not points:
-            return
-        if self._polygon_preview is None:   # (dashed edges, vertex markers); the markers must not eat clicks
-            self._polygon_preview = (
-                pg.PlotCurveItem(pen=pg.mkPen(_DRAW_COLOR, width=2, style=QtCore.Qt.PenStyle.DashLine)),
-                _PassiveScatter(symbol='o', size=6, brush=pg.mkBrush(_DRAW_COLOR), pen=pg.mkPen(None)))
-            for item in self._polygon_preview:
-                item.setZValue(30)
-                self._plot.addItem(item, ignoreBounds=True)
-        points = np.asarray(points, dtype=np.float64)
-        for item in self._polygon_preview:
-            item.setData(x=points[:, 0], y=points[:, 1])
-
-    def _finish_polygon(self):
-        """Close the polygon being drawn (double click / Enter) and add it."""
-        if self._tool != 'polygon' or not self._polygon_vertices:
-            return
-        points = []
-        for x, y in self._polygon_vertices:
-            point = [self._to_si(x, 'x'), self._to_si(y, 'y')]
-            if not points or point != points[-1]:
-                points.append(point)
-        if len(points) > 1 and points[0] == points[-1]:
-            points.pop()
-        self._cancel_drawing()
-        if len(points) < 3:
-            self._set_edit_message('A polygon needs at least 3 distinct vertices.')
-            return
-        self._add_object('polygon', {'points': points})
-
-    def _on_escape(self):
-        """Esc cancels the shape being drawn, else returns to the select tool."""
-        if self._polygon_vertices or self._rubber_band is not None:
-            self._cancel_drawing()
-        elif self._tool != 'select':
-            self.set_tool('select')
-
-    def _cancel_drawing(self):
-        if self._rubber_band is not None:
-            self._drag_cancelled = True        # ignore the rest of the drag in progress
-        self._polygon_vertices = []
-        if self._polygon_preview is not None:
-            for item in self._polygon_preview:
-                self._plot.removeItem(item)
-            self._polygon_preview = None
-        self._remove_rubber_band()
-
-    def _remove_rubber_band(self):
-        if self._rubber_band is not None:
-            self._plot.removeItem(self._rubber_band)
-            self._rubber_band = None
-
-    # ---- line profile ----
-    def _ensure_profile_roi(self):
-        if self._profile_roi is not None or self._display is None:
-            return
-        x0, x1, y0, y1 = (value / self._model.scale for value in self._display[1])
-        y_middle, margin = 0.5 * (y0 + y1), 0.1 * (x1 - x0)
-        roi = pg.LineSegmentROI([(x0 + margin, y_middle), (x1 - margin, y_middle)],
-                                pen=pg.mkPen(_PROFILE_COLOR, width=2))
-        roi.setZValue(25)
-        roi.sigRegionChanged.connect(self._emit_profile)
-        self._plot.addItem(roi, ignoreBounds=True)
-        self._profile_roi = roi
-        self._emit_profile()
-
-    def _remove_profile_roi(self):
-        if self._profile_roi is not None:
-            self._profile_roi.blockSignals(True)
-            self._plot.removeItem(self._profile_roi)
-            self._profile_roi = None
-
-    def _emit_profile(self, *args):
-        """profile_changed({'distance' [m], 'values', 'info', 'start', 'end'}) along the profile line."""
-        if self._profile_roi is None or self._display is None:
-            return
-        start, end = (self._profile_roi.mapToParent(handle.pos()) for handle in self._profile_roi.getHandles()[:2])
-        scale = self._model.scale
-        start, end = (start.x() * scale, start.y() * scale), (end.x() * scale, end.y() * scale)
-        field_data = self._current_field
-        native = self._native   # the field's own cells (never the decimated display grid), viz.common's rule
-        values, centres = ((native.values, (native.x_centers, native.y_centers)) if native is not None
-                           else (np.asarray(field_data.values), (None, None)))
-        distance, samples = line_profile(values, self._display[1], start, end, *centres,
-                                         max_samples=_NATIVE_PROFILE_SAMPLES)[:2]
-        resampled = getattr(field_data, 'native_shape', None) is not None   # a field resampled before it got here
-        self.profile_changed.emit({'distance': distance, 'values': samples, 'info': field_data.info,
-                                   'start': start, 'end': end, 'resampled': resampled})
 
     # ---- hover readout ----
     def _on_mouse_moved(self, event_args):
