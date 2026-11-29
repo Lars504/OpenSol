@@ -1424,7 +1424,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
         # window cell shape of a tensor-grid DiffusionSystem (its prepare; None elsewhere): a 3D window starts SuperLU
         # from grid_nested_dissection instead of minimum degree (fill ~ n^(4/3) on 7-point stencils)
         self.grid_shape = None
-        # False: factorize_host_operator asks cuDSS / MUMPS / PARDISO for a symmetric indefinite LDL^T instead of the SPD
+        # False: every factorize path asks cuDSS / MUMPS / PARDISO for a symmetric indefinite LDL^T instead of the SPD
         # request, the kind of a shifted pencil that refactorises the detached factor (mechanics stress stiffening)
         self.positive_definite = True
 
@@ -1443,8 +1443,9 @@ class DiffusionDirectSolver(ExactSolveRecord):
         require_backend_operator(self.label(), self.backend, operator)
         on_host = isinstance(operator.data, np.ndarray)
         if back_end in CUDSS_BACK_ENDS:   # gpu backend only (backend_misfit): no host round trip of the values (H1)
-            self._factor = self.runtime.factorize_device_csr(operator, real=True, positive_definite=True,
-                                                             previous=self._factor)
+            definite = self.positive_definite
+            self._factor = self.runtime.factorize_device_csr(operator, real=True, symmetric=not definite,
+                                                             positive_definite=definite, previous=self._factor)
             self._device_operator = operator if self.compute_residual else None
             return
         if back_end in HOST_DIRECT_BACK_ENDS:
@@ -1491,16 +1492,19 @@ class DiffusionDirectSolver(ExactSolveRecord):
             from .cudss_factor import CUDSS_REFUSALS
             start = time.perf_counter()
             precision = cudss_precision(back_end)
+            definite = self.positive_definite   # False: LDL^T, as factorize_host_operator
             try:
                 if (isinstance(previous, CudssFactorization) and previous.valid and previous.n_unknowns == n_rows
-                        and previous.can_refactorize(True, precision, positive_definite=True)):
+                        and previous.can_refactorize(True, precision, symmetric=not definite,
+                                                     positive_definite=definite)):
                     previous.refactorize_device_values(values, indptr, indices, defer_check=defer_check)
                     factor = previous
                 else:
                     if isinstance(previous, CudssFactorization):
                         previous.release()
                     factor = CudssFactorization.from_device_values(values, indptr, indices, real=True,
-                                                                   precision=precision, positive_definite=True)
+                                                                   symmetric=not definite, precision=precision,
+                                                                   positive_definite=definite)
                 self._factor = self.runtime._counted(factor, start)
                 self._device_operator = None
                 return

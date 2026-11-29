@@ -600,7 +600,7 @@ class ArpackShiftInvertSolver:
                 self.refinement_steps = factor.refinement_steps
                 self.symmetric_factor = factor.symmetric
                 self.double_fallbacks += int(factor.last_double_fallback)
-                self.n_cudss_plans += int(not factor.last_plan_reused)
+                self.n_cudss_plans += factor.last_plans   # fallback re-plans included (as SparseDirectSolver)
                 self.n_cudss_reused_orderings += factor.last_reused_orderings
                 self.total_cudss_plan_seconds += factor.last_plans_seconds
         if factor is None:

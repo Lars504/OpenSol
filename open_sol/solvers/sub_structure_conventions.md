@@ -190,8 +190,8 @@ PARDISO: section "host_direct". Rules across files:
   (`pencil.slots`; lower entries only on a lower-stored pencil), never as extra pencil terms.
 - `DiffusionDirectSolver.release_factor()` before another large factorisation, or `detach_factor()` (the caller owns
   the factor: released, or passed as previous= to a factorisation of the same kind); `positive_definite = False`
-  first makes factorize_host_operator ask for the LDL^T of a shifted pencil instead of the SPD kind (mechanics stress
-  stiffening).
+  first makes every factorize path (host, device CSR, device values) ask for the LDL^T of a shifted pencil instead of
+  the SPD kind (mechanics stress stiffening).
 - defer_check (default True in factorize_pencil / factorize_values, False elsewhere): a refresh skips its probe and
   its first solve is the check, so the caller catches CudssAccuracyError (HostDirectAccuracyError) at the solve and,
   when `fall_back(error, n)` is True, drops the factor and factorises again; a first plan is always probed;
