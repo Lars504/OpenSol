@@ -295,7 +295,7 @@ def _create(ctx, physics_spec, settings_values):
     permittivity written into the three permittivity arrays; never finalizes. A triangles mesh: FEMConicalPhysics
     (eigenfrequency only; walls from the settings)."""
     solvers = ctx.solvers(physics_spec.name)
-    if getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TRIANGLE_MESH:
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         solver = FEMConicalPhysics(ctx.domain, fdfd_domain_requirements(settings_values).boundary_config,
                                    wavelength=first_solved_wavelength(ctx, settings_values), k_z=settings_values['k_z'],
                                    eigen_solver=solvers.get('eigen'),

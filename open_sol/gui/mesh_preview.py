@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from PySide6 import QtCore
 
-from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import ledger_time_text
 from ..model.geometry import resolve_geometry
 from ..model.meshing import built_mesh_counts, element_mesh_key, element_window_size, kept_element_mesh_counts
@@ -45,7 +45,7 @@ def _built_mesh_drawings(session) -> dict:
 
     drawings, shapes = {}, None
     for name, domain in session.domains.items():
-        kind = getattr(domain, 'grid_kind', TENSOR_MESH)
+        kind = domain.grid_kind
         if kind not in FREE_MESH_KINDS:
             continue
         if shapes is None:

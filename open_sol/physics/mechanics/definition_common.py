@@ -4,7 +4,7 @@ prestress checks, the study a solid takes (StudySpec.solved_physics), the symmet
 resonance_table / frequency_probe / thermoelastic_damping features."""
 from dataclasses import replace
 
-from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.constants import TETRAHEDRON_MESH
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (conducting_fraction, eigen_search, enabled_feature_entities, evaluates_to,
@@ -962,9 +962,7 @@ _TED_TEMPERATURE_PARAM = Param(
 def _apply_thermoelastic_damping(ctx, solver, feature_spec, values, selection):
     from .thermoelastic import ThermoelasticDamping
     damping = ThermoelasticDamping(feature_spec.name, values['T0'])
-    if not hasattr(solver, 'thermoelastic_dampings'):   # name -> runtime (optomechanical_coupling quality_from)
-        solver.thermoelastic_dampings = {}
-    solver.thermoelastic_dampings[feature_spec.name] = damping
+    solver.thermoelastic_dampings[feature_spec.name] = damping   # optomechanical_coupling quality_from
     return damping
 
 
@@ -1012,7 +1010,7 @@ def _thermoelastic_damping_memory(values, n_selected_cells, mesh):
     """Host items of one thermoelastic_damping evaluation (heuristic, uncalibrated): the thermal conductance, capacity
     and complex operator of the solid's scalar dofs (P2 on element meshes, cell corners on a tensor mesh) and the
     complex SuperLU factor of one mode at a time."""
-    kind = getattr(mesh, 'kind', TENSOR_MESH)
+    kind = mesh.kind
     if kind in FREE_MESH_KINDS:
         unknowns = int(mesh.n_nodes) + int(mesh.n_edges)
         entries = (27 if kind == TETRAHEDRON_MESH else 15) * unknowns

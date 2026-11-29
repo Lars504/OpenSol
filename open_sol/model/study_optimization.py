@@ -6,7 +6,7 @@ import numpy as np
 
 from .schema import OPTIMIZATION_STUDY, Issue, Param, StudyType
 from .solver_hooks import AdjointSolver, DesignAdjointSolver, HarmonicAdjointSolver
-from .study import (_LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
+from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _LiveFeed, _log_solve_summaries,
                     _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress)
 
 STUDY_NAME = OPTIMIZATION_STUDY
@@ -256,7 +256,7 @@ _OPTIMIZATION_PARAMS = (
                '0 runs all max_iterations. Typical 1e-4 to 1e-6.',
           tip='The optimisation stops when an update improves the objective by less than this fraction. 0 always '
               'runs the maximum number of iterations.'),
-    _LIVE_UPDATE_PARAM,
+    LIVE_UPDATE_PARAM,
 )
 _DESCRIPTION = (
     'Density-based topology optimisation over the design_region features: maximises J = the sum of weight * quantity '

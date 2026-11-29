@@ -906,7 +906,7 @@ class BrillouinDrive:
         if not isinstance(solver, DriveOpticsSolver):
             raise ValueError(f"{self._label}: {what} '{name}' ({type(solver).__name__}) has no focused-beam drive: "
                              'name an em_fdfd_ez, em_fdfd_hz or em_fdfd_bor physics with a focused_beam feature')
-        kind = getattr(solver.domain, 'grid_kind', TENSOR_MESH)
+        kind = solver.domain.grid_kind
         if kind != TENSOR_MESH:
             raise ValueError(f"{self._label}: {what} '{name}' runs on a {kind} mesh; the drive reads optics on a "
                              'rectangular (tensor) mesh only')

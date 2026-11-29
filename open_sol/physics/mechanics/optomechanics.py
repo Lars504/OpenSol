@@ -578,7 +578,7 @@ class OptomechanicalCoupling:
         quality_from (thermoelastic.ThermoelasticDamping in solid.thermoelastic_dampings), else quality_factor."""
         if not self.quality_from:
             return [self.quality_factor] * count
-        damping = getattr(solid, 'thermoelastic_dampings', {}).get(self.quality_from)
+        damping = solid.thermoelastic_dampings.get(self.quality_from)
         if damping is None:
             raise ValueError(f"optomechanical_coupling '{self.name}': quality_from '{self.quality_from}' is no built "
                              'thermoelastic_damping feature of the solid')

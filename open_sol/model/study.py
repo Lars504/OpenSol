@@ -1744,7 +1744,7 @@ def _validate_frequency_domain(vctx, values):
     return [] if values['wavelengths'] else wavelength_range_issues(values, ('study',))
 
 
-_LIVE_UPDATE_PARAM = Param(
+LIVE_UPDATE_PARAM = Param(
     'live_update_hz', 'float', 5.0, label='Live update rate', unit='Hz', min=0.0,
     help='Maximum rate of the GUI live field frames; 0 disables them. Never changes results (headless api.run sets 0).',
     tip='How often per second the field view refreshes while the study runs; 0 turns it off.\n\n'
@@ -1920,7 +1920,7 @@ def _fixed_point_params(scope, max_iterations_tip, tolerance_tip):
                    'far fewer accelerated. It can converge to fixed points Picard cannot reach (an unstable bistable '
                    'branch, an unphysical one past a runaway), so it is opt-in. Typically 3-5.'),
         _WARM_START_PARAM,
-        _LIVE_UPDATE_PARAM,
+        LIVE_UPDATE_PARAM,
     )
 
 
@@ -1943,7 +1943,7 @@ _TIME_DEPENDENT_PARAMS = (
           help='With output_interval 0: snapshots at t = 0, duration / (n_snapshots - 1), ..., the final state (1 = '
                'final only). Headless self-test runs store only the final state unless the model sets '
                'output_interval or n_snapshots (selftest examples: unless an analytic curve reads a snapshot).'),
-    _LIVE_UPDATE_PARAM,
+    LIVE_UPDATE_PARAM,
     _PARITY_SECTORS_PARAM,
 )
 def _background_fixed_point_params(gui_before):

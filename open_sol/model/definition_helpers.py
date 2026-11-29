@@ -1133,6 +1133,13 @@ def _apply_inward_flux_elements(ctx, solver, feature_spec, value, selection):
     return None
 
 
+def held_outline(solver, entities) -> dict:
+    """{'inside': drawn outline test of the entities} when solver_defaults.conformal_boundaries reached the solver (its
+    conformal_locator: cut-cell held edges), else {}: the keywords of a held-value add (heat, potential)."""
+    locator = getattr(solver, 'conformal_locator', None)
+    return {} if locator is None else {'inside': locator.inside(entities)}
+
+
 def outline_pieces_of(ctx, solver, objects):
     """(core.cut_cells OutlinePieces of the objects' drawn outline, per-piece length factor: ring_angle x the piece's
     distance to the rotation axis on an axisymmetric (r, z) or spherical system, else 1) when

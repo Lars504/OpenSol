@@ -21,7 +21,7 @@ import time
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE, EPS0, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.constants import DTYPE, EPS0, FACES_3D, TETRAHEDRON_MESH
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.monitors import FieldProbe
@@ -182,6 +182,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         self.eigen_solve = None          # modal.ModalSolve of the last solve_eigenfrequencies
         self.modal_mass = None           # host CSR consistent mass of that solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
+        self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
         self.selected_resonance = None   # 1-based mode shown, None = the static solve
         self.frequency_points = []       # frequency_response.FrequencyPoint per solved frequency, in solve order
         self.finalize_warnings = []
@@ -199,7 +200,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     def prepare(self, domain) -> None:
         """Register the material arrays, allocate the system and the per-element fields (clears supports, loads and
         probes); assembly is deferred."""
-        if getattr(domain, 'grid_kind', TENSOR_MESH) != TETRAHEDRON_MESH:
+        if domain.grid_kind != TETRAHEDRON_MESH:
             raise ValueError(f'{self._label()}: SolidMechanicsFEMPhysics3D needs a tetrahedron mesh (fem '
                              'TetrahedronDomain); a tensor grid uses SolidMechanics3DPhysics')
         self.domain = domain

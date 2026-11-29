@@ -468,7 +468,7 @@ def _mesh_signature(spec, parameters, meshes):
     signature, shapes = [], None
     try:
         for name, mesh in sorted(meshes.items()):
-            kind = getattr(mesh, 'kind', TENSOR_MESH)
+            kind = mesh.kind
             if kind in FREE_MESH_KINDS:
                 shapes = resolve_geometry(spec, parameters, errors={}) if shapes is None else shapes
                 key = meshing.element_mesh_key(mesh.sizing, meshing.element_window_size(spec, parameters, kind), shapes)
@@ -539,7 +539,7 @@ def snapshot_read_items(spec, meshes, study) -> tuple:
     fields = {}
     for stored in spec.study.stored_fields:
         name = mesh_of.get(str(stored).partition('.')[0])
-        if name is not None and getattr(meshes[name], 'kind', TENSOR_MESH) == TRIANGLE_MESH:
+        if name is not None and meshes[name].kind == TRIANGLE_MESH:
             fields[name] = fields.get(name, 0) + 1
     items = []
     for name, count in fields.items():
@@ -617,7 +617,7 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
     geometry (None = resolved here when needed)."""
     items = []
     for name, mesh in meshes.items():
-        kind = getattr(mesh, 'kind', TENSOR_MESH)
+        kind = mesh.kind
         swept = kind == TETRAHEDRON_MESH and bool(getattr(mesh.sizing, 'sweep_axis', ''))
         if kind != TRIANGLE_MESH and not swept:
             continue

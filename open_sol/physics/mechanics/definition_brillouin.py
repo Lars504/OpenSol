@@ -232,7 +232,7 @@ def _apply(ctx, solver, feature_spec, values, selection):
     2^(model mirror planes); planar crystal regions with photoelastic on) added to the solid (the frequency_response
     study binds it after the background stage). Rectangular cells: the masks per window cell, flat C order."""
     from ...core.backend import to_host   # lazy: definitions never load the backend at import
-    window = solver.system.window if getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TENSOR_MESH else None
+    window = solver.system.window if ctx.domain.grid_kind == TENSOR_MESH else None
 
     def members(mask):   # bool per solid mesh element, or per window cell (flat) of a rectangular-cell solid
         mask = np.array(to_host(mask), dtype=bool)
@@ -613,7 +613,7 @@ def _optical_mesh(vctx, physics):
     missing estimate (reported elsewhere)."""
     mesh_spec = vctx.spec.find_mesh(physics)
     mesh = None if mesh_spec is None else vctx.meshes.get(mesh_spec.name)
-    return mesh if mesh is not None and getattr(mesh, 'kind', '') == TENSOR_MESH else None
+    return mesh if mesh is not None and mesh.kind == TENSOR_MESH else None
 
 
 def _optical_issues(vctx, physics_spec, settings_values, path, values, issues):
@@ -1317,7 +1317,7 @@ def _optical_cells(spec, parameters, optical, feature, shapes, mesh):
     mesh_spec = spec.find_mesh(optical) if optical is not None else None
     if mesh_spec is None:
         return 0, 0, None
-    if getattr(mesh, 'kind', '') == TENSOR_MESH and mesh.name == mesh_spec.name:
+    if mesh.kind == TENSOR_MESH and mesh.name == mesh_spec.name:
         expanded = _expanded(spec, feature.selection)
         if expanded is None:
             return 0, 0, None
@@ -1429,7 +1429,7 @@ class _SolidForm:
     stored entries of M_p and B the projected drive streams (definition_viscoelastic's counts at the whole mesh)."""
 
     def __init__(self, context, settings_values, mesh, *, unknowns, vector_dofs, local, components, moduli_kept=True):
-        self.tensor = getattr(mesh, 'kind', '') == TENSOR_MESH
+        self.tensor = mesh.kind == TENSOR_MESH
         self.axisymmetric = is_axisymmetric(settings_values)
         self.order = azimuthal_order_of(settings_values) if self.axisymmetric else 0
         self.rows = 3 if not self.axisymmetric else (6 if self.order else 4)
@@ -1520,7 +1520,7 @@ def _drive_counts(context, settings_values, mesh) -> list:
     tensor solid: one point per drive cell, one per moving-boundary face."""
     spec, parameters = context.spec, context.parameters
     features = brillouin_features(context.physics_spec)
-    kind = getattr(mesh, 'kind', '')
+    kind = mesh.kind
     if spec.study.type != FREQUENCY_RESPONSE_STUDY or not features or kind not in (TRIANGLE_MESH, TENSOR_MESH):
         return []
     shapes = resolve_geometry(spec, parameters, errors={})

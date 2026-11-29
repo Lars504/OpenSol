@@ -224,9 +224,11 @@ CONTRACTS = (
              'TEMPLATE_SOURCES that hold templates', importers=('*',), scope='registration', never=SELFTEST_MODULES,
              skip=SELFTEST_MODULES, allowed=TEMPLATE_SOURCES),
     Contract('selftest_helpers', 'model.selftest_helpers imports only model.spec (solvers.cudss_factor inside '
-             'skip_without_cudss, solvers.host_direct inside the host direct helpers)',
+             'skip_without_cudss, solvers.arpack_shift_invert inside cudss_eigen_comparison, solvers.host_direct '
+             'inside the host direct helpers)',
              importers=('model.selftest_helpers',), only=('model.spec',),
              allowed=(('model.selftest_helpers', 'solvers.cudss_factor', 'function'),
+                      ('model.selftest_helpers', 'solvers.arpack_shift_invert', 'function'),
                       ('model.selftest_helpers', 'solvers.host_direct', 'function'))),
     Contract('coupling_runtime', 'coupling runtime modules import only coupling, core.constants and core.backend (and '
              'the listed E13 helpers)', importers=tree('coupling'),

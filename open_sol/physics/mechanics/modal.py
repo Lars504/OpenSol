@@ -915,7 +915,13 @@ def _resonance(omega, displacement, components_per_node, displacement_dofs=None,
 # ---- eigenfrequency search 'targets' / 'band' (model.solver_hooks.MultiShiftEigenSolver) ----
 class MultiShiftModes:
     """Mixin of the solid solvers: solve_eigenfrequencies_targets / _band on the pencil of the solver's
-    _modal_pencil(lowest_target) -> (ModalPencil, finish(ModalSolve) -> ModalSolve), kept as eigen_solve."""
+    _modal_pencil(lowest_target) -> (ModalPencil, finish(ModalSolve) -> ModalSolve), kept as eigen_solve; the solver
+    gives _label() (its error label) and piezoelectric."""
+
+    piezoelectric = False   # the solver's own flag: a piezoelectric pencil refuses 'band'
+
+    def _label(self) -> str:
+        raise NotImplementedError(f'{type(self).__name__} gives _label() (modal.MultiShiftModes)')
 
     def solve_eigenfrequencies_targets(self, n_resonances, target_frequencies):
         """Union of the n_resonances modes nearest each target [Hz] (one kept factor across targets), frequency
@@ -923,7 +929,7 @@ class MultiShiftModes:
         self.eigen_solve = None
         targets = [float(target) for target in target_frequencies]
         if not targets:
-            raise ValueError(f'{self._search_label()}: the eigenfrequency search needs at least one target frequency')
+            raise ValueError(f'{self._label()}: the eigenfrequency search needs at least one target frequency')
         pencil, finish = self._modal_pencil(min(targets))
         self.eigen_solve = finish(solve_modes_at_shifts(pencil, [2.0 * math.pi * target for target in targets],
                                                         n_resonances))
@@ -933,18 +939,13 @@ class MultiShiftModes:
         """Every mode with f_lo <= Re f < f_hi [Hz] (at most max_resonances, the lowest; inertia-counted for a real
         symmetric pencil), frequency order -> ModalSolve, kept as eigen_solve; a piezoelectric solid refuses it."""
         self.eigen_solve = None
-        if getattr(self, 'piezoelectric', False):
-            raise ValueError(f"{self._search_label()}: the eigenfrequency search 'band' is not available for a "
+        if self.piezoelectric:
+            raise ValueError(f"{self._label()}: the eigenfrequency search 'band' is not available for a "
                              "piezoelectric solid (its coupled pencil is indefinite: no inertia count); use search "
                              "'targets'")
         pencil, finish = self._modal_pencil(None)
         self.eigen_solve = finish(solve_band_modes(pencil, f_lo, f_hi, n_per_slice, max_resonances))
         return self.eigen_solve
-
-    def _search_label(self) -> str:
-        """The solver's error label (_label() of the FEM solvers, system.label() of the tensor ones)."""
-        label = getattr(self, '_label', None)
-        return label() if label is not None else self.system.label()
 
 
 # ---- resonance_table feature (reads the solver's last ModalSolve) ----

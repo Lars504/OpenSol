@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import EPS0
+from ...fem.fixed_pattern import scatter_add
 from .boundaries import cpml_axis_profiles
 from .yee_grid import yee_inverse_spacings
 
@@ -88,9 +89,9 @@ def difference_matrix_1d(inverse_spacing, location, periodic, stretch=None, xp=n
         data = np.append(data, weights[0])
     if sparse:
         return _sparse_1d(data, row_index, col_index, n_cells, xp)
-    dense = np.zeros((n_cells, n_cells), dtype=data.dtype)
-    np.add.at(dense, (row_index, col_index), data)
-    return xp.asarray(dense)
+    dense = np.zeros(n_cells * n_cells, dtype=data.dtype)   # flat: one periodic cell repeats (0, 0)
+    scatter_add(dense, row_index.astype(np.int64) * n_cells + col_index, data)
+    return xp.asarray(dense.reshape(n_cells, n_cells))
 
 
 @dataclass(frozen=True, eq=False)

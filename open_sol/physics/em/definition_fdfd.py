@@ -566,7 +566,7 @@ def _make_create(polarization, background_targets):
     mesh: FEMFDFDPhysics (walls from the settings: the TriangleDomain carries no boundary config)."""
     def create(ctx, physics_spec, settings_values):
         solvers = ctx.solvers(physics_spec.name)
-        if getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TRIANGLE_MESH:
+        if ctx.domain.grid_kind == TRIANGLE_MESH:
             solver = FEMFDFDPhysics(ctx.domain, polarization, fdfd_domain_requirements(settings_values).boundary_config,
                                     wavelength=first_solved_wavelength(ctx, settings_values),
                                     linear_solver=solvers['linear'], eigen_solver=solvers.get('eigen'),
@@ -726,7 +726,7 @@ def direct_solver_issues(vctx, physics_spec, settings_values, path):
                                               "~1e5 unknowns); pip install scipy for 'scipy_splu' (host SuperLU, "
                                               'factorisation reused, ~1e6 unknowns)'))
     mesh = vctx.mesh
-    if mesh is None or getattr(mesh, 'kind', TENSOR_MESH) != TENSOR_MESH:   # triangles: _triangle_issues' FEM size rule
+    if mesh is None or mesh.kind != TENSOR_MESH:   # triangles: _triangle_issues' FEM size rule
         return issues
     back_end = (expected_back_end(resolved.values['back_end'], backend) if 'back_end' in resolved.values
                 else resolved_back_end(solvers))
@@ -1014,7 +1014,7 @@ def _fdfd_time_estimate(settings_values, mesh, context):
     optimization: per iteration (bounded) a forward and an adjoint solve; time_dependent: a re-solve per step of its
     stride; brillouin_scattering scans: one more solve per extra position and the drive-field reads
     (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
-    if getattr(mesh, 'kind', TENSOR_MESH) == TRIANGLE_MESH:
+    if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = float(mesh.n_cells)
     nnz = 5.0 * unknowns

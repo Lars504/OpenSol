@@ -660,7 +660,7 @@ class Visualizer:
 
     def _frame(self):
         domain = self.domain
-        if getattr(domain, 'dimensions', 2) != 2 or getattr(domain, 'grid_kind', TENSOR_MESH) != TENSOR_MESH:
+        if domain.dimensions != 2 or domain.grid_kind != TENSOR_MESH:
             raise NotImplementedError('the Visualizer draws 2D tensor-grid Simulations only; plot 3D or triangle / '
                                       'tetrahedron fields from Session / Results FieldData (plot_field_array)')
         extent = tuple(float(value) for value in domain.physical_extent())

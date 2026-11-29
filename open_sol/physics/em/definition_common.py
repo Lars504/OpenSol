@@ -737,7 +737,7 @@ BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # PhysicsType / FeatureType.grids of
 
 def mesh_kind(vctx):
     """Kind of the physics' mesh estimate ('tensor' | 'triangles'), None without one."""
-    return None if vctx.mesh is None else getattr(vctx.mesh, 'kind', TENSOR_MESH)
+    return None if vctx.mesh is None else vctx.mesh.kind
 
 
 def eigen_solved(spec, physics_name):
@@ -1547,7 +1547,7 @@ def _resolution_issues(vctx, physics_spec, wavelengths, material_property_params
     depth. None on a triangles mesh (no cell widths; its element sizes are the user's / the auto size rule's)."""
     wavelengths = np.array([wavelength for wavelength in wavelengths if isinstance(wavelength, (int, float))
                             and math.isfinite(wavelength) and wavelength > 0], dtype=np.float64)
-    if not wavelengths.size or vctx.mesh is None or getattr(vctx.mesh, 'kind', TENSOR_MESH) != TENSOR_MESH:
+    if not wavelengths.size or vctx.mesh is None or vctx.mesh.kind != TENSOR_MESH:
         return []
     material_map = vctx.material_map()
     if material_map is None:

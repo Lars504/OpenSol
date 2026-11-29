@@ -327,11 +327,12 @@ A new accepted sync joins this list.
   `fv_diffusion_3d.face_conductances` / `face_lower_shares`, which assembly, flux and dissipation all pass: a new
   consumer of face conductances passes it too. A k = 0 / sigma_dc = 0 held cell still anchors its neighbours.
 - Cut cells (2D, solver_defaults.conformal_boundaries): held edges by `core.cut_cells.locate_held_edges` right after
-  `set_fixed` of a region with a drawn outline (heat add_fixed_temperature, potential add_fixed_potential `inside=`);
-  insulated walls located by the next assembly (`_set_insulated_wall_locator`) and again whenever its conducting cells
-  change (k(T) / sigma(T): walls follow drawn material outlines only, a material switching as a whole). Their volume
-  fractions scale `cell_area`: point sources added before the first assembly keep the geometric area;
-  `dissipation_density` divides by `geometric_cell_area`, `flux_at_centres` by the full face areas.
+  `set_fixed` of a region with a drawn outline (heat add_fixed_temperature, potential add_fixed_potential `inside=`,
+  from definition_helpers `held_outline`); insulated walls located by the next assembly (`_set_insulated_wall_locator`)
+  and again whenever its conducting cells change (k(T) / sigma(T): walls follow drawn material outlines only, a
+  material switching as a whole). Their volume fractions scale `cell_area`: point sources added before the first
+  assembly keep the geometric area; `dissipation_density` divides by `geometric_cell_area`, `flux_at_centres` by the
+  full face areas.
 - Cut-cell perimeter terms (same option; definition_helpers `outline_pieces_of`): flux features call
   `add_boundary_flux(weights, value, outline=True)` with weights = owner sums of piece length (x the piece's ring
   factor) / geometric volume, kept as totals when volume fractions change. Convection: `add_surface_loss` (totals

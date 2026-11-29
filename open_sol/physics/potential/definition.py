@@ -18,7 +18,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          azimuthal_order_of,
                                          cg_solver_issues, conducting_fraction, conducts, cross_term_materials,
                                          element_order, evaluates_to, face_conflicts, geometry_param,
-                                         held_object_conflicts, indefinite_cross_term_issue, is_axisymmetric,
+                                         held_object_conflicts, held_outline, indefinite_cross_term_issue,
+                                         is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, make_apply_inward_flux, make_point_probe,
                                          mapped_domain_issues, material_follows_state, merged_materials,
@@ -614,7 +615,7 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
         mask_window = None
         if selection.objects:
             held_mask = ctx.perimeter_mask(selection.objects)
-            hold = solver.add_fixed_potential(held_mask, voltage, waveform, **_held_outline(solver, selection.objects))
+            hold = solver.add_fixed_potential(held_mask, voltage, waveform, **held_outline(solver, selection.objects))
             mask_window = held_mask[solver.window].copy()
         region = solver.add_held_region(HeldRegion(feature_spec.name, float(voltage), tuple(selection.outer_faces),
                                                    mask_window, waveform, stern))
@@ -624,19 +625,13 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
     return region
 
 
-def _held_outline(solver, entities):
-    """{'inside': drawn outline test} with solver_defaults.conformal_boundaries (cut-cell held edges), else {}."""
-    locator = getattr(solver, 'conformal_locator', None)
-    return {} if locator is None else {'inside': locator.inside(entities)}
-
-
 def _apply_terminal(ctx, solver, feature_spec, values, selection):
     """Every selected cell held at the voltage (times the waveform when driven); returns the HeldRegion. A parameter
     voltage follows a reused sweep build (set_held_voltage on every grid kind)."""
     voltage = values['voltage']
     waveform = _terminal_waveform(values)
     held_mask = ctx.domain_mask(selection.entities)
-    hold = solver.add_fixed_potential(held_mask, voltage, waveform, **_held_outline(solver, selection.entities))
+    hold = solver.add_fixed_potential(held_mask, voltage, waveform, **held_outline(solver, selection.entities))
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         region = solver.add_held_region(FEMHeldRegion(feature_spec.name, float(voltage), (),
                                                       elements=solver.element_mask(held_mask)))

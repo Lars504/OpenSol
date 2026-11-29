@@ -188,6 +188,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         self.modal_mass = None           # host scipy CSR consistent mass [kg/m] of that solve (all dofs)
         self.selected_resonance = None   # 1-based mode shown in the outputs, None = the static solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
+        self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
         # Bloch / Floquet axes (x, y) and wavenumbers [rad/m]: eigenfrequency modes on P^H K P (bloch2d)
         self.periodic = tuple(bool(value) for value in periodic)
         self.bloch_k = tuple(float(value) for value in bloch_k)

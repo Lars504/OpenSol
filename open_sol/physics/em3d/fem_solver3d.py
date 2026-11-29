@@ -8,7 +8,7 @@ eigenfrequency study hooks of FDFDPhysics3D and FEMRenderer3D (point samples for
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.constants import TETRAHEDRON_MESH
 from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from .fem3d import FEMPhysics3D
@@ -25,7 +25,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
     type_label = 'em_fdfd_3d'
 
     def __init__(self, domain, boundary_config, wavelength=1.55e-6, eigen_solver=None, element_order=2):
-        if getattr(domain, 'grid_kind', TENSOR_MESH) != TETRAHEDRON_MESH:
+        if domain.grid_kind != TETRAHEDRON_MESH:
             raise ValueError('FEMResonancePhysics3D needs a fem.domain3d.TetrahedronDomain (a tetrahedra mesh); '
                              'tensor grids take FDFDPhysics3D')
         boundary_config.validate()

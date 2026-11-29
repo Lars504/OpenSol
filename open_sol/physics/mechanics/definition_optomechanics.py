@@ -177,7 +177,7 @@ def _apply(ctx, solver, feature_spec, values, selection):
     meshes), the prescribed q . n, the 3D axis point and the m_eff factor 2^(model mirror planes) (em_fdfd_bor optics:
     the planar path counts the optics' own mirror faces)."""
     reference = ((values['reference_x'], values['reference_y']) if values['normalisation'] == 'point' else None)
-    tensor = getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TENSOR_MESH
+    tensor = ctx.domain.grid_kind == TENSOR_MESH
     coupling = OptomechanicalCoupling(feature_spec.name, values['optical_physics'], values['optical_mode'],
                                       values['length'], values['moving_boundary'], values['photoelastic'], reference,
                                       values['mechanical_quality_factor'], values['scattering'],
@@ -397,7 +397,7 @@ def _pairing_issues(vctx, physics_spec, values, optical, settings, path):
     solid_3d = physics_spec.type == _SOLID_3D_TYPE
     raw = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
     axisymmetric = raw.get('geometry') == 'axisymmetric'
-    solid_mesh = getattr(vctx.mesh, 'kind', None)
+    solid_mesh = None if vctx.mesh is None else vctx.mesh.kind
     name = optical.name
     if optical.type != _BOR_TYPE:
         if solid_3d or axisymmetric:

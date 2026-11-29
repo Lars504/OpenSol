@@ -22,9 +22,9 @@ from ..model.analytic import (built_parameters, curve_error, feature_curve_sampl
 from ..model.builder import build as build_model
 from ..model.expressions import error_message
 from ..model.schema import Issue, get_registry, node_label, solver_backend
-from ..model.study import (BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress, RunControl, StudyFailed,
-                           StudyFinished, StudyStarted, SweepStep, field_meshes, release_session, run_study,
-                           tick_count_text)
+from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
+                           RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, field_meshes,
+                           release_session, run_study, tick_count_text)
 from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
                      _host_field_record, _issue_record, _log_line, _model_file, apply_parameters, cells_text)
 from .results import _LIVE_RESULTS, Results
@@ -317,14 +317,14 @@ def _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall
 
 
 def _disable_live_output(run_spec):
-    """live_update_hz = 0 when the study type has that param (nobody watches live frames headless)."""
+    """study.LIVE_UPDATE_PARAM = 0 when the study type has that param (nobody watches live frames headless)."""
     try:
         study_type = get_registry().study_type(run_spec.study.type)
     except KeyError:   # run_study reports the unknown study type
         return
     if (isinstance(run_spec.study.settings, dict)
-            and any(param.name == 'live_update_hz' for param in study_type.params)):
-        run_spec.study.settings['live_update_hz'] = 0.0
+            and any(param.name == LIVE_UPDATE_PARAM.name for param in study_type.params)):
+        run_spec.study.settings[LIVE_UPDATE_PARAM.name] = 0.0
 
 
 def _final_state_only(run_spec, unset_only=False):

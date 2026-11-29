@@ -690,7 +690,7 @@ def _value_text(value, unit):
 def _mesh_subtitle(kind, estimate):
     if estimate is None:
         return f'{kind}, no estimate'
-    if getattr(estimate, 'kind', TENSOR_MESH) == TENSOR_MESH:
+    if estimate.kind == TENSOR_MESH:
         axes = [estimate.nx, estimate.ny] + ([estimate.nz] if getattr(estimate, 'z_edges', None) is not None else [])
         return f"{' x '.join(str(int(count)) for count in axes)} cells"
     elements = getattr(estimate, 'n_elements', getattr(estimate, 'n_cells', 0))
@@ -702,7 +702,7 @@ def _mesh_facts(estimate):
     if estimate is None:
         return [('Estimate', 'not available (see the Validation tab)')]
     facts = []
-    if getattr(estimate, 'kind', TENSOR_MESH) == TENSOR_MESH:
+    if estimate.kind == TENSOR_MESH:
         facts.append(('Cells (with padding)', f'{int(estimate.n_cells):,}'))
         facts.append(('Window cells', ' x '.join(str(int(count)) for count in estimate.window_axis_cells)))
         facts.append(('Cell size', f'{estimate.dx_min:.4g} - {estimate.dx_max:.4g} m'))

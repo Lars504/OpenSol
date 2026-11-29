@@ -386,7 +386,7 @@ def _resolution_issues(vctx, physics_spec, settings_values, path):
     """Warnings for a largest radial cell above 1 / 10 of the shortest wavelength in a material (|n| at every solved
     wavelength, vacuum included) or above half a skin depth."""
     mesh = vctx.mesh
-    if mesh is None or getattr(mesh, 'kind', TENSOR_MESH) != TENSOR_MESH:
+    if mesh is None or mesh.kind != TENSOR_MESH:
         return []
     wavelengths = all_solved_wavelengths(vctx.spec, physics_spec, settings_values, vctx.parameters, vctx.registry)
     wavelengths = np.array([value for value in wavelengths or () if isinstance(value, (int, float)) and value > 0],

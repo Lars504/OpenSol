@@ -4,7 +4,7 @@ traces, harmonic FDTD accumulators, the FDFD system and the host (eigen) factori
 import math
 from functools import lru_cache
 
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
                                      FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_lu_bytes,
                                      phase_before_items, window_cell_count)
@@ -396,7 +396,7 @@ def fdfd_memory_estimate(polarization):
     item; a cuDSS factor (+ the transpose's LU of an adjoint solve with a Bloch phase) is external. Triangles:
     _fdfd_fem_memory_estimate."""
     def estimate(settings_values, mesh, context):
-        if getattr(mesh, 'kind', TENSOR_MESH) == TRIANGLE_MESH:
+        if mesh.kind == TRIANGLE_MESH:
             return _fdfd_fem_memory_estimate(settings_values, mesh, context)
         n_cells = int(mesh.n_cells)
         sparse_row = INT32_BYTES   # CSR indptr entry per row
@@ -582,7 +582,7 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True):
 def modes_memory_estimate(settings_values, mesh, context):
     """PhysicsType.memory_estimate of em_modes (solvers/modes_2d, cross_section_modes): 9 float32 mode fields; host
     SuperLU, operators, Arnoldi basis, modes; a line_block batch or a per-solve cuDSS LU (external) instead of SuperLU."""
-    if getattr(mesh, 'kind', TENSOR_MESH) == TRIANGLE_MESH:
+    if mesh.kind == TRIANGLE_MESH:
         return _modes_fem_memory_estimate(settings_values, mesh, context)
     n_cells = int(mesh.n_cells)
     unknowns = 2 * n_cells   # mirrors halve it: an upper figure
@@ -807,7 +807,7 @@ def conical_memory_estimate(settings_values, mesh, context):
     """PhysicsType.memory_estimate of em_fdfd_conical (solvers/fdfd_conical, conical): 16 float32 centre fields, a
     solve's material temporaries; host SuperLU of 3 unknowns per cell (or a cuDSS LDL^T: external), operators, materials,
     eigen Arnoldi work; a triangles mesh: _conical_fem_memory_estimate."""
-    if getattr(mesh, 'kind', TENSOR_MESH) == TRIANGLE_MESH:
+    if mesh.kind == TRIANGLE_MESH:
         return _conical_fem_memory_estimate(settings_values, mesh, context)
     n_cells = int(mesh.n_cells)
     unknowns = 3 * n_cells
@@ -908,7 +908,7 @@ def bor_memory_estimate(settings_values, mesh, context):
     """PhysicsType.memory_estimate of em_fdfd_bor (solvers/fdfd_bor, body_of_revolution): 15 float32 centre fields, a
     solve's material temporaries; host SuperLU of 3 unknowns per cell (or a cuDSS LDL^T: external, or line_block
     factors), operators, vectors, eigen Arnoldi work, order-sum terms; a triangles mesh: _bor_fem_memory_estimate."""
-    if getattr(mesh, 'kind', TENSOR_MESH) == TRIANGLE_MESH:
+    if mesh.kind == TRIANGLE_MESH:
         return _bor_fem_memory_estimate(settings_values, mesh, context)
     n_cells = int(mesh.n_cells)
     unknowns = 3 * n_cells

@@ -3,10 +3,12 @@ permeable and saturating materials, permanent magnets, ideal iron, a uniform app
 reduced scalar potential; settings, features, material vocabulary, validation, memory estimate, scalars) plus its
 template and selftests; registered through definition.py. On a 'tetrahedra' mesh the create builds MagneticFEMPhysics3D
 (solver_fem3d.py). Imports no cupy at module level (the solver inside create)."""
+import math
+
 from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
-                                     diffusion_system_estimate, window_cell_count)
+                                     diffusion_system_estimate)
 from ...core.time_estimate import HeldValues, diffusion_time_estimate
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
 from ...fem.diffusion import lagrange_entries_per_dof
@@ -172,12 +174,6 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
                            values['current'])
 
 
-def _window_cells_3d(mesh):
-    """Physical-window voxels of a 3D MeshEstimate (PML layers excluded along x, y and z)."""
-    sides = mesh.npml_sides
-    return window_cell_count(mesh) * (int(mesh.nz) - sides.get('z_lo', 0) - sides.get('z_hi', 0))
-
-
 _LATTICE_POINT_BYTES = 80   # coil lattice per point: points, element, reference, flags, ramp (uncalibrated)
 _LOCATE_POINT_BYTES = 400   # PointLocator3D candidates and distances per located point (24 nearest)
 
@@ -190,7 +186,7 @@ def _coil_memory(values, n_selected_cells, mesh):
         return MemoryEstimate.from_items(
             build_extra=LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES,
             host_items=(('coil T per ampere (float64 edge integrals, host)', FLOAT64_BYTES * int(mesh.n_edges)),))
-    window_cells = _window_cells_3d(mesh)
+    window_cells = math.prod(mesh.window_axis_cells)
     return MemoryEstimate.from_items(
         (('coil T per ampere (float64 window)', FLOAT64_BYTES * window_cells),),
         build_extra=BOOL_BYTES * window_cells,
@@ -353,8 +349,8 @@ def _time_estimate(settings_values, mesh, context):
         unknowns = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
         return diffusion_time_estimate(context, unknowns, 3, iterations=iterations, every_step=False,
                                        held=_HELD_POTENTIAL, entries_per_row=lagrange_entries_per_dof(mesh, order))
-    return diffusion_time_estimate(context, _window_cells_3d(mesh), 3, iterations=iterations, every_step=False,
-                                   held=_HELD_POTENTIAL)
+    return diffusion_time_estimate(context, math.prod(mesh.window_axis_cells), 3, iterations=iterations,
+                                   every_step=False, held=_HELD_POTENTIAL)
 
 
 # MagneticFEMPhysics3D host arrays (uncalibrated): per element float64 results (8 fields + B_rms + J (3)), mu_dc /
@@ -398,7 +394,7 @@ def _memory_estimate(settings_values, mesh, context):
     a cuDSS 'linear' factor (fem.diffusion.cudss_diffusion_estimate). Tetrahedra: _tetrahedra_memory_estimate."""
     if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_memory_estimate(settings_values, mesh, context)
-    window_cells = _window_cells_3d(mesh)
+    window_cells = math.prod(mesh.window_axis_cells)
     precision = linear_solver_precision(context)
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
     features = [feature for feature in context.physics_spec.features if feature.enabled]

@@ -1,6 +1,7 @@
 """Model definition of the 3D FDTD physics type 'em_fdtd_3d' (B2): settings, material vocabulary, features (dipole,
 probe, resonance finder, flux plane / box, DFT layer, PEC), build / result / validation callbacks and the memory
 estimate (E8)."""
+import math
 from dataclasses import replace
 
 from ...core.constants import FACE_LABELS, FACES_3D, TENSOR_MESH
@@ -683,7 +684,7 @@ def _memory_estimate(settings_values, mesh, context):
                                 FLOAT32_BYTES * n_cells))
     n_wavelengths = _harmonic_wavelength_count(context)
     if n_wavelengths:
-        window = plane_cells(mesh, 2, window=True) * (shape[2] - mesh.npml_sides.get('z_lo', 0) - mesh.npml_sides.get('z_hi', 0))
+        window = math.prod(mesh.window_axis_cells)
         run_items.append((f'harmonic accumulators (3 x {n_wavelengths} wavelengths x complex64)',
                           3 * n_wavelengths * COMPLEX64_BYTES * window))
     index_bytes_per_cell = (_INDEX_VARYING_BYTES_PER_CELL if _materials_vary(context, n_cells)

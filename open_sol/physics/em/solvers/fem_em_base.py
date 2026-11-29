@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ....core.backend import check_backend_array, host_copy, to_host, write_host_into
-from ....core.constants import C0, DTYPE, TENSOR_MESH, TRIANGLE_MESH
+from ....core.constants import C0, DTYPE, TRIANGLE_MESH
 from ....core.solver_base import PhysicsSolver
 from ....fem.dofs import lagrange_dofs
 from ....fem.renderer import FEMFieldRenderer
@@ -40,7 +40,7 @@ class TriangleEMPhysics(PhysicsSolver):
     def _init_triangle(self, domain, boundary_config, polarization, schema_key, order, eigen_solver=None):
         """Check the mesh kind, boundary_config and order; set the shared attributes and the per-element state."""
         label = type(self).__name__
-        if getattr(domain, 'grid_kind', TENSOR_MESH) != TRIANGLE_MESH:
+        if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f'{label} needs a fem.domain.TriangleDomain (a triangles mesh); tensor grids take '
                              f'{self.tensor_class}')
         if boundary_config is None:

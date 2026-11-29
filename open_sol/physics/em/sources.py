@@ -7,7 +7,7 @@ import numpy as np
 from ...core.backend import array_module_of, array_module_or_default, cp
 from ...core.kernels import real_raw_twin, twin
 
-from ...core.constants import DTYPE, C0, EPS0, MU0
+from ...core.constants import DTYPE, C0, EPS0, FACES, MU0
 from ...core.sources import (
     GaussianPulse, ContinuousWave, RickerWavelet,
     PointSource, LineSource, _add_scaled_profile,
@@ -281,7 +281,7 @@ class _PlaneWaveBox:
     def _side_coefficients(self, constant, spacings):
         """dt / (constant * spacing) in the field dtype per side spacing (x_lo, x_hi[, y_lo, y_hi]); 0 on an open y
         side."""
-        sides = ('x_lo', 'x_hi', 'y_lo', 'y_hi')[:len(spacings)]
+        sides = FACES[:len(spacings)]
         return tuple(self._real(0.0 if side in self.open_faces else self._dt / (constant * spacing))
                      for side, spacing in zip(sides, spacings))
 

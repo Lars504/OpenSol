@@ -8,7 +8,7 @@ import time
 import numpy as np
 from ....core.backend import check_backend_array, host_copy, to_host, write_host_into
 
-from ....core.constants import C0, DTYPE, EPS0, MU0
+from ....core.constants import C0, DTYPE, EPS0, FACES, MU0
 from ....core.error_indicators import energy_interpolation_indicator
 from ....core.gpu_memory import format_bytes
 from ....core.solver_base import PhysicsSolver
@@ -1615,7 +1615,7 @@ def _check_polar_boundaries(domain, bc):
     coordinates = domain.coordinates
     if coordinates.line:
         raise ValueError('FDFDPhysics: a 1D line window (symmetry 2.20) has no EM form; use a 2D polar Domain')
-    faces = {face: getattr(bc, face) for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
+    faces = {face: getattr(bc, face) for face in FACES}
     refused = [f'{face} {value.value}' for face, value in faces.items()
                if (face != 'x_hi' and value == BCType.CPML) or (face[0] == 'x' and (
                    value in MIRROR_TYPES or value in (BCType.PERIODIC, BCType.BLOCH)))]

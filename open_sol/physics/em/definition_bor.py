@@ -552,7 +552,7 @@ def _focused_beam_line_messages(vctx, physics_spec, line, values, physics_type, 
     if mesh is None and start > 1e-9 * vctx.domain_size[0]:
         messages.append(('error', f'starts at r = {start:.4g} m: it must start on the axis (x0 = 0), the beam is '
                                   'focused on it'))
-    if mesh is not None and getattr(mesh, 'kind', TENSOR_MESH) == TENSOR_MESH:   # triangles: refused by the grids
+    if mesh is not None and mesh.kind == TENSOR_MESH:   # triangles: refused by the grids
         (r_widths, r_edges, r_first, r_last), (z_widths, z_edges, z_first, z_last) = _window_axes(mesh)
         start_cell = containing_cell(start, r_edges, r_first, r_last)
         end_cell = containing_cell(end, r_edges, r_first, r_last) + 1
@@ -756,7 +756,7 @@ def _create(ctx, physics_spec, settings_values):
     (an optomechanics study solves the em_fdfd_bor no coupling names as a stationary background physics)."""
     solvers = ctx.solvers(physics_spec.name)
     orders = [int(order) for order in settings_values.get('azimuthal_orders') or ()]
-    if getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TRIANGLE_MESH:
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         solver = FEMBORPhysics(ctx.domain, _domain_requirements(settings_values).boundary_config,
                                wavelength=first_solved_wavelength(ctx, settings_values),
                                azimuthal_order=settings_values['azimuthal_order'], azimuthal_orders=orders,

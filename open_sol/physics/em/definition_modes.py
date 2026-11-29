@@ -1,7 +1,7 @@
 """Model definition of 'em_modes' (full-vector cross-section modes: settings, material vocabulary, mode table /
 dispersion features) on definition_common, with its templates and self-tests; definition.register calls register."""
 from ...core import time_estimate as te
-from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import MIRROR_SIGNS
 from ...model.definition_helpers import eigen_factorization, eigen_role, selected_material_sets
@@ -318,8 +318,7 @@ def _validate_shg_overlap(vctx, physics_spec, feature_spec, values):
     issues = []
     settings = vctx.values(EM_MODES.settings, raw_settings(physics_spec))
     if settings is not None:
-        mirrors = [face for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')
-                   if settings.get(f'bc_{face}') in MIRROR_SIGNS]
+        mirrors = [face for face in FACES if settings.get(f'bc_{face}') in MIRROR_SIGNS]
         if mirrors:
             issues.append(Issue('error', path, f"shg_overlap needs the whole cross-section, but {', '.join(mirrors)} "
                                                'is a mirror (the overlap integrand has no single parity); use pec, '
@@ -476,7 +475,7 @@ def _create(ctx, physics_spec, settings_values):
     """ModePhysics (tensor grid) or FEMModePhysics (triangle mesh: its walls from the settings) at the first solved
     wavelength with its dispersive poles and their background permittivity written into eps_r (= eps_zz), eps_xx,
     eps_yy; never finalizes."""
-    if getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TRIANGLE_MESH:
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         solver = FEMModePhysics(ctx.domain, fdfd_domain_requirements(settings_values).boundary_config,
                                 wavelength=first_solved_wavelength(ctx, settings_values),
                                 n_modes=settings_values['n_modes'], mode_index=settings_values['mode_number'],

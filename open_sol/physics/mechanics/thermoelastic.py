@@ -23,7 +23,7 @@ import math
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 
 TABLE_COLUMNS = ('resonance_number', 'frequency', 'q_ted', 'ted_frequency_shift', 'q_other', 'q_total')
 TABLE_UNITS = ('1', 'Hz', '1', '1', '1', '1')
@@ -230,7 +230,7 @@ def thermal_problem(solver) -> ThermalProblem:
                                                        and not getattr(solver, 'azimuthal_order', 0)):
         raise ValueError('thermoelastic damping is not available for Bloch-periodic modes (the heat problem would need '
                          'the same periodic conditions)')
-    kind = getattr(solver.domain, 'grid_kind', TENSOR_MESH)
+    kind = solver.domain.grid_kind
     if kind == TRIANGLE_MESH:
         return _triangle_problem(solver)
     if kind == TETRAHEDRON_MESH:

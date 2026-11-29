@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..core.backend import array_module, sparse_module, to_host
-from ..core.constants import DTYPE, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..core.constants import DTYPE, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.fv_diffusion import BCSide
 from ..core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
                                     combine, host_real_lu_bytes)
@@ -830,7 +830,7 @@ class FEMDiffusionPhysicsBase(FEMDiffusionPhysicsCommon):
 
     def _init_fem(self, domain, order, linear_solver, axisymmetric, label, unknown_name, anchor_text, remedy_text,
                   require_anchors=True) -> None:
-        if getattr(domain, 'grid_kind', TENSOR_MESH) != TRIANGLE_MESH:
+        if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f'{label()}: the finite-element solver needs a triangle mesh (fem.domain.TriangleDomain)')
         self.domain = domain
         self.xp = domain.xp
@@ -885,7 +885,7 @@ def lagrange_entries_per_dof(mesh, order) -> float:
     nodes, edges, elements = int(mesh.n_nodes), int(mesh.n_edges), int(mesh.n_elements)
     if int(order) == 1:
         return (nodes + 2 * edges) / max(nodes, 1)
-    if getattr(mesh, 'kind', '') == TETRAHEDRON_MESH:   # Euler V - E + F - T = 1 when the estimate has no faces
+    if mesh.kind == TETRAHEDRON_MESH:   # Euler V - E + F - T = 1 when the estimate has no faces
         faces = int(getattr(mesh, 'n_faces', 0)) or edges + elements - nodes + 1
         return (nodes + 7 * edges + 12 * faces + 6 * elements) / max(nodes + edges, 1)
     return (nodes + 7 * edges + 12 * elements) / max(nodes + edges, 1)
@@ -1078,7 +1078,7 @@ def fem_solve_host_ops(mesh, order, transient) -> tuple:
     from ..core.time_estimate import HostStream, PythonCalls, Transfer   # lazy: estimates are CPU work of the model
     unknowns, entries = fem_time_system(mesh, order)
     elements = float(mesh.n_elements)
-    kind = TETRAHEDRON_MESH if getattr(mesh, 'kind', '') == TETRAHEDRON_MESH else TRIANGLE_MESH
+    kind = mesh.kind
     local = _LOCAL_DOFS[(kind, int(order))]
     stream = elements * (_SOLVE_ELEMENT_BYTES + _SOLVE_LOCAL_BYTES * local) + _SOLVE_UNKNOWN_BYTES * unknowns
     if transient:   # C/dt u_old: one host CSR product (8 B value + 4 B index per entry, vector read and written)

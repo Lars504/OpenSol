@@ -507,8 +507,8 @@ def resolve_max_iterations(max_iterations, domain) -> int:
     element_longest_axis)."""
     if max_iterations:
         return int(max_iterations)
-    from ..core.constants import FREE_MESH_KINDS, TENSOR_MESH, TRIANGLE_MESH
-    grid_kind = getattr(domain, 'grid_kind', TENSOR_MESH)
+    from ..core.constants import FREE_MESH_KINDS, TRIANGLE_MESH
+    grid_kind = domain.grid_kind
     if grid_kind in FREE_MESH_KINDS:
         sides = ((domain.size_x, domain.size_y) if grid_kind == TRIANGLE_MESH
                  else (domain.size_x, domain.size_y, domain.size_z))

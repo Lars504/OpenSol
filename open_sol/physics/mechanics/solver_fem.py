@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE, FACES, TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import DTYPE, FACES, TRIANGLE_MESH
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.metric import ring_angle
@@ -218,6 +218,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         self.eigen_solve = None          # modal.ModalSolve of the last solve_eigenfrequencies
         self.modal_mass = None           # host CSR consistent mass of that solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
+        self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
         # physics drives (brillouin_drive.BrillouinDrive of brillouin_scattering features, added in every study; only
         # the frequency_response study binds them: bind_physics_drives) and the extra drive columns solved so far
         self.physics_drives = []
@@ -242,7 +243,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         """Register the material arrays, allocate the system and the per-element fields (clears supports, loads and
         probes; axisymmetric: the axis rule on x_lo, u_r = 0 at m = 0, u_z = 0 and u_phi = -u_r at m = 1, all held at
         m >= 2; an elastic PML: the ring's outer side clamped); assembly is deferred."""
-        if getattr(domain, 'grid_kind', TENSOR_MESH) != TRIANGLE_MESH:
+        if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f'{self._label()}: SolidMechanicsFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses SolidMechanicsPhysics')
         self.domain = domain

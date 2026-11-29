@@ -160,7 +160,7 @@ type's vocabulary and refusals are in its help texts and validation.
 
 ## em_fdtd_ez / _hz on triangles / cuDSS: decision (nothing implemented)
 - Decision: tensor Yee only, as em_fdtd_3d (em3d sub file "em_fdtd_3d on tetrahedra / cuDSS"); `grids =
-  ('tensor',)` refuses a 'triangles' mesh. The 2D steppers hide no linear solve worth cuDSS (ports / TFSF are 1D
+  (TENSOR_MESH,)` refuses a 'triangles' mesh. The 2D steppers hide no linear solve worth cuDSS (ports / TFSF are 1D
   tridiagonal lines). 2D DGTD only if a reference case misses its target with the cheaper local fixes (conformal
   PEC / pole weights, subpixel smoothing, graded meshes); 2D FETD rejected (a solve per step): conforming
   frequency-domain answers belong in em_fdfd on triangles.
@@ -549,7 +549,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - Self-tests: selftests_bor_fem (not yet run; tolerances first estimates).
 
 ## Body-of-revolution FDTD (em_fdtd_bor; fdtd_bor, fdtd_bor_ports, solvers/fdtd_bor, definition_fdtd_bor)
-- Yee only (grids ('tensor',)): the leap-frog has no linear solve; conforming answers belong in em_fdfd_bor on triangles.
+- Yee only (`grids = (TENSOR_MESH,)`): the leap-frog has no linear solve; conforming answers belong in em_fdfd_bor on
+  triangles.
 - Scheme (layouts, phasor convention, time step, CPML, poles, driven order sum, lockstep batch): `fdtd_bor` module
   header; ports: `fdtd_bor_ports` header. It steps the em_fdfd_bor curl (`stretched_assembly(...).curl_parts(m)`), so
   DFT phasors solve em_fdfd_bor at omega_tilde exactly: a change of a sample or injection time, or of the point / axis

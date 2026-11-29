@@ -826,7 +826,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
         cudss_factor = eigen_factorization(solvers) in CUDSS_FACTORIZATIONS   # cuDSS guards its device memory
     else:
         cudss_factor = resolved is not None and resolved.values.get('back_end') in CUDSS_BACK_ENDS
-    if mesh is not None and getattr(mesh, 'kind', '') == TRIANGLE_MESH and not cudss_factor:
+    if mesh is not None and mesh.kind == TRIANGLE_MESH and not cudss_factor:
         library = factor_label(host_direct_back_end(solvers, role='eigen' if vctx.study_type in MODAL_STUDIES
                                                     else 'linear'))
         per_component = mesh.n_nodes + (mesh.n_edges if settings_values.get('discretization') == 'quadratic' else 0)
@@ -1346,7 +1346,7 @@ def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields2D plus the window ElasticSystem counted from its allocations, per-solve temporaries by phase (a
     triangle mesh: _fem_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
     context = background_context(context, context.physics_spec)
-    if getattr(mesh, 'kind', TENSOR_MESH) == TRIANGLE_MESH:
+    if mesh.kind == TRIANGLE_MESH:
         return _fem_memory_estimate(settings_values, mesh, context)
     precision = linear_solver_precision(context)
     mixed = linear_solver_mixed(context)   # float64 system, float32 inner CG (system.ElasticSystem._bind_linear_solver)

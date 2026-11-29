@@ -947,7 +947,7 @@ def _focused_beam_messages(vctx, physics_spec, line, settings, polarization, val
     focus_along, focus_normal = focus['xy'.index(along_axis)], focus['xy'.index(normal_axis)]
     sign = 1.0 if values['direction'] == 'positive' else -1.0
     mesh = vctx.mesh
-    tensor = mesh is not None and getattr(mesh, 'kind', TENSOR_MESH) == TENSOR_MESH   # triangles: refused by the grids
+    tensor = mesh is not None and mesh.kind == TENSOR_MESH   # triangles: refused by the grids
     axes = dict(zip('xy', _window_axes(mesh))) if tensor else None
     along_size = size['xy'.index(along_axis)]
     mirror_ends = set()
@@ -1112,7 +1112,7 @@ def focused_beam_lines(vctx, physics_spec, mesh) -> list:
     (hz E_x / E_y from the curl of two total-field cells; BOR E_z on its z edges) and every interpolation between
     neighbouring Yee points are total field, never the upstream row or the interface face (2D hz: the curl across
     it mixes a scattered-field cell)."""
-    tensor = mesh is not None and getattr(mesh, 'kind', TENSOR_MESH) == TENSOR_MESH
+    tensor = mesh is not None and mesh.kind == TENSOR_MESH
     axes = dict(zip('xy', _window_axes(mesh))) if tensor else None
     lines = []
     for feature, feature_type in _focused_beam_features(vctx, physics_spec):
@@ -1155,7 +1155,7 @@ def focused_beam_scan_messages(vctx, physics_spec, feature_spec, mesh, offset=(0
         return []   # reported at the beam
     physics_type = vctx.registry.physics_type(physics_spec.type)
     wavelengths = resolved_solved_wavelengths(vctx, physics_spec, physics_type)
-    tensor_mesh = mesh if mesh is not None and getattr(mesh, 'kind', TENSOR_MESH) == TENSOR_MESH else None
+    tensor_mesh = mesh if mesh is not None and mesh.kind == TENSOR_MESH else None
     messages = []
     for shape, (along_axis, normal_axis, position, span) in _resolved_lines(vctx, feature_spec):
         if polarization is None:   # em_fdfd_bor (lazy: definition_bor imports this module)

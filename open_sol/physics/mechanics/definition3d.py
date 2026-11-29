@@ -642,7 +642,7 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
     with factorization superlu; a MUMPS / PARDISO factor keeps these limits, uncalibrated, named by its library; a cuDSS
     factor guards its own device memory)."""
     mesh = vctx.mesh
-    if mesh is None or getattr(mesh, 'kind', '') != TETRAHEDRON_MESH:
+    if mesh is None or mesh.kind != TETRAHEDRON_MESH:
         return []
     unknowns = _tetrahedra_unknowns(settings_values, mesh, vctx.spec)
     piezoelectric = bool(settings_values.get('piezoelectric'))

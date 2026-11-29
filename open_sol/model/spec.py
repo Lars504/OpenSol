@@ -535,14 +535,6 @@ class ModelSpec:
             names.update(feature.name for feature in physics.features)
         return names
 
-    def unique_name(self, prefix) -> str:
-        """prefix + the smallest integer suffix >= 1 not used by any node."""
-        taken = self.all_names()
-        index = 1
-        while f'{prefix}{index}' in taken:
-            index += 1
-        return f'{prefix}{index}'
-
     # ---- renames / removal ----
     def rename_geometry(self, old, new, registry):
         """Rename a geometry object in entity lists, composites, refinements and typed 'ref' params."""

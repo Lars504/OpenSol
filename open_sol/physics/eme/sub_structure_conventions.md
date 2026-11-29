@@ -40,9 +40,9 @@ vocabulary, studies and refusals are in their help texts and validation, the met
   EpsSensitivity per physics (`EMEBase._sensitivity`) when any adjoint_objective is enabled.
 
 ## Meshes and cuDSS: decision (nothing implemented)
-- em_eme: tensor only (`grids = ('tensor',)`): a 2D section is a 1D line solve, so a triangle mesh has no line to solve
-  on (the analogue would be higher-order 1D lines, not needed while Yee lines match em_fdfd exactly). No cuDSS: lines
-  need no sparse factor, the rest is dense N x N; a dense GPU path might pay only for complete bases with many
+- em_eme: tensor only (`grids = (TENSOR_MESH,)`): a 2D section is a 1D line solve, so a triangle mesh has no line to
+  solve on (the analogue would be higher-order 1D lines, not needed while Yee lines match em_fdfd exactly). No cuDSS:
+  lines need no sparse factor, the rest is dense N x N; a dense GPU path might pay only for complete bases with many
   sections (unmeasured, not planned).
 - em_eme_3d: tensor Domain3D only. Tetrahedra do not fit (no planar cross-section per z layer); the conforming route
   (one shared xy triangle mesh, prism mesh kind, FEM versions of reconstruction / absorption / adjoint / bends / PEC)

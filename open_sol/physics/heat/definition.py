@@ -18,7 +18,7 @@ from ...model.definition_helpers import (
     AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
     antiperiodic_wrap, axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of, cg_solver_issues,
     conducting_fraction, conducts, cross_term_materials, element_order, evaluates_to,
-    face_conflicts, geometry_param, held_object_conflicts, indefinite_cross_term_issue, is_axisymmetric,
+    face_conflicts, geometry_param, held_object_conflicts, held_outline, indefinite_cross_term_issue, is_axisymmetric,
     linear_solver_direct, linear_solver_mixed, linear_solver_multigrid, linear_solver_precision, make_apply_inward_flux, make_point_probe,
     mapped_domain_issues, material_follows_state, merged_materials, mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
     optional_material_param, outline_full_grid, own_mirror_face_conflicts, outline_pieces_of, perimeter_flux_weights, plain_number, point_cells,
@@ -271,7 +271,7 @@ def _apply_temperature(ctx, solver, feature_spec, values, selection):
                 solver.set_surface_condition(handle, BCSide('dirichlet', value=value))
         else:
             mask = ctx.perimeter_mask(selection.objects)
-            solver.add_fixed_temperature(mask, temperature, **_held_outline(solver, selection.objects))
+            solver.add_fixed_temperature(mask, temperature, **held_outline(solver, selection.objects))
 
             def set_objects(value):   # the held set stays: only its values change (cut-cell edges stay located)
                 solver.add_fixed_temperature(mask, value)
@@ -298,12 +298,6 @@ def _validate_temperature(vctx, physics_spec, feature_spec, values):
     return [Issue('error', feature_path(physics_spec, feature_spec),
                   f'a temperature of time t acts on outer faces only, but the selection holds the objects {objects}: '
                   'select outer faces, or use a constant temperature on the objects')]
-
-
-def _held_outline(solver, entities):
-    """{'inside': drawn outline test} with solver_defaults.conformal_boundaries (cut-cell held edges), else {}."""
-    locator = getattr(solver, 'conformal_locator', None)
-    return {} if locator is None else {'inside': locator.inside(entities)}
 
 
 def _apply_convection(ctx, solver, feature_spec, values, selection):
@@ -415,7 +409,7 @@ def _apply_point_heat_source(ctx, solver, feature_spec, values, selection):
 
 def _apply_fixed_temperature_domain(ctx, solver, feature_spec, values, selection):
     solver.add_fixed_temperature(ctx.domain_mask(selection.entities), values['temperature'],
-                                 **_held_outline(solver, selection.entities))
+                                 **held_outline(solver, selection.entities))
     return None
 
 
@@ -925,8 +919,7 @@ def _memory_estimate(settings_values, mesh, context):
     wrap = mesh.domain_map is not None and mesh.domain_map.angle_wrap != 'none'   # phi wrap: 2 more build slots
     cross_term = not context.spec.is_3d and context.material_sets('k_xy')
     if context.spec.is_3d:
-        sides = mesh.npml_sides
-        window_cells = window_cell_count(mesh) * (int(mesh.nz) - sides.get('z_lo', 0) - sides.get('z_hi', 0))
+        window_cells = math.prod(mesh.window_axis_cells)
         system = diffusion_system_estimate(window_cells, precision, transient=transient, dimensions=3, wrap=wrap,
                                            **solver_options)
     else:

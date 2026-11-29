@@ -8,7 +8,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
-from ...core.constants import (FACES, FACES_3D, FACE_LABELS, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH,
+from ...core.constants import (FACES, FACES_3D, FACE_LABELS, FREE_MESH_KINDS, TETRAHEDRON_MESH,
                                TRIANGLE_MESH)
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
@@ -740,7 +740,7 @@ def _counts(settings_values, mesh) -> tuple:
 def _memory_estimate(settings_values, mesh, context):
     """Per-element state; host SuperLU factor (none on cuDSS), pencil copies, vectors and assembly COO (uncalibrated);
     on cuDSS the kept DevicePencil, solution, publish maps and p_b (run items) and the factor outside the pool."""
-    if getattr(mesh, 'kind', TENSOR_MESH) not in _GRIDS:   # refused by validation
+    if mesh.kind not in _GRIDS:   # refused by validation
         return MemoryEstimate()
     order, three_d, dofs, entries = _counts(settings_values, mesh)
     elements = int(mesh.n_elements)
@@ -886,7 +886,7 @@ def _time_estimate(settings_values, mesh, context):
     sweep's back substitutions and basis items; the host work on triangles (_triangle_host_items: build, DevicePencil,
     per-frequency loads, fields, records) and tetrahedra (_tetrahedron_host_items: build, DevicePencil; background
     terms and post-processing not estimated); a modal basis' shift-invert is not estimated."""
-    if getattr(mesh, 'kind', TENSOR_MESH) not in _GRIDS:   # refused by validation
+    if mesh.kind not in _GRIDS:   # refused by validation
         return te.TimeEstimate(not_estimated=('pressure_acoustics on a rectangular-cell mesh',))
     order, three_d, dofs, entries = _counts(settings_values, mesh)
     sweep = frequency_sweep_counts(context)

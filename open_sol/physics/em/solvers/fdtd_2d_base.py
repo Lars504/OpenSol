@@ -77,11 +77,12 @@ def _curl_spacings(cell_dx, cell_dy, cpml, xp, dtype=DTYPE):
     """Run-backend (inv_dx_e, inv_dx_h, inv_dy_e, inv_dy_h) of yee_inverse_spacings in the field `dtype`, CPML kappa
     folded in (cpml None: bulk only); *_e at cell centres, *_h at hi faces (last entry = periodic wrap)."""
     spacings = yee_inverse_spacings(cell_dx, cell_dy)
-    curl_arrays = []
-    for name in ('inv_dx_e', 'inv_dx_h', 'inv_dy_e', 'inv_dy_h'):
-        bulk = getattr(spacings, name).astype(dtype)
-        curl_arrays.append(xp.asarray(bulk, dtype=dtype) if cpml is None else getattr(cpml, f'build_{name}')(bulk))
-    return tuple(curl_arrays)
+    bulk = tuple(array.astype(dtype) for array in (spacings.inv_dx_e, spacings.inv_dx_h, spacings.inv_dy_e,
+                                                    spacings.inv_dy_h))
+    if cpml is None:
+        return tuple(xp.asarray(array, dtype=dtype) for array in bulk)
+    return (cpml.build_inv_dx_e(bulk[0]), cpml.build_inv_dx_h(bulk[1]), cpml.build_inv_dy_e(bulk[2]),
+            cpml.build_inv_dy_h(bulk[3]))
 
 
 class _FieldSet:
