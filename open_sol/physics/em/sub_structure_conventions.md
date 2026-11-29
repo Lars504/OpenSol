@@ -128,7 +128,7 @@ type's vocabulary and refusals are in its help texts and validation.
   adjoint gradient only when computed for that solve, else `eps_sensitivity` raises on the restored snapshot.
 - Monitor results: dft_fields / far_field carry 'quantity' (plots, GUI read it); flux_spectrum 'unit' FDTD 'a.u.'
   (dt-weighted), FDFD 'W/m'; hz dft_fields with freq_index adds 'hz_intensity' (absent from loaded Results). One
-  shared source waveform (coupling drives not counted) adds cw-equivalents (`results._shared_waveform_spectrum`).
+  shared source waveform (coupling drives not counted) adds cw-equivalents (`results.shared_waveform_spectrum`).
 - DFT spectra are dt-weighted (flux ~1e-40): form products in float64 on the host (float32 flushes to 0) and use
   relative thresholds only. Result maps take `viz.visualization.dft_map_edges`, never `viz.common.edges_from_centers`
   (downsampled maps).
@@ -198,10 +198,12 @@ type's vocabulary and refusals are in its help texts and validation.
 ## Harmonic FDTD (em_fdtd_* in a frequency_domain study; harmonic_fdtd.py)
 - Flow: `model.study._run_frequency_domain` docstring. `attach_harmonic` before the first step (after it: ValueError) appends a
   `HarmonicAccumulator` (DFTMonitor, complex64, own `dft_sample_interval`) to `monitors`; all sources share one
-  gaussian / ricker waveform (`_shared_pulse`, validation `definition_harmonic_fdtd`).
-- `normalize` divides once by `results._shared_waveform_spectrum` (S over steps 1..n_step), so phasors follow the FDFD
-  convention (phase 0 = DFT / S); changing the accumulator's sample grid breaks that. Feature monitors keep
-  unnormalised spectra. Renderer fields carry `requires_study` (`schema.FREQUENCY_DOMAIN_STUDY`, also the BOR FDTD's);
+  gaussian / ricker waveform (`shared_pulse`, validation `definition_harmonic_fdtd`). The 2D, em3d and BOR accumulators
+  subclass `HarmonicAccumulatorBase` (normalize once, select, omega; 1 / S with its zero guard and the
+  outside-spectrum warning: `inverse_spectrum`), never a copy.
+- `normalize` divides once by `results.shared_waveform_spectrum` (S over steps 1..n_step; BOR: `shared_spectrum` of
+  solvers/fdtd_bor), so phasors follow the FDFD convention (phase 0 = DFT / S); changing the accumulator's sample grid
+  breaks that. Feature monitors keep unnormalised spectra. Renderer fields carry `requires_study` (`schema.FREQUENCY_DOMAIN_STUDY`, also the BOR FDTD's);
   `harmonic_primary` is the default stored field; `absorbed_power_harmonic` takes the continuous chi at the centres
   (hz per component, unlike the FDFD face mean). A calibrated sheet source is exact at f0 only (elsewhere its
   |eta / cos| mismatch).
@@ -263,7 +265,9 @@ type's vocabulary and refusals are in its help texts and validation.
 - cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` =
   `stretched_cell_areas`; a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change
   keeps the factor as `_cudss_previous` (for its plan; its device memory stays during the next assembly) and
-  refactorises it in place (`previous=`). An adjoint solve on a general LU factorises the transpose
+  refactorises it in place (`previous=`). Kept factors (fdfd_2d, host_fdfd, fdfd_2d_fem) live in a
+  `solvers/kept_factor.KeptFactor` (keep releases an older one first, take_previous hands it on), never a bare
+  attribute; the cuDSS test is `kept_factor.is_cudss`. An adjoint solve on a general LU factorises the transpose
   (`_transposed_solve`: one extra factor outside the pool, not estimated). Triangles: `factorize_host(symmetric=True,
   row_scale=system.equilibration, previous=)`. Automatic = cuDSS on the gpu with nvmath (B1a, solvers sub file); an
   'auto' runtime that cuDSS refuses falls back to SuperLU and fdfd_2d / fdfd_2d_fem / fdfd_bor / fdfd_conical free
@@ -292,9 +296,12 @@ type's vocabulary and refusals are in its help texts and validation.
   axis = the periodic one) and one kept factor, no GMRES recycling. An adjoint solve runs on the kept factor as
   x = D solve(g / D) when D A is complex symmetric (`_adjoint_symmetrizer`, measured once per system); a rejected solve
   marks the system `_REJECTED` (line_block_fallbacks) and, like a non-symmetric adjoint solve, goes to the private
-  `_reference_solver` (role-less 'auto' = host SuperLU). Wavelength batches (`plan_harmonic_frequencies`, `model.solver_hooks.HarmonicFrequencyPlanner`):
-  each wavelength's own `_assemble` must give the identical operator, guarded by `_material_serial` (bumped by every
-  `_mark_system_dirty` but `omega_only`), so any change of the assembled system must go through `_mark_system_dirty`.
+  `_reference_solver` (role-less 'auto' = host SuperLU). Wavelength batches (`plan_harmonic_frequencies`,
+  `model.solver_hooks.HarmonicFrequencyPlanner`; the plan, its stale / upcoming rules and the batch count are
+  `fdfd_line_block.WavelengthBatchPlan`, shared with em_fdfd_bor and em_modes: a batch another consumer of the shared
+  solver invalidated ends the plan): each wavelength's own `_assemble` must give the identical operator, guarded by
+  `_material_serial` (bumped by every `_mark_system_dirty` but `omega_only`), so any change of the assembled system
+  must go through `_mark_system_dirty`.
   Self-tests em_fdfd_line_block, _line_block_wavelengths, em_fdfd_eigenfrequency_line_block.
 - Bloch k != 0: only the wrap entries change. `lower_wrap_factors` = e^{+j k L} per axis: every
   face-to-centre mean across the wrap takes it (`face_mean_at_centres(wrap_factor=)`; q_abs needs none; NF2FF boxes

@@ -3,6 +3,7 @@ face-averaged eps / sigma, Drude / Lorentz poles and PEC masks."""
 import numpy as np
 
 from ....core.constants import DTYPE, EPS0
+from ..placement import PERMITTIVITY_ARRAYS
 from ..yee_grid import face_average, face_pec, face_shares
 from . import fdtd_hz_2d_kernels as _kernels
 from .fdtd_2d_base import _YeeEngine2DBase, _bounding_box, _union_box
@@ -16,7 +17,7 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
     # Direct MaterialGrid writes must target eps_xx / eps_yy (eps_r is not read), followed by materials_changed.
 
     polarization = 'hz'
-    _E_COEFFICIENT_MATERIALS = frozenset({'eps_xx', 'eps_yy', 'sigma_e'})
+    _E_COEFFICIENT_MATERIALS = frozenset({*PERMITTIVITY_ARRAYS['hz'], 'sigma_e'})
     _E_COMPONENTS = frozenset({'ex', 'ey'})
     subpixel_smoothing = None   # physics/em/subpixel_smoothing.SubpixelSmoothing (EMPhysics.set_subpixel_smoothing)
     _conformal_cells = None     # (cell, extra device arrays, launch) of set_conformal_cells, None = off
@@ -453,8 +454,8 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
         self._add_pole_cells(cell_mask)
 
         if set_background:
-            self.materials.assign('eps_xx', cell_mask, drude_pole.eps_inf)
-            self.materials.assign('eps_yy', cell_mask, drude_pole.eps_inf)
+            for array in PERMITTIVITY_ARRAYS['hz']:
+                self.materials.assign(array, cell_mask, drude_pole.eps_inf)
             self._rebuild_e_coefficients()
 
     def add_lorentz(self, lorentz_pole, mask=None, weight=None):

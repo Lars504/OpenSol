@@ -33,7 +33,6 @@ poles on region boxes and the J.E loss accounting (q_accum) of the EM loss proto
 # Backends: every array lives on the Domain's xp (cupy on 'gpu', numpy on 'cpu') and every kernel is
 # a core.kernels twin (kernels3d, the shared 2D pole corrections), so this one code path runs on both.
 import math
-import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -44,6 +43,7 @@ from ...core.grid3d import finest_physical_widths_3d
 from ...core.half_storage import half_bits
 from ...core.metric import yee_radii
 from ...core.monitors import FieldProbe, FieldProbeRows
+from ...core.step_graphs import StepGraphCache
 from ..em.solvers.fdtd_conformal_kernels import sparse_launch
 from ..em.solvers.fdtd_ez_2d_kernels import drude_e_correction, lorentz_e_correction
 from ..em.materials import DrudePole, LorentzPole
@@ -243,11 +243,8 @@ class FDTDEngine3D:
         self._mirror_h_zero, self._mirror_e_zero, self._mirror_e_images = _mirror_rows(domain, config)
         self._e_to_h = DTYPE(1.0)    # e_scale / h_scale and its inverse: the curl factors of the stored fields
         self._h_to_e = DTYPE(1.0)
-        # (phase 'h' / 'e', ids of the replaceable inputs, curl factor) -> [graph or None after its eager run, kept
-        # inputs] (_fixed_block; gpu only); n_step_graphs = captures made
-        self.use_step_graphs = STEP_GRAPHS and xp is not np
-        self._step_graphs = {}
-        self.n_step_graphs = 0
+        # (phase 'h' / 'e', ids of the replaceable inputs, curl factor) -> CUDA graph (_fixed_block; gpu only)
+        self._step_graphs = StepGraphCache(xp, _MAX_STEP_GRAPHS, 'em_fdtd_3d', enabled=STEP_GRAPHS)
         # gpu: the FieldProbes among the monitors (real set), sampled by one launch at the end of the E graph (taken
         # over at their first step; (id, length) of the monitor list last scanned)
         self._probe_rows = None
@@ -614,46 +611,20 @@ class FDTDEngine3D:
                 *self._periodic_ints, self._dt32, self._h_to_e, *e_wrap, *cpml_args['e']))
 
     def _fixed_block(self, key, kept, block):
-        """Run block() (launches with fixed arguments, no sync, no allocation): eagerly on the cpu, on the first step of
-        a key and when capture failed, else replayed from its CUDA graph. key holds the ids of the replaceable inputs
-        (kept alive with the entry, so an id is never reused while its graph lives); fields, CPML psi, index and the
-        1D arrays are rewritten in place, never reassigned (em3d sub file "Engine")."""
-        if not self.use_step_graphs:
-            block()
-            return
-        entry = self._step_graphs.get(key)
-        if entry is None:   # eager run first: loads the kernel modules outside the capture
-            if len(self._step_graphs) >= _MAX_STEP_GRAPHS:
-                self._step_graphs.clear()
-            self._step_graphs[key] = [None, kept]
-            block()
-            return
-        if entry[0] is None:
-            entry[0] = self._capture(block)
-            if entry[0] is None:
-                block()
-                return
-        entry[0].launch(self.xp.cuda.get_current_stream())
+        """Run block() (launches with fixed arguments) through the step-graph cache (core.step_graphs): key holds the
+        ids of the replaceable inputs, kept alive with the entry; fields, CPML psi, index and the 1D arrays are
+        rewritten in place, never reassigned (em3d sub file "Engine")."""
+        self._step_graphs.run(key, kept, block)
 
-    def _capture(self, block):
-        """CUDA graph of block() (None, with a warning and eager steps from now on, when capture fails)."""
-        cp = self.xp
-        stream = cp.cuda.Stream(non_blocking=True)
-        try:
-            with stream:
-                stream.begin_capture()
-                try:
-                    block()
-                finally:
-                    graph = stream.end_capture()
-        except Exception as error:   # capture unsupported here: the same kernels launched one by one
-            self.use_step_graphs = False
-            self._step_graphs.clear()
-            warnings.warn(f'em_fdtd_3d: CUDA graph capture of the step kernels failed ({type(error).__name__}: '
-                          f'{error}); launching them one by one from now on', RuntimeWarning, stacklevel=4)
-            return None
-        self.n_step_graphs += 1
-        return graph
+    @property
+    def use_step_graphs(self) -> bool:
+        """Whether blocks replay as CUDA graphs (gpu, STEP_GRAPHS, no failed capture)."""
+        return self._step_graphs.enabled
+
+    @property
+    def n_step_graphs(self) -> int:
+        """CUDA graph captures made."""
+        return self._step_graphs.n_captured
 
     def _e_views(self, region, fields=None):
         fields = self.fields if fields is None else fields

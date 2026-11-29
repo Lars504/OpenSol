@@ -26,7 +26,7 @@ from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ....solvers.line_block import LineBlockFactorization, LineBlockSolver, RejectedLineBlockSolve
 from ....solvers.sparse_direct import (CUDSS_BACK_ENDS, SparseDirectSolver, host_size_back_end, qr_workspace_bytes,
                                        size_issue)
-from ..fdfd_line_block import LINE_BLOCK_TEXT, MAX_BATCH_WAVELENGTHS, fdfd_block_axis, fdfd_layout
+from ..fdfd_line_block import LINE_BLOCK_TEXT, WavelengthBatchPlan, fdfd_block_axis, fdfd_layout
 from ..fdfd_monitors import HarmonicFluxMonitor, HarmonicNearToFar, HarmonicProbe
 from ..fdfd_ports import HarmonicModeMonitor, ModeSourcePhasor
 from ..fdfd_sources import (ElectricDipolePhasor, FocusedBeamPhasor, MagneticCurrentPhasor, PlaneWavePhasor,
@@ -50,6 +50,7 @@ from ..yee_grid import cell_row, cpml_grading_cell_size, face_average, face_pec,
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
 from .harmonic_shell import COMPONENT_UNITS, HarmonicEMShell
 from .host_fdfd import fell_back_to_superlu
+from .kept_factor import KeptFactor, is_cudss
 
 
 def _window_faces(faces, axis, window, periodic, wrap_factor, xp):
@@ -137,10 +138,9 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self._line_layout = None        # fdfd_line_block.fdfd_layout of the grid (first line-block factorisation)
         self._line_factor = None        # LineBlockFactor of system.operator, _REJECTED or None
         self._line_factor_index = 0     # shift index of system.operator in _line_factor (a wavelength batch holds several)
-        # Wavelength batches (Part II stage 3, plan_harmonic_frequencies): the study's omegas in solve order, the
-        # _material_serial they were planned at, and the kept factorize_operators batch {omega: shift index}.
-        self._planned_omegas = ()
-        self._plan_serial = None
+        # Wavelength batches (Part II stage 3, plan_harmonic_frequencies): the study's plan (fdfd_line_block
+        # WavelengthBatchPlan) and the kept factorize_operators batch {omega: shift index}.
+        self._batch_plan = WavelengthBatchPlan()
         self._material_serial = 0       # bumped by every system change except a new omega
         self._batch_factor = None
         self._batch_omegas = {}
@@ -200,9 +200,9 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self._factored_omega = None
         # cuDSS back ends: the factor of an older system, refactorised in place by the next factorisation (plan reused
         # while the pattern holds); a general LU factor's adjoint solves use a factor of the transpose (lazy, alike)
-        self._cudss_previous = None
+        self._cudss_previous = KeptFactor()
         self._transposed_factorization = None
-        self._transposed_previous = None
+        self._transposed_previous = KeptFactor()
         self._yee_ops = None          # (omega, YeeOperators2D): materials-independent, reused while omega is unchanged
         self._kept_yee = None         # operators.KeptYeeOperators of a Cartesian grid (its kron patterns, first assembly)
         self._face_fields = None      # cached face_fields() of the last solve
@@ -275,9 +275,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
     def plan_harmonic_frequencies(self, omegas):
         """frequency_domain study hook: the omegas [rad/s] solve_harmonic follows, in order; a line_block linear solver
         then factorises up to MAX_BATCH_WAVELENGTHS of them per batch (Part II stage 3); () ends the plan."""
-        self._planned_omegas = tuple(float(omega) for omega in omegas)
-        self._plan_serial = self._material_serial
-        if not self._planned_omegas:
+        if not self._batch_plan.plan(omegas, self._material_serial):
             self._release_batch()
 
     def set_resonance_region(self, region):
@@ -571,10 +569,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             factorization = self._factorization
             if factorization is not None and not (factorization.recyclable and self._factored_omega == self.omega):
                 self._factorization = None
-                if _is_cudss(factorization):   # kept for its plan: the next factorisation refactorises it in place
-                    self._cudss_previous = factorization
-            if self._transposed_factorization is not None:
-                self._transposed_previous, self._transposed_factorization = self._transposed_factorization, None
+                if is_cudss(factorization):   # kept for its plan: the next factorisation refactorises it in place
+                    self._cudss_previous.keep(factorization)
+            self._transposed_previous.keep(self._transposed_factorization)
+            self._transposed_factorization = None
             self._factorization_current = False
             self._drop_line_factor()
             self._reference_factorization = None
@@ -662,21 +660,18 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         from this one when it is planned but not in the kept batch), None: not planned, materials changed since the
         plan, or fewer than two omegas fit (the single-system factor then)."""
         omega = self.system.omega
-        batch = self._batch_factor
-        if batch is not None and (not batch.valid or self._batch_serial != self._material_serial):
-            if not batch.valid and self._line_block.owner is not self:
-                self._planned_omegas = ()   # a physics sharing the solver re-bound it: batches would refactor each omega
+        current = self._batch_serial == self._material_serial
+        if self._batch_plan.stale(self._batch_factor, current, self._line_block, self):
             self._release_batch()
         if self._batch_factor is not None and omega in self._batch_omegas:
             return self._batch_factor, self._batch_omegas[omega]
-        if self._plan_serial != self._material_serial or omega not in self._planned_omegas:
+        upcoming = self._batch_plan.upcoming(omega, self._material_serial)
+        if upcoming is None:
             return None
         self._release_batch()   # before sizing the next batch: its inverses count as used memory
-        upcoming = list(dict.fromkeys(self._planned_omegas[self._planned_omegas.index(omega):]))
         layout = self._line_layout
         host_operator = _host_sparse(self.system.operator)
-        n_batch = min(len(upcoming), MAX_BATCH_WAVELENGTHS,
-                      self._line_block.batch_size(len(upcoming), layout, host_operator.nnz))
+        n_batch = self._batch_plan.batch_count(len(upcoming), self._line_block, layout, host_operator.nnz)
         if n_batch < 2:
             return None
         batch_omegas = upcoming[:n_batch]   # the other omegas assembled here and again at their solve (deterministic)
@@ -795,9 +790,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         if self._factorization is None:
             options = {}
             if self.linear_solver.back_end in CUDSS_BACK_ENDS:   # LDL^T of D A (LU when not symmetric), plan reused
-                options = {'previous': self._cudss_previous, 'symmetric': True,   # K1: checked by the solve below
-                           'symmetrizer': self._symmetrizer(self.system.omega), 'defer_check': True}
-                self._cudss_previous = None
+                options = {'previous': self._cudss_previous.take_previous(),   # K1: checked by the solve below
+                           'symmetric': True, 'symmetrizer': self._symmetrizer(self.system.omega), 'defer_check': True}
             elif self.linear_solver.back_end in HOST_DIRECT_BACK_ENDS:   # host LDL^T of D A (LU when not symmetric):
                 self._release_kept_cudss()   # recyclable and transposes natively, like SuperLU
                 options = {'symmetric': True, 'symmetrizer': self._symmetrizer(self.system.omega)}
@@ -810,7 +804,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             self._factored_omega = self.system.omega
             self._factorization_current = True
         try:
-            if transpose and _is_cudss(self._factorization) and not self._factorization.symmetric:
+            if transpose and is_cudss(self._factorization) and not self._factorization.symmetric:
                 return self._transposed_solve(flat_rhs)
             return self._factorization.solve(flat_rhs, transpose=transpose)
         except CudssAccuracyError as error:   # a refreshed factor's deferred check missed at this, its first solve
@@ -823,7 +817,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         """Release every cuDSS factor of this physics (driven, transposed, kept for a plan) after an 'auto' fall_back."""
         for name in ('_factorization', '_transposed_factorization'):
             factorization = getattr(self, name)
-            if _is_cudss(factorization):
+            if is_cudss(factorization):
                 factorization.release()   # idempotent: a failed deferred check released it already
                 setattr(self, name, None)
         self._factorization_current = False
@@ -831,17 +825,14 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
 
     def _release_kept_cudss(self):
         """Release the cuDSS factors kept only for their plan (_cudss_previous, _transposed_previous)."""
-        for name in ('_cudss_previous', '_transposed_previous'):
-            factorization = getattr(self, name)
-            if factorization is not None:
-                factorization.release()
-                setattr(self, name, None)
+        self._cudss_previous.release()
+        self._transposed_previous.release()
 
     def _transposed_solve(self, flat_rhs):
         """x of system.operator^T x = flat_rhs by a cuDSS LU of the transpose (the adjoint solve when the driven factor
         is a general LU: Bloch phase, hz eps_xy couplings), factorised on first use per system, plan reused."""
         if self._transposed_factorization is None:
-            previous, self._transposed_previous = self._transposed_previous, None
+            previous = self._transposed_previous.take_previous()
             self._transposed_factorization = self.linear_solver.factorize(
                 self.system.operator.T.tocsr(), *self._grid_shape_and_periodicity(), previous=previous,
                 defer_check=True)   # K1: solved inside _solve_linear's catch
@@ -1604,11 +1595,6 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
 def _host_sparse(operator):
     """Host scipy copy of a cupyx sparse matrix; a scipy matrix (cpu backend) itself."""
     return operator if isinstance(operator.data, np.ndarray) else operator.get()
-
-
-def _is_cudss(factorization) -> bool:
-    """Whether a driven factor is a cudss_factor.CudssFactorization (both precisions: back_end 'cudss')."""
-    return getattr(factorization, 'back_end', None) == 'cudss'
 
 
 def _outer_wall_rows(boundary_config, polarization):

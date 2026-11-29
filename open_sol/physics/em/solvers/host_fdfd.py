@@ -18,15 +18,11 @@ from ..harmonic import write_float32
 from ..materials import DrudePole, LorentzPole, material_solution_state, restore_material_solution
 from ..placement import window_cell
 from .fdtd_2d_base import add_pec_cells, record_dispersive_region
+from .kept_factor import KeptFactor, is_cudss
 
 SUPERLU_TEXT = 'host SuperLU'
 # MaterialGrid arrays the assembly reads (a change re-reads the materials)
 SYSTEM_MATERIALS = frozenset({'eps_r', 'eps_xx', 'eps_yy', 'sigma_e', 'mu_r', 'sigma_m'})
-
-
-def is_cudss(factorization) -> bool:
-    """Whether a factor is a cudss_factor.CudssFactorization (both precisions: back_end 'cudss')."""
-    return getattr(factorization, 'back_end', None) == 'cudss'
 
 
 def fell_back_to_superlu(linear_solver, error, n_unknowns) -> bool:
@@ -104,7 +100,7 @@ class HostFDFDBase:
         self.n_solves = 0
         self._factorization = None
         self._factorization_current = False
-        self._cudss_previous = None
+        self._cudss_previous = KeptFactor()
         self._system_dirty = True
         self._solution_dirty = True
         shape = (domain.grid.nx, domain.grid.ny)
@@ -241,17 +237,12 @@ class HostFDFDBase:
 
     def _release_kept_cudss(self):
         """Release the cuDSS factor kept only for its plan."""
-        if self._cudss_previous is not None:
-            self._cudss_previous.release()
-            self._cudss_previous = None
+        self._cudss_previous.release()
 
     def _keep_cudss_plan(self, factorization):
         """Keep a cuDSS factor no longer solved with as _cudss_previous (an older kept one released); others: no-op."""
-        if not is_cudss(factorization) or factorization is self._cudss_previous:
-            return
-        if self._cudss_previous is not None:
-            self._cudss_previous.release()
-        self._cudss_previous = factorization
+        if is_cudss(factorization):
+            self._cudss_previous.keep(factorization)
 
     def _retire_factorization(self):
         """Drop the driven factor; a cuDSS one stays as _cudss_previous for its plan."""
@@ -274,7 +265,7 @@ class HostFDFDBase:
         host_factor_bytes (None on cuDSS) and last_factor_seconds."""
         linear = self.linear_solver
         if self._linear_symmetric_options:
-            previous, self._cudss_previous = self._cudss_previous, None
+            previous = self._cudss_previous.take_previous()
             if not self._linear_on_cudss and previous is not None:   # host back end: no cuDSS plan to refactorise
                 previous.release()
                 previous = None

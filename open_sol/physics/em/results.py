@@ -12,7 +12,7 @@ from .placement import line_mirror_factor
 from .sources import _carrier_angular_frequency
 
 __all__ = ['probe_result', 'flux_result', 'dft_result', 'far_field_result', 'mode_source_result',
-           'mode_power_series', 'mode_monitor_result']
+           'mode_power_series', 'mode_monitor_result', 'shared_waveform_spectrum']
 
 # 'quantity' of the DFT 'intensity' and of the far-field 'power' per monitor polarisation.
 _DFT_QUANTITY = {'ez': 'abs(E_z)^2', 'hz': 'abs(E_x)^2 + abs(E_y)^2'}
@@ -90,7 +90,7 @@ def common_waveform(sources):
     return first
 
 
-def _shared_waveform_spectrum(physics, frequency, sample_interval):
+def shared_waveform_spectrum(physics, frequency, sample_interval):
     """_normalizing_spectrum of the one waveform (type and parameters) every source of `physics` shares, else None
     (no physics, no source or mixed waveforms; coupling slot drives are not counted)."""
     sources = [] if physics is None else list(physics.sources)
@@ -115,7 +115,7 @@ def flux_result(monitor, physics=None) -> dict:
                                                                    monitor.axis, monitor.span)
     result = {'kind': 'flux_spectrum', 'frequency': frequency, 'wavelength': wavelength,
               'power': mirror_factor * monitor.flux(), 'unit': 'a.u.', 'mirror_factor': mirror_factor}
-    shared = _shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
+    shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
     if shared is not None:
         # flux = Re(E H*) of DFT spectra = 2 |S|^2 x the cw-phasor flux 1/2 Re(E H*).
         result['power_per_cw'] = _per_cw(result['power'], *shared, factor=2.0)
@@ -141,7 +141,7 @@ def dft_result(monitor, domain, freq_index=None, physics=None) -> dict:
         'downsample': int(monitor.downsample),
         'quantity': _DFT_QUANTITY[monitor.polarization],
     }
-    shared = _shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
+    shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
     if shared is not None:
         result['intensity_per_cw_factor'] = _per_cw(np.ones_like(frequency), *shared)
     if freq_index is not None:
@@ -219,7 +219,7 @@ def mode_monitor_result(monitor, physics) -> dict:
         spectrum, valid = _normalizing_spectrum(source, physics, frequency, sample_interval)
         incident = np.where(valid, np.sqrt(source.power) * spectrum, 1.0)
     series, series_units = mode_power_series(dict(zip(_DIRECTIONS, monitor.amplitudes())), 2.0, 'a.u.',
-                                             shared=_shared_waveform_spectrum(physics, frequency, sample_interval),
+                                             shared=shared_waveform_spectrum(physics, frequency, sample_interval),
                                              incident=incident, valid=valid)
     n_eff = monitor.n_eff()
     return {'kind': 'xy', 'x': wavelength, 'x_label': 'Wavelength', 'x_unit': 'm', 'y_label': 'Mode power',

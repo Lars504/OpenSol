@@ -26,7 +26,7 @@ from ...core.constants import C0, DTYPE, EPS0, MU0
 from ..em.boundaries import BCType
 from ..em.cross_section_modes import CrossSectionMaterials, mode_overlap, solve_cross_section_modes
 from ..em.mode_ports import _quadrature_warnings
-from ..em.results import _normalizing_spectrum, _per_cw, _shared_waveform_spectrum
+from ..em.results import _normalizing_spectrum, _per_cw, shared_waveform_spectrum
 from .boundaries3d import AXES
 from .monitors3d import PlaneFlux3D
 
@@ -553,7 +553,7 @@ def mode_monitor_result_3d(monitor, physics) -> dict:
     amplitudes = dict(zip(MODE_DIRECTIONS, monitor.amplitudes()))
     series = {f'power_{direction}': factors * np.abs(amplitude) ** 2 for direction, amplitude in amplitudes.items()}
     series_units = dict.fromkeys(series, 'a.u.')
-    shared = _shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
+    shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
     if shared is not None:
         for direction in MODE_DIRECTIONS:
             series[f'power_per_cw_{direction}'] = _per_cw(series[f'power_{direction}'], *shared, factor=2.0)

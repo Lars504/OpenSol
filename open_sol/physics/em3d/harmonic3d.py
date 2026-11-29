@@ -1,17 +1,14 @@
 """Harmonic FDTD (A4a) of em_fdtd_3d: running DFT of E_x, E_y, E_z over the physical window at the frequency_domain
 study wavelengths (complex64, 24 B per window cell and wavelength), normalised by the shared source spectrum."""
-import math
-
 import numpy as np
 from ...core.backend import array_module_of, cp
 
-from ...core.constants import C0, DTYPE, EPS0, MU0
+from ...core.constants import DTYPE, EPS0, MU0
 from ...core.kernels import axis_first_reduce, twin
-from ..em.harmonic_fdtd import _shared_pulse
+from ..em.harmonic_fdtd import HarmonicAccumulatorBase, shared_pulse, spectrum_normalization
 from ..em.yee_grid import lower_face_partner
 from ..em.monitors import (_IMAG_KERNELS, _REAL_KERNELS, _check_frequencies, _dft_phase, _field_sets,
                            dft_sample_interval)
-from ..em.results import _shared_waveform_spectrum
 
 _CONSTANTS = f'#define EPS0_SI {float(EPS0)!r}\n#define MU0_SI {float(MU0)!r}\n'
 
@@ -35,7 +32,7 @@ _FIELD_ENERGY_3D = twin('em3d.harmonic_energy', cp.ReductionKernel(
 COMPONENTS = ('ex', 'ey', 'ez')
 
 
-class HarmonicAccumulator3D:
+class HarmonicAccumulator3D(HarmonicAccumulatorBase):
     """Window DFT of the three E components at their native faces; phasor(c) averages them to the cell centres."""
 
     def __init__(self, physics, frequencies):
@@ -43,7 +40,7 @@ class HarmonicAccumulator3D:
         if engine.n_step != 0:
             raise ValueError(f'attach_harmonic needs an FDTD physics that has not stepped yet (n_step = '
                              f'{engine.n_step}): S(omega) is summed from the first step')
-        self.source_end = float(_shared_pulse(physics).duration)
+        self.source_end = float(shared_pulse(physics).duration)
         self.window = physics.domain.physical_window()
         self.frequencies = _check_frequencies(frequencies)
         self.dt = float(engine.dt)
@@ -97,36 +94,13 @@ class HarmonicAccumulator3D:
             energy = term if energy is None else energy + term
         return energy
 
-    def normalize(self, physics):
-        """Divide by S(omega) of the shared waveform once -> warnings for wavelengths outside the pulse spectrum."""
-        if self.normalized:
-            return []
-        shared = _shared_waveform_spectrum(physics, self.frequencies, self.sample_interval)
-        if shared is None:
-            _shared_pulse(physics)
-            raise ValueError('harmonic FDTD: no shared source waveform to normalise by')
-        spectrum, valid = shared
-        inverse = np.zeros(spectrum.shape, dtype=np.complex128)
-        np.divide(1.0, spectrum, out=inverse, where=spectrum != 0.0)
+    def _inverse_spectrum(self, physics):
+        return spectrum_normalization(physics, self.frequencies, self.sample_interval)
+
+    def _scale_spectra(self, inverse) -> None:
         scale = self.xp.asarray(inverse.astype(np.complex64))[:, None, None, None]
         for spectra in self.spectra.values():
             spectra *= scale
-        self.normalized = True
-        if bool(np.all(valid)):
-            return []
-        outside = C0 / self.frequencies[~valid]
-        return [f"physics '{physics.name}': {outside.size} study wavelength(s) between {outside.min():.4g} and "
-                f'{outside.max():.4g} m lie outside the source pulse spectrum, so their harmonic fields are noise']
-
-    def select(self, index):
-        index = int(index)
-        if not 0 <= index < self.frequencies.size:
-            raise IndexError(f'harmonic frequency index {index} out of range for {self.frequencies.size} wavelengths')
-        self.index = index
-
-    @property
-    def omega(self) -> float:
-        return 2.0 * math.pi * float(self.frequencies[self.index])
 
     def phasor(self, component, cut=None):
         """complex64 normalised phasor of 'ex' / 'ey' / 'ez' at the cell centres (mean of the cell's two faces;

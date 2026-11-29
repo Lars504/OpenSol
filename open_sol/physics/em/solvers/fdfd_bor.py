@@ -17,7 +17,7 @@ from ..body_of_revolution import (BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, B
                                   yee_fields)
 from ..bor_line_block import bor_layout, driven_factorization, order_factorizations, wavelength_factorizations
 from ..boundaries import BCType, solver_boundary_config
-from ..fdfd_line_block import MAX_BATCH_WAVELENGTHS
+from ..fdfd_line_block import WavelengthBatchPlan
 from ....solvers.line_block import LineBlockFactorization, LineBlockSolver, RejectedLineBlockSolve
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS
@@ -31,7 +31,8 @@ from ..materials import register_em_arrays
 from ..placement import box_cells, flux_line_cells, port_cells, window_cell
 from ..renderer_bor import BORRenderer
 from ..yee_grid import cpml_grading_cell_size
-from .host_fdfd import HostFDFDBase, direct_text, is_cudss
+from .host_fdfd import HostFDFDBase, direct_text
+from .kept_factor import is_cudss
 
 BOR_POLARIZATION = 'bor'          # no in-plane polarisation (sheet placement helpers refuse it)
 BOR_MATERIAL_SCHEMA_KEY = 'modes'   # EM_MATERIAL_SCHEMAS key: eps_r (E_phi), eps_xx (E_r), eps_yy (E_z), mu_r, sigmas
@@ -161,10 +162,9 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
         self.port_mode_solves = (None, {})
         self.last_linear_text = None   # 'host SuperLU' / 'line-block' of the last driven solve
         self._line_factor = None      # line_block.LineBlockFactorization of system, 'rejected', or None
-        # Wavelength batches: the planned omegas in solve order, the _material_serial they were planned at, and the
-        # kept batch {omega: LineBlockFactorization} with its (material serial, azimuthal order)
-        self._planned_omegas = ()
-        self._plan_serial = None
+        # Wavelength batches: the study's plan (fdfd_line_block.WavelengthBatchPlan) and the kept batch
+        # {omega: LineBlockFactorization} with its (material serial, azimuthal order)
+        self._batch_plan = WavelengthBatchPlan()
         self._material_serial = 0     # bumped by every assembly change except a new omega
         self._batch = {}
         self._batch_key = None
@@ -226,9 +226,7 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
     def plan_harmonic_frequencies(self, omegas):
         """frequency_domain study hook: the omegas [rad/s] solve_harmonic follows, in order; a line_block shifted solver
         then factorises up to MAX_BATCH_WAVELENGTHS of them per batch (single-order driven solves); () ends the plan."""
-        self._planned_omegas = tuple(float(omega) for omega in omegas)
-        self._plan_serial = self._material_serial
-        if not self._planned_omegas:
+        if not self._batch_plan.plan(omegas, self._material_serial):
             self._release_batch()
 
     def solve_eigenfrequencies(self, n_resonances):
@@ -384,21 +382,18 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
         system.omega when it is planned but not in the kept batch), None: not planned, materials changed since the plan,
         or fewer than two omegas fit (the single-system factor then)."""
         omega = system.omega
-        if self._batch:
-            entry = next(iter(self._batch.values()))
-            if not entry.valid or self._batch_key != (self._material_serial, system.azimuthal_order):
-                if not entry.valid and self._line_block.owner is not self:
-                    self._planned_omegas = ()   # another user re-bound the shared solver: batches would refactor
-                self._release_batch()
+        entry = next(iter(self._batch.values()), None)
+        if self._batch_plan.stale(entry, self._batch_key == (self._material_serial, system.azimuthal_order),
+                            self._line_block, self):
+            self._release_batch()
         if omega in self._batch:
             return self._batch[omega]
-        if self._plan_serial != self._material_serial or omega not in self._planned_omegas:
+        upcoming = self._batch_plan.upcoming(omega, self._material_serial)
+        if upcoming is None:
             return None
         self._release_batch()   # before sizing the next batch: its inverses count as used memory
-        upcoming = list(dict.fromkeys(self._planned_omegas[self._planned_omegas.index(omega):]))
         layout = bor_layout(system.shape, system.unknown_index)
-        n_batch = min(len(upcoming), MAX_BATCH_WAVELENGTHS,
-                      self._line_block.batch_size(len(upcoming), layout, system.operator.nnz))
+        n_batch = self._batch_plan.batch_count(len(upcoming), self._line_block, layout, system.operator.nnz)
         if n_batch < 2:
             return None
         systems, assemblies = [system], {}

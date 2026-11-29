@@ -4,7 +4,6 @@ thermoelastic slot and the piezoelectric electric-field slots (the stress of a c
 charge and the stiffened time step). Arrays live on the Domain's backend (`domain.xp`): every kernel is a core.kernels
 twin, so the gpu and cpu backends share one code path (half_storage: gpu only)."""
 import math
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -13,6 +12,7 @@ from ...core.backend import check_backend_array, cp, host_copy, to_host, write_h
 
 from ...core.constants import DTYPE, EPS0, FACES
 from ...core.solver_base import PhysicsSolver
+from ...core.step_graphs import StepGraphCache
 from . import kernels as _kernels
 from .axisymmetric import density_shares, kernel_rows, radial_stability_factor
 from .cpml import AcousticAxisLayers, psi_array
@@ -242,10 +242,8 @@ class AcousticPhysics(PhysicsSolver):
         self._no_keep = xp.ones(1, dtype=DTYPE)
         self._no_thermal = (self._no_keep, self._no_keep, DTYPE(0.0))   # stress kernel tail without a heating slot
         self._launch_cache = None                    # (dt, _StepLaunches) of the per-step launches
-        # (ids of a run of fixed launches) -> [CUDA graph or None after its eager run, the launches] (_run_fixed; gpu)
-        self.use_step_graphs = STEP_GRAPHS and xp is not np
-        self._step_graphs = {}
-        self.n_step_graphs = 0                       # graph captures made
+        # (ids of a run of fixed launches, repeats) -> CUDA graph, the launches kept (_run_fixed; gpu only)
+        self._step_graphs = StepGraphCache(xp, _MAX_STEP_GRAPHS, 'elastic_waves', enabled=STEP_GRAPHS)
         # pulse tables (gpu): (key, {id(source): fixed launches, None = eager}, any launches) for the clock
         # _table_clock = (n_step, t) of the next step they expect; the device step counter they read (= n_step)
         self._pulse_tables_on = self.use_step_graphs
@@ -569,54 +567,32 @@ class AcousticPhysics(PhysicsSolver):
 
     def _run_fixed(self, launches, repeats=1):
         """Launch the persistent (kernel, grid, block, args) tuples in order, `repeats` times over (advance_ticks'
-        multi-step blocks): eagerly on the cpu, at the first use of their run (loads the kernels outside a capture) and
-        when capture failed, else replayed from a CUDA graph keyed by the tuples' ids and repeats (the entry keeps them
-        alive; their arrays are rewritten in place, never reassigned)."""
+        multi-step blocks), through the step-graph cache (core.step_graphs): eager on the cpu, at the first use of
+        their run and when capture failed, else replayed from a CUDA graph keyed by the tuples' ids and repeats (the
+        entry keeps them alive; their arrays are rewritten in place, never reassigned)."""
         if not launches:
             return
-        if not self.use_step_graphs:
-            for _ in range(repeats):
-                for kernel, grid, block, args in launches:
-                    kernel(grid, block, args)
-            return
-        key = (tuple(map(id, launches)), repeats)
-        entry = self._step_graphs.get(key)
-        if entry is None or entry[0] is None:
-            if entry is None:
-                if len(self._step_graphs) >= _MAX_STEP_GRAPHS:
-                    self._step_graphs.clear()
-                self._step_graphs[key] = [None, tuple(launches)]
-            else:
-                entry[0] = self._capture(launches, repeats)
-            if entry is None or entry[0] is None:
-                for _ in range(repeats):
-                    for kernel, grid, block, args in launches:
-                        kernel(grid, block, args)
-                return
-        entry[0].launch(self.xp.cuda.get_current_stream())
 
-    def _capture(self, launches, repeats=1):
-        """CUDA graph of the launches repeated (None, with a warning and eager launches from now on, when capture
-        fails)."""
-        cupy = self.xp
-        stream = cupy.cuda.Stream(non_blocking=True)
-        try:
-            with stream:
-                stream.begin_capture()
-                try:
-                    for _ in range(repeats):
-                        for kernel, grid, block, args in launches:
-                            kernel(grid, block, args)
-                finally:
-                    graph = stream.end_capture()
-        except Exception as error:   # capture unsupported here: the same kernels launched one by one
-            self.use_step_graphs = False
-            self._step_graphs.clear()
-            warnings.warn(f'elastic_waves: CUDA graph capture of the step kernels failed ({type(error).__name__}: '
-                          f'{error}); launching them one by one from now on', RuntimeWarning, stacklevel=4)
-            return None
-        self.n_step_graphs += 1
-        return graph
+        def block():
+            for _ in range(repeats):
+                for kernel, grid, threads, args in launches:
+                    kernel(grid, threads, args)
+
+        graphs = self._step_graphs
+        if not graphs.enabled:
+            block()
+            return
+        graphs.run((tuple(map(id, launches)), repeats), tuple(launches), block)
+
+    @property
+    def use_step_graphs(self) -> bool:
+        """Whether fixed launch runs replay as CUDA graphs (gpu, STEP_GRAPHS, no failed capture)."""
+        return self._step_graphs.enabled
+
+    @property
+    def n_step_graphs(self) -> int:
+        """CUDA graph captures made."""
+        return self._step_graphs.n_captured
 
     def _launch_arguments(self, dt):
         """_StepLaunches for step dt, built once per (dt, configuration): every array in them is persistent (rewritten

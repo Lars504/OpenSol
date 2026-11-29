@@ -1,6 +1,6 @@
 """Harmonic FDTD (A4a): a window-sized running DFT of an EMPhysics at the frequency_domain study wavelengths, divided
 by the shared source spectrum S(omega) into phasors of the FDFD convention, plus the window field energy that ends the pulse."""
-# Normalisation: H(omega) = DFT(omega) / S(omega), S = results._shared_waveform_spectrum (the sampled waveform on the
+# Normalisation: H(omega) = DFT(omega) / S(omega), S = results.shared_waveform_spectrum (the sampled waveform on the
 # accumulator's DFT grid). Dividing by the spectrum of the real time signal removes the sin carrier, so H is the
 # response to a unit real phasor at phase 0: the FDFD phasor of the same source up to numerical dispersion (FDTD
 # omega_tilde vs FDFD omega, < 1 % at 25 cells per wavelength; harmonic.py header for the source sign).
@@ -14,9 +14,10 @@ from ...core.constants import C0, DTYPE, EPS0, MU0
 from ...core.sources import GaussianPulse, RickerWavelet
 from .harmonic import absorbed_power_ez, cell_permittivity
 from .monitors import DFTMonitor, dft_sample_interval
-from .results import _shared_waveform_spectrum, common_waveform
+from .results import common_waveform, shared_waveform_spectrum
 
-__all__ = ['HarmonicAccumulator']
+__all__ = ['HarmonicAccumulator', 'HarmonicAccumulatorBase', 'shared_pulse', 'spectrum_normalization',
+           'inverse_spectrum']
 
 _CONSTANTS = f'#define EPS0_SI {float(EPS0)!r}\n#define MU0_SI {float(MU0)!r}\n'
 
@@ -54,7 +55,7 @@ _FIELD_ENERGY_HZ = twin('em.harmonic_fdtd_energy_hz', cp.ReductionKernel(
 _SPECTRA = {'ez': ('ez',), 'hz': ('hz', 'ex', 'ey')}   # DFTMonitor spectra per polarisation (E at the cell centres)
 
 
-def _shared_pulse(physics):
+def shared_pulse(physics):
     """The one gaussian / ricker waveform every source of `physics` shares; ValueError otherwise (cw never decays)."""
     label = f"physics '{getattr(physics, 'name', 'em')}'"
     sources = list(physics.sources)
@@ -70,7 +71,70 @@ def _shared_pulse(physics):
     return first
 
 
-class HarmonicAccumulator:
+def spectrum_normalization(physics, frequencies, sample_interval):
+    """(inverse, warnings) of S(omega) = results.shared_waveform_spectrum on the DFT grid of `sample_interval`
+    (inverse_spectrum); ValueError without one shared gaussian / ricker waveform."""
+    return inverse_spectrum(physics, frequencies, shared_waveform_spectrum(physics, frequencies, sample_interval))
+
+
+def inverse_spectrum(physics, frequencies, shared):
+    """(complex128 1 / S(omega), 0 where S = 0; warnings for the frequencies outside the pulse spectrum) of
+    shared = (S, valid mask) of the shared waveform at `frequencies` [Hz]; shared None raises (shared_pulse gives the
+    reason)."""
+    if shared is None:
+        shared_pulse(physics)   # raises with the reason
+        raise ValueError('harmonic FDTD: no shared source waveform to normalise by')
+    spectrum, valid = shared
+    inverse = np.zeros(np.shape(spectrum), dtype=np.complex128)
+    np.divide(1.0, spectrum, out=inverse, where=spectrum != 0.0)
+    if bool(np.all(valid)):
+        return inverse, []
+    outside = C0 / np.asarray(frequencies, dtype=np.float64)[~valid]
+    return inverse, [f"physics '{getattr(physics, 'name', 'em')}': {outside.size} study wavelength(s) between "
+                     f'{outside.min():.4g} and {outside.max():.4g} m lie outside the source pulse spectrum (|S|^2 '
+                     'below 1e-6 of its carrier value), so their harmonic fields are noise; move the source '
+                     'wavelength / bandwidth over the study range']
+
+
+class HarmonicAccumulatorBase:
+    """Shared part of the frequency_domain accumulators (2D HarmonicAccumulator, em3d HarmonicAccumulator3D, BOR
+    BORHarmonic): frequencies [Hz] float64 in study order, the selected index, normalize() once. A subclass sets
+    frequencies / source_end in its __init__ and fills _inverse_spectrum (-> inverse_spectrum's pair) and
+    _scale_spectra (multiply every spectrum by the complex128 inverse in place)."""
+    frequencies = None
+    normalized = False
+    index = 0
+
+    def _inverse_spectrum(self, physics):
+        raise NotImplementedError
+
+    def _scale_spectra(self, inverse) -> None:
+        raise NotImplementedError
+
+    def normalize(self, physics):
+        """Divide every spectrum by S(omega) of the shared waveform (once) -> warnings for frequencies where |S|^2 is
+        below 1e-6 of its carrier value (outside the pulse spectrum: noise there)."""
+        if self.normalized:
+            return []
+        inverse, warnings = self._inverse_spectrum(physics)
+        self._scale_spectra(inverse)
+        self.normalized = True
+        return warnings
+
+    def select(self, index):
+        """Show study frequency `index` (0-based, study order)."""
+        index = int(index)
+        if not 0 <= index < self.frequencies.size:
+            raise IndexError(f'harmonic frequency index {index} out of range for {self.frequencies.size} wavelengths')
+        self.index = index
+
+    @property
+    def omega(self) -> float:
+        """Angular frequency [rad/s] of the selected study wavelength."""
+        return 2.0 * math.pi * float(self.frequencies[self.index])
+
+
+class HarmonicAccumulator(HarmonicAccumulatorBase):
     """Running DFT (DFTMonitor) over the physical window of an EMPhysics at the study frequencies; normalize() turns it
     into unit-phasor responses once, select(index) picks the frequency the renderer shows."""
 
@@ -80,7 +144,7 @@ class HarmonicAccumulator:
             raise ValueError(f'attach_harmonic needs an FDTD physics that has not stepped yet (n_step = '
                              f'{engine.n_step}): S(omega) is summed from the first step')
         self.polarization = physics.polarization
-        self.source_end = float(_shared_pulse(physics).duration)   # [s] 2 t0 of the shared pulse
+        self.source_end = float(shared_pulse(physics).duration)   # [s] 2 t0 of the shared pulse
         window_x, window_y = physics.domain.physical_window()
         self.window = (window_x, window_y)
         config = physics.boundary_config
@@ -116,42 +180,14 @@ class HarmonicAccumulator:
             energy = set_energy if energy is None else energy + set_energy
         return energy
 
-    def normalize(self, physics):
-        """Divide every spectrum by S(omega) of the shared waveform (once) -> warnings for frequencies where |S|^2 is
-        below 1e-6 of its carrier value (outside the pulse spectrum: noise there)."""
-        if self.normalized:
-            return []
-        shared = _shared_waveform_spectrum(physics, self.frequencies, self.monitor.sample_interval)
-        if shared is None:
-            _shared_pulse(physics)   # raises with the reason
-            raise ValueError('harmonic FDTD: no shared source waveform to normalise by')
-        spectrum, valid = shared
-        inverse = np.zeros(spectrum.shape, dtype=np.complex128)
-        np.divide(1.0, spectrum, out=inverse, where=spectrum != 0.0)
+    def _inverse_spectrum(self, physics):
+        return spectrum_normalization(physics, self.frequencies, self.monitor.sample_interval)
+
+    def _scale_spectra(self, inverse) -> None:
         scale = self._xp.asarray(inverse.astype(np.complex64))[:, None, None]
         for component in _SPECTRA[self.polarization]:
             spectra = getattr(self.monitor, f'{component}_dft')
             spectra *= scale   # in place: complex64 (n_freqs, mx, my)
-        self.normalized = True
-        if bool(np.all(valid)):
-            return []
-        outside = C0 / self.frequencies[~valid]
-        return [f"physics '{getattr(physics, 'name', 'em')}': {outside.size} study wavelength(s) between "
-                f'{outside.min():.4g} and {outside.max():.4g} m lie outside the source pulse spectrum (|S|^2 below '
-                '1e-6 of its carrier value), so their harmonic fields are noise; move the source wavelength / '
-                'bandwidth over the study range']
-
-    def select(self, index):
-        """Show study frequency `index` (0-based, study order)."""
-        index = int(index)
-        if not 0 <= index < self.frequencies.size:
-            raise IndexError(f'harmonic frequency index {index} out of range for {self.frequencies.size} wavelengths')
-        self.index = index
-
-    @property
-    def omega(self) -> float:
-        """Angular frequency [rad/s] of the selected study wavelength."""
-        return 2.0 * math.pi * float(self.frequencies[self.index])
 
     def phasor(self, component):
         """complex64 (mx, my) device view of the normalised phasor 'ez' | 'hz' | 'ex' | 'ey' (E at the cell centres)

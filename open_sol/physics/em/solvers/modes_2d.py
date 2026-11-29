@@ -20,7 +20,7 @@ from ..cross_section_modes import (BEND_MODELS, GROUP_RELATIVE_STEP, LINE_BLOCK_
                                    mode_group_indices, mode_overlap, mode_point_materials,
                                    nonreciprocal_shift, prepare_cross_section_modes, size_issue_for,
                                    solve_prepared_modes)
-from ..fdfd_line_block import MAX_BATCH_WAVELENGTHS
+from ..fdfd_line_block import WavelengthBatchPlan
 from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
 from ....solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
 from ....solvers.line_block import LineBlockSolver, RejectedLineBlockSolve, batch_factorizations
@@ -206,8 +206,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         # the build's 'shifted' role: a LineBlockSolver factors the shift-invert operators, anything else = SuperLU
         self.shifted_solver = shifted_solver
         self._line_block = shifted_solver if isinstance(shifted_solver, LineBlockSolver) else None
-        self._planned_omegas = ()
-        self._plan_serial = None
+        self._batch_plan = WavelengthBatchPlan()   # the frequency_domain study's plan (fdfd_line_block)
         # bumped by every change of the solved system (inject_source, materials_changed, add_pec_region, add_dispersive,
         # set_subpixel_smoothing; a new one bumps it too): a kept line-block batch of an older serial is stale
         self._material_serial = 0
@@ -357,9 +356,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
     def plan_harmonic_frequencies(self, omegas):
         """frequency_domain study hook: the omegas [rad/s] solve_harmonic follows, in order; a line_block shifted solver
         then batches the shift-invert operators of the next wavelengths too; () ends the plan."""
-        self._planned_omegas = tuple(float(omega) for omega in omegas)
-        self._plan_serial = self._material_serial
-        if not self._planned_omegas:
+        if not self._batch_plan.plan(omegas, self._material_serial):
             self._release_batch()
 
     def select_mode(self, number):
@@ -514,9 +511,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         """Operator omegas in solve order from the current solve on: its own, then those of the later planned
         wavelengths (a plan of the current material state that contains self.omega)."""
         centre = self.omega
-        wavelengths = [centre]
-        if self._plan_serial == self._material_serial and centre in self._planned_omegas:
-            wavelengths = list(dict.fromkeys(self._planned_omegas[self._planned_omegas.index(centre):]))
+        wavelengths = self._batch_plan.upcoming(centre, self._material_serial) or [centre]
         return list(dict.fromkeys(omega for wavelength in wavelengths for omega in self._problem_omegas(wavelength)))
 
     def _prepared(self, omega, n_eff_guess, bend, check_size=False):
@@ -530,18 +525,16 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         """(CrossSectionProblem, LineBlockFactorization) of omega, taken out of the kept batch; a new batch of the next
         operators of _problem_sequence (at most MAX_BATCH_WAVELENGTHS, what line_block.MEMORY_FRACTION of the free
         memory holds, one layout) when the batch lacks it or is stale."""
-        if self._batch:
-            entry = next(iter(self._batch.values()))
-            if not entry.valid or self._batch_serial != self._material_serial:
-                self._release_batch()
+        entry = next(iter(self._batch.values()), None)
+        if self._batch_plan.stale(entry, self._batch_serial == self._material_serial, self._line_block, self):
+            self._release_batch()
         if omega not in self._batch_problems:
             self._release_batch()   # before sizing the next batch: its inverses count as used memory
             sequence = self._problem_sequence()
             upcoming = sequence[sequence.index(omega):] if omega in sequence else [omega]
             first = self._prepared(omega, self.n_eff_guess, self._bend)
             layout = line_block_layout(first)
-            n_batch = min(len(upcoming), MAX_BATCH_WAVELENGTHS,
-                          self._line_block.batch_size(len(upcoming), layout, first.operator.nnz))
+            n_batch = self._batch_plan.batch_count(len(upcoming), self._line_block, layout, first.operator.nnz)
             problems = [first]
             for other in upcoming[1:n_batch]:
                 problem = self._prepared(other, self.n_eff_guess, self._bend)

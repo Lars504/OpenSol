@@ -17,7 +17,7 @@ from ..body_of_revolution import (BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, B
 from ..fdtd_bor import BOROrderSum, BORTimeStepper, leapfrog_susceptibility, point_index, source_spectrum
 from ..fdtd_bor_ports import (BORFDTDModeMonitor, BORFDTDModeSource, fdtd_bor_mode_monitor_result,
                               stepped_frequency)
-from ..harmonic_fdtd import _shared_pulse
+from ..harmonic_fdtd import HarmonicAccumulatorBase, inverse_spectrum, shared_pulse
 from ..materials import (DrudePole, LorentzPole, material_solution_state, register_em_arrays,
                          restore_material_solution)
 from ..placement import port_cells, window_cell
@@ -543,20 +543,21 @@ def fdtd_bor_mode_result(monitor, physics) -> dict:
     return fdtd_bor_mode_monitor_result(monitor, physics, shared_spectrum(physics, monitor.frequencies))
 
 
-class BORHarmonic:
-    """frequency_domain accumulator of a BORFDTDPhysics (the harmonic_fdtd.HarmonicAccumulator protocol: source_end,
-    field_energy, normalize, select): complex64 DFT of every E and H point (of every member of an order sum) at the
-    study frequencies, divided once by S(omega) of the shared pulse into em_fdfd_bor-convention phasors (at omega_tilde:
-    fdtd_bor module header; an order sum: the physical phasors of the phi = 0 field)."""
+class BORHarmonic(HarmonicAccumulatorBase):
+    """frequency_domain accumulator of a BORFDTDPhysics (harmonic_fdtd.HarmonicAccumulatorBase: source_end,
+    field_energy, normalize, select; S(omega) = shared_spectrum): complex64 DFT of every E and H point (of every member
+    of an order sum) at the study frequencies, divided once by S(omega) of the shared pulse into em_fdfd_bor-convention
+    phasors (at omega_tilde: fdtd_bor module header; an order sum: the physical phasors of the phi = 0 field)."""
 
     def __init__(self, physics, frequencies):
         engine = physics.engine
         if engine.n_step != 0:
             raise ValueError(f'attach_harmonic needs a BOR FDTD physics that has not stepped yet (n_step = '
                              f'{engine.n_step}): S(omega) is summed from the first step')
-        self.source_end = float(_shared_pulse(physics).duration)   # [s] 2 t0 of the shared pulse
+        self.source_end = float(shared_pulse(physics).duration)   # [s] 2 t0 of the shared pulse
         self.frequencies = np.asarray(frequencies, dtype=np.float64)
         self.engine = engine
+        self._xp = physics.xp
         self.spectra = engine.add_spectra(self.frequencies, dtype=np.complex64)
         self.normalized = False
         self.index = 0
@@ -564,27 +565,11 @@ class BORHarmonic:
     def field_energy(self, physics):
         return physics.engine.field_energy()
 
-    def normalize(self, physics):
-        """Divide every spectrum by S(omega) (once) -> warnings for frequencies where |S|^2 is below 1e-6 of its carrier
-        value."""
-        if self.normalized:
-            return []
-        spectrum, valid = shared_spectrum(physics, self.frequencies)
-        self.spectra.scale(physics.xp.asarray(_inverse(spectrum, spectrum != 0.0).astype(np.complex64)))
-        self.normalized = True
-        if bool(np.all(valid)):
-            return []
-        outside = C0 / self.frequencies[~valid]
-        return [f"physics '{getattr(physics, 'name', 'em')}': {outside.size} study wavelength(s) between "
-                f'{outside.min():.4g} and {outside.max():.4g} m lie outside the source pulse spectrum (|S|^2 below '
-                '1e-6 of its carrier value), so their harmonic fields are noise; move the source wavelength / '
-                'bandwidth over the study range']
+    def _inverse_spectrum(self, physics):
+        return inverse_spectrum(physics, self.frequencies, shared_spectrum(physics, self.frequencies))
 
-    def select(self, index):
-        index = int(index)
-        if not 0 <= index < self.frequencies.size:
-            raise IndexError(f'harmonic frequency index {index} out of range for {self.frequencies.size} wavelengths')
-        self.index = index
+    def _scale_spectra(self, inverse) -> None:
+        self.spectra.scale(self._xp.asarray(inverse.astype(np.complex64)))
 
     def yee(self):
         """Yee-point phasor dict (complex, on the array module) of the selected frequency (engine.harmonic_yee);

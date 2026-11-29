@@ -2,7 +2,6 @@
 steady (march to a steady state per solve) or transient (one lattice step per runner step); arrays on the Domain's
 array module, kernels core.kernels twins (gpu and cpu backends)."""
 import math
-import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,6 +12,7 @@ from ...core.fv_diffusion import edge_extension_views
 from ...core.half_storage import half_bits
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
+from ...core.step_graphs import StepGraphCache
 from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL,
                       MAGIC_LAMBDA, N_DIRECTIONS, POPULATION_DTYPES, POPULATION_SCALE, STORE_BOUNDARY, STORE_LATTICE,
                       STORE_PUBLISHED, VELOCITY_CHECK_BLOCKS, equilibrium_populations, force_to_lattice, step_kernel,
@@ -174,9 +174,6 @@ class FluidPhysics(PhysicsSolver):
         # a body force was ever added / injected (else the lattice force is all 0); every writer of body_force_* sets it
         # and _force_dirty (add_body_force, inject_source)
         self._force_present = False
-        # (key) -> [CUDA graph of GRAPH_STEPS launches or None after its eager run, kept inputs] (_fixed_block; gpu)
-        self._step_graphs = {}
-        self.n_step_graphs = 0         # graph captures made
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -242,8 +239,9 @@ class FluidPhysics(PhysicsSolver):
         self._grid_args = (np.int32(wx), np.int32(wy), np.int32(self.face_length))
         self._publish_grid = (np.int32(ny), np.int32(x_start), np.int32(y_start))   # full-grid row, window origin
         self._launch = ((wx * wy + BLOCK_SIZE - 1) // BLOCK_SIZE,), (BLOCK_SIZE,)
-        self._step_graphs = {}
-        self.use_step_graphs = STEP_GRAPHS and xp is not np
+        # (graph size, kernel and argument key) -> CUDA graph of that many lattice steps (_fixed_block; gpu only)
+        self._step_graphs = StepGraphCache(xp, _MAX_STEP_GRAPHS, self._graph_label(), enabled=STEP_GRAPHS,
+                                           what='the lattice steps')
         fields = self.fields
         window = self.window
         self._field_windows = tuple(getattr(fields, name)[window] for name in ('u_x', 'u_y', 'u_abs', 'pressure'))
@@ -256,6 +254,7 @@ class FluidPhysics(PhysicsSolver):
     def finalize(self) -> None:
         """Read the materials (fluid cells, relaxation rates, lattice time step) and the face conditions once; start
         from the initial flow of set_initial_flow (equilibrium populations at dt_lbm)."""
+        self._step_graphs.label = self._graph_label()   # the runner names the solver after prepare
         self._refresh_lattice()
         if self._initial_flow is not None:   # after _refresh_lattice: it zeroes the cells that were not fluid before
             self._start_from_initial_flow()
@@ -783,43 +782,23 @@ class FluidPhysics(PhysicsSolver):
         self.total_steps += 1
 
     def _fixed_block(self, key, kept, block):
-        """Run block() eagerly at the first use of a key (loads the kernel modules outside a capture) and when capture
-        failed, else replay its CUDA graph; populations, macros, rates, forces and face tables are rewritten in place,
-        never reassigned while a graph of them lives (as em3d engine3d._fixed_block)."""
-        entry = self._step_graphs.get(key)
-        if entry is None:
-            if len(self._step_graphs) >= _MAX_STEP_GRAPHS:
-                self._step_graphs.clear()
-            self._step_graphs[key] = [None, kept]
-            block()
-            return
-        if entry[0] is None:
-            entry[0] = self._capture(block)
-            if entry[0] is None:
-                block()
-                return
-        entry[0].launch(self.xp.cuda.get_current_stream())
+        """Run block() through the step-graph cache (core.step_graphs): eager at the first use of a key and when
+        capture failed, else replayed from its CUDA graph; populations, macros, rates, forces and face tables are
+        rewritten in place, never reassigned while a graph of them lives."""
+        self._step_graphs.run(key, kept, block)
 
-    def _capture(self, block):
-        """CUDA graph of block() (None, with a warning and single launches from now on, when capture fails)."""
-        cp = self.xp
-        stream = cp.cuda.Stream(non_blocking=True)
-        try:
-            with stream:
-                stream.begin_capture()
-                try:
-                    block()
-                finally:
-                    graph = stream.end_capture()
-        except Exception as error:   # capture unsupported here: the same kernels launched one by one
-            self.use_step_graphs = False
-            self._step_graphs.clear()
-            warnings.warn(f"laminar flow '{self.name}': CUDA graph capture of the lattice steps failed "
-                          f'({type(error).__name__}: {error}); launching them one by one from now on', RuntimeWarning,
-                          stacklevel=4)
-            return None
-        self.n_step_graphs += 1
-        return graph
+    def _graph_label(self):
+        return f"laminar flow '{self.name}'"
+
+    @property
+    def use_step_graphs(self) -> bool:
+        """Whether silent step runs replay as CUDA graphs (gpu, STEP_GRAPHS, no failed capture)."""
+        return self._step_graphs.enabled
+
+    @property
+    def n_step_graphs(self) -> int:
+        """CUDA graph captures made (since prepare)."""
+        return self._step_graphs.n_captured
 
     def _velocity_change(self):
         """(max |u - u_saved| over both components, peak |u|) in lattice units, one fused pass and one 12-byte host read;

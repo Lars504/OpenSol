@@ -40,9 +40,10 @@ coordinate rules stay in the root file.
   heuristics uncalibrated: refit from summary.json host_direct_lu_entries / host_direct_peak_bytes); a cuDSS 'linear'
   back end is the caller's `fem.diffusion.cudss_diffusion_estimate(input_copy=False)` (core may not import
   solvers.cudss_factor).
-- `release_all`'s full `gc.collect` walks every tracked object (~25 ms): a sweep (`study._run_sweep`) freezes the gc
-  after its first value (`freeze_collect_baseline` / `thaw_collect_baseline`), never undoing a freeze of its caller
-  (selftest_cache freezes for the whole selftest).
+- `release_all`'s full `gc.collect` walks every tracked object (~25 ms): a study loop of several builds
+  (`study._collect_baseline`: sweeps, parity sectors, refinement levels, estimation) freezes the gc after its first
+  release (`freeze_collect_baseline` / `thaw_collect_baseline`), never undoing a freeze of its caller (selftest_cache
+  freezes for the whole selftest).
 
 ## Accepted host syncs (the root rule: none per step in hot loops)
 A new accepted sync joins this list.
@@ -270,6 +271,15 @@ A new accepted sync joins this list.
 - `time_check` groups items by `seconds_counter`; an item without one joins 'study' = study_seconds minus every counted
   group, so a role timer must not also sit inside another group's timer (mechanics 3D eigenfrequency clears its eigen
   items' seconds counter: the PCG timer already holds them).
+
+## Step graphs (`step_graphs`; capture rules: root "Performance")
+- The CUDA graph cache of every launch-bound stepper (em_fdtd_ez / _hz `_fixed_block`, em_fdtd_3d, laminar_flow,
+  elastic_waves `_run_fixed`): a new stepper builds a `StepGraphCache`, never its own capture loop. The engine owns
+  the keys and what `kept` holds; the cache owns the eager first run per key, the capture at the second use, the
+  clear at max_entries and the failed-capture rule (warn once, `enabled` False for good: engines expose it as
+  `use_step_graphs`, `n_captured` as `n_step_graphs`). Its warning stacklevel 5 assumes one engine method between
+  the caller and `run`; a label that can change after the cache is built is reassigned (laminar_flow: at finalize,
+  the runner names solvers after create).
 
 ## Damped iteration (`damped_iteration`)
 - The one loop driver of nonlinear DiffusionSystem physics (potential electrolyte Newton, magnetic B-H Picard /

@@ -15,7 +15,7 @@ import numpy as np
 
 from ...core.constants import C0, ETA0
 from ...core.mirror import image_sign
-from ..em.results import _per_cw, _shared_waveform_spectrum
+from ..em.results import _per_cw, shared_waveform_spectrum
 from .boundaries3d import AXES
 
 CUT_PLANES = {'xz': (0, 2), 'yz': (1, 2), 'xy': (0, 1)}   # plane -> (axis at angle 0, axis at angle pi/2)
@@ -135,7 +135,7 @@ def far_field_result_3d(monitor, physics, cut_plane='xz', n_angles=360) -> dict:
     result = {'kind': 'far_field', 'frequency': frequency, 'wavelength': C0 / frequency, 'angles': angles,
               'power': power, 'amplitude_re': amplitude.real, 'amplitude_im': amplitude.imag, 'unit': 'a.u.',
               'quantity': FAR_FIELD_QUANTITY, 'cut_plane': cut_plane, 'angle_axes': (AXES[first], AXES[second])}
-    shared = _shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
+    shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
     if shared is not None:
         result['power_per_cw'] = _per_cw(power, *shared, factor=2.0)
     return result

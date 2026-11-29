@@ -391,8 +391,9 @@ first bring the background physics (those without the study's hook) to a station
   "pcg"). Below ~1e6 unknowns a cupyx SpMV costs more host time (~60 us: descriptors, workspace, output allocation)
   than device time.
 - Launch-bound steppers replay their fixed-argument launches as CUDA graphs (gpu only; one eager run per key, then
-  capture; a failed capture warns and stays eager): grep `_fixed_block`, `_run_fixed` (multi-step blocks behind the
-  runner hand-off `advance_ticks`: coupling sub file) and pcg `capture_blocks` (a multigrid V-cycle launches its
+  capture; a failed capture warns and stays eager): one `core.step_graphs.StepGraphCache` per engine (core sub file
+  "Step graphs"; grep `_fixed_block`, `_run_fixed`: multi-step blocks behind the runner hand-off `advance_ticks`,
+  coupling sub file) and pcg `capture_blocks` (a multigrid V-cycle launches its
   kernels into the CG block's capture, never a graph of its own inside it). A graph holds array pointers and scalar
   values of capture time: every array a block reads is rewritten in place, or its id is in the graph key and the
   entry keeps it alive; every scalar is fixed for the engine's life or in the key. Inside a block: no host sync, no
@@ -437,7 +438,8 @@ first bring the background physics (those without the study's hook) to a station
   harmonic systems, mixed u-p, squeeze film, reduced sweeps, line elements, prestress, self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, resonance
-  finder, run-time estimate, damped iteration, DiffusionSystem (`fv_diffusion`; heat, potential, magnetic).
+  finder, run-time estimate, step graphs, damped iteration, DiffusionSystem (`fv_diffusion`; heat, potential,
+  magnetic).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
   arpack_shift_invert, block_eigen, tried and dropped, host_direct, explicit_kernels.
