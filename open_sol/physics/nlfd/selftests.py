@@ -10,8 +10,8 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
 from ...model.schema import NONLINEAR_STUDY, SelfTestCase
-from ...model.selftest_helpers import (PERIODIC_Y, analytic_slab_index, normalized_result, probe_phasor,
-                                       random_complex as _random_complex, relative_error, worst_result)
+from ...model.selftest_helpers import (PERIODIC_Y, analytic_slab_index, max_relative_error, normalized_result,
+                                       probe_phasor, random_complex as _random_complex, relative_error, worst_result)
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
 
@@ -198,7 +198,7 @@ def _check_tensor_rotation(results):
         rotation_errors.append(float(np.max(np.abs(rotation @ rotation.T - np.eye(3)))))
         rotation_errors.append(abs(float(np.linalg.det(rotation)) - 1.0))
         back = rotate_tensor(rotate_tensor(ln, rotation), rotation.T)
-        rotation_errors.append(float(np.max(np.abs(back - ln))) / float(np.max(np.abs(ln))))
+        rotation_errors.append(max_relative_error(back, ln))
     permutation_rotations = {**CUT_ROTATIONS, 'euler(90, 0, 0)': euler_rotation(90.0, 0.0, 0.0),
                              'euler(0, 90, 0)': euler_rotation(0.0, 90.0, 0.0),
                              'euler(90, 90, 90)': euler_rotation(90.0, 90.0, 90.0)}
@@ -357,7 +357,7 @@ def _check_kerr_linearization(results):
         component = channel.components[0]
         expected = EPS0 * delta[component] * fields[target][component][medium.box]
         measured = density[component][medium.box]
-        errors[channel.name] = float(np.max(np.abs(measured - expected)) / np.max(np.abs(measured)))
+        errors[channel.name] = max_relative_error(expected, measured)
     worst = max(errors.values()) if errors else math.inf
     if worst > _ROUND_OFF_TOLERANCE:
         violations.append(f'P_kerr != eps0 M_aa E_a: {errors}')

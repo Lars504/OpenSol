@@ -9,7 +9,7 @@ import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B, N_A
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import with_exact_cg, worst_error
+from ...model.selftest_helpers import max_relative_error, with_exact_cg, worst_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests import _derived_value
@@ -383,10 +383,10 @@ def _concentration_errors(results, species, potential, model):
         field = np.asarray(results.field(f'{_PHYSICS}.c_ion_{index}').values, dtype=np.float64)
         reduced = valence * potential / _THERMAL_VOLTAGE
         expected = concentration * (np.exp(-reduced) if model == 'nonlinear' else 1.0 - reduced)
-        errors[f'c_ion_{index}'] = float(np.max(np.abs(field - expected)) / np.max(np.abs(expected)))
+        errors[f'c_ion_{index}'] = max_relative_error(field, expected)
         charge += valence * ELEMENTARY_CHARGE * 1e3 * N_A * field
     rho = np.asarray(results.field(f'{_PHYSICS}.rho_ion').values, dtype=np.float64)
-    errors['rho_from_concentrations'] = float(np.max(np.abs(charge - rho)) / np.max(np.abs(rho)))
+    errors['rho_from_concentrations'] = max_relative_error(charge, rho)
     return errors
 
 

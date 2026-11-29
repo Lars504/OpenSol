@@ -78,25 +78,23 @@ def _check_geometry(_results):
     dz = _geometric_widths(HEIGHT, 5, 1.3)
     errors = {}
 
-    def relative(measured, expected):
-        expected = np.asarray(expected, dtype=np.float64)
-        return float(np.max(np.abs(np.asarray(measured) - expected))) / float(np.max(np.abs(expected)))
-
     box = window_metric_3d(dr, d_angle, dz)
-    errors['xyz_volume'] = relative(box.volume.full(), dr[:, None, None] * d_angle[None, :, None] * dz[None, None, :])
-    errors['xyz_x_faces'] = relative(box.face_area[0].full(), np.broadcast_to(d_angle[:, None] * dz[None, :],
-                                                                              (dr.size + 1, d_angle.size, dz.size)))
+    errors['xyz_volume'] = max_relative_error(box.volume.full(),
+                                              dr[:, None, None] * d_angle[None, :, None] * dz[None, None, :])
+    errors['xyz_x_faces'] = max_relative_error(box.face_area[0].full(),
+                                               np.broadcast_to(d_angle[:, None] * dz[None, :],
+                                                               (dr.size + 1, d_angle.size, dz.size)))
     sector = window_metric_3d(dr, d_angle, dz, Coordinates('polar', radius_min=r_min))
-    errors['sector_volume'] = relative(sector.volume.full().sum(), 0.5 * (r_faces[-1] ** 2 - r_min ** 2) * angle_span
-                                       * HEIGHT)
+    errors['sector_volume'] = max_relative_error(sector.volume.full().sum(),
+                                                 0.5 * (r_faces[-1] ** 2 - r_min ** 2) * angle_span * HEIGHT)
     flux = r_faces[:, None, None] * sector.face_area[0].full()   # div(r e_r) = 2 per cell
-    errors['sector_divergence'] = relative(flux[1:] - flux[:-1], 2.0 * sector.volume.full())
-    errors['sector_arc'] = relative(sector.face_area[0].full()[-1].sum(), r_faces[-1] * angle_span * HEIGHT)
-    errors['sector_phi_face'] = relative(sector.face_area[1].full()[:, 3, :].sum(), depth * HEIGHT)
-    errors['sector_z_face'] = relative(sector.face_area[2].full()[:, :, 2].sum(),
-                                       0.5 * (r_faces[-1] ** 2 - r_min ** 2) * angle_span)
-    errors['sector_phi_length'] = relative(sector.length[1].full()[:, :, 0],
-                                           0.5 * (r_faces[:-1] + r_faces[1:])[:, None] * d_angle[None, :])
+    errors['sector_divergence'] = max_relative_error(flux[1:] - flux[:-1], 2.0 * sector.volume.full())
+    errors['sector_arc'] = max_relative_error(sector.face_area[0].full()[-1].sum(), r_faces[-1] * angle_span * HEIGHT)
+    errors['sector_phi_face'] = max_relative_error(sector.face_area[1].full()[:, 3, :].sum(), depth * HEIGHT)
+    errors['sector_z_face'] = max_relative_error(sector.face_area[2].full()[:, :, 2].sum(),
+                                                 0.5 * (r_faces[-1] ** 2 - r_min ** 2) * angle_span)
+    errors['sector_phi_length'] = max_relative_error(sector.length[1].full()[:, :, 0],
+                                                     0.5 * (r_faces[:-1] + r_faces[1:])[:, None] * d_angle[None, :])
     disk = window_metric_3d(dr, d_angle, dz, Coordinates('polar'))
     errors['axis_face'] = float(np.max(np.abs(disk.face_area[0].full()[0])))
 

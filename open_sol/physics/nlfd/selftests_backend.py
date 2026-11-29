@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import probe_phasor, relative_error, single_value, worst_item
+from ...model.selftest_helpers import probe_phasor, relative_error, require_roles_on, single_value, worst_item
 from .selftests import (_PHYSICS, _check_mixed_polarization, _check_shg_uniform, _check_spm,
                         _mixed_polarization_specs, _shg_uniform_specs, _solve_record, _spm_specs)
 from .selftests_adjoint import (_check_depleted_gradient, _check_gradient, _check_optimization, _depleted_specs,
@@ -119,22 +119,14 @@ def _pair_errors(spec, cpu_results, gpu_results):
     return errors
 
 
-def _role_backends(results):
-    """{role: backend} of the nonlinear physics' role solvers in the summary 'solvers' record."""
-    roles = ((results.summary().get('solvers') or {}).get(_PHYSICS) or {}).get('roles') or {}
-    return {role: record.get('backend') for role, record in roles.items()}
-
-
 def _check_backends(results_by_name):
     """Per compared model: max relative cpu - gpu difference (_pair_errors) in units of _TOLERANCE; raises unless every
     cpu role solver ran on the cpu; cpu-only references without the gpu runs."""
     groups = _groups()
     for group, specs in groups.items():
         for key in specs:
-            backends = _role_backends(results_by_name[_run_name(group, key, 'cpu')])
-            if not backends or any(backend != 'cpu' for backend in backends.values()):
-                raise ValueError(f"run '{_run_name(group, key, 'cpu')}': expected every role solver of '{_PHYSICS}' "
-                                 f"on the cpu backend, summary 'solvers' records {backends!r}")
+            name = _run_name(group, key, 'cpu')
+            require_roles_on(results_by_name[name], 'cpu', f"run '{name}'", _PHYSICS)
     if not any(name.endswith('__gpu') for name in results_by_name):   # no usable GPU: the gpu runs were skipped
         return _check_cpu_only(results_by_name, groups)
     normalized, worst_items = {}, {}

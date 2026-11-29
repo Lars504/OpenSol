@@ -1,6 +1,7 @@
 """Small helpers shared by the selftests*.py modules (numpy and model.spec at import): the sub-check list and case
-records (SubChecks, worst errors), the raises predicate, relative errors, Results reads (solver roles, probe phasors),
-JSON lists, single-wavelength values, random complex arrays, uniform-mesh cell centres / edges and lines, float32-exact
+records (SubChecks, worst errors), the raises predicate, relative errors (scalar, max, sorted, norm, cpu vs gpu
+parity), Results reads (solver roles and their backends, probe phasors), the cuDSS vs SuperLU eigen comparison, JSON
+lists, single-wavelength values, random complex arrays, uniform-mesh cell centres / edges and lines, float32-exact
 material constants, the exact pcg solver node, the glass half-space block, the analytic symmetric-slab index and the
 numba vs numpy host-twin comparison of the *_numba cases."""
 import math
@@ -130,6 +131,45 @@ def skip_without_cudss():
     return None if cudss_available() else skip_result('nvmath-python (cuDSS) is not installed')
 
 
+CUDSS_FACTORIZATIONS = ('cudss', 'cudss_mixed')
+
+
+def cudss_eigen_comparison(solve, values, references, tolerance, quantity, n_checked=None, info_keys=('factor_text',)):
+    """({item: error / tolerance}, details) of an eigen solve with an ArpackShiftInvertSolver of each cuDSS
+    factorization (CUDSS_FACTORIZATIONS) against the SuperLU `references` (complex, nearest the target first):
+    solve(eigen_solver) -> result, values(result) -> its eigenvalues. Per factorization '<f> <quantity>' = the worst
+    over the first n_checked references (None: all) of min |found - reference| / |reference| (inf when none found) and
+    '<f> LDL^T' (0 for a symmetric factor, else inf); then 'cudss_mixed polished' (0 when the mixed solve reports a
+    rayleigh_change). details {factorization: errors, found values, factor record, result.info of `info_keys`
+    (.get), rayleigh_change, factor_seconds, eigen_seconds}. Callers skip first without cuDSS (skip_without_cudss)."""
+    from ..solvers.arpack_shift_invert import ArpackShiftInvertSolver
+    references = [complex(value) for value in references]
+    if not references:
+        raise ValueError(f'no SuperLU reference {quantity} to compare the cuDSS solves with')
+    n_compared = len(references[:n_checked])
+    normalized, details = {}, {}
+    for factorization in CUDSS_FACTORIZATIONS:
+        eigen_solver = ArpackShiftInvertSolver(factorization=factorization)
+        result = solve(eigen_solver)
+        found = [complex(value) for value in values(result)]
+        errors = [min(abs(value - expected) for value in found) / abs(expected) if found else math.inf
+                  for expected in references]
+        error = max(errors[:n_compared])
+        normalized[f'{factorization} {quantity}'] = error / tolerance
+        normalized[f'{factorization} LDL^T'] = 0.0 if eigen_solver.symmetric_factor else math.inf
+        details[factorization] = {'relative_error': error, 'relative_errors_all': errors,
+                                  'found': [[value.real, value.imag] for value in found],
+                                  'symmetric_factor': bool(eigen_solver.symmetric_factor),
+                                  'refinement_steps': int(eigen_solver.refinement_steps),
+                                  'device_bytes': int(eigen_solver.device_bytes),
+                                  'rayleigh_change': result.info.get('rayleigh_change'),
+                                  **{key: result.info.get(key) for key in info_keys},
+                                  'factor_seconds': result.info['factor_seconds'],
+                                  'eigen_seconds': result.info['eigen_seconds']}
+    normalized['cudss_mixed polished'] = 0.0 if details['cudss_mixed']['rayleigh_change'] is not None else math.inf
+    return normalized, details
+
+
 def available_host_direct(candidates=None) -> tuple:
     """The names of `candidates` (host direct back ends / libraries, None: solvers.host_direct.HOST_DIRECT_LIBRARIES,
     i.e. one per library) whose package (python-mumps / pydiso) is installed here, in their order (find_spec only)."""
@@ -180,14 +220,32 @@ def relative_error(measured, expected):
 
 
 def max_relative_error(values, expected, scale=None):
-    """max |values - expected| / scale (broadcast), scale None: max |expected|; a zero scale gives 0 for equal values,
-    else inf (NaN propagates)."""
+    """max |values - expected| / |scale| of host arrays (broadcast; scalars too), scale None: max |expected|; a zero
+    scale gives 0 for equal values, else inf (NaN propagates)."""
     values, expected = np.asarray(values), np.asarray(expected)
     difference = float(np.max(np.abs(values - expected)))
-    scale = float(np.max(np.abs(expected))) if scale is None else float(scale)
+    scale = float(np.max(np.abs(expected))) if scale is None else abs(float(scale))
     if scale == 0.0:
         return difference if difference == 0.0 or math.isnan(difference) else math.inf
     return difference / scale
+
+
+def relative_difference(value, reference):
+    """|value - reference| / max(|reference|, 1e-300) of two real scalars (a cpu vs gpu parity); non-finite values: 0
+    when equal (the same inf), else inf, so never NaN."""
+    value, reference = float(value), float(reference)
+    if not (math.isfinite(value) and math.isfinite(reference)):
+        return 0.0 if value == reference else math.inf
+    return abs(value - reference) / max(abs(reference), 1e-300)
+
+
+def sorted_relative_error(measured, expected):
+    """Largest |m / e - 1| of the sorted measured against the sorted expected values (eigenfrequencies of one list;
+    inf on a count mismatch or none)."""
+    measured, expected = np.sort(np.asarray(measured, float)), np.sort(np.asarray(expected, float))
+    if measured.size != expected.size or not measured.size:
+        return math.inf
+    return float(np.max(np.abs(measured / expected - 1.0)))
 
 
 def norm_relative_error(values, expected):
@@ -204,6 +262,27 @@ def solver_role(results, physics, role='linear'):
     """The summary 'solvers' record {type, backend, ...} of one role of a physics ({} when missing)."""
     record = (results.summary().get('solvers') or {}).get(physics) or {}
     return (record.get('roles') or {}).get(role) or {}
+
+
+def role_backends(results, physics=None, role=None):
+    """{(physics, role): backend} of the solver roles in the run summary 'solvers' record, only those of `physics` /
+    `role` when given (a record without 'backend' gives None)."""
+    solvers = results.summary().get('solvers') or {}
+    return {(name, role_name): (record or {}).get('backend')
+            for name, physics_record in solvers.items() if physics is None or name == physics
+            for role_name, record in ((physics_record or {}).get('roles') or {}).items()
+            if role is None or role_name == role}
+
+
+def require_roles_on(results, backend, run, physics=None, role=None):
+    """ValueError naming `run` unless the run recorded a solver role (of `physics` / `role` when given) and every one
+    on `backend` (a backend case's cpu runs must not fall back to the GPU, nor record no role)."""
+    backends = role_backends(results, physics, role)
+    if not backends or any(value != backend for value in backends.values()):
+        roles = f'{role!r} role' if role is not None else 'solver role'
+        of = f' of {physics!r}' if physics is not None else ''
+        raise ValueError(f"{run}: expected every {roles}{of} on the {backend} backend, summary 'solvers' records "
+                         f'{backends!r}')
 
 
 def probe_phasor(results, physics, feature):

@@ -10,8 +10,8 @@ import numpy as np
 
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import (cell_centre, cpu_defaults, float_list, horizontal_line, norm_relative_error,
-                                       relative_error, scaled_worst_result)
+from ...model.selftest_helpers import (cell_centre, cpu_defaults, float_list, horizontal_line, max_relative_error,
+                                       norm_relative_error, relative_error, scaled_worst_result)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, StudySpec)
 from ..em.selftests_focused_beam import BEAM_LINE, focused_beam_feature
@@ -274,14 +274,14 @@ def _check_scan(results_by_name):
             continue
         expected = _series(single, 'psd')
         add(f'psd_{position} (column solve) vs its single-position run',
-            np.max(np.abs(columns[position] - expected)) / np.max(np.abs(expected)), 'columns')
+            max_relative_error(columns[position], expected), 'columns')
     half = _spectrum(results_by_name['half'])
     full_elements = _mesh_elements(results_by_name['scan'], _SOLID_MESH)
     half_elements = _mesh_elements(results_by_name['half'], _SOLID_MESH)
     identical = full_elements is not None and half_elements is not None and full_elements == 2 * half_elements
     for position, values in columns.items():
         mirrored = _series(half, f'psd_{position}')
-        add(f'half model psd_{position} vs full', np.max(np.abs(mirrored - values)) / np.max(np.abs(values)),
+        add(f'half model psd_{position} vs full', max_relative_error(mirrored, values),
             'mirror' if identical else 'mirror_other_mesh')
     extra_solves = len(frequencies) * (positions - 1)
     for name, results in (('scan', results_by_name['scan']), ('half', results_by_name['half'])):
@@ -321,7 +321,7 @@ def _reduced_specs():
 def _check_reduced(results_by_name):
     direct, adaptive = (_spectrum(results_by_name[name]) for name in ('direct', 'adaptive'))
     expected, reduced = _series(direct, 'psd'), _series(adaptive, 'psd')
-    errors = {'adaptive psd vs direct': (float(np.max(np.abs(reduced - expected)) / np.max(np.abs(expected)))
+    errors = {'adaptive psd vs direct': (max_relative_error(reduced, expected)
                                          if np.array_equal(_frequency_axis(direct), _frequency_axis(adaptive))
                                          else math.inf),
               'direct psd positive': 0.0 if np.all(expected > 0.0) else math.inf}
@@ -487,7 +487,7 @@ def _check_bor_cross(results_by_name):
     co, cross = _spectrum(results, _ORDER_2), _spectrum(results, _CROSS)
     co_psd, cross_psd = _series(co, 'psd'), _series(cross, 'psd')
     errors = {'cross-polarised psd vs co-polarised order 2': (
-        float(np.max(np.abs(cross_psd - co_psd)) / np.max(np.abs(co_psd)))
+        max_relative_error(cross_psd, co_psd)
         if np.array_equal(_frequency_axis(co), _frequency_axis(cross)) else math.inf),
         'co psd positive': 0.0 if np.all(co_psd > 0.0) else math.inf,
         'cross torsion_drive_fraction (p44 = 0: none)': float(cross['torsion_drive_fraction']),

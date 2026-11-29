@@ -9,7 +9,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0, MU0
 from ...model.schema import NONLINEAR_STUDY, SelfTestCase
-from ...model.selftest_helpers import PERIODIC_Y, probe_phasor, relative_error, vertical_line
+from ...model.selftest_helpers import PERIODIC_Y, max_relative_error, probe_phasor, relative_error, vertical_line
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
 from .selftests import (_BACKWARD_CELL, _FORWARD_GAP, _PHYSICS, _PUMP_AMPLITUDE, _PUMP_OMEGA, _PUMP_WAVELENGTH,
@@ -86,7 +86,7 @@ def _check_sheet_sites(results):
     angles = rng.uniform(0.0, 2.0 * math.pi, 7)
     expected = _surface_closed_form(a, b, d, angles)
     rotated = rotate_sites(surface_local_tensor(a, b, d), surface_frames(np.cos(angles), np.sin(angles)))
-    tensor_error = float(np.max(np.abs(rotated - expected)) / np.max(np.abs(expected)))
+    tensor_error = max_relative_error(rotated, expected)
     d3h_error = float(np.max(np.abs(sheet_chi2_local('D3h', {'chi_s': 1.0}, 10.0)
                                     - sheet_chi2_local('D3h', {'chi_s': 1.0}, 130.0))))
     details.update(surface_tensor_error=tensor_error, d3h_period_error=d3h_error)

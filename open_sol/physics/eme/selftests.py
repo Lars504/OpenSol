@@ -8,7 +8,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import float_list
+from ...model.selftest_helpers import float_list, max_relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, StudySpec)
 
@@ -156,7 +156,7 @@ def _complete_errors(discrete_spacing, polarization='ez'):
     lengths = [cells * _GUIDE_CELL for cells in _STEP_LENGTH_CELLS]
     cascade = cascade_mode_sets(mode_sets, lengths)
     full = _full_matrix(cascade.total)
-    symmetry = float(np.max(np.abs(full - full.T)) / np.max(np.abs(full)))
+    symmetry = max_relative_error(full.T, full)
     ports = (mode_sets[0], mode_sets[-1])
     power = np.concatenate([modes.power for modes in ports])
     propagating = np.concatenate([is_propagating(modes) for modes in ports])
@@ -182,7 +182,7 @@ def _length_sweep_error(mode_sets, lengths):
     phases = [np.exp(-1j * modes.k * length) for modes, length in zip(mode_sets, stretched)]
     swept = _full_matrix(total_smatrix(phases, interfaces))
     fresh = _full_matrix(cascade_mode_sets(mode_sets, stretched).total)
-    return float(np.max(np.abs(swept - fresh)) / np.max(np.abs(fresh)))
+    return max_relative_error(swept, fresh)
 
 
 def _check_complete_basis(results_by_name):
@@ -428,7 +428,7 @@ def _bend_identity_errors(polarization):
     straight_modes = _mode_set(straight, 0)   # both straight sections share one solve
     mode_sets = [straight_modes, _mode_set(bent, 0), straight_modes]
     full = _full_matrix(cascade_mode_sets(mode_sets, [cells * _GUIDE_CELL for cells in _STEP_LENGTH_CELLS]).total)
-    symmetry = float(np.max(np.abs(full - full.T)) / np.max(np.abs(full)))
+    symmetry = max_relative_error(full.T, full)
     ports = (mode_sets[0], mode_sets[-1])
     power = np.concatenate([modes.power for modes in ports])
     propagating = np.concatenate([is_propagating(modes) for modes in ports])

@@ -7,7 +7,7 @@ import numpy as np
 
 from ...core.constants import C0, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
-from ...model.selftest_helpers import float_list, skip_without_cudss
+from ...model.selftest_helpers import cudss_eigen_comparison, float_list, skip_without_cudss
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_bor import _match
 from .selftests_modes_fem import _report, _sizing
@@ -16,7 +16,6 @@ _TYPE = 'em_fdfd_conical'
 _PHYSICS = 'em'
 _TABLE = 'resonances'
 _EIGEN_STUDY = EIGENFREQUENCY_STUDY
-_CUDSS_FACTORIZATIONS = ('cudss', 'cudss_mixed')
 _CUDSS_TOLERANCE = 1e-9           # relative omega of a cuDSS solve to the SuperLU one
 # the lossy triangles box: double cudss without the Rayleigh polish reached 5.0e-9 on the 5th nearest resonance once
 # eigs ran the device Krylov-Schur (cudss_mixed polished 5.3e-10)
@@ -149,34 +148,20 @@ def _check_yee_cudss(results_by_name):
     return _cudss_comparison(solve)
 
 
+def resonance_omegas(solve):
+    """Complex omega of every resonance of an EigenSolve, in its order (nearest the target first)."""
+    return [complex(resonance.omega) for resonance in solve.resonances]
+
+
 def _cudss_comparison(solve, n_checked=None, tolerance=_CUDSS_TOLERANCE):
     """Normalised errors (relative omega / tolerance) of cudss / cudss_mixed solves against the SuperLU one
-    (solve(eigen_solver) -> EigenSolve): its n_checked resonances nearest the target (None = all), errors recorded."""
-    from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
-    omegas = [complex(resonance.omega) for resonance in solve().resonances]
+    (solve(eigen_solver) -> EigenSolve): its n_checked resonances nearest the target (None = all), errors recorded
+    (selftest_helpers.cudss_eigen_comparison)."""
+    omegas = resonance_omegas(solve())
     if not omegas:
         raise ValueError('the SuperLU solve found no resonance')
-    checked = omegas[:n_checked]   # nearest the target first
-    normalized, details = {}, {'omega_superlu': [[value.real, value.imag] for value in omegas],
-                               'n_checked': len(checked)}
-    for factorization in _CUDSS_FACTORIZATIONS:
-        eigen_solver = ArpackShiftInvertSolver(factorization=factorization)
-        result = solve(eigen_solver)
-        found = [complex(resonance.omega) for resonance in result.resonances]
-        errors = [min(abs(value - expected) for value in found) / abs(expected) if found else math.inf
-                  for expected in omegas]
-        error = max(errors[:len(checked)])
-        normalized[f'{factorization} omega'] = error / tolerance
-        normalized[f'{factorization} LDL^T'] = 0.0 if eigen_solver.symmetric_factor else math.inf
-        details[factorization] = {'relative_error': error, 'relative_errors_all': errors,
-                                  'symmetric_factor': bool(eigen_solver.symmetric_factor),
-                                  'refinement_steps': int(eigen_solver.refinement_steps),
-                                  'device_bytes': int(eigen_solver.device_bytes),
-                                  'rayleigh_change': result.info.get('rayleigh_change'),
-                                  'factor_text': result.info.get('factor_text'),
-                                  'factor_seconds': result.info['factor_seconds'],
-                                  'eigen_seconds': result.info['eigen_seconds']}
-    normalized['cudss_mixed polished'] = 0.0 if details['cudss_mixed']['rayleigh_change'] is not None else math.inf
+    normalized, details = cudss_eigen_comparison(solve, resonance_omegas, omegas, tolerance, 'omega', n_checked)
+    details.update(omega_superlu=[[value.real, value.imag] for value in omegas], n_checked=len(omegas[:n_checked]))
     return _report(normalized, details)
 
 

@@ -12,6 +12,9 @@ from ...model.selftest_helpers import cpu_defaults, scaled_worst_result, worst_r
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 from .selftests_fem import _BOX, _BOX_DENSITY, _BOX_H, _BOX_ORTHOTROPIC
+from .selftests_pml3d import (_BAR_CAVITY, _BAR_DENSITY, _BAR_E_CAVITY, _BAR_E_OUTSIDE, _BAR_LENGTH, _BAR_MODES,
+                              _BAR_PML_CELLS, _BAR_REFLECTION, _BAR_SIDE, _BAR_STEP, _FREQUENCY_TOLERANCE,
+                              _Q_TOLERANCE, _bar_expected)
 
 UM = 1e-6
 _SOLID = 'solid'
@@ -103,26 +106,7 @@ def _check_operator(_):
 # the ring match the window's rollers): cavity A (E 100 GPa) on x < 1 um clamped at x_lo, then B (E 400 GPa: Z_A / Z_B =
 # 1 / 2) to 2 um and into a 16-layer elastic PML ring on x_hi (pml_cells 16, MeshSpec pml_layers 16, pml_reflection
 # 1e-4). tan(k_A L) = j r: omega_n = (c_A / L) (n pi + j atanh(r)), f_n = n c_A / (2 L), Q_n = n pi / (2 atanh r).
-# Tolerances as 3D (first estimates): f 2e-3, Q 3e-2.
-_BAR_STEP = 0.05 * UM
-_BAR_CAVITY = 1.0 * UM
-_BAR_LENGTH = 2.0 * UM
-_BAR_SIDE = 0.1 * UM
-_BAR_DENSITY = 2000.0
-_BAR_E_CAVITY = 100e9
-_BAR_E_OUTSIDE = 400e9
-_BAR_PML_CELLS = 16
-_BAR_REFLECTION = 1e-4
-_BAR_MODES = 2
-_FREQUENCY_TOLERANCE = 2e-3
-_Q_TOLERANCE = 3e-2
-
-
-def _bar_expected():
-    """[(f_n [Hz], Q_n)] of the first _BAR_MODES leaky modes (module comment)."""
-    speed = math.sqrt(_BAR_E_CAVITY / _BAR_DENSITY)
-    ratio = math.sqrt(_BAR_E_CAVITY / _BAR_E_OUTSIDE)
-    return [(n * speed / (2.0 * _BAR_CAVITY), n * math.pi / (2.0 * math.atanh(ratio))) for n in range(1, _BAR_MODES + 1)]
+# Bar constants, tolerances (first estimates: f 2e-3, Q 3e-2) and _bar_expected: selftests_pml3d's.
 
 
 def _rectangle(name, x0, x1, y1):

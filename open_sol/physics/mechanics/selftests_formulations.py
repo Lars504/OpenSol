@@ -336,7 +336,7 @@ def _operator_check(_results_by_name):
 
     closed = stiffness_stencil(longitudinal, lame_lambda, longitudinal, mu, dx, dy, np.float64)
     gauss = gauss_stiffness_stencil(longitudinal, lame_lambda, longitudinal, mu, dx, dy, np.float64)
-    errors['planar Gauss = closed form'] = float(np.max(np.abs(gauss - closed)) / np.max(np.abs(closed)))
+    errors['planar Gauss = closed form'] = max_relative_error(gauss, closed)
 
     def ring_operator(lambda_values, mu_values):
         longitudinal_values = lambda_values + 2.0 * mu_values

@@ -10,7 +10,8 @@ import numpy as np
 
 from ...core.constants import MU0
 from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import cell_centre, scaled_worst_result, solver_role, with_exact_cg, worst_error
+from ...model.selftest_helpers import (cell_centre, max_relative_error, scaled_worst_result, solver_role, with_exact_cg,
+                                       worst_error)
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshAxisSpec, MeshBandSpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec,
                            SolverSpec, StudySpec)
@@ -727,8 +728,7 @@ def _check_backends(results_by_name):
     gpu_runs = [name for name in _PARITY_RUNS if f'{name}_gpu' in results_by_name]   # absent without a GPU
     for name in gpu_runs:
         magnitudes = [_volume(results_by_name[f'{name}_{backend}'], 'B_abs')[0] for backend in ('cpu', 'gpu')]
-        errors[f'{name}_B_abs_cpu_gpu'] = (float(np.max(np.abs(magnitudes[0] - magnitudes[1])))
-                                           / float(np.max(np.abs(magnitudes[1]))))
+        errors[f'{name}_B_abs_cpu_gpu'] = max_relative_error(magnitudes[0], magnitudes[1])
     return _report(errors, gpu_runs=gpu_runs)
 
 

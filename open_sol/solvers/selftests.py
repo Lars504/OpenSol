@@ -9,7 +9,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import (EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                             SelfTestCase)
-from ..model.selftest_helpers import SubChecks, norm_relative_error, skip_without_cudss
+from ..model.selftest_helpers import SubChecks, max_relative_error, norm_relative_error, skip_without_cudss
 
 _GRID = (30, 20)                  # nx, ny of the synthetic operators (i * ny + j unknown order)
 _SEED = 20261017
@@ -877,7 +877,7 @@ def _lower_pencil_checks(runtime, pencil, full_terms, operator, failed, errors):
     if not pencil.lower_stored or pencil.device_bytes >= sum(int(np.asarray(term).nbytes) for term in full_terms):
         failed.append('lower_stored_pencil')
     errors['lower_pencil_full_term'] = max(
-        float(np.max(np.abs(cp.asnumpy(pencil.full_term(index)) - term))) / float(np.max(np.abs(term)))
+        max_relative_error(cp.asnumpy(pencil.full_term(index)), term)
         for index, term in enumerate(full_terms))
     omega = _PENCIL_OMEGAS[0]
     coefficients = [1.0, 1j * omega, -omega * omega]

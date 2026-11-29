@@ -7,9 +7,10 @@ import numpy as np
 
 from ...core.constants import C0, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
-from ...model.selftest_helpers import float_list, skip_without_cudss
+from ...model.selftest_helpers import cudss_eigen_comparison, float_list, skip_without_cudss
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_bor import _analytic_cavity, _match
+from .selftests_conical_fem import resonance_omegas
 from .selftests_modes_fem import _report, _sizing
 
 _TYPE = 'em_fdfd_bor'
@@ -49,7 +50,6 @@ _MIE_MIN_Q = 10.0
 _MIE_MAX_DEGREE = 12
 _MIE_MATCHED_MIN = 2
 _MIE_TOLERANCES = (2e-3, 5e-2)        # relative Re omega, relative Q
-_CUDSS_FACTORIZATIONS = ('cudss', 'cudss_mixed')
 _CUDSS_TOLERANCE = 1e-9               # relative omega to the SuperLU solve (first estimate)
 
 # ---- model run: PEC sphere cavity (radius 1 um, pec_domain outside the circle, pmc z_lo mirror) at m = 1 on a
@@ -220,31 +220,16 @@ def _check_mie(results_by_name):
 def _check_fem_cudss(results_by_name):
     """Every SuperLU resonance of the sphere-with-PML pencil matched by the nearest cudss / cudss_mixed one; both
     factors LDL^T, cudss_mixed polished."""
-    from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
     skipped = skip_without_cudss()
     if skipped is not None:
         return skipped
     reference, mesh = _mie_solve()
-    omegas = [complex(resonance.omega) for resonance in reference.resonances]
+    omegas = resonance_omegas(reference)
     if not omegas:
         raise ValueError('the SuperLU solve found no resonance')
-    normalized, details = {}, {'omega_superlu': [[value.real, value.imag] for value in omegas]}
-    for factorization in _CUDSS_FACTORIZATIONS:
-        eigen_solver = ArpackShiftInvertSolver(factorization=factorization)
-        solve, _ = _mie_solve(eigen_solver, mesh)
-        found = [complex(resonance.omega) for resonance in solve.resonances]
-        error = max((min(abs(value - expected) for value in found) / abs(expected) if found else math.inf)
-                    for expected in omegas)
-        normalized[f'{factorization} omega'] = error / _CUDSS_TOLERANCE
-        normalized[f'{factorization} LDL^T'] = 0.0 if eigen_solver.symmetric_factor else math.inf
-        details[factorization] = {'relative_error': error, 'symmetric_factor': bool(eigen_solver.symmetric_factor),
-                                  'refinement_steps': int(eigen_solver.refinement_steps),
-                                  'device_bytes': int(eigen_solver.device_bytes),
-                                  'rayleigh_change': solve.info.get('rayleigh_change'),
-                                  'factor_text': solve.info.get('factor_text'),
-                                  'factor_seconds': solve.info['factor_seconds'],
-                                  'eigen_seconds': solve.info['eigen_seconds']}
-    normalized['cudss_mixed polished'] = 0.0 if details['cudss_mixed']['rayleigh_change'] is not None else math.inf
+    normalized, details = cudss_eigen_comparison(lambda eigen_solver: _mie_solve(eigen_solver, mesh)[0],
+                                                 resonance_omegas, omegas, _CUDSS_TOLERANCE, 'omega')
+    details['omega_superlu'] = [[value.real, value.imag] for value in omegas]
     return _report(normalized, details)
 
 

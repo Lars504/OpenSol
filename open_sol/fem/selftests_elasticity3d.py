@@ -5,7 +5,7 @@ sub-checks (tolerance 0), values in details."""
 import numpy as np
 
 from ..model.schema import SelfTestCase
-from ..model.selftest_helpers import SubChecks
+from ..model.selftest_helpers import SubChecks, max_relative_error
 
 _LENGTH = 1e-6        # box side scale [m]
 _RTOL = 1e-10         # exact identities in float64 (first estimates)
@@ -88,25 +88,23 @@ def _check_elasticity3d(_):
             normal['xyz'.index(face[0])] = 1.0 if face.endswith('hi') else -1.0
             tractions += assemble_face_traction_3d(dofs, faces, tuple(stress @ normal))
         internal = stiffness @ displacement.ravel()
-        add(f'patch_tractions_p{order}', float(np.abs(internal - tractions).max()) / float(np.abs(internal).max()))
+        add(f'patch_tractions_p{order}', max_relative_error(tractions, internal))
         expansion = points * (_ALPHA * _RISE)
         thermal = np.zeros((n_elements, 6))
         thermal[:] = _anisotropic_matrix() @ np.concatenate([_ALPHA * _RISE, np.zeros(3)])
         thermal_load = assemble_stress_load_3d(dofs, thermal)
-        add(f'free_expansion_p{order}', float(np.abs(stiffness @ expansion.ravel() - thermal_load).max())
-            / float(np.abs(thermal_load).max()))
+        add(f'free_expansion_p{order}', max_relative_error(stiffness @ expansion.ravel(), thermal_load))
         reference = np.random.default_rng(5).dirichlet(np.ones(4), size=7)[:, 1:]
         values, strains = element_strains_3d(dofs, displacement, reference)
-        add(f'element_strains_p{order}', float(np.abs(strains - strain).max()) / float(np.abs(strain).max()))
+        add(f'element_strains_p{order}', max_relative_error(strains, strain))
         barycentric = np.column_stack([1.0 - reference.sum(axis=1), reference])   # (q, 4)
         physical = np.einsum('qk,mkd->mqd', barycentric, mesh.points[mesh.tets])
         exact_values = physical @ _GRADIENT.T + 1e-9
-        add(f'element_values_p{order}', float(np.abs(values - exact_values).max()) / float(np.abs(exact_values).max()))
+        add(f'element_values_p{order}', max_relative_error(values, exact_values))
         local = np.broadcast_to(strain, (n_elements, dofs.n_local, 6))
-        add(f'nodal_average_p{order}', float(np.abs(nodal_average_3d(dofs, local) - strain).max())
-            / float(np.abs(strain).max()))
+        add(f'nodal_average_p{order}', max_relative_error(nodal_average_3d(dofs, local), strain))
         _, local_strains = element_strains_3d(dofs, displacement, local_dof_points_3d(order))
-        add(f'local_dof_strains_p{order}', float(np.abs(local_strains - strain).max()) / float(np.abs(strain).max()))
+        add(f'local_dof_strains_p{order}', max_relative_error(local_strains, strain))
         mass = assemble_elastic_mass_3d(dofs, _DENSITY)
         for axis in range(3):
             unit = np.zeros((dofs.n_dofs, 3))

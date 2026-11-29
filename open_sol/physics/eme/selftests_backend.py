@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from ...model.schema import SelfTestCase
+from ...model.selftest_helpers import max_relative_error
 from .selftests import _PHYSICS, _check_lossy_film, _eme_step_spec, _film_model_spec, _on_backend
 from .selftests3d import _check_lossy_film_3d, _check_pec_model_3d, _pec_step_spec
 from .selftests3d import _film_model_spec as _film_model_spec_3d
@@ -42,7 +43,7 @@ def _field_error(results_by_name, runs, name):
               for backend, run in runs.items()}
     if values['cpu'].shape != values['gpu'].shape:
         return math.inf
-    return float(np.max(np.abs(values['cpu'] - values['gpu']))) / float(np.max(np.abs(values['gpu'])))
+    return max_relative_error(values['cpu'], values['gpu'])
 
 
 def _check_backends(results_by_name):

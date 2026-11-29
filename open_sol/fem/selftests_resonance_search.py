@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ..model.schema import SelfTestCase
-from ..model.selftest_helpers import checks_result
+from ..model.selftest_helpers import checks_result, sorted_relative_error
 from .selftests_harmonic import _checker
 
 # unit strings (T = rho = L = 1 and T = 1 + _TENSION_SPLIT: f_k ~ k / 2 Hz), clamped ends, P1 on _NODES interior nodes;
@@ -65,14 +65,6 @@ def _band_edges(frequencies):
     return low, high
 
 
-def _frequency_error(measured, expected):
-    """Largest relative deviation of sorted measured from sorted expected (inf on a count mismatch)."""
-    measured, expected = np.sort(np.asarray(measured, float)), np.sort(np.asarray(expected, float))
-    if measured.size != expected.size or not measured.size:
-        return math.inf
-    return float(np.max(np.abs(measured / expected - 1.0)))
-
-
 def _check_search(_):
     from ..solvers.arpack_shift_invert import ArpackShiftInvertSolver
     from .resonance_search import solve_resonances_at_targets, solve_resonances_in_band
@@ -86,7 +78,7 @@ def _check_search(_):
     solve_at, count_below = _solver_pair(stiffness, mass, ArpackShiftInvertSolver())
     band = solve_resonances_in_band(solve_at, f_lo, f_hi, _PER_SHIFT, _MAX_RESONANCES, count_below=count_below)
     measured = [resonance.frequency for resonance in band.resonances]
-    add('band_frequencies', _frequency_error(measured, expected_band), _FREQUENCY_TOLERANCE)
+    add('band_frequencies', sorted_relative_error(measured, expected_band), _FREQUENCY_TOLERANCE)
     add('band_expected_count', abs((band.info['expected_count'] or 0) - expected_band.size), 0.0)
     add('band_frequency_order', float(any(np.diff(measured) < 0.0)), 0.0)
     details['band'] = {'measured_Hz': measured, 'shifts': band.info['shifts'], 'warnings': band.info['warnings']}
@@ -96,7 +88,7 @@ def _check_search(_):
                                      count_below=lossy_count_below)
     lossy_expected = expected_band * float(np.sqrt(1.0 + 1j * _LOSS).real)
     lossy_measured = [resonance.frequency for resonance in lossy.resonances]
-    add('lossy_band_frequencies', _frequency_error(lossy_measured, lossy_expected), _FREQUENCY_TOLERANCE)
+    add('lossy_band_frequencies', sorted_relative_error(lossy_measured, lossy_expected), _FREQUENCY_TOLERANCE)
     add('lossy_band_uncounted', float(lossy.info['expected_count'] is not None), 0.0)
     details['lossy_band'] = {'measured_Hz': lossy_measured, 'shifts': lossy.info['shifts'],
                              'warnings': lossy.info['warnings']}
@@ -108,7 +100,7 @@ def _check_search(_):
     union = solve_resonances_at_targets(_solver_pair(stiffness, mass, ArpackShiftInvertSolver())[0], targets,
                                         _PER_SHIFT)
     union_measured = [resonance.frequency for resonance in union.resonances]
-    add('targets_union', _frequency_error(union_measured, every[sorted(kept)]), _FREQUENCY_TOLERANCE)
+    add('targets_union', sorted_relative_error(union_measured, every[sorted(kept)]), _FREQUENCY_TOLERANCE)
     add('targets_shifts', abs(union.info['shifts'] - len(targets)), 0.0)
     details['targets'] = {'targets_Hz': targets, 'measured_Hz': union_measured,
                           'expected_Hz': sorted(float(every[index]) for index in kept)}

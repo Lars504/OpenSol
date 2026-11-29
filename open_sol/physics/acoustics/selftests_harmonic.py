@@ -11,8 +11,8 @@ import numpy as np
 
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import (available_host_direct, normalized_result, skip_without_host_direct, solver_role,
-                                       with_direct_node)
+from ...model.selftest_helpers import (available_host_direct, max_relative_error, normalized_result,
+                                       skip_without_host_direct, solver_role, with_direct_node)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, SolverDefaultsSpec, StudySpec)
 
@@ -141,7 +141,7 @@ def _check_duct(results_by_name, three_d=False):
             details['pml'] = {'forward': [forward.real, forward.imag], 'backward': [backward.real, backward.imag]}
             continue
         expected = _duct_expected(run, positions)
-        errors[f'{run} field'] = float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected)))
+        errors[f'{run} field'] = max_relative_error(measured, expected)
         tolerances[f'{run} field'] = _DUCT_FIELD_TOLERANCE
         details[run] = {'measured_abs': np.abs(measured).tolist(), 'expected_abs': np.abs(expected).tolist()}
     return _graded(errors, tolerances, details)
@@ -199,7 +199,7 @@ def _check_host_direct(results_by_name):
             expected = _probe_values(reference, count, frequency_index=index)
             measured = _probe_values(results, count, frequency_index=index)
             item = f'{back_end} {frequency:g} Hz'
-            errors[item] = float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected)))
+            errors[item] = max_relative_error(measured, expected)
             tolerances[item] = _HOST_DIRECT_TOLERANCE
         counters = solver_role(results, PHYSICS).get('counters') or {}
         record_ok = (counters.get('back_end') == back_end
@@ -255,7 +255,7 @@ def _check_empty(results_by_name):
     errors, tolerances, details = {}, {}, {}
     for run, results in results_by_name.items():
         measured = _probe_values(results, len(_EMPTY_PROBES))
-        errors[f'{run} p'] = float(np.max(np.abs(measured - expected)) / scale)
+        errors[f'{run} p'] = max_relative_error(measured, expected, scale)
         tolerances[f'{run} p'] = _EMPTY_TOLERANCE
         if run == 'scattered':
             scattered = _probe_values(results, len(_EMPTY_PROBES), 'p_s')
@@ -341,7 +341,7 @@ def _check_mirror(results_by_name):
         positions = np.array(_MIRROR_ODD_PROBE_X if run == 'antisymmetry' else _DUCT_PROBE_X)
         measured = _probe_values(results, len(positions))
         expected = _mirror_expected(run, positions)
-        errors[f'{run} field'] = float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected)))
+        errors[f'{run} field'] = max_relative_error(measured, expected)
         tolerances[f'{run} field'] = _MIRROR_FIELD_TOLERANCE
         inlet = results.result(PHYSICS, 'inlet')
         series = inlet['series']

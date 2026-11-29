@@ -9,7 +9,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, K_B
 from ...model.schema import THERMAL_NOISE_STUDY, SelfTestCase
-from ...model.selftest_helpers import float32_value, float_list, solver_role
+from ...model.selftest_helpers import float32_value, float_list, max_relative_error, solver_role
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverSpec, StudySpec)
 
@@ -358,7 +358,7 @@ def _check_pec_box(results_by_name):
     if compared:
         _, _, gpu_psd = _noise_spectrum(results_by_name['full'])
         _, _, cpu_psd = _noise_spectrum(results_by_name[full_cpu])
-        errors['cpu_vs_gpu_psd'] = (float(np.max(np.abs(cpu_psd - gpu_psd))) / float(np.max(np.abs(gpu_psd)))
+        errors['cpu_vs_gpu_psd'] = (max_relative_error(cpu_psd, gpu_psd)
                                     if cpu_psd.shape == gpu_psd.shape else math.inf)
     error = float(np.max(np.asarray(list(errors.values()), dtype=np.float64)))   # NaN propagates
     return {'measured': measured,

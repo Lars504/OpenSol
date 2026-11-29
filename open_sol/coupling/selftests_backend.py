@@ -5,6 +5,7 @@ own check grades the cpu runs and its measured value must match the gpu runs'. R
 import math
 
 from ..model.schema import SelfTestCase
+from ..model.selftest_helpers import relative_difference, require_roles_on
 from .selftests import CASE, CURRENTS_CASE, FDTD_CASE, HZ_CASE
 from .selftests_index_sum import POCKELS_INDEX_SUM_CASE
 from .selftests_slot_sum import SUPERPOSITION_CASE
@@ -16,21 +17,6 @@ _SEPARATOR = '__'
 
 def _run_name(backend, case, run):
     return f'{backend}{_SEPARATOR}{case.name}{_SEPARATOR}{run}'
-
-
-def _role_backends(results):
-    """{(physics, role): backend} of every solver role in the run summary's 'solvers' record."""
-    solvers = results.summary().get('solvers') or {}
-    return {(physics, role): (record or {}).get('backend')
-            for physics, physics_record in solvers.items()
-            for role, record in ((physics_record or {}).get('roles') or {}).items()}
-
-
-def _relative_difference(value, reference):
-    value, reference = float(value), float(reference)
-    if not (math.isfinite(value) and math.isfinite(reference)):
-        return 0.0 if value == reference else math.inf
-    return abs(value - reference) / max(abs(reference), 1e-300)
 
 
 def _parity_values(outcome):
@@ -63,10 +49,7 @@ def coupling_backend_case(name, label, wrapped_cases, heavy=False, max_wall_time
                 if case_name == case.name:
                     runs[backend][run] = results
             for run, results in runs['cpu'].items():
-                roles = _role_backends(results)
-                if not roles or any(value != 'cpu' for value in roles.values()):
-                    raise ValueError(f"case '{case.name}' run '{run}': expected every solver role on the cpu, summary "
-                                     f"'solvers' records {roles!r}")
+                require_roles_on(results, 'cpu', f"case '{case.name}' run '{run}'")
             cpu = case.check(runs['cpu'])
             errors[f'{case.name}.cpu_check'] = float(cpu['error']) / float(cpu['tolerance'])
             entry = {'cpu_measured': cpu['measured'], 'expected': cpu['expected'], 'cpu_error': cpu['error'],
@@ -74,8 +57,8 @@ def coupling_backend_case(name, label, wrapped_cases, heavy=False, max_wall_time
             if runs['gpu']:
                 gpu = case.check(runs['gpu'])
                 cpu_values, gpu_values = _parity_values(cpu), _parity_values(gpu)
-                differences = {key: _relative_difference(value, gpu_values[key]) for key, value in cpu_values.items()}
-                parity = max(differences.values())   # _relative_difference never returns NaN
+                differences = {key: relative_difference(value, gpu_values[key]) for key, value in cpu_values.items()}
+                parity = max(differences.values())   # relative_difference never returns NaN
                 errors[f'{case.name}.parity'] = parity / parity_tolerance
                 if len(differences) > 1:
                     entry['relative_differences'] = differences

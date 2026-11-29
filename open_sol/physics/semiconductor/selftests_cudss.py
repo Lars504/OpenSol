@@ -5,11 +5,9 @@ B1a). Registered by definition.register; passes as skipped without nvmath-python
 forward junction on the cpu with the MUMPS / PARDISO back ends against SuperLU (skipped without python-mumps / pydiso)."""
 import math
 
-import numpy as np
-
 from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import (available_host_direct, skip_result, skip_without_host_direct, solver_role,
-                                       with_direct_node, worst_item)
+from ...model.selftest_helpers import (available_host_direct, max_relative_error, skip_result, skip_without_host_direct,
+                                       solver_role, with_direct_node, worst_item)
 from . import selftests as semiconductor_selftests
 
 _BACK_ENDS = ('cudss', 'cudss_mixed')
@@ -64,7 +62,7 @@ def _deviations(results, reference):
     for field in _COMPARED_FIELDS:
         values, _ = semiconductor_selftests._window(results, field)
         expected, _ = semiconductor_selftests._window(reference, field)
-        deviations[field] = (float(np.max(np.abs(values - expected))) / float(np.max(np.abs(expected)))
+        deviations[field] = (max_relative_error(values, expected)
                              if values.shape == expected.shape else math.inf)
     for contact in _CONTACTS:
         current = semiconductor_selftests._table(results, contact)['current']

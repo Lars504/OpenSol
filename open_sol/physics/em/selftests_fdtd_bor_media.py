@@ -71,6 +71,7 @@ _PLATE_SAME_GRID_TOLERANCE = 5e-3     # vs em_fdfd_bor on the same grid
 # axis, m = 1 (TE11), cpml z ends, a filling dielectric section eps 2.25 of 1 um; a gaussian TE11 mode source (1 W,
 # carrier 2.25 um, bandwidth 0.3) and mode monitors below / above the section. Exact: T = 1 / (1 + F sin^2(2 pi n2 L /
 # lambda)), F = (1 - eps)^2 / (4 n1^2 n2^2), n1,2 = sqrt(1 | eps - (lambda / lambda_c)^2), lambda_c = 2 pi a / x'11.
+# selftests_bor_backend reads the layout (_PIPE_CELL .. _PIPE_LINES) and _pipe_transmission from here.
 _PIPE_CELL = 25e-9
 _PIPE_RADIUS = 1.0e-6
 _PIPE_LENGTH = 3.0e-6

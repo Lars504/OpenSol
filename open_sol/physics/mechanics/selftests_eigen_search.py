@@ -8,7 +8,7 @@ import numpy as np
 
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (available_host_direct, float32_value, scaled_worst_result, skip_without_cudss,
-                                       skip_without_host_direct, solver_role, with_direct_node)
+                                       skip_without_host_direct, solver_role, sorted_relative_error, with_direct_node)
 from ...model.spec import FeatureSpec, MaterialSpec, StudySpec
 from .selftests import _elastic, _lame
 from .selftests_eigenfrequency import _CELL, _PHYSICS, _TABLE, _box_spec, _discrete_modes
@@ -69,20 +69,12 @@ def _band_specs():
     return specs
 
 
-def _sorted_error(measured, expected):
-    """Largest relative deviation of sorted measured from sorted expected (inf on a count mismatch or none)."""
-    measured, expected = np.sort(np.asarray(measured, float)), np.sort(np.asarray(expected, float))
-    if measured.size != expected.size or not measured.size:
-        return math.inf
-    return float(np.max(np.abs(measured / expected - 1.0)))
-
-
 def _band_items(run, results, expected, errors, tolerances):
     """Add the band table items of one run (frequencies, order, inertia count, snapshots); (table, measured, labels)."""
     table = results.result(_PHYSICS, _TABLE)
     measured = [float(row[_FREQUENCY_COLUMN]) for row in table['rows']]
     labels = results.summary().get('snapshot_labels') or []
-    errors[f'{run} frequencies'] = _sorted_error(measured, expected)
+    errors[f'{run} frequencies'] = sorted_relative_error(measured, expected)
     tolerances[f'{run} frequencies'] = _FREQUENCY_TOLERANCE
     errors[f'{run} order'] = float(any(np.diff(measured) < 0.0))
     errors[f'{run} expected_count'] = abs((table.get('expected_count') or 0) - len(expected))
@@ -187,10 +179,11 @@ def _check_targets(results_by_name):
                          for row in results_by_name[f'nearest_{number}'].result(_PHYSICS, _TABLE)['rows']])
     labels = results.summary().get('snapshot_labels') or []
     listed = table.get('targets') or []
-    errors = {'closed form': _sorted_error(measured, expected), 'nearest runs': _sorted_error(measured, nearest),
+    errors = {'closed form': sorted_relative_error(measured, expected),
+              'nearest runs': sorted_relative_error(measured, nearest),
               'order': float(any(np.diff(measured) < 0.0)), 'snapshots': abs(len(labels) - len(expected)),
               'table extras': float(not math.isnan(table['target_frequency'])
-                                    or _sorted_error(listed, targets) > _FREQUENCY_TOLERANCE)}
+                                    or sorted_relative_error(listed, targets) > _FREQUENCY_TOLERANCE)}
     tolerances = {'closed form': _FREQUENCY_TOLERANCE, 'nearest runs': _FREQUENCY_TOLERANCE, 'order': 0.5,
                   'snapshots': 0.5, 'table extras': 0.5}
     return scaled_worst_result(errors, tolerances, targets_Hz=targets, frequency_expected=expected,
@@ -260,9 +253,9 @@ def _operator_items():
     union = solve_modes_at_shifts(ModalPencil(stiffness, mass, free, 3, ArpackShiftInvertSolver()),
                                   [2.0 * math.pi * target for target in targets], _PER_SHIFT_3D)
     union_measured = [resonance.frequency for resonance in union.resonances]
-    errors = {'band': _sorted_error(band_measured, expected_band),
+    errors = {'band': sorted_relative_error(band_measured, expected_band),
               'band count': abs((band.info['expected_count'] or 0) - len(expected_band)),
-              'targets': _sorted_error(union_measured, expected_targets)}
+              'targets': sorted_relative_error(union_measured, expected_targets)}
     tolerances = {'band': _FREQUENCY_TOLERANCE, 'band count': 0.5, 'targets': _FREQUENCY_TOLERANCE}
     details = {'band_Hz': [low, high], 'band_expected': expected_band, 'band_measured': band_measured,
                'band_warnings': band.info['warnings'], 'targets_Hz': targets, 'targets_expected': expected_targets,
@@ -330,10 +323,10 @@ def _check_band_cudss(_):
     reference = damped['superlu']
     damped_error = (float(np.max(np.abs(damped['cudss'] - reference) / np.abs(reference)))
                     if damped['cudss'].size == reference.size and reference.size else math.inf)
-    errors = {'band': _sorted_error(band_measured, expected_band),
+    errors = {'band': sorted_relative_error(band_measured, expected_band),
               'band count': abs((band.info['expected_count'] or 0) - len(expected_band)),
               'band plans': abs(band_counters['eigen_cudss_plans'] - 1),
-              'targets': _sorted_error(union_measured, expected_targets),
+              'targets': sorted_relative_error(union_measured, expected_targets),
               'targets plans': abs(targets_counters['eigen_cudss_plans'] - 1
                                    - targets_counters['eigen_double_fallbacks']),
               'damped': damped_error, 'damped device pencil': float(not device_pencil)}
@@ -385,7 +378,7 @@ def _check_dense(results_by_name):
     expected = [frequency for frequency in lowest if low <= frequency <= high]
     table = results_by_name['band'].result(_PHYSICS, _TABLE)
     measured = [float(row[_FREQUENCY_COLUMN]) for row in table['rows']]
-    errors = {'study band': _sorted_error(measured, expected),
+    errors = {'study band': sorted_relative_error(measured, expected),
               'study band count': abs((table.get('expected_count') or 0) - len(expected)),
               'lowest covers band': float(not lowest or max(lowest) <= high)}
     tolerances = {'study band': _FREQUENCY_TOLERANCE, 'study band count': 0.5, 'lowest covers band': 0.5}

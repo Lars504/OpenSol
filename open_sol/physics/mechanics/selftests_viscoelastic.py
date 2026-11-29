@@ -12,7 +12,7 @@ from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase,
                              SelfTestVariant)
 from ...model.selftest_helpers import (SubChecks, available_host_direct, cpu_defaults, float32_value,
-                                       scaled_worst_result)
+                                       max_relative_error, scaled_worst_result)
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _rectangle
@@ -191,23 +191,23 @@ def _check_terms(_):
                 expected, expected_product = references[omega]
                 solution, product = harmonic.solve(omega, fixed, load)
                 label = f'{variant} {name} w={omega:g}'
-                checks.add_error(f'{label} x', np.max(np.abs(solution - expected)) / np.max(np.abs(expected)),
-                                 tolerance)
-                checks.add_error(f'{label} A x', np.max(np.abs(product - expected_product))
-                                 / np.max(np.abs(expected_product)), tolerance)
+                checks.add_error(f'{label} x', max_relative_error(solution, expected), tolerance)
+                checks.add_error(f'{label} A x', max_relative_error(product, expected_product), tolerance)
                 _, row_product = on_rows.solve(omega, fixed, load, product_at_rows=True)
-                checks.add_error(f'{label} A x at the output rows', np.max(np.abs(row_product[rows]
-                                                                                   - expected_product[rows]))
-                                 / np.max(np.abs(expected_product)), tolerance)
+                product_scale = np.max(np.abs(expected_product))
+                checks.add_error(f'{label} A x at the output rows',
+                                 max_relative_error(row_product[rows], expected_product[rows], product_scale),
+                                 tolerance)
                 checks.add(f'{label} A x 0 off the output rows', bool(np.all(row_product[others] == 0.0)))
                 # rows-only direct solve (_rows_solve) and its kept free solution (last_solution)
                 row_solution, row_product = on_rows.solve(omega, fixed, load, fields=False)
-                scale = np.max(np.abs(expected))
                 checks.add_error(f'{label} rows-only x at the output rows',
-                                 np.max(np.abs(row_solution[rows] - expected[rows])) / scale, tolerance)
-                checks.add_error(f'{label} rows-only A x at the output rows', np.max(np.abs(
-                    row_product[rows] - expected_product[rows])) / np.max(np.abs(expected_product)), tolerance)
-                checks.add_error(f'{label} last_solution', np.max(np.abs(on_rows.last_solution() - expected)) / scale,
+                                 max_relative_error(row_solution[rows], expected[rows], np.max(np.abs(expected))),
+                                 tolerance)
+                checks.add_error(f'{label} rows-only A x at the output rows',
+                                 max_relative_error(row_product[rows], expected_product[rows], product_scale),
+                                 tolerance)
+                checks.add_error(f'{label} last_solution', max_relative_error(on_rows.last_solution(), expected),
                                  tolerance)
             checks.add_raises(f'{variant} {name} plan_reduced refuses the terms',
                               lambda: harmonic.plan_reduced(np.array(_TERMS_OMEGAS), 'adaptive', fixed, load))

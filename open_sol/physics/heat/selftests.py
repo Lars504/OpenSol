@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import EXACT_CG_TOLERANCE, solver_role, with_exact_cg
+from ...model.selftest_helpers import EXACT_CG_TOLERANCE, max_relative_error, solver_role, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverSpec, StudySpec)
 
@@ -255,7 +255,7 @@ def _cross_conduction_error(n_cells):
                                                        dx, dy, bcs, dtype=np.float64)
     rhs = (source * np.outer(dx, dy) + rhs_bc).ravel()
     solution = scipy.sparse.linalg.spsolve(operator.tocsc(), rhs).reshape(shape)
-    return float(np.max(np.abs(solution - exact)) / np.max(np.abs(exact)))
+    return max_relative_error(solution, exact)
 
 
 def _check_cross_conduction_convergence(_results):

@@ -8,13 +8,15 @@ import math
 import numpy as np
 
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, SelfTestCase
-from ...model.selftest_helpers import worst_item
+from ...model.selftest_helpers import require_roles_on, worst_item
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverSpec, StudySpec)
 from .selftests_bor import _PHYSICS, _TYPE, _check_model_cavity, _model_cavity_specs
 from .selftests_bor_orders import (_LINE_BLOCK_NODE, _check_model_offaxis, _check_model_order_list,
                                    _model_offaxis_specs, _model_order_list_specs)
-from .selftests_fdfd_backend import _finite_peak, _numeric_leaves, _role_backends, _scaled_difference
+from .selftests_fdfd_backend import _finite_peak, _numeric_leaves, _scaled_difference
+from .selftests_fdtd_bor_media import (_PIPE_CELL, _PIPE_EPS, _PIPE_LENGTH, _PIPE_LINES, _PIPE_RADIUS,
+                                      _PIPE_SECTION, _pipe_transmission)
 from .selftests_focused_beam import _check_bor_power, bor_focused_beam_power_specs
 
 _BACKENDS = ('cpu', 'gpu')
@@ -33,15 +35,8 @@ _E_SCALED_FIELDS = ('er', 'ez')
 # ---- pipe ports (examples/em/analytic_bor_pipe_te11_section.json, here 2 of its wavelengths): PEC pipe a = 1 um along the axis,
 # m = 1 (TE11), cpml z ends, a filling dielectric section eps 2.25 of 1 um; mode source and monitors on cell-centre rows.
 # Exact: T = 1 / (1 + F sin^2(2 pi n2 L / lambda)), F = (1 - eps)^2 / (4 n1^2 n2^2), n1,2 = sqrt(1 | eps - (lambda /
-# lambda_c)^2), lambda_c = 2 pi a / x'11.
-_PORT_CELL = 25e-9
-_PORT_RADIUS = 1.0e-6
-_PORT_LENGTH = 3.0e-6
-_PORT_EPS = 2.25
-_PORT_SECTION = (1.0e-6, 2.0e-6)
-_PORT_LINES = {'source': 0.4e-6, 'incident': 0.8e-6, 'transmitted': 2.4e-6}   # + half a cell
+# lambda_c)^2), lambda_c = 2 pi a / x'11. Layout and closed form shared with selftests_fdtd_bor_media (_PIPE_*).
 _PORT_BAND = (1.9e-6, 2.6e-6, 2)   # wavelength start, stop [m], count (parity holds per wavelength)
-_PORT_X11 = 1.8411837813           # first zero of J1'
 _PORT_T_TOLERANCE = 0.01           # T and R vs the closed form (second-order mesh error, z PML reflection)
 _PORT_LAUNCH_TOLERANCE = 5e-3      # launched power vs 1 W
 
@@ -49,15 +44,15 @@ _PORT_LAUNCH_TOLERANCE = 5e-3      # launched power vs 1 W
 def _ports_specs():
     """{'superlu', 'line_block'}: the pipe-port model, frequency_domain; the second with a line_block (double) node in
     the shifted role (the driven single-order line-block path)."""
-    half = _PORT_CELL / 2.0
+    half = _PIPE_CELL / 2.0
     settings = {'azimuthal_order': 1, 'bc_x_hi': 'pec', 'bc_y_lo': 'cpml', 'bc_y_hi': 'cpml', 'pml_cells': 20}
     specs = {}
     for run in ('superlu', 'line_block'):
         line_block = run == 'line_block'
-        geometry = [GeometrySpec('section', 'rectangle', {'x0': 0.0, 'y0': _PORT_SECTION[0], 'x1': _PORT_RADIUS,
-                                                          'y1': _PORT_SECTION[1]})]
-        geometry += [GeometrySpec(f'{name}_line', 'line', {'x0': 0.0, 'y0': z + half, 'x1': _PORT_RADIUS,
-                                                           'y1': z + half}) for name, z in _PORT_LINES.items()]
+        geometry = [GeometrySpec('section', 'rectangle', {'x0': 0.0, 'y0': _PIPE_SECTION[0], 'x1': _PIPE_RADIUS,
+                                                          'y1': _PIPE_SECTION[1]})]
+        geometry += [GeometrySpec(f'{name}_line', 'line', {'x0': 0.0, 'y0': z + half, 'x1': _PIPE_RADIUS,
+                                                           'y1': z + half}) for name, z in _PIPE_LINES.items()]
         features = [FeatureSpec('launch', 'mode_source', selection=['source_line'],
                                 params={'power': 1.0, 'mode_number': 1, 'direction': 'positive', 'phase': 0.0}),
                     FeatureSpec('incident', 'mode_monitor', selection=['incident_line'], params={'mode_number': 1}),
@@ -65,26 +60,16 @@ def _ports_specs():
                                 params={'mode_number': 1})]
         specs[run] = ModelSpec(
             title=f'em_fdfd_bor pipe TE11 ports through a dielectric section ({run})',
-            domain=DomainSpec(size_x=_PORT_RADIUS, size_y=_PORT_LENGTH),
+            domain=DomainSpec(size_x=_PIPE_RADIUS, size_y=_PIPE_LENGTH),
             geometry=geometry,
-            materials=[MaterialSpec('section_material', properties={'eps_r': _PORT_EPS}, selection=['section'])],
+            materials=[MaterialSpec('section_material', properties={'eps_r': _PIPE_EPS}, selection=['section'])],
             physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=dict(settings), features=features,
                                  solvers={'shifted': _LINE_BLOCK_NODE} if line_block else {})],
             solvers=[SolverSpec(_LINE_BLOCK_NODE, 'line_block', {'precision': 'double'})] if line_block else [],
-            mesh=MeshSpec(mode='uniform', dx=_PORT_CELL),
+            mesh=MeshSpec(mode='uniform', dx=_PIPE_CELL),
             study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={
                 'wavelength_start': _PORT_BAND[0], 'wavelength_stop': _PORT_BAND[1], 'n_wavelengths': _PORT_BAND[2]}))
     return specs
-
-
-def _port_transmission(wavelength):
-    """Closed-form TE11 power transmission through the filling section at `wavelength` [m] (array)."""
-    cutoff = 2.0 * math.pi * _PORT_RADIUS / _PORT_X11
-    ratio = (np.asarray(wavelength, dtype=np.float64) / cutoff) ** 2
-    n_empty, n_section = np.sqrt(1.0 - ratio), np.sqrt(_PORT_EPS - ratio)
-    contrast = (1.0 - _PORT_EPS) ** 2 / (4.0 * n_empty ** 2 * n_section ** 2)
-    length = _PORT_SECTION[1] - _PORT_SECTION[0]
-    return 1.0 / (1.0 + contrast * np.sin(2.0 * math.pi * n_section * length / wavelength) ** 2)
 
 
 def _check_ports(results_by_name):
@@ -93,7 +78,7 @@ def _check_ports(results_by_name):
     for run, results in results_by_name.items():
         transmitted = results.result(_PHYSICS, 'transmitted')
         incident = results.result(_PHYSICS, 'incident')
-        expected = _port_transmission(np.asarray(transmitted['x'], dtype=np.float64))
+        expected = _pipe_transmission(np.asarray(transmitted['x'], dtype=np.float64))
         errors[f'{run} T'] = float(np.max(np.abs(np.asarray(transmitted['series']['fraction_positive'])
                                                  - expected))) / _PORT_T_TOLERANCE
         errors[f'{run} R'] = float(np.max(np.abs(np.asarray(incident['series']['fraction_negative'])
@@ -211,10 +196,8 @@ def _check_backends(results_by_name):
     on the cpu. Without the gpu runs: the closed-form checks of the cpu runs."""
     groups = _groups()
     for key in groups:
-        backends = _role_backends(results_by_name[_run_name(key, 'cpu')])
-        if not backends or any(backend != 'cpu' for backend in backends.values()):
-            raise ValueError(f"run '{_run_name(key, 'cpu')}': expected every role solver of '{_PHYSICS}' on the cpu "
-                             f"backend, summary 'solvers' records {backends!r}")
+        name = _run_name(key, 'cpu')
+        require_roles_on(results_by_name[name], 'cpu', f"run '{name}'", _PHYSICS)
     if not any(name.endswith('__gpu') for name in results_by_name):   # no usable GPU: the gpu runs were skipped
         return _check_cpu_only(results_by_name)
     normalized, worst_items = {}, {}

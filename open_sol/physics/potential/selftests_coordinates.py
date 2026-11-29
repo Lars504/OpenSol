@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import cell_edges, with_exact_cg
+from ...model.selftest_helpers import cell_edges, max_relative_error, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 
@@ -178,9 +178,8 @@ def _check_wrap(results_by_name):
     span_deviation = abs(float(angle_edges[-1] - angle_edges[0]) / (2.0 * math.pi) - 1.0)
     errors = {'profile': float(np.max(np.abs(potential - amplitude[:, None] * sine[None, :])))
               / float(np.max(np.abs(amplitude))),
-              'radial_density': float(np.max(np.abs(radial - expected_radial))) / float(np.max(np.abs(expected_radial))),
-              'angular_density': float(np.max(np.abs(angular - expected_angular)))
-              / float(np.max(np.abs(expected_angular))),
+              'radial_density': max_relative_error(radial, expected_radial),
+              'angular_density': max_relative_error(angular, expected_angular),
               'power': abs(power - expected_power) / expected_power,
               'span_excess': max(0.0, span_deviation - _WRAP_SPAN_TOLERANCE)}
     error = float(np.max(np.asarray(list(errors.values()), dtype=np.float64)))   # NaN propagates

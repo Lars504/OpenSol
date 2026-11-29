@@ -4,7 +4,7 @@ import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
-from ...model.selftest_helpers import cpu_defaults, scaled_worst_result
+from ...model.selftest_helpers import cpu_defaults, max_relative_error, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
 from .selftests import (_FILM, _FREQUENCY_COLUMN, _MEMBRANE_TYPE, _MIRROR_MODES, _PHYSICS, _RECTANGLE, _SUPPORTED_MODES,
@@ -97,7 +97,7 @@ def _snapshot_field_error(field_full, field_half):
         compared &= np.hypot(grid_x - spike_x, grid_y - spike_y) > _DRIVEN_SPIKE_RADIUS
     if not compared.any():
         raise ValueError('no pixel of the half raster lies inside the full raster away from the drive spike')
-    return float(np.max(np.abs(half_values[compared] - reference[compared])) / np.max(np.abs(reference[compared])))
+    return max_relative_error(half_values[compared], reference[compared])
 
 
 def _check_driven(results_by_name):
@@ -117,8 +117,8 @@ def _check_driven(results_by_name):
     peak_full = float(np.nanmax(np.abs(np.asarray(field_full.values, dtype=np.float64))))
     peak_half = float(np.nanmax(np.abs(np.asarray(field_half.values, dtype=np.float64))))
     extent_error = float(np.max(np.abs(np.subtract(field_half.extent, field_full.extent)))) / _RECTANGLE[0]
-    errors = {'drive_probe': float(np.max(np.abs(half_drive - full_drive))) / float(np.max(np.abs(full_drive))),
-              'far_probe': float(np.max(np.abs(half_far - full_far))) / float(np.max(np.abs(full_far))),
+    errors = {'drive_probe': max_relative_error(half_drive, full_drive),
+              'far_probe': max_relative_error(half_far, full_far),
               'energy': abs(energy_half / energy_full - 1.0),
               'snapshot_extent': extent_error, 'snapshot_field': _snapshot_field_error(field_full, field_half),
               'sectors': abs(len(labels) - 2)}

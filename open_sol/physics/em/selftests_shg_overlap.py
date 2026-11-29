@@ -6,7 +6,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0
 from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
-from ...model.selftest_helpers import relative_error
+from ...model.selftest_helpers import max_relative_error, relative_error
 from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 
 _TYPE = 'em_modes'      # = definition_modes.EM_MODES.name (definition_modes imports this module)
@@ -38,7 +38,7 @@ def _voigt_contraction_error(nonlinear_overlap):
     expected = np.array([sum(values[f'd{i}{l}'] * pairs[l - 1] for l in range(1, 7)) for i in (1, 2, 3)])
     measured = nonlinear_overlap.second_order_polarization(nonlinear_overlap.voigt_tensor(values),
                                                            np.array([a, b, c]))
-    return float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected)))
+    return max_relative_error(measured, expected)
 
 
 _RING_RADIUS = 20e-6        # m

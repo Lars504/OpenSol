@@ -7,7 +7,7 @@ import numpy as np
 
 from ..core.constants import EPS0
 from .schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
-from .selftest_helpers import cell_edges, solver_role, worst_error
+from .selftest_helpers import cell_edges, max_relative_error, solver_role, worst_error
 from .spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                    PhysicsSpec, StudySpec)
 
@@ -222,7 +222,7 @@ def _check_banded(_results_by_name):
         solution = np.zeros(n)
         solver.solve(rhs, solution)
         expected = np.linalg.solve(dense, rhs)
-        errors[name] = float(np.max(np.abs(solution - expected))) / float(np.max(np.abs(expected)))
+        errors[name] = max_relative_error(solution, expected)
         details[f'{name}_bandwidth'] = solver.bandwidth
     errors['bandwidths'] = 0.0 if (details['tridiagonal_bandwidth'], details['pentadiagonal_bandwidth']) == (1, 2) \
         else 1.0

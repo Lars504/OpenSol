@@ -86,9 +86,7 @@ def _discrete_z_profile(conductivity, power_density, low_temperature, high_tempe
     interior = 2.0 * conductivity[:-1] * conductivity[1:] / (CELL_SIZE * (conductivity[:-1] + conductivity[1:]))
     low_face, high_face = 2.0 * conductivity[0] / CELL_SIZE, 2.0 * conductivity[-1] / CELL_SIZE
     lower = np.arange(count - 1)
-    matrix = np.zeros((count, count))
-    np.add.at(matrix, (lower, lower), interior)
-    np.add.at(matrix, (lower + 1, lower + 1), interior)
+    matrix = np.diag(np.bincount(lower, interior, minlength=count) + np.bincount(lower + 1, interior, minlength=count))
     matrix[lower, lower + 1] -= interior
     matrix[lower + 1, lower] -= interior
     matrix[0, 0] += low_face

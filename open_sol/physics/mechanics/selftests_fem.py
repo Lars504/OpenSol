@@ -10,7 +10,7 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (SubChecks, checks_result, cpu_defaults, float32_value, last_value,
-                                       scaled_worst_result)
+                                       max_relative_error, scaled_worst_result)
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, StudySpec)
 from .selftests import _elastic, _lame, _rectangle
@@ -96,7 +96,7 @@ def _planar_patch(mesh, order, geometry_order, quadratic):
         second = _DISPLACEMENT * _CURVATURE / _UM ** 2
         load = assemble_body_load(dofs, -_MONOCLINIC['c11'] * second, -_MONOCLINIC['c16'] * second)
     solution = _solve_held(stiffness, load, dofs, exact)
-    nodal_error = float(np.abs(solution - exact).max() / np.abs(exact).max())
+    nodal_error = max_relative_error(solution, exact)
     if quadratic:
         return nodal_error, 0.0, 0.0
     strain_scale = _DISPLACEMENT / _UM
@@ -128,7 +128,7 @@ def _axisymmetric_patch(mesh, order, geometry_order):
 
     load = assemble_body_load(dofs, radial_force, 0.0, axisymmetric=True)
     solution = _solve_held(stiffness, load, dofs, exact)
-    return float(np.abs(solution - exact).max() / np.abs(exact).max())
+    return max_relative_error(solution, exact)
 
 
 def _isotropic_coefficients(n_elements, youngs_modulus, poisson_ratio):
@@ -159,7 +159,7 @@ def _free_expansion(mesh, add):
     system.solve(assemble_stress_load(system.dofs, stress))
     points = system.dofs.dof_points()
     exact = points * strain
-    error = float(np.abs(system.unknown - exact).max() / np.abs(exact).max())
+    error = max_relative_error(system.unknown, exact)
     add('system_free_expansion', error <= _EXACT_RTOL, error)
     force_x, force_y = system.reaction(left)
     reaction = max(abs(force_x), abs(force_y)) / (float(beta.max()) * temperature_change * _PATCH_SIZE)
@@ -190,7 +190,7 @@ def _held_rotation(mesh, add):
     system.solve(np.zeros(2 * system.dofs.n_dofs))
     points = system.dofs.dof_points()
     exact = theta * np.column_stack([centre[1] - points[:, 1], points[:, 0] - centre[0]])
-    error = float(np.abs(system.unknown - exact).max() / np.abs(exact).max())
+    error = max_relative_error(system.unknown, exact)
     add('system_held_rotation', error <= _EXACT_RTOL, error)
     force_scale = youngs_modulus * theta * _PATCH_SIZE   # N/m of a strain theta across the patch
     reaction = max(abs(value) for value in system.reaction(held)) / force_scale

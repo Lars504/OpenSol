@@ -280,10 +280,12 @@ def _tabulated_sheet_specs():
         'iron_table', properties={'bh_curve': _table_rows()}, selection=['all']))
 
 
-def _coil_pair_specs():
-    """'run': coils go (+I) and back (-I), 10 turns each, between insulation x faces; derived W, L_go, L_back."""
-    return {_RUN: _model(
-        'Self-test: go / return coil pair (magnetostatics)',
+def _coil_pair_specs(build=None, title='Self-test: go / return coil pair (magnetostatics)'):
+    """'run': coils go (+I) and back (-I), 10 turns each, between insulation x faces; derived W, L_go, L_back; built
+    by build(title, features, geometry=, derived_values=) (None: _model, the tensor grid; selftests_fem its
+    triangles)."""
+    return {_RUN: (build or _model)(
+        title,
         [_mirror_y(),
          FeatureSpec('go', 'coil', ['go'], {'current': _COIL_CURRENT, 'turns': _COIL_TURNS}),
          FeatureSpec('back', 'coil', ['back'], {'current': -_COIL_CURRENT, 'turns': _COIL_TURNS})],

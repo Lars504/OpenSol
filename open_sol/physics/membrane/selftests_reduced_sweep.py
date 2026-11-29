@@ -4,7 +4,7 @@ against the direct sweep."""
 import numpy as np
 
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
-from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
+from ...model.selftest_helpers import cpu_defaults, float32_value, max_relative_error, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests import (_FILM, _MEMBRANE_TYPE, _PHYSICS, _RECTANGLE, _STRING_POINTS, _STRING_PROBE,
                         _STRING_RESPONSE_TOLERANCE, _probe_phasors, _string_closed_form, _string_spec, _triangles)
@@ -44,7 +44,7 @@ def _check_line_loss(results_by_name):
     frequencies, measured = _probe_phasors(results, _STRING_PROBE)
     expected = _string_closed_form(frequencies)
     record = _sweep_record(results)
-    errors = {'response': float(np.max(np.abs(measured - expected))) / float(np.max(np.abs(expected))),
+    errors = {'response': max_relative_error(measured, expected),
               'points': abs(len(frequencies) - _STRING_POINTS),
               'factorizations': float(record.get('factorizations', np.inf))}
     tolerances = {'response': _STRING_RESPONSE_TOLERANCE, 'points': 0.5,
