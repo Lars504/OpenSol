@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ELEMENTARY_CHARGE, EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
@@ -190,7 +190,7 @@ def _pn_phase_shifter_spec(from_electrostatics):
                    *_doped_silicon_materials(carriers, _SHIFTER_P_OBJECTS, _SHIFTER_N_OBJECTS)],
         physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_SHIFTER_CELL),
-        study=StudySpec(type='mode_analysis', sweep=SweepSpec('V_R', list(_SHIFTER_BIASES))),
+        study=StudySpec(type=MODE_ANALYSIS_STUDY, sweep=SweepSpec('V_R', list(_SHIFTER_BIASES))),
         derived_values=[DerivedValueSpec('n_eff_1', 'n_eff', operation='at', source=f'{_MODES}.mode_table', at=0),
                         DerivedValueSpec('loss_1', 'loss_db_per_cm', operation='at', source=f'{_MODES}.mode_table',
                                          at=0)])
@@ -250,7 +250,7 @@ def _depletion_junction_specs():
         materials=_doped_silicon_materials(_BOLTZMANN_CARRIERS, ['p_side'], ['n_side']),
         physics=[_depletion_electrostatics(['p_side'], ['n_side']), _pec_mode_physics()],
         mesh=MeshSpec(mode='uniform', dx=_JUNCTION_CELL),
-        study=StudySpec(type='mode_analysis')))}
+        study=StudySpec(type=MODE_ANALYSIS_STUDY)))}
 
 
 def _junction_discrete_profile(centres):

@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_centre, float_list
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -211,7 +211,7 @@ def _dispersive_model_specs():
                                 selection=['lorentz_band'], dispersion=[{'model': 'lorentz', **_LORENTZ}])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CAVITY_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _MODEL_DURATION}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _MODEL_DURATION}),
         solver_defaults=SolverDefaultsSpec(backend='cpu'))}
 
 
@@ -338,7 +338,7 @@ def _pipe_ports_specs():
         materials=[MaterialSpec('section_material', properties={'eps_r': _PIPE_EPS}, selection=['section'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_PIPE_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _PIPE_DURATION}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PIPE_DURATION}),
         solver_defaults=SolverDefaultsSpec(backend='cpu'))}
 
 

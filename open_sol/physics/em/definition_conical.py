@@ -3,8 +3,9 @@ fixed out-of-plane wave number k_z) on definition_common, with its self-tests; d
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.definition_helpers import CUDSS_LINEAR_ROLE, eigen_role, linear_solver_cudss
-from ...model.schema import FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.sparse_direct import MIXED_BACK_ENDS
 from .conical import COMPONENTS, FIELD_COMPONENTS, size_issue_for
@@ -33,7 +34,7 @@ from .solvers.fdfd_conical import (CONICAL_MATERIAL_SCHEMA_KEY, CONICAL_PERMITTI
 from .solvers.fdfd_conical_fem import FEMConicalPhysics
 
 _TYPE_NAME = 'em_fdfd_conical'
-_DRIVEN_STUDIES = ('stationary', FREQUENCY_DOMAIN_STUDY)
+_DRIVEN_STUDIES = (STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY)
 
 # ---- settings ----
 _BC_HELP = ' '.join((
@@ -294,7 +295,7 @@ def _create(ctx, physics_spec, settings_values):
     permittivity written into the three permittivity arrays; never finalizes. A triangles mesh: FEMConicalPhysics
     (eigenfrequency only; walls from the settings)."""
     solvers = ctx.solvers(physics_spec.name)
-    if getattr(ctx.domain, 'grid_kind', 'tensor') == 'triangles':
+    if getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TRIANGLE_MESH:
         solver = FEMConicalPhysics(ctx.domain, fdfd_domain_requirements(settings_values).boundary_config,
                                    wavelength=first_solved_wavelength(ctx, settings_values), k_z=settings_values['k_z'],
                                    eigen_solver=solvers.get('eigen'),
@@ -318,12 +319,12 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
     eigen = vctx.study_type == EIGENFREQUENCY_STUDY
     factorization = host_factorization(solvers, eigen)
     # MUMPS / PARDISO keep the SuperLU size rule; triangles: _triangle_issues
-    if mesh_kind(vctx) == 'tensor' and factorization not in CUDSS_FACTORIZATIONS:
+    if mesh_kind(vctx) == TENSOR_MESH and factorization not in CUDSS_FACTORIZATIONS:
         issue = size_issue_for(int(vctx.mesh.nx), int(vctx.mesh.ny))
         if issue is not None:
             issues.append(Issue(issue[0], path, issue[1]))
     mixed = factorization in (MIXED_FACTORIZATIONS if eigen else MIXED_BACK_ENDS)
-    if mixed and bloch_active_axes(settings_values) and mesh_kind(vctx) != 'triangles':
+    if mixed and bloch_active_axes(settings_values) and mesh_kind(vctx) != TRIANGLE_MESH:
         role = 'eigen factorization' if eigen else 'linear back_end'
         issues.append(Issue('info', path, f'{role} {factorization} with a Bloch phase: the phased operator has no '
                                           'symmetrizer, so the complex64 factor is an LU refined to full accuracy '
@@ -352,7 +353,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     """On a triangles mesh: errors outside the eigenfrequency study (no driven FEM solve yet) and for periodic / Bloch
     faces (no periodic mesh); the FEM size rule of host SuperLU on the estimated unknowns (none for a cudss eigen
     factorization). The source / probe / flux features are refused by their grids."""
-    if mesh_kind(vctx) != 'triangles':
+    if mesh_kind(vctx) != TRIANGLE_MESH:
         return []
     issues = []
     if vctx.study_type != EIGENFREQUENCY_STUDY:
@@ -377,7 +378,7 @@ def _time_estimate(settings_values, mesh, context):
     eigenfrequency: one assembly, one factor and one squared-Cayley eigen-solve of 'eigen' (2 n_resonances + 10, two
     solves per application; a cudss factorization: the recipe's 2D 'not estimated'); triangle meshes:
     _triangle_time_estimate."""
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = 3.0 * int(mesh.n_cells)
     nnz = _CONICAL_ENTRIES_PER_ROW * unknowns
@@ -434,8 +435,8 @@ EM_FDFD_CONICAL = PhysicsType(
     + (replace(ConicalRenderer.field_infos['absorbed_power'], name='q_abs'),),
     output_fields=tuple(ConicalRenderer.field_infos.values()),
     source_slots=source_slot_docs(CONICAL_PERMITTIVITY_SLOTS),
-    supported_studies=('stationary', FREQUENCY_DOMAIN_STUDY, EIGENFREQUENCY_STUDY),
-    default_study={'type': 'stationary'},
+    supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, EIGENFREQUENCY_STUDY),
+    default_study={'type': STATIONARY_STUDY},
     uses_dispersion=True,
     create=_create,
     domain_requirements=fdfd_domain_requirements,
@@ -449,7 +450,7 @@ EM_FDFD_CONICAL = PhysicsType(
     # 'auto' = cudss on the gpu (own factor, no inertia count; host SuperLU took 211 s for 14.4k Bloch Yee unknowns)
     solver_roles={'linear': CUDSS_LINEAR_ROLE,
                   'eigen': eigen_role((EIGENFREQUENCY_STUDY,), mixed_factorization=True,
-                                      auto_factorizations={'tensor': 'cudss', 'triangles': 'cudss'})},
+                                      auto_factorizations={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'})},
     subpixel_smoothing=True,
     backends=('gpu', 'cpu'),   # host solves either way; the shown fields live on the run backend
     grids=BOTH_GRIDS,         # triangles: solvers/fdfd_conical_fem (eigenfrequency only)

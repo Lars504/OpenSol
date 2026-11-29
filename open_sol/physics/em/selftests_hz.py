@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, float_list, glass_half_space, vertical_line, worst_item
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec)
@@ -174,7 +174,7 @@ def _plane_wave_spec(physics_type, polarization, run_name):
                         {'waveform': 'cw', 'wavelength': _PLANE_WAVE_WAVELENGTH, 'amplitude': _PLANE_WAVE_AMPLITUDE}),
             FeatureSpec(_PROBE_FEATURE, 'field_probe', ['probe_point'], {'component': text['component']})])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type='time_dependent',
+        study=StudySpec(type=TIME_DEPENDENT_STUDY,
                         settings={'duration': cw_duration(_PLANE_WAVE_WAVELENGTH, _PLANE_WAVE_PERIODS)}))
 
 
@@ -192,7 +192,7 @@ def _fresnel_reference_spec(physics_type, polarization, duration=_FRESNEL_TEMPLA
             FeatureSpec(_TRANSMITTED_FLUX, 'flux_monitor', ['flux_line'],
                         {'wavelength_start': 0.9e-6, 'wavelength_stop': 1.1e-6, 'n_wavelengths': 5})])],
         mesh=MeshSpec(mode='uniform', dx=10e-9),
-        study=StudySpec(type='time_dependent', settings={'duration': duration}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
 
 
 def fresnel_device_spec(physics_type, polarization, duration=_FRESNEL_TEMPLATE_DURATION):
@@ -275,7 +275,7 @@ def _tfsf_spec(physics_type, title, size, cell_size, duration, tfsf_box, pulse, 
                              features=[FeatureSpec('plane_wave', 'plane_wave_tfsf', ['tfsf_box'], dict(pulse)),
                                        *features])],
         mesh=MeshSpec(mode='uniform', dx=cell_size),
-        study=StudySpec(type='time_dependent', settings={'duration': duration}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}),
         derived_values=list(derived_values))
 
 
@@ -358,7 +358,7 @@ def gold_nanodisk_hz_spec():
             FeatureSpec('near_field', 'dft_monitor', ['near_field_box'], dict(spectral)),
             FeatureSpec('far_field', 'far_field', ['far_field_box'], dict(spectral, n_angles=360))])],
         mesh=MeshSpec(mode='uniform', dx=2e-9),
-        study=StudySpec(type='time_dependent', settings={'duration': 200e-15}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 200e-15}))
 
 
 # ---- Bessel functions and the cylinder Mie series (CPU) ----

@@ -7,7 +7,8 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                             SelfTestCase)
 from ...model.selftest_helpers import float_list, max_relative_error, vertical_line, worst_item, worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
@@ -179,7 +180,7 @@ def _mirror_model(polarization, mirror, source, half, run):
         materials=[MaterialSpec('lossy_glass', properties={'eps_r': 4.0, 'sigma_e': 5e3}, selection=['block'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPES[polarization], settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_MIRROR_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('P_block', f'{_PHYSICS_NAME}_absorbed_power', ['block'], 'integral'),
                         DerivedValueSpec('P_inner', f'{_PHYSICS_NAME}_absorbed_power', ['inner'], 'integral'),
                         DerivedValueSpec('I_mean', f'{_PHYSICS_NAME}_e_intensity', [], 'mean'),
@@ -321,7 +322,7 @@ def _eigen_sector_spec():
         physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdfd_ez', settings=settings,
                              features=[FeatureSpec('resonances', 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=_EIGEN_CELL),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _EIGEN_N, 'parity_sectors': True}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _EIGEN_N, 'parity_sectors': True}))
 
 
 def _full_cavity_lengths():
@@ -449,8 +450,8 @@ def _fdtd_sector_spec(polarization, half):
             feature.params = {**feature.params, **_FDTD_SPECTRUM}
     spec.title = spec.title.replace(_PHYSICS_TYPES[polarization], _FDTD_TYPES[polarization])
     spec.derived_values = []
-    spec.study = StudySpec(type='time_dependent', settings={'duration': _FDTD_DURATION, 'parity_sectors': half,
-                                                            'output_interval': _FDTD_OUTPUT_INTERVAL})
+    spec.study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _FDTD_DURATION, 'parity_sectors': half,
+                                                                'output_interval': _FDTD_OUTPUT_INTERVAL})
     return spec
 
 
@@ -522,8 +523,8 @@ def _tfsf_mirror_spec(run, half):
     settings = {} if time_domain else {'wavelength': _MIRROR_WAVELENGTH}
     if half:
         settings['bc_y_lo'] = _TFSF_MIRRORS[polarization]
-    study = (StudySpec(type='time_dependent', settings={'duration': _FDTD_DURATION}) if time_domain
-             else StudySpec(type='stationary'))
+    study = (StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _FDTD_DURATION}) if time_domain
+             else StudySpec(type=STATIONARY_STUDY))
     return ModelSpec(
         title=f"{physics_type} TFSF box onto a mirror ({'half, y_lo ' + settings['bc_y_lo'] if half else 'full'})",
         domain=DomainSpec(size_x=_TFSF_SIZE_X, size_y=size_y),
@@ -583,7 +584,7 @@ def _reciprocity_spec(polarization, lossy):
                    MaterialSpec('block_2', properties={'eps_r': 2.5}, selection=['block_2'])],
         physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_RECIPROCITY_CELL),
-        study=StudySpec(type='frequency_domain', settings=dict(_RECIPROCITY_STUDY)))
+        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_RECIPROCITY_STUDY)))
 
 
 def _reciprocity_specs():

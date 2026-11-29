@@ -6,7 +6,7 @@ import cmath
 import math
 
 from ...core.constants import C0, EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -71,7 +71,7 @@ def _cavity_spec(with_gain):
                                                           'bc_y_hi': 'periodic', 'courant_factor': _COURANT},
                              features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
 
 
 def _dispersion(omega, inversion):

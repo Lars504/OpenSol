@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (float_list, normalized_result, probe_phasor, single_value, skip_result,
                                        solver_role, vertical_line)
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
@@ -247,7 +247,7 @@ def _model_sheet_specs():
         domain=DomainSpec(size_x=size_x, size_y=size_y), geometry=geometry,
         materials=[MaterialSpec('medium', properties={'eps_r': _SHEET_EPS}, selection=['medium'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=features)],
-        mesh=MeshSpec(mode='uniform', dx=_SHEET_DX), study=StudySpec(type='stationary'),
+        mesh=MeshSpec(mode='uniform', dx=_SHEET_DX), study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('P_source', f'{_PHYSICS}_source_power')],
         solver_defaults=SolverDefaultsSpec(backend='cpu'))}
 
@@ -307,7 +307,7 @@ def _model_lattice_specs():
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings,
                              features=[FeatureSpec('resonances', 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=dx),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _LATTICE_COMPARED}),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _LATTICE_COMPARED}),
         solver_defaults=SolverDefaultsSpec(backend='cpu'))}
 
 
@@ -342,7 +342,7 @@ def _cudss_specs():
         spec.solver_defaults.backend = 'gpu'
         physics = spec.physics_by_name(_PHYSICS)
         physics.settings.pop('wavelength', None)
-        spec.study = StudySpec(type='frequency_domain', settings={'wavelengths': list(_CUDSS_WAVELENGTHS)})
+        spec.study = StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': list(_CUDSS_WAVELENGTHS)})
         node_back_end = 'scipy_splu' if back_end == 'sparse_direct' else back_end   # the reference: host SuperLU
         spec.solvers.append(SolverSpec(_CUDSS_NODE, 'sparse_direct', {'back_end': node_back_end}))
         physics.solvers['linear'] = _CUDSS_NODE

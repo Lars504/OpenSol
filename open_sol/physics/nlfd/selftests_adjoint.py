@@ -3,7 +3,7 @@ difference of the objective (undepleted ez, hz and mixed-polarisation SHG; pump-
 and free carriers), a short SHG optimization run and the shg_metasurface_optimization template; no physics imports."""
 import math
 
-from ...model.schema import SelfTestCase
+from ...model.schema import NONLINEAR_STUDY, OPTIMIZATION_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, cell_centre, normalized_result, single_value, vertical_line
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -57,7 +57,7 @@ def _gradient_derived(block_eps_r):
     return [DerivedValueSpec(_GRADIENT_VALUE, f'{_PHYSICS}_eps_sensitivity', ['block'], 'integral')]
 
 
-def _cascade_spec(case, block_eps_r, study='nonlinear_frequency_domain', design=False):
+def _cascade_spec(case, block_eps_r, study=NONLINEAR_STUDY, design=False):
     """Strip of polarisation set `case` with the block at block_eps_r; design: a design_region instead of the block
     and an optimization study. Only the unperturbed block carries the eps_sensitivity derived value (an adjoint)."""
     pump_polarization, sh_polarization, chi2 = _CASES[case]
@@ -80,8 +80,8 @@ def _cascade_spec(case, block_eps_r, study='nonlinear_frequency_domain', design=
         geometry.append(_strip('design', *_OPTIMIZATION_DESIGN))
         features.append(FeatureSpec('design', 'design_region', ['design'], {
             'eps_min': _EPS_R, 'eps_max': 4.0, 'initial_density': 0.5, 'filter_radius': 0.0}))
-        study_spec = StudySpec(type='optimization', settings={'max_iterations': _OPTIMIZATION_ITERATIONS,
-                                                             'tolerance': 0.0})
+        study_spec = StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': _OPTIMIZATION_ITERATIONS,
+                                                                  'tolerance': 0.0})
     else:
         geometry.append(_strip('block', *_BLOCK))
         materials.append(MaterialSpec('block', properties={'eps_r': block_eps_r}, selection=['block']))
@@ -190,7 +190,7 @@ def _depleted_spec(case, block_eps_r):
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings={**_DEPLETED_SETTINGS, 'iteration_method': method},
                              features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain'),
+        study=StudySpec(type=NONLINEAR_STUDY),
         derived_values=_gradient_derived(block_eps_r))
 
 
@@ -281,7 +281,7 @@ def _extension_spec(case, block_eps_r):
                    MaterialSpec('block', properties={'eps_r': block_eps_r}, selection=['block'])],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=dict(settings), features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain'),
+        study=StudySpec(type=NONLINEAR_STUDY),
         derived_values=_gradient_derived(block_eps_r))
 
 
@@ -355,8 +355,8 @@ def shg_metasurface_optimization_spec():
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=dict(PERIODIC_Y),
                              features=features)],
         mesh=MeshSpec(mode='uniform', dx=_META_CELL),
-        study=StudySpec(type='optimization', settings={'max_iterations': 30, 'tolerance': 1e-6,
-                                                       'continuation_stages': 3, 'beta_growth': 2.0}))
+        study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': 30, 'tolerance': 1e-6,
+                                                           'continuation_stages': 3, 'beta_growth': 2.0}))
 
 
 ADJOINT_TEMPLATES = (   # (key, label, description, factory, summary) for registry.register_template

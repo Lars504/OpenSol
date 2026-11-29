@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
                            ModelSpec, PhysicsSpec, StudySpec)
 from ...model.selftest_helpers import normalized_result, single_value, vertical_line
@@ -68,7 +68,7 @@ def _adjoint_spec(polarization, block_eps_r, reflection_weight, transmission_wei
             FeatureSpec(_TRANSMISSION, 'adjoint_objective', ['transmission_line'],
                         {'quantity': 'flux', 'weight': transmission_weight})])],
         mesh=MeshSpec(mode='uniform', dx=_ADJOINT_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec(_GRADIENT_VALUE, f'{_PHYSICS_NAME}_eps_sensitivity', ['block'], 'integral')])
 
 

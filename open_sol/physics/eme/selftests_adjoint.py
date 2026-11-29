@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import OPTIMIZATION_STUDY, SelfTestCase
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests import _OMEGA, _PHYSICS, _TYPE, _WAVELENGTH, _cpml_stretch, _mode_set, _slab_line
 
@@ -381,8 +381,8 @@ def _taper_spec(polarization='ez'):
                         {'eps_min': _CORE_EPS[0], 'eps_max': _CORE_EPS[1], 'initial_density': 0.0,
                          'filter_radius': 75e-9, 'projection_beta': 0.0, 'projection_eta': 0.5})])],
         mesh=MeshSpec(mode='uniform', dx=_TAPER_CELL),
-        study=StudySpec(type='optimization', settings={'max_iterations': _TAPER_ITERATIONS, 'tolerance': 1e-6,
-                                                       'live_update_hz': 0.0}))
+        study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': _TAPER_ITERATIONS, 'tolerance': 1e-6,
+                                                           'live_update_hz': 0.0}))
 
 
 def _check_taper(results_by_name):

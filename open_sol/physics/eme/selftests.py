@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, StudySpec)
@@ -229,7 +229,7 @@ def _film_model_spec(polarization, lossy=False, indices=_FILM_INDICES, lengths=_
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec('ports', 'eme_ports'), FeatureSpec('sections', 'eme_section_table'), *features])],
         mesh=MeshSpec(mode='uniform', dx=_MODEL_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=derived)
 
 
@@ -509,7 +509,7 @@ def _fdfd_step_spec(transverse, step, polarization='ez'):
         geometry=geometry, materials=_step_materials(),
         physics=[PhysicsSpec(_STEP_FDFD_PHYSICS, f'em_fdfd_{polarization}', settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_STEP_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _eme_step_spec(transverse, polarization='ez'):
@@ -523,7 +523,7 @@ def _eme_step_spec(transverse, polarization='ez'):
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec('ports', 'eme_ports', params={'n_port_modes': 4})])],
         mesh=MeshSpec(mode='uniform', dx=_STEP_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T1', f'{_PHYSICS}_transmission_1'),
                         DerivedValueSpec('T3', f'{_PHYSICS}_transmission_3')])
 
@@ -809,7 +809,7 @@ def linear_taper_eme_spec():
                                                    params={'start': x0, 'stop': x1,
                                                            'stretch_factors': list(_TAPER_STRETCH_FACTORS)})])],
         mesh=MeshSpec(mode='uniform', dx=25e-9),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T1', f'{_PHYSICS}_transmission_1'),
                         DerivedValueSpec('R', f'{_PHYSICS}_reflection')])
 
@@ -860,7 +860,7 @@ def mmi_1x2_eme_spec():
                              features=[FeatureSpec('ports', 'eme_ports', params={'n_port_modes': 2}),
                                        FeatureSpec('sections', 'eme_section_table')])],
         mesh=MeshSpec(mode='uniform', dx=25e-9),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T1', f'{_PHYSICS}_transmission_1'),
                         DerivedValueSpec('T2', f'{_PHYSICS}_transmission_2'),
                         DerivedValueSpec('R', f'{_PHYSICS}_reflection')])

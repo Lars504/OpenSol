@@ -6,14 +6,14 @@ from dataclasses import replace
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import C0, FACE_LABELS
+from ...core.constants import C0, FACE_LABELS, TENSOR_MESH, TRIANGLE_MESH
 from ...core.domain import containing_cell
 from ...core.memory_estimate import window_cell_count
 from ...core.mesh import has_uniform_spacing
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, GEOMETRY_SETTING,
                                          axisymmetric_issues, eigen_factorization, eigen_role, linear_solver_cudss,
                                          plain_number)
-from ...model.schema import FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
+from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
 from .body_of_revolution import BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, size_issue_for
 from .fem_bor import FEM_BOR_ARNOLDI_BASIS_PER_WANTED, FEM_BOR_SIZE_REMEDY
@@ -552,7 +552,7 @@ def _focused_beam_line_messages(vctx, physics_spec, line, values, physics_type, 
     if mesh is None and start > 1e-9 * vctx.domain_size[0]:
         messages.append(('error', f'starts at r = {start:.4g} m: it must start on the axis (x0 = 0), the beam is '
                                   'focused on it'))
-    if mesh is not None and getattr(mesh, 'kind', 'tensor') == 'tensor':   # triangles: refused by the grids
+    if mesh is not None and getattr(mesh, 'kind', TENSOR_MESH) == TENSOR_MESH:   # triangles: refused by the grids
         (r_widths, r_edges, r_first, r_last), (z_widths, z_edges, z_first, z_last) = _window_axes(mesh)
         start_cell = containing_cell(start, r_edges, r_first, r_last)
         end_cell = containing_cell(end, r_edges, r_first, r_last) + 1
@@ -756,7 +756,7 @@ def _create(ctx, physics_spec, settings_values):
     (an optomechanics study solves the em_fdfd_bor no coupling names as a stationary background physics)."""
     solvers = ctx.solvers(physics_spec.name)
     orders = [int(order) for order in settings_values.get('azimuthal_orders') or ()]
-    if getattr(ctx.domain, 'grid_kind', 'tensor') == 'triangles':
+    if getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TRIANGLE_MESH:
         solver = FEMBORPhysics(ctx.domain, _domain_requirements(settings_values).boundary_config,
                                wavelength=first_solved_wavelength(ctx, settings_values),
                                azimuthal_order=settings_values['azimuthal_order'], azimuthal_orders=orders,
@@ -804,13 +804,13 @@ def _solver_issues(vctx, physics_spec, path):
                                              'only for an order the line block rejects)'))
     on_device = eigen_on_device if eigen else linear_solver_cudss(solvers)
     line_block = shifted is not None and shifted.solver_type.name == 'line_block'   # no host LU (unless it rejects)
-    if mesh_kind(vctx) == 'tensor' and not on_device and not line_block:
+    if mesh_kind(vctx) == TENSOR_MESH and not on_device and not line_block:
         issue = size_issue_for(int(vctx.mesh.nx), int(vctx.mesh.ny))
         if issue is not None:
             issues.append(Issue(issue[0], path, issue[1]))
     return issues + missing_source_issues(vctx, physics_spec, path, ('point_source', 'mode_source',
                                                                      FOCUSED_BEAM_FEATURE),
-                                          ('stationary', FREQUENCY_DOMAIN_STUDY))
+                                          (STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY))
 
 
 _SHARED_VALIDATE = make_validate_physics(BOR_PERMITTIVITY_SLOTS, time_domain=False,
@@ -835,7 +835,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     """On a triangles mesh: an error where the study does not eigen-solve it (no driven FEM solve yet); the FEM size rule
     of host SuperLU on the estimated unknowns (none for a cudss eigen factorization). The source / monitor features are
     refused by their grids."""
-    if mesh_kind(vctx) != 'triangles':
+    if mesh_kind(vctx) != TRIANGLE_MESH:
         return []
     issues = []
     if not eigen_solved(vctx.spec, physics_spec.name):
@@ -943,7 +943,7 @@ def _time_estimate(settings_values, mesh, context):
     a line_block 'shifted' node, and the port line modes (_port_mode_estimate); eigenfrequency: one assembly, per
     listed order a factor and a squared-Cayley eigen-solve of 'eigen' (two solves per application; a cudss
     factorization: the recipe's 2D 'not estimated'); triangle meshes: _triangle_time_estimate."""
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = 3.0 * int(mesh.n_cells)
     nnz = _BOR_ENTRIES_PER_ROW * unknowns
@@ -1068,7 +1068,7 @@ EM_FDFD_BOR = PhysicsType(
     + (replace(BORRenderer.field_infos['absorbed_power'], name='q_abs'),),
     output_fields=tuple(BORRenderer.field_infos.values()),
     source_slots=source_slot_docs(BOR_PERMITTIVITY_SLOTS),
-    supported_studies=(EIGENFREQUENCY_STUDY, 'stationary', FREQUENCY_DOMAIN_STUDY, OPTOMECHANICS_STUDY),
+    supported_studies=(EIGENFREQUENCY_STUDY, STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, OPTOMECHANICS_STUDY),
     default_study={'type': EIGENFREQUENCY_STUDY},
     uses_dispersion=True,
     # shifted: the factors of the order family A(m) (driven systems, shift-invert operators); Automatic sparse_direct =

@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import NONLINEAR_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, normalized_result, with_exact_cg
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, PhysicsSpec, StudySpec)
@@ -92,7 +92,7 @@ def _feedback_spec(run_name):
                      FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T0})])],
         couplings=couplings,
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain', settings=dict(_STUDY)),
+        study=StudySpec(type=NONLINEAR_STUDY, settings=dict(_STUDY)),
         derived_values=[DerivedValueSpec('P_tpa', f'{_PHYSICS}_nonlinear_absorption', [], 'mean')])
     return with_exact_cg(spec, [_HEAT])
 

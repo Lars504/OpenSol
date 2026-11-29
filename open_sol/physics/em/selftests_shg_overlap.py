@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import relative_error
 from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 
@@ -122,7 +122,7 @@ def _model_spec():
             FeatureSpec('shg_cross', 'shg_overlap', ['all'], {**common, 'harmonic_mode': 2, 'd21': _D21}),
             FeatureSpec('shg_orthogonal', 'shg_overlap', ['all'], {**common, 'harmonic_mode': 2, 'd11': _D11})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='mode_analysis'))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
 
 
 def _check_model(results_by_name):

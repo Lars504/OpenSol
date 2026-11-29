@@ -5,14 +5,13 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import OPTIMIZATION_STUDY, SelfTestCase
 from ...model.selftest_helpers import vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 from .selftests_fdfd import cpu_specs
 from .selftests_mode_ports import _SILICA_EPS_R, _SILICON_EPS_R, _SLAB_CELL, _SLAB_SIZE, _SLAB_Y_RANGE
 
-_STUDY = 'optimization'   # = model.study_optimization.STUDY_NAME
 _PHYSICS_NAME = 'em'
 
 # em_fdfd_design_chain_rule: a disk of design cells on a graded 24 x 20 grid (16-24 nm cells), per configuration
@@ -129,8 +128,8 @@ def _gap_spec():
                         {'eps_min': _SILICA_EPS_R, 'eps_max': _SILICON_EPS_R, 'initial_density': 0.0,
                          'filter_radius': _FILTER_RADIUS, 'projection_beta': 0.0, 'projection_eta': 0.5})])],
         mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
-        study=StudySpec(type=_STUDY, settings={'max_iterations': _MAX_ITERATIONS, 'tolerance': 1e-6,
-                                               'live_update_hz': 0.0}))
+        study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': _MAX_ITERATIONS, 'tolerance': 1e-6,
+                                                           'live_update_hz': 0.0}))
 
 
 def _check_gap(results_by_name):
@@ -178,8 +177,8 @@ def waveguide_bend_optimization_spec():
                         {'eps_min': _SILICA_EPS_R, 'eps_max': _SILICON_EPS_R, 'initial_density': 0.5,
                          'filter_radius': 80e-9, 'projection_beta': 8.0, 'projection_eta': 0.5})])],
         mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
-        study=StudySpec(type=_STUDY, settings={'max_iterations': 25, 'tolerance': 1e-5, 'continuation_stages': 3,
-                                               'beta_growth': 2.0}))
+        study=StudySpec(type=OPTIMIZATION_STUDY, settings={'max_iterations': 25, 'tolerance': 1e-5,
+                                                           'continuation_stages': 3, 'beta_growth': 2.0}))
 
 
 OPTIMIZATION_SELFTEST_CASES = (

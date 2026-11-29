@@ -3,7 +3,7 @@ probe, resonance finder, flux plane / box, DFT layer, PEC), build / result / val
 estimate (E8)."""
 from dataclasses import replace
 
-from ...core.constants import FACE_LABELS, FACES_3D
+from ...core.constants import FACE_LABELS, FACES_3D, TENSOR_MESH
 from ...core.domain import containing_cell
 from ...core.memory_estimate import COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, BOOL_BYTES, MemoryEstimate
 from ...core.kernels import numba_available
@@ -15,8 +15,8 @@ from ...model.definition_resonance import resonance_monitor_feature
 from ...model.expressions import ExpressionError, referenced_names
 from ...model.geometry import expand_entities
 from ...core.renderer import FieldInfo
-from ...model.schema import (FREQUENCY_DOMAIN_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
-                             array_owner, feature_path)
+from ...model.schema import (FREQUENCY_DOMAIN_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue,
+                             Param, PhysicsType, array_owner, feature_path)
 from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _monitor_wavelengths,
                                     _q_accum_referenced, background_permittivity, boundary_settings_params,
                                     em_material_params, make_pole,
@@ -251,7 +251,7 @@ def write_dispersive_regions_3d(ctx, physics):
     for region in ctx.material_regions:
         if not region.dispersion:
             continue
-        window, mask = (ctx.region_window_mask(region) if ctx.domain.grid_kind == 'tensor'
+        window, mask = (ctx.region_window_mask(region) if ctx.domain.grid_kind == TENSOR_MESH
                         else ((slice(0, materials.shape[0]),), region.mask))
         if not bool(mask.any()):
             continue
@@ -351,7 +351,7 @@ def _apply_pec(ctx, solver, feature_spec, values, selection):
         raise ValueError(f"pec_domain '{feature_spec.name}' selects 'all': select the conductor objects")
     locator = getattr(solver, 'conformal_locator', None)   # solver_defaults.conformal_boundaries (Dey-Mittra faces)
     for name in selection.objects:
-        window, mask = (ctx.object_box_mask(name) if ctx.domain.grid_kind == 'tensor'
+        window, mask = (ctx.object_box_mask(name) if ctx.domain.grid_kind == TENSOR_MESH
                         else ctx.object_window_mask(name))   # tetrahedra: (all elements,), element mask
         if locator is None:
             solver.add_pec(window, mask.copy())
@@ -723,8 +723,8 @@ EM_FDTD_3D = PhysicsType(
                   _Q_ACCUM_INFO),
     output_fields=tuple(EMRenderer3D.field_infos.values()),
     source_slots=source_slot_docs(_SLOT_ARRAYS),
-    supported_studies=('time_dependent', FREQUENCY_DOMAIN_STUDY),
-    default_study={'type': 'time_dependent', 'settings': {'duration': 50e-15}},
+    supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY),
+    default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 50e-15}},
     uses_dispersion=True,
     create=_create,
     domain_requirements=_domain_requirements,

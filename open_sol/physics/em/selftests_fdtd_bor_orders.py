@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ETA0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_centre, float_list
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -177,7 +177,7 @@ def _model_specs():
         geometry=geometry,
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='time_dependent', settings={'duration': _DIPOLE_TIME}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DIPOLE_TIME}),
         solver_defaults=SolverDefaultsSpec(backend='cpu'))}
 
 

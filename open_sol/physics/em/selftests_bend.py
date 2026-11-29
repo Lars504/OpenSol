@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import relative_error
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -326,7 +326,7 @@ def _bend_loss_spec():
         physics=[PhysicsSpec(_LOSS_PHYSICS, _LOSS_TYPE, settings=settings,
                              features=[FeatureSpec(_LOSS_TABLE, 'mode_table')])],
         mesh=MeshSpec(mode='uniform', dx=_LOSS_CELL),
-        study=StudySpec(type='mode_analysis'))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
     spec.solver_defaults.backend = 'cpu'
     return spec
 
@@ -453,7 +453,7 @@ def _junction_spec(radius):
                              features=[FeatureSpec('junction', 'bend_overlap', [],
                                                    {'n_straight_modes': _JUNCTION_MODES})])],
         mesh=MeshSpec(mode='uniform', dx=_JUNCTION_CELL),
-        study=StudySpec(type='mode_analysis'))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
     spec.solver_defaults.backend = 'cpu'
     return spec
 

@@ -2,10 +2,9 @@
 term of the objective J whose gradient the output field eps_sensitivity shows (adjoint.py)."""
 from dataclasses import replace
 
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
 from .adjoint import OBJECTIVE_QUANTITIES, objective_result
 from .definition_common import MODE_NUMBER_TIP_START, SPAN_CELLS, mode_line, mode_number_param, object_result
-from .definition_design import OPTIMIZATION_STUDY
 from .definition_feature_validation import mode_line_issues, monitor_line_interface_issues, validate_line_feature
 from .memory_estimates import adjoint_objective_memory_estimate
 

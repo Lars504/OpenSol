@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (analytic_slab_index, float_list, normalized_result, single_value, vertical_line,
                                        worst_item)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -76,7 +76,7 @@ def rib_waveguide_spec():
         materials=[MaterialSpec('oxide', properties={'eps_r': _SILICA_INDEX ** 2}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdfd_hz', settings={'wavelength': _WAVELENGTH}, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_RIB_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 # ---- analytic three-layer slab ----

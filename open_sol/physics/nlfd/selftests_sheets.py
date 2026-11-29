@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import NONLINEAR_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, probe_phasor, relative_error, vertical_line
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
@@ -335,7 +335,7 @@ def _jump_spec(label, cell):
         materials=[MaterialSpec('vacuum', properties={'eps_r': 1.0}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=dict(PERIODIC_Y), features=features)],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='nonlinear_frequency_domain'))
+        study=StudySpec(type=NONLINEAR_STUDY))
 
 
 def _jump_specs():
@@ -409,7 +409,7 @@ def _disk_spec(interface, cell):
         materials=[MaterialSpec('vacuum', properties={'eps_r': 1.0}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', features=features)],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='nonlinear_frequency_domain'),
+        study=StudySpec(type=NONLINEAR_STUDY),
         derived_values=[DerivedValueSpec(_DISK_POWER, 'nl_power_exchange_sh', [], 'mean')])
 
 
@@ -484,7 +484,7 @@ def _sheet_strip_spec(title, sheets, channels, sources, probes):
         geometry=geometry, materials=[MaterialSpec('vacuum', properties={'eps_r': 1.0}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=dict(PERIODIC_Y), features=features)],
         mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain'))
+        study=StudySpec(type=NONLINEAR_STUDY))
 
 
 _FORWARD_PROBE = _SHEET_CELL + _FORWARD_GAP
@@ -715,7 +715,7 @@ def gold_ridge_surface_shg_spec():
             FeatureSpec('pump', 'plane_wave_tfsf', ['tfsf_box'], {'channel': 'p', 'amplitude': 'E0', 'phase': 0.0}),
             FeatureSpec('sh_far_field', 'far_field', ['far_field_box'], {'channel': 'sh', 'n_angles': 360})])],
         mesh=MeshSpec(mode='uniform', dx=5e-9),
-        study=StudySpec(type='nonlinear_frequency_domain', sweep=SweepSpec('w_ridge', list(_GOLD_WIDTHS))),
+        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec('w_ridge', list(_GOLD_WIDTHS))),
         derived_values=[DerivedValueSpec('P_sh', 'nl_power_exchange_sh', [], 'mean')])
 
 
@@ -781,7 +781,7 @@ def graphene_thg_grating_spec():
             FeatureSpec('th_down', 'flux_monitor', ['down_line'], {'channel': 'th'}),
             FeatureSpec('p_down', 'flux_monitor', ['down_line'], {'channel': 'p'})])],
         mesh=MeshSpec(mode='uniform', dx=10e-9),
-        study=StudySpec(type='nonlinear_frequency_domain', sweep=SweepSpec('lambda_p', list(_GRAPHENE_WAVELENGTHS))),
+        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec('lambda_p', list(_GRAPHENE_WAVELENGTHS))),
         derived_values=[DerivedValueSpec('P_th_up', 'power', [], 'mean', source='nl.th_up'),
                         DerivedValueSpec('P_th_down', '-power', [], 'mean', source='nl.th_down'),
                         DerivedValueSpec('T_pump', '-power/P_inc', [], 'mean', source='nl.p_down')])

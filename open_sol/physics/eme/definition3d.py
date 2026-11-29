@@ -9,8 +9,8 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYT
 from ...model.definition_helpers import eigen_factorization, eigen_role, eigen_subspace_size
 from ...model.expressions import referenced_names
 from ...model.geometry import expand_entities
-from ...model.schema import (DomainRequirements, FeatureType, Issue, Param, PhysicsType, array_owner, feature_path,
-                             solver_backend)
+from ...model.schema import (STATIONARY_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
+                             array_owner, feature_path, solver_backend)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_bytes, arnoldi_basis_size
 from ...solvers.direct_estimates import factor_device_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
@@ -25,7 +25,7 @@ from ..em.materials import EM_MATERIAL_SCHEMAS
 from ..em.memory_estimates import host_factor_items
 from ..em3d.boundaries3d import BoundaryConfig3D
 from .definition import (COMPLEX_EPS_HELP, OBJECTIVE_FEATURE, PORTS_FEATURE, SCALAR_OUTPUTS_HELP,
-                         SECTION_TABLE_DESCRIPTION, SIGMA_M_HELP, STATIONARY_STUDY, TRUNCATED_BASIS_HELP,
+                         SECTION_TABLE_DESCRIPTION, SIGMA_M_HELP, TRUNCATED_BASIS_HELP,
                          adjoint_time_estimate, apply_ports, apply_section_table, bend_feature,
                          follow_wavelength_setting, length_sweep_feature, length_sweep_host_items, lossy_materials,
                          other_em_issues, periodic_feature, physics_counter, port_params, scalar_outputs,

@@ -1,13 +1,12 @@
 """Model definition of the FDFD 'design_region' feature (em_fdfd_ez / em_fdfd_hz): the density-parametrised permittivity
 an optimization study (model.study_optimization) varies; design_density.py holds the map and its chain rule."""
 from ...model.definition_helpers import preview_selection_mask
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
 from .design_density import design_region_result
 from .definition_common import object_result
 from .definition_feature_validation import _line_axes, _selected_shapes, preview_pixel
 from .memory_estimates import design_region_memory_estimate
 
-OPTIMIZATION_STUDY = 'optimization'   # = model.study_optimization.STUDY_NAME
 # line features whose cells the adjoint gradient holds fixed (sources, ports, objectives)
 _FIXED_LINE_FEATURES = ('line_source', 'gaussian_beam', 'mode_source', 'mode_monitor', 'adjoint_objective')
 

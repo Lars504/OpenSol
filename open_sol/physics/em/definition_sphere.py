@@ -8,6 +8,7 @@ from dataclasses import replace
 import numpy as np
 
 from ...core import time_estimate as te
+from ...core.constants import TENSOR_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, MemoryEstimate,
                                      host_counted_lu_bytes)
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, DIRECT_LINEAR_ROLE,
@@ -385,7 +386,7 @@ def _resolution_issues(vctx, physics_spec, settings_values, path):
     """Warnings for a largest radial cell above 1 / 10 of the shortest wavelength in a material (|n| at every solved
     wavelength, vacuum included) or above half a skin depth."""
     mesh = vctx.mesh
-    if mesh is None or getattr(mesh, 'kind', 'tensor') != 'tensor':
+    if mesh is None or getattr(mesh, 'kind', TENSOR_MESH) != TENSOR_MESH:
         return []
     wavelengths = all_solved_wavelengths(vctx.spec, physics_spec, settings_values, vctx.parameters, vctx.registry)
     wavelengths = np.array([value for value in wavelengths or () if isinstance(value, (int, float)) and value > 0],

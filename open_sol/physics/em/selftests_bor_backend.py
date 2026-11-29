@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, SelfTestCase
 from ...model.selftest_helpers import worst_item
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverSpec, StudySpec)
@@ -72,7 +72,7 @@ def _ports_specs():
                                  solvers={'shifted': _LINE_BLOCK_NODE} if line_block else {})],
             solvers=[SolverSpec(_LINE_BLOCK_NODE, 'line_block', {'precision': 'double'})] if line_block else [],
             mesh=MeshSpec(mode='uniform', dx=_PORT_CELL),
-            study=StudySpec(type='frequency_domain', settings={
+            study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={
                 'wavelength_start': _PORT_BAND[0], 'wavelength_stop': _PORT_BAND[1], 'n_wavelengths': _PORT_BAND[2]}))
     return specs
 

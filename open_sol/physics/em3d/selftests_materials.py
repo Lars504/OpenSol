@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
                            ModelSpec, PhysicsSpec, StudySpec)
 from .selftests import DEFAULT_COURANT, cubic_time_step, dipole_flux_errors
@@ -58,7 +58,7 @@ def _flux_box_spec(title, size, materials, wavelength, band, duration, axis='z',
                         {'wavelength_start': band[0], 'wavelength_stop': band[1], 'n_wavelengths': band[2]})])],
         couplings=list(couplings),
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': duration}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
 
 
 def _uniaxial_specs():
@@ -134,7 +134,7 @@ def _joule_spec():
                  _heat_physics(_T0, _HEAT_EVERY)],
         couplings=[CouplingSpec('joule', 'em_heat_joule', _EM, _HEAT)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _JOULE_WINDOWS * _HEAT_EVERY * _DT}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _JOULE_WINDOWS * _HEAT_EVERY * _DT}),
         derived_values=[DerivedValueSpec('P_heat', 'Q', ['absorber'], 'integral'),
                         DerivedValueSpec('P_em', 'absorbed_power', ['absorber'], 'integral')])
 

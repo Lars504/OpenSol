@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ETA0
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (float_list, norm_relative_error, normalized_result, skip_result,
                                        solver_role)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, SolverSpec,
@@ -392,7 +392,7 @@ def _model_offaxis_specs():
         geometry=geometry,
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='stationary', stored_fields=[f'{_PHYSICS}.ephi_abs', f'{_PHYSICS}.ez_abs']))}
+        study=StudySpec(type=STATIONARY_STUDY, stored_fields=[f'{_PHYSICS}.ephi_abs', f'{_PHYSICS}.ez_abs']))}
 
 
 def _check_model_offaxis(results_by_name):
@@ -451,7 +451,7 @@ def _model_wavelength_batch_specs():
             solvers=([SolverSpec(_LINE_BLOCK_NODE, 'line_block', {'precision': run.rsplit('_', 1)[1]})]
                      if line_block else []),
             mesh=MeshSpec(mode='uniform', dx=_DIPOLE_CELL),
-            study=StudySpec(type='frequency_domain', settings={'wavelengths': list(_BATCH_WAVELENGTHS)}))
+            study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': list(_BATCH_WAVELENGTHS)}))
     return specs
 
 

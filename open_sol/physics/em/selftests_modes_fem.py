@@ -6,8 +6,8 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, FACES
-from ...model.schema import SelfTestCase
+from ...core.constants import C0, FACES, TENSOR_MESH, TRIANGLE_MESH
+from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import normalized_result, skip_result, skip_without_cudss
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, SolverSpec, StudySpec)
@@ -338,8 +338,8 @@ def _pipe_spec():
                   GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['pipe']})],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec(_TABLE, 'mode_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_PIPE_RADIUS / 16.0)],
-        study=StudySpec(type='mode_analysis'))
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_PIPE_RADIUS / 16.0)],
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
     spec.solver_defaults.backend = 'cpu'
     return spec
 
@@ -404,9 +404,9 @@ def _rib_spec(size):
                    MaterialSpec('lithium_niobate_x_cut', properties={'eps_xx': n_e ** 2, 'eps_yy': n_o ** 2,
                                                                      'eps_zz': n_o ** 2}, selection=['slab', 'rib'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[FeatureSpec(_TABLE, 'mode_table')])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='nonuniform', dx=_RIB_H_MAX,
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_RIB_H_MAX,
                          refinements=[RefinementSpec('rib', size), RefinementSpec('slab', size)])],
-        study=StudySpec(type='mode_analysis'),
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
         derived_values=[DerivedValueSpec('n_eff_1', f'{_PHYSICS}_n_eff_1')])
     spec.solver_defaults.backend = 'cpu'
     return spec
@@ -465,9 +465,9 @@ def _heated_strip_spec(rise):
                  PhysicsSpec(_PHYSICS, _TYPE, settings=settings, mesh='optics',
                              features=[FeatureSpec(_TABLE, 'mode_table')])],
         couplings=[CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', _PHYSICS)],
-        meshes=[MeshSpec(name='optics', kind='triangles', mode='uniform', dx=_STRIP_H),
-                MeshSpec(name='thermal', kind='tensor', mode='uniform', dx=_STRIP_H)],
-        study=StudySpec(type='mode_analysis'),
+        meshes=[MeshSpec(name='optics', kind=TRIANGLE_MESH, mode='uniform', dx=_STRIP_H),
+                MeshSpec(name='thermal', kind=TENSOR_MESH, mode='uniform', dx=_STRIP_H)],
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
         derived_values=[DerivedValueSpec('n_eff_1', f'{_PHYSICS}_n_eff_1'),
                         DerivedValueSpec('T_mean', 'T', ['all'], 'mean')])
     spec.solver_defaults.backend = 'cpu'
@@ -509,8 +509,8 @@ def _cudss_box_spec(factorization):
         domain=DomainSpec(size_x=_BOX_SIZE[0], size_y=_BOX_SIZE[1]),
         materials=[MaterialSpec('filling', properties={'eps_r': _BOX_INDEX ** 2}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[FeatureSpec(_TABLE, 'mode_table')])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_BOX_H)],
-        study=StudySpec(type='mode_analysis'))
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BOX_H)],
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
     if factorization == 'superlu':
         spec.solver_defaults.backend = 'cpu'
     else:

@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0
+from ...core.constants import C0, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, skip_without_cudss
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
@@ -276,7 +276,7 @@ def _sphere_model_specs():
                   GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['cavity']})],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=radius / 16.0)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=radius / 16.0)],
         study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': _SPHERE_RESONANCES}))
     spec.solver_defaults.backend = 'cpu'
     return {'sphere': spec}

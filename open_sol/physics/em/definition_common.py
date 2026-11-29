@@ -6,7 +6,7 @@ from dataclasses import replace
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import C0, EPS0, FACE_LABELS, FACES, MU0
+from ...core.constants import C0, EPS0, FACE_LABELS, FACES, MU0, TENSOR_MESH, TRIANGLE_MESH
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
 from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, merged_materials,
@@ -22,7 +22,7 @@ from ...solvers.explicit_kernels import stepper_precision
 # re-exported to the EM definitions
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY,
                              GYRATION_PROPERTY_NAMES, OPTOMECHANICS_STUDY, PERMITTIVITY_PROPERTY_NAMES,
-                             DomainRequirements, Issue, Param,
+                             TIME_DEPENDENT_STUDY, DomainRequirements, Issue, Param,
                              array_owner, coupling_reads_absorbed_power, coupling_writes, feature_path, known_physics,
                              output_field_names, permittivity_arrays, resolve_values, state_field_names)
 from . import EMPhysics
@@ -732,12 +732,12 @@ def unused_wavelength_issues(vctx, settings_values, path):
 
 # ---- eigen-solved FDFD physics: an eigenfrequency study or the optical side of an optomechanics study ----
 _OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # solid_mechanics feature naming its optical physics
-BOTH_GRIDS = ('tensor', 'triangles')   # PhysicsType / FeatureType.grids of host-solved types running on triangles too
+BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # PhysicsType / FeatureType.grids of host-solved types also on triangles
 
 
 def mesh_kind(vctx):
     """Kind of the physics' mesh estimate ('tensor' | 'triangles'), None without one."""
-    return None if vctx.mesh is None else getattr(vctx.mesh, 'kind', 'tensor')
+    return None if vctx.mesh is None else getattr(vctx.mesh, 'kind', TENSOR_MESH)
 
 
 def eigen_solved(spec, physics_name):
@@ -1547,7 +1547,7 @@ def _resolution_issues(vctx, physics_spec, wavelengths, material_property_params
     depth. None on a triangles mesh (no cell widths; its element sizes are the user's / the auto size rule's)."""
     wavelengths = np.array([wavelength for wavelength in wavelengths if isinstance(wavelength, (int, float))
                             and math.isfinite(wavelength) and wavelength > 0], dtype=np.float64)
-    if not wavelengths.size or vctx.mesh is None or getattr(vctx.mesh, 'kind', 'tensor') != 'tensor':
+    if not wavelengths.size or vctx.mesh is None or getattr(vctx.mesh, 'kind', TENSOR_MESH) != TENSOR_MESH:
         return []
     material_map = vctx.material_map()
     if material_map is None:
@@ -1662,7 +1662,7 @@ def _pulse_end(values):
 def _duration_issue(vctx, physics_spec, physics_type, sources, material_property_params):
     """Warning when a time_dependent duration ends before the longest pulse (2 t0), plus the transit time
     diagonal * n_max / C0 when a spectral monitor exists; None otherwise."""
-    if vctx.study_type != 'time_dependent':
+    if vctx.study_type != TIME_DEPENDENT_STUDY:
         return None
     duration = study_duration(vctx)
     pulse_ends = [(end, feature.name) for feature, values in sources
@@ -1715,7 +1715,7 @@ def _source_band(values, duration):
 def _monitor_band_issues(vctx, physics_spec, physics_type, sources):
     """Warning per enabled spectral monitor with wavelengths outside the union of the enabled sources' _source_band:
     the sources put almost no power there (cw: only switch-on leakage), so normalised results there are noise."""
-    duration = study_duration(vctx) if vctx.study_type == 'time_dependent' else None
+    duration = study_duration(vctx) if vctx.study_type == TIME_DEPENDENT_STUDY else None
     duration = duration if isinstance(duration, (int, float)) and duration > 0 else None
     bands = [(feature, source_values, band) for feature, source_values in sources
              if (band := _source_band(source_values, duration)) is not None]

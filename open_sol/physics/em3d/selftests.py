@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ETA0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec,
                            StudySpec)
 
@@ -52,7 +52,7 @@ def dipole_vacuum_spec():
             FeatureSpec(_FLUX_FEATURE, 'flux_box', ['flux_surface'],
                         {'wavelength_start': _BAND[0], 'wavelength_stop': _BAND[1], 'n_wavelengths': _BAND[2]})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
 
 
 def dipole_selftest_spec():

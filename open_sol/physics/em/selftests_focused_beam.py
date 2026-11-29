@@ -7,7 +7,7 @@ focused_beam FeatureSpec builder of the Brillouin self-tests and the power specs
 import math
 
 from ...core.constants import C0, EPS0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (cell_centre, horizontal_line, max_relative_error, no_runs, normalized_result,
                                        probe_phasor, raises, scaled_worst_result, single_value, worst_result)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -109,7 +109,7 @@ def _water_beam_spec(title, physics_type, settings, cell, cells, line_row, beam,
         materials=[MaterialSpec('immersion_water', properties={'eps_r': _water_eps_r()}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, physics_type, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _beam_spec(polarization, aperture=None, probes=False):

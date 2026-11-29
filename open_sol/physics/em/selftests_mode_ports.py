@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, analytic_slab_index, float_list, glass_half_space, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -141,7 +141,7 @@ def _fresnel_spec(polarization, glass):
         materials=materials,
         physics=[PhysicsSpec(_PHYSICS_NAME, physics_type, settings=dict(PERIODIC_Y), features=features)],
         mesh=MeshSpec(mode='uniform', dx=_FRESNEL_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _FRESNEL_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _FRESNEL_DURATION}))
 
 
 def _fresnel_specs(polarization):
@@ -169,7 +169,7 @@ def slab_waveguide_spec(physics_type, source_params, spectral, study):
 def _slab_specs(polarization):
     """'run': the FDTD slab waveguide with the gaussian mode source, time_dependent."""
     return {'run': slab_waveguide_spec(_PHYSICS_TYPES[polarization], _SLAB_SOURCE, _SLAB_SPECTRAL,
-                                       StudySpec(type='time_dependent', settings={'duration': _SLAB_DURATION}))}
+                                       StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _SLAB_DURATION}))}
 
 
 def _rectangle(name, x0, y_range, x1):
@@ -218,7 +218,7 @@ def directional_coupler_spec(physics_type='em_fdtd_hz', source_params=_COUPLER_S
         lines.append(vertical_line(line_name, x, y_start, y_end))
         features.append(_port_feature(feature_name, line_name, source_params, spectral))
     if study is None:
-        study = StudySpec(type='time_dependent', settings={'duration': _COUPLER_DURATION})
+        study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _COUPLER_DURATION})
     return ModelSpec(
         title='Directional coupler (H_z polarisation)',
         domain=DomainSpec(size_x=size_x, size_y=size_y),
@@ -235,9 +235,10 @@ def _coupler_specs():
     _COUPLER_CHECK_DURATION; 'fdfd': its geometry in em_fdfd_hz at 1.5, 1.55, 1.6 um."""
     return {'fdtd': directional_coupler_spec(
                 'em_fdtd_hz', _COUPLER_SOURCE, _COUPLER_FDFD_STUDY,
-                StudySpec(type='time_dependent', settings={'duration': _COUPLER_CHECK_DURATION})),
-            'fdfd': directional_coupler_spec('em_fdfd_hz', _COUPLER_FDFD_SOURCE, {},
-                                             StudySpec(type='frequency_domain', settings=dict(_COUPLER_FDFD_STUDY)))}
+                StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _COUPLER_CHECK_DURATION})),
+            'fdfd': directional_coupler_spec(
+                'em_fdfd_hz', _COUPLER_FDFD_SOURCE, {},
+                StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_COUPLER_FDFD_STUDY)))}
 
 
 # ---- analytic slab modes ----

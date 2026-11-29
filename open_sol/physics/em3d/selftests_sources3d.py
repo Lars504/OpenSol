@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ETA0
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase, SelfTestVariant
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, StudySpec)
 from .selftests import (DEFAULT_COURANT, DIPOLE_TOLERANCE, SELFTEST_DURATION, cubic_time_step, dipole_flux_errors,
@@ -105,7 +105,7 @@ def _column_spec(title, layer_z, material, courant=DEFAULT_COURANT, direction='+
                                                    {**_PW_PULSE, 'direction': direction}),
                                        *flux_features])],
         mesh=MeshSpec(mode='uniform', dx=_PW_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _PW_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PW_DURATION}))
 
 
 def plane_wave_half_space_spec(direction='+z'):
@@ -248,7 +248,7 @@ def graded_tfsf_box_spec():
                                        *flux_features])],
         mesh=MeshSpec(mode='nonuniform', dx=_PW_CELL,
                       refinements=[RefinementSpec('fine', _PW_CELL, 0.0, dx_z=_GT_FINE_CELL)]),
-        study=StudySpec(type='time_dependent', settings={'duration': _PW_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PW_DURATION}))
 
 
 def _check_graded_tfsf_box(results_by_name):
@@ -285,7 +285,7 @@ def closed_tfsf_box_spec(direction, polarization):
                         {**_PW_PULSE, 'direction': direction, 'polarization': polarization}),
             FeatureSpec('scattered', 'flux_box', ['flux_surface'], dict(_PW_BAND))])],
         mesh=MeshSpec(mode='uniform', dx=_PW_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _CB_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _CB_DURATION}))
 
 
 def _check_closed_tfsf_box(results_by_name):
@@ -326,7 +326,7 @@ def waveguide_mode_spec():
                                                            'mode_number': 1, **_WG_BAND}),
             FeatureSpec('through', 'flux_plane', [], {'normal': 'z', 'position': _WG_DOWNSTREAM_Z, **_WG_BAND})])],
         mesh=MeshSpec(mode='uniform', dx=_WG_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _WG_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _WG_DURATION}))
 
 
 def _check_waveguide(results_by_name):

@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import failed_count_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, SolverDefaultsSpec, SolverSpec, StudySpec, SweepSpec)
@@ -410,7 +410,7 @@ def _ring_specs():
             FeatureSpec(_TABLE, 'resonance_monitor', ['probe_point'],
                         {'component': 'ez', 'wavelength_min': _RING_BAND[0], 'wavelength_max': _RING_BAND[1]})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL), solver_defaults=SolverDefaultsSpec(backend='gpu'),
-        study=StudySpec(type='time_dependent', settings={'duration': _RING_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _RING_DURATION}))
     solvers, assigned = _eigen_solvers('gpu')
     fdfd = ModelSpec(
         title='Self-test: em_fdfd_3d vs em_fdtd_3d (FDFD eigenfrequencies)', domain=domain, geometry=_ring_geometry(),

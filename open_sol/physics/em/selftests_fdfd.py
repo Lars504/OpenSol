@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (PERIODIC_Y, available_host_direct, cell_centre, float_list, glass_half_space,
                                        normalized_result, probe_phasor, single_value, skip_result,
                                        skip_without_host_direct, solver_role, vertical_line, with_direct_node,
@@ -249,7 +249,7 @@ def _hankel_spec(polarization, size=_HANKEL_SIZE, source_cell=_HANKEL_SOURCE_CEL
                              features=[FeatureSpec(_SOURCE, 'point_source', ['source_point'], source_values),
                                        *probe_features])],
         mesh=MeshSpec(mode='uniform', dx=_HANKEL_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _hankel_far_field_specs():
@@ -284,7 +284,7 @@ def _far_field_spec(polarization):
             FeatureSpec(_FAR_FIELD, 'far_field', ['far_field_box'], {'n_angles': _FAR_FIELD_N_ANGLES}),
             *flux_features])],
         mesh=MeshSpec(mode='uniform', dx=_HANKEL_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _far_field_specs():
@@ -331,7 +331,7 @@ def _fresnel_spec(polarization, medium, length=_FRESNEL_SIZE[0], source_x=_FRESN
                                              {'amplitude': _FRESNEL_AMPLITUDE, 'phase': 0.0}),
                                  FeatureSpec(_FLUX, 'flux_monitor', ['flux_line'])])],
         mesh=MeshSpec(mode='uniform', dx=_FRESNEL_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _fresnel_specs():
@@ -349,7 +349,7 @@ def _slab_specs():
     """'ez' and 'hz': the selftests_mode_ports slab waveguide with a frequency_domain study at _SLAB_WAVELENGTHS (FDFD
     monitors: mode_number only)."""
     return {polarization: slab_waveguide_spec(_PHYSICS_TYPES[polarization], _SLAB_PORT_SOURCE, {},
-                                              StudySpec(type='frequency_domain', settings=dict(_SLAB_STUDY)))
+                                              StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_SLAB_STUDY)))
             for polarization in _POLARIZATIONS}
 
 
@@ -358,7 +358,7 @@ def _wall_specs():
     source_values = {'amplitude': _WALL_AMPLITUDE, 'phase': 0.0}
     return {wall_run_name(polarization, wall): wall_reflection_spec(
                 _PHYSICS_TYPES[polarization], polarization, wall, source_values,
-                {'wavelength': _WALL_WAVELENGTH}, StudySpec(type='stationary'))
+                {'wavelength': _WALL_WAVELENGTH}, StudySpec(type=STATIONARY_STUDY))
             for polarization, wall in _WALL_RUNS}
 
 
@@ -386,7 +386,7 @@ def _drude_spec(polarization, wavelength):
                         {'amplitude': _FD_DRUDE_AMPLITUDE, 'phase': 0.0}),
             *outer_features, *inner_features])],
         mesh=MeshSpec(mode='uniform', dx=_DRUDE_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec(_FD_ABSORBED_VALUE, f'{_PHYSICS_NAME}_absorbed_power', ['cylinder'],
                                          'integral')])
 
@@ -422,7 +422,7 @@ def _leakage_spec(polarization):
                              features=features)],
         mesh=MeshSpec(mode='nonuniform', dx=_LEAK_CELL, refinements=[
             RefinementSpec('refine_core', _LEAK_REFINED_CELL, _LEAK_MARGIN)]),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _leakage_specs():
@@ -467,7 +467,7 @@ def _line_block_wavelength_specs():
         if model not in _BATCH_MODELS:
             continue
         spec.physics_by_name(_PHYSICS_NAME).settings.pop('wavelength', None)
-        spec.study = StudySpec(type='frequency_domain', settings=dict(_BATCH_STUDY))
+        spec.study = StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_BATCH_STUDY))
         specs[name] = spec
     return specs
 
@@ -617,7 +617,7 @@ def fd_joule_heating_spec():
         couplings=[CouplingSpec('joule', 'em_heat_joule', 'em', 'heat'),
                    CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', 'em')],
         mesh=MeshSpec(mode='uniform', dx=_JOULE_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max'),
                         # q_abs of the last FDFD solve integrated over the wire: absorbed power per unit length [W/m]
                         DerivedValueSpec('P_absorbed', 'absorbed_power', ['wire'], 'integral')])

@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_centre, float_list
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -235,7 +235,7 @@ def _model_ringdown_specs():
                   GeometrySpec('probe_point', 'point', {'x': probe_x, 'y': probe_y})],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=sources + monitors)],
         mesh=MeshSpec(mode='uniform', dx=_RING_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _MODEL_DURATION}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _MODEL_DURATION}),
         solver_defaults=SolverDefaultsSpec(backend='cpu'))}
 
 

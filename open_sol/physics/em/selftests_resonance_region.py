@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...core.constants import C0, TENSOR_MESH, TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, raises, tolerance_units_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec)
 from .selftests_fdfd import cpu_specs
@@ -35,7 +35,7 @@ _BOX_CELLS = (67, 31)
 _WALL_COLUMN = 40
 _BOX_TARGET_WAVELENGTH = 1.55e-6   # m
 _MAX_ORDER = 8
-_BOX_OMEGA_TOLERANCES = {'tensor': 1e-8, 'triangles': 1e-4}   # relative omega: exact discrete form / quadratic FEM
+_BOX_OMEGA_TOLERANCES = {TENSOR_MESH: 1e-8, TRIANGLE_MESH: 1e-4}   # relative omega: exact discrete form / quadratic FEM
 _PHYSICS = 'em'
 _TABLE = 'resonances'
 _CAVITY = 'cavity'
@@ -165,8 +165,8 @@ def _box_spec(kind, min_region_fraction):
     settings = {f'bc_{face}': 'pec' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
     settings['wavelength'] = _BOX_TARGET_WAVELENGTH
     mesh = MeshSpec(mode='uniform', dx=_BOX_CELL)
-    if kind == 'triangles':
-        mesh = MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_BOX_CELL)
+    if kind == TRIANGLE_MESH:
+        mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BOX_CELL)
     return ModelSpec(
         title=f'em_fdfd_ez resonance region ({kind}, min_region_fraction {min_region_fraction:g})',
         domain=DomainSpec(size_x=size_x, size_y=size_y),
@@ -178,7 +178,7 @@ def _box_spec(kind, min_region_fraction):
             FeatureSpec('wall', 'pec_domain', ['wall']),
             FeatureSpec(_TABLE, 'resonance_table', [_CAVITY], params={'min_region_fraction': min_region_fraction})])],
         meshes=[mesh],
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _N_RESONANCES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _N_RESONANCES}))
 
 
 def _box_specs():
@@ -190,7 +190,7 @@ def _room_lengths(kind):
     """{room: L_x} and L_y [m] between the Dirichlet planes of the mesh kind (module notes: the x lengths agree, the
     tensor y walls are the outermost cell centres)."""
     lengths_x = {_CAVITY: _WALL_COLUMN * _BOX_CELL, 'side_room': (_BOX_CELLS[0] - 1 - _WALL_COLUMN) * _BOX_CELL}
-    return lengths_x, (_BOX_CELLS[1] - (1 if kind == 'tensor' else 0)) * _BOX_CELL
+    return lengths_x, (_BOX_CELLS[1] - (1 if kind == TENSOR_MESH else 0)) * _BOX_CELL
 
 
 def _box_expected(kind):
@@ -199,7 +199,7 @@ def _box_expected(kind):
     lengths_x, length_y = _room_lengths(kind)
 
     def wavenumber(order, length):
-        if kind == 'tensor':
+        if kind == TENSOR_MESH:
             return 2.0 / _BOX_CELL * math.sin(order * math.pi * _BOX_CELL / (2.0 * length))
         return order * math.pi / length
 
@@ -271,9 +271,9 @@ RESONANCE_REGION_SELFTEST_CASES = (
             '(1, 2); the side-room (1, 1), nearest of all, is dropped); min_region_fraction 0: the nearest of both '
             'rooms (side room (1, 1), cavity (2, 1), (1, 1)). region_energy_fraction is the last column, 1 for cavity '
             f'and 0 for side-room resonances (to {_FRACTION_TOLERANCE:g}: the PEC column decouples the rooms), '
-            f"relative omega tensor {_BOX_OMEGA_TOLERANCES['tensor']:g}, triangles "
-            f"{_BOX_OMEGA_TOLERANCES['triangles']:g}, {_N_RESONANCES} snapshots per run. measured = error = the worst "
-            'item in tolerance units, tolerance 1. Written, not run.'),
+            f"relative omega tensor {_BOX_OMEGA_TOLERANCES[TENSOR_MESH]:g}, triangles "
+            f"{_BOX_OMEGA_TOLERANCES[TRIANGLE_MESH]:g}, {_N_RESONANCES} snapshots per run. measured = error = the "
+            'worst item in tolerance units, tolerance 1. Written, not run.'),
         specs=_box_specs,
         check=_check_box,
         max_wall_time=120.0),

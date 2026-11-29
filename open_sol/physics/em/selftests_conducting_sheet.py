@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ELEMENTARY_CHARGE, HBAR, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, vertical_line
 from ...model.spec import DomainSpec, FeatureSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_fdfd import cpu_specs
@@ -81,7 +81,7 @@ def _sheet_spec(polarization, run_name):
         physics=[PhysicsSpec(_PHYSICS_NAME, f'em_fdfd_{polarization}', features=features,
                              settings={'bc_y_lo': 'periodic', 'bc_y_hi': 'periodic', 'wavelength': wavelength})],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _sheet_specs():

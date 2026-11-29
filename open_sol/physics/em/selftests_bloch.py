@@ -7,7 +7,8 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ETA0
-from ...model.schema import SelfTestCase
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                             SelfTestCase)
 from ...model.selftest_helpers import float_list, glass_half_space, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                            PhysicsSpec, StudySpec, SweepSpec)
@@ -119,8 +120,8 @@ def _oblique_spec(physics_type, run_name, bloch_axis):
                         {'amplitude': 1.0, 'phase': 0.0} if harmonic else dict(_OBLIQUE_PULSE)),
             FeatureSpec(_TRANSMITTED_FLUX, 'flux_monitor', ['flux_line'], {} if harmonic else dict(_OBLIQUE_SPECTRAL))])],
         mesh=MeshSpec(mode='uniform', dx=10e-9),
-        study=(StudySpec(type='frequency_domain', settings=dict(_OBLIQUE_SPECTRAL)) if harmonic else
-               StudySpec(type='time_dependent', settings={'duration': _OBLIQUE_DURATION})))
+        study=(StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_OBLIQUE_SPECTRAL)) if harmonic else
+               StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _OBLIQUE_DURATION})))
     if run_name == 'device':
         if bloch_axis == 'y':
             half_space, glass = glass_half_space(2.5e-6, size_x, size_y, _OBLIQUE_EPS_R)
@@ -241,7 +242,7 @@ def _oblique_tfsf_spec(polarization):
         geometry=geometry,
         physics=[PhysicsSpec(_PHYSICS_NAME, f'em_fdfd_{polarization}', settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=10e-9),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _check_oblique_tfsf(results_by_name):
@@ -273,7 +274,7 @@ def _empty_lattice_spec(polarization):
         physics=[PhysicsSpec(_PHYSICS_NAME, f'em_fdfd_{polarization}', settings=settings,
                              features=[FeatureSpec(_BANDS_TABLE, 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=_EMPTY_LATTICE_CELL),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _LATTICE_N_RESONANCES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _LATTICE_N_RESONANCES}))
 
 
 def empty_lattice_wavelengths():
@@ -329,7 +330,7 @@ def bloch_band_diagram_spec():
             FeatureSpec('bands', 'resonance_monitor', ['monitor_point'],
                         {'component': 'ez', 'wavelength_min': 0.9e-6, 'wavelength_max': 3e-6})])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type='time_dependent', settings={'duration': 2e-12},
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 2e-12},
                         sweep=SweepSpec('k_fraction', list(_K_FRACTIONS))))
 
 
@@ -349,7 +350,7 @@ def fdfd_band_diagram_spec():
                                        'wavelength': _FDFD_BAND_TARGET_WAVELENGTH},
                              features=[FeatureSpec(_BANDS_TABLE, 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _FDFD_BAND_RESONANCES},
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _FDFD_BAND_RESONANCES},
                         sweep=SweepSpec('k_fraction', list(_K_FRACTIONS))))
 
 

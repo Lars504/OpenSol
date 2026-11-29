@@ -9,7 +9,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
-from ...core.constants import FACE_LABELS, FACES_3D
+from ...core.constants import FACE_LABELS, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      INT32_BYTES, MemoryEstimate, host_counted_lu_bytes, host_lu_bytes)
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, eigen_factorization, eigen_role, eigen_subspace_size,
@@ -41,7 +41,7 @@ from .renderer_fdfd3d import FDFDRenderer3D
 
 TYPE_NAME = 'em_fdfd_3d'
 _SELECT_PHASE = 'select resonance'          # run phase (MemoryEstimate.transient_items) of select_resonance's upload
-_GRIDS = ('tensor', 'tetrahedra')   # PhysicsType / FeatureType.grids: tetrahedra = FEMResonancePhysics3D (T4b)
+_GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # PhysicsType / FeatureType.grids: tetrahedra = FEMResonancePhysics3D (T4b)
 # tetrahedra: stored entries per Nedelec row (degree 1 ~18, degree 2 ~45; fem3d YEE_EQUIVALENT_UNKNOWNS) and Nedelec
 # unknowns per element (TetrahedronMeshEstimate counts: degree 1 = edges, degree 2 = 2 (edges + faces))
 _NEDELEC_ROW_ENTRIES = {1: 18, 2: 45}
@@ -140,7 +140,7 @@ def _create(ctx, physics_spec, settings_values):
     (definition.write_dispersive_regions_3d); on a 'tetrahedra' mesh FEMResonancePhysics3D (Nedelec elements of the
     element_order setting)."""
     eigen_solver = ctx.solvers(physics_spec.name)['eigen']
-    if ctx.domain.grid_kind == 'tetrahedra':
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:
         physics = FEMResonancePhysics3D(ctx.domain, _boundary_config(settings_values),
                                         wavelength=settings_values['wavelength'], eigen_solver=eigen_solver,
                                         element_order=element_order(settings_values))
@@ -175,7 +175,7 @@ def _apply_resonance_table(ctx, solver, feature_spec, values, selection):
         return ResonanceTable()
     if selection.is_all:
         raise ValueError(f"resonance_table '{feature_spec.name}' selects 'all': select the cavity objects")
-    tetrahedra = ctx.domain.grid_kind == 'tetrahedra'
+    tetrahedra = ctx.domain.grid_kind == TETRAHEDRON_MESH
     cells = np.zeros(ctx.domain.n_elements if tetrahedra else solver.shape, dtype=bool)
     for name in selection.objects:
         if tetrahedra:
@@ -228,7 +228,7 @@ def _size_issues(vctx, physics_spec, settings_values, path):
     factorization = eigen_factorization(vctx.solvers(physics_spec))
     if mesh is None or factorization in CUDSS_FACTORIZATIONS:
         return []
-    if mesh.kind == 'tetrahedra':
+    if mesh.kind == TETRAHEDRON_MESH:
         order = element_order(settings_values)
         unknowns = nedelec_unknowns(mesh, settings_values)
         issue = vector_3d_size_issue(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]))
@@ -242,7 +242,7 @@ def _size_issues(vctx, physics_spec, settings_values, path):
         if slow:
             issues.append(Issue('warning', path, f'eigen factorization superlu: {slow}'))
         return issues
-    if mesh.kind != 'tensor':
+    if mesh.kind != TENSOR_MESH:
         return []
     issue = vector_3d_size_issue(3 * int(mesh.n_cells))
     return [] if issue is None else [Issue(issue[0], path, f'{issue[1]} (3 per grid cell, an upper figure)')]
@@ -256,12 +256,12 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
     except KeyError:   # reported by validate
         return []
     periodic = [axis for axis in AXES if settings_values[f'bc_{axis}_lo'] == 'periodic']
-    if mesh_spec.kind == 'tetrahedra' and getattr(mesh_spec, 'sweep_axis', 'none') == 'z':
+    if mesh_spec.kind == TETRAHEDRON_MESH and getattr(mesh_spec, 'sweep_axis', 'none') == 'z':
         in_plane = [axis for axis in periodic if axis != 'z']   # swept layers: z sides match node for node
         return [Issue('error', path, f"periodic faces ({', '.join(in_plane)}) on swept prism layers (sweep_axis 'z') "
                                      'pair the two sides, but the Nedelec edge dofs need the same node order on both: '
                                      "use sweep_axis 'none' with mesher 'builtin'")] if in_plane else []
-    if mesh_spec.kind != 'tetrahedra' or not periodic or mesh_spec.mesher == 'builtin':
+    if mesh_spec.kind != TETRAHEDRON_MESH or not periodic or mesh_spec.mesher == 'builtin':
         return []
     return [Issue('error', path, f"periodic faces ({', '.join(periodic)}) on tetrahedra need mesher 'builtin' (its Kuhn "
                                  "split matches the two sides node for node); mesher 'gmsh' pairs the sides but not "
@@ -304,7 +304,7 @@ def _validate(vctx, physics_spec, settings_values):
 def _memory_estimate(settings_values, mesh, context):
     """Device: six complex64 resonance fields. Host (3 E unknowns per cell): 3D SuperLU (or a cuDSS factor: external,
     its copies EIGEN_PHASE items), operators, curls, Arnoldi work, vectors, materials. Tetrahedra: _tetrahedra_..."""
-    if mesh.kind == 'tetrahedra':
+    if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_memory_estimate(settings_values, mesh, context)
     n_cells = int(mesh.n_cells)
     config = _boundary_config(settings_values)
@@ -511,7 +511,7 @@ def _time_estimate(settings_values, mesh, context):
     guess).
     Tetrahedra: the same recipe at the Yee-equivalent unknowns of the Nedelec unknowns (uncalibrated; the per-axis
     PML growth taken at the cube root of the elements)."""
-    if mesh.kind == 'tetrahedra':
+    if mesh.kind == TETRAHEDRON_MESH:
         unknowns = float(nedelec_unknowns(mesh, settings_values)
                          * YEE_EQUIVALENT_UNKNOWNS[element_order(settings_values)])
     else:
@@ -537,7 +537,7 @@ def _time_estimate(settings_values, mesh, context):
     # S9: the resonance filter per eigenpair of a pass (eigenfrequency._ResonanceFilter: A, and on tetrahedra the
     # sparse M and W, applied once per column block; was the "rest of the study": 628 ms against 16 ms on the Mie example)
     candidate_filter = resonance_filter_time_item(context.backend, unknowns,
-                                                  3.0 * nnz if mesh.kind == 'tetrahedra' else nnz, eigenpairs)
+                                                  3.0 * nnz if mesh.kind == TETRAHEDRON_MESH else nnz, eigenpairs)
     return te.combine((te.TimeEstimate((assembly, candidate_filter)),
                        context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
                                            dimensions=3, solves=1.0, factorizations=1.0, eigenpairs=eigenpairs,
@@ -601,6 +601,7 @@ EM_FDFD_3D = PhysicsType(
     # Automatic on the gpu: cudss_mixed, the examples' and self-tests' node (host SuperLU took 35-48 s to factor the Mie
     # examples, against ~1 s); a cuDSS refusal falls back to SuperLU (B1b)
     solver_roles={'eigen': eigen_role((EIGENFREQUENCY_STUDY,), mixed_factorization=True,
-                                      auto_factorizations={'tensor': 'cudss_mixed', 'tetrahedra': 'cudss_mixed'})},
+                                      auto_factorizations={TENSOR_MESH: 'cudss_mixed',
+                                                           TETRAHEDRON_MESH: 'cudss_mixed'})},
     backends=('gpu', 'cpu'),   # host assembly and solve; fields on the Domain's xp
 )

@@ -1,10 +1,12 @@
 """Model definition of 'em_modes' (full-vector cross-section modes: settings, material vocabulary, mode table /
 dispersion features) on definition_common, with its templates and self-tests; definition.register calls register."""
 from ...core import time_estimate as te
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import MIRROR_SIGNS
 from ...model.definition_helpers import eigen_factorization, eigen_role, selected_material_sets
-from ...model.schema import FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
+from ...model.schema import (MODE_ANALYSIS_STUDY, THERMAL_NOISE_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             SolverRole, feature_path)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.line_block import factor_solve_ops
 from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
@@ -35,8 +37,7 @@ from .solvers.modes_2d import (MODE_PERMITTIVITY_ARRAYS, MODE_PERMITTIVITY_SLOTS
 from .solvers.modes_fem import FEMModePhysics
 
 _TYPE_NAME = 'em_modes'
-_MODE_ANALYSIS_STUDY = 'mode_analysis'
-_THERMAL_NOISE_STUDY = 'thermal_noise'   # solved first there: its modes give heat's mode-pair noise weightings
+# THERMAL_NOISE_STUDY solves em_modes first: its modes give heat's mode-pair noise weightings
 # EM types that may share a thermal_noise model with em_modes: they solve the same cross-section at k_z = 0
 _CROSS_SECTION_ILLUMINATION_TYPES = ('em_fdfd_ez', 'em_fdfd_hz')
 
@@ -475,7 +476,7 @@ def _create(ctx, physics_spec, settings_values):
     """ModePhysics (tensor grid) or FEMModePhysics (triangle mesh: its walls from the settings) at the first solved
     wavelength with its dispersive poles and their background permittivity written into eps_r (= eps_zz), eps_xx,
     eps_yy; never finalizes."""
-    if getattr(ctx.domain, 'grid_kind', 'tensor') == 'triangles':
+    if getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TRIANGLE_MESH:
         solver = FEMModePhysics(ctx.domain, fdfd_domain_requirements(settings_values).boundary_config,
                                 wavelength=first_solved_wavelength(ctx, settings_values),
                                 n_modes=settings_values['n_modes'], mode_index=settings_values['mode_number'],
@@ -499,7 +500,7 @@ def _create(ctx, physics_spec, settings_values):
 def _in_plane_em_issues(vctx, path):
     """Error when another EM type shares the model: its xy plane is a propagation plane, not a cross-section; a
     thermal_noise study accepts em_fdfd_ez / _hz as the cross-section illumination (k_z = 0)."""
-    allowed = _CROSS_SECTION_ILLUMINATION_TYPES if vctx.study_type == _THERMAL_NOISE_STUDY else ()
+    allowed = _CROSS_SECTION_ILLUMINATION_TYPES if vctx.study_type == THERMAL_NOISE_STUDY else ()
     others = other_em_physics_labels(vctx, _TYPE_NAME, allowed)
     if not others:
         return []
@@ -520,7 +521,7 @@ def _bend_issues(vctx, settings_values, path):
                                      'set bc_x_lo / bc_x_hi to cpml or a wall')]
     issues = []
     size = vctx.domain_size
-    if mesh_kind(vctx) == 'tensor' and size is not None:   # triangles: refused by _triangle_issues
+    if mesh_kind(vctx) == TENSOR_MESH and size is not None:   # triangles: refused by _triangle_issues
         message = bend_factor_message(vctx.mesh.x_edges, radius,
                                       bend_reference(settings_values['bend_reference_x'], size[0]))
         if message is not None:
@@ -544,7 +545,7 @@ def _bloch_issues(vctx, physics_spec, settings_values, path):
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 'shg_overlap needs Bloch k = 0: its 2 omega modes would need the Bloch wave vector '
                                 '2 k; set bloch_kx / bloch_ky to 0'))
-    if vctx.study_type in (_THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY):
+    if vctx.study_type in (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY):
         issues.append(Issue('error', path, f'a {vctx.study_type} study needs the em_modes modes at Bloch k = 0 (its '
                                            'overlaps assume no phase step across the period); set bloch_kx / bloch_ky '
                                            'to 0'))
@@ -558,7 +559,7 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
     MUMPS / PARDISO keep it)."""
     issues = []
     factorization = eigen_factorization(vctx.solvers(physics_spec))
-    if factorization in MIXED_FACTORIZATIONS and mesh_kind(vctx) == 'tensor':
+    if factorization in MIXED_FACTORIZATIONS and mesh_kind(vctx) == TENSOR_MESH:
         issues.append(Issue('error', path, f'the eigen factorization {factorization} needs the complex symmetric '
                                            'pencil of a triangles mesh (its loose complex64 solves are polished by '
                                            'Rayleigh quotients); the Yee cross-section operator is not complex '
@@ -578,7 +579,7 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
         if not detached:
             return issues
         prefix = f"the {' / '.join(detached)} solves use the eigen solver's own factor, not the line block: "
-    if mesh_kind(vctx) == 'tensor' and factorization not in CUDSS_FACTORIZATIONS:   # triangles: _triangle_issues
+    if mesh_kind(vctx) == TENSOR_MESH and factorization not in CUDSS_FACTORIZATIONS:   # triangles: _triangle_issues
         issue = size_issue_for(int(vctx.mesh.nx), int(vctx.mesh.ny))
         if issue is not None:
             issues.append(Issue(issue[0], path, prefix + issue[1]))
@@ -588,7 +589,7 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
 def _triangle_issues(vctx, physics_spec, settings_values, path):
     """On a triangles mesh: errors for periodic faces, a bend and the thermal_noise / optomechanics studies (their
     overlaps read the tensor Yee points); the FEM size rule of host SuperLU on the estimated unknowns."""
-    if mesh_kind(vctx) != 'triangles':
+    if mesh_kind(vctx) != TRIANGLE_MESH:
         return []
     issues = []
     if 'periodic' in (settings_values['bc_x_lo'], settings_values['bc_y_lo']):
@@ -596,7 +597,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     if settings_values['bend_radius'] != 0.0:
         issues.append(Issue('error', path, 'bend_radius is not available on a triangles mesh yet; use a tensor mesh '
                                            'for bent guides'))
-    if vctx.study_type in (_THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY):
+    if vctx.study_type in (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY):
         issues.append(Issue('error', path, f'a {vctx.study_type} study needs em_modes on a tensor mesh (its overlaps '
                                            'read the Yee cross-section fields)'))
     return issues + fem_size_issues(vctx, physics_spec, settings_values, path)
@@ -617,7 +618,7 @@ def _gyration_issues(vctx, settings_values, path):
     if set_names and settings_values['bend_radius'] != 0.0:
         issues.append(Issue('error', path, f"{' / '.join(set_names)}: the non-reciprocal phase shift is computed for "
                                            'straight guides only; set bend_radius to 0'))
-    if set_names and mesh_kind(vctx) == 'triangles':
+    if set_names and mesh_kind(vctx) == TRIANGLE_MESH:
         issues.append(Issue('error', path, f"{' / '.join(set_names)}: the non-reciprocal phase shift is computed on "
                                            'tensor meshes only; use a tensor mesh'))
     return issues
@@ -677,7 +678,7 @@ def _time_estimate(settings_values, mesh, context):
     lossless solves ask fewer; a real operator priced as real ARPACK, E1): the main one, two more with group_index, one per
     shg_overlap / bend_overlap; a line_block 'shifted' node factors the main operators and serves all applications
     (the detached ones are SuperLU: factorised, applications priced alike); triangle meshes: _triangle_time_estimate."""
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = 2.0 * int(mesh.n_cells)   # walls and mirrors remove some: an upper figure
     nnz = _MODE_ENTRIES_PER_ROW * unknowns
@@ -764,8 +765,8 @@ EM_MODES = PhysicsType(
                        for name in ('e_intensity', 'sz', *MODE_PERMITTIVITY_ARRAYS, 'sigma_e')),
     output_fields=tuple(ModeRenderer.field_infos.values()),
     source_slots=source_slot_docs(MODE_PERMITTIVITY_SLOTS),
-    supported_studies=(_MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY, _THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY),
-    default_study={'type': _MODE_ANALYSIS_STUDY},
+    supported_studies=(MODE_ANALYSIS_STUDY, FREQUENCY_DOMAIN_STUDY, THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY),
+    default_study={'type': MODE_ANALYSIS_STUDY},
     uses_dispersion=True,
     create=_create,
     domain_requirements=fdfd_domain_requirements,   # bloch faces where bloch_kx / bloch_ky != 0

@@ -7,15 +7,15 @@ from dataclasses import replace
 from ...core import time_estimate as te
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import optimization_evaluations, spec_merged_materials
-from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
-                             known_physics)   # STATIONARY_STUDY re-exported for definition3d
+from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             feature_path, known_physics)
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
 from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
                                     PERIODIC_BC_HELP, all_solved_wavelengths, apply_pec, boundary_settings_params,
                                     em_material_params, first_solved_wavelength, make_validate_physics, object_result,
                                     quasi_static_domain_requirements, shortest_solved_wavelength, source_slot_docs,
                                     unused_wavelength_issues, write_dispersive_materials)
-from ..em.definition_design import OPTIMIZATION_STUDY, design_region_feature
+from ..em.definition_design import design_region_feature
 from ..em.memory_estimates import pec_memory_estimate
 from ..em.materials import EM_MATERIAL_SCHEMAS
 from ..em.slab_modes import DENSE_COMPLEX_MAX_CELLS
