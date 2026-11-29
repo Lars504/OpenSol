@@ -29,7 +29,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 777-794
 - open_sol/physics/semiconductor/: lines 796-809
 - open_sol/solvers/: lines 811-828
-- open_sol/viz/: lines 830-839
+- open_sol/viz/: lines 830-840
 
 ## open_sol/
 
@@ -289,7 +289,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `schema.py`: Self-describing parameter / feature / physics / coupling / study types, templates, selftest cases and the discovered type registry.
 - `selftest_cache.py`: Selftest reuse cache (selftest_cache.json in the report directory): a case that passed or an example that ran to a verdict is reused, not rerun, while every package code unit (top-level function, class, a file's module-level code) its last ...
 - `selftest_examples.py`: Analytic example check (selftest --examples, CPU): per-example records of the derived-value, analytic-curve and derived-curve errors against their tolerances, flags and the ranked report; api.selftest_examples runs the examples.
-- `selftest_helpers.py`: Small helpers shared by the selftests*.py modules (numpy and model.spec at import): the sub-check list and case records (SubChecks, worst errors), the raises predicate, relative errors, Results reads (solver roles, probe phasors), JSON ...
+- `selftest_helpers.py`: Small helpers shared by the selftests*.py modules (numpy and model.spec at import): the sub-check list and case records (SubChecks, worst errors), the raises predicate, relative errors (scalar, max, sorted, norm, cpu vs gpu parity), ...
 - `selftests_3d_core.py`: Self-test of the B1 3D model core (spec v2, 3D geometry, mesh estimate, dimension validation, per-slab material painting on a Domain3D); no model run (specs() is empty, check({}) builds a bare Domain3D through builder internals).
 - `selftests_adaptation.py`: Self-tests of the S7.7 mesh refinement levels: CPU checks of the stop rule, Richardson fit, report, indicators (interpolation, Kelly face jumps, energy-weighted EM, a cpu-backend heat solve; triangles: residual / flux jumps, edge-element ...
 - `selftests_analytic.py`: Self-tests of the post-processing calculus of model.analytic on synthetic 1D results (CPU, no model run): derived-curve gradient / cumtrapz and references, windowed reductions, fits (two-term, Richardson), far field, harmonic probe record; ...
@@ -834,6 +834,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `curve_figure.py`: Article-quality export of a 2D curve plot (pyplot-free matplotlib Figure): PlotStyle (fonts, ticks, line widths, legend; the GUI preview follows it on screen) and save_curve_figure of plain curve data at a given physical size, optionally ...
 - `field_viewer.py`: Self-contained HTML field viewer: scalar fields on 2D maps or 3D cut planes, turned and coloured in the browser.
 - `mode_player.py`: Self-contained HTML mode player: animated complex mode shapes on a surface mesh beside their band diagram.
+- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html): `render_page` splices page_common.js (the JavaScript both pages share) and the page data into a page template; `write_page` writes the page in one step.
 - `result_plots.py`: PNG report figures of fields and feature-result dicts (pyplot-free Figures); ASCII text, never prints.
 - `scene_figure.py`: Perspective 3D picture of a model.scene_3d.Scene3D on a pyplot-free matplotlib Axes3D (view_3d C): translucent material faces in one depth-sorted collection, rim edges, dashed composite inputs, point / line glyphs; optionally field cut ...
 - `visualization.py`: Matplotlib plots of open_sol simulations (pyplot-free Figures): geometry, mesh, fields and EM monitor results (FDFD: annotations, plot_flux / plot_transmission, plot_radiation_pattern; FDFD probes have no time series).
