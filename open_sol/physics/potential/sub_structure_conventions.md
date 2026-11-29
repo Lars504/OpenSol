@@ -19,8 +19,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   currents feedback is a state-dependent `sigma_dc` expression of `heat_T` (a DynamicMaterialUpdate), not a coupling.
 - Outputs are edge-extended into the PML ring like heat's T, so a field-dependent 'all' material or an eps
   field_transfer sees no step at the CPML.
-- Probes sample only after a re-solve or at dt = inf (`step`): sampling every finite-dt tick would store one copy per
-  EM step.
+- Probes sample only after a re-solve or at dt = inf (`step` = `core.solver_base.quasi_static_step`; the driven
+  terminals path samples every call): sampling every finite-dt tick would store one copy per EM step.
 - Mirror planes: every solver gets `set_mirror_faces(mirror_faces(spec))` at create (EM mirror faces and every
   MIRROR_FEATURES face, its own `symmetry` included); `held_flux` alone scales by `mirror_factor(region)`, the region
   fluxes and driven basis fluxes stay drawn-half values. `FEMPotentialMixin.mirror_factor` serves triangles and

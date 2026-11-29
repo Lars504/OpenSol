@@ -12,17 +12,25 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Every solver of both 2D types and the 3D type dispatches on `ctx.domain.grid_kind` in its definition's create:
   tensor (MagneticPhysics / MagneticACPhysics / MagneticPhysics3D), triangles (MagneticFEMPhysics /
   MagneticACFEMPhysics), tetrahedra (MagneticFEMPhysics3D).
+- Every solver's `step` is `core.solver_base.quasi_static_step` over its re-solve test, `_re_solve` and
+  `_record_probes(time, replace_same_time)`.
 
 ## Shared rules (every magnetic solver)
-- Snapshots: `solution_state` copies what the renderer reads (tensor `_solution_fields`; FEM element fields, `values`,
+- Snapshots: `solution_state` copies what the renderer reads (tensor: `core.fv_diffusion.FieldSnapshots` over
+  `_solution_arrays` / `_material_arrays`, 2D `_solution_fields`; FEM element fields, `values`,
   nodal display arrays; 3D FEM the assembled mu while saturating) and, with materials, the rendered mu_dc (/ sigma);
   the saturation / Newton state stays live. Arrays a solve replaces are restored by replacement, never in place.
-- Saturation loops (tensor 2D / 3D, tetrahedra): the compact float64 log state over the saturating cells / elements
-  warm-starts the next loop; prepare, add_bh_curve and a changed or empty saturating set reset it. Loop iterations
-  compute only |B| of the saturating items, the fields (and energy / linkage) once after the loop: the shown fields
-  are the last iterate's solve, not the final proposal. Anderson mixes ln nu / ln mu (never nu: it cannot go
-  negative). Saturation + remanence in one material: validation error (`refuse_curve_conflicts` at run time);
-  magnetic_fields_ac ignores J_s (warning).
+- Saturation loops (tensor 2D / 3D, tetrahedra): the set, its refusals, its reset and the compact curve masks come
+  from `saturation.nonlinear_set`, the driver (first-assembly flag, kept-preconditioner offer, float32 stall watch,
+  fields once, warning) is `saturation.run_saturation_loop`: a solver supplies only its propose_core, never a copy.
+  The compact float64 log state over the saturating cells / elements warm-starts the next loop; prepare, add_bh_curve
+  and a changed or empty saturating set reset it. Compactions index by the flat indices, never by a bool mask (a cupy
+  host sync). Loop iterations compute only |B| of the saturating items, the fields (and energy / linkage) once after
+  the loop: the shown fields are the last iterate's solve, not the final proposal. Anderson mixes ln nu / ln mu
+  (never nu: it cannot go negative). Saturation + remanence in one material: validation error
+  (`refuse_curve_conflicts` at run time); magnetic_fields_ac ignores J_s (warning). Triangles run no such loop
+  (Newton in `system_fem`, the curves dispatched per element by `curve_index`): their refusals stay in
+  `_set_materials`.
 - nonlinear_method 'auto' = 'newton' on triangles, 'anderson' elsewhere (tensor, tetrahedra); each solver refuses the
   other kind's methods.
   Validation (`_mesh_kind_issues`) and the GUI mesh text (`_mesh_method`) share `_method_misfit` /

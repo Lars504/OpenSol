@@ -9,6 +9,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE, MU0
+from ...core.solver_base import quasi_static_step
 from ...fem.elements import lagrange_basis
 from ...fem.indicators import lagrange_at
 from ...fem.magnetostatics import (assemble_curl_tangent, block_load, block_mass, element_integrals,
@@ -152,18 +153,20 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when materials, constraints or a source changed (always at the first call); probes sample after
         a re-solve and at every dt = inf call."""
-        t = 0.0 if t is None else float(t)
-        re_solve = (self._host_dirty or self.system.operator_dirty or self._source_dirty
-                    or self._n_harmonic_solves == 0)
-        if re_solve:
-            if self._host_dirty or self.system.operator_dirty:
-                self._build_host()
-            self._solve()
-            self._publish()
-            self._source_dirty = False
-        if re_solve or dt is None or not math.isfinite(dt):
-            for probe, node in self.probes:
-                probe.record_value(np.float32(abs(self.values[node])), t, t > 0.0)
+        quasi_static_step(t, dt, (self._host_dirty or self.system.operator_dirty or self._source_dirty
+                                  or self._n_harmonic_solves == 0), self._re_solve, self._record_probes)
+
+    def _re_solve(self):
+        """Host system when dirty, the harmonic solve and the published fields."""
+        if self._host_dirty or self.system.operator_dirty:
+            self._build_host()
+        self._solve()
+        self._publish()
+        self._source_dirty = False
+
+    def _record_probes(self, time, replace_same_time) -> None:
+        for probe, node in self.probes:
+            probe.record_value(np.float32(abs(self.values[node])), time, replace_same_time)
 
     def dt_limit(self) -> float:
         return math.inf

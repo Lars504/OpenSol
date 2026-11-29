@@ -9,15 +9,16 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import DTYPE, FACES, MU0
 from ...core.damped_iteration import DampedIteration, DampingSettings
-from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem, ScalarBoundaryConfig,
-                                  edge_extension_views, host_copies, write_host_copies)
+from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem, FieldSnapshots, ScalarBoundaryConfig,
+                                  edge_extension_views)
+from ...core.solver_base import quasi_static_step
 from .fields import MagneticFields2D
 from .kept_preconditioner import KeptPreconditionerSolver, kept_preconditioner_solver
 from .materials import MAGNETIC_SCHEMA, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS, SATURATION_ARRAY
 from .mirror_totals import MirrorTotals, tensor_touched_faces
 from .renderer import MagneticRenderer
-from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, refuse_curve_conflicts,
-                         Float32StallWatch, saturation_reluctivity, tabulated_reluctivity)
+from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
+                         saturation_reluctivity, tabulated_reluctivity)
 
 _ANCHOR_TEXT = 'magnetic insulation face, held potential or external-field ring'
 REMEDY_TEXT = 'Keep magnetic insulation (the default) on at least one face, or add an external field.'
@@ -69,7 +70,7 @@ def face_divergence_source(face_drive_x, face_drive_y):
     return -(face_drive_x[1:, :] - face_drive_x[:-1, :]) - (face_drive_y[:, 1:] - face_drive_y[:, :-1])
 
 
-class MagneticPhysics(MirrorTotals, DiffusionPhysicsBase):
+class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     """2D magnetostatics -curl(nu curl A) = J on the physical window (c_xx = nu_yy / r, c_yy = nu_xx / r; r = 1
     planar): one DiffusionSystem solve per change; A, B, H and w_mag edge-extended into the PML ring; energy and coil
     results of the model unfolded over its mirror planes (set_mirror_faces)."""
@@ -201,22 +202,21 @@ class MagneticPhysics(MirrorTotals, DiffusionPhysicsBase):
         """Re-solve only when the operator or a source changed (always at the first call; a saturation loop when a
         material sets saturation_polarization or a B-H curve); probes sample after a re-solve and at every dt = inf
         call, never on unchanged time steps."""
-        t = 0.0 if t is None else float(t)
         system = self.system
-        re_solve = system.operator_dirty or self._source_dirty or system.n_solves == 0
-        if re_solve:
-            if self._saturation_stale:
-                self._refresh_saturation()
-            if self._nonlinear:
-                self._solve_saturated()
-            else:
-                if system.operator_dirty:
-                    self._assemble()
-                self._solve_once()
-            self._source_dirty = False
-        if re_solve or dt is None or not math.isfinite(dt):
-            for probe in self.probes:   # a re-solve at the end time plus the flush keep one sample (as potential)
-                probe.record(self.fields, t, replace_same_time=t > 0.0)
+        quasi_static_step(t, dt, system.operator_dirty or self._source_dirty or system.n_solves == 0, self._re_solve,
+                          self._record_probes)
+
+    def _re_solve(self):
+        """The saturation loop when a material saturates, else assembly (when dirty) and one linear solve."""
+        if self._saturation_stale:
+            self._refresh_saturation()
+        if self._nonlinear:
+            self._solve_saturated()
+        else:
+            if self.system.operator_dirty:
+                self._assemble()
+            self._solve_once()
+        self._source_dirty = False
 
     def dt_limit(self) -> float:
         return math.inf
@@ -389,21 +389,8 @@ class MagneticPhysics(MirrorTotals, DiffusionPhysicsBase):
         self._source_dirty = True
         return ('A', 'J_coupled')
 
-    # --- snapshot solutions (solver_hooks.SolutionStateSolver; MagneticACPhysics too) ---
-    def solution_state(self, materials=False) -> dict:
-        """Host copies of the full-grid fields the renderer reads (_solution_fields); materials: _rendered_materials.
-        The system and the saturation loop state are never read, so they stay the live ones."""
-        state = {'fields': host_copies(self._solution_arrays())}
-        if materials:
-            state['materials'] = host_copies(self._material_arrays())
-        return state
-
-    def restore_solution(self, state) -> None:
-        """Write a solution_state back in place."""
-        write_host_copies(self._solution_arrays(), state['fields'])
-        if 'materials' in state:
-            write_host_copies(self._material_arrays(), state['materials'])
-
+    # --- snapshot solutions (FieldSnapshots; MagneticACPhysics too): the full-grid fields the renderer reads
+    # (_solution_fields), materials: _rendered_materials ---
     def _solution_arrays(self) -> dict:
         return {name: getattr(self.fields, name) for name in self._solution_fields}
 
@@ -455,87 +442,66 @@ class MagneticPhysics(MirrorTotals, DiffusionPhysicsBase):
             self._update_fields()
 
     def _refresh_saturation(self):
-        """Window J_s of the saturating cells (None without J_s > 0) and whether the loop runs (J_s or a B-H curve);
-        the loop state is dropped when the saturating set changes or vanishes; a nonlinear cell with remanence, or a
-        B-H curve cell with J_s > 0, raises (one sync per check)."""
+        """Compact J_s of the saturating cells (None without J_s > 0) and whether the loop runs (J_s or a B-H curve:
+        saturation.nonlinear_set, which refuses curve / J_s and remanence conflicts); the loop state is dropped when
+        the saturating set changes or vanishes."""
         self._saturation_stale = False
         self._saturation = None
         materials = self.domain.materials
         names = materials.property_names()
         window = self.system.window
         xp = self.xp
-        nonlinear_cells = xp.zeros(self.system.window_shape, dtype=bool)
-        saturation = None
+        saturation = saturating = None
         if SATURATION_ARRAY in names:
             saturation = materials.saturation_polarization[window].astype(np.float64)
-            nonlinear_cells |= saturation > 0.0
-            if bool(xp.any(nonlinear_cells)):
-                self._saturation = saturation   # window here, compact below
-        if self._bh_curves:
-            tabulated_cells = xp.zeros_like(nonlinear_cells)
-            for mask_window, _ in self._bh_curves:
-                tabulated_cells |= mask_window
-            refuse_curve_conflicts(f"magnetostatics '{self.name}'", 'cell', curve_and_polarization=(
-                self._saturation is not None and bool(xp.any(tabulated_cells & nonlinear_cells))))
-            nonlinear_cells |= tabulated_cells
-        self._nonlinear = self._saturation is not None or bool(self._bh_curves)
-        if not self._nonlinear:
-            self._log_reluctivity_state = None   # back to the linear 1 / (mu0 mu_dc)
-            self._nonlinear_cells = None
-            return
-        if self._nonlinear_cells is None or not bool(xp.array_equal(nonlinear_cells, self._nonlinear_cells)):
-            self._log_reluctivity_state = None   # new saturating set: restart from every curve's B = 0 limit
-            self._nonlinear_flat = xp.flatnonzero(nonlinear_cells.ravel())
-        self._nonlinear_cells = nonlinear_cells
-        flat = self._nonlinear_flat
-        if self._saturation is not None:
-            self._saturation = self._saturation.reshape(-1)[flat]
+            saturating = saturation > 0.0
+            if not bool(xp.any(saturating)):
+                saturating = None
+
+        def remanent():
+            mask = None
+            for name in REMANENCE_ARRAYS:
+                if name in names:
+                    nonzero = getattr(materials, name)[window] != 0
+                    mask = nonzero if mask is None else mask | nonzero
+            return mask
+
+        previous = None if self._nonlinear_cells is None else (self._nonlinear_cells, self._nonlinear_flat)
+        cells, flat, reset, compact_masks = nonlinear_set(
+            xp, saturating, [mask for mask, _ in self._bh_curves], remanent, f"magnetostatics '{self.name}'", 'cell',
+            previous)
+        if reset:
+            self._log_reluctivity_state = None   # restart from every curve's B = 0 limit (none: the linear nu)
+        self._nonlinear = cells is not None
+        self._nonlinear_cells, self._nonlinear_flat = cells, flat
+        if saturating is not None:
+            self._saturation = saturation.reshape(-1)[flat]
         # the B-H curve cells of each table among the saturating cells (compact masks)
-        self._compact_curves = [(mask_window.reshape(-1)[flat], curve) for mask_window, curve in self._bh_curves]
-        remanent = xp.zeros_like(nonlinear_cells)
-        for name in REMANENCE_ARRAYS:
-            if name in names:
-                remanent |= getattr(materials, name)[window] != 0
-        refuse_curve_conflicts(f"magnetostatics '{self.name}'", 'cell',
-                               saturating_remanence=bool(xp.any(nonlinear_cells & remanent)))
+        self._compact_curves = [(mask, curve) for mask, (_, curve) in zip(compact_masks, self._bh_curves)]
 
     def _solve_saturated(self):
-        """Fixed point on ln nu (core.damped_iteration, Anderson-mixed or damped Picard): each iteration assembles
-        with the current nu (the first one also checks mu_dc and anchors), solves warm-started at the previous A and
-        proposes ln nu of the curves (J_s: nu(|B|), tables: |H| / B(|H|)); the change of ln nu is the relative change
-        of nu (scale 1). The first state is every curve's B = 0 limit (the linear 1 / (mu0 mu_dc) for J_s curves)."""
-        first = [True]   # the first proposal of each loop assembles fully
+        """Fixed point on ln nu (saturation.run_saturation_loop, Anderson-mixed or damped Picard): each iteration
+        assembles with the current nu (the first one also checks mu_dc and anchors), solves warm-started at the previous
+        A and proposes ln nu of the curves (J_s: nu(|B|), tables: |H| / B(|H|)). The first state is every curve's B = 0
+        limit (the linear 1 / (mu0 mu_dc) for J_s curves)."""
         if self._log_reluctivity_state is None:
             self._coefficients()   # reads and checks mu_dc
             zeros = self.xp.zeros(self._nonlinear_flat.size, dtype=np.float64)
             self._log_reluctivity_state = self._saturated_log_reluctivity(zeros, zeros)
-        state = self._log_reluctivity_state
-        stall = Float32StallWatch() if self.system.dtype == np.float32 else None
 
-        def propose(log_reluctivity):   # the state itself, read by _coefficients through the attribute
-            if isinstance(self.system.linear_solver, KeptPreconditionerSolver):   # later iterations may keep its build
-                self.system.linear_solver.offer_state(log_reluctivity, fresh=first[0])
-            self._assemble(full=first[0])
-            first[0] = False
+        def propose(log_reluctivity, full):   # the state itself, read by _coefficients through the attribute
+            self._assemble(full=full)
             self._solve_once(fields=False)
             flux_magnitude = self._saturating_flux_magnitude()
             # |H| = nu |B| in the (isotropic) table cells: B = H / nu there (no remanence), read by the tables only
             field_magnitude = (self._nu_xx.reshape(-1)[self._nonlinear_flat].astype(np.float64) * flux_magnitude
                                if self._bh_curves else None)
-            proposal = self._saturated_log_reluctivity(flux_magnitude, field_magnitude)
-            if stall is not None and stall.check(proposal, log_reluctivity):
-                return log_reluctivity.copy()   # ends the run; counted unconverged below
-            return proposal
+            return self._saturated_log_reluctivity(flux_magnitude, field_magnitude)
 
-        # the operator and fields are those of the last iterate's solve (fields once, after the loop); the state
-        # warm-starts the next loop
-        converged = self.picard.run(state, propose, 1.0)
-        self._update_fields()
-        if stall is not None and stall.stalled:
-            stall.record_stop(self.picard)
-            converged = False
-        if not converged:
-            self.runtime_warnings.append(self.picard.last_warning)
+        linear_solver = self.system.linear_solver
+        run_saturation_loop(self, self._log_reluctivity_state, propose,
+                            kept=linear_solver if isinstance(linear_solver, KeptPreconditionerSolver) else None,
+                            stall=self.system.dtype == np.float32)
 
     def _saturating_flux_magnitude(self):
         """float64 cell-centre |B| (k,) of the saturating cells from the latest solve, as _update_fields computes it

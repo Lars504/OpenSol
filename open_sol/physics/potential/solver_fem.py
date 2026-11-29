@@ -13,6 +13,7 @@ from ...core.backend import to_host, write_host_into
 from ...core.constants import DTYPE
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
 from ...core.mirror import touch_factor
+from ...core.solver_base import quasi_static_step
 from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, element_means
 from ...fem.indicators import diffusion_indicator
 from ...fem.mesher import MERGE_TOLERANCE
@@ -67,17 +68,17 @@ class FEMPotentialMixin:
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the operator or a source changed (always at the first call); probes sample after a
         re-solve and at every dt = inf call (as PotentialPhysics)."""
-        t = 0.0 if t is None else float(t)
         system = self.system
-        re_solve = system.operator_dirty or self._source_dirty or system.n_solves == 0
-        if re_solve:
-            if system.operator_dirty:
-                self.rebuild_operator()
-            system.solve(self._source())
-            self._publish()
-            self._source_dirty = False
-        if re_solve or dt is None or not math.isfinite(dt):
-            self._record_probes(t, replace_same_time=t > 0.0)
+        quasi_static_step(t, dt, system.operator_dirty or self._source_dirty or system.n_solves == 0, self._re_solve,
+                          self._record_probes)
+
+    def _re_solve(self):
+        """Assembly when dirty, one solve and the published fields."""
+        if self.system.operator_dirty:
+            self.rebuild_operator()
+        self.system.solve(self._source())
+        self._publish()
+        self._source_dirty = False
 
     def solve_coupled_source(self, time: float) -> None:
         self.step(float(time), math.inf)
