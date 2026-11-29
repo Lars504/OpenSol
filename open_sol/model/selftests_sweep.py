@@ -294,13 +294,15 @@ def _check_overlay_helpers(_results_by_name):
     wavelengths = [np.array([1.5e-6, 1.6e-6]), np.array([1.5e-6, 1.55e-6, 1.6e-6])]
     spectra = [{'kind': 'flux_spectrum', 'wavelength': grid, 'power': (index + 1.0) * np.ones(grid.size),
                 'unit': 'W/m'} for index, grid in enumerate(wavelengths)]
-    overlay = sweep_overlay_xy('P', [1.0, 2.0, 3.0], spectra + [None])   # a failed third value has no curve
+    overlay, value_indices = sweep_overlay_xy('P', [1.0, 2.0, 3.0], spectra + [None])   # the failed third: no curve
     if overlay is None or list(overlay['series']) != ['P = 1', 'P = 2']:
         failed.append(f"flux overlay series {None if overlay is None else list(overlay['series'])!r}")
     elif list(overlay.get('series_x', {})) != ['P = 2'] or not np.array_equal(overlay['series_x']['P = 2'],
                                                                                wavelengths[1]):
         failed.append('the second spectrum lost its own wavelengths (series_x)')
-    repeated = sweep_overlay_xy('P', [1.0, 1.0], spectra)
+    if value_indices != ({} if overlay is None else {'P = 1': 0, 'P = 2': 1}):
+        failed.append(f'overlay value indices {value_indices!r}')
+    repeated, _value_indices = sweep_overlay_xy('P', [1.0, 1.0], spectra)
     if repeated is None or list(repeated['series']) != ['P = 1', 'P = 1 (2)']:
         failed.append(f"repeated value names {None if repeated is None else list(repeated['series'])!r}")
     iteration = sweep_value_curve({'kind': 'timeseries', 't': [0.0, 0.0, 0.0], 'values': [1.0, 2.0, 3.0]})
@@ -435,7 +437,8 @@ SWEEP_SELFTEST_CASES = (
         name='sweep_overlay_helpers',
         label='Sweep overlays and kept-snapshot round trip (CPU)',
         description='analytic.sweep_overlay_xy of two flux spectra on different wavelength grids (series "P = 1", "P '
-                    '= 2", the second on its own series_x; a repeated value gets " (2)"), sweep_value_curve of a '
+                    '= 2" of value indices 0, 1, the second on its own series_x; a repeated value gets " (2)"), '
+                    'sweep_value_curve of a '
                     'stationary timeseries (1-based iteration axis) and of an xy series choice (a missing series '
                     'gives None), and results_io save_results / load_results of two kept snapshots per sweep value '
                     '(labels and values exact) and a NaN in a summary derived series (back as a float NaN). error = '

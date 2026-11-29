@@ -7,14 +7,13 @@ from pathlib import Path
 
 import numpy as np
 
-from ..model.analytic import is_iteration_series, numeric_table_columns, table_xy
+from ..model.analytic import is_iteration_series, result_curves
 from ..model.spec import ModelSpec
-from ..viz.common import edges_from_centers, normalised_db
+from ..viz.common import edges_from_centers
 
 _EXPORT_FORMATS = ('.npz', '.csv')
 # export_result kinds read_curve_data also plots ('line_profile': the GUI's 'Raw profile…')
 _RAW_CURVE_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'line_profile')
-_FAR_FIELD_DB_FLOOR = -60.0   # dB floor of a read far field (as the GUI far-field view draws it)
 # .npz archives up to this many array bytes are zipped in memory and written once: np.savez through a file object
 # seeks and flushes twice per member (~45 us each, 0.46 s for a 2571-member results file)
 _NPZ_BUFFER_BYTES = 256 * 1024 ** 2
@@ -434,62 +433,34 @@ def _read_npz_curves(path):
 
 
 def _result_plots(result, path):
-    """{plot name: xy} of a read result of _RAW_CURVE_KINDS or 'table', drawn as the GUI result views draw it: probe
-    vs time (stationary iterations vs the 1-based index, no units recorded), power vs wavelength, far field in dB
-    below its peak vs angle in degrees per wavelength, a line profile vs distance along the line, table number columns
-    vs its first (with two or more)."""
+    """{plot name: xy} of a read result of _RAW_CURVE_KINDS or 'table': analytic.result_curves (as the GUI result
+    views draw it; a far field one plot per wavelength, a far-field .csv taken back to angles x wavelengths) with the
+    file's model / parameters; a one-plot result is named by its 'plot' metadata, else the file name. A stationary
+    iteration probe records no units: the GUI labels its axis with the shared t, so it is drawn on any axis."""
     kind = result['kind']
-    shared = {key: result[key] for key in ('model', 'parameters') if key in result}
-    if kind == 'line_profile':
-        name = str(result.get('component') or 'values')
-        return _named_plot(dict(shared, plot=result.get('plot', path.stem), **_curve_dict(
-            {'x_label': 'Distance along the line', 'x_unit': 'm', 'y_label': name,
-             'series_units': {name: str(result.get('unit', ''))}},
-            'x', np.asarray(result['distance'], dtype=np.float64),
-            {name: np.asarray(result['values'], dtype=np.float64)})), path)
-    if kind == 'table':
-        numeric_columns = list(numeric_table_columns(result))
-        xy = table_xy(result, numeric_columns[0] if len(numeric_columns) > 1 else '')
-        if not xy['series']:
-            raise ValueError('the table has no number columns to plot')
-        return _named_plot(dict(shared, plot=result.get('plot', path.stem), **xy), path)
-    if kind == 'timeseries':
-        times = np.asarray(result['t'], dtype=np.float64)
-        name = str(result.get('component') or 'values')
-        if is_iteration_series(times):   # the GUI labels this axis with the shared t: no units, drawn on any axis
-            return _named_plot(dict(shared, plot=result.get('plot', path.stem), **_curve_dict(
-                {'x_label': 'Iteration'}, 'x', np.arange(1.0, times.size + 1.0),
-                {name: np.asarray(result['values'], dtype=np.float64)})), path)
-        return _named_plot(dict(shared, plot=result.get('plot', path.stem), **_curve_dict(
-            {'x_label': 'Time', 'x_unit': 's', 'y_label': 'Value', 'series_units': {name: str(result.get('unit', ''))}},
-            'x', times, {name: np.asarray(result['values'], dtype=np.float64)})), path)
-    if kind == 'flux_spectrum':
-        series = {'power': np.asarray(result['power'], dtype=np.float64)}
-        units = {'power': str(result.get('unit', 'a.u.'))}
-        if 'power_per_cw' in result:
-            series['power_per_cw'] = np.asarray(result['power_per_cw'], dtype=np.float64)
-            units['power_per_cw'] = 'W/m'
-        return _named_plot(dict(shared, plot=result.get('plot', path.stem), **_curve_dict(
-            {'x_label': 'Wavelength', 'x_unit': 'm', 'y_label': 'Power', 'series_units': units}, 'x',
-            np.asarray(result['wavelength'], dtype=np.float64), series)), path)
-    if 'angles' in result:   # far field .npz: power (n_f, n_angles)
-        angles = np.asarray(result['angles'], dtype=np.float64)
-        powers = np.atleast_2d(np.asarray(result['power'], dtype=np.float64))
-        names = [f'λ = {wavelength * 1e9:.6g} nm' for wavelength in np.atleast_1d(result['wavelength'])]
-    else:                    # far field .csv: angle_rad + one power_<nm>nm column per wavelength
-        angles = np.asarray(result['angle_rad'], dtype=np.float64)
-        columns = [key for key in result if key.startswith('power_')]
-        powers = [np.asarray(result[key], dtype=np.float64) for key in columns]
-        names = [f'λ = {key[6:-2]} nm' if key.endswith('nm') else key for key in columns]
-    plots = {}
-    for name, power in zip(names, powers):
-        _, db = normalised_db(power, _FAR_FIELD_DB_FLOOR)
-        plots[name] = dict(shared, **_curve_dict(
-            {'x_label': 'Angle from +x', 'x_unit': 'deg', 'y_label': 'Normalised power',
-             'series_units': {'normalised power': 'dB'}}, 'x', np.degrees(angles), {'normalised power': db}))
+    if kind == 'far_field' and 'angles' not in result:   # .csv: angle_rad + one power_<nm>nm column per wavelength
+        columns = [key for key, value in result.items() if key.startswith('power_') and isinstance(value, np.ndarray)]
+        if not columns:
+            raise ValueError('the far field holds no power columns')
+        wavelengths = result.get('wavelength')   # in the metadata when repeated wavelengths named columns power_<i>
+        if wavelengths is None:
+            wavelengths = [float(key[len('power_'):-len('nm')]) * 1e-9 for key in columns]
+        result = dict(result, angles=result['angle_rad'], wavelength=wavelengths,
+                      power=np.array([result[key] for key in columns], dtype=np.float64).reshape(len(columns), -1))
+    plots = result_curves(result)
     if not plots:
-        raise ValueError('the far field holds no power columns')
-    return plots
+        raise ValueError('the table has no number columns to plot' if kind == 'table'
+                         else f'the {kind} result holds no curves')
+    for xy in plots.values():
+        if xy['x'].ndim != 1 or any(values.shape != xy['x'].shape for values in xy['series'].values()):
+            raise ValueError('expected 1D x and curve values of the same length')
+    shared = {key: result[key] for key in ('model', 'parameters') if key in result}
+    if '' not in plots:   # a far field: named by wavelength
+        return {name: dict(shared, **xy) for name, xy in plots.items()}
+    xy = plots['']
+    if kind == 'timeseries' and is_iteration_series(result['t']):
+        xy.update(y_label='', series_units={})
+    return _named_plot(dict(shared, plot=result.get('plot', path.stem), **xy), path)
 
 
 def _table_cell_value(cell):

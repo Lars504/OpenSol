@@ -47,7 +47,13 @@ _PARITY_TAG = re.compile(r'\s*\[[^\]]*\]\s*$')   # trailing ' [x_lo symmetric]' 
 CURVE_SAMPLES = 501
 MAX_CURVE_SAMPLES = 20000           # timeseries curves: the result's own samples up to this count
 SWEEP_CURVE_SAMPLES = 201
-SWEEP_FAR_FIELD_DB_FLOOR = -60.0    # dB floor of a far field drawn per sweep value (as the GUI far-field view)
+FAR_FIELD_DB_FLOOR = -60.0          # dB floor of a far field drawn below its peak (result_curves: GUI, curve files,
+                                    # sweeps)
+FAR_FIELD_SERIES = 'normalised power'   # result_curves series of a far field (dB below its peak)
+# unit of a flux_spectrum's power_per_cw: the result carries none (2D EM: per unit z length; em_fdtd_3d and the BOR
+# fluxes report W, labelled W/m here too: open)
+FLUX_PER_CW_UNIT = 'W/m'
+_SWEEP_CURVE_KINDS = ('flux_spectrum', 'timeseries', 'far_field', 'xy')   # result kinds with a sweep_value_curve
 _PER_POINT_FLOOR = 1e-12            # curve_error per_point: |analytic| floored at this fraction of its largest value
 _ABSCISSA_KEYS = {'timeseries': 't', 'flux_spectrum': 'wavelength', 'far_field': 'angles', 'xy': 'x'}
 _LORENTZ_ITERATIONS = 200           # Levenberg-Marquardt iterations of lorentz_fit (scaled data, 4 parameters)
@@ -921,50 +927,144 @@ def sweep_richardson(parameter, sweep_values, derived, name):
     return richardson_fit(xy['x'][finite], values[finite])
 
 
-def sweep_value_curve(result, series=''):
-    """{x, y, x_label, x_unit, y_label, unit} of one sweep value's 1D result as the Sweep tab draws it: flux spectrum
-    series '' / 'power' (or 'power_per_cw') vs wavelength, timeseries vs t (the 1-based iteration when every t is
-    equal), far field in dB below its peak vs degrees at the first wavelength, xy series ('' = the first; derived
-    series too); None for other kinds or a series the result lacks."""
+def result_curves(result):
+    """{plot name: xy} of a 1D feature result as the result views draw it (GUI tabs, read curve files, Sweep tab and
+    sweep figures): timeseries vs t (stationary iterations vs the 1-based 'Iteration'), one series named by its
+    component; flux_spectrum 'power' (+ 'power_per_cw', FLUX_PER_CW_UNIT) vs wavelength; far_field one plot per
+    wavelength named core.wavelengths.wavelength_label (a repeated label ' (k)'), series FAR_FIELD_SERIES in dB below
+    its peak (floor FAR_FIELD_DB_FLOOR) vs degrees, its 'wavelength' [m] kept; line_profile vs distance along the line;
+    xy (its series_x kept); table: number columns vs its first with two or more, else vs the row (table_xy). One-plot
+    kinds use the plot name '' (callers name it); {} when there is nothing to draw; ValueError for another kind."""
     kind = result.get('kind') if isinstance(result, dict) else None
+    if kind == 'timeseries':
+        times = np.asarray(result['t'], dtype=np.float64)
+        name = str(result.get('component') or 'values')
+        series, units = {name: result['values']}, {name: str(result.get('unit', ''))}
+        if is_iteration_series(times):
+            return {'': _curve_plot(np.arange(1.0, times.size + 1.0), 'Iteration', '', 'Value', series, units)}
+        return {'': _curve_plot(times, 'Time', 's', 'Value', series, units)}
     if kind == 'flux_spectrum':
-        name = series or 'power'
-        if name not in ('power', 'power_per_cw') or name not in result:
-            return None
-        return {'x': result['wavelength'], 'y': result[name], 'x_label': 'Wavelength', 'x_unit': 'm',
-                'y_label': 'Power', 'unit': result.get('unit', 'a.u.') if name == 'power' else 'W/m'}
-    if kind == 'timeseries' and not series:
-        component, unit = str(result.get('component', 'value')), result.get('unit', '')
-        if is_iteration_series(result['t']):
-            return {'x': np.arange(1.0, np.size(result['t']) + 1.0), 'y': result['values'], 'x_label': 'Iteration',
-                    'x_unit': '', 'y_label': component, 'unit': unit}
-        return {'x': result['t'], 'y': result['values'], 'x_label': 'Time', 'x_unit': 's', 'y_label': component,
-                'unit': unit}
-    if kind == 'far_field' and not series:
-        angles = np.asarray(result['angles'], dtype=np.float64)
-        power = np.asarray(result['power'], dtype=np.float64).reshape(-1, angles.size)[0]
-        finite = power[np.isfinite(power)]
-        peak = float(finite.max()) if finite.size else 0.0
-        normalised = power / peak if peak > 0.0 else power
-        db = 10.0 * np.log10(np.maximum(normalised, 10.0 ** (SWEEP_FAR_FIELD_DB_FLOOR / 10.0)))
-        return {'x': np.degrees(angles), 'y': db, 'x_label': 'Angle from +x', 'x_unit': 'deg',
-                'y_label': 'Normalised power, 1st frequency', 'unit': 'dB'}
-    if kind == 'xy' and result['series']:
-        name = series or next(iter(result['series']))
-        if name not in result['series']:
-            return None
-        return {'x': (result.get('series_x') or {}).get(name, result['x']), 'y': result['series'][name],
-                'x_label': result.get('x_label') or 'x', 'x_unit': result.get('x_unit', ''), 'y_label': name,
-                'unit': (result.get('series_units') or {}).get(name, '')}
-    return None
+        series, units = {'power': result['power']}, {'power': str(result.get('unit', 'a.u.'))}
+        if 'power_per_cw' in result:
+            series['power_per_cw'], units['power_per_cw'] = result['power_per_cw'], FLUX_PER_CW_UNIT
+        return {'': _curve_plot(result['wavelength'], 'Wavelength', 'm', 'Power', series, units)}
+    if kind == 'far_field':
+        return _far_field_curves(result)
+    if kind == 'line_profile':
+        name = str(result.get('component') or 'values')
+        return {'': _curve_plot(result['distance'], 'Distance along the line', 'm', name, {name: result['values']},
+                                {name: str(result.get('unit', ''))})}
+    if kind == 'xy':
+        if not result['series']:
+            return {}
+        series_units = result.get('series_units') or {}
+        xy = _curve_plot(result['x'], result.get('x_label') or 'x', result.get('x_unit', ''), result.get('y_label', ''),
+                         result['series'], {name: series_units.get(name, '') for name in result['series']})
+        if result.get('series_x'):
+            xy['series_x'] = {name: np.asarray(x, dtype=np.float64) for name, x in result['series_x'].items()}
+        return {'': xy}
+    if kind == 'table':
+        columns = list(numeric_table_columns(result))
+        xy = table_xy(result, columns[0] if len(columns) > 1 else '')
+        return {'': xy} if xy['series'] else {}
+    raise ValueError(f"a {kind} result has no curves; result kinds with curves: timeseries, flux_spectrum, far_field, "
+                     'line_profile, xy, table')
+
+
+def _curve_plot(x, x_label, x_unit, y_label, series, units):
+    """xy dict of float64 x / series."""
+    return {'kind': 'xy', 'x': np.asarray(x, dtype=np.float64), 'x_label': x_label, 'x_unit': x_unit,
+            'y_label': y_label, 'series_units': dict(units),
+            'series': {name: np.asarray(values, dtype=np.float64) for name, values in series.items()}}
+
+
+def _far_field_curves(result):
+    """result_curves of a far_field result: one plot per recorded wavelength."""
+    from ..core.wavelengths import wavelength_label
+    from ..viz.common import normalised_db
+    angles = np.asarray(result['angles'], dtype=np.float64)
+    wavelengths = np.atleast_1d(np.asarray(result['wavelength'], dtype=np.float64))
+    if angles.size == 0 or wavelengths.size == 0:
+        return {}
+    power = np.asarray(result['power'], dtype=np.float64).reshape(-1, angles.size)
+    if power.shape[0] != wavelengths.size:
+        raise ValueError(f'far-field power has shape {power.shape}, expected ({wavelengths.size}, {angles.size}) '
+                         '(wavelengths, angles)')
+    degrees, plots = np.degrees(angles), {}
+    for wavelength, row in zip(wavelengths, power):
+        name = wavelength_label(float(wavelength))
+        if name in plots:
+            name = f'{name} ({len(plots) + 1})'
+        plots[name] = dict(_curve_plot(degrees, 'Angle from +x', 'deg', 'Normalised power',
+                                       {FAR_FIELD_SERIES: normalised_db(row, FAR_FIELD_DB_FLOOR)[1]},
+                                       {FAR_FIELD_SERIES: 'dB'}), wavelength=float(wavelength))
+    return plots
+
+
+def sweep_value_curve(result, series=''):
+    """{x, y, x_label, x_unit, y_label, unit} of one sweep value's 1D result as the Sweep tab draws it: series of its
+    first result_curves plot (a far field's first wavelength, y_label 'Normalised power, 1st frequency'); '' = the
+    default (flux 'power', the one series of a timeseries / far field, the first xy series; timeseries and far fields
+    take only ''); y_label = the series name (flux: 'Power'); None for other kinds or a series the result lacks."""
+    kind = result.get('kind') if isinstance(result, dict) else None
+    if kind not in _SWEEP_CURVE_KINDS or (series and kind in ('timeseries', 'far_field')):
+        return None
+    plots = result_curves(result)
+    if not plots:
+        return None
+    xy = next(iter(plots.values()))
+    name = series or ('power' if kind == 'flux_spectrum' else next(iter(xy['series'])))
+    if name not in xy['series']:
+        return None
+    y_label = {'flux_spectrum': xy['y_label'], 'far_field': 'Normalised power, 1st frequency'}.get(kind, name)
+    return {'x': (xy.get('series_x') or {}).get(name, xy['x']), 'y': xy['series'][name], 'x_label': xy['x_label'],
+            'x_unit': xy['x_unit'], 'y_label': y_label, 'unit': xy['series_units'].get(name, '')}
+
+
+def sweep_series_choices(result):
+    """Series of one sweep value's result a sweep can draw ('' = the default curve of sweep_value_curve): every xy
+    series, a flux spectrum's power and power_per_cw, else ''."""
+    kind = result.get('kind') if isinstance(result, dict) else None
+    if kind == 'xy':
+        return list(result['series'])
+    if kind == 'flux_spectrum':
+        return ['power'] + ['power_per_cw'] * ('power_per_cw' in result)
+    return ['']
+
+
+def sweep_quantities(sweep, results):
+    """[(kind, name, series)] a sweep can plot (GUI Sweep tab plots, api sweep figures), in this order: 'derived' per
+    derived value (series ''), 'result' per 1D result key with a sweep_value_curve and each of its
+    sweep_series_choices over every value, 'series' per derived-series name, 'final' per such timeseries key (its last
+    sample vs the swept parameter), 'table' per table key and number column (series = the column). sweep: the sweep
+    table (its derived, derived_series); results: per value {key: result} (None / {} for a failed value)."""
+    entries = [('derived', str(name), '') for name in sweep.get('derived') or {}]
+    choices, timeseries, tables = {}, set(), {}
+    for per_value in results:
+        for key, result in (per_value or {}).items():
+            kind = result.get('kind') if isinstance(result, dict) else None
+            if kind == 'table':
+                columns = tables.setdefault(key, [])
+                columns += [column for column in numeric_table_columns(result) if column not in columns]
+            if sweep_value_curve(result) is None:
+                continue
+            if kind == 'timeseries':
+                timeseries.add(key)
+            key_choices = choices.setdefault(key, [])
+            key_choices += [series for series in sweep_series_choices(result) if series not in key_choices]
+    entries += [('result', key, series) for key, key_choices in choices.items() for series in key_choices]
+    entries += [('series', name, '') for name in dict.fromkeys(name for xy in sweep.get('derived_series') or [] if xy
+                                                               for name in xy['series'])]
+    entries += [('final', key, '') for key in choices if key in timeseries]
+    return entries + [('table', key, column) for key, columns in tables.items() for column in columns]
 
 
 def sweep_overlay_xy(parameter, sweep_values, results, series=''):
-    """'xy' result of one sweep_value_curve per swept value (results: per value a result dict or None): series
-    '<parameter> = <value .4g>' (a repeated value ' (k)'), x = the first curve's abscissa, series_x the others' own
-    where it differs; None when no value has a curve."""
-    curves, series_x, units, axes, x_first = {}, {}, {}, None, None
-    for value, result in zip(sweep_values, results):
+    """(xy, {series: sweep value index}) of one sweep_value_curve per swept value (results: per value a result dict
+    or None): series '<parameter> = <value .4g>' (a repeated value ' (k)'), x = the first curve's abscissa, series_x
+    the others' own where it differs; (None, {}) when no value has a curve."""
+    curves, series_x, units, indices, axes, x_first = {}, {}, {}, {}, None, None
+    for index, (value, result) in enumerate(zip(sweep_values, results)):
         curve = sweep_value_curve(result, series)
         if curve is None:
             continue
@@ -977,14 +1077,14 @@ def sweep_overlay_xy(parameter, sweep_values, results, series=''):
         elif x.shape != x_first.shape or not np.array_equal(x, x_first):
             series_x[name] = x
         curves[name] = np.asarray(curve['y'], dtype=np.float64)
-        units[name] = curve['unit']
+        units[name], indices[name] = curve['unit'], index
     if x_first is None:
-        return None
+        return None, {}
     xy = {'kind': 'xy', 'x': x_first, 'x_label': axes['x_label'], 'x_unit': axes['x_unit'],
           'y_label': axes['y_label'], 'series': curves, 'series_units': units}
     if series_x:
         xy['series_x'] = series_x
-    return xy
+    return xy, indices
 
 
 def _float_array(value):

@@ -15,8 +15,8 @@ __all__ = ['probe_result', 'flux_result', 'dft_result', 'far_field_result', 'mod
            'mode_power_series', 'mode_monitor_result', 'shared_waveform_spectrum']
 
 # 'quantity' of the DFT 'intensity' and of the far-field 'power' per monitor polarisation.
-_DFT_QUANTITY = {'ez': 'abs(E_z)^2', 'hz': 'abs(E_x)^2 + abs(E_y)^2'}
-_FAR_FIELD_QUANTITY = {'ez': 'abs(E_z)^2', 'hz': 'abs(eta0 H_z)^2'}
+DFT_QUANTITY = {'ez': 'abs(E_z)^2', 'hz': 'abs(E_x)^2 + abs(E_y)^2'}
+FAR_FIELD_QUANTITY = {'ez': 'abs(E_z)^2', 'hz': 'abs(eta0 H_z)^2'}
 _MODE_TABLE_COLUMNS = ('mode_number', 'n_eff', 'n_eff_imag', 'loss_db_per_cm', 'n_group', 'edge_field', 'selected')
 _MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', '1', '')
 _DIRECTIONS = ('positive', 'negative')
@@ -139,7 +139,7 @@ def dft_result(monitor, domain, freq_index=None, physics=None) -> dict:
                    float(y_edges[y_start]), float(y_edges[y_stop])),
         'shape': (int(monitor.mx), int(monitor.my)),
         'downsample': int(monitor.downsample),
-        'quantity': _DFT_QUANTITY[monitor.polarization],
+        'quantity': DFT_QUANTITY[monitor.polarization],
     }
     shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
     if shared is not None:
@@ -170,7 +170,7 @@ def far_field_result(monitor, n_angles: int = 360) -> dict:
     amplitude = np.asarray(monitor.far_field(angles), dtype=np.complex128) / np.sqrt(float(ETA0))
     return {'kind': 'far_field', 'frequency': frequency, 'wavelength': wavelength, 'angles': angles,
             'power': np.abs(amplitude) ** 2, 'amplitude_re': amplitude.real, 'amplitude_im': amplitude.imag,
-            'unit': 'a.u.', 'quantity': _FAR_FIELD_QUANTITY[monitor.polarization]}
+            'unit': 'a.u.', 'quantity': FAR_FIELD_QUANTITY[monitor.polarization]}
 
 
 def mode_source_result(source) -> dict:

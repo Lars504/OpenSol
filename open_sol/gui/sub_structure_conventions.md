@@ -24,7 +24,9 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `plot_view.ResultPlotView`s made by `ResultsPanel._plot_view` (contract: the class docstring). Owners call
   `request_redraw(live=)` on every data change and never draw themselves (a hidden view redraws when shown). Series
   colour = position in the whole xy (not its unit group): overlays take the colour `DrawnPlot.drawn` hands them or
-  one off `SERIES_COLORS`.
+  one off `SERIES_COLORS`. A tab plotting a result dict takes its curves from `analytic.result_curves`, the Sweep tab
+  its plots from `analytic.sweep_quantities` / `sweep_overlay_xy` (model sub file "Result curves"), never its own
+  conversion; plot names (Spectra quantities, Sweep labels) key the overlays.
 - `plot_controls.PlotPanel` ends every redraw (`apply(context)`); axis limits, tick steps and per-curve settings
   belong to that view / context and are not saved (a redraw keeps a mouse zoom). The `viz.curve_figure.PlotStyle` is
   ONE object per QSettings key shared by every panel (`_SharedPlotStyle`), so a style value must suit every plot:

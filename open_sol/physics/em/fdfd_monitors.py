@@ -12,7 +12,7 @@ from ...core.backend import array_module_of, to_host
 from ...core.constants import C0, ETA0
 from .monitors import near_to_far_geometry, near_to_far_pattern
 from .placement import line_mirror_factor
-from .results import _FAR_FIELD_QUANTITY, far_field_angles   # _FAR_FIELD_QUANTITY: 'quantity' per polarisation
+from .results import FAR_FIELD_QUANTITY, far_field_angles   # FAR_FIELD_QUANTITY: 'quantity' per polarisation
 from .yee_grid import lower_face
 
 _COMPONENT_LABELS = {'ez': 'E_z', 'hx': 'H_x', 'hy': 'H_y', 'hz': 'H_z', 'ex': 'E_x', 'ey': 'E_y'}
@@ -226,4 +226,4 @@ def harmonic_far_field_result(monitor, n_angles=360) -> dict:
     amplitude = np.asarray(pattern, dtype=np.complex128) / math.sqrt(2.0 * float(ETA0))
     return {'kind': 'far_field', 'frequency': frequency, 'wavelength': C0 / frequency, 'angles': angles,
             'power': np.abs(amplitude) ** 2, 'amplitude_re': amplitude.real, 'amplitude_im': amplitude.imag,
-            'unit': 'W/(m rad)', 'quantity': _FAR_FIELD_QUANTITY[monitor.polarization]}
+            'unit': 'W/(m rad)', 'quantity': FAR_FIELD_QUANTITY[monitor.polarization]}

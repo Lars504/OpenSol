@@ -11,18 +11,20 @@ import pyqtgraph as pg
 
 from ..core.mirror import unfold_faces, unfold_field
 from ..core.renderer import FieldInfo
+from ..core.wavelengths import wavelength_label
 from ..io.model_io import export_field, export_result, export_volume
-from ..model.analytic import (DEGREE_FIT_OPERATIONS, FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots,
-                              feature_curve, field_plane_height, is_curve_source, is_iteration_series, is_segment_3d,
-                              is_wavelength_xy, line_curve, line_endpoints, line_plane, numeric_table_columns,
-                              parameters_with, relative_error, snapshot_index, split_key, sweep_curve, sweep_table_xy,
-                              sweep_value_curve, table_xy)
+from ..model.analytic import (DEGREE_FIT_OPERATIONS, FAR_FIELD_DB_FLOOR, FFT_SERIES, RATIO_SERIES, built_parameters,
+                              derived_curve_plots, feature_curve, field_plane_height, is_curve_source,
+                              is_iteration_series, is_segment_3d, is_wavelength_xy, line_curve, line_endpoints,
+                              line_plane, numeric_table_columns, parameters_with, relative_error, result_curves,
+                              snapshot_index, split_key, sweep_curve, sweep_derived_xy, sweep_overlay_xy,
+                              sweep_quantities, sweep_table_xy, table_xy)
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
 from ..model.expressions import evaluate_parameters, evaluate_scalar, error_message
 from ..model.meshing import MESH_ESTIMATE_ERRORS, estimate_mesh
 from ..model.session import FieldData, stored_snapshot_field
 from ..model.spec import ModelSpec
-from ..physics.em.results import _DFT_QUANTITY
+from ..physics.em.results import DFT_QUANTITY
 from ..viz.result_plots import table_cell_text
 from ..viz.common import length_unit, line_profile, normalised_db, probe_spectrum, safe_ratio, time_unit
 from .estimation_results import EstimationTab, estimation_curve_options, estimation_plots, estimation_report
@@ -30,12 +32,11 @@ from .forms import (derived_operation_text, display_label, fill_table, read_only
                     table_number, wrapped_label)
 from .helpers import (USER_ERRORS, ask_save_path, evaluation_mesh, field_mesh_name, format_duration,
                       physics_mesh_name, remember_directory, several_meshes, study_summary_text)
-from .plot_view import (METRES_PER_NM, PLOT_FILE_TYPES, POINT_OPTIONS, SERIES_COLORS, TABLE_FILE_TYPES, ResultPlotView,
-                        curve_xy, dashed_pen, file_stem, fill_combo, write_export)
+from .plot_view import (PLOT_FILE_TYPES, POINT_OPTIONS, SERIES_COLORS, TABLE_FILE_TYPES, ResultPlotView, curve_xy,
+                        dashed_pen, file_stem, fill_combo, write_export)
 
 _COLORMAPS = ('viridis', 'inferno', 'magma', 'plasma', 'cividis', 'turbo', 'RdBu_r', 'coolwarm', 'seismic', 'gray',
               'YlOrBr')
-_FAR_FIELD_DB_FLOOR = -60.0
 _DERIVED_TABLE_SECTIONS = ('all', 'results', 'physics', 'mesh', 'parameters')   # document edits that change its rows
 _CSV_FIRST_FILE_TYPES = TABLE_FILE_TYPES[::-1]   # table results: their .npz holds metadata only
 _DERIVED_EXPORT_COLUMNS = ('name', 'expression', 'operation', 'value', 'reference', 'relative_error', 'tolerance')
@@ -45,6 +46,7 @@ _SPECTRUM_SHOW_CHOICES = ('Results', 'Ratio to reference')   # Spectra Show comb
 _FLUX_SERIES = 'power'   # AnalyticCurveSpec.series of a flux spectrum's power (_FLUX_QUANTITY)
 _FLUX_PER_CW_QUANTITY = 'continuous-wave flux toward +x / +y'   # Spectra quantity of a flux spectrum's power_per_cw
 _FLUX_QUANTITY_SERIES = {_FLUX_QUANTITY: _FLUX_SERIES, _FLUX_PER_CW_QUANTITY: 'power_per_cw'}   # -> curve series
+_FLUX_SERIES_QUANTITY = {series: quantity for quantity, series in _FLUX_QUANTITY_SERIES.items()}   # result_curves
 _HZ_DFT_QUANTITY = 'abs(H_z)^2'   # DFT tab label of an H_z monitor's 'hz_intensity'
 _CURVE_ERRORS = USER_ERRORS + (TypeError,)   # a failing analytic curve: reported in the view's error line, not drawn
 _DRAWN_PROFILE = '(drawn line)'   # Line profile combo entry of the canvas profile tool
@@ -212,8 +214,8 @@ def _key_text(key):
 
 
 def _wavelength_text(wavelength):
-    """'λ = 1532.5 nm' label of a wavelength [m]."""
-    return f'λ = {float(wavelength) / METRES_PER_NM:.6g} nm'
+    """'λ = 1532.5 nm' label of a wavelength [m] (core.wavelengths.wavelength_label as displayed)."""
+    return display_label(wavelength_label(float(wavelength)))
 
 
 def _wavelength_labels(result):
@@ -229,21 +231,20 @@ def _dft_intensity_choices(result):
         return []
     quantity = result.get('quantity', 'intensity')
     choices = [(quantity, 'intensity')]
-    if quantity == _DFT_QUANTITY['hz']:
+    if quantity == DFT_QUANTITY['hz']:
         choices.append((_HZ_DFT_QUANTITY, 'hz_intensity'))
     return choices
 
 
 def _spectrum_quantities(result):
-    """{quantity: (values, unit)} of a spectral result: a flux spectrum's power (_FLUX_QUANTITY) and power_per_cw when
-    present (_FLUX_PER_CW_QUANTITY, W/m as io.model_io), else the xy series."""
-    if result.get('kind') == 'flux_spectrum':
-        quantities = {_FLUX_QUANTITY: (result['power'], result.get('unit', 'a.u.'))}
-        if 'power_per_cw' in result:
-            quantities[_FLUX_PER_CW_QUANTITY] = (result['power_per_cw'], 'W/m')
-        return quantities
-    series_units = result.get('series_units') or {}
-    return {name: (values, series_units.get(name, '')) for name, values in result['series'].items()}
+    """{quantity: (values, unit)} of a spectral result: the series of its analytic.result_curves plot, a flux
+    spectrum's power and power_per_cw named _FLUX_QUANTITY / _FLUX_PER_CW_QUANTITY."""
+    plots = result_curves(result)
+    if not plots:
+        return {}
+    xy = plots['']
+    names = _FLUX_SERIES_QUANTITY if result.get('kind') == 'flux_spectrum' else {}
+    return {names.get(series, series): (values, xy['series_units'][series]) for series, values in xy['series'].items()}
 
 
 def _spectrum_curve(result, quantity):
@@ -341,15 +342,25 @@ def _sector_number(values, index):
     return f'{value:.6g}' if math.isfinite(value) else 'NaN'
 
 
-def _sweep_series_choices(result):
-    """Series of one sweep value's result the Sweep tab offers ('' = the default curve of sweep_value_curve): every
-    xy series, a flux spectrum's power and power_per_cw, else ''."""
-    kind = result.get('kind') if isinstance(result, dict) else None
-    if kind == 'xy':
-        return list(result['series'])
-    if kind == 'flux_spectrum':
-        return ['power'] + ['power_per_cw'] * ('power_per_cw' in result)
-    return ['']
+def _sweep_plot_label(quantity, parameter, axis, result_series):
+    """Sweep tab plot name of an analytic.sweep_quantities entry (axis: the derived series' x label; result_series:
+    {key: number of its 'result' entries}); the view keys its overlays by it."""
+    kind, name, series = quantity
+    if kind == 'derived':
+        return f'Derived value: {name}'
+    if kind == 'result':
+        return f'Result: {name}' + (f' [{series}]' if result_series[name] > 1 else '')
+    if kind == 'series':
+        return f'Derived value vs {axis}: {name}'
+    if kind == 'final':
+        return f'Final value vs {parameter}: {name}'
+    return f'Table column vs {parameter}: {name} {series} (sorted per value)'
+
+
+def _sorted_xy(xy, **extra):
+    """curve_xy of an analytic xy (every series sorted by its x, series_x kept), extra keys added."""
+    return curve_xy([(name, _series_x(xy, name), values, xy['series_units'].get(name, ''))
+                     for name, values in xy['series'].items()], xy['x_label'], xy['x_unit'], xy['y_label'], **extra)
 
 
 def _time_text(seconds):
@@ -415,10 +426,8 @@ class ResultsPanel(QtWidgets.QWidget):
         self._wavelength_xy_keys = set() # xy keys whose fetched result was versus wavelength (kept until replaced)
         self._ratio_notes = {}           # Spectra quantity -> ratio note text of the last ratio plots
         self._sweep_plots = []           # [(label, xy or None)] of the last study's sweep (the Sweep view's plots)
-        self._sweep_quantities = {}      # sweep plot label -> ('derived' | 'final' | 'series', name or
-                                         #  'physics.feature') | ('table', ('physics.feature', column)) |
-                                         #  ('result', ('physics.feature', series))
-        self._sweep_value_results = {}   # 'result' sweep plot label -> {series: (swept value, result dict)}
+        self._sweep_quantities = {}      # sweep plot label -> its analytic.sweep_quantities (kind, name, series)
+        self._sweep_value_results = {}   # 'result' / 'series' plot label -> {series: (swept value, result dict)}
         self._live_sweep = None          # SweepValueDone.sweep of the sweep still running (None: none / finished)
         self._derived_series_plots = []  # [(label, xy)] of the last run's derived_series (Derived values tab)
         self._sweep_field_value = None   # index of the sweep value whose kept snapshots the Field tab shows, or None
@@ -2234,10 +2243,12 @@ class ResultsPanel(QtWidgets.QWidget):
             iteration_axis = _iteration_axis(result['t'])
             if iteration_axis is not None:   # stationary iterations, all at one t: vs index with symbols, no FFT
                 iteration_labels.add(iteration_axis[1])
-                group, curves, x = 'iterated', iterated, iteration_axis[0]
+                group, curves = 'iterated', iterated
             else:
-                group, curves, x = 'timed', timed, result['t']
-            curves.append((_key_text(key), x, result['values'], result.get('unit', '')))
+                group, curves = 'timed', timed
+            xy = result_curves(result)['']   # its one series vs t, or vs the 1-based iteration
+            (series, values), = xy['series'].items()
+            curves.append((_key_text(key), xy['x'], values, xy['series_units'][series]))
             if result.get('decimation_stride', 1) > 1:
                 decimated_groups.add(group)
         plots = []
@@ -2380,7 +2391,7 @@ class ResultsPanel(QtWidgets.QWidget):
         if not isinstance(result, dict) or frequency_index < 0:
             return
         angles = np.asarray(result['angles'], dtype=np.float64)
-        normalised, _db = normalised_db(np.atleast_2d(result['power'])[frequency_index], _FAR_FIELD_DB_FLOOR)
+        normalised, _db = normalised_db(np.atleast_2d(result['power'])[frequency_index], FAR_FIELD_DB_FLOOR)
         _draw_polar(self._polar_plot, angles, normalised)
         wavelength = float(np.atleast_1d(result['wavelength'])[frequency_index])
         self._draw_feature_curves(   # analytic patterns normalised to their own peak, like the simulated one
@@ -2396,13 +2407,12 @@ class ResultsPanel(QtWidgets.QWidget):
         frequency_index = self._far_frequency_combo.currentIndex()
         if key is None:
             return []
-        if not isinstance(result, dict) or frequency_index < 0:
+        plots = list(result_curves(result).values()) if isinstance(result, dict) else []
+        if not 0 <= frequency_index < len(plots):
             return [(_key_text(key), None)]
-        _normalised, db = normalised_db(np.atleast_2d(result['power'])[frequency_index], _FAR_FIELD_DB_FLOOR)
-        wavelength = float(np.atleast_1d(result['wavelength'])[frequency_index])
-        xy = curve_xy([('normalised power', np.degrees(np.asarray(result['angles'], dtype=np.float64)), db, 'dB')],
-                      'Angle from +x', 'deg', 'Normalised power', wavelength=wavelength)
-        return [(f'{_key_text(key)}, {_wavelength_text(wavelength)}', xy)]
+        xy = plots[frequency_index]   # analytic.FAR_FIELD_SERIES in dB below its peak vs degrees
+        wavelength = xy['wavelength']
+        return [(f'{_key_text(key)}, {_wavelength_text(wavelength)}', _sorted_xy(xy, wavelength=wavelength))]
 
     def _far_field_overlays(self, plot, drawn):
         if self._polar_stale:   # changed while the tab was hidden
@@ -2410,7 +2420,7 @@ class ResultsPanel(QtWidgets.QWidget):
         key = self._far_field_key()
         self._draw_feature_curves(
             plot, key, self._results.get(key), SERIES_COLORS[0], wavelength=drawn.xy['wavelength'],
-            transform=lambda angle, values: (np.degrees(angle), normalised_db(values, _FAR_FIELD_DB_FLOOR)[1]),
+            transform=lambda angle, values: (np.degrees(angle), normalised_db(values, FAR_FIELD_DB_FLOOR)[1]),
             report=self._db_view.add_error)
 
     # ---- DFT tab ----
@@ -2689,43 +2699,21 @@ class ResultsPanel(QtWidgets.QWidget):
 
     # ---- sweep tab ----
     def _update_sweep_tab(self):
-        """Sweep plots of the last study, or of the values done so far of a running sweep (one per derived value,
-        1D result series, derived series, final value and table column), kept for the Sweep view; references and
-        analytic curves are drawn as its overlays."""
+        """Sweep plots of the last study, or of the values done so far of a running sweep (one per
+        analytic.sweep_quantities entry: derived value, 1D result series, derived series, final value and table
+        column), kept for the Sweep view; references and analytic curves are drawn as its overlays."""
         sweep = self._current_sweep()
         self._sweep_plots, self._sweep_quantities, self._sweep_value_results = [], {}, {}
         errors = []
         if sweep:
-            quantities = [(f'Derived value: {name}', ('derived', name)) for name in sweep.get('derived') or {}]
-            result_series = {}   # key -> its series choices over every value (dft_fields metadata has no curve)
-            for per_value in sweep.get('results') or []:
-                for result_key, result in (per_value or {}).items():
-                    if sweep_value_curve(result) is None:
-                        continue
-                    choices = result_series.setdefault(result_key, [])
-                    choices += [series for series in _sweep_series_choices(result) if series not in choices]
-            result_keys = list(result_series)
-            for result_key, choices in result_series.items():
-                quantities += [(f'Result: {result_key}' + (f' [{series}]' if len(choices) > 1 else ''),
-                                ('result', (result_key, series))) for series in choices]
-            series_names = dict.fromkeys(name for xy in sweep.get('derived_series') or [] if xy
-                                         for name in xy['series'])
+            quantities = sweep_quantities(sweep, sweep.get('results') or [])
+            result_series = {}   # key -> its number of 'result' entries (series choices)
+            for kind, name, _series in quantities:
+                if kind == 'result':
+                    result_series[name] = result_series.get(name, 0) + 1
             axis = next((xy['x_label'].lower() for xy in sweep.get('derived_series') or [] if xy), '')
-            quantities += [(f'Derived value vs {axis}: {name}', ('series', name)) for name in series_names]
-            for result_key in result_keys:
-                if any(((per_value or {}).get(result_key) or {}).get('kind') == 'timeseries'
-                       for per_value in sweep.get('results') or []):
-                    quantities.append((f'Final value vs {sweep["parameter"]}: {result_key}', ('final', result_key)))
-            table_columns = {}   # result key -> its number columns over every value, in first-seen order
-            for per_value in sweep.get('results') or []:
-                for result_key, result in (per_value or {}).items():
-                    if isinstance(result, dict) and result.get('kind') == 'table':
-                        columns = table_columns.setdefault(result_key, [])
-                        columns += [column for column in numeric_table_columns(result) if column not in columns]
-            for result_key, columns in table_columns.items():
-                quantities += [(f'Table column vs {sweep["parameter"]}: {result_key} {column} (sorted per value)',
-                                ('table', (result_key, column))) for column in columns]
-            for label, quantity in quantities:
+            for quantity in quantities:
+                label = _sweep_plot_label(quantity, sweep['parameter'], axis, result_series)
                 try:
                     xy = self._sweep_xy(sweep, label, *quantity)
                 except ValueError as exc:
@@ -2741,49 +2729,39 @@ class ResultsPanel(QtWidgets.QWidget):
         self._sweep_view.set_error('; '.join(errors))
         self._sweep_view.request_redraw()
 
-    def _sweep_xy(self, sweep, label, quantity_kind, name):
-        """xy of one sweep quantity: scalars vs the swept parameter (derived, final), table bands '<column>_<k>', or
-        one curve per swept value (result (key, series), derived series name; ValueError for a table the bands cannot
-        be built from)."""
+    def _sweep_xy(self, sweep, label, quantity_kind, name, series):
+        """xy of one sweep_quantities entry: scalars vs the swept parameter (derived, final), table bands
+        '<column>_<k>' (series = the column), or one curve per swept value (result key and series, derived series
+        name: analytic.sweep_overlay_xy; ValueError for a table the bands cannot be built from)."""
         parameter, parameter_values = sweep['parameter'], np.asarray(sweep['values'], dtype=np.float64)
         per_value_results = list(sweep.get('results') or [])[:parameter_values.size]
         per_value_results += [None] * (parameter_values.size - len(per_value_results))
-        if quantity_kind == 'series':
-            per_value_results = [{name: xy} if xy else None for xy in sweep.get('derived_series') or []]
-            per_value_results += [None] * (parameter_values.size - len(per_value_results))
-            quantity_kind, name = 'result', (name, name)
         if quantity_kind == 'table':
-            result_key, column = name
-            tables = [(per_value or {}).get(result_key) for per_value in per_value_results]
+            tables = [(per_value or {}).get(name) for per_value in per_value_results]
             tables = [table if isinstance(table, dict) and table.get('kind') == 'table' else None for table in tables]
-            bands = sweep_table_xy(parameter, parameter_values, tables, column)
-            return curve_xy([(series, bands['x'], values, bands['series_units'].get(series, ''))
-                             for series, values in bands['series'].items()], parameter, '', f'{result_key} {column}')
+            bands = sweep_table_xy(parameter, parameter_values, tables, series)
+            return curve_xy([(band, bands['x'], values, bands['series_units'].get(band, ''))
+                             for band, values in bands['series'].items()], parameter, '', f'{name} {series}')
         if quantity_kind in ('derived', 'final'):
             if quantity_kind == 'derived':
-                scalars, series, unit = np.asarray(sweep['derived'][name], dtype=np.float64), name, ''
+                scalars, curve_name, unit = sweep['derived'][name], name, ''
             else:   # last sample of each value's timeseries (NaN where a value has none)
                 results = [(per_value or {}).get(name) for per_value in per_value_results]
-                scalars = np.array([_final_value(result) for result in results], dtype=np.float64)
-                series = f'{name} (final value)'
+                scalars = [_final_value(result) for result in results]
+                curve_name = f'{name} (final value)'
                 unit = next((result.get('unit', '') for result in results if isinstance(result, dict)), '')
-            finite = np.isfinite(scalars)
-            return curve_xy([(series, parameter_values[finite], scalars[finite], unit)], parameter, '', series)
-        result_key, result_series = name
-        curves, value_results, axes = [], {}, None
-        for value, per_value in zip(parameter_values, per_value_results):
-            result = (per_value or {}).get(result_key)
-            curve = sweep_value_curve(result, result_series)
-            if curve is None:
-                continue
-            axes = axes or (curve['x_label'], curve['x_unit'], curve['y_label'])
-            series = f'{parameter} = {value:.4g}'
-            if series in value_results:   # repeated swept values stay separate curves
-                series = f'{series} ({len(value_results) + 1})'
-            value_results[series] = (float(value), result)
-            curves.append((series, curve['x'], curve['y'], curve['unit']))
-        self._sweep_value_results[label] = value_results
-        return None if axes is None else curve_xy(curves, *axes)
+            xy = sweep_derived_xy(parameter, parameter_values, {curve_name: scalars})
+            values = xy['series'][curve_name]
+            finite = np.isfinite(values)
+            return curve_xy([(curve_name, xy['x'][finite], values[finite], unit)], parameter, '', curve_name)
+        if quantity_kind == 'series':   # each value's derived_series xy, its series `name`
+            results, series = list(sweep.get('derived_series') or []), name
+        else:
+            results = [(per_value or {}).get(name) for per_value in per_value_results]
+        xy, value_indices = sweep_overlay_xy(parameter, parameter_values, results, series)
+        self._sweep_value_results[label] = {curve: (float(parameter_values[index]), results[index])
+                                            for curve, index in value_indices.items()}
+        return None if xy is None else _sorted_xy(xy)
 
     def _sweep_curve_options(self, name, xy, series):
         """Markers on the scalar / band plots and on one-point value curves (a pen-only one-point curve draws
@@ -2798,7 +2776,7 @@ class ResultsPanel(QtWidgets.QWidget):
         quantity = self._sweep_quantities.get(drawn.name)
         if not sweep or quantity is None:
             return
-        quantity_kind, name = quantity
+        quantity_kind, name, result_series = quantity
         report = self._sweep_view.add_error
         if quantity_kind in ('derived', 'final'):
             self._draw_sweep_curves(plot, sweep, name, report)
@@ -2806,12 +2784,12 @@ class ResultsPanel(QtWidgets.QWidget):
             for series, color in drawn.drawn:
                 self._draw_sweep_analytic(plot, series, color, report)
             self._draw_sweep_analytic(plot, '', SERIES_COLORS[0], report)
-        elif quantity_kind == 'result' and self._analytic_curves(name[0]):   # each value's curves at its parameters
-            curve_spec, key = self._curve_spec(), split_key(name[0])
+        elif quantity_kind == 'result' and self._analytic_curves(name):   # each value's curves at its parameters
+            curve_spec, key = self._curve_spec(), split_key(name)
             value_results = self._sweep_value_results.get(drawn.name, {})
             for position, (series, color) in enumerate(drawn.drawn):
                 value, result = value_results[series]
-                self._draw_sweep_value_curves(plot, key, result, name[1], color, drawn.x_scale,
+                self._draw_sweep_value_curves(plot, key, result, result_series, color, drawn.x_scale,
                                               parameters_with(curve_spec, sweep['parameter'], value),
                                               legend=position == 0, report=report)
 
@@ -2882,7 +2860,7 @@ class ResultsPanel(QtWidgets.QWidget):
         elif kind == 'far_field':
             self._draw_feature_curves(
                 plot, key, result, color, **options,
-                transform=lambda angle, values: (np.degrees(angle), normalised_db(values, _FAR_FIELD_DB_FLOOR)[1]))
+                transform=lambda angle, values: (np.degrees(angle), normalised_db(values, FAR_FIELD_DB_FLOOR)[1]))
         elif kind == 'xy' and result['series']:
             self._draw_feature_curves(plot, key, result, color, series or next(iter(result['series'])), x_scale,
                                       **options)

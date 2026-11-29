@@ -142,13 +142,14 @@ def _far_field_indices(n_wavelengths):
 def _draw_far_field(ax, result, title):
     """Polar plot (angle counter-clockwise from +x) of the far-field power of the result 'quantity' normalised per
     wavelength, for the far_field_wavelengths -> their lines in that order."""
+    from ..physics.em.results import FAR_FIELD_QUANTITY
     angles = np.asarray(result['angles'], dtype=np.float64)
     wavelengths = np.atleast_1d(np.asarray(result['wavelength'], dtype=np.float64))
     power = np.asarray(result['power'], dtype=np.float64).reshape(wavelengths.size, angles.size)
     if wavelengths.size == 0 or angles.size == 0:
         raise ValueError(f'the far-field result has {wavelengths.size} wavelengths and {angles.size} angles')
     indices = _far_field_indices(wavelengths.size)
-    quantity = result.get('quantity', 'abs(E_z)^2')
+    quantity = result.get('quantity', FAR_FIELD_QUANTITY['ez'])
     _draw_far_field_panel(ax, angles, power[indices], [wavelength_label(wavelengths[index]) for index in indices],
                           title or f'Far-field power {quantity}, normalised per wavelength')
     return ax.get_lines()[:indices.size]
@@ -157,13 +158,14 @@ def _draw_far_field(ax, result, title):
 def _draw_dft_fields(ax, result, title, freq_index):
     """DFT intensity map of the result 'quantity' on the DFT box cells over 'extent', with the wavelength in the
     title."""
+    from ..physics.em.results import DFT_QUANTITY
     intensity, index = _dft_intensity(result, freq_index)
     extent = tuple(float(edge) for edge in result['extent'])
     heading = title or 'DFT field intensity'
     if index is not None:
         heading = f"{heading}  |  {wavelength_label(float(np.atleast_1d(result['wavelength'])[index]))}"
     _draw_map(ax, intensity, extent, _ascii_unit(_extent_length_unit(extent)), _STYLE['intensity_cmap'],
-              color_limits(intensity, signed=False), f"{result.get('quantity', 'abs(E_z)^2')} (a.u.)", heading,
+              color_limits(intensity, signed=False), f"{result.get('quantity', DFT_QUANTITY['ez'])} (a.u.)", heading,
               *dft_map_edges(result))
 
 
