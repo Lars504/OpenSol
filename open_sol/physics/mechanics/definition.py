@@ -9,7 +9,7 @@ from functools import partial
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import FACES
+from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import feature_mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, combine,
                                      host_real_lu_bytes)
@@ -94,13 +94,12 @@ HEAT_TYPE_NAME = 'heat'
 _EM_FAMILY = 'em'
 _COMPONENT_NAMES = ('x', 'y')
 _HELD_COMPONENT_NAMES = ('x', 'y', 'z')   # held components of the displacement features (z: U_phi, m >= 1)
-_TRIANGLES = 'triangles'
 # held value names (follow_held_values): u_z = U_phi of an azimuthal order (the displacement features' u_z)
 _HELD_DISPLACEMENTS = ('u_x', 'u_y', 'u_z')
 _AZIMUTHAL_LOAD_FEATURES = ('boundary_load', 'segment_load', 'body_force')   # refused in a frequency response at m >= 1
 _PLANE_TRACTIONS = ('t_x', 't_y')
 _PLANE_BODY_FORCES = ('f_x', 'f_y')
-_BOTH_GRIDS = ('tensor', _TRIANGLES)   # features the triangle solid (solver_fem) runs too
+_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
                 FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY)
 
@@ -120,10 +119,10 @@ SOLID_LINEAR_ROLE = SolverRole('spd', 'pcg', precisions=('single', 'double', 'mi
                                setting_choices={'preconditioner': ('jacobi',), 'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                mixed_preconditioners=('jacobi',),
                                backend_defaults={'gpu': ('pcg', {'precision': 'mixed'})},
-                               grid_defaults={_TRIANGLES: ('sparse_direct', {})},
-                               study_defaults={(STATIONARY_STUDY, 'tensor'): ('sparse_direct', {}),
-                                               (TIME_DEPENDENT_STUDY, 'tensor'): ('sparse_direct', {})},
-                               auto_back_ends={'tensor': 'cudss', _TRIANGLES: 'cudss'}, direct_components=2)
+                               grid_defaults={TRIANGLE_MESH: ('sparse_direct', {})},
+                               study_defaults={(STATIONARY_STUDY, TENSOR_MESH): ('sparse_direct', {}),
+                                               (TIME_DEPENDENT_STUDY, TENSOR_MESH): ('sparse_direct', {})},
+                               auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'}, direct_components=2)
 
 _DISCRETIZATION_PARAM = Param(
     'discretization', 'choice', 'quadratic', label='Discretization', choices=tuple(DISCRETIZATIONS),
@@ -410,7 +409,7 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
 def _apply_segment_load(ctx, solver, feature_spec, values, selection):
     """Traction on every selected (axis-parallel) line, on its nearest node line; a triangle mesh: on the line's mesh
     edges (any direction). Follows a reused sweep build."""
-    if ctx.domain.grid_kind == _TRIANGLES:
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         edges = ctx.boundary_edges(selection.objects)
 
         def add_traction(t_x, t_y):
@@ -465,7 +464,7 @@ def _node_line_offset(mesh, line, orientation):
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
-    if ctx.domain.grid_kind == _TRIANGLES:   # the mesher puts a node on every point object
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # the mesher puts a node on every point object
         if len(selection.objects) != 1:
             raise ValueError(f"solid probe '{feature_spec.name}' needs exactly one point object, got "
                              f'{len(selection.objects)}')
@@ -827,7 +826,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
         cudss_factor = eigen_factorization(solvers) in CUDSS_FACTORIZATIONS   # cuDSS guards its device memory
     else:
         cudss_factor = resolved is not None and resolved.values.get('back_end') in CUDSS_BACK_ENDS
-    if mesh is not None and getattr(mesh, 'kind', '') == _TRIANGLES and not cudss_factor:
+    if mesh is not None and getattr(mesh, 'kind', '') == TRIANGLE_MESH and not cudss_factor:
         library = factor_label(host_direct_back_end(solvers, role='eigen' if vctx.study_type in MODAL_STUDIES
                                                     else 'linear'))
         per_component = mesh.n_nodes + (mesh.n_edges if settings_values.get('discretization') == 'quadratic' else 0)
@@ -1104,7 +1103,7 @@ def _create_solid(ctx, physics_spec, values):
     optomechanics study with backward scattering: guided, k_z set by the study). A triangle mesh:
     SolidMechanicsFEMPhysics with the 'linear' sparse_direct runtime, the azimuthal order, the elastic
     PML faces and the geometric nonlinearity settings."""
-    if ctx.domain.grid_kind == _TRIANGLES:
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         runtimes = ctx.solvers(physics_spec.name)
         return SolidMechanicsFEMPhysics(ctx.domain, linear_solver=runtimes.get('linear'),
                                         eigen_solver=runtimes.get('eigen'), target_frequency=values['target_frequency'],
@@ -1347,7 +1346,7 @@ def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields2D plus the window ElasticSystem counted from its allocations, per-solve temporaries by phase (a
     triangle mesh: _fem_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
     context = background_context(context, context.physics_spec)
-    if getattr(mesh, 'kind', 'tensor') == _TRIANGLES:
+    if getattr(mesh, 'kind', TENSOR_MESH) == TRIANGLE_MESH:
         return _fem_memory_estimate(settings_values, mesh, context)
     precision = linear_solver_precision(context)
     mixed = linear_solver_mixed(context)   # float64 system, float32 inner CG (system.ElasticSystem._bind_linear_solver)
@@ -1871,7 +1870,7 @@ def _time_estimate(settings_values, mesh, context):
     Triangle meshes: _fem_time_estimate; piezoelectric solids are not estimated. A background solid of
     StudySpec.solved_physics is priced as in a stationary study."""
     context = background_context(context, context.physics_spec)
-    if mesh.kind == _TRIANGLES:
+    if mesh.kind == TRIANGLE_MESH:
         return _fem_time_estimate(settings_values, mesh, context)
     if settings_values.get('piezoelectric'):
         return te.TimeEstimate(not_estimated=('piezoelectric coupled host solves',))
@@ -1939,7 +1938,7 @@ _ELECTRODE_TEXT = (
     'Piezoelectric only (else ignored, validation warning): one equipotential, connection voltage or floating. Two '
     'electrodes must not share a node (adjacent faces share a corner: build error; select both in one feature). Its '
     'nodes keep their supports and loads (a thin film without stiffness).')
-_FREQUENCY_PROBE_BASE = frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y'), (_TRIANGLES,))
+_FREQUENCY_PROBE_BASE = frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y'), (TRIANGLE_MESH,))
 _FREQUENCY_PROBE_2D = replace(_FREQUENCY_PROBE_BASE, description=_FREQUENCY_PROBE_BASE.description
                               + ' azimuthal_order m >= 1: also u_z (the U_phi amplitude), same series.')
 
@@ -2020,7 +2019,7 @@ _FEATURES = (
                             'values only (it refuses a swept parameter in an x, y value). A later support on the same '
                             f'component sets its value. {_SUPPORT_RESULT_REF}',
                 apply=_apply_prescribed_displacement_domain, result=_support_result, validate=_validate_displacement,
-                grids=(_TRIANGLES,)),
+                grids=(TRIANGLE_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary', allow_interior=False,
                 params=following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
                               help='Along +x (a pressure p pushing into x_hi: t_x = -p).',
@@ -2204,7 +2203,7 @@ SOLID_MECHANICS = PhysicsType(
     default_study={'type': STATIONARY_STUDY},
     # eigen: the real symmetric eigsh_shifted pencil (piezo: indefinite), cudss_mixed refined to full accuracy per solve
     solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES, mixed_factorization=True,
-                                                                auto_factorizations={'triangles': 'cudss'})},
+                                                                auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
     create=_create_solid,

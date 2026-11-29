@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, lithium_niobate_entry, scaled_worst_result, worst_result
 from ...model.spec import FeatureSpec, MaterialSpec, StudySpec
 from .selftests import _elastic
@@ -210,7 +210,7 @@ def _thickness_spec(run):
     return _solid_spec(
         f'Self-test: piezoelectric LN thickness modes on tetrahedra ({run} circuit)', _THICKNESS_SIZE,
         [MaterialSpec('crystal', dispersion=[lithium_niobate_entry(_BAR_EULER)], selection=['all'])], features,
-        cell=_THICKNESS_CELL, study=StudySpec(type='eigenfrequency', settings={'n_resonances': _THICKNESS_MODES}),
+        cell=_THICKNESS_CELL, study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _THICKNESS_MODES}),
         settings=_PIEZO)
 
 
@@ -323,7 +323,7 @@ def _loaded_spec(run):
     return _solid_spec(
         f'Self-test: piezoelectric LN thickness mode with a resistive load ({run})', _THICKNESS_SIZE,
         [MaterialSpec('crystal', dispersion=[lithium_niobate_entry(_BAR_EULER)], selection=['all'])], features,
-        cell=_THICKNESS_CELL, study=StudySpec(type='eigenfrequency', settings={'n_resonances': 1}),
+        cell=_THICKNESS_CELL, study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
         settings={**_PIEZO, 'target_frequency': frequency.real})
 
 

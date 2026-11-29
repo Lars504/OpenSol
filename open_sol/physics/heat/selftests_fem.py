@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import (available_host_direct, skip_without_host_direct, solver_role, with_direct_node,
                                        with_exact_cg)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -72,9 +73,9 @@ def disc_heater_spec(discretization='quadratic', backend='cpu') -> ModelSpec:
                                  FeatureSpec('source', 'heat_source', ['core'], {'Q': POWER_DENSITY}),
                                  FeatureSpec('centre', 'temperature_probe', ['centre_point']),
                                  FeatureSpec('shell_probe', 'temperature_probe', ['shell_point'])])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=DISC_ELEMENTS[discretization])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=DISC_ELEMENTS[discretization])],
         solver_defaults=SolverDefaultsSpec(backend=backend),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _disc_expected():
@@ -127,9 +128,9 @@ def _slab_spec():
                                  FeatureSpec('hot_start', 'initial_temperature', ['all'],
                                              {'temperature': REFERENCE_T + INITIAL_RISE}),
                                  FeatureSpec('centre', 'temperature_probe', ['probe_point'])])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=SLAB_ELEMENT)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=SLAB_ELEMENT)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='time_dependent', settings={'duration': SLAB_STEPS * SLAB_STEP}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': SLAB_STEPS * SLAB_STEP}))
 
 
 def _check_slab(results_by_name):

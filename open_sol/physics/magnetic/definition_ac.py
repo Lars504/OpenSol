@@ -4,6 +4,7 @@ plus its template
 and selftests; shares the face / held-region features, mu_dc Params and validate_magnetic_common with
 definition_magnetostatics. Imports no cupy at module level."""
 from ...core import time_estimate as te
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
@@ -16,7 +17,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          evaluates_to, host_direct_back_end, is_axisymmetric, linear_solver_cudss,
                                          make_point_probe, material_follows_state, optional_material_param,
                                          reports_model_checks, selected_material_data, validate_points_inside)
-from ...model.schema import FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.host_direct import factor_label, solver_host_bytes, superlu_bytes_scale
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
@@ -194,7 +195,7 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
     if mesh is None or linear_solver_cudss(solvers):
         return []
     back_end = host_direct_back_end(solvers) or 'scipy_splu'   # MUMPS / PARDISO: the SuperLU limits, named by library
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         order = element_order(settings_values)
         dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
         issue = triangle_size_issue(dofs + _circuit_rows(physics_spec), order, back_end)
@@ -226,7 +227,7 @@ def _create(ctx, physics_spec, values):
     """MagneticACPhysics (tensor) or MagneticACFEMPhysics (triangles, the discretization order) with the model mirror
     faces (core.mirror.mirror_faces, this physics' signs)."""
     host_solver = ctx.solvers(physics_spec.name)['linear']
-    if ctx.domain.grid_kind == 'triangles':
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         from .solver_ac_fem import MagneticACFEMPhysics   # lazy: no solver code at definition import time
         solver = MagneticACFEMPhysics(ctx.domain, values['frequency'], axisymmetric=is_axisymmetric(values),
                                       discretization=values[DISCRETIZATION_SETTING], host_solver=host_solver)
@@ -321,7 +322,7 @@ def _memory_estimate(settings_values, mesh, context):
     """Device: the float32 phasor fields + the real window DiffusionSystem (anchor check, held cells) + its nu_xx /
     nu_yy (+ a cuDSS factor: _cudss_estimate); host: SuperLU factor, operator / eliminated / bordered matrices and
     window arrays; run: one window float32 transfer buffer. Triangles: _triangle_memory_estimate."""
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _triangle_memory_estimate(settings_values, mesh, context)
     window_cells = window_cell_count(mesh)
     n_rows = _circuit_rows(context.physics_spec)
@@ -385,7 +386,7 @@ def _time_estimate(settings_values, mesh, context):
         return context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16, dimensions=2, **counts,
                                    **host)
 
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         order = element_order(settings_values)
         dofs = float(int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0))
         skipped = 'triangle assembly and post-processing' + ('' if on_cudss else ' and recycled-factor GMRES')
@@ -497,7 +498,7 @@ _FIELD_INFOS = tuple(MAGNETIC_AC_FIELD_INFOS.values())
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind (no extra problems: validation and the run cover the rest)."""
-    if mesh_kind == 'triangles':
+    if mesh_kind == TRIANGLE_MESH:
         order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
         return (f'Finite elements on triangles ({order} elements) for the complex vector potential, one direct '
                 'factorisation per frequency on the host. Every feature works here; a solid conductor must not touch '
@@ -522,8 +523,8 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots={'current_density': _SLOT_DOCS},
-    supported_studies=('stationary', 'time_dependent'),
-    default_study={'type': 'stationary'},
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+    default_study={'type': STATIONARY_STUDY},
     uses_dispersion=False,
     create=_create,
     validate=_validate_ac,
@@ -534,7 +535,7 @@ MAGNETIC_FIELDS_AC = PhysicsType(
     dimensions=(2,),
     solver_roles={'linear': MAGNETIC_AC_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host-assembled complex system; fields and the real window system on the Domain's xp
-    grids=('tensor', 'triangles'),   # triangles: MagneticACFEMPhysics (solver_ac_fem.py)
+    grids=(TENSOR_MESH, TRIANGLE_MESH),   # triangles: MagneticACFEMPhysics (solver_ac_fem.py)
     mesh_method=_mesh_method,
 )
 

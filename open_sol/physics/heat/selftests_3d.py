@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_NAME, with_exact_cg
 from ...model.spec import (AnalyticCurveSpec, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec,
                            MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, StudySpec)
@@ -39,7 +39,7 @@ def _box_spec(title, features):
                                 selection=['all'])],
         physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, features=list(features))],
         mesh=MeshSpec(mode='uniform', dx=CELL_SIZE),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _cut_plane(results):
@@ -526,5 +526,5 @@ def heated_chip_3d_spec():
             FeatureSpec('air', 'convection', ['z_hi'], {'h': 10.0, 'T_ext': 293.15}),
             FeatureSpec('chip_power', 'heat_source', ['chip'], {'Q': CHIP_POWER_DENSITY})])],
         mesh=MeshSpec(mode='uniform', dx=2.5e-5),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max')])

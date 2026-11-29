@@ -3,7 +3,7 @@ on an outer-graded mesh solved by multigrid-PCG against a cpu SuperLU field, and
 Jacobi-PCG; specs fresh. Also the gpu device aggregation against the host numpy one (no model run)."""
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, solver_role
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, SolverDefaultsSpec, SolverSpec, StudySpec)
@@ -46,7 +46,7 @@ def _heated_dot_spec(run_name):
         mesh=MeshSpec(mode='nonuniform', dx=BASE_CELL, max_ratio=MAX_RATIO, outer_dx=OUTER_CELL,
                       outer_ratio=OUTER_RATIO, refinements=[RefinementSpec('dot', DOT_CELL)]),
         solver_defaults=SolverDefaultsSpec(backend='cpu' if run_name == DIRECT_RUN else 'gpu'),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
     if run_name != DIRECT_RUN:
         spec.solvers = [SolverSpec('cg', 'pcg', {'precision': 'double', 'max_iterations': JACOBI_MAX_ITERATIONS,
                                                  **PCG_RUNS[run_name]})]

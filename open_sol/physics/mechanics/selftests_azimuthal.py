@@ -6,7 +6,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -132,9 +133,9 @@ def _plate_spec(support, order):
         domain=DomainSpec(size_x=_OUTER, size_y=_THICKNESS), geometry=geometry,
         materials=[MaterialSpec('silica', properties=dict(_SILICA), selection=selection)],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings, features=features)],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_PLATE_H)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_PLATE_H)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': 1}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
 
 
 def _plate_specs():

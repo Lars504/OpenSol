@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result
 from ...model.spec import DerivedValueSpec, FeatureSpec, PhysicsSpec, StudySpec
 from .selftests_prestress_modes import (_BAR, _BAR_H, _BAR_MATERIAL, _BAR_POINT, _BAR_TRACTION, _LOSS_FACTOR, _SOLID,
@@ -100,7 +100,7 @@ def _sweep_spec(method):
                 FeatureSpec('tip', 'frequency_probe', ['p'])]
     spec = _triangle_model(f'Self-test: driven lossy bar on triangles, {method} frequency sweep', _BAR, _BAR_H,
                            [PhysicsSpec(_SOLID, _SOLID_TYPE, features=features)],
-                           StudySpec(type='frequency_response', settings=settings), material,
+                           StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings=settings), material,
                            geometry=[_point_2d('p', *_BAR_POINT)])
     spec.derived_values = [DerivedValueSpec('u_x_tip', 'u_x', [], 'at', point='p')]
     return spec

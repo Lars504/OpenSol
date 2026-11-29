@@ -8,8 +8,8 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...core.constants import C0, TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
@@ -32,7 +32,7 @@ def _wave_speed():
 
 
 def _triangles(dx):
-    return MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=dx)
+    return MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=dx)
 
 
 def _table_frequencies(results, count, column=_FREQUENCY_COLUMN):
@@ -74,7 +74,7 @@ def rectangle_modes_spec(backend='auto'):
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
             FeatureSpec('frame', 'clamped', ['x_lo', 'x_hi', 'y_lo', 'y_hi']), FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[_triangles(_RECTANGLE_H)], solver_defaults=SolverDefaultsSpec(backend=backend),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _RECTANGLE_MODES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _RECTANGLE_MODES}))
 
 
 def _rectangle_frequencies():
@@ -114,7 +114,7 @@ def _drum_spec():
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
             FeatureSpec('rim', 'clamped', ['drum']), FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[_triangles(_DRUM_H)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': len(_DRUM_ZEROS)}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': len(_DRUM_ZEROS)}))
 
 
 def _check_drum(results_by_name):
@@ -145,7 +145,7 @@ def _iris_spec():
             FeatureSpec('frame', 'clamped', ['x_lo', 'x_hi', 'y_lo', 'y_hi']),
             FeatureSpec('wall', 'clamped_line', ['iris']), FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[_triangles(_RECTANGLE_H)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _IRIS_MODES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _IRIS_MODES}))
 
 
 def _iris_frequencies():
@@ -182,7 +182,7 @@ def _strip_spec():
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings={'axial_wavenumber': _STRIP_WAVENUMBER}, features=[
             FeatureSpec('ends', 'clamped', ['x_lo', 'x_hi']), FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[MeshSpec(mode='uniform', dx=_STRIP_WIDTH / _STRIP_CELLS)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _STRIP_MODES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _STRIP_MODES}))
 
 
 def _check_strip(results_by_name):
@@ -229,13 +229,13 @@ def _string_spec(run):
     if run == 'response':
         features += [FeatureSpec('load', 'pressure_load', ['all'], {'pressure': _STRING_PRESSURE}),
                      FeatureSpec(_STRING_PROBE, 'field_probe', ['middle'])]
-        study = StudySpec(type='frequency_response', settings={'frequencies': _string_frequencies()})
+        study = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': _string_frequencies()})
         derived = [DerivedValueSpec('q_fit', 'w_abs*w_abs', [], 'lorentz_fit', source=f'{_PHYSICS}.{_STRING_PROBE}',
                                     fit='q')]
         settings = {}
     else:
         features.append(FeatureSpec(_TABLE, 'resonance_table'))
-        study = StudySpec(type='eigenfrequency', settings={'n_resonances': 1})
+        study = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1})
         derived = []
         settings = {'target_frequency': _string_first_frequency()}
     return ModelSpec(
@@ -309,7 +309,7 @@ def _guide_spec(title, length, frequency, probes, clamped_faces, settings=None):
         materials=[MaterialSpec('film', properties=dict(_FILM), selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings=dict(settings or {}), features=features)],
         meshes=[_triangles(_GUIDE_H)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='frequency_response', settings={'frequencies': [frequency]}))
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [frequency]}))
 
 
 def _evanescent_specs():
@@ -413,7 +413,7 @@ def _plate_strip_specs():
             physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings={'axial_wavenumber': wavenumber}, features=[
                 FeatureSpec('ends', 'clamped', ['x_lo', 'x_hi']), FeatureSpec(_TABLE, 'resonance_table')])],
             meshes=[MeshSpec(mode='uniform', dx=_PLATE_WIDTH / _PLATE_CELLS)], solver_defaults=cpu_defaults(),
-            study=StudySpec(type='eigenfrequency', settings={'n_resonances': 2}))
+            study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}))
     return specs
 
 
@@ -451,7 +451,7 @@ def _supported_specs():
             FeatureSpec('edges', 'simply_supported', ['x_lo', 'x_hi', 'y_lo', 'y_hi']),
             FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[_triangles(size_x / divisions)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _SUPPORTED_MODES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _SUPPORTED_MODES}))
         for name, divisions in _SUPPORTED_DIVISIONS.items()}
 
 
@@ -498,7 +498,7 @@ def _mirror_specs():
                 FeatureSpec('edges', 'simply_supported', ['x_lo', 'y_lo', 'y_hi']),
                 FeatureSpec('mirror', mirror, ['x_hi']), FeatureSpec(_TABLE, 'resonance_table')])],
             meshes=[_triangles(size_x / _SUPPORTED_DIVISIONS['fine'])], solver_defaults=cpu_defaults(),
-            study=StudySpec(type='eigenfrequency', settings={'n_resonances': _MIRROR_MODES}))
+            study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MIRROR_MODES}))
         specs[f'strip_{parity}'] = ModelSpec(
             title=f'Self-test: half 1D clamped plate strip, {mirror} end on x_hi',
             domain=DomainSpec(size_x=0.5 * _PLATE_WIDTH, size_y=None),
@@ -507,7 +507,7 @@ def _mirror_specs():
                 FeatureSpec('end', 'clamped', ['x_lo']), FeatureSpec('mirror', mirror, ['x_hi']),
                 FeatureSpec(_TABLE, 'resonance_table')])],
             meshes=[MeshSpec(mode='uniform', dx=_PLATE_WIDTH / _PLATE_CELLS)], solver_defaults=cpu_defaults(),
-            study=StudySpec(type='eigenfrequency', settings={'n_resonances': _MIRROR_STRIP_MODES}))
+            study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MIRROR_STRIP_MODES}))
     return specs
 
 
@@ -559,7 +559,7 @@ def _bloch_specs():
                              features=[FeatureSpec('walls', 'clamped', ['x_lo', 'x_hi']),
                                        FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[_triangles(_BLOCH_WIDTH / 100.0)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _BLOCH_MODES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BLOCH_MODES}))
         for index, wavenumber in enumerate(_BLOCH_WAVENUMBERS)}
 
 
@@ -636,7 +636,7 @@ def _tunnel_spec(name, half=False):
                                 selection=['guide'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=features)],
         meshes=[_triangles(_TUNNEL_H)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='frequency_response',   # 'filter' also runs the study without snapshots
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY,   # 'filter' also runs the study without snapshots
                         settings={'frequencies': [frequency], 'snapshots': 'all' if name == 't11' else 'none'}))
 
 
@@ -746,7 +746,7 @@ def _em_rectangle_spec():
         physics=[PhysicsSpec(_EM_PHYSICS, 'em_fdfd_ez', settings=settings,
                              features=[FeatureSpec(_EM_TABLE, 'resonance_table')])],
         meshes=[_triangles(_RECTANGLE_H)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _RECTANGLE_MODES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _RECTANGLE_MODES}))
 
 
 def _check_em_rectangle(results_by_name):

@@ -8,8 +8,8 @@ import math
 
 import numpy as np
 
-from ...core.constants import MU0
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...core.constants import MU0, TRIANGLE_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import last_value, scaled_worst_result
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec,
@@ -117,8 +117,8 @@ def _fem_model(title, features, materials=(), geometry=(), derived_values=(), ax
         title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
         materials=list(materials),
         physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_TYPE_NAME, settings=settings, features=list(features))],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=element)],
-        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type='stationary'),
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived_values))
 
 
@@ -232,7 +232,7 @@ def iron_c_core_model(title, description, linear=False, triangles=True, sweep=Tr
 
     iron = {'mu_dc': 4000.0} if linear else {'mu_dc': 4000.0, 'saturation_polarization': 1.8}
     if triangles:
-        mesh = MeshSpec(name='triangles', kind='triangles', mode='nonuniform', dx=3 * mm,
+        mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=3 * mm,
                         refinements=[RefinementSpec('gap_probe', 0.4 * mm)])
     else:
         mesh = MeshSpec(name='cells', mode='nonuniform', dx=1 * mm, refinements=[RefinementSpec('gap_probe', 0.25 * mm)])
@@ -254,7 +254,7 @@ def iron_c_core_model(title, description, linear=False, triangles=True, sweep=Tr
             FeatureSpec('coil_go', 'coil', ['coil_in'], {'current': 'I_coil', 'turns': 'N_turns'}),
             FeatureSpec('coil_return', 'coil', ['coil_out'], {'current': '-I_coil', 'turns': 'N_turns'})])],
         meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary', sweep=SweepSpec('I_coil', list(_CORE_CURRENTS)) if sweep else None),
+        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('I_coil', list(_CORE_CURRENTS)) if sweep else None),
         derived_values=[DerivedValueSpec('B_gap', 'B_abs', ['gap_probe'], 'mean')],
         analytic_curves=([AnalyticCurveSpec('ideal_gap', 'sweep', 'mu0_const * N_turns * I_coil / gap_width',
                                             series='B_gap')] if sweep else []))

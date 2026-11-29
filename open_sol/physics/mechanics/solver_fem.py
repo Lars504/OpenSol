@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE, FACES
+from ...core.constants import DTYPE, FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.metric import ring_angle
@@ -242,7 +242,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         """Register the material arrays, allocate the system and the per-element fields (clears supports, loads and
         probes; axisymmetric: the axis rule on x_lo, u_r = 0 at m = 0, u_z = 0 and u_phi = -u_r at m = 1, all held at
         m >= 2; an elastic PML: the ring's outer side clamped); assembly is deferred."""
-        if getattr(domain, 'grid_kind', 'tensor') != 'triangles':
+        if getattr(domain, 'grid_kind', TENSOR_MESH) != TRIANGLE_MESH:
             raise ValueError(f'{self._label()}: SolidMechanicsFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses SolidMechanicsPhysics')
         self.domain = domain
@@ -885,7 +885,7 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         if self.eigen_solve is None or self.modal_mass is None:
             raise ValueError(f'{self._label()}: no eigenfrequency solve yet')
         materials = self.domain.materials
-        return {'kind': 'triangles', 'axisymmetric': self._axisymmetric, 'azimuthal_order': self.azimuthal_order,
+        return {'kind': TRIANGLE_MESH, 'axisymmetric': self._axisymmetric, 'azimuthal_order': self.azimuthal_order,
                 'dofs': self.system.dofs, 'components': self.system.components,
                 'solid': np.array(self._solid, dtype=bool),
                 'p11': _host(materials.photoelastic_p11), 'p12': _host(materials.photoelastic_p12),

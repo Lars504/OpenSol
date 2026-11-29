@@ -6,7 +6,7 @@ import dataclasses
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import NUMBA_MISSING_DETAILS, cases_named
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -45,7 +45,7 @@ def _bouzidi_specs():
             FeatureSpec('drive', 'body_force', ['all'], {'f_x': _DRIVE, 'f_y': 0.0})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
         solver_defaults=SolverDefaultsSpec(conformal_boundaries=True),
-        study=StudySpec(type='stationary'))}
+        study=StudySpec(type=STATIONARY_STUDY))}
 
 
 def _check_bouzidi(results_by_name):

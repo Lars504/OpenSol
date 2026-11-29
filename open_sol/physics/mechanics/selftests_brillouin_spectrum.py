@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import (cell_centre, cpu_defaults, float_list, horizontal_line, norm_relative_error,
                                        relative_error, scaled_worst_result)
@@ -182,8 +183,8 @@ def _planar_spec(title, layout, polarization, brillouin, frequencies, *, half=Fa
         physics=[PhysicsSpec(_OPTICS, f'em_fdfd_{polarization}', settings=optics_settings, features=[beam]),
                  PhysicsSpec(_SOLID, SOLID_TYPE_NAME, settings=dict(_MIXED_P2 if mixed else _DISPLACEMENT_P2),
                              features=solid_features, mesh=_SOLID_MESH)],
-        meshes=[MeshSpec(name=_OPTICS_MESH, kind='tensor', mode='uniform', dx=layout.cell),
-                MeshSpec(name=_SOLID_MESH, kind='triangles', mode='nonuniform', dx=layout.coarse,
+        meshes=[MeshSpec(name=_OPTICS_MESH, kind=TENSOR_MESH, mode='uniform', dx=layout.cell),
+                MeshSpec(name=_SOLID_MESH, kind=TRIANGLE_MESH, mode='nonuniform', dx=layout.coarse,
                          max_ratio=_MAX_RATIO, refinements=[RefinementSpec('drive', layout.fine)],
                          mirror_x=mesh_mirror)],
         solver_defaults=cpu_defaults(),
@@ -384,8 +385,8 @@ def _bor_spec(title, layout, solids, frequencies, brillouin):
     return ModelSpec(
         title=title, domain=DomainSpec(size_x=size_r, size_y=size_z), geometry=geometry, materials=[_water()],
         physics=physics,
-        meshes=[MeshSpec(name=_OPTICS_MESH, kind='tensor', mode='uniform', dx=layout.cell),
-                MeshSpec(name=_SOLID_MESH, kind='triangles', mode='nonuniform', dx=layout.coarse,
+        meshes=[MeshSpec(name=_OPTICS_MESH, kind=TENSOR_MESH, mode='uniform', dx=layout.cell),
+                MeshSpec(name=_SOLID_MESH, kind=TRIANGLE_MESH, mode='nonuniform', dx=layout.coarse,
                          max_ratio=_MAX_RATIO, refinements=[RefinementSpec('drive', layout.fine)])],
         solver_defaults=cpu_defaults(),
         study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(frequencies)}))

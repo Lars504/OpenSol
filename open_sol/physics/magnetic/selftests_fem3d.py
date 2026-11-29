@@ -5,8 +5,8 @@ sphere on gmsh tetrahedra (heavy, skipped without gmsh) and cpu vs gpu. Specs bu
 definition3d."""
 import numpy as np
 
-from ...core.constants import MU0
-from ...model.schema import SelfTestCase
+from ...core.constants import MU0, TETRAHEDRON_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import last_value, scaled_worst_result, worst_error
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, SolverDefaultsSpec, StudySpec)
@@ -24,7 +24,7 @@ _ORDERS = ('quadratic', 'linear')
 
 # ---- shared helpers ----
 def _tetrahedra_mesh(cell):
-    return MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=cell, mesher='builtin')
+    return MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=cell, mesher='builtin')
 
 
 def _fem_spec(title, size, features, materials=(), geometry=(), cell=_SLAB_CELL, discretization='quadratic',
@@ -40,7 +40,7 @@ def _fem_spec(title, size, features, materials=(), geometry=(), cell=_SLAB_CELL,
                              features=list(features))],
         meshes=[mesh if mesh is not None else _tetrahedra_mesh(cell)],
         solver_defaults=SolverDefaultsSpec(backend=backend),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 # ---- magnet3d_fem_coil_drive (CPU) ----
@@ -304,7 +304,7 @@ def _sphere_runs():
     if find_gmsh() is None:
         return {}
     centre = 0.5 * _SPHERE_BOX
-    mesh = MeshSpec(name='tetrahedra', kind='tetrahedra', mode='nonuniform', dx=_SPHERE_SIZES[0], max_ratio=1.3,
+    mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_SPHERE_SIZES[0], max_ratio=1.3,
                     mesher='gmsh', refinements=[RefinementSpec('sphere', _SPHERE_SIZES[1])])
     probes = {'probe_centre': centre, 'probe_inner': centre + 0.5 * _SPHERE_RADIUS}
     return {'quadratic': _fem_spec(

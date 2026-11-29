@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (SubChecks, checks_result, cpu_defaults, float32_value, last_value,
                                        scaled_worst_result)
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
@@ -26,8 +27,8 @@ _TRIANGLE_MESH = 'triangles'
 
 def _triangle_mesh_spec(dx, curvature_factor=0.3, refinements=(), h_min=None):
     """Triangle MeshSpec; every size (curvature, refinements) is floored at h_min (None: dx / 100)."""
-    return MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='nonuniform', dx=dx, curvature_factor=curvature_factor,
-                    refinements=list(refinements), h_min=h_min)
+    return MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='nonuniform', dx=dx,
+                    curvature_factor=curvature_factor, refinements=list(refinements), h_min=h_min)
 
 
 # ---- solid_fem_patch (CPU) ----
@@ -56,7 +57,7 @@ def _patch_mesh():
 
     spec = ModelSpec(title='Self-test: elasticity patch', domain=DomainSpec(size_x=_PATCH_SIZE, size_y=_PATCH_SIZE),
                      geometry=[GeometrySpec('disc', 'circle', {'cx': 1.0 * _UM, 'cy': 1.0 * _UM, 'r': 0.5 * _UM})],
-                     meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_PATCH_H)])
+                     meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_PATCH_H)])
     return triangulate(spec, {})
 
 
@@ -277,7 +278,7 @@ def _kirsch_specs():
                                      RefinementSpec('side', _KIRSCH_CURVATURE * a)],
                                     h_min=0.5 * _KIRSCH_CURVATURE * a)],   # the default dx / 100 = 0.1 a floors h
         solver_defaults=cpu_defaults(),   # host SuperLU either way: the gpu backend only adds device copies
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('hoop_top', 'stress_xx', [], 'at', point='top'),
                         DerivedValueSpec('hoop_side', 'stress_yy', [], 'at', point='side')])}
 
@@ -369,7 +370,7 @@ def _planar_cylinder_spec():
                   GeometrySpec('outer', 'point', {'x': b, 'y': 0.0}),
                   GeometrySpec('centre', 'point', {'x': 0.3 * a, 'y': 0.3 * a})],
         materials=materials, physics=physics, couplings=couplings, meshes=meshes, solver_defaults=cpu_defaults(),
-        study=StudySpec(type='stationary'), derived_values=_cylinder_derived('stress_yy'))
+        study=StudySpec(type=STATIONARY_STUDY), derived_values=_cylinder_derived('stress_yy'))
 
 
 def _axisymmetric_cylinder_spec():
@@ -388,8 +389,8 @@ def _axisymmetric_cylinder_spec():
         physics=[PhysicsSpec(_PHYSICS, _SOLID_TYPE, settings={'geometry': 'axisymmetric'},
                              features=[FeatureSpec('ends', 'roller', ['y_lo', 'y_hi']),
                                        FeatureSpec('heating', 'temperature_change', ['all'], {'delta_T': _HEATING})])],
-        meshes=[_triangle_mesh_spec(_CYLINDER_H)], solver_defaults=cpu_defaults(), study=StudySpec(type='stationary'),
-        derived_values=_cylinder_derived('stress_zz'))
+        meshes=[_triangle_mesh_spec(_CYLINDER_H)], solver_defaults=cpu_defaults(),
+        study=StudySpec(type=STATIONARY_STUDY), derived_values=_cylinder_derived('stress_zz'))
 
 
 def _cylinder_specs():
@@ -459,9 +460,9 @@ def _box_spec(properties, label):
         physics=[PhysicsSpec(_PHYSICS, _SOLID_TYPE,
                              features=[FeatureSpec('rollers', 'roller', ['x_lo', 'x_hi', 'y_lo', 'y_hi']),
                                        FeatureSpec(_TABLE, 'resonance_table')])],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_BOX_H)],
+        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_BOX_H)],
         solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _N_MODES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _N_MODES}))
 
 
 def _box_specs():
@@ -519,9 +520,9 @@ def _gps_fem_spec(run):
             FeatureSpec('left', 'roller', ['x_lo']), FeatureSpec('bottom', 'roller', ['y_lo']),
             FeatureSpec('top', 'roller', ['y_hi']),
             FeatureSpec('heating', 'temperature_change', ['all'], {'delta_T': _GPS_RISE})])],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_GPS_H)],
+        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_GPS_H)],
         solver_defaults=cpu_defaults(),
-        study=StudySpec(type='stationary'), derived_values=derived)
+        study=StudySpec(type=STATIONARY_STUDY), derived_values=derived)
 
 
 def _gps_fem_specs():
@@ -646,9 +647,9 @@ def _bar_spec(run):
         physics=[PhysicsSpec(_PHYSICS, _SOLID_TYPE, features=[
             FeatureSpec('rails', 'roller', ['y_lo', 'y_hi']), FeatureSpec('anchor', 'roller', ['x_lo']),
             FeatureSpec('push', 'boundary_load', ['x_hi'], {'t_x': _BAR_TRACTION, 't_y': 0.0})])],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_BAR_H)],
+        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_BAR_H)],
         solver_defaults=cpu_defaults(),
-        study=StudySpec(type='frequency_response',
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY,
                         settings={'frequencies': [_BAR_FACTORS[run] * _bar_first_frequency()]}),
         derived_values=derived)
 
@@ -692,7 +693,7 @@ def _check_modes_cudss(_):
         return {'measured': 0.0, 'expected': 0.0, 'error': 0.0, 'tolerance': _CUDSS_EIGEN_TOLERANCE,
                 'details': {'skipped': 'nvmath-python (cuDSS) is not installed'}}
     spec = ModelSpec(title='Self-test: cuDSS roller box mesh', domain=DomainSpec(size_x=_BOX[0], size_y=_BOX[1]),
-                     meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_CUDSS_BOX_H)])
+                     meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_CUDSS_BOX_H)])
     mesh = triangulate(spec, {})
     system = ElasticFEMSystem(mesh, 2, False, lambda: 'cuDSS self-test')
     for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi'):

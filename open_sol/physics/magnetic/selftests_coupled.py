@@ -4,7 +4,7 @@ identities on the run's cells (host float64)."""
 import numpy as np
 
 from ...core.constants import MU0
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, max_relative_error, relative_error, with_exact_cg
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec)
@@ -78,7 +78,7 @@ def _lorentz_specs():
                  PhysicsSpec(_SOLID, SOLID_TYPE_NAME, features=[
                      FeatureSpec('left', 'fixed', ['x_lo']), FeatureSpec('right', 'fixed', ['x_hi'])])],
         couplings=[CouplingSpec('lorentz', LORENTZ_COUPLING_NAME, _MAGNETIC, _SOLID)],
-        mesh=MeshSpec(mode='uniform', dx=_CELL), study=StudySpec(type='stationary')))}
+        mesh=MeshSpec(mode='uniform', dx=_CELL), study=StudySpec(type=STATIONARY_STUDY)))}
 
 
 # ---- checks ----
@@ -191,7 +191,7 @@ def induction_billet_spec():
                                        FeatureSpec('core', 'temperature_probe', ['core_point'])])],
         couplings=[CouplingSpec('induction', INDUCTION_COUPLING_NAME, _MAGNETIC, _HEAT)],
         mesh=MeshSpec(mode='nonuniform', dx=2e-3, refinements=[RefinementSpec('billet', 0.5e-3, 5e-3)]),
-        study=StudySpec(type='time_dependent', settings={'duration': 20.0}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 20.0}),
         derived_values=[DerivedValueSpec('P', f'{_MAGNETIC}_eddy_loss', [], 'max'),
                         DerivedValueSpec('R_coil', f'{_MAGNETIC}_coil_resistance', [], 'max'),
                         DerivedValueSpec('L_coil', f'{_MAGNETIC}_coil_inductance', [], 'max'),

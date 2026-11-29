@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host, write_host_into
-from ...core.constants import DTYPE, FACES, MU0
+from ...core.constants import DTYPE, FACES, MU0, TENSOR_MESH, TRIANGLE_MESH
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
@@ -191,7 +191,7 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def __init__(self, domain, axisymmetric: bool = False, discretization: str = 'quadratic', linear_solver=None,
                  nonlinear_tolerance: float = 1e-6, nonlinear_max_iterations: int = 100,
                  nonlinear_method: str = 'newton'):
-        if getattr(domain, 'grid_kind', 'tensor') != 'triangles':
+        if getattr(domain, 'grid_kind', TENSOR_MESH) != TRIANGLE_MESH:
             raise ValueError(f'{self.type_label}: MagneticFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses MagneticPhysics')
         if discretization not in DISCRETIZATIONS:

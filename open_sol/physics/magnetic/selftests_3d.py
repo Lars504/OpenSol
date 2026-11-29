@@ -9,7 +9,7 @@ import math
 import numpy as np
 
 from ...core.constants import MU0
-from ...model.schema import GLOBAL_DERIVED_OPERATION, SelfTestCase
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_centre, scaled_worst_result, solver_role, with_exact_cg, worst_error
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshAxisSpec, MeshBandSpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec,
@@ -36,7 +36,7 @@ def _magnetic_spec(title, size, features, materials=(), geometry=(), mesh=None, 
         physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_3D_TYPE_NAME, settings=dict(settings or {}),
                              features=list(features))],
         mesh=mesh if mesh is not None else MeshSpec(),
-        study=StudySpec(type='stationary')), preconditioner=preconditioner)
+        study=StudySpec(type=STATIONARY_STUDY)), preconditioner=preconditioner)
 
 
 def _box(name, low, high):
@@ -607,7 +607,7 @@ def _axi_2d_spec():
         physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_TYPE_NAME, settings={'geometry': 'axisymmetric'}, features=[
             FeatureSpec('coil', 'coil', ['winding'], {'turns': _AXI_TURNS, 'current': _AXI_CURRENT})])],
         mesh=MeshSpec(mode='uniform', dx=_AXI_CELLS['2d']),
-        study=StudySpec(type='stationary')), preconditioner='multigrid')
+        study=StudySpec(type=STATIONARY_STUDY)), preconditioner='multigrid')
     spec.derived_values = _axi_derived('B_y')
     return spec
 
@@ -935,7 +935,7 @@ def needle_3d_spec():
             MeshAxisSpec('z', bands=[MeshBandSpec('z_tip - 0.3*mm', 'z_tip + 50*um', '25*um'),
                                      MeshBandSpec('z_tip', 'z_top', '0.5*mm'),
                                      MeshBandSpec('z_top - 50*um', 'z_top + 50*um', '50*um')])]),
-        study=StudySpec(type='stationary', stored_fields=[f'{_MAGNETIC}.B_abs', f'{_MAGNETIC}.phi_m'],
+        study=StudySpec(type=STATIONARY_STUDY, stored_fields=[f'{_MAGNETIC}.B_abs', f'{_MAGNETIC}.phi_m'],
                         stored_cuts=[['y', 'y_c']]),
         derived_values=[
             DerivedValueSpec('gain_h50', f'{_MAGNETIC}_B_abs/B_ext', ['sensor'], 'mean'),

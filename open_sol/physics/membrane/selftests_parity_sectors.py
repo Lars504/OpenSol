@@ -2,7 +2,8 @@
 incident modes of both parities, and the half plate rectangle's eigen sectors against the full models."""
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -46,10 +47,10 @@ def _driven_spec(half):
         domain=DomainSpec(size_x=0.5 * size_x if half else size_x, size_y=size_y), geometry=geometry,
         materials=[MaterialSpec('film', properties=dict(_FILM), selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=features)],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_DRIVEN_H, mirror_x=not half)],
+        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_DRIVEN_H, mirror_x=not half)],
         solver_defaults=cpu_defaults(),
-        study=StudySpec(type='frequency_response', settings={'frequencies': list(_DRIVEN_FREQUENCIES),
-                                                             'parity_sectors': half}),
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(_DRIVEN_FREQUENCIES),
+                                                                 'parity_sectors': half}),
         derived_values=[DerivedValueSpec('energy', 'w_re*w_re + w_im*w_im', ['all'], 'integral')])
 
 
@@ -151,7 +152,7 @@ def _port_specs():
                 feature.params = {'mode_count': count}
         spec.study.settings['snapshots'] = 'last'
         spec.title += ', incident modes 1 and 2'
-    specs['full'].meshes = [MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_TUNNEL_H,
+    specs['full'].meshes = [MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_TUNNEL_H,
                                      mirror_x=True)]
     specs['half'].study.settings['parity_sectors'] = True
     return specs

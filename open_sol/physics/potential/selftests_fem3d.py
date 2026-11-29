@@ -4,8 +4,8 @@ gmsh tetrahedra (skipped without gmsh) and a resistor bar (current and Joule pow
 results (held tables), scalar outputs and derived integrals. Registered by definition.register."""
 import math
 
-from ...core.constants import EPS0
-from ...model.schema import SelfTestCase
+from ...core.constants import EPS0, TETRAHEDRON_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, skip_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
@@ -58,7 +58,7 @@ _AXES = 'xyz'
 
 
 def _tetrahedra_mesh(cell):
-    return MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=cell, mesher='builtin')
+    return MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=cell, mesher='builtin')
 
 
 def _model(title, size, physics_name, type_name, features, discretization, mesh, geometry=(), materials=(),
@@ -73,7 +73,7 @@ def _model(title, size, physics_name, type_name, features, discretization, mesh,
                              features=list(features))],
         meshes=[mesh],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived))
 
 
@@ -132,7 +132,7 @@ def coax_spec() -> ModelSpec:
         [FeatureSpec('inner_electrode', 'voltage', ['inner'], {'voltage': COAX_VOLTAGE}),
          FeatureSpec('outer_electrode', 'terminal', ['shell'], {'voltage': 0.0})],
         'quadratic',
-        MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=COAX_ELEMENT, mesher='gmsh',
+        MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=COAX_ELEMENT, mesher='gmsh',
                  curvature_factor=COAX_CURVATURE),
         geometry=[GeometrySpec('inner', 'circle', {'cx': centre, 'cy': centre, 'r': COAX_INNER_RADIUS}),
                   GeometrySpec('hole', 'circle', {'cx': centre, 'cy': centre, 'r': COAX_OUTER_RADIUS}),

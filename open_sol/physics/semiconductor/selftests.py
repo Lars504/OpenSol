@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
+from ...model.schema import STATIONARY_STUDY
 from ...model.selftest_helpers import worst_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, StudySpec)
@@ -41,7 +42,7 @@ def _strip_model(title, size, cell, geometry, features, lifetime=1e-6, derived_v
         physics=[PhysicsSpec(_PHYSICS, DRIFT_DIFFUSION_TYPE_NAME, settings={**_SETTINGS, **(extra_settings or {})},
                              features=list(features))],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived_values))
 
 
@@ -187,6 +188,6 @@ def silicon_pn_photodiode_spec():
             FeatureSpec('cathode', 'ohmic_contact', ['cathode'], {'voltage': 'V_reverse'}),
             FeatureSpec('light', 'generation', ['absorber'], {'rate': 'G_light'})])],
         mesh=MeshSpec(mode='uniform', dx=1e-8),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('R_total', 'recombination', [], 'integral'),
                         DerivedValueSpec('N_absorber', 'N', ['absorber'], 'mean')])

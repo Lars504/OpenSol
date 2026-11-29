@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (available_host_direct, float32_value, scaled_worst_result, skip_without_cudss,
                                        skip_without_host_direct, solver_role, with_direct_node)
 from ...model.spec import FeatureSpec, MaterialSpec, StudySpec
@@ -362,8 +362,8 @@ def _cantilever_spec(target_frequency, n_resonances, study_settings=None):
                                      selection=['all'])],
                        [FeatureSpec('clamp', 'fixed', ['x_lo']), FeatureSpec(_TABLE, 'resonance_table')],
                        cell=_BAR_3D_CELL,
-                       study=StudySpec(type='eigenfrequency', settings={'n_resonances': n_resonances,
-                                                                         **(study_settings or {})}),
+                       study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': n_resonances,
+                                                                            **(study_settings or {})}),
                        settings={'target_frequency': target_frequency})
 
 

@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, solver_role, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverSpec, StudySpec)
@@ -105,7 +105,7 @@ def _slab_spec(title, features, derived_values=()):
         materials=[MaterialSpec('conductor', properties={'k': THERMAL_CONDUCTIVITY}, selection=['all'])],
         physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, features=list(features))],
         mesh=MeshSpec(mode='uniform', dx=CELL_SIZE),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived_values))
 
 
@@ -152,7 +152,7 @@ def _cross_conduction_box_runs():
         physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, features=[
             FeatureSpec('walls', 'temperature', ['x_lo', 'x_hi', 'y_lo', 'y_hi'], {'temperature': HOT_TEMPERATURE})])],
         mesh=mesh,
-        study=StudySpec(type='stationary')))}
+        study=StudySpec(type=STATIONARY_STUDY)))}
 
 
 def _rectangle(name, x0, y0, x1, y1):
@@ -172,7 +172,7 @@ def _convection_strip_runs():
             FeatureSpec('reservoir', 'fixed_temperature_domain', ['reservoir'], {'temperature': COLD_TEMPERATURE}),
             FeatureSpec('cooling', 'convection', ['x_hi'], dict(convection))])],
         mesh=MeshSpec(mode='uniform', dx=CELL_SIZE),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
     along_y = ModelSpec(
         title='Robin strip along y on a graded mesh',
         domain=DomainSpec(size_x=SLAB_HEIGHT, size_y=SLAB_LENGTH),
@@ -182,7 +182,7 @@ def _convection_strip_runs():
             FeatureSpec('held', 'temperature', ['y_lo'], {'temperature': COLD_TEMPERATURE}),
             FeatureSpec('cooling', 'convection', ['y_hi'], dict(convection))])],
         mesh=MeshSpec(mode='nonuniform', dx=CELL_SIZE, refinements=[RefinementSpec('band', GRADED_FINE_CELL)]),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
     return {'along_x': with_exact_cg(along_x), 'along_y': with_exact_cg(along_y)}
 
 
@@ -201,7 +201,7 @@ def _point_source_convection_runs():
             FeatureSpec('cooling', 'convection', ['x_hi', 'y_lo', 'y_hi'],
                         {'h': POINT_H, 'T_ext': COLD_TEMPERATURE})])],
         mesh=MeshSpec(mode='uniform', dx=CELL_SIZE),
-        study=StudySpec(type='stationary')))}
+        study=StudySpec(type=STATIONARY_STUDY)))}
 
 
 # ---- checks (CPU, on Results-like objects) ----

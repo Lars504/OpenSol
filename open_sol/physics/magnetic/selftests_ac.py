@@ -7,6 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import MU0
+from ...model.schema import STATIONARY_STUDY
 from ...model.selftest_helpers import max_relative_error, relative_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec, SweepSpec)
@@ -104,7 +105,8 @@ def _ac_model(title, features, materials, geometry, frequency, derived_values=()
         materials=list(materials),
         physics=[PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME, settings={'frequency': frequency},
                              features=list(features))],
-        mesh=MeshSpec(mode='uniform', dx=_CELL), study=StudySpec(type='stationary'), derived_values=list(derived_values))
+        mesh=MeshSpec(mode='uniform', dx=_CELL), study=StudySpec(type=STATIONARY_STUDY),
+        derived_values=list(derived_values))
 
 
 def _loss_value():
@@ -225,7 +227,7 @@ def busbar_proximity_spec():
                              features=[solid('go', 'I'), solid('back', '-I')])],
         mesh=MeshSpec(mode='nonuniform', dx=1e-3,
                       refinements=[RefinementSpec('go', 0.1e-3, 1e-3), RefinementSpec('back', 0.1e-3, 1e-3)]),
-        study=StudySpec(type='stationary', sweep=SweepSpec('f', list(_BUS_FREQUENCIES))),
+        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('f', list(_BUS_FREQUENCIES))),
         derived_values=[DerivedValueSpec('R_loop', f'{_MAGNETIC}_go_resistance + {_MAGNETIC}_back_resistance', [],
                                          'max'),
                         DerivedValueSpec('L_loop', f'{_MAGNETIC}_go_inductance + {_MAGNETIC}_back_inductance', [],

@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B, N_A
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import with_exact_cg, worst_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -312,7 +312,7 @@ def _model(title, species, features, settings=None, derived_values=(), model='li
                              features=[*features, electrolyte])],
         mesh=MeshSpec(mode='uniform', dx=_PB_CELL if nonlinear else _CELL),
         solver_defaults=SolverDefaultsSpec(backend=backend),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('Q_ion', 'rho_ion', [], 'integral'),
                         DerivedValueSpec('debye_length', f'{_PHYSICS}_debye_length_ions', [], 'mean'),
                         DerivedValueSpec('ionic_strength', f'{_PHYSICS}_ionic_strength_ions', [], 'mean'),

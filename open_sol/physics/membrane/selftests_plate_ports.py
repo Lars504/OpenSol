@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests import (_AREAL_DENSITY, _FILM, _GUIDE_WIDTH, _MEMBRANE_TYPE, _PHYSICS, _TENSION, _TUNNEL_CASES,
@@ -61,7 +61,7 @@ def _supported_port_specs():
         materials=[MaterialSpec('plate', properties=_plate_material(_PLATE_GUIDE_RIGIDITY), selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=features)],
         meshes=[_triangles(_SUPPORTED_PORT_H)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='frequency_response', settings={'frequencies': [_plate_guide_frequency()]}))}
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [_plate_guide_frequency()]}))}
 
 
 def _check_supported_port(results_by_name):
@@ -124,7 +124,7 @@ def _step_spec(name):
         materials=[MaterialSpec('plate', properties=_plate_material(_STEP_RIGIDITY), selection=['guide'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings=settings, features=features)],
         meshes=[replace(_triangles(_STEP_H), pml_layers=_STEP_PML_CELLS)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='frequency_response', settings={'frequencies': [_step_frequency()]}))
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [_step_frequency()]}))
 
 
 def _check_step(results_by_name):

@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 
@@ -38,7 +38,7 @@ def _mode_specs():
                         {'v_x': f'{MODE_VELOCITY!r} * sin(pi * x / {length!r})', 'v_y': 0.0}),
             FeatureSpec('probe', 'field_probe', ['probe_point'], {'component': 'vx'})])],
         mesh=MeshSpec(mode='uniform', dx=MODE_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': MODE_DURATION}))}
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': MODE_DURATION}))}
 
 
 def _mode_velocities(n_steps, time_step):

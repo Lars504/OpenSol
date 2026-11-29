@@ -4,7 +4,7 @@ import math
 from dataclasses import replace
 
 from ...core.backend import to_host
-from ...core.constants import FREE_MESH_KINDS, N_A
+from ...core.constants import FREE_MESH_KINDS, N_A, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
                                      diffusion_system_estimate, host_lu_bytes, window_cell_count)
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
@@ -25,8 +25,8 @@ from ...model.definition_helpers import (
     possible_material_names, reports_model_checks, selected_material_data, time_following_values, uses_time, validate_points_inside,
 )
 from ...model.geometry import expand_entities
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
-                              feature_path)
+from ...model.schema import (STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
+                             PhysicsType, SolverRole, feature_path)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, operator_bytes as line_block_operator_bytes,
@@ -45,7 +45,6 @@ from .thermal_noise import (AXIAL_PROFILES, COLLECTED_SELECTIONS, DIRECTIONS, IN
                             ThermalNoiseMonitor, thermal_noise_result)
 
 PHYSICS_TYPE_NAME = 'heat'
-THERMAL_NOISE_STUDY = 'thermal_noise'
 _MODE_PHYSICS_TYPE = 'em_modes'
 _ILLUMINATION_PHYSICS_TYPES = ('em_fdfd_ez', 'em_fdfd_hz')
 
@@ -106,8 +105,8 @@ _SETTINGS = (
     AZIMUTHAL_ORDER_PARAM,
     DISCRETIZATION_PARAM,
 )
-_BOTH_GRIDS = ('tensor', 'triangles')   # FeatureType.grids of the features that run on triangle meshes too
-_FEM_GRIDS = ('tensor', 'triangles', 'tetrahedra')   # ... and on tetrahedra (FEMHeatPhysics3D)
+_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features that run on triangle meshes too
+_FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)   # ... and on tetrahedra (FEMHeatPhysics3D)
 
 
 def _material_property(name, label, unit, minimum=None, help_text='', tip=''):
@@ -260,12 +259,12 @@ def _apply_temperature(ctx, solver, feature_spec, values, selection):
         if uses_time(temperature):
             raise ValueError(f"temperature '{feature_spec.name}': a temperature of t acts on outer faces only, not "
                              f'on the object perimeters {selection.objects}')
-        if ctx.domain.grid_kind == 'triangles':   # Dirichlet on the outline edges
+        if ctx.domain.grid_kind == TRIANGLE_MESH:   # Dirichlet on the outline edges
             handle = solver.add_edge_temperature(ctx.boundary_edges(selection.objects), temperature)
 
             def set_objects(value):
                 solver.set_edge_condition(handle, BCSide('dirichlet', value=value))
-        elif ctx.domain.grid_kind == 'tetrahedra':   # Dirichlet on the interface faces
+        elif ctx.domain.grid_kind == TETRAHEDRON_MESH:   # Dirichlet on the interface faces
             handle = solver.add_surface_temperature(ctx.boundary_faces(selection.objects), temperature)
 
             def set_objects(value):
@@ -316,10 +315,10 @@ def _apply_convection(ctx, solver, feature_spec, values, selection):
         solver.set_face_bc(face, BCSide('robin', h=transfer_coefficient, external=ambient_temperature))
     if not selection.objects:
         return None
-    if ctx.domain.grid_kind == 'triangles':   # Robin on the outline edges
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # Robin on the outline edges
         solver.add_edge_convection(ctx.boundary_edges(selection.objects), transfer_coefficient, ambient_temperature)
         return None
-    if ctx.domain.grid_kind == 'tetrahedra':   # Robin on the interface faces
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # Robin on the interface faces
         solver.add_surface_convection(ctx.boundary_faces(selection.objects), transfer_coefficient,
                                       ambient_temperature)
         return None
@@ -354,9 +353,9 @@ def _apply_radiation(ctx, solver, feature_spec, values, selection):
         solver.add_face_radiation(face, emissivity, ambient_temperature)
     if not selection.objects:
         return None
-    if ctx.domain.grid_kind == 'triangles':   # the outline edges
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # the outline edges
         solver.add_edge_radiation(ctx.boundary_edges(selection.objects), emissivity, ambient_temperature)
-    elif ctx.domain.grid_kind == 'tetrahedra':   # the interface faces
+    elif ctx.domain.grid_kind == TETRAHEDRON_MESH:   # the interface faces
         solver.add_surface_radiation(ctx.boundary_faces(selection.objects), emissivity, ambient_temperature)
     else:
         solver.add_radiation(perimeter_flux_weights(ctx, solver, selection.objects), emissivity, ambient_temperature)
@@ -389,9 +388,9 @@ def _apply_point_heat_source(ctx, solver, feature_spec, values, selection):
     """P in the cell of each point (a triangle mesh: at the point's node; tetrahedra: the delta load at the point); a
     value of t changes it before every step by the difference."""
     grid_kind = ctx.domain.grid_kind
-    if grid_kind == 'triangles':
+    if grid_kind == TRIANGLE_MESH:
         cells = [ctx.point_node(name) for name in selection.objects]
-    elif grid_kind == 'tetrahedra':
+    elif grid_kind == TETRAHEDRON_MESH:
         cells = [ctx.point_position(name) for name in selection.objects]
     else:
         cells = list(point_cells(ctx, feature_spec, selection))
@@ -400,9 +399,9 @@ def _apply_point_heat_source(ctx, solver, feature_spec, values, selection):
     def set_power(value):
         if value != applied[0]:
             for cell in cells:
-                if grid_kind == 'tetrahedra':
+                if grid_kind == TETRAHEDRON_MESH:
                     solver.add_point_heat_source_at(cell, value - applied[0])
-                elif grid_kind == 'triangles':
+                elif grid_kind == TRIANGLE_MESH:
                     solver.add_point_heat_source_node(cell, value - applied[0])
                 else:
                     ix, iy, *iz = cell   # iz: [k] in 3D models
@@ -791,7 +790,7 @@ def _illumination_issues(vctx, path, values):
 def _thermorefractive_noise_memory(values, n_selected_cells, mesh):
     """Host: the window conduction operator copy (5 entries per cell), one complex SuperLU factor at a time, and the
     weighting / response vectors."""
-    if mesh.kind != 'tensor':   # refused on element meshes (FeatureType.grids): nothing allocated
+    if mesh.kind != TENSOR_MESH:   # refused on element meshes (FeatureType.grids): nothing allocated
         return MemoryEstimate()
     cells = window_cell_count(mesh)
     return MemoryEstimate.from_items(host_items=(
@@ -870,11 +869,11 @@ def _create_heat(ctx, physics_spec, values):
     time_mode = values['time_mode'] if ctx.study_type == TIME_DEPENDENT_STUDY else 'stationary'
     solvers = ctx.solvers(physics_spec.name)
     time_step = values['time_step'] if time_mode == 'transient' else math.inf
-    if ctx.domain.grid_kind == 'triangles':   # FEM: discretization order, no azimuthal order / noise
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # FEM: discretization order, no azimuthal order / noise
         return FEMHeatPhysics(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                               time_step=time_step, axisymmetric=is_axisymmetric(values),
                               linear_solver=solvers['linear'])
-    if ctx.domain.grid_kind == 'tetrahedra':   # FEM 3D (fem.diffusion3d): discretization order, diagonal k
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): discretization order, diagonal k
         return FEMHeatPhysics3D(ctx.domain, T0=values['T0'], order=element_order(values), time_mode=time_mode,
                                 time_step=time_step, linear_solver=solvers['linear'])
     return HeatPhysics(ctx.domain, bcs=HeatBoundaryConfig(), T0=values['T0'], time_mode=time_mode,
@@ -911,7 +910,7 @@ def _memory_estimate(settings_values, mesh, context):
     cudss = cudss_back_end(context.solvers)
     refactorizes = _operator_follows_state(context, transient)
     if mesh.kind in FREE_MESH_KINDS:   # FEMHeatPhysics[3D]: T, Q, Q_ext, |q| per element + the FEM system
-        estimator = fem_diffusion_estimate if mesh.kind == 'triangles' else fem_diffusion_estimate_3d
+        estimator = fem_diffusion_estimate if mesh.kind == TRIANGLE_MESH else fem_diffusion_estimate_3d
         return estimator(mesh, element_order(settings_values), element_fields=4, direct=linear_solver_direct(context),
                          multigrid=linear_solver_multigrid(context), cudss=cudss, refactorizes=refactorizes,
                          active_fraction=_active_fraction(context, mesh, transient),
@@ -962,7 +961,7 @@ def _time_estimate(settings_values, mesh, context):
     if mesh.kind in FREE_MESH_KINDS:
         order = element_order(settings_values)
         unknowns, entries = fem_time_system(mesh, order)
-        estimate = diffusion_time_estimate(context, unknowns, 3 if mesh.kind == 'tetrahedra' else 2,
+        estimate = diffusion_time_estimate(context, unknowns, 3 if mesh.kind == TETRAHEDRON_MESH else 2,
                                            transient=transient, time_step=settings_values['time_step'], held=held,
                                            operator_changes=operator_changes, entries_per_row=entries)
         # the FEM system's host work per solve (loads, T at the centroids, transfers), counted like its rhs
@@ -1021,7 +1020,7 @@ def _noise_time_estimate(mesh, context):
     if not noise_features:
         return TimeEstimate()
     shifted = context.solvers.get('shifted')
-    if mesh.kind != 'tensor' or shifted is None:
+    if mesh.kind != TENSOR_MESH or shifted is None:
         return TimeEstimate(not_estimated=('thermal noise spectra',))
     line_block = shifted.solver_type.name == 'line_block'
     study_values = context.study.values
@@ -1464,7 +1463,7 @@ HEAT_PHYSICS = PhysicsType(
                 'unknowns.',
     settings=_SETTINGS,
     features=_FEATURES,
-    grids=('tensor', 'triangles', 'tetrahedra'),   # FEMHeatPhysics / FEMHeatPhysics3D
+    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),   # FEMHeatPhysics / FEMHeatPhysics3D
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=THERMAL_SCHEMA,
     state_fields=_STATE_FIELDS,

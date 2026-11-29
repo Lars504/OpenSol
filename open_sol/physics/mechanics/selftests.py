@@ -2,7 +2,7 @@
 of the CPU-vs-GPU parity case and the 'heated_waveguide_stress' template."""
 import numpy as np
 
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, cell_edges, max_relative_error, with_exact_cg, worst_error
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec)
@@ -87,7 +87,7 @@ def _bilayer_specs():
             FeatureSpec('bottom', 'roller', ['y_lo']),
             FeatureSpec('pull', 'displacement', ['x_hi'], {'u_x': _BILAYER_PULL})])],
         mesh=mesh,
-        study=StudySpec(type='stationary')))}
+        study=StudySpec(type=STATIONARY_STUDY)))}
 
 
 # ---- the strain-optic plate (solid_em_strain_optic_plate): 40 x 20 um of 1 um cells, E 100 GPa, nu 0.3, heat holds
@@ -135,7 +135,7 @@ def _shear_specs():
                 FeatureSpec('side_lo', 'displacement', [side_lo], {f'u_{across}': 0.0}),
                 FeatureSpec('side_hi', 'displacement', [side_hi], {f'u_{across}': 0.0})])],
             mesh=MeshSpec(mode='uniform', dx=_CELL),
-            study=StudySpec(type='stationary')))
+            study=StudySpec(type=STATIONARY_STUDY)))
     return specs
 
 
@@ -284,7 +284,7 @@ def heated_waveguide_stress_spec():
                      FeatureSpec('sides', 'roller', ['x_lo', 'x_hi'])])],
         couplings=[CouplingSpec('thermal_strain', THERMAL_STRAIN_COUPLING, _HEAT, _SOLID)],
         mesh=MeshSpec(mode='uniform', dx=_TEMPLATE_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_core', 'T', ['core'], 'mean'),
                         DerivedValueSpec('stress_xx_core', f'{_SOLID}_stress_xx', ['core'], 'mean'),
                         DerivedValueSpec('stress_yy_core', f'{_SOLID}_stress_yy', ['core'], 'mean'),
@@ -399,7 +399,7 @@ def _strain_optic_specs():
                    CouplingSpec('thermo_optic', 'heat_em_thermo_optic', _HEAT, _EM),
                    CouplingSpec('strain_optic', STRAIN_OPTIC_COUPLING, _SOLID, _EM)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary')))}
+        study=StudySpec(type=STATIONARY_STUDY)))}
 
 
 def _check_strain_optic(results_by_name):

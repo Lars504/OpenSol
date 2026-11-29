@@ -8,7 +8,9 @@ import math
 
 import numpy as np
 
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase,
+                             SelfTestVariant)
 from ...model.selftest_helpers import (SubChecks, available_host_direct, cpu_defaults, float32_value,
                                        scaled_worst_result)
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
@@ -244,7 +246,7 @@ _PATCH_CENTRE = 0.5 * _PATCH_SIZE      # the solid_fem_patch disc (centre, radiu
 _PATCH_DROP_RADIUS = 0.25 * _PATCH_SIZE
 
 
-def _rule_spec(properties, settings=None, study=FREQUENCY_RESPONSE_STUDY, kind=_TRIANGLE_MESH, materials=None,
+def _rule_spec(properties, settings=None, study=FREQUENCY_RESPONSE_STUDY, kind=TRIANGLE_MESH, materials=None,
                geometry=(), axisymmetric=False, study_settings=None, physics=()):
     """Validation spec: a 1 mm square of one material ('gel', or `materials`), fixed x_lo (axisymmetric: y_lo) and a
     displacement drive on x_hi (y_hi), quadratic, one frequency (or `study`)."""
@@ -276,9 +278,9 @@ def _rule_cases():
     return {
         'valid displacement, viscous gel': (_rule_spec(_GEL_VISCOUS), None, ''),
         'valid mixed liquid': (_rule_spec(_LIQUID, _MIXED), None, ''),
-        'V1 mixed on a tensor mesh': (_rule_spec(_GEL, _MIXED, kind='tensor'), 'error',
+        'V1 mixed on a tensor mesh': (_rule_spec(_GEL, _MIXED, kind=TENSOR_MESH), 'error',
                                       'needs a triangle or tetrahedron mesh'),
-        'V2 mixed outside frequency_response': (_rule_spec(_GEL, _MIXED, study='eigenfrequency'), 'error',
+        'V2 mixed outside frequency_response': (_rule_spec(_GEL, _MIXED, study=EIGENFREQUENCY_STUDY), 'error',
                                                 'runs in frequency_response only'),
         'V3 mixed linear elements': (_rule_spec(_GEL, {**_MIXED, 'discretization': 'linear'}), 'error',
                                      'needs discretization quadratic'),
@@ -313,11 +315,12 @@ def _rule_cases():
         'V15 library water, displacement': (
             _rule_spec({}, materials=[MaterialSpec('water', library='water', selection=['all'])]), 'warning',
             'void for'),
-        'V16 viscosity outside frequency_response': (_rule_spec(_GEL_VISCOUS, study='stationary'), 'warning',
+        'V16 viscosity outside frequency_response': (_rule_spec(_GEL_VISCOUS, study=STATIONARY_STUDY), 'warning',
                                                      'ignored by the'),
         'V17 liquid in a static study': (_rule_spec({'rho': 1000.0, 'shear_modulus': 0.0, 'bulk_modulus': 1e9},
-                                                    study='stationary'), 'error', 'a liquid has no static stiffness'),
-        'V18 shear modulus on a tensor mesh': (_rule_spec(_GEL, kind='tensor'), 'error',
+                                                    study=STATIONARY_STUDY), 'error',
+                                      'a liquid has no static stiffness'),
+        'V18 shear modulus on a tensor mesh': (_rule_spec(_GEL, kind=TENSOR_MESH), 'error',
                                                'triangle / tetrahedron meshes only'),
         'V19 laminar_flow shares the viscosity': (_rule_spec(_GEL_VISCOUS, physics=[PhysicsSpec('flow',
                                                                                                  'laminar_flow')]),
@@ -515,7 +518,7 @@ def _strip_spec(run):
         title=f'Self-test: viscoelastic strip on triangles ({run})', domain=domain, geometry=points,
         materials=material, physics=[PhysicsSpec(_PHYSICS, _SOLID_TYPE, settings=settings,
                                                  features=features + probes)],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_STRIP_H)],
+        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_STRIP_H)],
         solver_defaults=cpu_defaults(), study=study,
         derived_values=[DerivedValueSpec('stress_mid', 'stress_yy' if axisymmetric else 'stress_xx', [], 'at',
                                          point='mid')])
@@ -683,7 +686,7 @@ def _layered_spec(run, study, probes, gpu):
                     for index, fraction in enumerate(_STOKES_FRACTIONS))],
         materials=materials,
         physics=[PhysicsSpec(_PHYSICS, _SOLID_TYPE, settings={**_QUADRATIC, **_MIXED}, features=features + probes)],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_STOKES_H_TRIANGLES)],
+        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_STOKES_H_TRIANGLES)],
         solver_defaults=gpu, study=study, derived_values=derived)
 
 
@@ -722,7 +725,7 @@ def _stokes_spec(run):
             FeatureSpec('sides', 'displacement', ['x_lo', 'x_hi'], {'u_y': 0.0}),
             FeatureSpec('bottom', 'displacement', ['y_lo'], {'u_x': _STOKES_X, 'u_y': 0.0}),
             FeatureSpec('top', 'fixed', ['y_hi']), *probes])],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=_STOKES_H_TRIANGLES)],
+        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=_STOKES_H_TRIANGLES)],
         solver_defaults=gpu, study=study,
         derived_values=[DerivedValueSpec('stress_mid', 'stress_xy', [], 'at', point='p1'),
                         DerivedValueSpec('pressure_max', pressure, [], 'max')])
@@ -890,7 +893,7 @@ def _sphere_spec(run):
             **_QUADRATIC, **_MIXED, 'geometry': 'axisymmetric', 'azimuthal_order': 0 if run == 'm0' else 1},
             features=[FeatureSpec('walls', 'fixed', ['x_hi', 'y_lo', 'y_hi']),
                       FeatureSpec('bead_drive', 'prescribed_displacement_domain', ['bead'], held)])],
-        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='nonuniform', dx=container / 8.0, max_ratio=1.25,
+        meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='nonuniform', dx=container / 8.0, max_ratio=1.25,
                          refinements=[RefinementSpec('bead', radius / (4.0 * max(_SPHERE_RATIOS)))])],
         solver_defaults=cpu_defaults(),
         study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': _sphere_frequencies()}),

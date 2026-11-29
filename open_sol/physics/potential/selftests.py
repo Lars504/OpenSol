@@ -4,7 +4,7 @@ as one twin model on a graded mesh; the uniform divider fixture reused by heat's
 import numpy as np
 
 from ...core.constants import EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (EXACT_CG_TOLERANCE, cell_centre, cell_edges, max_relative_error, relative_error,
                                        with_exact_cg, worst_error)
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
@@ -90,7 +90,7 @@ def _strip_model(title, physics, materials, geometry=(), derived_values=(), grad
         physics=[PhysicsSpec(name, physics_type, features=list(features)) for name, physics_type, features in physics],
         mesh=mesh,
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived_values)))
 
 
@@ -318,7 +318,7 @@ def thermo_optic_heater_spec():
         couplings=[CouplingSpec('joule', 'currents_heat_joule', _CURRENTS, 'heat'),
                    CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', 'em')],
         mesh=MeshSpec(mode='uniform', dx=_HEATER_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('P_heater', f'{_CURRENTS}_q_joule', ['heater'], 'integral'),
                         DerivedValueSpec('T_max', 'T', [], 'max'),
                         DerivedValueSpec('T_waveguide', 'T', ['waveguide'], 'mean')])

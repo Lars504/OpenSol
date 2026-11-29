@@ -6,8 +6,8 @@ import math
 
 import numpy as np
 
-from ...core.constants import MU0
-from ...model.schema import SelfTestCase
+from ...core.constants import MU0, TRIANGLE_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import last_value, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -38,8 +38,8 @@ def _ac_fem_model(title, features, materials, geometry, frequency, derived_value
         title=title, domain=DomainSpec(size_x=_LENGTH, size_y=_WIDTH), geometry=list(geometry),
         materials=list(materials),
         physics=[PhysicsSpec(_MAGNETIC, MAGNETIC_AC_TYPE_NAME, settings=settings, features=list(features))],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_ELEMENT)],
-        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type='stationary'),
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived_values))
 
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE, MU0
+from ...core.constants import DTYPE, MU0, TENSOR_MESH, TRIANGLE_MESH
 from ...core.solver_base import quasi_static_step
 from ...fem.elements import lagrange_basis
 from ...fem.indicators import lagrange_at
@@ -77,7 +77,7 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
 
     def __init__(self, domain, frequency: float, axisymmetric: bool = False, discretization: str = 'quadratic',
                  host_solver=None):
-        if getattr(domain, 'grid_kind', 'tensor') != 'triangles':
+        if getattr(domain, 'grid_kind', TENSOR_MESH) != TRIANGLE_MESH:
             raise ValueError(f'{self.type_label}: MagneticACFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses MagneticACPhysics')
         if not (math.isfinite(frequency) and frequency > 0.0):

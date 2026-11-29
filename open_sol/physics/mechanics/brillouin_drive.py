@@ -66,6 +66,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.constants import TENSOR_MESH
 from ...fem.elastic_drives import assemble_edge_drive, assemble_stress_drive, drive_points, edge_drive_points
 from ...model.solver_hooks import DriveOpticsSolver
 from .brillouin import (AZIMUTHAL_PARTS, REFERENCES, BrillouinSpectra, _checked_detection, _temperature,
@@ -905,8 +906,8 @@ class BrillouinDrive:
         if not isinstance(solver, DriveOpticsSolver):
             raise ValueError(f"{self._label}: {what} '{name}' ({type(solver).__name__}) has no focused-beam drive: "
                              'name an em_fdfd_ez, em_fdfd_hz or em_fdfd_bor physics with a focused_beam feature')
-        kind = getattr(solver.domain, 'grid_kind', 'tensor')
-        if kind != 'tensor':
+        kind = getattr(solver.domain, 'grid_kind', TENSOR_MESH)
+        if kind != TENSOR_MESH:
             raise ValueError(f"{self._label}: {what} '{name}' runs on a {kind} mesh; the drive reads optics on a "
                              'rectangular (tensor) mesh only')
         return solver

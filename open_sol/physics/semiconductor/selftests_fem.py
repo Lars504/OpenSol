@@ -3,8 +3,8 @@ ohmic bar and axial ring resistor, the carrier balance of an illuminated junctio
 read through contact tables and derived values. Registered by definition.register."""
 import math
 
-from ...core.constants import ELEMENTARY_CHARGE
-from ...model.schema import SelfTestCase
+from ...core.constants import ELEMENTARY_CHARGE, TRIANGLE_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import worst_error
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -24,9 +24,9 @@ def _triangle_model(title, size, element, geometry, features, lifetime=1e-6, der
         materials=[_silicon(lifetime)],
         physics=[PhysicsSpec(_PHYSICS, DRIFT_DIFFUSION_TYPE_NAME, settings={**_SETTINGS, **(extra_settings or {})},
                              features=list(features))],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=element)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived_values))
 
 

@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests import (_AREAL_DENSITY, _FILM, _GUIDE_FORCE, _GUIDE_WIDTH, _MEMBRANE_TYPE, _PHYSICS, _TENSION,
@@ -60,7 +60,7 @@ def _plate_guide_specs():
                              features=features)],
         meshes=[replace(_triangles(_PLATE_GUIDE_H), pml_layers=_PLATE_GUIDE_PML_CELLS)],
         solver_defaults=cpu_defaults(),
-        study=StudySpec(type='frequency_response', settings={'frequencies': [_plate_guide_frequency()]}))}
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [_plate_guide_frequency()]}))}
 
 
 def _two_wave_fit(positions, values, beta):

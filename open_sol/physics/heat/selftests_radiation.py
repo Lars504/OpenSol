@@ -3,8 +3,8 @@ x_lo and radiating at x_hi, against the exact finite-volume solution (energy bal
 at the last cell) and, on P2 triangles, the exact quadratic profile."""
 import numpy as np
 
-from ...core.constants import STEFAN_BOLTZMANN
-from ...model.schema import SelfTestCase
+from ...core.constants import STEFAN_BOLTZMANN, TRIANGLE_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import with_exact_cg
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -32,7 +32,7 @@ def _radiation_spec():
             FeatureSpec('source', 'heat_source', ['all'], {'Q': POWER_DENSITY}),
             FeatureSpec('glow', 'radiation', ['x_hi'], {'emissivity': EMISSIVITY, 'T_amb': AMBIENT_T})])],
         mesh=MeshSpec(mode='uniform', dx=CELL),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _exact_profile():
@@ -71,9 +71,9 @@ def _triangle_spec():
             FeatureSpec('glow', 'radiation', ['x_hi'], {'emissivity': EMISSIVITY, 'T_amb': AMBIENT_T}),
             FeatureSpec('hot_end', 'temperature_probe', ['hot_point']),
             FeatureSpec('middle', 'temperature_probe', ['middle_point'])])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=TRIANGLE_ELEMENT)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=TRIANGLE_ELEMENT)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _continuous_profile(x):

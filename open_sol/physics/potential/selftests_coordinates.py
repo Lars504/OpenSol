@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_edges, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -45,7 +45,7 @@ def _sector_specs():
             FeatureSpec('inner', 'voltage', ['x_lo'], {'voltage': _VOLTAGE}),
             FeatureSpec('outer', 'voltage', ['x_hi'], {'voltage': 0.0})])],
         mesh=MeshSpec(mode='uniform', dx=_SECTOR_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('F_inner', f'{_CURRENTS}_current_inner', [], 'mean'),
                         DerivedValueSpec('P_joule', 'q_joule', [], 'integral')]), tolerance=_CG_TOLERANCE)}
 
@@ -134,7 +134,7 @@ def _wrap_specs():
             FeatureSpec('outer', 'voltage', ['x_hi'], {'voltage': 0.0}),
             FeatureSpec('drive', 'current_source', ['all'], {'density': f'{_WRAP_SOURCE!r} * y / hypot(x, y)**3'})])],
         mesh=MeshSpec(mode='uniform', dx=_WRAP_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('P_joule', 'q_joule', [], 'integral')]), tolerance=_CG_TOLERANCE)}
 
 

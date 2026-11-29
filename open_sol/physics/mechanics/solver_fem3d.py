@@ -21,7 +21,7 @@ import time
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE, EPS0, FACES_3D
+from ...core.constants import DTYPE, EPS0, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.monitors import FieldProbe
@@ -199,7 +199,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
     def prepare(self, domain) -> None:
         """Register the material arrays, allocate the system and the per-element fields (clears supports, loads and
         probes); assembly is deferred."""
-        if getattr(domain, 'grid_kind', 'tensor') != 'tetrahedra':
+        if getattr(domain, 'grid_kind', TENSOR_MESH) != TETRAHEDRON_MESH:
             raise ValueError(f'{self._label()}: SolidMechanicsFEMPhysics3D needs a tetrahedron mesh (fem '
                              'TetrahedronDomain); a tensor grid uses SolidMechanics3DPhysics')
         self.domain = domain
@@ -823,7 +823,7 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
             raise ValueError(f'{self._label()}: the optomechanical overlap of a Bloch cell (periodic axes) is not '
                              'modelled')
         materials = self.domain.materials
-        return {'kind': 'tetrahedra', 'dofs': self.system.full, 'components': COMPONENTS,
+        return {'kind': TETRAHEDRON_MESH, 'dofs': self.system.full, 'components': COMPONENTS,
                 'solid': np.array(to_host(self._solid), dtype=bool),
                 'p11': _host(materials.photoelastic_p11), 'p12': _host(materials.photoelastic_p12), 'p44': None,
                 'mass': self.modal_mass, 'axial_wavenumber': None}

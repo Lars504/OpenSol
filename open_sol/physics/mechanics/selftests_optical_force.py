@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, cell_centre, single_value, vertical_line, with_exact_cg
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -57,7 +57,7 @@ def _strip_spec(with_slab):
         domain=DomainSpec(size_x=_SIZE[0], size_y=_SIZE[1]),
         geometry=geometry, materials=materials, physics=physics, couplings=couplings,
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _specs():

@@ -4,6 +4,7 @@ prestress checks, the study a solid takes (StudySpec.solved_physics), the symmet
 resonance_table / frequency_probe / thermoelastic_damping features."""
 from dataclasses import replace
 
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (conducting_fraction, eigen_search, enabled_feature_entities, evaluates_to,
@@ -1011,14 +1012,14 @@ def _thermoelastic_damping_memory(values, n_selected_cells, mesh):
     """Host items of one thermoelastic_damping evaluation (heuristic, uncalibrated): the thermal conductance, capacity
     and complex operator of the solid's scalar dofs (P2 on element meshes, cell corners on a tensor mesh) and the
     complex SuperLU factor of one mode at a time."""
-    kind = getattr(mesh, 'kind', 'tensor')
+    kind = getattr(mesh, 'kind', TENSOR_MESH)
     if kind in FREE_MESH_KINDS:
         unknowns = int(mesh.n_nodes) + int(mesh.n_edges)
-        entries = (27 if kind == 'tetrahedra' else 15) * unknowns
+        entries = (27 if kind == TETRAHEDRON_MESH else 15) * unknowns
     else:
         unknowns = int(mesh.n_cells)
         entries = 9 * unknowns
-    dimensions = 3 if kind == 'tetrahedra' else 2
+    dimensions = 3 if kind == TETRAHEDRON_MESH else 2
     return MemoryEstimate.from_items(host_items=(
         ('thermoelastic damping thermal operators (conductance, capacity, complex sum)', 4 * 12 * entries),
         ('thermoelastic damping complex SuperLU factor (heuristic)', 2 * host_real_lu_bytes(unknowns, dimensions))))

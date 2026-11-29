@@ -6,7 +6,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, scaled_worst_result, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -146,9 +147,10 @@ def _bar_spec():
                    MaterialSpec('stiff', properties=_elastic(_BAR_E_OUTSIDE, 0.0, _BAR_DENSITY),
                                 selection=['outside'])],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings, features=features)],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_BAR_STEP,
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BAR_STEP,
                          pml_layers=_BAR_PML_CELLS)],
-        solver_defaults=cpu_defaults(), study=StudySpec(type='eigenfrequency', settings={'n_resonances': _BAR_MODES}))
+        solver_defaults=cpu_defaults(),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BAR_MODES}))
 
 
 def _check_bar(results):
@@ -222,10 +224,10 @@ def _wave_spec(axisymmetric, formulation):
         domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=points,
         materials=[MaterialSpec('strip', properties=_elastic(_WAVE_YOUNGS, 0.0, _WAVE_DENSITY), selection=['all'])],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings, features=features)],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_WAVE_STEP,
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_WAVE_STEP,
                          pml_layers=_WAVE_PML_CELLS)],
         solver_defaults=cpu_defaults(),
-        study=StudySpec(type='frequency_response',
+        study=StudySpec(type=FREQUENCY_RESPONSE_STUDY,
                         settings={'frequencies': [factor * _wave_target() for factor in _WAVE_FACTORS]}))
 
 
@@ -303,16 +305,16 @@ def _energy_specs():
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings={'out_of_plane': 'plane_stress'}, features=[
             FeatureSpec('left', 'roller', ['x_lo']), FeatureSpec('bottom', 'roller', ['y_lo']),
             FeatureSpec('pull', 'boundary_load', ['x_hi'], {'t_x': _TRACTION, 't_y': 0.0}), *probes])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_STATIC_H)],
-        solver_defaults=cpu_defaults(), study=StudySpec(type='stationary'))
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_STATIC_H)],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=STATIONARY_STUDY))
     modes = ModelSpec(
         title='Self-test: modal energy densities of the roller box on triangles',
         domain=DomainSpec(size_x=_BOX[0], size_y=_BOX[1]),
         materials=[MaterialSpec('box', properties={**_BOX_ORTHOTROPIC, 'rho': _BOX_DENSITY}, selection=['all'])],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, features=[
             FeatureSpec('rollers', 'roller', ['x_lo', 'x_hi', 'y_lo', 'y_hi']), FeatureSpec(_TABLE, 'resonance_table')])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_BOX_H)],
-        solver_defaults=cpu_defaults(), study=StudySpec(type='eigenfrequency', settings={'n_resonances': 2}))
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BOX_H)],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}))
     return {'static': static, 'modes': modes}
 
 

@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.backend import host_copy, to_host, write_host_into
-from ...core.constants import DTYPE
+from ...core.constants import DTYPE, TENSOR_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
@@ -257,7 +257,7 @@ class AcousticHarmonicBase(PhysicsSolver):
     material_schema = dict(ACOUSTIC_HARMONIC_SCHEMA)
     coordinate_grids = ('cartesian',)
     conformal_locator = None
-    grid_kind = 'triangles'
+    grid_kind = TRIANGLE_MESH
     dimensions = 2
     faces = FACES_2D
 
@@ -288,9 +288,9 @@ class AcousticHarmonicBase(PhysicsSolver):
     def prepare(self, domain) -> None:
         """Register rho / sound_speed, allocate the per-element state (clears boundaries, obstacles, sources, the
         background, probes and monitors); the system is built at finalize."""
-        if getattr(domain, 'grid_kind', 'tensor') != self.grid_kind:
+        if getattr(domain, 'grid_kind', TENSOR_MESH) != self.grid_kind:
             raise ValueError(f'{self._label()}: {type(self).__name__} needs a {self.grid_kind} mesh, got '
-                             f"{getattr(domain, 'grid_kind', 'tensor')}")
+                             f"{getattr(domain, 'grid_kind', TENSOR_MESH)}")
         self.domain = domain
         self.xp = domain.xp
         self.mesh = domain.mesh
@@ -1075,7 +1075,7 @@ class PressureAcousticsFEMPhysics(AcousticHarmonicBase):
     """pressure_acoustics on a fem.domain.TriangleDomain (module header): planar or axisymmetric (x = r), the PML on
     the mesh's layer ring (fem.pml.pml_ring), outer faces on their window edges (fem.diffusion.window_face_edges)."""
 
-    grid_kind = 'triangles'
+    grid_kind = TRIANGLE_MESH
     dimensions = 2
     faces = FACES_2D
 

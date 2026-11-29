@@ -7,8 +7,8 @@ import math
 
 import numpy as np
 
-from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B, N_A
-from ...model.schema import SelfTestCase
+from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B, N_A, TRIANGLE_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import last_value
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
@@ -72,9 +72,9 @@ def coax_spec(element_size) -> ModelSpec:
         physics=[PhysicsSpec('electrostatics', ELECTROSTATICS_TYPE_NAME, features=[
             FeatureSpec('inner_electrode', 'voltage', ['inner'], {'voltage': COAX_VOLTAGE}),
             FeatureSpec('outer_electrode', 'voltage', ['outer'], {'voltage': 0.0})])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=element_size)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element_size)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _coax_runs():
@@ -112,7 +112,7 @@ def _check_coax(results_by_name):
 def joule_strip_spec(two_mesh=False) -> ModelSpec:
     """Currents on a triangle mesh; heat on it too, or (two_mesh) on a uniform tensor mesh of STRIP_CELLS cells."""
     length, width = STRIP_LENGTH, STRIP_WIDTH
-    meshes = [MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=STRIP_ELEMENT)]
+    meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=STRIP_ELEMENT)]
     if two_mesh:
         meshes.append(MeshSpec(name='cells', mode='uniform', dx=STRIP_ELEMENT))
     return ModelSpec(
@@ -130,7 +130,7 @@ def joule_strip_spec(two_mesh=False) -> ModelSpec:
         couplings=[CouplingSpec('joule', 'currents_heat_joule', 'currents', 'heat')],
         meshes=meshes,
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _joule_runs():
@@ -185,9 +185,9 @@ def electrolyte_slit_spec() -> ModelSpec:
                                                          'valences': list(valences),
                                                          'temperature': SLIT_TEMPERATURE, 'model': 'linear'}),
             FeatureSpec('mid', 'potential_probe', ['midpoint'])])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=SLIT_ELEMENT)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=SLIT_ELEMENT)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('Q_ion', 'rho_ion', [], 'integral'),
                         DerivedValueSpec('debye_length', 'electrostatics_debye_length_ions', [], 'mean'),
                         DerivedValueSpec('ionic_strength', 'electrostatics_ionic_strength_ions', [], 'mean')])

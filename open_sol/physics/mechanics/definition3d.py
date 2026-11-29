@@ -8,7 +8,7 @@ from functools import partial
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import FACES_3D
+from ...core.constants import FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES,
                                      MemoryEstimate, combine, host_real_lu_bytes)
@@ -77,8 +77,7 @@ _AXES = ('x', 'y', 'z')
 _DISPLACEMENTS = ('u_x', 'u_y', 'u_z')   # load / held value names (follow_load / follow_held_values)
 _TRACTIONS = ('t_x', 't_y', 't_z')
 _BODY_FORCES = ('f_x', 'f_y', 'f_z')
-_TETRAHEDRA = 'tetrahedra'
-_GRIDS = ('tensor', _TETRAHEDRA)   # tetrahedra: solver_fem3d.SolidMechanicsFEMPhysics3D (create dispatches)
+_GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # tetrahedra: solver_fem3d.SolidMechanicsFEMPhysics3D (create dispatches)
 _INTERFACE_FEATURES = ('fixed', 'displacement', 'boundary_load')   # also on object interface faces (tetrahedra)
 # tetrahedra: SuperLU fill of the vector P1 / P2 stiffness (3 x 3 node blocks) over the 7-point 3D heuristic at equal
 # unknowns: fem.diffusion3d.FEM_FILL_FACTOR_3D x ~2.1 (9 block entries vs 3^(4/3)); nodal display outputs kept on the
@@ -326,7 +325,7 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
-    if ctx.domain.grid_kind == _TETRAHEDRA:   # the nodal display field evaluated at the point
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # the nodal display field evaluated at the point
         if len(selection.objects) != 1:
             raise ValueError(f"solid probe '{feature_spec.name}' needs exactly one point object, "
                              f'got {len(selection.objects)}')
@@ -643,7 +642,7 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
     with factorization superlu; a MUMPS / PARDISO factor keeps these limits, uncalibrated, named by its library; a cuDSS
     factor guards its own device memory)."""
     mesh = vctx.mesh
-    if mesh is None or getattr(mesh, 'kind', '') != _TETRAHEDRA:
+    if mesh is None or getattr(mesh, 'kind', '') != TETRAHEDRON_MESH:
         return []
     unknowns = _tetrahedra_unknowns(settings_values, mesh, vctx.spec)
     piezoelectric = bool(settings_values.get('piezoelectric'))
@@ -990,7 +989,7 @@ def _create_solid_3d(ctx, physics_spec, values):
     with the 'linear' sparse_direct runtime, the discretization order, target_frequency, piezoelectric, the periodic
     axes with their Bloch wavenumbers, stress_stiffening, the free-body allowance of the study it takes and the
     geometric nonlinearity settings."""
-    if ctx.domain.grid_kind == _TETRAHEDRA:
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:
         from .solver_fem3d import SolidMechanicsFEMPhysics3D   # lazy: the solver imports cupy
         runtimes = ctx.solvers(physics_spec.name)
         return SolidMechanicsFEMPhysics3D(ctx.domain, order=element_order(values), linear_solver=runtimes.get('linear'),
@@ -1175,7 +1174,7 @@ def _time_estimate(settings_values, mesh, context):
     timer then holds the solves, so its items join the rest of the study). A tetrahedron mesh: _tetrahedra_time_estimate.
     A background solid of StudySpec.solved_physics is priced as in a stationary study."""
     context = background_context(context, context.physics_spec)
-    if mesh.kind == _TETRAHEDRA:
+    if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_time_estimate(settings_values, mesh, context)
     precision = linear_solver_precision(context)
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
@@ -1643,7 +1642,7 @@ def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields3D plus the window ElasticSystem3D counted from its allocations (a tetrahedron mesh:
     _tetrahedra_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
     context = background_context(context, context.physics_spec)
-    if mesh.kind == _TETRAHEDRA:
+    if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_memory_estimate(settings_values, mesh, context)
     precision = linear_solver_precision(context)
     mixed = linear_solver_mixed(context)   # float64 system, float32 inner CG
@@ -1749,7 +1748,7 @@ def _eigen_host_items(context, dofs, rigid_motions=0, pml=False, basis_on_device
 
 def _support_memory(values, n_selected_cells, mesh):
     """Held dof mask kept per support feature for its reaction; build extra: one face mask and the union."""
-    if mesh.kind == _TETRAHEDRA:   # host (n_dofs, 3) masks on the full P2 map (an upper figure for P1)
+    if mesh.kind == TETRAHEDRON_MESH:   # host (n_dofs, 3) masks on the full P2 map (an upper figure for P1)
         return MemoryEstimate.from_items(host_items=(('held dof mask', 3 * BOOL_BYTES * (int(mesh.n_nodes)
                                                                                      + int(mesh.n_edges))),))
     _, nodes = _window_counts(mesh)
@@ -1759,7 +1758,7 @@ def _support_memory(values, n_selected_cells, mesh):
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind (no extra problems: validation and the run cover the rest)."""
-    if mesh_kind == _TETRAHEDRA:
+    if mesh_kind == TETRAHEDRON_MESH:
         order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
         return (f'Finite elements on tetrahedra ({order} elements), one direct factorisation per assembly. Vibration '
                 'modes are searched near the eigenfrequency target. Supports, loads and electrodes may also act on the '
@@ -1852,7 +1851,7 @@ SQUEEZE_FILM_FEATURE = FeatureType(
                  'face once). Complex modes (PML, loss, resistive loads): Re omega and m_eff = Re(u^H M u); Bloch cells '
                  'refuse it. Not evaluated in frequency_response.'),
     apply=_apply_squeeze_film, result=_squeeze_film_result, memory_estimate=_squeeze_film_memory,
-    grids=(_TETRAHEDRA,))
+    grids=(TETRAHEDRON_MESH,))
 
 
 def _resonance_table_feature():
@@ -1916,7 +1915,7 @@ MODE_SHAPES_FEATURE = FeatureType(
         'stress), in the displacement normalisation and phase. Size ~ r x n x 24 bytes for the displacement, 48 more '
         'per tensor. A GUI Compute adds one (default fields) for View in browser; headless runs (api.run, CLI) keep '
         "only the model's features."),
-    apply=_apply_mode_shapes, result=_mode_shapes_result, validate=_validate_mode_shapes, grids=(_TETRAHEDRA,),
+    apply=_apply_mode_shapes, result=_mode_shapes_result, validate=_validate_mode_shapes, grids=(TETRAHEDRON_MESH,),
     gui_run_studies=MODAL_STUDIES)
 
 
@@ -2041,27 +2040,28 @@ _FEATURES = (
                             'param, mid-height when unset), the nodal field on tetrahedra (strain / stress '
                             'node-averaged).',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_GRIDS),
-    frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y', 'u_z'), (_TETRAHEDRA,)),
+    frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y', 'u_z'), (TETRAHEDRON_MESH,)),
     _resonance_table_feature(),
     MODE_SHAPES_FEATURE,
     SQUEEZE_FILM_FEATURE,
-    thermoelastic_damping_feature((_TETRAHEDRA,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
+    thermoelastic_damping_feature((TETRAHEDRON_MESH,), 'tetrahedra only (a tensor mesh refuses it: matrix-free modes)'),
     FeatureType('electrode', 'Electrode', 'boundary_condition', 'boundary', params=_ELECTRODE_PARAMS,
                 result_kind='table',
                 summary='Puts an electrode on the selected faces of a piezoelectric solid: a fixed voltage, ground, or '
                         'an isolated electrode.',
                 description='Electrode on outer faces and domain objects (their interface and outer boundary faces): '
                             f'every node, edges and corners included. {_ELECTRODE_TEXT} {_ELECTRODE_RESULT_TEXT}',
-                apply=_apply_electrode, result=partial(electrode_result, charge_unit='C'), grids=(_TETRAHEDRA,)),
+                apply=_apply_electrode, result=partial(electrode_result, charge_unit='C'), grids=(TETRAHEDRON_MESH,)),
     FeatureType('electrode_domain', 'Electrode (domain)', 'domain_condition', 'domain', params=_ELECTRODE_PARAMS,
                 result_kind='table',
                 summary='Makes the selected domains (for example a drawn metal film) one electrode of a piezoelectric '
                         'solid.',
                 description='Electrode on every node of the selected elements (a meshed metal electrode: give it '
                             'stiffness and density for mass loading, or none). Rules and result as electrode.',
-                apply=_apply_electrode_domain, result=partial(electrode_result, charge_unit='C'), grids=(_TETRAHEDRA,)),
-    replace(ADMITTANCE_FEATURE, grids=(_TETRAHEDRA,)),
-    replace(OPTOMECHANICAL_COUPLING_FEATURE, grids=(_TETRAHEDRA,)),   # em_fdfd_bor optics (optomechanics_fem)
+                apply=_apply_electrode_domain, result=partial(electrode_result, charge_unit='C'),
+                grids=(TETRAHEDRON_MESH,)),
+    replace(ADMITTANCE_FEATURE, grids=(TETRAHEDRON_MESH,)),
+    replace(OPTOMECHANICAL_COUPLING_FEATURE, grids=(TETRAHEDRON_MESH,)),   # em_fdfd_bor optics (optomechanics_fem)
 )
 
 _FIELD_INFOS = tuple(SolidRenderer3D.field_infos.values())
@@ -2150,7 +2150,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     # block_eigen (opt-in, tensor meshes only by its grids): LOBPCG on the brick products and the multigrid3d V-cycle
     solver_roles={'linear': CG_ELASTIC_3D_LINEAR_ROLE,
                   'eigen': eigen_role(MODAL_STUDIES, mixed_factorization=True,
-                                      auto_factorizations={'tetrahedra': 'cudss'}, block_eigen=True)},
+                                      auto_factorizations={TETRAHEDRON_MESH: 'cudss'}, block_eigen=True)},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # tetrahedra: frequency_response.HarmonicSystem
     backends=('gpu', 'cpu'),   # cpu: numpy twins of the kernels3d RawKernels (Gauss points), numba product
     create=_create_solid_3d,

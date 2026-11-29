@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE
+from ...core.constants import DTYPE, TENSOR_MESH, TRIANGLE_MESH
 from ...fem.diffusion import ring_dof_locations
 from ...fem.dofs import lagrange_dofs
 from ...fem.mesher import MERGE_TOLERANCE
@@ -52,7 +52,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
 
     def prepare(self, domain) -> None:
         """Register the material arrays, allocate the per-element fields and the nodal system (features come later)."""
-        if getattr(domain, 'grid_kind', 'tensor') != 'triangles':
+        if getattr(domain, 'grid_kind', TENSOR_MESH) != TRIANGLE_MESH:
             raise ValueError(f"drift_diffusion '{self.name}': FEMDriftDiffusionPhysics needs a triangle mesh")
         self._check_first_prepare()
         self.domain = domain

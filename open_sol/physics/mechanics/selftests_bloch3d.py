@@ -8,8 +8,8 @@ from dataclasses import replace
 
 import numpy as np
 
-from ...core.constants import EPS0
-from ...model.schema import SelfTestCase
+from ...core.constants import EPS0, TETRAHEDRON_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, lithium_niobate_entry, scaled_worst_result, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
@@ -169,7 +169,7 @@ def _bulk_spec(run):
         count = _GAMMA_MODES
     return _solid_spec(f'Self-test: Bloch bulk bands on tetrahedra ({run})', _BULK_SIZE, [material],
                        [FeatureSpec(_TABLE, 'resonance_table')], cell=_BULK_CELL,
-                       study=StudySpec(type='eigenfrequency', settings={'n_resonances': count}), settings=settings)
+                       study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': count}), settings=settings)
 
 
 def _float32_constants(properties, names):
@@ -337,8 +337,8 @@ def solid_bloch_band_diagram_3d_spec():
         physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings=settings,
                              features=[FeatureSpec(_TABLE, 'resonance_table'),
                                        FeatureSpec(_SHAPES, 'mode_shapes')])],
-        meshes=[MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=62.5e-9, mesher='builtin')],
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _TEMPLATE_BANDS},
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=62.5e-9, mesher='builtin')],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _TEMPLATE_BANDS},
                         sweep=SweepSpec('k_fraction', list(_TEMPLATE_K_FRACTIONS))))
 
 

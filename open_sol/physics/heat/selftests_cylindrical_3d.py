@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import FACES_3D
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_edges, max_relative_error, with_exact_cg, worst_result
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
@@ -322,7 +322,7 @@ def _ring_spec():
             FeatureSpec('source', 'heat_source', ['core'], {'Q': MODEL_POWER})])],
         mesh=MeshSpec(mode='uniform', dx=RING_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('V_total', '1', [], 'integral'),
                         DerivedValueSpec('V_core', '1', ['core'], 'integral'),
                         DerivedValueSpec('r2_integral', 'x**2 + y**2', [], 'integral'),
@@ -348,7 +348,7 @@ def _layer_spec():
             FeatureSpec('source', 'heat_source', ['lower'], {'Q': MODEL_POWER})])],
         mesh=MeshSpec(mode='uniform', dx=LAYER_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('V_lower', '1', ['lower'], 'integral'),
                         DerivedValueSpec('T_probe', 'heat_T', [], 'at', point='probe')]),
         tolerance=MODEL_CG_TOLERANCE)

@@ -5,6 +5,7 @@ the template 'silicon_beam_thermoelastic_damping'; no physics imports."""
 import cmath
 import math
 
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
@@ -84,9 +85,9 @@ def _material(diffusivity, loss_factor=None):
 
 def _mesh(kind, cells_per_thickness):
     size = _THICKNESS / cells_per_thickness
-    if kind == 'tensor':
+    if kind == TENSOR_MESH:
         return MeshSpec(mode='uniform', dx=size)
-    return MeshSpec(kind=kind, mode='uniform', dx=size, **({'mesher': 'builtin'} if kind == 'tetrahedra' else {}))
+    return MeshSpec(kind=kind, mode='uniform', dx=size, **({'mesher': 'builtin'} if kind == TETRAHEDRON_MESH else {}))
 
 
 def _ted_feature():
@@ -134,7 +135,7 @@ def _beam_3d_spec():
                              features=[FeatureSpec('support', 'displacement', ['x_lo'], params={'u_z': 0.0}),
                                        FeatureSpec('mid_span', 'roller', ['x_hi']),
                                        FeatureSpec('width_mirror', 'roller', ['y_lo']), _ted_feature()])],
-        meshes=[MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=0.5 * _THICKNESS,
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=0.5 * _THICKNESS,
                          mesher='builtin')],
         study=StudySpec(type=_STUDY, settings={'n_resonances': 1}),
         solver_defaults=cpu_defaults())   # the TED evaluation is host SuperLU either way
@@ -200,9 +201,9 @@ def _add_combined(checks, run, row):
 
 
 def _tensor_specs():
-    specs = {f'beam_{name}': _beam_spec('tensor', 16, omega_tau, _LOSS_FACTOR if name == 'peak' else None)
+    specs = {f'beam_{name}': _beam_spec(TENSOR_MESH, 16, omega_tau, _LOSS_FACTOR if name == 'peak' else None)
              for name, omega_tau in _OMEGA_TAU.items()}
-    specs['plate'] = _plate_spec('tensor', 16)
+    specs['plate'] = _plate_spec(TENSOR_MESH, 16)
     return specs
 
 
@@ -221,7 +222,7 @@ def _check_tensor(results_by_name):
 
 
 def _triangle_specs():
-    return {'beam': _beam_spec('triangles', 4, 1.0, _LOSS_FACTOR), 'plate': _plate_spec('triangles', 4)}
+    return {'beam': _beam_spec(TRIANGLE_MESH, 4, 1.0, _LOSS_FACTOR), 'plate': _plate_spec(TRIANGLE_MESH, 4)}
 
 
 def _check_triangles(results_by_name):

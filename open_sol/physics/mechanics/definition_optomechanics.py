@@ -3,7 +3,7 @@ optomechanics study): params, validation, apply, result, templates and self-test
 templates by coupling/definitions_mechanics.py, per registered EM type). No cupy at module level."""
 import numpy as np
 
-from ...core.constants import FACES
+from ...core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...model.definition_helpers import evaluates_to, merged_materials
 from ...model.schema import FeatureType, Issue, Param, feature_path, subpixel_smoothing_physics
@@ -19,7 +19,6 @@ _MODES_TYPE = 'em_modes'
 _FDFD_HZ_TYPE = 'em_fdfd_hz'
 _BOR_TYPE = 'em_fdfd_bor'
 _SOLID_3D_TYPE = 'solid_mechanics_3d'   # = definition.SOLID_3D_TYPE_NAME
-_TRIANGLES, _TETRAHEDRA = 'triangles', 'tetrahedra'
 _BOR_WALL_TYPES = ('pec', 'pmc')        # em_fdfd_bor z faces that may be mirror planes
 
 _PARAMS = (
@@ -178,7 +177,7 @@ def _apply(ctx, solver, feature_spec, values, selection):
     meshes), the prescribed q . n, the 3D axis point and the m_eff factor 2^(model mirror planes) (em_fdfd_bor optics:
     the planar path counts the optics' own mirror faces)."""
     reference = ((values['reference_x'], values['reference_y']) if values['normalisation'] == 'point' else None)
-    tensor = getattr(ctx.domain, 'grid_kind', 'tensor') == 'tensor'
+    tensor = getattr(ctx.domain, 'grid_kind', TENSOR_MESH) == TENSOR_MESH
     coupling = OptomechanicalCoupling(feature_spec.name, values['optical_physics'], values['optical_mode'],
                                       values['length'], values['moving_boundary'], values['photoelastic'], reference,
                                       values['mechanical_quality_factor'], values['scattering'],
@@ -412,11 +411,11 @@ def _pairing_issues(vctx, physics_spec, values, optical, settings, path):
         optical_mesh = vctx.spec.mesh_of(optical).kind
     except KeyError:   # reported by the mesh checks
         optical_mesh = None
-    if optical_mesh not in (None, _TRIANGLES):
+    if optical_mesh not in (None, TRIANGLE_MESH):
         issues.append(Issue('error', path, f"em_fdfd_bor '{name}' runs on a {optical_mesh} mesh: the optomechanical "
                                            'overlap needs its finite-element resonance (a triangles mesh)'))
     if solid_3d:
-        if solid_mesh not in (None, _TETRAHEDRA):
+        if solid_mesh not in (None, TETRAHEDRON_MESH):
             issues.append(Issue('error', path, f'a {_SOLID_3D_TYPE} solid pairs with em_fdfd_bor optics on a tetrahedra '
                                                f'mesh only (this one: {solid_mesh})'))
         if values['normalisation'] == 'point':
@@ -426,7 +425,7 @@ def _pairing_issues(vctx, physics_spec, values, optical, settings, path):
         if not axisymmetric:
             issues.append(Issue('error', path, f"em_fdfd_bor optics need the solid '{physics_spec.name}' axisymmetric "
                                                '(geometry axisymmetric): the drawing is the (r, z) half plane'))
-        if solid_mesh not in (None, _TRIANGLES):
+        if solid_mesh not in (None, TRIANGLE_MESH):
             issues.append(Issue('error', path, f"with em_fdfd_bor optics the solid '{physics_spec.name}' runs on a "
                                                f'triangles mesh (this one: {solid_mesh})'))
     planes = mirror_faces(vctx.spec)
@@ -527,7 +526,7 @@ OPTOMECHANICAL_COUPLING_FEATURE = FeatureType(
     summary="Computes how strongly each vibration mode shifts the frequency of a light mode (vacuum coupling rate "
             "g0) in an 'Optomechanics' study.",
     apply=_apply, result=_result, validate=_validate,
-    grids=('tensor', _TRIANGLES, _TETRAHEDRA))   # finite-element solids: em_fdfd_bor optics (optomechanics_fem)
+    grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH))   # element solids: em_fdfd_bor optics (optomechanics_fem)
 
 
 def register_optomechanics_templates(registry, em_types):

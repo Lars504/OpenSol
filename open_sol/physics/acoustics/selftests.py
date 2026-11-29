@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import solver_role
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverSpec, StudySpec)
@@ -163,7 +163,7 @@ def _strip_spec(title, cell, length, materials, geometry, features, duration, ax
         physics=[PhysicsSpec(PHYSICS_NAME, ELASTIC_TYPE_NAME, settings=dict(STRIP_SETTINGS[axis]),
                              features=list(features))],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='time_dependent', settings={'duration': duration}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
 
 
 def _sheet(name, position, cell, axis='x'):
@@ -262,7 +262,7 @@ def _plate_runs():
                                                    {'component': 'vx', 'frequency_min': PLATE_BAND[0],
                                                     'frequency_max': PLATE_BAND[1]})])],
         mesh=MeshSpec(mode='uniform', dx=PLATE_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': PLATE_DURATION}))}
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': PLATE_DURATION}))}
 
 
 def _cylinder_runs():
@@ -289,7 +289,7 @@ def _cylinder_runs():
                              'direction': direction}),
                 *monitors])],
             mesh=MeshSpec(mode='uniform', dx=CYLINDER_CELL),
-            study=StudySpec(type='time_dependent', settings={'duration': CYLINDER_DURATION}))
+            study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': CYLINDER_DURATION}))
     return runs
 
 
@@ -313,7 +313,7 @@ def _hoop_runs():
                                        FeatureSpec('pressure_probe', 'field_probe', ['probe_point'],
                                                    {'component': 'pressure'})])],
         mesh=MeshSpec(mode='uniform', dx=CYLINDER_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': HOOP_DURATION},
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': HOOP_DURATION},
                         stored_fields=[f'{PHYSICS_NAME}.stt']))}
 
 
@@ -353,7 +353,7 @@ def _monoclinic_runs():
                                                        {'component': ring_component, 'frequency_min': RING_BAND[0],
                                                         'frequency_max': RING_BAND[1]})])],
             mesh=MeshSpec(mode='uniform', dx=RING_CELL),
-            study=StudySpec(type='time_dependent', settings={'duration': RING_DURATION}))
+            study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': RING_DURATION}))
         runs[f'{axis}_launch'] = _strip_spec(
             f'Self-test: monoclinic cross-polarised plane waves along {axis}', LAUNCH_CELL, LAUNCH_LENGTH, material,
             [_sheet('sheet', (LAUNCH_SHEET_CELL + 0.5) * LAUNCH_CELL, LAUNCH_CELL, axis),
@@ -390,7 +390,7 @@ def photoacoustic_disc_spec():
                         {'power_density': 1e12, 'pulse_width': 1e-7}),
             FeatureSpec('hydrophone', 'field_probe', ['hydrophone_point'], {'component': 'pressure'})])],
         mesh=MeshSpec(mode='uniform', dx=2e-5),
-        study=StudySpec(type='time_dependent', settings={'duration': 4e-6, 'output_interval': 5e-7}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 4e-6, 'output_interval': 5e-7}))
 
 
 # ---- checks (CPU, on Results-like objects) ----

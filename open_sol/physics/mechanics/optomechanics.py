@@ -41,7 +41,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, HBAR
+from ...core.constants import C0, EPS0, HBAR, TENSOR_MESH
 
 NORMALISATIONS = ('max', 'point')
 BOR_POLARIZATION = 'bor'   # = physics/em solvers.fdfd_bor.BOR_POLARIZATION: em_fdfd_bor optics (optomechanics_fem)
@@ -591,7 +591,7 @@ class OptomechanicalCoupling:
         self.table = self.integrands = None
         data = solid.modal_overlap_data()
         if (getattr(optical, 'polarization', None) == BOR_POLARIZATION
-                or data.get('kind', 'tensor') != 'tensor'):
+                or data.get('kind', TENSOR_MESH) != TENSOR_MESH):
             from .optomechanics_fem import axisymmetric_coupling_table
             self.table = axisymmetric_coupling_table(self, optical, solid, data)
             return self.table

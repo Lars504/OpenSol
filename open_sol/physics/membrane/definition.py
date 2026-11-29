@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import FACES
+from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import harmonic_probe_result, phasor_series
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, MemoryEstimate,
@@ -47,7 +47,7 @@ from .solver_common import DISCRETIZATIONS, ResonanceTableMonitor
 from .squeeze_film import MEMBRANE_VENT_CHOICES
 
 MEMBRANE_TYPE_NAME = 'membrane'   # = selftests._MEMBRANE_TYPE (selftests never import this)
-_GRIDS = ('tensor', 'triangles')   # tensor = 1D models only (validation refuses a 2D tensor mesh)
+_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # tensor = 1D models only (validation refuses a 2D tensor mesh)
 DEFAULT_PML_CELLS = 8
 _PML_FACE_SETTINGS = tuple(f'pml_{face}' for face in FACES)
 # 'linear' role (the driven solve of a frequency_response study): sparse_direct, the cuDSS back ends (gpu backend,
@@ -58,7 +58,7 @@ _PML_FACE_SETTINGS = tuple(f'pml_{face}' for face in FACES)
 # nodes there; 'auto' stays SuperLU on a line)
 MEMBRANE_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=(FREQUENCY_RESPONSE_STUDY,),
                                   precisions=('double',), setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
-                                  auto_back_ends={'triangles': 'cudss_mixed'})
+                                  auto_back_ends={TRIANGLE_MESH: 'cudss_mixed'})
 
 
 # ---- settings ----
@@ -264,7 +264,7 @@ def _apply_clamped(ctx, solver, feature_spec, values, selection):
     for face in selection.outer_faces:
         solver.clamp_face(face)
     if selection.objects:
-        if ctx.domain.grid_kind != 'triangles':
+        if ctx.domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f"clamped '{feature_spec.name}': a 1D membrane is clamped at its ends x_lo / x_hi only")
         solver.clamp_edges(ctx.boundary_edges(selection.objects))
     return None
@@ -275,7 +275,7 @@ def _apply_simply_supported(ctx, solver, feature_spec, values, selection):
     for face in selection.outer_faces:
         solver.support_face(face)
     if selection.objects:
-        if ctx.domain.grid_kind != 'triangles':
+        if ctx.domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f"{feature_spec.type} '{feature_spec.name}': a 1D membrane is held at its ends x_lo / "
                              'x_hi only')
         solver.support_edges(ctx.boundary_edges(selection.objects))
@@ -285,7 +285,7 @@ def _apply_simply_supported(ctx, solver, feature_spec, values, selection):
 def _apply_antisymmetry(ctx, solver, feature_spec, values, selection):
     """The odd mirror: the simply_supported hold; on triangles its faces also vent a squeeze film (odd pressure)."""
     _apply_simply_supported(ctx, solver, feature_spec, values, selection)
-    if ctx.domain.grid_kind == 'triangles':
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         solver.mark_odd_mirror_faces(selection.outer_faces)
     return None
 
@@ -293,7 +293,7 @@ def _apply_antisymmetry(ctx, solver, feature_spec, values, selection):
 def _apply_squeeze_film(ctx, solver, feature_spec, values, selection):
     """squeeze_film.MembraneSqueezeFilm on the selected domains, registered with the triangle solver (evaluated per
     resonance after each eigen solve)."""
-    if ctx.domain.grid_kind != 'triangles':
+    if ctx.domain.grid_kind != TRIANGLE_MESH:
         raise ValueError(f"squeeze_film_damping '{feature_spec.name}': triangle meshes only")
     from .squeeze_film import MembraneSqueezeFilm
     ambient = values['ambient_pressure']
@@ -312,7 +312,7 @@ def _apply_symmetry(ctx, solver, feature_spec, values, selection):
     for face in selection.outer_faces:
         solver.symmetry_face(face)
     if selection.objects:
-        if ctx.domain.grid_kind != 'triangles':
+        if ctx.domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f"symmetry '{feature_spec.name}': a 1D membrane has mirror planes at its ends x_lo / x_hi "
                              'only')
         solver.symmetry_edges(ctx.boundary_edges(selection.objects))
@@ -321,7 +321,7 @@ def _apply_symmetry(ctx, solver, feature_spec, values, selection):
 
 def _apply_port(ctx, solver, feature_spec, values, selection):
     faces = list(selection.outer_faces)
-    if ctx.domain.grid_kind != 'triangles' or len(faces) != 1 or selection.objects:
+    if ctx.domain.grid_kind != TRIANGLE_MESH or len(faces) != 1 or selection.objects:
         raise ValueError(f"port '{feature_spec.name}': one outer face of a triangle mesh")
     return solver.add_port(feature_spec.name, faces[0], values['mode_count'], values['incident_mode'],
                            values['amplitude'], values['phase'], values['tension_tolerance'],
@@ -379,7 +379,7 @@ def _averaged_points(name, positions, values) -> np.ndarray:
 
 
 def _apply_mode_projection(ctx, solver, feature_spec, values, selection):
-    if ctx.domain.grid_kind != 'triangles':
+    if ctx.domain.grid_kind != TRIANGLE_MESH:
         raise ValueError(f"mode_projection '{feature_spec.name}': triangle meshes only")
     x0, y0, x1, y1 = ctx.domain.mesh.window
     axis = _AXES.index(values['guide_axis'])
@@ -472,7 +472,7 @@ def _apply_line_force(ctx, solver, feature_spec, values, selection):
     for face in selection.outer_faces:
         solver.add_face_force(face, force)
     if selection.objects:
-        if ctx.domain.grid_kind != 'triangles':
+        if ctx.domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f"line_force '{feature_spec.name}': a 1D membrane takes end forces on x_lo / x_hi only")
         solver.add_edge_force(ctx.boundary_edges(selection.objects), force)
     return None
@@ -489,7 +489,7 @@ def _apply_probe(ctx, solver, feature_spec, values, selection):
         raise ValueError(f"field_probe '{feature_spec.name}' needs exactly one point object, got "
                          f'{len(selection.objects)}')
     name = selection.objects[0]
-    if ctx.domain.grid_kind == 'triangles':
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         return solver.add_probe_node(feature_spec.name, ctx.point_node(name))
     return solver.add_probe_at(feature_spec.name, ctx.point(name)[0])
 
@@ -880,7 +880,7 @@ def _solver_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
                                      "operator on the host; use Automatic or back_end 'auto' / 'scipy_splu' (cuDSS, "
                                      'MUMPS and PARDISO serve triangle meshes)')]
     mesh = vctx.mesh
-    if mesh is None or mesh.kind != 'triangles':
+    if mesh is None or mesh.kind != TRIANGLE_MESH:
         return []
     if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
         if cudss_linear:
@@ -1029,7 +1029,7 @@ def _create(ctx, physics_spec, values):
     runtimes = ctx.solvers(physics_spec.name)
     common = {'linear_solver': runtimes.get('linear'), 'eigen_solver': runtimes.get('eigen'),
               'target_frequency': values['target_frequency'], 'discretization': values[DISCRETIZATION_SETTING]}
-    if ctx.domain.grid_kind == 'triangles':
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         from .solver_fem import MembraneFEMPhysics
         return MembraneFEMPhysics(ctx.domain, pml_faces=_pml_faces(values), pml_reflection=values['pml_reflection'],
                                   pml_frequency=values['pml_frequency'],
@@ -1096,7 +1096,7 @@ def _discretisation(settings_values, mesh, context):
     """(unknowns, elements, stored entries, host complex factor bytes, triangles) of the membrane on its mesh."""
     order = element_order(settings_values)
     plate = _plate(context)
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
         entries = lagrange_entries_per_dof(mesh, order) * dofs * (BENDING_ENTRY_FACTOR if plate else 1.0)
         entries += (PORT_ENTRIES_PER_NODE * (PLATE_PORT_ENTRY_FACTOR if plate else 1.0) * int(mesh.n_nodes)
@@ -1244,7 +1244,7 @@ def _build_items(settings_values, mesh, context, nnz) -> tuple:
     seconds = ('solvers', context.name, 'counters', 'assembly_seconds')
     assemblies = ('solvers', context.name, 'counters', 'assemblies')
     order, plate = element_order(settings_values), _plate(context)
-    if mesh.kind != 'triangles':
+    if mesh.kind != TRIANGLE_MESH:
         local = 4 if plate else order + 1
         coo_entries = 2 * local * local * float(window_cell_count(mesh))   # tension stiffness, mass
         return (te.TimeItem('membrane element assembly', 'assembly', 1.0, 'exact',
@@ -1342,7 +1342,7 @@ def _time_estimate(settings_values, mesh, context):
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind and, on rectangular cells of a 2D model, the refusal."""
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
-    if mesh_kind == 'triangles':
+    if mesh_kind == TRIANGLE_MESH:
         return (f'Finite elements on triangles ({order} elements) for the complex out-of-plane displacement: one direct '
                 'factorisation per frequency on the host (or on the GPU with a cuDSS linear solver, for large '
                 'meshes), resonances by a shift-invert eigen solve. Curved outlines are '
@@ -1380,7 +1380,7 @@ def _film_unknowns(mesh, n_selected_elements=None) -> int:
 def _squeeze_film_time(settings_values, mesh, context):
     """Eigenfrequency study with enabled squeeze films on triangles: per film one set-up and factor (incompressible:
     reused for every mode), per film and resonance a complex SuperLU factor + solve (bounded); None without films."""
-    films = _feature_count(context, _SQUEEZE_FILM) if mesh.kind == 'triangles' else 0
+    films = _feature_count(context, _SQUEEZE_FILM) if mesh.kind == TRIANGLE_MESH else 0
     if not films:
         return None
     unknowns = float(_film_unknowns(mesh))
@@ -1555,14 +1555,14 @@ _FEATURES = (
                             'it into two clamped strips. Validation warns for a line end on a periodic side (unless '
                             'the line spans the period: its image must be held too) and for a line reaching beyond '
                             'the window.',
-                apply=_apply_clamped, validate=_validate_line_hold, grids=('triangles',)),
+                apply=_apply_clamped, validate=_validate_line_hold, grids=(TRIANGLE_MESH,)),
     FeatureType('simply_supported_line', 'Simply supported line', 'boundary_condition', 'line',
                 object_kinds=('line',),
                 summary='Holds the membrane in place along drawn lines inside it but lets a plate rotate about them.',
                 description='w = 0 on the selected line objects (as clamped_line), the slope free: with a '
                             'bending_stiffness it stays continuous across the line (a line support of a continuous '
                             'plate). Without bending_stiffness the same as clamped_line.',
-                apply=_apply_simply_supported, validate=_validate_line_hold, grids=('triangles',)),
+                apply=_apply_simply_supported, validate=_validate_line_hold, grids=(TRIANGLE_MESH,)),
     FeatureType('simply_supported', 'Simply supported', 'boundary_condition', 'boundary',
                 summary='Holds the edge in place but lets it tilt: the selected edges do not move, a plate may rotate '
                         'about them.',
@@ -1646,7 +1646,7 @@ _FEATURES = (
                              'drawn part, not doubled (gamma_gas and q_gas are unchanged). Refused: Bloch cells, a '
                              'footprint reaching a PML ring (build error), 1D models.'),
                 apply=_apply_squeeze_film, result=_squeeze_film_result, validate=_validate_squeeze_film,
-                memory_estimate=_squeeze_film_memory, grids=('triangles',)),
+                memory_estimate=_squeeze_film_memory, grids=(TRIANGLE_MESH,)),
     FeatureType('port', 'Port', 'boundary_condition', 'boundary', params=_PORT_PARAMS, max_entities=1,
                 allow_interior=False, result_kind='xy',
                 summary='Ends a straight clamped guide at an outer face as if it continued forever, and can send a '
@@ -1686,7 +1686,7 @@ _FEATURES = (
                             'plate_walls (None for a film port); sector_modes / sector_signs None (a plate port on a '
                             'guide ending on a mirror face is refused under parity_sectors); mirror walls still double '
                             'the powers.',
-                apply=_apply_port, result=_port_feature_result, validate=_validate_port, grids=('triangles',)),
+                apply=_apply_port, result=_port_feature_result, validate=_validate_port, grids=(TRIANGLE_MESH,)),
     FeatureType('mode_projection', 'Mode projection', 'monitor', None, params=_PROJECTION_PARAMS, result_kind='xy',
                 summary='Splits the vibration of a straight guide into its guide modes along the guide, for the '
                         'shown solution and, in a frequency response, for every frequency.',
@@ -1710,7 +1710,7 @@ _FEATURES = (
                             'the port. Refused with bending_stiffness (plate guide modes are numeric: use ports or '
                             'field probes).',
                 apply=_apply_mode_projection, result=_mode_projection_result, validate=_validate_mode_projection,
-                grids=('triangles',)),
+                grids=(TRIANGLE_MESH,)),
 )
 
 _FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS.values())

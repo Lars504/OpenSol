@@ -3,7 +3,7 @@ with c16 / c26 and the stiffness reductions (CPU) and uniform-strain block runs 
 YZ lithium niobate crystal entry; exact in Q1); physics imports inside the checks."""
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (cell_centre, max_relative_error, scaled_worst_result, with_exact_cg,
                                        worst_result)
 from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
@@ -157,7 +157,7 @@ def _block_spec(run):
         materials=[MaterialSpec('crystal', properties=properties, dispersion=dispersion, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _SOLID_TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_BLOCK_CELL),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 _BLOCK_RUNS = ('plane_strain', 'plane_stress', 'thermal', 'crystal')

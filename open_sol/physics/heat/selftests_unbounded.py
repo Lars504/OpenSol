@@ -3,7 +3,7 @@ held far faces sit 1000 radii away on a few dozen geometrically growing cells, a
 forms; one CPU case (cpu backend, Automatic sparse_direct), registered by definition.register."""
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, RefinementSpec, SolverDefaultsSpec, StudySpec)
 
@@ -73,7 +73,7 @@ def _unbounded_runs():
         mesh=MeshSpec(mode='nonuniform', dx=2.0 * FINE_CELL, max_ratio=1.15, outer_dx=OUTER_CELL,
                       outer_ratio=OUTER_RATIO, refinements=[RefinementSpec('near_core', FINE_CELL, 0.0)]),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=derived)}
 
 

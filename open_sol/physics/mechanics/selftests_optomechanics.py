@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import MODE_ANALYSIS_STUDY, OPTOMECHANICS_STUDY, SelfTestCase
 from ...model.selftest_helpers import no_runs, with_exact_cg, worst_result
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -716,14 +716,14 @@ def _chain_spec(run):
         features.append(FeatureSpec('g0', 'optomechanical_coupling',
                                     params={'optical_physics': 'modes', 'optical_mode': 1, 'length': 1e-5,
                                             'moving_boundary': False}))
-        study = StudySpec(type='optomechanics', settings={'n_mechanical_modes': 1})
+        study = StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': 1})
     else:
         force = _chain_force() * (1.0 if run == 'plus' else -1.0)
         features.append(FeatureSpec('load', 'body_force', ['all'],
                                     {'f_x': 0.0, 'f_y': f'{force!r} * sin(pi * y / {size_y!r})'}))
         couplings.append(CouplingSpec('strain_optic', 'solid_em_strain_optic', 'solid', 'modes',
                                       params={'deformation': False}))
-        study = StudySpec(type='mode_analysis')
+        study = StudySpec(type=MODE_ANALYSIS_STUDY)
     spec = ModelSpec(
         title=f'Self-test: optomechanical strain-optic chain ({run})',
         domain=DomainSpec(size_x=size_x, size_y=size_y),
@@ -821,7 +821,7 @@ def silicon_ring_breathing_g0_spec():
                                                    params={'optical_physics': 'modes', 'optical_mode': 1,
                                                            'length': 2.0 * math.pi * _RING_RADIUS})])],
         mesh=MeshSpec(mode='uniform', dx=5e-9),
-        study=StudySpec(type='optomechanics', settings={'n_mechanical_modes': 6}))
+        study=StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': 6}))
 
 
 # ---- template: silicon_disk_wgm_g0 ----
@@ -859,4 +859,4 @@ def silicon_disk_wgm_g0_spec():
                                                    params={'optical_physics': 'em', 'optical_mode': 1,
                                                            'length': _DISK_THICKNESS})])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type='optomechanics', settings={'n_mechanical_modes': 6, 'n_optical_resonances': 4}))
+        study=StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': 6, 'n_optical_resonances': 4}))

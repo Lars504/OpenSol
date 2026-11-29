@@ -35,8 +35,8 @@ and docstrings; settings: their help texts.
 - The gpu store modes, strides and step graphs are covered only by the fluid_cpu_gpu parities (`selftests_backend.py`).
 
 ## Triangles / cuDSS: decision (nothing implemented)
-- LBM stays on the uniform tensor lattice (`grids = ('tensor',)`): no unstructured LBM (loses exact streaming, adds
-  numerical viscosity; Bouzidi already gives curved walls), no linear solve, so no cuDSS role. A steady flow on
+- LBM stays on the uniform tensor lattice (`grids = (TENSOR_MESH,)`): no unstructured LBM (loses exact streaming,
+  adds numerical viscosity; Bouzidi already gives curved walls), no linear solve, so no cuDSS role. A steady flow on
   triangles would be a separate float64 FEM path (Taylor-Hood P2 / P1, Picard or Newton, one LU per iteration on one
   pattern: cuDSS plan reuse), worth it only for a steady model whose march time or float32 bias the LBM cannot meet;
   transient flow stays LBM.

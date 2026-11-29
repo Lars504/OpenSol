@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import (SubChecks, cell_centre, cpu_defaults, float_list, horizontal_line, no_runs,
                                        norm_relative_error, random_complex, relative_error, scaled_worst_result)
@@ -104,8 +105,8 @@ def _comparison_specs():
         physics=[PhysicsSpec(_OPTICS, 'em_fdfd_ez', settings={'wavelength': _WAVELENGTH}, features=[beam],
                              mesh=_OPTICS_MESH),
                  _solid(_TENSOR_SOLID, _OPTICS_MESH), _solid(_TRIANGLE_SOLID, _TRIANGLE_MESH)],
-        meshes=[MeshSpec(name=_OPTICS_MESH, kind='tensor', mode='uniform', dx=_CELL),
-                MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='nonuniform', dx=_COARSE, max_ratio=_MAX_RATIO,
+        meshes=[MeshSpec(name=_OPTICS_MESH, kind=TENSOR_MESH, mode='uniform', dx=_CELL),
+                MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='nonuniform', dx=_COARSE, max_ratio=_MAX_RATIO,
                          refinements=[RefinementSpec('drive', _FINE), RefinementSpec('block', _BLOCK_SIZE)])],
         solver_defaults=cpu_defaults(),
         study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': _frequencies(*_FREQUENCIES)}))

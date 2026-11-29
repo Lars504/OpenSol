@@ -21,9 +21,12 @@ FACE_LABELS = dict(zip(FACES, ('Left edge', 'Right edge', 'Bottom edge', 'Top ed
 Z_FACES = ('z_lo', 'z_hi')
 FACES_3D = FACES + Z_FACES
 FACE_LABELS.update(zip(Z_FACES, ('Lower z face', 'Upper z face')))
-# element (finite element) mesh kinds: MeshSpec.kind and grid_kind of fem TriangleDomain / TetrahedronDomain (else
-# 'tensor'); code testing "not tensor" tests membership here, never == 'triangles'
-FREE_MESH_KINDS = ('triangles', 'tetrahedra')
+# mesh kinds (MeshSpec.kind, Domain.grid_kind): code names them by these constants, never by their strings
+TENSOR_MESH = 'tensor'             # rectilinear (graded) cell grid
+TRIANGLE_MESH = 'triangles'        # fem TriangleDomain
+TETRAHEDRON_MESH = 'tetrahedra'    # fem TetrahedronDomain (3D Cartesian only)
+# element (finite element) mesh kinds; code testing "not tensor" tests membership here, never == TRIANGLE_MESH
+FREE_MESH_KINDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 # physics setting names core reads from a PhysicsSpec (core.mirror); model.definition_helpers builds their Params
 GEOMETRY_SETTING = 'geometry'                 # 'planar' or AXISYMMETRIC (r, z)
 AXISYMMETRIC = 'axisymmetric'

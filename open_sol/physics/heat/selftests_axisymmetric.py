@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -56,7 +56,7 @@ def _tube_runs():
             FeatureSpec('wall', 'temperature', ['x_hi'], {'temperature': WALL_TEMPERATURE}),
             FeatureSpec('inner_flux', 'heat_flux', ['tube'], {'flux': TUBE_FLUX})])],
         mesh=MeshSpec(mode='uniform', dx=CELL_SIZE),
-        study=StudySpec(type='stationary')))}
+        study=StudySpec(type=STATIONARY_STUDY)))}
 
 
 def _tube_expected_rise(n_radial):
@@ -102,7 +102,7 @@ def _order_2_runs():
         physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, settings=dict(ORDER_2_SETTINGS), features=[
             FeatureSpec('edge_flux', 'heat_flux', ['x_hi'], {'flux': ORDER_2_FLUX})])],
         mesh=MeshSpec(mode='uniform', dx=CELL_SIZE),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_integral', f'{PHYSICS_NAME}_T', [], 'integral')]))}
 
 
