@@ -19,8 +19,8 @@ from .meshing import backend_memory, estimate_mesh, fitted_memory_estimate
 from .schema import memory_check_level, solver_backend
 from .session import live_snapshot_index, snapshot_solution_names
 from .solver_hooks import ErrorIndicatorSolver
-from .study import (LogEvent, StudyFailed, StudyStarted, _StageProgress, _failure_message, _fail_sweep_setup,
-                    _record_failure, _run_built, build_session, release_session, summed_runs)
+from .study import (LogEvent, _StageProgress, _build_and_run, _collect_baseline, _emit_study_failed,
+                    _failure_message, _fail_sweep_setup, _record_failure, release_session, summed_runs)
 
 # stop reasons of the convergence report ('converged' alone means converged)
 STOP_REASONS = ('converged', 'max_levels', 'max_cells', 'memory', 'no_refinement', 'not_finite', 'cancelled',
@@ -42,7 +42,8 @@ class _Setup:
 def run_adaptation(spec, registry, build, emit, control, service, on_session):
     """Build and run the study on the model's meshes, then on refined meshes until the target derived value converges
     (or max_levels / max_cells / the memory budget stops it) -> the last level's summary + 'convergence' (its session
-    stays live), or None after a failure of level 0 (StudyFailed emitted)."""
+    stays live), or None after a failure of level 0 (StudyFailed emitted as for a single run). One study._build_and_run
+    per level; the releases collect only objects made since the first (study._collect_baseline)."""
     try:
         setup = _setup(spec, registry)
     except Exception as exc:   # text only; reported through the build path with the node paths
@@ -51,65 +52,57 @@ def run_adaptation(spec, registry, build, emit, control, service, on_session):
     adaptation = setup.adaptation
     stages = _StageProgress(emit, [_stage_name(level) for level in range(adaptation.max_levels + 1)])
     level_spec, levels, kept_snapshots, estimates = spec, [], [], None
-    last_summary, last_spec, session, previous = None, spec, None, None
+    last_summary, last_spec, previous = None, spec, None   # previous: the last computed level's live session
     stop_reason, message, started = 'max_levels', '', False
     level_runs = []   # [(label, summary)] of every computed level (summed_runs)
-    for level in range(adaptation.max_levels + 1):
-        if level > 0:
-            if control.checkpoint_cancelled(service):
-                stop_reason, message = 'cancelled', f'cancelled before level {level}'
+
+    def first_estimates(built):   # level 0, before its run: after the build, which validated the spec
+        nonlocal estimates
+        estimates = {mesh_spec.name: estimate_mesh(level_spec, setup.parameters, registry, mesh_spec.name)
+                     for mesh_spec in level_spec.used_meshes()}
+        emit(LogEvent('info', f'mesh refinement level 0: {_cells_text(estimates, setup.meshes)}'))
+
+    with _collect_baseline(on_session):
+        for level in range(adaptation.max_levels + 1):
+            if level > 0:
+                if control.checkpoint_cancelled(service):
+                    stop_reason, message = 'cancelled', f'cancelled before level {level}'
+                    break
+                emit(LogEvent('info', f'mesh refinement level {level}: {_cells_text(estimates, setup.meshes)}'))
+            outcome = _build_and_run(level_spec, registry, build, emit, control, service, on_session,
+                                     previous=previous, started=started,
+                                     prepare=first_estimates if level == 0 else None,
+                                     run_emit=stages.stage_emit(_stage_name(level)),
+                                     label=f'level {level}: ' if level > 0 else '')
+            started, session, previous = outcome.started, outcome.session, None
+            if outcome.failure is not None:
+                if level == 0:   # the user's spec: fails the study like a single run (a non-OOM run keeps its session)
+                    _emit_study_failed(emit, outcome.failure, session)
+                    return None
+                if session is not None:   # a half-run level must not pose as the results
+                    release_session(on_session, session, emit)
+                stop_reason, message = 'failed', outcome.failure.message
                 break
-            emit(LogEvent('info', f'mesh refinement level {level}: {_cells_text(estimates, setup.meshes)}'))
-        level_emit = stages.stage_emit(_stage_name(level))
-        release_session(on_session, previous, emit if previous is not None else None)
-        previous = None
-        session, failure = build_session(level_spec, level_emit, on_session, build=build, registry=registry)
-        if failure is not None:
-            if level == 0:
-                emit(StudyFailed(f'build failed: {failure.message}', failure.traceback,
-                                 out_of_memory=failure.out_of_memory,
-                                 build_memory=failure.build_memory if failure.out_of_memory else None))
-                return None
-            stop_reason, message = 'failed', f'level {level}: build failed: {failure.message}'
-            break
-        if not started:
-            emit(StudyStarted())
-            started = True
-        if level == 0:   # a failing first run fails the study like a single run (run_study reports it)
-            estimates = {mesh_spec.name: estimate_mesh(level_spec, setup.parameters, registry, mesh_spec.name)
-                         for mesh_spec in level_spec.used_meshes()}   # after the build: it validated the spec
-            emit(LogEvent('info', f'mesh refinement level 0: {_cells_text(estimates, setup.meshes)}'))
-            summary = _run_built(session, level_spec, registry, level_emit, control, service)
-        else:
-            run_failure = None
-            try:
-                summary = _run_built(session, level_spec, registry, level_emit, control, service)
-            except Exception as exc:   # text only: the traceback holds the run's arrays
-                run_failure = _record_failure(exc)
-            if run_failure is not None:
-                release_session(on_session, session, emit)   # a half-run level must not pose as the results
-                session = None
-                stop_reason, message = 'failed', f'level {level}: {run_failure[0]}'
+            summary = outcome.summary
+            level_runs.append((f'level {level}', summary))
+            levels.append(_level_record(level, estimates, setup.meshes, summary, adaptation.target, levels, session))
+            last_summary, last_spec, previous = summary, level_spec, session
+            if summary['status'] == 'cancelled':
+                stop_reason, message = 'cancelled', f'level {level} was cancelled'
                 break
-        level_runs.append((f'level {level}', summary))
-        levels.append(_level_record(level, estimates, setup.meshes, summary, adaptation.target, levels, session))
-        last_summary, last_spec, previous = summary, level_spec, session
-        if summary['status'] == 'cancelled':
-            stop_reason, message = 'cancelled', f'level {level} was cancelled'
-            break
-        stop_reason, message = level_stop([record['value'] for record in levels], adaptation.tolerance, level,
-                                          adaptation.max_levels)
-        if stop_reason is None:
-            next_spec, next_estimates, stop_reason, message = _next_level(session, level_spec, setup, estimates,
-                                                                          registry, emit)
-        if stop_reason is not None:
-            break
-        if adaptation.keep_levels:
-            kept_snapshots += [replace(snapshot, label=f'level {level}' + (f': {snapshot.label}' if snapshot.label
-                                                                            else ''), live=False, solutions={})
-                               for snapshot in session.snapshots]   # solutions belong to that level's solvers
-        level_spec, estimates = next_spec, next_estimates
-    summary = dict(last_summary)   # level 0 ran: its failures returned or raised above
+            stop_reason, message = level_stop([record['value'] for record in levels], adaptation.tolerance, level,
+                                              adaptation.max_levels)
+            if stop_reason is None:
+                next_spec, next_estimates, stop_reason, message = _next_level(session, level_spec, setup, estimates,
+                                                                              registry, emit)
+            if stop_reason is not None:
+                break
+            if adaptation.keep_levels:
+                kept_snapshots += [replace(snapshot, label=f'level {level}' + (f': {snapshot.label}' if snapshot.label
+                                                                                else ''), live=False, solutions={})
+                                   for snapshot in session.snapshots]   # solutions belong to that level's solvers
+            level_spec, estimates = next_spec, next_estimates
+    summary = dict(last_summary)   # level 0 ran: its failures returned (or raised) above
     report = convergence_report(adaptation, setup, levels, stop_reason, message, last_spec)
     summary['convergence'] = report
     summary.update(summed_runs(level_runs))

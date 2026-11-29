@@ -11,8 +11,8 @@ from .analytic import split_key
 from .estimation import curve_model, fit_statistics, resolve_estimation, weighted_residuals
 from .expressions import evaluate_parameters
 from .meshing import element_meshes_kept
-from .study import (LogEvent, Progress, StudyFailed, StudyStarted, _clamped_fraction, _fail_sweep_setup,
-                    _parity_sectors_requested, _record_failure, _run_built, build_session, release_session,
+from .study import (LogEvent, Progress, StudyFailed, _build_and_run, _clamped_fraction, _collect_baseline,
+                    _emit_study_failed, _fail_sweep_setup, _parity_sectors_requested, _record_failure, release_session,
                     summed_runs)
 
 _STAGE = 'Parameter estimation'
@@ -27,7 +27,7 @@ class _Stop(Exception):
 
 
 class _FirstRunFailed(Exception):
-    """The first evaluation (the initial point) could not be computed: (message, traceback text, out_of_memory)."""
+    """The first evaluation (the initial point) could not be computed: record = its study._RunFailure."""
 
     def __init__(self, record):
         super().__init__(record[0])
@@ -37,7 +37,8 @@ class _FirstRunFailed(Exception):
 def run_estimation(spec, registry, build, emit, control, service, on_session):
     """Search the estimated parameters that fit the targets and curves (one build + study run per evaluation, element
     meshes reused while their key matches), then keep a run at the best point live -> its summary + 'estimation', or
-    None after a failure of the first evaluation (StudyFailed emitted)."""
+    None after a failure of the first evaluation (StudyFailed emitted). The releases collect only objects made since
+    the first (study._collect_baseline)."""
     try:
         resolved, errors, _ = resolve_estimation(spec, evaluate_parameters(spec.parameters))
         if errors:
@@ -46,7 +47,7 @@ def run_estimation(spec, registry, build, emit, control, service, on_session):
     except Exception as exc:   # text only; reported through the build path with the node paths
         _fail_sweep_setup(spec, registry, build, emit, on_session, _record_failure(exc), what='parameter estimation')
         return None
-    with element_meshes_kept():   # a geometry-free parameter then rebuilds without remeshing
+    with element_meshes_kept(), _collect_baseline(on_session):   # a geometry-free parameter rebuilds without remeshing
         return _Estimation(spec, resolved, sectors, registry, build, emit, control, service, on_session).run()
 
 
@@ -72,10 +73,9 @@ class _Estimation:
         stop_reason, message, jacobian_record = 'converged', '', None
         try:
             stop_reason, message, jacobian_record = self._search()
-        except _FirstRunFailed as failure:
-            text, failure_traceback, out_of_memory = failure.record
-            self.emit(StudyFailed(f'parameter estimation, evaluation 1 (the initial point): {text}', failure_traceback,
-                                  out_of_memory=out_of_memory, session_live=self.session is not None))
+        except _FirstRunFailed as failure:   # a failed run's session is closed; a failed misfit's stays live
+            _emit_study_failed(self.emit, failure.record, self.session,
+                               prefix='parameter estimation, evaluation 1 (the initial point): ')
             return None
         except _Stop as stop:
             stop_reason, message = stop.reason, str(stop)
@@ -154,7 +154,7 @@ class _Estimation:
         if failure is not None:
             if index == 1:
                 raise _FirstRunFailed(failure)
-            raise _Stop('failed', f'evaluation {index} failed: {failure[0]}')
+            raise _Stop('failed', f'evaluation {index} failed: {failure.message}')
         cost = 0.5 * float(residuals @ residuals)
         self._record(index, key, values, residuals, cost, summary)
         if not math.isfinite(cost):
@@ -195,8 +195,9 @@ class _Estimation:
         return weighted_residuals(self.resolved, summary['derived'], curve_models)
 
     def _run_point(self, values, key, point_emit):
-        """Build and run the study at parameter values, closing the previous session first -> (summary, None) with the
-        new session live, or (None, (message, traceback text, out_of_memory)) with no session left."""
+        """Build and run the study at parameter values (study._build_and_run; parity sectors: _run_sectors), closing
+        the previous session first -> (summary, None) with the new session live, or (None, study._RunFailure) with no
+        session left."""
         point_spec = self.spec.copy()
         for name, value in zip(self.resolved.names, values):
             point_spec.parameter(name).expression = repr(float(value))
@@ -206,31 +207,16 @@ class _Estimation:
             from .study_sectors import _merge_runs, _run_sectors   # it imports study's helpers, as this module
             outcome = _run_sectors(point_spec, self.registry, self.build, point_emit, self.control, self.service,
                                    self.on_session, previous, self.started)
-            self.started = outcome.started
-            if outcome.failure is not None:
-                message, failure_traceback, out_of_memory, _ = outcome.failure
-                if outcome.session is not None:
-                    release_session(self.on_session, outcome.session, self.emit)
-                return None, (message, failure_traceback, out_of_memory)
-            summary, session = _merge_runs(point_spec, outcome, point_emit), outcome.session
         else:
-            release_session(self.on_session, previous, self.emit if previous is not None else None)
-            session, failure = build_session(point_spec, point_emit, self.on_session, build=self.build,
-                                             registry=self.registry)
-            if failure is not None:
-                return None, (f'build failed: {failure.message}', failure.traceback, failure.out_of_memory)
-            if not self.started:
-                self.emit(StudyStarted())
-                self.started = True
-            run_failure = None
-            try:
-                summary = _run_built(session, point_spec, self.registry, point_emit, self.control, self.service)
-            except Exception as exc:   # text only: the traceback holds the run's arrays
-                run_failure = _record_failure(exc)
-            if run_failure is not None:
-                release_session(self.on_session, session, self.emit)
-                return None, run_failure
-        self.session, self.session_key, self.session_summary = session, key, summary
+            outcome = _build_and_run(point_spec, self.registry, self.build, self.emit, self.control, self.service,
+                                     self.on_session, previous=previous, started=self.started, run_emit=point_emit)
+        self.started = outcome.started
+        if outcome.failure is not None:
+            if outcome.session is not None:   # a non-OOM failed run's session
+                release_session(self.on_session, outcome.session, self.emit)
+            return None, outcome.failure
+        summary = _merge_runs(point_spec, outcome, point_emit) if self.sectors else outcome.summary
+        self.session, self.session_key, self.session_summary = outcome.session, key, summary
         return summary, None
 
     def _best_point_run(self):
@@ -242,7 +228,7 @@ class _Estimation:
         summary, failure = self._run_point(self.resolved.values_of(key), key,
                                            self._evaluation_emit(self.resolved.max_evaluations))
         if failure is not None:
-            raise RuntimeError(f'parameter estimation: the run at the best point failed: {failure[0]}')
+            raise RuntimeError(f'parameter estimation: the run at the best point failed: {failure.message}')
         self.runs.append(('best point', summary))
 
     def _evaluation_emit(self, index):

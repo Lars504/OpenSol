@@ -310,6 +310,12 @@ templates, describe. Current state, no changelog.
   a feature result a value cannot produce is left out with one warning per key (`_feature_results`), and a stationary
   loop that does not converge stays 'completed' (`fixed_point`, sweep table `converged`). Loops that stop on a cancel
   between items test `control.checkpoint_cancelled(service)`.
+- Study loops of several builds (sweep values, parity sectors, refinement levels, estimation points) build and run
+  each item through `study._build_and_run` (release, build, StudyStarted once, run; failures as `_RunFailure` text,
+  an OOM closes its session at once, a non-OOM failed run's stays live for the caller) inside one
+  `study._collect_baseline` per study (a full collect, then gc frozen: the per-item releases are COLLECT_WHEN_LIVE;
+  never nested); sweep tables (plain and sector sweeps) go through `study._SweepTable` (rows, `failed`, `builds`,
+  no-value StudyFailed, a failed last value's cleanup). A new loop or table column uses them, never a copy.
 - Stationary fixed point (`solve_stationary`, also the background step of frequency_domain / mode / eigen studies;
   rules in its docstring and the fixed-point param helps): with a loop-back coupling the loop never converges in
   sweep 1 (`_has_loop_back`: that sweep solved with slots from before the solve, so a stale fixed point showed a
@@ -369,7 +375,7 @@ templates, describe. Current state, no changelog.
   Nothing is reset between wavelengths (list order = scan direction); a harmonic solver needs a settable `omega`
   property (FDFD, BOR, EME).
 - Derived series (`_SnapshotRecorder(series_axis=)`: time_dependent, frequency_domain): summary `derived_series` lives
-  in summary.json, not results.npz; a sweep table keeps one per value. Every sweep loop (`_run_sweep`, study_sectors)
+  in summary.json, not results.npz; a sweep table keeps one per value. `_SweepTable.append` (every sweep loop)
   emits `SweepValueDone(..., sweep_table_copy(table))` after every value, also a failed one.
 - StudySpec.stored_fields [] (the default) stores every `session.available_fields()` entry in each snapshot
   (`_stored_field_keys`): a new renderer field must be readable after every study solve its `requires_study` allows,

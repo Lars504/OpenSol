@@ -11,9 +11,9 @@ from ..core.mirror import (MIRROR_SIGNS, combine_sector_fields, combine_sector_p
 from .analytic import derived_curve_result, derived_references, is_curve_source, result_value
 from .expressions import ExpressionError, compile_expression, evaluate_scalar, referenced_names
 from .session import Snapshot, earlier_derived_names, live_snapshot_index
-from .study import (LogEvent, StudyFailed, StudyStarted, SweepStep, SweepValueDone, _KeptSweepFields,
-                    _append_derived_row, _fail_sweep_setup, _feature_results, _record_failure, _run_built,
-                    build_session, release_session, summed_runs, sweep_table_copy, sweep_value_spec, sweep_values_of)
+from .study import (LogEvent, SweepStep, _RunFailure, _SweepTable, _build_and_run, _collect_baseline,
+                    _emit_study_failed, _fail_sweep_setup, _feature_results, _record_failure, summed_runs,
+                    sweep_value_spec, sweep_values_of)
 
 EIGEN_STUDIES = ('mode_analysis', 'eigenfrequency')   # numbered solutions merged sector by sector, nothing combined
 _COUNT_KEYS = ('n_modes', 'n_resonances')             # summary counts of the eigen studies (sum over the sectors)
@@ -25,37 +25,34 @@ _PHASE_PARITY_PREFIX = 'phase_'   # = core.mirror's FieldInfo.parity prefix of p
 @dataclass
 class _SectorRuns:
     """Outcome of the sector loop of one spec: runs [(label, sector spec, summary, feature results, snapshots)], the
-    session of the last built sector (live; a failed run's too) or None, status, failure (message, traceback,
-    out_of_memory, build_memory) or None, the number of sectors and whether StudyStarted was emitted."""
+    session of the last built sector (live; a non-OOM failed run's too) or None, status, failure (study._RunFailure)
+    or None, the number of sectors, whether StudyStarted was emitted and the builds made."""
     runs: list
     session: object
     status: str
-    failure: tuple | None
+    failure: _RunFailure | None
     n_sectors: int
     started: bool
+    builds: int
 
 
 def run_parity_sectors(spec, registry, build, emit, control, service, on_session):
     """Build and run every parity sector of `spec` (the model's own mirror signs last, so its session stays live;
     with a sweep per sweep value) -> the last sector's summary with merged snapshots, combined derived values and the
-    'parity_sectors' table (+ 'sweep'), or None after a failure (StudyFailed emitted)."""
+    'parity_sectors' table (+ 'sweep'), or None after a failure (StudyFailed emitted; a non-OOM failed run's session
+    stays live, as a single run's). The releases collect only objects made since the first (study._collect_baseline)."""
     try:
         ordered_sector_specs(spec)   # ValueError without a mirror face
         sweep = None if spec.study.sweep is None else sweep_values_of(spec)
     except Exception as exc:   # text only; reported through the build path with the node paths
         _fail_sweep_setup(spec, registry, build, emit, on_session, _record_failure(exc), what='parity sector')
         return None
-    if sweep is not None:
-        return _run_sector_sweep(spec, *sweep, registry, build, emit, control, service, on_session)
-    outcome = _run_sectors(spec, registry, build, emit, control, service, on_session, None, False)
-    if outcome.failure is not None:
-        message, failure_traceback, out_of_memory, build_memory = outcome.failure
-        if outcome.session is not None and out_of_memory:   # as run_study: an OOM closes the session that ran out
-            build_memory = getattr(outcome.session, 'build_memory', None)
-            release_session(on_session, outcome.session, emit)
-        emit(StudyFailed(message, failure_traceback, out_of_memory=out_of_memory,
-                         session_live=outcome.session is not None and not out_of_memory,
-                         build_memory=build_memory if out_of_memory else None))
+    with _collect_baseline(on_session):
+        if sweep is not None:
+            return _run_sector_sweep(spec, *sweep, registry, build, emit, control, service, on_session)
+        outcome = _run_sectors(spec, registry, build, emit, control, service, on_session, None, False)
+    if outcome.failure is not None:   # an OOM closed the session that ran out already (_build_and_run)
+        _emit_study_failed(emit, outcome.failure, outcome.session)
         return None
     summary = _merge_runs(spec, outcome, emit)
     summary['sweep'], summary['sweep_index'] = None, None
@@ -63,43 +60,32 @@ def run_parity_sectors(spec, registry, build, emit, control, service, on_session
 
 
 def _run_sectors(spec, registry, build, emit, control, service, on_session, previous_session, started):
-    """Build and run every ordered_sector_specs copy of spec, one session at a time (previous_session, a live session
-    of an earlier sweep value or None, is closed before the first build) -> _SectorRuns; a failed build or run stops."""
+    """Build and run every ordered_sector_specs copy of spec, one session at a time (study._build_and_run;
+    previous_session, a live session of an earlier sweep value or None, is closed before the first build) ->
+    _SectorRuns; a failed build or run stops."""
     sectors = ordered_sector_specs(spec)
-    runs, unavailable, status = [], set(), 'completed'
+    runs, unavailable, status, builds = [], set(), 'completed', 0
+    session = previous_session
+
+    def finish(run_session, summary):   # feature results of a sector run (none of a cancelled one)
+        return {} if summary['status'] == 'cancelled' else _feature_results(run_session, emit, unavailable)
+
     for index, (label, sector_spec) in enumerate(sectors):
         if index > 0 and control.checkpoint_cancelled(service):
             status = 'cancelled'
             break
-        release_session(on_session, previous_session, emit if previous_session is not None else None)
-        previous_session = None
         emit(LogEvent('info', f'parity sector {index + 1}/{len(sectors)}: {label}'))
-        session, failure = build_session(sector_spec, emit, on_session, build=build, registry=registry)
-        if failure is not None:
-            return _SectorRuns(runs, None, status, (f'parity sector {label}: build failed: {failure.message}',
-                                                    failure.traceback, failure.out_of_memory,
-                                                    failure.build_memory if failure.out_of_memory else None),
-                               len(sectors), started)
-        if not started:
-            emit(StudyStarted())
-            started = True
-        run_failure = None   # (message, traceback text, out_of_memory): the exception itself is not kept
-        try:
-            summary = _run_built(session, sector_spec, registry, emit, control, service)
-            cancelled = summary['status'] == 'cancelled'
-            results = {} if cancelled else _feature_results(session, emit, unavailable)
-        except Exception as exc:
-            run_failure = _record_failure(exc)
-        if run_failure is not None:
-            message, failure_traceback, out_of_memory = run_failure
-            return _SectorRuns(runs, session, status, (f'parity sector {label}: {message}', failure_traceback,
-                                                       out_of_memory, None), len(sectors), started)
-        runs.append((label, sector_spec, summary, results, list(session.snapshots)))
-        previous_session = session
-        if cancelled:
+        outcome = _build_and_run(sector_spec, registry, build, emit, control, service, on_session, previous=session,
+                                 started=started, finish=finish, label=f'parity sector {label}: ')
+        started, session = outcome.started, outcome.session
+        builds += 1
+        if outcome.failure is not None:
+            return _SectorRuns(runs, session, status, outcome.failure, len(sectors), started, builds)
+        runs.append((label, sector_spec, outcome.summary, outcome.extra, list(session.snapshots)))
+        if outcome.summary['status'] == 'cancelled':
             status = 'cancelled'
             break
-    return _SectorRuns(runs, previous_session, status, None, len(sectors), started)
+    return _SectorRuns(runs, session, status, None, len(sectors), started, builds)
 
 
 def _merge_runs(spec, outcome, emit) -> dict:
@@ -123,76 +109,33 @@ def _merge_runs(spec, outcome, emit) -> dict:
 
 
 def _run_sector_sweep(spec, parameter, sweep_values, registry, build, emit, control, service, on_session):
-    """Every sweep value's parity sectors (cold starts) -> the last computed value's merged summary + 'sweep' (derived =
-    the combined values, results = the last sector's, sector_derived = the per-sector values; failed values NaN / {}),
-    or None (StudyFailed) when no value was computed."""
-    derived_names = [derived.name for derived in spec.derived_values]
-    reference_names = [derived.name for derived in spec.derived_values if derived.reference is not None]
-    table = {'parameter': parameter, 'values': [], 'derived': {name: [] for name in derived_names},
-             'reference': {name: [] for name in reference_names}, 'error': {name: [] for name in reference_names},
-             'results': [], 'failed': [], 'converged': [], 'sector_derived': [], 'derived_series': []}
-    kept_fields = _KeptSweepFields(emit) if spec.study.sweep.keep_fields else None
-    if kept_fields is not None:
-        table['snapshots'] = []   # per value: its merged host Snapshots ([] for a failed value)
-    last_summary, last_index, previous_session, started, status = None, None, None, False, 'completed'
-    first_failure = None   # (message, traceback text, out_of_memory) of the first failed value
-    value_runs = []        # [(label, merged summary)] of every computed value (summed_runs)
+    """Every sweep value's parity sectors (cold starts) -> the last computed value's merged summary + 'sweep'
+    (study._SweepTable; derived = the combined values, results = the last sector's, sector_derived = the per-sector
+    values, builds = every sector build; failed values NaN / {}), or None (StudyFailed) when no value was computed."""
+    sweep = _SweepTable(spec, parameter, len(sweep_values), emit, columns=('sector_derived',))
+    session, started, status = None, False, 'completed'   # session: the last value's last sector's (or a failed one's)
     for index, value in enumerate(sweep_values):
         if index > 0 and control.checkpoint_cancelled(service):
             status = 'cancelled'
             break
         emit(SweepStep(index, len(sweep_values), parameter, value))
         value_spec = sweep_value_spec(spec, parameter, value)
-        outcome = _run_sectors(value_spec, registry, build, emit, control, service, on_session, previous_session,
-                               started)
-        started, previous_session = outcome.started, outcome.session
-        summary = None
-        if outcome.failure is not None:
-            message, failure_traceback, out_of_memory, _ = outcome.failure
-            first_failure = first_failure or (message, failure_traceback, out_of_memory)
-            emit(LogEvent('error', f'sweep {parameter} = {value:g}: {message}; its results are NaN'))
-            table['failed'].append({'index': index, 'value': value, 'message': message})
-            if outcome.session is not None:   # a failed run's session: closed now (an OOM frees the GPU)
-                release_session(on_session, outcome.session, emit)
-                previous_session = None
-        else:
-            summary = _merge_runs(value_spec, outcome, emit)
-            last_summary, last_index = summary, index
-            value_runs.append((f'{parameter} = {value:g}', summary))
-            if summary['status'] == 'cancelled':   # partial run: not a sweep point
-                status = 'cancelled'
-                break
-        sectors = None if summary is None else summary['parity_sectors']
-        derived = {} if summary is None else summary['derived']
-        fixed_point = None if summary is None else summary.get('fixed_point')
-        table['values'].append(value)
-        table['converged'].append(None if fixed_point is None else fixed_point['converged'])
-        _append_derived_row(table, derived_names, reference_names, spec, value_spec, derived)
-        table['results'].append({} if not sectors or not sectors['results'] else dict(sectors['results'][-1]))
-        table['sector_derived'].append({} if sectors is None else {name: list(values)
-                                                                   for name, values in sectors['derived'].items()})
-        table['derived_series'].append(None)   # sector runs: no combined derived series
-        if kept_fields is not None:
-            table['snapshots'].append([] if summary is None else kept_fields.take(outcome.session.snapshots))
-        emit(SweepValueDone(index, len(sweep_values), parameter, value, sweep_table_copy(table)))
-    if last_summary is None:
-        if status == 'cancelled':
-            emit(StudyFailed('the sweep was cancelled before any value was computed', '',
-                             session_live=previous_session is not None))
-        else:
-            message, failure_traceback, out_of_memory = first_failure
-            emit(StudyFailed(f"no value of the sweep over '{parameter}' could be computed; first error: {message}",
-                             failure_traceback, out_of_memory=out_of_memory))
-        return None
-    if previous_session is None:   # the last value failed: last_summary's snapshots went with its session
-        last_summary['snapshot_times'] = []
-        last_summary['snapshot_labels'] = []
-        last_summary['live_snapshot'] = None
-        last_summary['snapshot_solutions'] = []
-    last_summary.update(summed_runs(value_runs))
-    last_summary['status'] = status
-    last_summary['sweep'], last_summary['sweep_index'] = table, last_index
-    return last_summary
+        outcome = _run_sectors(value_spec, registry, build, emit, control, service, on_session, session, started)
+        started, session = outcome.started, outcome.session
+        sweep.table['builds'] += outcome.builds
+        if outcome.failure is not None:   # a non-OOM failed run's session stays open until the next value's build
+            sweep.fail(index, value, outcome.failure)
+            sweep.append(index, value, value_spec, sector_derived={})
+            continue
+        summary = _merge_runs(value_spec, outcome, emit)
+        if sweep.computed(index, value, summary):   # cancelled: a partial run, not a sweep point
+            status = 'cancelled'
+            break
+        sectors = summary['parity_sectors']
+        sweep.append(index, value, value_spec, summary,
+                     {} if not sectors['results'] else dict(sectors['results'][-1]), session,
+                     sector_derived={name: list(values) for name, values in sectors['derived'].items()})
+    return sweep.finish(status, session, on_session)
 
 
 def ordered_sector_specs(spec) -> list:
