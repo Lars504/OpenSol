@@ -36,7 +36,7 @@ from ...fem.mesh import FACE_BITS
 from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.sampling import locator
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
-from ...solvers.sparse_direct import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from .boundaries import BCType
 from .eigenfrequency import solve_resonances
 from .fem_modes import _LOCAL_NODES, PERIODIC_TEXT, host_solver_label, pml_ring

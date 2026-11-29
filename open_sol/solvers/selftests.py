@@ -449,7 +449,8 @@ def _cudss_role_checks(failed):
     cudss_mixed: opt_in_settings), misfit the cpu backend only and have no host size rule."""
     from ..model.schema import get_registry
     from .roles import solver_misfit
-    from .sparse_direct import CUDSS_BACK_ENDS, backend_misfit, size_issue
+    from .direct_estimates import size_issue
+    from .sparse_direct import CUDSS_BACK_ENDS, backend_misfit
     registry = get_registry()
     sparse_type = registry.solver_type('sparse_direct')
     every = tuple(CUDSS_BACK_ENDS)
@@ -478,7 +479,7 @@ def _cudss_recipe_checks(failed):
     values (factorisations - 1; none mixed or from the host route) and, in 3D, uploads no values from device values."""
     from dataclasses import dataclass
     from ..core import time_estimate as te
-    from .sparse_direct import CUDSS_KEPT_ORDERING_PLAN_FRACTION, _cudss_time_items
+    from .direct_estimates import CUDSS_KEPT_ORDERING_PLAN_FRACTION, _cudss_time_items
 
     @dataclass(frozen=True)
     class _KeptOrderingWork(te.SolverWork):
@@ -534,7 +535,8 @@ def _check_sparse_direct_cudss(results_by_name):
     import scipy.sparse.linalg
     from ..core.backend import to_host
     from .cudss_factor import cudss_available
-    from .sparse_direct import CUDSS_BACK_ENDS, DiffusionDirectSolver, SparseDirectSolver
+    from .diffusion_direct import DiffusionDirectSolver
+    from .sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
     failed, errors, details = [], {}, {}
     _cudss_role_checks(failed)
     if not cudss_available():
@@ -691,7 +693,8 @@ def _auto_fallback_checks(spd, rhs, failed, errors, details):
     import warnings
     import scipy.sparse.linalg
     from .cudss_factor import CudssAccuracyError, CudssFactorization
-    from .sparse_direct import DevicePencil, DiffusionDirectSolver, Factorization, SparseDirectSolver
+    from .diffusion_direct import DiffusionDirectSolver
+    from .sparse_direct import DevicePencil, Factorization, SparseDirectSolver
     reference = scipy.sparse.linalg.spsolve(spd.tocsc(), rhs)
     canonical = spd.tocsr(copy=True)
     canonical.sum_duplicates()
@@ -1594,7 +1597,8 @@ def _host_direct_role_checks(failed):
     from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_DOUBLE_BACK_ENDS, host_direct_available,
                               missing_text)
     from .roles import solver_misfit
-    from .sparse_direct import LINEAR_SOLVER_CHOICES, backend_misfit, resolve_back_end, size_issue
+    from .direct_estimates import size_issue
+    from .sparse_direct import LINEAR_SOLVER_CHOICES, backend_misfit, resolve_back_end
     registry = get_registry()
     sparse_type, eigen_type = registry.solver_type('sparse_direct'), registry.solver_type('arpack_shift_invert')
     every, double = tuple(HOST_DIRECT_BACK_ENDS), tuple(HOST_DIRECT_DOUBLE_BACK_ENDS)
@@ -1671,7 +1675,8 @@ def _host_direct_spd_checks(back_end, spd, changed, rhs, failed, errors, details
     value-only changes on the kept analysis (one analysis; two after a one-thread PARDISO solve: the thread rule),
     inertia (n, 0), solves against spsolve, release."""
     import scipy.sparse.linalg
-    from .sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+    from .diffusion_direct import DiffusionDirectSolver
+    from .sparse_direct import SparseDirectSolver
     runtime = SparseDirectSolver(back_end=back_end, backend='cpu')
     direct = DiffusionDirectSolver(runtime)
     serial_first = False
@@ -1958,7 +1963,8 @@ def _host_direct_gpu_checks(back_end, general, spd, complex_rhs, real_rhs, faile
     DiffusionDirectSolver on a cupyx SPD operator, against spsolve."""
     import scipy.sparse.linalg
     from ..core.backend import to_host
-    from .sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+    from .diffusion_direct import DiffusionDirectSolver
+    from .sparse_direct import SparseDirectSolver
     nx, ny = _GRID
     runtime = SparseDirectSolver(back_end=back_end, backend='gpu')
     factor = runtime.factorize(_device_matrix('gpu', general), nx, ny, False, False)

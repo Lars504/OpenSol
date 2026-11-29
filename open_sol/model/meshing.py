@@ -2352,8 +2352,8 @@ def _with_parts(fitted, by_mesh):
 
 def _over_direct_size_limit(spec, parameters, registry, mesh_estimate, shapes, roles) -> frozenset:
     """The roles (host-factor study defaults) whose direct_unknowns exceed the host SuperLU limit
-    (sparse_direct.SPLU_LIMIT_UNKNOWNS, 3D: SPLU_3D_LIMIT_UNKNOWNS), which DiffusionDirectSolver refuses at run time."""
-    from ..solvers.sparse_direct import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS   # numpy only at module level
+    (direct_estimates.SPLU_LIMIT_UNKNOWNS, 3D: SPLU_3D_LIMIT_UNKNOWNS), which DiffusionDirectSolver refuses at run time."""
+    from ..solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS   # numpy only at module level
     from .definition_helpers import direct_unknowns
     limit = SPLU_3D_LIMIT_UNKNOWNS if spec.is_3d else SPLU_LIMIT_UNKNOWNS
     meshes = _mesh_estimate_map(spec, parameters, registry, mesh_estimate, shapes)

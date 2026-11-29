@@ -32,11 +32,11 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, Dom
                              Param, PhysicsType, SolverRole, feature_path, resolve_values, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
                                             arnoldi_basis_bytes, arnoldi_basis_size)
-from ...solvers.cudss_factor import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import (double_of, factor_label, host_direct_precision, solver_host_bytes,
                                     superlu_bytes_scale)
-from ...solvers.sparse_direct import (CUDSS_BACK_ENDS, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes,
-                                      scipy_available)
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (BENDING_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE

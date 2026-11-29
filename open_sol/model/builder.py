@@ -1398,8 +1398,8 @@ def external_memory_record(build_memory, measured_bytes):
     return record, ('GPU memory outside the pool (cuDSS factors): '
                     + _verdict_text('external', measured_bytes, estimated_bytes, deviation, verdict)
                     + '. A physics estimator books the wrong factors (external_items through '
-                    'cudss_factor.factor_device_bytes), or the fill rule misreads the ordering (summary.json solvers '
-                    'counters cudss_lu_entries / cudss_permanent_bytes)')
+                    'direct_estimates.factor_device_bytes), or the fill rule misreads the ordering (summary.json '
+                    'solvers counters cudss_lu_entries / cudss_permanent_bytes)')
 
 
 def _optional_bytes(value):

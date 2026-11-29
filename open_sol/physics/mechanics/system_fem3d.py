@@ -29,7 +29,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
     _reaction_components = COMPONENTS
 
     def __init__(self, mesh, order, label, linear_solver=None, backend='cpu'):
-        from ...solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+        from ...solvers.diffusion_direct import DiffusionDirectSolver
+        from ...solvers.sparse_direct import SparseDirectSolver
         if order not in (1, 2):
             raise ValueError(f'{label()}: element order must be 1 or 2, got {order!r}')
         if linear_solver is None:   # scripts: the tetrahedra Automatic (host SuperLU)

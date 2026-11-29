@@ -131,6 +131,7 @@ CONTRACTS = (
     Contract('core_imports_core', 'core imports nothing outside core but its listed exceptions',
              importers=tree('core'), only=tree('core'),
              allowed=(('core.fv_diffusion', 'solvers.pcg'), ('core.fv_diffusion', 'solvers.sparse_direct', 'function'),
+                      ('core.fv_diffusion', 'solvers.diffusion_direct', 'function'),
                       ('core.memory_estimate', 'solvers.pcg', 'function'),
                       ('core.memory_estimate', 'solvers.multigrid', 'function'),
                       ('core.memory_estimate', 'solvers.host_direct', 'function'),

@@ -11,8 +11,16 @@ Root rules: structure_conventions.md "Solver roles".
   wrapper.
 - Shared helpers, never a local copy (grep these modules first): cudss_factor (CSR canonicalisation `canonical_csr` /
   `csr_rows`, the GMRES-IR loop `gmres_refine` on any array module, the probed-factor base `ProbedFactor` of cuDSS and
-  host_direct), sparse_direct (`ExactSolveRecord`, `require_backend_operator`, `recycled_gmres`, `cudss_precision`),
-  pcg (`DeviceCsrProduct`, the capturable gpu CSR product; the CPU CG numbers of definition_helpers' warning).
+  host_direct; `reusable(previous, cls, n, real, precision, **request)`, the one "refactorise `previous=` or release
+  it" test of every factorize path, `release_factor`, `is_cudss_factor` beside `host_direct.is_host_direct_factor`),
+  sparse_direct (`require_backend_operator`, `recycled_gmres`, `cudss_precision`), diffusion_direct
+  (`ExactSolveRecord`), pcg (`DeviceCsrProduct`, the capturable gpu CSR product; the CPU CG numbers of
+  definition_helpers' warning).
+- Profile hash: `core.time_profile` hashes sparse_direct.py and cudss_factor.py (its cuDSS curves run them; any edit
+  outdates every stored profile, core sub file "Run-time estimate"), so only runtime code lives there: size, memory,
+  fill and time rules go to `direct_estimates` (size limits, cusolver_qr workspace, DevicePencil and cuDSS pool /
+  factor bytes, FactorFill, box_dissection_entries, the sparse_direct time recipe), DiffusionDirectSolver /
+  ExactSolveRecord to `diffusion_direct`.
 - Naming: `PhysicsSolver` (core.solver_base) is the physics runtime; objects here are named by role (PCGSolver is a
   LinearSolver).
 
@@ -44,7 +52,7 @@ Root rules: structure_conventions.md "Solver roles".
 - A back end not every physics can hold goes into `SolverType.opt_in_settings` (offered where a role's
   `setting_choices` list it), a role of a shared type into `opt_in_roles` (offered where the physics' role lists the
   type in `opt_in_types`), so neither reaches other physics by default.
-- Size rules: `sparse_direct.diffusion_size_issue` / `vector_3d_size_issue` at validation (the diffusion and 2D solid
+- Size rules: `direct_estimates.diffusion_size_issue` / `vector_3d_size_issue` at validation (the diffusion and 2D solid
   linear roles through `definition_helpers.cg_solver_issues`, counting `SolverRole.direct_components` per cell / node);
   DiffusionDirectSolver refuses above the limit and the fit guard then resolves a study default without the study.
 - Estimators and physics validate callbacks read the resolution through the definition_helpers readers
@@ -168,7 +176,7 @@ PARDISO: section "host_direct". Rules across files:
 - cuDSS opt-in: a role lists cudss / cudss_mixed in `setting_choices['back_end']` only when every consumer on its
   grids holds a CudssFactorization (no transposed LU solve, not recyclable, no SuperLU inertia); the 'shifted' roles
   do not. Estimators book the factor as an external item (`linear_solver_cudss(solvers)`,
-  `cudss_factor.factor_device_bytes`); the host size rules skip it (`size_issue` None, `cg_solver_issues`).
+  `direct_estimates.factor_device_bytes`); the host size rules skip it (`size_issue` None, `cg_solver_issues`).
 - 'auto' -> cuDSS (B1b) only through `SolverRole.auto_back_ends` (grep `auto_back_ends=` for the roles), resolved by
   `schema.auto_back_end_values` (gpu with nvmath; values carry AUTO_BACK_END_KEY); role-less `expected_back_end` /
   `resolve_back_end` map 'auto' to SuperLU. The runtime then has `fallback_back_end='scipy_splu'`: a cuDSS refusal
@@ -178,6 +186,8 @@ PARDISO: section "host_direct". Rules across files:
 - Host direct back ends: opt-in only, never 'auto'; on both backends (a cupyx operator is pulled to the host once,
   solutions return as cupy); refusals raise, no fallback. `fall_back`, `device_pencil` and `factorize_device_csr` are
   cuDSS only: ask `pencil` (a HostPencil on MUMPS / PARDISO).
+- `previous=`: every factorize path decides by `cudss_factor.reusable` (valid, same class / library, size and request,
+  `can_refactorize`) and releases any other previous with a release() (also after a fall_back to SuperLU).
 - Entry points on fixed patterns: a DiffusionSystem CSR -> DiffusionDirectSolver (cuDSS: `factorize_device_csr`);
   FEM Newton tangents -> `factorize_host_operator(symmetric_known=, defer_check=)` / `factorize_device_values`;
   unsymmetric Newton Jacobians -> `factorize_values`; frequency sweeps of a pencil -> `pencil` + `factorize_pencil`
@@ -190,8 +200,8 @@ PARDISO: section "host_direct". Rules across files:
   (`pencil.slots`; lower entries only on a lower-stored pencil), never as extra pencil terms.
 - `DiffusionDirectSolver.release_factor()` before another large factorisation, or `detach_factor()` (the caller owns
   the factor: released, or passed as previous= to a factorisation of the same kind); `positive_definite = False`
-  first makes every factorize path (host, device CSR, device values) ask for the LDL^T of a shifted pencil instead of
-  the SPD kind (mechanics stress stiffening).
+  first makes every factorize path (host, device CSR, device values: `SparseDirectSolver.factorize_values(symmetric=,
+  positive_definite=)`) ask for the LDL^T of a shifted pencil instead of the SPD kind (mechanics stress stiffening).
 - defer_check (default True in factorize_pencil / factorize_values, False elsewhere): a refresh skips its probe and
   its first solve is the check, so the caller catches CudssAccuracyError (HostDirectAccuracyError) at the solve and,
   when `fall_back(error, n)` is True, drops the factor and factorises again; a first plan is always probed;
@@ -208,7 +218,7 @@ PARDISO: section "host_direct". Rules across files:
 - Time recipe: a caller sets `SolverWork.factor_scale` / `solve_scale` to its own fill over the profile curve (never
   the SuperLU fill unless nothing better is known), `device_values` for device refreshes, `ordering_kept` for a plan
   on a kept ordering. Stored profiles hash sparse_direct.py and cudss_factor.py (`core.time_profile._TIMED_SOURCES`):
-  an edit there outdates them.
+  an edit there outdates them; the recipe itself lives in `direct_estimates` (section "Layout and imports").
 - Self-tests: `selftests.py` (synthetic operators vs scipy; cuDSS cases gpu only, host direct cases skipped without
   the wrappers). `cudss_factor.gmres_refine` is checked on the GPU by solver_arpack_cudss, solver_sparse_direct_cudss
   and fem_harmonic_cudss_device_pencil, on the host by solver_host_direct_cpu_gpu.
@@ -233,9 +243,14 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
 - 'auto' -> cuDSS only where a role sets `eigen_role(auto_factorizations=)` (grep it): a CudssFactorization has no
   transposed LU solve, no recycling and no inertia of an LU / complex factor, so only roles whose consumers all cope
   get it; the rest stay superlu (unchecked). A runtime resolved from 'auto' falls back to SuperLU for good on
-  CUDSS_REFUSALS (`_fall_back`), unless the caller's `fallback_refusal` hook gives a reason (em_fdfd_3d tetrahedra:
-  SuperLU would take minutes at that fill), which then raises with the remedy.
-- cuDSS memory items (this role and sparse_direct): only through the cudss_factor helpers: per plan
+  CUDSS_REFUSALS (`SparseDirectSolver.fall_back`), unless the caller's `fallback_refusal` hook gives a reason
+  (em_fdfd_3d tetrahedra: SuperLU would take minutes at that fill), which then raises with the remedy.
+- Every factorisation goes through the runtime's private SparseDirectSolver (`_runtime`: factorize_host with the
+  `ordering=` / per-call `back_end=` of factorization_for, factorize_pencil for the ShiftPencil's DevicePencil), which
+  counts it; `work_counters` remaps its keys to the eigen_* ones (`_EIGEN_*_COUNTERS`) and adds only what the runtime
+  cannot see (the counting SuperLUs of inertia, the shift combination seconds): a new SparseDirectSolver counter the
+  eigen record needs joins that table, never a second count here.
+- cuDSS memory items (this role and sparse_direct): only through the direct_estimates helpers: per plan
   `operator_copy_bytes` + `solve_buffer_bytes` (kept), `solve_peak_bytes` as a transient (CUDSS_SOLVE_PHASE, or inside
   the phase of an own factor), refreshing callers `index_map_bytes` (run item) + `refresh_peak_bytes` (transient), the
   factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever the mesh gives one). Refit the

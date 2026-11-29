@@ -32,7 +32,7 @@ from ...fem.dofs3d import bloch_masters, nedelec_dofs_3d
 from ...fem.mesh3d import OUTER_FACES_3D
 from ...fem.sampling3d import PointLocator3D, evaluate_nedelec_3d
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, pattern_combination
-from ...solvers.sparse_direct import vector_3d_size_issue
+from ...solvers.direct_estimates import vector_3d_size_issue
 from ..em.boundaries import _grading_values, cpml_sigma_max
 from ..em.eigenfrequency import solve_resonances
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR

@@ -14,7 +14,8 @@ from ...core.fv_diffusion import edge_extension_views
 from ...core.gpu_memory import format_bytes
 from ...core.solver_base import quasi_static_step
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, factor_label
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver, size_issue
+from ...solvers.direct_estimates import size_issue
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .ac_operator import HostOperator, assemble_operator, face_fluxes_at_centres, face_power
 from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance)

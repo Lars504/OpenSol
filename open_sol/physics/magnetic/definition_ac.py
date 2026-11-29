@@ -18,7 +18,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          reports_model_checks, selected_material_data, validate_points_inside)
 from ...model.schema import FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.host_direct import factor_label, solver_host_bytes, superlu_bytes_scale
-from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available, size_issue
+from ...solvers.direct_estimates import size_issue
+from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
 from .circuit import COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_magnetostatics import (_BOTH_GRIDS, _FEATURES as _DC_FEATURES, _GEOMETRY_PARAM,
                                         _MATERIAL_PROPERTIES as _DC_MATERIAL_PROPERTIES, _apply_current_source,
@@ -253,8 +254,8 @@ def _cudss_estimate(context, n_unknowns, entries) -> MemoryEstimate:
     """The 'linear' cuDSS LDL^T of the complex symmetric host system (RecycledFactor: factorize_host at the first
     solve, so run items; refactorised on its plan when the operator follows a state: index maps kept, refresh peak
     transient), its solve vectors (transient) and the factor outside the pool; nothing on another back end."""
-    from ...solvers.cudss_factor import (factor_device_bytes, index_map_bytes, operator_copy_bytes, refresh_peak_bytes,
-                                         solve_buffer_bytes, solve_peak_bytes)
+    from ...solvers.direct_estimates import (factor_device_bytes, index_map_bytes, operator_copy_bytes,
+                                             refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
     back_end = cudss_back_end(context.solvers)
     if back_end is None:
         return MemoryEstimate()

@@ -37,7 +37,8 @@ import numpy as np
 
 from ...core.constants import C0, MU0
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
-from ...solvers.sparse_direct import factorize_host, size_issue
+from ...solvers.direct_estimates import size_issue
+from ...solvers.sparse_direct import factorize_host
 from .boundaries import cpml_axis_profiles
 from .cross_section_modes import assemble_cross_section, cross_section_layout, fill_images, to_centres
 from .eigenfrequency import EigenSolve, solve_resonances

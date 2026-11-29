@@ -12,7 +12,7 @@ from ...model.geometry import expand_entities
 from ...model.schema import (DomainRequirements, FeatureType, Issue, Param, PhysicsType, array_owner, feature_path,
                              solver_backend)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_bytes, arnoldi_basis_size
-from ...solvers.cudss_factor import factor_device_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import factor_device_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.sparse_direct import scipy_available
 from ..em.cross_section_modes import mode_eigen_count, size_issue_for

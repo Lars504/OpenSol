@@ -62,7 +62,7 @@ def _cudss_2d_checks(add, te, profile):
     """A 2D cuDSS SolverWork (sparse_direct 'linear', arpack 'eigen') prices finite, fully, and grows with n; with
     device_values its factorisations take the device curve (the host one on a profile without it)."""
     from ..core.time_profile import MachineProfile
-    from ..solvers import arpack_shift_invert, sparse_direct
+    from ..solvers import arpack_shift_invert, direct_estimates, sparse_direct
 
     def priced(module, values, role, unknowns):
         work = te.SolverWork('p', role, unknowns=unknowns, nnz=12.0 * unknowns, value_bytes=16, dimensions=2,
@@ -70,7 +70,7 @@ def _cudss_2d_checks(add, te, profile):
         return module.time_estimate(values, work).priced(profile, 'gpu')
 
     for back_end in sparse_direct.CUDSS_BACK_ENDS:
-        for module, values, role in ((sparse_direct, {'back_end': back_end}, 'linear'),
+        for module, values, role in ((direct_estimates, {'back_end': back_end}, 'linear'),
                                      (arpack_shift_invert, {'factorization': back_end}, 'eigen')):
             small, large = priced(module, values, role, 1e4), priced(module, values, role, 1e5)
             add(f'cudss_2d_{role}_{back_end}', not small.not_estimated and not large.not_estimated
@@ -82,7 +82,7 @@ def _cudss_2d_checks(add, te, profile):
     def factor_seconds(back_end, device_values, priced_on):
         work = te.SolverWork('p', 'linear', unknowns=1e5, nnz=1.2e6, value_bytes=16, dimensions=2, solves=3.0,
                              factorizations=3.0, device_values=device_values)
-        estimate = sparse_direct.time_estimate({'back_end': back_end}, work).priced(priced_on, 'gpu')
+        estimate = direct_estimates.time_estimate({'back_end': back_end}, work).priced(priced_on, 'gpu')
         return next(item.seconds_per_unit for item in estimate.items if item.label == 'cuDSS factorisations')
     without_device = MachineProfile(profile.backend, profile.device, profile.date, profile.code_hash, profile.versions,
                                     {name: points for name, points in profile.curves.items() if '_device' not in name},

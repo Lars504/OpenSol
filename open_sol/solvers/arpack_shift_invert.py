@@ -7,10 +7,11 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .cudss_factor import CUDSS_REFUSALS, CudssAccuracyError, canonical_csr, csr_rows
-from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of,
-                          host_direct_factorization, is_host_direct_factor, quiet_openblas)
-from .sparse_direct import LOWER_STORED_FRACTION, SparseDirectSolver, SuperLUOrdering, factorize_host
+from .cudss_factor import CudssAccuracyError, canonical_csr, csr_rows, is_cudss_factor
+from .direct_estimates import LOWER_STORED_FRACTION
+from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of, is_host_direct_factor,
+                          quiet_openblas)
+from .sparse_direct import SparseDirectSolver
 
 # Shift-invert across several shifts (B1): the shifted operator K - sigma M is built on one fixed pattern (ShiftPencil
 # below; pattern_combination keeps explicit zeros), so its sparsity pattern never depends on sigma and a cuDSS factor passed back as `previous` is refactorised in place (plan
@@ -404,7 +405,7 @@ def arnoldi_basis_bytes(n_unknowns, basis_size, backend, device_matvec=False, re
 def device_factor_matvec(factorization, mass, **solve_options):
     """cupy matvec x -> factorization.solve(B x, **solve_options) of a cuDSS factor (B host scipy, uploaded as complex128
     on first use) for eigs(device_matvec=), None for any other factor (SuperLU, line-block: host solves only)."""
-    if getattr(factorization, 'back_end', None) != 'cudss':
+    if not is_cudss_factor(factorization):
         return None
     device_mass = []
 
@@ -432,12 +433,35 @@ def backend_misfit(values, backend) -> str:
     return ''
 
 
+def _back_end_of(factorization) -> str:
+    """The sparse_direct back end of a factorization name ('superlu' -> 'scipy_splu', the others alike)."""
+    return 'scipy_splu' if factorization == 'superlu' else factorization
+
+
+# eigen_* work counters of the private runtime's work_counters keys: (runtime key, eigen key, value before any factor)
+_EIGEN_CUDSS_COUNTERS = (('cudss_factor_device_bytes', 'eigen_factor_device_bytes', 0),
+                         ('cudss_permanent_bytes', 'eigen_permanent_bytes', 0),
+                         ('cudss_lu_entries', 'eigen_lu_entries', 0),
+                         ('cudss_refinement_steps', 'eigen_refinement_steps', 0),
+                         ('cudss_double_fallbacks', 'eigen_double_fallbacks', 0),
+                         ('cudss_plans', 'eigen_cudss_plans', 0),
+                         ('cudss_reused_orderings', 'eigen_cudss_reused_orderings', 0),
+                         ('cudss_plan_seconds', 'eigen_cudss_plan_seconds', 0.0))
+_EIGEN_HOST_DIRECT_COUNTERS = (('host_direct_analyses', 'eigen_host_direct_analyses', 0),
+                               ('host_direct_lu_entries', 'eigen_lu_entries', 0),
+                               ('host_direct_double_fallbacks', 'eigen_double_fallbacks', 0),
+                               ('host_direct_refinement_steps', 'eigen_refinement_steps', 0),
+                               ('host_direct_threads', 'eigen_host_direct_threads', None))
+
+
 class ArpackShiftInvertSolver:
     """EigenSolver of 'arpack_shift_invert': factorize_host(A - sigma B) and eigs(matvec of (A - sigma B)^-1 B) with the
     node's tolerance (0 = machine precision), subspace size (0 = scipy's default) and factorization (FACTORIZATIONS; an
-    unresolved 'auto' = superlu); keeps no factor itself. fallback_factorization ('superlu' for a cuDSS value resolved
-    from 'auto'): a cuDSS refusal switches the runtime to it for good (B1b, _fall_back). device_arnoldi (a gpu model
-    runtime): eigs runs the device Krylov-Schur around host matvecs too (device_arnoldi_fits)."""
+    unresolved 'auto' = superlu); keeps no factor itself. Every factorisation goes through a private SparseDirectSolver
+    (its back end the factorization's, 'scipy_splu' for superlu), which counts it; the eigen_* counters remap its
+    work_counters. fallback_factorization ('superlu' for a cuDSS value resolved from 'auto'): a cuDSS refusal switches
+    that runtime to SuperLU for good (B1b, SparseDirectSolver.fall_back; fallback_refusal its A4 hook). device_arnoldi
+    (a gpu model runtime): eigs runs the device Krylov-Schur around host matvecs too (device_arnoldi_fits)."""
 
     def __init__(self, tolerance=0.0, subspace_size=0, label=None, factorization='superlu',
                  fallback_factorization=None, mixed_min_unknowns=0, device_arnoldi=False):
@@ -445,40 +469,103 @@ class ArpackShiftInvertSolver:
             raise ValueError(f'need tolerance >= 0 and subspace_size >= 0, got {tolerance!r}, {subspace_size!r}')
         if factorization not in FACTORIZATIONS:
             raise ValueError(f"factorization must be one of {', '.join(FACTORIZATIONS)}, got {factorization!r}")
+        if fallback_factorization not in (None, 'superlu'):
+            raise ValueError(f"fallback_factorization must be None or 'superlu', got {fallback_factorization!r}")
+        factorization = 'superlu' if factorization == 'auto' else factorization
         self.tolerance = float(tolerance)
         self.subspace_size = int(subspace_size)
-        self.factorization = 'superlu' if factorization == 'auto' else factorization
         self.fallback_factorization = fallback_factorization
-        self.n_auto_fallbacks = 0   # B1b: a cuDSS factorization resolved from 'auto' switched to SuperLU (0 / 1)
-        self.auto_fallback = ''     # its warning text
-        # A4: None, or a caller's hook n_unknowns -> '' (fall back) or the reason the SuperLU fallback is refused (e.g.
-        # em_fdfd_3d tetrahedra: the counted Nedelec fill); asked only when a fallback would happen
-        self.fallback_refusal = None
         self.label = label if label is not None else (lambda: 'arpack_shift_invert')
-        self.n_factorizations = 0
+        # the factorisations: cuDSS needs the gpu, the others take host matrices on either backend; the ShiftPencils'
+        # DevicePencils too (factorize_pencil)
+        self._runtime = SparseDirectSolver(
+            back_end=_back_end_of(factorization), label=self.label,
+            backend='gpu' if factorization in CUDSS_FACTORIZATIONS else 'cpu',
+            fallback_back_end=None if fallback_factorization is None else _back_end_of(fallback_factorization),
+            setting='factorization')
+        self._own_factorizations = 0      # counting SuperLUs (inertia) beside the runtime's factorisations
+        self._own_factor_seconds = 0.0    # their seconds and the shift combination / row scale before a factorisation
         self.n_eigen_solves = 0
         self.n_unconverged = 0
         self.operator_applications = 0
         self.total_eigen_seconds = 0.0
-        self.total_factor_seconds = 0.0
-        self.host_bytes = 0     # L + U of the last SuperLU factorisation (the consumer keeps the factor)
-        self.device_bytes = 0   # cuDSS factor + operator copy of the last cudss factorisation
-        self.permanent_bytes = 0   # cuDSS permanent device memory alone (outside the pool) of the last cudss factor and
-        self.lu_entries = 0        # its factor entries: the data of cudss_factor.factor_device_bytes' fit
-        self.refinement_steps = 0   # cuDSS iterative refinement steps per solve of the last cudss factorisation
-        self.symmetric_factor = False   # the last cudss factorisation is an LDL^T
-        self.double_fallbacks = 0   # cudss_mixed factors rejected by their probe and replaced by double ones
-        self.n_cudss_plans = 0      # cuDSS analyses of factorize_host (the pencil runtime counts its own)
-        self.n_cudss_reused_orderings = 0   # of those, plans on a kept ordering (cudss_factor "Ordering reuse")
-        self.total_cudss_plan_seconds = 0.0
-        self.n_host_direct_analyses = 0   # MUMPS / PARDISO analyses (fallback re-analyses included)
-        self.host_direct_threads = None   # the last host direct factor's library thread count
-        self.orderings = SuperLUOrdering()   # SuperLU elimination order of the last pattern (shifts of one pencil)
-        self._pencil_runtime = None   # private SparseDirectSolver of the cuDSS ShiftPencils (factorize_pencil)
+        self.symmetric_factor = False   # the last cuDSS / host direct factorisation is an LDL^T / Cholesky
         self.device_pencil_min_entries = DEVICE_PENCIL_MIN_ENTRIES
         self.mixed_min_unknowns = int(mixed_min_unknowns)   # S5c: cudss_mixed below this factors in double
         self.device_arnoldi = bool(device_arnoldi)
         self.last_arnoldi = ''   # 'ARPACK' ('ARPACK (real)'), 'device Krylov-Schur' or 'host Krylov-Schur' (log texts)
+
+    @property
+    def factorization(self) -> str:
+        """The factorization in use (FACTORIZATIONS but 'auto'): the runtime's back end ('superlu' for SuperLU, also
+        after a B1b fallback)."""
+        back_end = self._runtime.known_back_end
+        return 'superlu' if back_end == 'scipy_splu' else back_end
+
+    @property
+    def fallback_refusal(self):
+        """A4: None, or a caller's hook n_unknowns -> '' (fall back) or the reason the SuperLU fallback is refused (e.g.
+        em_fdfd_3d tetrahedra: the counted Nedelec fill); asked only when a fallback would happen."""
+        return self._runtime.fallback_refusal
+
+    @fallback_refusal.setter
+    def fallback_refusal(self, hook):
+        self._runtime.fallback_refusal = hook
+
+    @property
+    def n_auto_fallbacks(self) -> int:
+        """B1b: 1 once a cuDSS factorization resolved from 'auto' switched to SuperLU, else 0."""
+        return self._runtime.n_auto_fallbacks
+
+    @property
+    def auto_fallback(self) -> str:
+        """The warning text of that switch ('' without one)."""
+        return self._runtime.auto_fallback or ''
+
+    @property
+    def n_factorizations(self) -> int:
+        """Shift factorisations so far (counting SuperLUs included)."""
+        return self._runtime.n_factorizations + self._own_factorizations
+
+    @property
+    def total_factor_seconds(self) -> float:
+        """Host wall seconds of the factorisations, their shift combinations and the counting SuperLUs."""
+        return self._runtime.total_factor_seconds + self._own_factor_seconds
+
+    @property
+    def host_bytes(self) -> int:
+        """L + U (library factor bytes) of the last factorisation, 0 for cuDSS (the consumer keeps the factor)."""
+        return self._runtime.host_bytes
+
+    @property
+    def device_bytes(self) -> int:
+        """cuDSS factor + operator copies of the last cuDSS factorisation."""
+        return self._runtime.cudss_device_bytes
+
+    @property
+    def permanent_bytes(self) -> int:
+        """cuDSS permanent device memory alone (outside the pool) of the last cuDSS factor."""
+        return self._runtime.cudss_permanent_bytes
+
+    @property
+    def lu_entries(self) -> int:
+        """Factor entries of the last host direct (MUMPS / PARDISO) factor on those factorizations, else of the last
+        cuDSS factor (the data of direct_estimates.factor_device_bytes' fit)."""
+        runtime = self._runtime
+        return runtime.host_direct_lu_entries if self.factorization in HOST_DIRECT_FACTORIZATIONS else (
+            runtime.cudss_lu_entries)
+
+    @property
+    def refinement_steps(self) -> int:
+        """Refinement steps per solve of the last host direct or cuDSS factor (as lu_entries)."""
+        runtime = self._runtime
+        return runtime.host_direct_refinement_steps if self.factorization in HOST_DIRECT_FACTORIZATIONS else (
+            runtime.cudss_refinement_steps)
+
+    @property
+    def host_direct_threads(self):
+        """Library thread count of the last host direct factor, None when unknown."""
+        return self._runtime.host_direct_threads
 
     def factorization_for(self, n_unknowns) -> str:
         """The factorization used for an operator of n_unknowns: cudss for a cudss_mixed request below
@@ -492,37 +579,18 @@ class ArpackShiftInvertSolver:
         DevicePencil on the private runtime, symmetry checked once on the device, or never with symmetric_known: the
         caller vouches that every term is symmetric by construction). A pencil the S5c rule factors in double takes
         the host route (factorize_host does the switch)."""
-        if self.factorization in CUDSS_FACTORIZATIONS and self._pencil_runtime is None:
-            self._pencil_runtime = SparseDirectSolver(back_end=self.factorization, label=self.label, backend='gpu')
         device = (self.factorization in CUDSS_FACTORIZATIONS
                   and self.factorization_for(mass.shape[0]) == self.factorization)
-        runtime = self._pencil_runtime if device else None
+        runtime = self._runtime if device else None
         return ShiftPencil(stiffness_terms, mass, dtype, symmetric, device_runtime=runtime,
                            device_min_entries=self.device_pencil_min_entries, symmetric_known=symmetric_known)
 
-    def _fall_back(self, error, n_unknowns, pencil=None) -> bool:
-        """B1b: switch a runtime resolved from 'auto' (fallback_factorization set) from cuDSS to host SuperLU for good
-        after a cuDSS refusal (cudss_factor.CUDSS_REFUSALS: zero pivot, accuracy, device memory) of an operator within
-        SPLU_LIMIT_UNKNOWNS; warned, counted, the pencil's DevicePencil dropped. True when it switched (the caller redoes
-        its factorisation / shift on SuperLU), else False (re-raise). RuntimeError (the remedy, from the refusal) when
-        the fallback_refusal hook refuses SuperLU for this operator (A4)."""
-        import warnings
-        from .sparse_direct import SPLU_LIMIT_UNKNOWNS
-        if (self.fallback_factorization is None or self.factorization not in CUDSS_FACTORIZATIONS
-                or not isinstance(error, CUDSS_REFUSALS) or int(n_unknowns) > SPLU_LIMIT_UNKNOWNS):
+    def _fall_back(self, error, n_unknowns, pencil) -> bool:
+        """B1b after a refreshed factor's deferred check missed inside an ARPACK solve: the runtime's fall_back (True:
+        SuperLU from now on, the pencil's DevicePencil dropped; RuntimeError when fallback_refusal refuses it)."""
+        if not self._runtime.fall_back(error, n_unknowns):
             return False
-        refusal = '' if self.fallback_refusal is None else self.fallback_refusal(int(n_unknowns))
-        if refusal:
-            raise RuntimeError(f"{self.label()}: factorization 'auto' resolved to '{self.factorization}', which refused "
-                               f'the shifted operator ({error}); no host SuperLU fallback: {refusal}') from error
-        self.auto_fallback =(f"{self.label()}: factorization 'auto' resolved to '{self.factorization}', which refused "
-                              f"the shifted operator ({error}); host SuperLU ('{self.fallback_factorization}') from "
-                              'now on')
-        warnings.warn(self.auto_fallback, RuntimeWarning, stacklevel=2)
-        self.factorization = self.fallback_factorization
-        self.n_auto_fallbacks += 1
-        if pencil is not None:
-            pencil.drop_device()
+        pencil.drop_device()
         return True
 
     def _checked_pencil(self, pencil, stiffness_terms, mass, dtype, symmetric) -> ShiftPencil:
@@ -537,77 +605,44 @@ class ArpackShiftInvertSolver:
     def _factorize_shift(self, pencil, coefficients, row_scale=None, previous=None, defer_check=True):
         """(factor, host operator or None) of sum_k c_k X_k of a ShiftPencil, counted: factorize_pencil on its
         DevicePencil (row_scale None = pencil.row_scale; previous refreshed on the device, its probe deferred to the
-        first solve unless defer_check is False), else host SuperLU of pencil.operator."""
+        first solve unless defer_check is False; after a B1b fall_back inside it: the runtime's SuperLU of the
+        combination, the DevicePencil dropped), else factorize_host of pencil.operator."""
         start = time.perf_counter()   # eigen_factor_seconds include the combination and the row scale
         real = pencil.dtype.kind != 'c' and all(not np.iscomplexobj(coefficient) for coefficient in coefficients)
         if row_scale is None and self.factorization in LDLT_FACTORIZATIONS:
             row_scale = pencil.row_scale(coefficients)
         if pencil.device is None:
             operator = pencil.operator(coefficients)   # canonical CSR: cuDSS may skip its asymmetry check when vouched
-            self.total_factor_seconds += time.perf_counter() - start
+            self._own_factor_seconds += time.perf_counter() - start
             return self.factorize_host(operator, real=real, symmetric=pencil.symmetric, row_scale=row_scale,
                                        previous=previous, symmetric_known=pencil.symmetric_known), operator
-        try:
-            factor = self._pencil_runtime.factorize_pencil(pencil.device, coefficients, row_scale=row_scale,
-                                                           previous=previous, defer_check=defer_check)
-        except CUDSS_REFUSALS as error:
-            if not self._fall_back(error, pencil.n_rows, pencil):
-                raise
-            self.total_factor_seconds += time.perf_counter() - start
-            return self._factorize_shift(pencil, coefficients)   # the host route (SuperLU) now
-        self.device_bytes = factor.device_bytes
-        self.permanent_bytes, self.lu_entries = factor.permanent_bytes, factor.lu_entries
-        self.refinement_steps = factor.refinement_steps
+        self._own_factor_seconds += time.perf_counter() - start
+        factor = self._runtime.factorize_pencil(pencil.device, coefficients, row_scale=row_scale, previous=previous,
+                                                defer_check=defer_check)
+        if not is_cudss_factor(factor):   # the runtime fell back to SuperLU: the host route from now on
+            pencil.drop_device()
+            return factor, pencil.operator(coefficients)
         self.symmetric_factor = factor.symmetric
-        self.total_factor_seconds += time.perf_counter() - start
-        self.n_factorizations += 1
-        self.host_bytes = 0
         return factor, None
 
     def factorize_host(self, matrix, real=False, ordering=None, symmetric=False, row_scale=None, previous=None,
                        symmetric_known=False):
-        """Factorization (solve_host; float64 with real) of the shifted host scipy operator, counted: host SuperLU with
-        the caller's elimination ordering (None = minimum degree), or cuDSS on the GPU (its own ordering; symmetric:
-        LDL^T of a (complex) symmetric matrix once its symmetry check passes; row_scale: the cuDSS equilibration, None =
+        """Factorization (solve_host; float64 with real) of the shifted host scipy operator, counted on the runtime
+        (SparseDirectSolver.factorize_host on the back end of factorization_for, S5c): host SuperLU with the caller's
+        elimination ordering (None = minimum degree), or cuDSS on the GPU (its own ordering; symmetric: LDL^T of a
+        (complex) symmetric matrix once its symmetry check passes; row_scale: the cuDSS equilibration, None =
         |diag|^-1/2; previous: a cuDSS factor refactorised in place, plan reused for an unchanged pattern;
         symmetric_known: a canonical CSR vouched symmetric, no canonicalising copy or asymmetry check; SuperLU ignores
-        all four). A runtime resolved from 'auto' falls back to SuperLU on a cuDSS refusal (_fall_back)."""
-        start = time.perf_counter()
-        factor = None
-        if self.factorization in HOST_DIRECT_FACTORIZATIONS:   # MUMPS / PARDISO: refusals raise (no fallback)
-            factor = host_direct_factorization(matrix, self.factorization_for(matrix.shape[0]), previous=previous,
-                                               real=real, symmetric=symmetric, row_scale=row_scale,
-                                               symmetric_known=symmetric_known and symmetric)
+        all four), or MUMPS / PARDISO (host_arrays solves; refusals raise). A runtime resolved from 'auto' falls back
+        to SuperLU on a cuDSS refusal (SparseDirectSolver.fall_back)."""
+        factor = self._runtime.factorize_host(matrix, real=real, symmetric=symmetric, row_scale=row_scale,
+                                              previous=previous, symmetric_known=symmetric_known and symmetric,
+                                              ordering=ordering,
+                                              back_end=_back_end_of(self.factorization_for(matrix.shape[0])))
+        if is_host_direct_factor(factor):
             factor.host_arrays = True
+        if is_host_direct_factor(factor) or is_cudss_factor(factor):
             self.symmetric_factor = factor.symmetric
-            self.refinement_steps = factor.refinement_steps
-            self.lu_entries = factor.lu_entries
-            self.double_fallbacks += int(factor.last_double_fallback)
-            self.n_host_direct_analyses += factor.last_analyses
-            self.host_direct_threads = factor.threads
-        elif self.factorization in CUDSS_FACTORIZATIONS:
-            from .sparse_direct import cudss_factorization
-            try:
-                factor = cudss_factorization(matrix, self.factorization_for(matrix.shape[0]), previous=previous,
-                                             real=real, symmetric=symmetric, row_scale=row_scale,
-                                             symmetric_known=symmetric_known and symmetric)
-            except CUDSS_REFUSALS as error:
-                if not self._fall_back(error, matrix.shape[0]):
-                    raise
-            else:
-                self.device_bytes = factor.device_bytes
-                self.permanent_bytes, self.lu_entries = factor.permanent_bytes, factor.lu_entries
-                self.refinement_steps = factor.refinement_steps
-                self.symmetric_factor = factor.symmetric
-                self.double_fallbacks += int(factor.last_double_fallback)
-                self.n_cudss_plans += factor.last_plans   # fallback re-plans included (as SparseDirectSolver)
-                self.n_cudss_reused_orderings += factor.last_reused_orderings
-                self.total_cudss_plan_seconds += factor.last_plans_seconds
-        if factor is None:
-            factor = factorize_host(matrix, real=real, ordering=ordering, orderings=self.orderings)
-        self.total_factor_seconds += time.perf_counter() - start
-        self.n_factorizations += 1
-        self.host_bytes = factor.host_bytes or 0
         return factor
 
     def _shift_inertia(self, factor, operator, sigma):
@@ -622,8 +657,8 @@ class ArpackShiftInvertSolver:
             from .sparse_direct import superlu_counting_inertia
             start = time.perf_counter()
             counts = superlu_counting_inertia(operator)
-            self.total_factor_seconds += time.perf_counter() - start
-            self.n_factorizations += 1
+            self._own_factor_seconds += time.perf_counter() - start
+            self._own_factorizations += 1
         if counts is None:
             return None
         return ShiftInertia(sigma=float(sigma), n_below=int(counts[1]), exact=exact)
@@ -674,8 +709,8 @@ class ArpackShiftInvertSolver:
                 sigma = sigma * (1.0 + COUNT_SHIFT_NUDGE) if sigma else COUNT_SHIFT_NUDGE
                 continue
             finally:
-                self.total_factor_seconds += time.perf_counter() - start
-            self.n_factorizations += 1
+                self._own_factor_seconds += time.perf_counter() - start
+            self._own_factorizations += 1
             return None if counts is None else ShiftInertia(sigma=float(sigma), n_below=int(counts[1]), exact=True)
         raise AssertionError('unreachable')
 
@@ -924,37 +959,28 @@ class ArpackShiftInvertSolver:
         return eigenvalues, vectors, applications[0], converged, tolerance
 
     def work_counters(self) -> dict:
-        """Work so far (summary 'solvers' record of its (physics, role)); eigen_seconds / eigen_factor_seconds are host
-        wall times of the Arnoldi runs / the factorisations."""
-        counters = {'eigen_solves': self.n_eigen_solves, 'eigen_factorizations': self.n_factorizations,
+        """Work so far (summary 'solvers' record of its (physics, role)): the runtime's work_counters remapped to eigen_*
+        keys, plus the eigen solves and the counting SuperLUs; eigen_seconds / eigen_factor_seconds are host wall times
+        of the Arnoldi runs / the factorisations."""
+        runtime = self._runtime.work_counters()
+        counters = {'eigen_solves': self.n_eigen_solves,
+                    'eigen_factorizations': runtime['factorizations'] + self._own_factorizations,
                     'operator_applications': self.operator_applications, 'eigen_unconverged': self.n_unconverged,
-                    'eigen_seconds': self.total_eigen_seconds, 'eigen_factor_seconds': self.total_factor_seconds,
-                    'eigen_reused_orderings': self.orderings.n_reused}
+                    'eigen_seconds': self.total_eigen_seconds,
+                    'eigen_factor_seconds': runtime['factor_seconds'] + self._own_factor_seconds,
+                    'eigen_reused_orderings': runtime['reused_orderings']}
         if self.fallback_factorization is not None or self.n_auto_fallbacks:
             counters['eigen_auto_fallbacks'] = self.n_auto_fallbacks
+        # eigen_reused_orderings above is SuperLU's; a cuDSS plan on a kept ordering (e.g. the static K_ff's) shows in
+        # eigen_cudss_reused_orderings, plan seconds = upload, index maps, reordering (unless reused) and symbolic
+        # factorisation (deferred fallbacks included)
         if self.factorization in CUDSS_FACTORIZATIONS or self.n_auto_fallbacks:
-            runtime = self._pencil_runtime   # its plans (deferred fallbacks included); factorisations counted here
-            plans, fallbacks, reused, plan_seconds = (
-                (0, 0, 0, 0.0) if runtime is None else
-                (runtime.n_cudss_plans, runtime.n_cudss_double_fallbacks, runtime.n_cudss_reused_orderings,
-                 runtime.total_cudss_plan_seconds))
-            # eigen_reused_orderings above is SuperLU's; a cuDSS plan on a kept ordering (e.g. the static K_ff's) shows
-            # here, plan seconds = upload, index maps, reordering (unless reused) and symbolic factorisation
-            counters.update(eigen_factor_device_bytes=self.device_bytes, eigen_permanent_bytes=self.permanent_bytes,
-                            eigen_lu_entries=self.lu_entries, eigen_refinement_steps=self.refinement_steps,
-                            eigen_factor_symmetric=int(self.symmetric_factor),
-                            eigen_double_fallbacks=self.double_fallbacks + fallbacks,
-                            eigen_cudss_plans=self.n_cudss_plans + plans,
-                            eigen_cudss_reused_orderings=self.n_cudss_reused_orderings + reused,
-                            eigen_cudss_plan_seconds=self.total_cudss_plan_seconds + plan_seconds)
+            counters.update({eigen: runtime.get(key, empty) for key, eigen, empty in _EIGEN_CUDSS_COUNTERS},
+                            eigen_factor_symmetric=int(self.symmetric_factor))
         if self.factorization in HOST_DIRECT_FACTORIZATIONS:
-            counters.update(eigen_host_direct_analyses=self.n_host_direct_analyses, eigen_lu_entries=self.lu_entries,
-                            eigen_factor_symmetric=int(self.symmetric_factor),
-                            eigen_double_fallbacks=self.double_fallbacks,
-                            eigen_refinement_steps=self.refinement_steps,
-                            eigen_host_direct_threads=self.host_direct_threads)
+            counters.update({eigen: runtime.get(key, empty) for key, eigen, empty in _EIGEN_HOST_DIRECT_COUNTERS},
+                            eigen_factor_symmetric=int(self.symmetric_factor))
         return counters
-
 
 _ONE, _ZERO, _MINUS_ONE = np.complex128(1.0), np.complex128(0.0), np.complex128(-1.0)
 _UNIT_ROW_FLOOR = 1e-300   # |w|^2 floor of the device normalisation (a breakdown is caught on the host afterwards)
@@ -1304,7 +1330,7 @@ def time_estimate(values, work):
     marks a ShiftPencil caller (its set-up once, host M products, per-shift combination; work.nnz = the pencil's
     entries); the device Krylov-Schur wherever eigs runs it (gpu backend, device_arnoldi_fits; work.device_arnoldi
     forces it: solve_resonances' own factor); cudss_mixed below MIXED_EIGEN_MIN_UNKNOWNS priced as cudss (S5c); the
-    host direct factorizations on the SuperLU items x sparse_direct.HOST_DIRECT_* (uncalibrated)."""
+    host direct factorizations on the SuperLU items x direct_estimates.HOST_DIRECT_* (uncalibrated)."""
     from dataclasses import replace
     from ..core import time_estimate as te
     factorization = values.get('factorization')
@@ -1340,9 +1366,9 @@ def time_estimate(values, work):
                                                 if device_arnoldi and device_matvec else cudss_work)
         if not work.plan_reused:   # a fresh plan with every factorisation
             factorisation, plan = plan + factorisation, ()
-    else:   # host SuperLU, or MUMPS / PARDISO priced as SuperLU x sparse_direct.HOST_DIRECT_* (uncalibrated; a mixed
-        # factor's solves x CUDSS_MIXED_SOLVES_PER_SOLVE as cudss_mixed: the eigen polish)
-        from .sparse_direct import HOST_DIRECT_FACTOR_TIME, HOST_DIRECT_SOLVE_TIME
+    else:   # host SuperLU, or MUMPS / PARDISO priced as SuperLU x direct_estimates.HOST_DIRECT_* (uncalibrated; a
+        # mixed factor's solves x CUDSS_MIXED_SOLVES_PER_SOLVE as cudss_mixed: the eigen polish)
+        from .direct_estimates import HOST_DIRECT_FACTOR_TIME, HOST_DIRECT_SOLVE_TIME
         host_direct = factorization in HOST_DIRECT_FACTORIZATIONS
         factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct else 1.0)
         solve_scale = work.solve_scale * ((HOST_DIRECT_SOLVE_TIME * (CUDSS_MIXED_SOLVES_PER_SOLVE
@@ -1412,7 +1438,7 @@ def time_estimate(values, work):
 
 def _cudss_ops(factorization, work):
     """(ops per operator application, plan ops, factorisation ops) of a cuDSS factor. 2D: work.rhs solve_host calls,
-    plan and factorisation on the profile curves (sparse_direct.cudss_2d_ops). 3D curl-curl (the
+    plan and factorisation on the profile curves (direct_estimates.cudss_2d_ops). 3D curl-curl (the
     fitted recipe): a vector each way, work.rhs solves each streaming the factor (cudss_mixed: complex64 solves + a
     complex128 residual product per solve), and the host plan + device factorisation; a real operator (value_bytes 8)
     scaled by CUDSS_REAL_BYTES / CUDSS_REAL_FACTOR_TIME."""
@@ -1420,7 +1446,7 @@ def _cudss_ops(factorization, work):
     n_unknowns = float(work.unknowns)
     mixed = factorization == 'cudss_mixed'
     if work.dimensions == 2:
-        from .sparse_direct import cudss_2d_ops
+        from .direct_estimates import cudss_2d_ops
         plan, factor, solve = cudss_2d_ops(mixed, work)
         return ((float(work.rhs), solve),), (plan,), (factor,)
     value_bytes = float(work.value_bytes)

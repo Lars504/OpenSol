@@ -33,7 +33,8 @@ class ElasticSystemBase:
     accepts_direct = False   # 2D ElasticSystem: a sparse_direct runtime factorises A_solve
 
     def __init__(self, precision, tol, max_iter, label, compute_residual=False, linear_solver=None, backend='gpu'):
-        from ...solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver   # numpy only at module level
+        from ...solvers.diffusion_direct import DiffusionDirectSolver
+        from ...solvers.sparse_direct import SparseDirectSolver   # numpy only at module level
         if isinstance(linear_solver, SparseDirectSolver):
             linear_solver = DiffusionDirectSolver(linear_solver)   # PCGSolver protocol: factorize / solve
         self.direct = isinstance(linear_solver, DiffusionDirectSolver)   # exact solves of a factor of A_solve

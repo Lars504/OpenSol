@@ -13,7 +13,8 @@ from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import evaluate
 from ...solvers.host_direct import factor_label
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .drift_diffusion import COMPONENTS
 from .drift_diffusion_fem import FEMDriftDiffusionSystem
 from .renderer import SEMICONDUCTOR_FIELD_INFOS

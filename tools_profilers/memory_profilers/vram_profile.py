@@ -27,7 +27,7 @@ from open_sol.model.builder import estimate_gap, estimate_verdict   # noqa: E402
 from open_sol.solvers import cudss_factor                  # noqa: E402
 
 PACKAGE = os.path.normcase(str(ROOT / 'open_sol')) + os.sep
-SOLVER_FILES = ('solvers/cudss_factor.py', 'solvers/sparse_direct.py')
+SOLVER_FILES = ('solvers/cudss_factor.py', 'solvers/sparse_direct.py', 'solvers/diffusion_direct.py')
 _PACKAGE_PATHS = {}   # code file name -> path inside open_sol ('/' separated) or None
 
 

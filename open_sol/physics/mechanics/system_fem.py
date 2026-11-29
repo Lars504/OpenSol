@@ -188,7 +188,8 @@ class ElasticFEMSystem(DirectElasticSystem):
     the solid map) and the rigid-mode check periodic."""
 
     def __init__(self, mesh, order, axisymmetric, label, linear_solver=None, backend='cpu', azimuthal_order=0):
-        from ...solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+        from ...solvers.diffusion_direct import DiffusionDirectSolver
+        from ...solvers.sparse_direct import SparseDirectSolver
         if order not in (1, 2):
             raise ValueError(f'ElasticFEMSystem: order must be 1 or 2, got {order!r}')
         azimuthal_order = int(azimuthal_order)

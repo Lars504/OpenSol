@@ -24,8 +24,8 @@ from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LDLT_FACTORIZA
 from ....solvers.cudss_factor import CudssAccuracyError
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ....solvers.line_block import LineBlockFactorization, LineBlockSolver, RejectedLineBlockSolve
-from ....solvers.sparse_direct import (CUDSS_BACK_ENDS, SparseDirectSolver, host_size_back_end, qr_workspace_bytes,
-                                       size_issue)
+from ....solvers.direct_estimates import host_size_back_end, qr_workspace_bytes, size_issue
+from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..fdfd_line_block import LINE_BLOCK_TEXT, WavelengthBatchPlan, fdfd_block_axis, fdfd_layout
 from ..fdfd_monitors import HarmonicFluxMonitor, HarmonicNearToFar, HarmonicProbe
 from ..fdfd_ports import HarmonicModeMonitor, ModeSourcePhasor

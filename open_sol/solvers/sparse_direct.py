@@ -1,11 +1,13 @@
 """'sparse_direct' solver type: sparse direct solves on the host (SuperLU 'scipy_splu', one factorisation reused for
 every right-hand side) or the device (cuSOLVER QR 'cusolver_qr', one factorisation per solve; cuDSS 'cudss' /
-'cudss_mixed', a kept device factor, solvers.cudss_factor), size rules and the SparseDirectSolver runtime of the
-'linear' and 'shifted' roles. numpy only at module level (cupy, scipy, nvmath inside)."""
+'cudss_mixed', a kept device factor, solvers.cudss_factor) and the SparseDirectSolver runtime of the 'linear' and
+'shifted' roles. numpy only at module level (cupy, scipy, nvmath inside)."""
+# Only runtime code here: core.time_profile hashes this file and cudss_factor.py (its cuDSS curves run them), so the
+# size, memory and run-time rules live in solvers.direct_estimates and DiffusionDirectSolver in solvers.diffusion_direct.
 # Unpreconditioned Krylov (cupyx cg / gmres) is not offered: it stalls on the indefinite Helmholtz matrix. GMRES runs
 # only preconditioned by an earlier SuperLU factor (Factorization.solve_preconditioned). Host users (cross-section
-# modes, eigenfrequency, thermal noise, magnetic AC) factorise through factorize_host / solve_host: the SuperLU options,
-# the host-byte count and the size rule (size_issue with unknowns_per_cell) live here only.
+# modes, eigenfrequency, thermal noise, magnetic AC) factorise through factorize_host / solve_host: the SuperLU options
+# and the host-byte count live here only (the size rule: direct_estimates.size_issue with unknowns_per_cell).
 # cuDSS back ends: offered to a role only when its setting_choices['back_end'] lists them (the SolverType's
 # opt_in_settings); 'auto' becomes one only through the role's auto_back_ends (schema.auto_back_end_values, gpu with
 # nvmath; a refusal then switches the runtime to SuperLU for good: fall_back, B1b). factorize / factorize_host return
@@ -25,8 +27,9 @@ import time
 
 import numpy as np
 
-from .cudss_factor import canonical_csr, csr_rows
-from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS, factor_label, host_direct_available,
+from .cudss_factor import (CUDSS_REFUSALS, SYMMETRY_TOLERANCE, CudssFactorization, canonical_csr, csr_rows,
+                           cudss_available, is_cudss_factor, relative_asymmetry, release_factor, reusable)
+from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS, host_direct_available,
                           host_direct_factorization, host_direct_values_factorization, is_host_direct_factor,
                           missing_text, scaled_values)
 
@@ -37,52 +40,9 @@ SYMMETRIC_OPTION_BACK_ENDS = CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS   # factori
                                                                        # row_scale / previous
 MIXED_BACK_ENDS = ('cudss_mixed',) + HOST_DIRECT_MIXED_BACK_ENDS       # a float32 / complex64 factor + refinement
 HOST_FACTOR_BACK_ENDS = ('scipy_splu',) + HOST_DIRECT_BACK_ENDS        # factors in host memory (SuperLU size rules)
-# run-time recipe of the host direct back ends: the SuperLU items (HostLU / HostSolve on the cpu profile) times these
-# (uncalibrated: the multicore speed-up of MUMPS / PARDISO over SuperLU is not measured; profile curves not yet), and
-# solves of a *_mixed factor x HOST_DIRECT_MIXED_FULL_SOLVES (low-precision solves + refinement, as
-# CUDSS_MIXED_FULL_SOLVES; uncalibrated)
-HOST_DIRECT_FACTOR_TIME = 1.0
-HOST_DIRECT_SOLVE_TIME = 1.0
-HOST_DIRECT_MIXED_FULL_SOLVES = 4.0
-# run-time recipe of the cuDSS back ends (2D: the profile's complex 5-point cudss curves; 3D: the arpack_shift_invert
-# fit of complex 3D curl-curl factors), scaled for real operators by these value-size / flop ratios (uncalibrated
-# guesses: scalar 7-point and FEM fills differ from the curl-curl one), and (3D only; the 2D mixed solve curve holds its
-# refinement) complex64 / float32 solves per full-accuracy cudss_mixed solve (~3 refinement steps from an unrefined
-# 1e-4 at ~3e3 per step; uncalibrated)
-CUDSS_REAL_BYTES = 0.5
-CUDSS_REAL_FLOPS = 0.25
-CUDSS_MIXED_FULL_SOLVES = 4.0
-# A plan that finds a kept ordering (cudss_factor "Ordering reuse": no host reordering, symbolic phase and upload only)
-# over a fresh plan: romero2019 E2a 0.26 / 4.79 s, hirsch2025 E5 (R1a, upload included) 1.05 / 4.5 s; the larger share
-# kept (uncalibrated: two cases)
-CUDSS_KEPT_ORDERING_PLAN_FRACTION = 0.25
 # Resolved-values key schema.auto_back_end_values sets when it replaced back_end 'auto' by a role's cuDSS back end: the
 # runtime then falls back to host SuperLU when cuDSS refuses an operator (B1b; shown in summary 'settings')
 AUTO_BACK_END_KEY = 'back_end_from_auto'
-# Size guards (validation errors and solver refusals alike). An overrun does not fail cleanly: the cusolver_qr workspace
-# bypasses the cupy pool budget, and overrunning the device freezes the display (Windows pages the desktop's GPU memory
-# out) and can crash the driver; oversized SuperLU factors swap the host. So these sizes are refused, never attempted.
-SPLU_WARN_UNKNOWNS = 1_000_000        # nx * ny incl. PML
-SPLU_LIMIT_UNKNOWNS = 2_000_000       # L + U of order 10 GB of host memory
-# Real 3D 7-point diffusion systems (DiffusionDirectSolver): fill ~ n^(4/3) (core.memory_estimate.host_real_lu_bytes),
-# so SuperLU stops paying off far earlier than in 2D; above these Jacobi-PCG / multigrid is the faster solver
-SPLU_3D_WARN_UNKNOWNS = 100_000
-SPLU_3D_LIMIT_UNKNOWNS = 400_000
-# Complex 3D curl-curl systems (em_fdfd_3d, E on the live Yee faces, 13 entries per row): no iterative alternative yet,
-# so the limits follow the factor memory only; first values, to lower from measured factors
-SPLU_VECTOR_3D_WARN_UNKNOWNS = 1_000_000
-SPLU_VECTOR_3D_LIMIT_UNKNOWNS = 4_000_000
-_TO_PCG = ("assign a pcg solver node as the physics' linear solver (preconditioner multigrid on graded or strongly "
-           "contrasting meshes), or coarsen the mesh")
-_SMALLER_3D_MODEL = ('coarsen the mesh, shrink the padding or the PML, or halve the model by mirror planes (each mirror '
-                     'face halves the unknowns)')
-QR_WARN_BYTES = 512 * 2 ** 20         # estimated QR workspace: solves take tens of seconds or more
-QR_LIMIT_BYTES = 2 * 2 ** 30          # QR time ~ nx ny band^2: ~2 min per solve here on an RTX 3050 (extrapolated)
-# Assumed fill of the sparse QR in index order (qr_band_order) per row and band column: R (2 b) + Householder vectors
-# (b), complex128 values + int32 indices. By it the 36,100-unknown Hankel self-test (~0.4 GB) solves in ~15 s on an RTX 3050, and the
-# 333k-unknown TFLN ring (~12 GB) froze that machine.
-_QR_BYTES_PER_BAND_ENTRY = 64
-_QR_DEVICE_FRACTION = 0.5             # largest share of the free device memory the QR workspace may claim
 _SPLU_PIVOT_THRESHOLD = 0.1           # SuperLU takes the diagonal pivot while |a_jj| >= this * column max
 # grid_nested_dissection: boxes of at most this many cells (or < 3 cells along every axis) stay in index order
 ND_LEAF_CELLS = 64
@@ -91,8 +51,6 @@ ND_LEAF_CELLS = 64
 # the caller refactorises otherwise. 25 back-substitutions cost far less than one O(N^1.5) factorisation.
 RECYCLE_MAX_ITERATIONS = 25
 RECYCLE_RTOL = 1e-10
-_SMALLER_MODEL = ('coarsen the mesh or shrink the domain (large models: em_fdtd_ez / em_fdtd_hz in a time_dependent '
-                  'study, DFT-based monitors)')
 _SCIPY_ALTERNATIVES = ("pip install scipy, or use a sparse_direct solver node with back_end 'cusolver_qr' (device QR, "
                        "up to ~1e5 unknowns)")
 
@@ -141,136 +99,6 @@ def qr_band_order(nx, ny, periodic_x, periodic_y):
     return band_row_major, False
 
 
-def qr_workspace_bytes(nx, ny, periodic_x, periodic_y) -> int:
-    """Estimated cusolver_qr device workspace [bytes] of an nx * ny system: band fill of a QR in the qr_band_order
-    index order (cuSOLVER's device QR is believed not to reorder)."""
-    band, _column_major = qr_band_order(nx, ny, periodic_x, periodic_y)
-    return _QR_BYTES_PER_BAND_ENTRY * int(nx) * int(ny) * band
-
-
-def _format_bytes(n) -> str:
-    from ..core.gpu_memory import format_bytes   # core.gpu_memory imports cupy
-    return format_bytes(n)
-
-
-def size_issue(back_end, nx, ny, periodic_x, periodic_y, unknowns_per_cell=1, remedy=_SMALLER_MODEL):
-    """(level, text) for a system of unknowns_per_cell * nx * ny unknowns (PML included) that `back_end` refuses
-    ('error': validation and the solver alike) or that is close to its limit ('warning'); None otherwise (always for
-    the cuDSS back ends: guarded by cuDSS's own device estimate after planning). The host direct back ends (MUMPS /
-    PARDISO) keep the SuperLU limits (uncalibrated: LDL^T and nested dissection usually allow more), with
-    unknowns_per_cell allowed. CPU only."""
-    if back_end in CUDSS_BACK_ENDS:
-        return None
-    n_unknowns = int(unknowns_per_cell) * int(nx) * int(ny)
-    scalar = unknowns_per_cell == 1
-    components = '' if scalar else f' x {unknowns_per_cell} field components'
-    cells = f'{n_unknowns:,} unknowns ({nx} x {ny} cells{components}, PML included)'
-    if back_end in HOST_DIRECT_BACK_ENDS:
-        label = factor_label(back_end)
-        solver_text, factors, growth = (f"the sparse_direct back end '{back_end}' ({label})", f'its {label} factors',
-                                        f'host memory for the {label} factors')
-    else:
-        solver_text = "the sparse_direct back end 'scipy_splu'" if scalar else 'the host SuperLU solver'
-        factors, growth = 'its L + U factors', 'host memory for the SuperLU factors'
-    if back_end in HOST_FACTOR_BACK_ENDS:
-        if n_unknowns > SPLU_LIMIT_UNKNOWNS:
-            return 'error', (f'{cells} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of {solver_text}: {factors} '
-                             f'would fill the host memory and swap the machine to a halt; {remedy}')
-        if n_unknowns > SPLU_WARN_UNKNOWNS:
-            return 'warning', (f'{cells} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of {solver_text} '
-                               f'({growth} grows faster than the unknowns); {remedy}')
-        return None
-    if unknowns_per_cell != 1:
-        raise ValueError(f"size_issue: back end {back_end!r} sizes scalar (one unknown per cell) systems only")
-    workspace = qr_workspace_bytes(nx, ny, periodic_x, periodic_y)
-    if workspace <= QR_WARN_BYTES:
-        return None
-    estimate = (f"{cells} need an estimated {_format_bytes(workspace)} of GPU workspace with the sparse_direct back end "
-                f"'cusolver_qr'")
-    if workspace > QR_LIMIT_BYTES:
-        return 'error', (f'{estimate}, over its {_format_bytes(QR_LIMIT_BYTES)} limit: the workspace bypasses the GPU '
-                         f'memory budget, and overrunning the device freezes the display or crashes the driver; '
-                         f'{_to_superlu_text()}, or {_SMALLER_MODEL}')
-    return 'warning', (f'{estimate}, refactorised in every solve (tens of seconds or more per solve); '
-                       f'{_to_superlu_text()}, or {_SMALLER_MODEL}')
-
-
-def host_size_back_end(name) -> str:
-    """The sparse_direct back end whose size rule applies to a back end / eigen factorization name: 'superlu', 'auto'
-    and None -> 'scipy_splu' (host SuperLU), every other name itself (host direct names keep the SuperLU limits in
-    size_issue, cuDSS names have none)."""
-    return 'scipy_splu' if name in (None, 'auto', 'superlu') else name
-
-
-def diffusion_size_issue(n_unknowns, dimensions=2, back_end='scipy_splu', unknowns_label=None):
-    """(level, text) for a real SPD system of n_unknowns window cells (3D: voxels; unknowns_label names other unknowns,
-    e.g. the 2D solid's 'displacement unknowns') on host SuperLU (the sparse_direct 'linear' solver of heat / potential
-    / magnetostatics / solid_mechanics) near ('warning') or over ('error') its size rule; None otherwise. A host direct
-    back_end (MUMPS / PARDISO) has the same rule, its text naming the library. CPU only."""
-    n_unknowns = int(n_unknowns)
-    warn, limit = ((SPLU_3D_WARN_UNKNOWNS, SPLU_3D_LIMIT_UNKNOWNS) if dimensions == 3
-                   else (SPLU_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS))
-    unknowns_text = unknowns_label or f"window {'voxels' if dimensions == 3 else 'cells'}"
-    cells = f'{n_unknowns:,} {unknowns_text}'
-    if back_end in HOST_DIRECT_BACK_ENDS:
-        label = factor_label(back_end)
-        solver, factors, practical = (f"(host {label}, back_end '{back_end}')", f'its {label} factors',
-                                      f"(host {label}, back_end '{back_end}')")
-    else:
-        solver, factors, practical = ('(host SuperLU, the Automatic choice on the cpu backend)', 'its L + U factors',
-                                      '(host SuperLU)')
-    if n_unknowns > limit:
-        return 'error', (f'{cells} exceed the {limit:,} limit of the sparse_direct linear solver {solver}: {factors} '
-                         f'would fill the host memory; {_TO_PCG}')
-    if n_unknowns > warn:
-        return 'warning', (f'{cells} exceed ~{warn:,}, the practical size of the sparse_direct linear solver '
-                           f'{practical}: factor memory and time grow faster than the cells; {_TO_PCG}')
-    return None
-
-
-def vector_3d_size_issue(n_unknowns):
-    """(level, text) for a complex 3D curl-curl system of n_unknowns E unknowns on host SuperLU (em_fdfd_3d) near
-    ('warning') or over ('error') SPLU_VECTOR_3D_*; None otherwise. CPU only."""
-    n_unknowns = int(n_unknowns)
-    unknowns = f'{n_unknowns:,} E unknowns'
-    if n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
-        return 'error', (f'{unknowns} exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host SuperLU '
-                         f'factor of the 3D curl-curl system: its L + U factors would fill the host memory; '
-                         f'{_SMALLER_3D_MODEL}')
-    if n_unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
-        return 'warning', (f'{unknowns} exceed ~{SPLU_VECTOR_3D_WARN_UNKNOWNS:,}: the host SuperLU factor of the 3D '
-                           f'curl-curl system grows ~ n^(4/3) (tens of GB and minutes here); {_SMALLER_3D_MODEL}')
-    return None
-
-
-def check_solver_size(back_end, nx, ny, periodic_x, periodic_y) -> None:
-    """ValueError for a system size_issue refuses, or (cusolver_qr) whose estimated workspace exceeds half the free
-    device memory; only above QR_WARN_BYTES, measured after freeing the cupy pool's cached blocks."""
-    issue = size_issue(back_end, nx, ny, periodic_x, periodic_y)
-    if issue is not None and issue[0] == 'error':
-        raise ValueError(issue[1])
-    if back_end != 'cusolver_qr':
-        return
-    workspace = qr_workspace_bytes(nx, ny, periodic_x, periodic_y)
-    if workspace <= QR_WARN_BYTES:
-        return
-    from ..core.gpu_memory import memory_status, release_cached_blocks
-    release_cached_blocks()   # e.g. the previous omega's dropped system, an earlier FDTD run
-    device_free = memory_status().device_free
-    if workspace > _QR_DEVICE_FRACTION * device_free:
-        raise ValueError(f"the sparse_direct back end 'cusolver_qr' needs an estimated {_format_bytes(workspace)} of "
-                         f'GPU workspace for {nx} x {ny} cells, over half the free device memory '
-                         f'({_format_bytes(device_free)}): refused before it could overrun the device and freeze the '
-                         f'display; {_to_superlu_text()}, or {_SMALLER_MODEL}')
-
-
-def _to_superlu_text():
-    """Remedy text pointing a cusolver_qr model to scipy_splu (installing scipy when it is missing)."""
-    if scipy_available():
-        return "use Automatic or a sparse_direct node with back_end 'auto' or 'scipy_splu' (host SuperLU, ~1e6 unknowns)"
-    return "pip install scipy so that back_end 'auto' uses 'scipy_splu' (host SuperLU, ~1e6 unknowns)"
-
-
 def resolve_back_end(choice, backend='gpu') -> str:
     """Back end of a back_end choice: 'auto' -> 'scipy_splu' when scipy is installed (always on the cpu backend), else
     'cusolver_qr'; ValueError for an unknown choice, 'scipy_splu' without scipy, a GPU back end on the cpu, a cuDSS
@@ -285,7 +113,6 @@ def resolve_back_end(choice, backend='gpu') -> str:
         alternatives = 'pip install scipy (the CPU backend needs it)' if backend == 'cpu' else _SCIPY_ALTERNATIVES
         raise ValueError(f"back_end 'scipy_splu' needs scipy, which is not installed: {alternatives}")
     if resolved in CUDSS_BACK_ENDS:
-        from .cudss_factor import cudss_available
         if not cudss_available():
             raise ValueError(f"back_end '{resolved}' needs nvmath-python with cuDSS, which is not installed: pip install "
                              "nvmath-python[cu12] (or [cu13]), or use 'auto' / 'scipy_splu'")
@@ -461,9 +288,13 @@ def factorize(operator, back_end, nx, ny, periodic_x, periodic_y, previous=None,
     if n_rows != int(nx) * int(ny):
         raise ValueError(f"factorize: operator of {n_rows} unknowns does not match the {nx} x {ny} grid")
     if back_end in CUDSS_BACK_ENDS:
-        if not isinstance(operator.data, np.ndarray) and _refreshed_on_device(previous, operator, back_end, symmetric,
-                                                                               symmetrizer, defer_check):
-            return previous
+        if not isinstance(operator.data, np.ndarray):
+            reuse = reusable(previous, CudssFactorization, n_rows, False, cudss_precision(back_end),
+                             symmetric=symmetric, symmetrizer=symmetrizer)
+            if reuse is not None:   # refactorised from the device values (Sp3: no host copy)
+                _refresh_on_device(reuse, operator, symmetrizer, defer_check)
+                return reuse
+            previous = None   # released by reusable
         # a first factor: cuDSS equilibrates and checks symmetry on a host copy
         host_operator = operator if isinstance(operator.data, np.ndarray) else operator.get()
         return cudss_factorization(host_operator, back_end, previous=previous, symmetric=symmetric,
@@ -494,21 +325,14 @@ def factorize(operator, back_end, nx, ny, periodic_x, periodic_y, previous=None,
     return _ordered_superlu(operator.get(), np.complex128, orderings)
 
 
-def _refreshed_on_device(previous, operator, back_end, symmetric, symmetrizer, defer_check=False) -> bool:
-    """True when a valid cuDSS `previous` of the same options was refactorised from the device values of the cupyx
-    `operator` (Sp3: rows x symmetrizer, equilibration, asymmetry check and lower take on the device; no host copy,
-    scipy transpose or lower-triangle take: ~250 of ~370 ms per FDFD frequency on the host route), else False;
-    defer_check: the refreshed factor's probe is its first solve (K1: a CudssAccuracyError then comes from solve)."""
-    from .cudss_factor import CudssFactorization
-    if not isinstance(previous, CudssFactorization) or previous.n_unknowns != operator.shape[0]:
-        return False
-    precision = cudss_precision(back_end)
-    if not previous.can_refactorize(False, precision, symmetric, False, symmetrizer):
-        return False
+def _refresh_on_device(factor, operator, symmetrizer, defer_check=False) -> None:
+    """Refactorise a reusable cuDSS factor from the device values of the cupyx `operator` (Sp3: rows x symmetrizer,
+    equilibration, asymmetry check and lower take on the device; no host copy, scipy transpose or lower-triangle take:
+    ~250 of ~370 ms per FDFD frequency on the host route); defer_check: the refreshed factor's probe is its first solve
+    (K1: a CudssAccuracyError then comes from solve)."""
     operator = canonical_csr(operator)
-    previous.refactorize_device_values(operator.data, *previous.host_pattern_of(operator), check_symmetry=True,
-                                       symmetrizer=symmetrizer, defer_check=defer_check)
-    return True
+    factor.refactorize_device_values(operator.data, *factor.host_pattern_of(operator), check_symmetry=True,
+                                     symmetrizer=symmetrizer, defer_check=defer_check)
 
 
 def factorize_host(host_operator, real=False, ordering=None, orderings=None, row_scale=None) -> Factorization:
@@ -533,7 +357,7 @@ def factorize_host(host_operator, real=False, ordering=None, orderings=None, row
         if ordering.shape != (n_rows,) or not np.array_equal(np.bincount(ordering, minlength=n_rows),
                                                              np.ones(n_rows)):
             raise ValueError(f'factorize_host: ordering must be a permutation of the {n_rows} unknowns')
-        factor = _superlu_factorization(symmetric_permutation(host_operator, ordering).astype(value_dtype),
+        factor = _superlu_factorization(symmetric_permutation(host_operator, ordering).astype(value_dtype, copy=False),
                                         value_dtype=value_dtype, ordering=ordering)
     factor._row_scale = row_scale
     return factor
@@ -651,42 +475,21 @@ def cudss_factorization(host_operator, back_end, previous=None, real=False, symm
                         symmetrizer=None, row_scale=None, symmetric_known=False, defer_check=False):
     """cudss_factor.CudssFactorization of a host scipy operator on back_end 'cudss' (double) / 'cudss_mixed'; a valid
     `previous` CudssFactorization of the same options is refactorised in place (plan reused for an unchanged pattern;
-    defer_check: checked by its first solve, K1), one of other options released first (it is being replaced: its
-    device memory lies outside the cupy pool). symmetric_known: a canonical symmetric CSR whose index arrays are never
-    modified in place (CudssFactorization.refactorize)."""
-    from .cudss_factor import CudssFactorization
+    defer_check: checked by its first solve, K1), any other released first (cudss_factor.reusable: it is being
+    replaced, its device memory lies outside the cupy pool). symmetric_known: a canonical symmetric CSR whose index
+    arrays are never modified in place (CudssFactorization.refactorize)."""
     if back_end not in CUDSS_BACK_ENDS:
         raise ValueError(f"cudss_factorization needs back_end {' or '.join(CUDSS_BACK_ENDS)}, got {back_end!r}")
     precision = cudss_precision(back_end)
-    if isinstance(previous, CudssFactorization):
-        if previous.n_unknowns == host_operator.shape[0] and previous.can_refactorize(
-                real, precision, symmetric, positive_definite, symmetrizer):
-            previous.refactorize(host_operator, row_scale=row_scale, symmetrizer=symmetrizer,
-                                 symmetric_known=symmetric_known, defer_check=defer_check)
-            return previous
-        previous.release()
+    reuse = reusable(previous, CudssFactorization, host_operator.shape[0], real, precision, symmetric=symmetric,
+                     positive_definite=positive_definite, symmetrizer=symmetrizer)
+    if reuse is not None:
+        reuse.refactorize(host_operator, row_scale=row_scale, symmetrizer=symmetrizer, symmetric_known=symmetric_known,
+                          defer_check=defer_check)
+        return reuse
     return CudssFactorization(host_operator, real=real, symmetric=symmetric, precision=precision, row_scale=row_scale,
                               positive_definite=positive_definite, symmetrizer=symmetrizer,
                               symmetric_known=symmetric_known)
-
-
-# DevicePencil pool bytes per stored entry of the full pattern beside its term values: the factor's device index maps
-# (refactorize_device_values: rows, columns, lower take, the lower triangle's rows / indices; a lower-stored pencil's
-# refactorize_device_lower: the lower triangle's rows / indices alone) and one frequency's transients (the combined
-# values and the product of the term being added to them, DevicePencil.combined; complex128)
-DEVICE_PENCIL_MAP_BYTES = 14
-DEVICE_PENCIL_TRANSIENT_BYTES = 32
-LOWER_STORED_FRACTION = 0.55   # lower triangle + diagonal / all entries of a symmetric FEM pattern (rounded up)
-DEVICE_PENCIL_LOWER_MAP_BYTES = 8 * LOWER_STORED_FRACTION
-
-
-def device_pencil_bytes(entries, term_value_bytes, symmetric=False) -> int:
-    """Estimated pool bytes of a DevicePencil of `entries` stored entries whose terms take term_value_bytes (one value
-    size per term, e.g. (16, 8) for complex K and real M) plus its factor's maps and per-frequency transients; a
-    symmetric pencil keeps its terms on the lower triangle only (R4) and its factor the lower triangle's maps."""
-    term_bytes = sum(int(size) for size in term_value_bytes) * (LOWER_STORED_FRACTION if symmetric else 1.0)
-    map_bytes = DEVICE_PENCIL_LOWER_MAP_BYTES if symmetric else DEVICE_PENCIL_MAP_BYTES
-    return int(math.ceil(int(entries) * (term_bytes + map_bytes + DEVICE_PENCIL_TRANSIENT_BYTES)))
 
 
 class DevicePencil:
@@ -735,7 +538,6 @@ class DevicePencil:
     def _terms_symmetric(self, terms) -> bool:
         """Every term complex symmetric on a structurally symmetric pattern (one device sort of the transposed keys)."""
         import cupy as cp
-        from .cudss_factor import SYMMETRY_TOLERANCE
         rows = cp.asarray(self._host_rows)
         columns = cp.asarray(self.indices.astype(np.int64))
         transposed = cp.argsort(columns * self.n_rows + rows)   # X^T's entries in CSR order
@@ -829,7 +631,6 @@ class HostPencil:
     def _terms_symmetric(self) -> bool:
         """Every term complex symmetric (transpose, not conjugate) on this pattern."""
         import scipy.sparse
-        from .cudss_factor import SYMMETRY_TOLERANCE, relative_asymmetry
         shape = (self.n_rows, self.n_rows)
         return all(relative_asymmetry(scipy.sparse.csr_matrix((term, self.indices, self.indptr), shape=shape))
                    <= SYMMETRY_TOLERANCE for term in self.stored_terms)
@@ -899,55 +700,6 @@ def grid_nested_dissection(shape, leaf_cells=ND_LEAF_CELLS):
     return np.concatenate(pieces)
 
 
-def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELLS, yee_faces=False) -> float:
-    """Counted factor entries of one triangle (diagonal included, in unknowns) of a structured-grid operator of
-    +-1 cell coupling eliminated in grid_nested_dissection order (A5: cudss_factor.FactorFill for 3D tensor cuDSS
-    factors in place of CUDSS_FILL_3D's growth law): a box's separator plane S (or a leaf box) holds a dense
-    triangle plus a full coupling to the ancestor-separator cells on the box's faces, s (s + 1) / 2 + s b with
-    s = |S| and b = those face cells, each cell unknowns_per_cell unknowns (e.g. live Yee unknowns / cells).
-    yee_faces (3D Yee curl-curl, a solver ordering the unknowns itself: cuDSS): a plane's separator is its two
-    tangential E components only (module note below), the normal one joins the hi half."""
-    # yee_faces: E_a of cell i (on its +a face) couples to the tangential components of planes i and i + 1 and to no
-    # E_a along a, so the tangential components of plane m alone separate the grid and E_a of plane m belongs to the
-    # hi half. A box of cells [start, stop) per axis therefore holds component c on [start_c - 1, stop_c) along c when
-    # its lo c-face is a separator (every 3 N component-cell is eliminated once); a plane normal to a holds, per
-    # tangential component c, (extent_c + lo_c) x extent_d sites (d the third axis). Sites carry unknowns_per_cell / 3.
-    shape = tuple(int(count) for count in shape)
-    if yee_faces and len(shape) != 3:
-        raise ValueError(f'box_dissection_entries: yee_faces needs a 3D grid shape, got {shape}')
-    per_cell = float(unknowns_per_cell) / 3.0 if yee_faces else float(unknowns_per_cell)
-    total = 0.0
-    boxes = [tuple((0, count) for count in shape)]   # (start, stop) per axis; same splits as grid_nested_dissection
-    while boxes:
-        box = boxes.pop()
-        extents = [stop - start for start, stop in box]
-        if yee_faces:
-            component_extents = [extent + (start > 0) for extent, (start, _stop) in zip(extents, box)]
-
-            def plane_sites(normal):   # tangential component sites of a plane normal to this axis, across the box
-                return sum(component_extents[component] * extents[3 - normal - component]
-                           for component in range(3) if component != normal)
-        else:
-            def plane_sites(normal):
-                return math.prod(extents[:normal] + extents[normal + 1:])
-        boundary = 0   # sites just outside the box's faces (ancestor separators; none on the grid boundary)
-        for axis, (start, stop) in enumerate(box):
-            boundary += plane_sites(axis) * ((start > 0) + (stop < shape[axis]))
-        axis = int(np.argmax(extents))
-        if math.prod(extents) <= leaf_cells or extents[axis] < 3:
-            eliminated = (sum(component_extents[component] * math.prod(extents) // extents[component]
-                              for component in range(3)) if yee_faces else math.prod(extents))
-        else:
-            eliminated = plane_sites(axis)   # the middle plane
-            start, stop = box[axis]
-            middle = start + extents[axis] // 2
-            for half in ((start, middle), (middle + 1, stop)):
-                boxes.append(box[:axis] + (half,) + box[axis + 1:])
-        unknowns = per_cell * eliminated
-        total += 0.5 * unknowns * (unknowns + 1.0) + unknowns * per_cell * boundary
-    return total
-
-
 def _column_major_operator(operator, nx, ny):
     """P A P^T of an i*ny + j indexed cupyx sparse operator on the column-major j*nx + i index (CSR)."""
     import cupy as cp
@@ -999,9 +751,10 @@ class SparseDirectSolver:
     of a host matrix (factorize_host: host SuperLU, cuDSS on the cuDSS back ends), and GMRES re-solves on an earlier
     SuperLU factor, all counted. It keeps no factor itself, so the consumers sharing one (NLFD channels, thermal noise
     operators) hold their own. fallback_back_end ('scipy_splu' when 'auto' resolved to cuDSS, B1b): a cuDSS refusal
-    (CUDSS_REFUSALS) switches the runtime to it for good and the factorisation is redone there (fall_back)."""
+    (CUDSS_REFUSALS) switches the runtime to it for good and the factorisation is redone there (fall_back). setting:
+    the node setting the texts name ('factorization' for arpack_shift_invert's private runtime)."""
 
-    def __init__(self, back_end='auto', label=None, backend='gpu', fallback_back_end=None):
+    def __init__(self, back_end='auto', label=None, backend='gpu', fallback_back_end=None, setting='back_end'):
         if back_end not in LINEAR_SOLVER_CHOICES:
             raise ValueError(f"back_end must be one of {', '.join(LINEAR_SOLVER_CHOICES)}, got {back_end!r}")
         if backend not in ('gpu', 'cpu'):
@@ -1011,9 +764,13 @@ class SparseDirectSolver:
         self.backend = backend   # 'cpu': factorize takes scipy operators, solves are numpy (host_arrays)
         self.back_end_choice = back_end
         self.label = label if label is not None else (lambda: 'sparse_direct')
+        self.setting = setting
         self._back_end = None
         self.fallback_back_end = fallback_back_end
         self.auto_fallback = None        # text of the cuDSS refusal that switched an 'auto' runtime to SuperLU, or None
+        # A4: None, or a caller's hook n_unknowns -> '' (fall back) or the reason the SuperLU fallback is refused (e.g.
+        # em_fdfd_3d tetrahedra: the counted Nedelec fill); asked only when a fallback would happen
+        self.fallback_refusal = None
         self.n_factorizations = 0
         self.total_factor_seconds = 0.0
         self.last_factor_seconds = None
@@ -1026,7 +783,7 @@ class SparseDirectSolver:
         self.total_cudss_plan_seconds = 0.0
         self.cudss_device_bytes = 0       # last cuDSS factor + operator copies (outside the cupy pool)
         self.cudss_permanent_bytes = 0    # last plan's permanent / peak device estimates (outside the pool) and the
-        self.cudss_peak_bytes = 0         # factor entries: the data of cudss_factor.factor_device_bytes' fit
+        self.cudss_peak_bytes = 0         # factor entries: the data of direct_estimates.factor_device_bytes' fit
         self.cudss_lu_entries = 0
         self.cudss_refinement_steps = 0   # last cuDSS factor: refinement steps per full-accuracy solve
         self.cudss_single_residual = None   # last cudss_mixed factor: unrefined probe residual
@@ -1053,8 +810,15 @@ class SparseDirectSolver:
             self._back_end = resolve_back_end(self.back_end_choice, self.backend)
         return self._back_end
 
+    @property
+    def known_back_end(self) -> str:
+        """The back end without resolving it (never raises): the resolved one (after a fall_back: the fallback), else
+        the choice."""
+        return self._back_end or self.back_end_choice
+
     def check_size(self, nx, ny, periodic_x, periodic_y) -> None:
-        """check_solver_size of an nx * ny grid system on the resolved back end."""
+        """direct_estimates.check_solver_size of an nx * ny grid system on the resolved back end."""
+        from .direct_estimates import check_solver_size   # the estimate rules import this module
         check_solver_size(self.back_end, nx, ny, periodic_x, periodic_y)
 
     def factorize(self, operator, nx, ny, periodic_x, periodic_y, previous=None, symmetric=False, symmetrizer=None,
@@ -1064,7 +828,6 @@ class SparseDirectSolver:
         counted. defer_check (cuDSS, K1): a refresh of `previous` skips its probe and its first solve is the check, so
         the caller catches CudssAccuracyError at solve (an 'auto' runtime: fall_back(error, n) and factorise again)."""
         require_backend_operator(self.label(), self.backend, operator)
-        from .cudss_factor import CUDSS_REFUSALS
         start = time.perf_counter()
         try:
             factor = factorize(operator, self.back_end, nx, ny, periodic_x, periodic_y, previous=previous,
@@ -1073,51 +836,72 @@ class SparseDirectSolver:
         except CUDSS_REFUSALS as error:
             if not self.fall_back(error, operator.shape[0]):
                 raise
+            release_factor(previous)   # replaced by SuperLU
             factor = factorize(operator, self.back_end, nx, ny, periodic_x, periodic_y, orderings=self.orderings)
-        return self._counted(factor, start)
+        return self.counted(factor, start)
 
     def factorize_host(self, matrix, real=False, symmetric=False, positive_definite=False, symmetrizer=None,
-                       row_scale=None, previous=None, symmetric_known=False, defer_check=False, scale_superlu=False):
+                       row_scale=None, previous=None, symmetric_known=False, defer_check=False, scale_superlu=False,
+                       ordering=None, back_end=None):
         """Factorization (solve_host; float64 with real) of a host scipy sparse matrix, counted: cuDSS on the cuDSS back
         ends (cudss_factorization options; a refusal of an 'auto' runtime: SuperLU, fall_back), MUMPS / PARDISO on the
         host direct back ends (host_direct_factorization, the same options; refusals raise), else host SuperLU whatever
         the back end (the options ignored; scale_superlu: it factors R A R of row_scale too, factorize_host(row_scale=),
-        for operators whose rows carry different units, e.g. a saddle point). symmetric_known: a canonical symmetric
-        CSR whose index arrays are never modified in place (no canonical copy or asymmetry check; cuDSS matches the
-        planned pattern by identity). defer_check (cuDSS only, K1): as factorize."""
-        from .cudss_factor import CUDSS_REFUSALS
+        for operators whose rows carry different units, e.g. a saddle point; ordering: the caller's elimination order,
+        module factorize_host). symmetric_known: a canonical symmetric CSR whose index arrays are never modified in
+        place (no canonical copy or asymmetry check; cuDSS matches the planned pattern by identity). defer_check (cuDSS
+        only, K1): as factorize. back_end: this call's back end in place of the resolved one, of the same group (the
+        double back end of a *_mixed runtime: ArpackShiftInvertSolver.factorization_for)."""
+        back_end = self._call_back_end(back_end)
         start = time.perf_counter()
         factor = None
-        if self.back_end in HOST_DIRECT_BACK_ENDS:
-            factor = host_direct_factorization(matrix, self.back_end, previous=previous, real=real,
+        if back_end in HOST_DIRECT_BACK_ENDS:
+            factor = host_direct_factorization(matrix, back_end, previous=previous, real=real,
                                                symmetric=symmetric, positive_definite=positive_definite,
                                                symmetrizer=symmetrizer, row_scale=row_scale,
                                                symmetric_known=symmetric_known)
-        elif self.back_end in CUDSS_BACK_ENDS:
+        elif back_end in CUDSS_BACK_ENDS:
             try:
-                factor = cudss_factorization(matrix, self.back_end, previous=previous, real=real, symmetric=symmetric,
+                factor = cudss_factorization(matrix, back_end, previous=previous, real=real, symmetric=symmetric,
                                              positive_definite=positive_definite, symmetrizer=symmetrizer,
                                              row_scale=row_scale, symmetric_known=symmetric_known,
                                              defer_check=defer_check)
             except CUDSS_REFUSALS as error:
                 if not self.fall_back(error, matrix.shape[0]):
                     raise
+                release_factor(previous)   # replaced by SuperLU
         if factor is None:
-            factor = factorize_host(matrix, real=real, orderings=self.orderings,
+            factor = factorize_host(matrix, real=real, ordering=ordering, orderings=self.orderings,
                                     row_scale=row_scale if scale_superlu else None)
-        return self._counted(factor, start)
+        return self.counted(factor, start)
+
+    def _call_back_end(self, back_end) -> str:
+        """The resolved back end, or a per-call one of its group (cuDSS / host direct / the rest); ValueError else."""
+        own = self.back_end
+        if back_end is None or back_end == own:
+            return own
+        groups = (CUDSS_BACK_ENDS, HOST_DIRECT_BACK_ENDS)
+        if back_end not in BACK_ENDS or any((back_end in group) != (own in group) for group in groups):
+            raise ValueError(f"{self.label()}: a call's back_end {back_end!r} is not of the group of the runtime's "
+                             f"'{own}'")
+        return back_end
 
     def fall_back(self, error, n_unknowns) -> bool:
         """B1b: switch an 'auto' runtime (fallback_back_end set) from its cuDSS back end to SuperLU for good after a
         cuDSS refusal (CUDSS_REFUSALS: zero pivot, accuracy, device memory) of an operator within SPLU_LIMIT_UNKNOWNS;
-        True when it switched (warned; the caller redoes its factorisation, SuperLU now), else False (re-raise)."""
+        True when it switched (warned; the caller redoes its factorisation, SuperLU now), else False (re-raise).
+        RuntimeError (the remedy, from the refusal) when the fallback_refusal hook refuses SuperLU for this operator
+        (A4)."""
         import warnings
-        from .cudss_factor import CUDSS_REFUSALS
+        from .direct_estimates import SPLU_LIMIT_UNKNOWNS   # the estimate rules import this module
         if (self.fallback_back_end is None or self._back_end not in CUDSS_BACK_ENDS
                 or not isinstance(error, CUDSS_REFUSALS) or int(n_unknowns) > SPLU_LIMIT_UNKNOWNS):
             return False
-        self.auto_fallback = (f"{self.label()}: back_end 'auto' resolved to '{self._back_end}', which refused the "
-                              f"operator ({error}); host SuperLU ('{self.fallback_back_end}') from now on")
+        resolved = f"{self.label()}: {self.setting} 'auto' resolved to '{self._back_end}', which refused the operator"
+        refusal = '' if self.fallback_refusal is None else self.fallback_refusal(int(n_unknowns))
+        if refusal:
+            raise RuntimeError(f'{resolved} ({error}); no host SuperLU fallback: {refusal}') from error
+        self.auto_fallback = f'{resolved} ({error}); host SuperLU from now on'
         warnings.warn(self.auto_fallback, RuntimeWarning, stacklevel=2)
         self._back_end = self.fallback_back_end
         self.n_auto_fallbacks += 1
@@ -1152,7 +936,6 @@ class SparseDirectSolver:
         if isinstance(pencil, HostPencil):
             return self._factorize_host_pencil(pencil, coefficients, row_scale, previous, extra, defer_check)
         import cupy as cp
-        from .cudss_factor import CUDSS_REFUSALS, CudssFactorization
         start = time.perf_counter()
         values = pencil.combined(coefficients)   # a symmetric pencil: its lower triangle (R4)
         if extra is not None:
@@ -1164,35 +947,32 @@ class SparseDirectSolver:
         if self.back_end in CUDSS_BACK_ENDS:
             precision = cudss_precision(self.back_end)
             try:
-                if isinstance(previous, CudssFactorization) and previous.valid:
-                    if previous.n_unknowns == pencil.n_rows and previous.can_refactorize(real, precision,
-                                                                                         symmetric=pencil.symmetric):
-                        if pencil.lower_stored:
-                            previous.refactorize_device_lower(values, pencil.indptr, pencil.indices,
-                                                              row_scale=row_scale, defer_check=defer_check,
-                                                              host_passes=pencil.host_passes())
-                        else:
-                            previous.refactorize_device_values(values, pencil.indptr, pencil.indices,
-                                                               row_scale=row_scale, defer_check=defer_check)
-                        return self._counted(previous, start)
-                    previous.release()
+                reuse = reusable(previous, CudssFactorization, pencil.n_rows, real, precision,
+                                 symmetric=pencil.symmetric)
+                if reuse is not None:
+                    if pencil.lower_stored:
+                        reuse.refactorize_device_lower(values, pencil.indptr, pencil.indices, row_scale=row_scale,
+                                                       defer_check=defer_check, host_passes=pencil.host_passes())
+                    else:
+                        reuse.refactorize_device_values(values, pencil.indptr, pencil.indices, row_scale=row_scale,
+                                                        defer_check=defer_check)
+                    return self.counted(reuse, start)
                 factor = CudssFactorization.from_device_values(values, pencil.indptr, pencil.indices, real=real,
                                                                symmetric=pencil.symmetric, precision=precision,
                                                                row_scale=row_scale,   # symmetric when requested
                                                                lower=pencil.lower_stored,
                                                                host_passes=pencil.host_passes())
                 factor.fallback_listener = self._count_deferred_fallback
-                return self._counted(factor, start)
+                return self.counted(factor, start)
             except CUDSS_REFUSALS as error:
                 if not self.fall_back(error, pencil.n_rows):
                     raise
-        if isinstance(previous, CudssFactorization):   # after a fall_back: host SuperLU of the combined pencil
-            previous.release()
+        release_factor(previous)   # after a fall_back: host SuperLU of the combined pencil
         import scipy.sparse
         host = scipy.sparse.csr_matrix((cp.asnumpy(pencil.full_values(values)), pencil.indices, pencil.indptr),
                                        shape=(pencil.n_rows, pencil.n_rows))
         scale = None if not scale_superlu or row_scale is None else cp.asnumpy(row_scale)
-        return self._counted(factorize_host(host, real=real, orderings=self.orderings, row_scale=scale), start)
+        return self.counted(factorize_host(host, real=real, orderings=self.orderings, row_scale=scale), start)
 
     def _factorize_host_pencil(self, pencil, coefficients, row_scale, previous, extra, defer_check):
         """HostDirectFactorization of sum_k c_k X_k (+ extra) of a HostPencil, counted: a previous factor of the same
@@ -1211,7 +991,7 @@ class SparseDirectSolver:
                                                   previous=previous, real=values.dtype.kind != 'c',
                                                   symmetric=pencil.symmetric, row_scale=row_scale,
                                                   symmetric_known=pencil.symmetric, defer_check=defer_check)
-        return self._counted(factor, start)
+        return self.counted(factor, start)
 
     def factorize_device_csr(self, operator, real=False, symmetric=False, positive_definite=False, previous=None):
         """CudssFactorization of a cupyx CSR (cuDSS back ends) without a host copy of its values (H1), counted: the
@@ -1220,66 +1000,69 @@ class SparseDirectSolver:
         is planned from the device values. A non-canonical operator is canonicalised in a copy first. A refusal of an
         'auto' runtime: a host SuperLU Factorization of a host copy, the runtime on SuperLU from then on (B1b)."""
         import cupy as cp
-        from .cudss_factor import CUDSS_REFUSALS, CudssFactorization
         if self.back_end not in CUDSS_BACK_ENDS:
             raise ValueError(f"{self.label()}: factorize_device_csr needs a cuDSS back end, got '{self.back_end}'")
         start = time.perf_counter()
         operator = canonical_csr(operator)
         precision = cudss_precision(self.back_end)
         try:
-            if isinstance(previous, CudssFactorization) and previous.valid:
-                if previous.n_unknowns == operator.shape[0] and previous.can_refactorize(real, precision, symmetric,
-                                                                                         positive_definite):
-                    indptr, indices = previous.host_pattern_of(operator)
-                    previous.refactorize_device_values(operator.data, indptr, indices, check_symmetry=True)
-                    return self._counted(previous, start)
-                previous.release()
+            reuse = reusable(previous, CudssFactorization, operator.shape[0], real, precision, symmetric=symmetric,
+                             positive_definite=positive_definite)
+            if reuse is not None:
+                indptr, indices = reuse.host_pattern_of(operator)
+                reuse.refactorize_device_values(operator.data, indptr, indices, check_symmetry=True)
+                return self.counted(reuse, start)
             factor = CudssFactorization.from_device_values(
                 operator.data, cp.asnumpy(operator.indptr), cp.asnumpy(operator.indices), real=real,
                 symmetric=symmetric, precision=precision, positive_definite=positive_definite, check_symmetry=True)
-            return self._counted(factor, start)
+            return self.counted(factor, start)
         except CUDSS_REFUSALS as error:   # an 'auto' runtime: host SuperLU of a host copy from now on (B1b)
             if not self.fall_back(error, operator.shape[0]):
                 raise
-        return self._counted(factorize_host(operator.get(), real=real, orderings=self.orderings), start)
+        release_factor(previous)   # replaced by SuperLU
+        return self.counted(factorize_host(operator.get(), real=real, orderings=self.orderings), start)
 
-    def factorize_values(self, values, indptr, indices, real=True, previous=None, defer_check=True):
-        """Factorization of an unsymmetric operator given as values on a fixed canonical host CSR pattern (indptr,
-        indices: sorted, no duplicates, never modified in place: matched by identity), counted (Newton Jacobians):
-        cuDSS refreshes a previous factor of the same options on the device (refactorize_device_values; values host
-        or device; a refusal of an 'auto' runtime: SuperLU, B1b), MUMPS / PARDISO on their kept analysis
-        (host_direct_values_factorization), else host SuperLU of the CSR; defer_check as factorize_pencil."""
-        from .cudss_factor import CUDSS_REFUSALS, CudssFactorization
+    def factorize_values(self, values, indptr, indices, real=True, previous=None, defer_check=True, symmetric=False,
+                         positive_definite=False):
+        """Factorization of an operator given as values on a fixed canonical host CSR pattern (indptr, indices: sorted,
+        no duplicates, never modified in place: matched by identity), counted (Newton Jacobians; unsymmetric unless
+        symmetric / positive_definite ask for an LDL^T / Cholesky of a symmetric CSR the caller vouches for, e.g. the
+        device tangents of DiffusionDirectSolver.factorize_device_values): cuDSS refreshes a previous factor of the
+        same options on the device (refactorize_device_values; values host or device; a refusal of an 'auto' runtime:
+        SuperLU, B1b), MUMPS / PARDISO on their kept analysis (host_direct_values_factorization), else host SuperLU of
+        the CSR; defer_check as factorize_pencil."""
         start = time.perf_counter()
         n_rows = int(np.asarray(indptr).size) - 1
         if self.back_end in HOST_DIRECT_BACK_ENDS:
             from ..core.backend import to_host
             factor = host_direct_values_factorization(np.asarray(to_host(values)), indptr, indices, self.back_end,
-                                                      previous=previous, real=real, defer_check=defer_check)
-            return self._counted(factor, start)
+                                                      previous=previous, real=real, symmetric=symmetric,
+                                                      symmetric_known=symmetric or positive_definite,
+                                                      defer_check=defer_check, positive_definite=positive_definite)
+            return self.counted(factor, start)
         if self.back_end in CUDSS_BACK_ENDS and self.backend == 'gpu':
             import cupy as cp
             precision = cudss_precision(self.back_end)
             device_values = cp.asarray(values, dtype=np.float64 if real else np.complex128)
             try:
-                if isinstance(previous, CudssFactorization) and previous.valid:
-                    if previous.n_unknowns == n_rows and previous.can_refactorize(real, precision):
-                        previous.refactorize_device_values(device_values, indptr, indices, defer_check=defer_check)
-                        return self._counted(previous, start)
-                    previous.release()
+                reuse = reusable(previous, CudssFactorization, n_rows, real, precision, symmetric=symmetric,
+                                 positive_definite=positive_definite)
+                if reuse is not None:
+                    reuse.refactorize_device_values(device_values, indptr, indices, defer_check=defer_check)
+                    return self.counted(reuse, start)
                 factor = CudssFactorization.from_device_values(device_values, indptr, indices, real=real,
-                                                               precision=precision)
+                                                               symmetric=symmetric, precision=precision,
+                                                               positive_definite=positive_definite)
                 factor.fallback_listener = self._count_deferred_fallback
-                return self._counted(factor, start)
+                return self.counted(factor, start)
             except CUDSS_REFUSALS as error:
                 if not self.fall_back(error, n_rows):
                     raise
-        if isinstance(previous, CudssFactorization):   # replaced by SuperLU after a fall_back
-            previous.release()
+        release_factor(previous)   # replaced by SuperLU (after a fall_back)
         import scipy.sparse
         from ..core.backend import to_host
         host = scipy.sparse.csr_matrix((np.asarray(to_host(values)), indices, indptr), shape=(n_rows, n_rows))
-        return self._counted(factorize_host(host, real=real, orderings=self.orderings), start)
+        return self.counted(factorize_host(host, real=real, orderings=self.orderings), start)
 
     def _count_deferred_fallback(self, plans, plan_seconds, reused_orderings) -> None:
         """A deferred check inside a solve replaced a cudss_mixed factor by a double one (its plans, one fallback)."""
@@ -1306,12 +1089,14 @@ class SparseDirectSolver:
         self.total_recycled_iterations += int(iterations)
         self.n_recycled_solves += bool(converged)
 
-    def _counted(self, factor, start):
+    def counted(self, factor, start):
+        """`factor`, recorded as one factorisation that started at perf_counter `start` (the entry points here and
+        DiffusionDirectSolver's own routes): seconds, host bytes, the cuDSS / MUMPS / PARDISO counters of its call."""
         self.last_factor_seconds = time.perf_counter() - start
         self.total_factor_seconds += self.last_factor_seconds
         self.n_factorizations += 1
         self.host_bytes = factor.host_bytes or 0
-        if getattr(factor, 'back_end', None) == 'cudss':   # a CudssFactorization (both precisions)
+        if is_cudss_factor(factor):   # both precisions
             self.n_cudss_plans += factor.last_plans   # fallback re-plans of the call included
             self.n_cudss_reused_orderings += factor.last_reused_orderings
             self.total_cudss_plan_seconds += factor.last_plans_seconds
@@ -1364,354 +1149,3 @@ class SparseDirectSolver:
                             host_direct_double_fallbacks=self.n_host_direct_double_fallbacks,
                             host_direct_threads=self.host_direct_threads)
         return counters
-
-
-class ExactSolveRecord:
-    """PCGSolver-protocol record of the exact (direct) DiffusionSystem solvers (BandedSolver, DiffusionDirectSolver):
-    the stop-rule / count attributes and the host solve tail (solution write, counts, optional residual)."""
-
-    precision = 'double'
-
-    def _init_exact_record(self):
-        self.tolerance = 0.0          # direct: no stop rule (DiffusionSystem tol / max_iter setters land here)
-        self.max_iterations = 1
-        self.compute_residual = False
-        self.n_solves = 0
-        self.last_iters = 0
-        self.last_converged = True
-        self.last_residual = float('nan')
-        self.last_warning = None      # never set: a singular / indefinite operator raises at factorize
-        self.n_unconverged = 0
-
-    def _host_rhs(self, rhs):
-        """Host float64 copy of a flat rhs of the backend."""
-        return np.asarray(rhs.get() if self.backend == 'gpu' else rhs, dtype=np.float64)
-
-    def _finish_host_solve(self, host_rhs, host_solution, solution, host_operator) -> None:
-        """solution[...] = host_solution (one transfer on the gpu), the counts, and with compute_residual the relative
-        residual of host_operator (None: not kept)."""
-        if self.backend == 'gpu':
-            solution.set(host_solution.astype(solution.dtype, copy=False))
-        else:
-            solution[...] = host_solution
-        self.n_solves += 1
-        self.last_iters = 1
-        if self.compute_residual and host_operator is not None:
-            rhs_norm = float(np.linalg.norm(host_rhs))
-            residual = float(np.linalg.norm(host_rhs - host_operator @ host_solution))
-            self.last_residual = residual / rhs_norm if rhs_norm > 0.0 else residual
-
-
-class DiffusionDirectSolver(ExactSolveRecord):
-    """The PCGSolver protocol of core.fv_diffusion.DiffusionSystem (and the FEM systems) over a SparseDirectSolver
-    runtime: one real float64 factor per assembly (factorize), exact solves (solve); factorisations counted on the
-    runtime. Host SuperLU (gpu backend: the CSR and rhs / solution move per call) or, back_end cudss / cudss_mixed, a
-    real cuDSS Cholesky (LDL^T if it fails; cudss_mixed: a float32 LDL^T, never a float32 Cholesky) refactorised on the
-    kept plan while the pattern holds, solves on the device; on the host direct back ends a MUMPS LDL^T / PARDISO
-    Cholesky (LDL^T if it fails; mixed: a float32 LDL^T) refactorised on the kept analysis, solves on the host;
-    cusolver_qr is refused."""
-
-    def __init__(self, runtime):
-        if not isinstance(runtime, SparseDirectSolver):
-            raise TypeError(f'DiffusionDirectSolver needs a SparseDirectSolver, got {type(runtime).__name__}')
-        self.runtime = runtime
-        self.backend = runtime.backend
-        self.label = runtime.label
-        self._init_exact_record()
-        self._factor = None
-        self._host_operator = None
-        self._device_operator = None   # cuDSS with compute_residual: the assembled cupyx CSR
-        # window cell shape of a tensor-grid DiffusionSystem (its prepare; None elsewhere): a 3D window starts SuperLU
-        # from grid_nested_dissection instead of minimum degree (fill ~ n^(4/3) on 7-point stencils)
-        self.grid_shape = None
-        # False: every factorize path asks cuDSS / MUMPS / PARDISO for a symmetric indefinite LDL^T instead of the SPD
-        # request, the kind of a shifted pencil that refactorises the detached factor (mechanics stress stiffening)
-        self.positive_definite = True
-
-    def _refuse_cusolver_qr(self, back_end) -> None:
-        if back_end == 'cusolver_qr':
-            raise ValueError(f"{self.label()}: diffusion systems factorise with host SuperLU, cuDSS, MUMPS or PARDISO; "
-                             "back_end 'cusolver_qr' is not supported here (use 'auto', 'scipy_splu', 'cudss', "
-                             f"'cudss_mixed' or one of {', '.join(HOST_DIRECT_BACK_ENDS)})")
-
-    def factorize(self, operator, preconditioner=None, n_unknowns=None) -> None:
-        """Real factor of the assembled SPD CSR (scipy on the cpu backend, cupyx on the gpu): host SuperLU, cuDSS on
-        its back ends or MUMPS / PARDISO on theirs (the previous factor refactorised: plan / analysis reuse);
-        preconditioner ignored."""
-        back_end = self.runtime.back_end
-        self._refuse_cusolver_qr(back_end)
-        require_backend_operator(self.label(), self.backend, operator)
-        on_host = isinstance(operator.data, np.ndarray)
-        if back_end in CUDSS_BACK_ENDS:   # gpu backend only (backend_misfit): no host round trip of the values (H1)
-            definite = self.positive_definite
-            self._factor = self.runtime.factorize_device_csr(operator, real=True, symmetric=not definite,
-                                                             positive_definite=definite, previous=self._factor)
-            self._device_operator = operator if self.compute_residual else None
-            return
-        if back_end in HOST_DIRECT_BACK_ENDS:
-            self._factorize_host_direct(operator if on_host else operator.get())
-            return
-        self._factorize_superlu(operator if on_host else operator.get())
-
-    def factorize_host_operator(self, host_operator, symmetric_known=False, defer_check=False) -> None:
-        """factorize of a host scipy operator on either backend, no device copy made: cuDSS and the host direct back
-        ends take it as it is (symmetric_known: a canonical symmetric CSR, the canonicalising copy and asymmetry check
-        skipped; host direct: its values refresh the kept analysis, defer_check as refactorize_values), else SuperLU."""
-        back_end = self.runtime.back_end
-        self._refuse_cusolver_qr(back_end)
-        if back_end in HOST_DIRECT_BACK_ENDS:
-            self._factorize_host_direct(host_operator, symmetric_known=symmetric_known, defer_check=defer_check)
-            return
-        if back_end in CUDSS_BACK_ENDS:
-            from .cudss_factor import CUDSS_REFUSALS
-            start = time.perf_counter()
-            try:
-                factor = cudss_factorization(host_operator, back_end, previous=self._factor, real=True,
-                                             symmetric=not self.positive_definite,
-                                             positive_definite=self.positive_definite, symmetric_known=symmetric_known)
-                self._factor = self.runtime._counted(factor, start)
-                self._device_operator = None
-                return
-            except CUDSS_REFUSALS as error:   # an 'auto' runtime: host SuperLU from now on (B1b)
-                if not self.runtime.fall_back(error, host_operator.shape[0]):
-                    raise
-        self._factorize_superlu(host_operator)
-
-    def factorize_device_values(self, values, indptr, indices, defer_check=False) -> None:
-        """factorize of a canonical symmetric CSR given as device values (cupy (nnz,)) on the host pattern (indptr,
-        indices) (gpu backend): cuDSS refreshes a factor of the same options on the device
-        (CudssFactorization.refactorize_device_values: no host CSR once planned on that pattern; defer_check: the next
-        solve checks it), else plans a new one from the device values; SuperLU factorises a host copy."""
-        import cupy as cp
-        import scipy.sparse
-        from .cudss_factor import CudssFactorization
-        back_end = self.runtime.back_end
-        n_rows = len(indptr) - 1
-        previous = self._factor
-        if back_end in CUDSS_BACK_ENDS:
-            from .cudss_factor import CUDSS_REFUSALS
-            start = time.perf_counter()
-            precision = cudss_precision(back_end)
-            definite = self.positive_definite   # False: LDL^T, as factorize_host_operator
-            try:
-                if (isinstance(previous, CudssFactorization) and previous.valid and previous.n_unknowns == n_rows
-                        and previous.can_refactorize(True, precision, symmetric=not definite,
-                                                     positive_definite=definite)):
-                    previous.refactorize_device_values(values, indptr, indices, defer_check=defer_check)
-                    factor = previous
-                else:
-                    if isinstance(previous, CudssFactorization):
-                        previous.release()
-                    factor = CudssFactorization.from_device_values(values, indptr, indices, real=True,
-                                                                   symmetric=not definite, precision=precision,
-                                                                   positive_definite=definite)
-                self._factor = self.runtime._counted(factor, start)
-                self._device_operator = None
-                return
-            except CUDSS_REFUSALS as error:   # an 'auto' runtime: SuperLU of a host copy from now on (B1b)
-                if not self.runtime.fall_back(error, n_rows):
-                    raise
-        host_operator = scipy.sparse.csr_matrix((cp.asnumpy(values), indices, indptr), shape=(n_rows, n_rows))
-        self.factorize_host_operator(host_operator, symmetric_known=True, defer_check=defer_check)
-
-    def _factorize_superlu(self, host_operator) -> None:
-        """Host SuperLU of a host scipy operator, counted on the runtime: the runtime's kept order of this pattern,
-        else (3D window) nested dissection, else minimum degree, the order kept for the next assembly."""
-        n_unknowns = int(host_operator.shape[0])
-        if n_unknowns > SPLU_LIMIT_UNKNOWNS:   # validation's diffusion_size_issue refuses 3D earlier
-            raise ValueError(f'{self.label()}: {diffusion_size_issue(n_unknowns)[1]}')
-        host_csr = host_operator.tocsr()
-        start = time.perf_counter()
-        orderings = self.runtime.orderings
-        ordering = orderings.lookup(host_csr)
-        if (ordering is None and self.grid_shape is not None and len(self.grid_shape) == 3
-                and math.prod(self.grid_shape) == n_unknowns):
-            ordering = grid_nested_dissection(self.grid_shape)
-            orderings.remember(host_csr, ordering)
-        if ordering is None:   # minimum degree, its order kept
-            factor = _ordered_superlu(host_csr, np.float64, orderings)
-        else:
-            factor = _superlu_factorization(symmetric_permutation(host_csr, ordering).astype(np.float64, copy=False),
-                                            value_dtype=np.float64, ordering=ordering)
-        factor.host_arrays = True
-        self._factor = self.runtime._counted(factor, start)
-        self._host_operator = host_csr if self.compute_residual else None
-
-    def _factorize_host_direct(self, host_operator, symmetric_known=False, defer_check=False) -> None:
-        """MUMPS / PARDISO factor of a host scipy operator (real, positive_definite: PARDISO Cholesky, MUMPS LDL^T),
-        counted on the runtime; the previous host direct factor refactorised on its kept analysis (symmetric_known: by
-        its values on the identity-matched pattern, defer_check). SPLU_LIMIT_UNKNOWNS applies; refusals raise."""
-        back_end = self.runtime.back_end
-        n_unknowns = int(host_operator.shape[0])
-        if n_unknowns > SPLU_LIMIT_UNKNOWNS:   # validation's diffusion_size_issue refuses 3D earlier
-            raise ValueError(f'{self.label()}: {diffusion_size_issue(n_unknowns, back_end=back_end)[1]}')
-        start = time.perf_counter()
-        previous = self._factor if is_host_direct_factor(self._factor) else None
-        definite = self.positive_definite   # False: LDL^T, the kind of a pencil refactorising the detached factor
-        if symmetric_known:   # a canonical symmetric CSR (FEM Newton tangents): no copy, compare or asymmetry check
-            csr = host_operator.tocsr()
-            factor = host_direct_values_factorization(csr.data, csr.indptr, csr.indices, back_end, previous=previous,
-                                                      real=True, symmetric=not definite, symmetric_known=True,
-                                                      defer_check=defer_check, positive_definite=definite)
-        else:
-            factor = host_direct_factorization(host_operator, back_end, previous=previous, real=True,
-                                               symmetric=not definite, positive_definite=definite)
-        factor.host_arrays = True
-        self._factor = self.runtime._counted(factor, start)
-        self._host_operator = host_operator.tocsr() if self.compute_residual else None
-        self._device_operator = None
-
-    def release_factor(self) -> None:
-        """Drop the factor (a cuDSS factor's device memory, outside the cupy pool, or a MUMPS / PARDISO factor's
-        library memory, freed now); the next solve needs a factorize. Counters stay."""
-        factor, self._factor = self._factor, None
-        release = getattr(factor, 'release', None)   # CudssFactorization / HostDirectFactorization (SuperLU: none)
-        if release is not None:
-            release()
-        self._host_operator = self._device_operator = None
-
-    def detach_factor(self):
-        """The factor (None without one), forgotten here without a release: the caller owns it now (releases it, or
-        hands it as previous= to a factorisation that refactorises it in place); the next solve needs a factorize."""
-        factor, self._factor = self._factor, None
-        self._host_operator = self._device_operator = None
-        return factor
-
-    def solve(self, rhs, solution, reference=None) -> None:
-        """solution[...] = A^-1 rhs (flat arrays of the backend); reference ignored (exact solve)."""
-        if self._factor is None:
-            raise RuntimeError(f'{self.label()}: factorize before solve')
-        if is_host_direct_factor(self._factor):   # MUMPS / PARDISO: host solve (one transfer each way on the gpu)
-            host_rhs = self._host_rhs(rhs)
-            self._finish_host_solve(host_rhs, self._factor.solve_host(host_rhs), solution, self._host_operator)
-            return
-        if not isinstance(self._factor, Factorization):   # cuDSS: device in, device out
-            self._solve_on_device(rhs, solution)
-            return
-        host_rhs = self._host_rhs(rhs)
-        host_solution = self._factor._lu_solve(host_rhs)   # through the factor's elimination order
-        self._finish_host_solve(host_rhs, host_solution, solution, self._host_operator)
-
-    def _solve_on_device(self, rhs, solution) -> None:
-        """solution[...] = A^-1 rhs by the cuDSS factor (cupy arrays; float64 solve, cast to the solution dtype)."""
-        import cupy as cp
-        device_rhs = cp.asarray(rhs, dtype=cp.float64)
-        device_solution = self._factor.solve(device_rhs)
-        solution[...] = device_solution.astype(solution.dtype, copy=False)
-        self.n_solves += 1
-        self.last_iters = 1
-        if self.compute_residual and self._device_operator is not None:
-            rhs_norm = float(cp.linalg.norm(device_rhs))
-            residual = float(cp.linalg.norm(device_rhs - self._device_operator.astype(cp.float64) @ device_solution))
-            self.last_residual = residual / rhs_norm if rhs_norm > 0.0 else residual
-
-    def work_counters(self) -> dict:
-        """The runtime's counters plus the solves of this system."""
-        return dict(self.runtime.work_counters(), solves=self.n_solves)
-
-
-def time_estimate(values, work):
-    """Run-time recipe of a sparse_direct role (core.time_estimate.SolverWork): host SuperLU factorisations (+ the
-    CSR transfer on the gpu) and triangular solves (+ rhs / solution transfers), the grid curves times
-    work.factor_scale / solve_scale; cuDSS by _cudss_time_items (2D: the profile's cudss curves, 3D: the fit); the
-    host direct back ends by the SuperLU items x HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x
-    HOST_DIRECT_MIXED_FULL_SOLVES; uncalibrated); cusolver_qr is not estimated."""
-    from ..core import time_estimate as te
-    back_end = expected_back_end(values.get('back_end', 'auto'), work.backend)
-    if back_end in CUDSS_BACK_ENDS and work.dimensions in (2, 3):
-        return te.TimeEstimate(_cudss_time_items(back_end, work))
-    if back_end not in HOST_FACTOR_BACK_ENDS:
-        return te.TimeEstimate(not_estimated=(f"{work.role} solver (sparse_direct back_end '{back_end}', "
-                                              f"{work.dimensions}D)",))
-    host_direct = back_end in HOST_DIRECT_BACK_ENDS
-    label = factor_label(back_end)   # 'SuperLU' for scipy_splu
-    factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct else 1.0)
-    solve_scale = work.solve_scale * ((HOST_DIRECT_SOLVE_TIME * (HOST_DIRECT_MIXED_FULL_SOLVES
-                                                                 if back_end in MIXED_BACK_ENDS else 1.0))
-                                      if host_direct else 1.0)
-    gpu = work.backend == 'gpu'
-    solve = (te.HostSolve(work.unknowns, work.dimensions, work.complex, work.rhs, scale=solve_scale),) + (
-        (te.Transfer(2.0 * work.unknowns * work.value_bytes * work.rhs),) if gpu else ())
-    factor = te.HostLU(work.unknowns, work.dimensions, work.complex, scale=factor_scale)
-    items = [te.TimeItem(f'{label} factorisations', 'factorisation', float(work.factorizations),
-                         work.factorizations_kind, (factor,),
-                         per_step=work.factor_per_step, counter=work.counter('factorizations'),
-                         seconds_counter=work.counter('factor_seconds')),   # timed around the factorisation only
-             te.TimeItem(f'{label} solves', 'solve', float(work.solves), work.solves_kind, solve,
-                         per_step=work.per_step)]
-    if gpu:
-        items.append(te.TimeItem(f'{label} operator transfers', 'factorisation', float(work.factorizations),
-                                 work.factorizations_kind, (te.Transfer(work.nnz * (work.value_bytes + 4)),),
-                                 per_step=work.factor_per_step))
-    return te.TimeEstimate(tuple(items))
-
-
-def cudss_plan_fraction(work) -> float:
-    """Share of a fresh plan the work's plan costs: CUDSS_KEPT_ORDERING_PLAN_FRACTION when the caller marks it as
-    finding a kept ordering (SolverWork.ordering_kept, R1c: a sweep's later runs on one mesh, an eigen role after a
-    driven role of the same pattern), else 1."""
-    return CUDSS_KEPT_ORDERING_PLAN_FRACTION if getattr(work, 'ordering_kept', False) else 1.0
-
-
-def cudss_2d_ops(mixed, work) -> tuple:
-    """(plan, factorisation, solve) ops of a 2D cuDSS factor on the profile's 5-point cudss curves (the device
-    refactorisation curve with work.device_values), scaled by work.factor_scale / solve_scale (FEM fill) and, for a real
-    operator, CUDSS_REAL_FLOPS / CUDSS_REAL_BYTES; the plan by cudss_plan_fraction too."""
-    from ..core import time_estimate as te
-    n_unknowns = float(work.unknowns)
-    real_flops, real_bytes = (1.0, 1.0) if work.complex else (CUDSS_REAL_FLOPS, CUDSS_REAL_BYTES)
-    return (te.DevicePlan(n_unknowns, 2, scale=work.factor_scale * cudss_plan_fraction(work)),
-            te.DeviceFactor(n_unknowns, 2, mixed, scale=work.factor_scale * real_flops,
-                            device_values=work.device_values),
-            te.DeviceSolve(n_unknowns, 2, mixed, scale=work.solve_scale * real_bytes))
-
-
-def _cudss_time_items(back_end, work):
-    """TimeItems of a cuDSS back end: one host plan (later factorisations reuse it while the pattern holds: previous=;
-    on a kept ordering: cudss_plan_fraction), device factorisations and solves (+ R3's deferred check of each refreshed
-    double factor from device values: one product and two norms); 2D on the profile curves (cudss_2d_ops: the
-    refactorisation curve holds the host route's preparation, or the device one with work.device_values; the mixed
-    solve curve its refinement), 3D on the arpack_shift_invert fit scaled by CUDSS_REAL_* for real operators and
-    CUDSS_MIXED_FULL_SOLVES (module constants), the values moved per refactorisation by its route."""
-    from ..core import time_estimate as te
-    from . import arpack_shift_invert as fit
-    n_unknowns = float(work.unknowns)
-    mixed = back_end == 'cudss_mixed'
-    factorizations = float(work.factorizations)
-    checks = ()
-    if work.device_values and not mixed and factorizations > 1.0:   # R3: a refreshed double factor's first solve
-        checks = (te.TimeItem('cuDSS deferred accuracy checks', 'factorisation', factorizations - 1.0,
-                              work.factorizations_kind, (te.Spmv(n_unknowns, work.nnz, work.value_bytes),
-                                                         (2.0, te.Reduction(n_unknowns, work.value_bytes, True))),
-                              per_step=work.factor_per_step),)
-    if work.dimensions == 2:
-        plan, factor, solve = cudss_2d_ops(mixed, work)
-        return (te.TimeItem('cuDSS plans', 'plan', 1.0 if factorizations else 0.0, 'guess', (plan,),
-                            counter=work.counter('cudss_plans'), seconds_counter=work.counter('factor_seconds')),
-                te.TimeItem('cuDSS factorisations', 'factorisation', factorizations, work.factorizations_kind,
-                            (factor,), per_step=work.factor_per_step, counter=work.counter('factorizations'),
-                            seconds_counter=work.counter('factor_seconds')),
-                te.TimeItem('cuDSS solves', 'solve', float(work.solves) * float(work.rhs), work.solves_kind,
-                            (solve,), per_step=work.per_step)) + checks
-    real_bytes, real_flops = (1.0, 1.0) if work.complex else (CUDSS_REAL_BYTES, CUDSS_REAL_FLOPS)
-    device_bytes = (fit.CUDSS_BYTES_PER_UNKNOWN * n_unknowns * (n_unknowns / fit.CUDSS_REFERENCE_UNKNOWNS)
-                    ** fit.CUDSS_BYTES_GROWTH * (1.0 if mixed else fit.CUDSS_DOUBLE_BYTES) * real_bytes)
-    flops = (fit.CUDSS_FACTOR_FLOPS * (n_unknowns / fit.CUDSS_REFERENCE_UNKNOWNS) ** fit.CUDSS_FACTOR_GROWTH
-             * (1.0 if mixed else fit.CUDSS_DOUBLE_FACTOR_TIME) * real_flops)
-    single_solve = te.Elementwise(fit.CUDSS_SOLVE_READS * device_bytes, work.value_bytes * n_unknowns)
-    solve = (((CUDSS_MIXED_FULL_SOLVES, single_solve),
-              (CUDSS_MIXED_FULL_SOLVES - 1.0, te.Spmv(n_unknowns, work.nnz, work.value_bytes))) if mixed
-             else (single_solve,))
-    # a refactorisation moves the values only: none from device values (DevicePencil, device CSR), one upload on the
-    # host route's planned pattern (H1); the plan's full upload is in the plan item
-    upload = () if work.device_values else (te.Transfer(work.nnz * work.value_bytes),)
-    return (te.TimeItem('cuDSS plans', 'plan', 1.0 if factorizations else 0.0, 'guess',
-                        (te.HostStream(fit.CUDSS_PLAN_HOST_BYTES * n_unknowns * cudss_plan_fraction(work)),
-                         te.Transfer(work.nnz * (work.value_bytes + 4))),
-                        counter=work.counter('cudss_plans'),
-                        seconds_counter=work.counter('factor_seconds')),   # factor_seconds includes the plans
-            te.TimeItem('cuDSS factorisations', 'factorisation', factorizations, work.factorizations_kind,
-                        (te.DenseFlops(flops), *upload), per_step=work.factor_per_step,
-                        counter=work.counter('factorizations'), seconds_counter=work.counter('factor_seconds')),
-            te.TimeItem('cuDSS solves', 'solve', float(work.solves) * float(work.rhs), work.solves_kind, solve,
-                        per_step=work.per_step)) + checks

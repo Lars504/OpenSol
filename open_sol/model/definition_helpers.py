@@ -430,7 +430,7 @@ def linear_solver_direct(context) -> str:
     """Back end name (truthy) when the physics' resolved 'linear' solver is sparse_direct with a host factor, else ''
     (the cpu Automatic of the diffusion types: 'scipy_splu', its estimator adds the host SuperLU factor; a host direct
     name, `host_direct_back_end`: the MUMPS / PARDISO factor; a cuDSS back end's device factor lies outside the cupy
-    pool: an external item, cudss_factor.factor_device_bytes). Callers use it as a bool or pass it on as direct=."""
+    pool: an external item, direct_estimates.factor_device_bytes). Callers use it as a bool or pass it on as direct=."""
     resolved = context.solvers.get('linear')
     if resolved is None or resolved.solver_type.name != 'sparse_direct' or linear_solver_cudss(context.solvers):
         return ''
@@ -571,9 +571,9 @@ def direct_unknowns(mesh, components=1) -> int:
 
 
 def _direct_diffusion_size_issues(vctx, path, back_end='scipy_splu', components=1):
-    """[] or the sparse_direct.diffusion_size_issue of direct_unknowns on the physics' mesh (3D: its voxels) for back_end
-    ('scipy_splu' or a host direct one: the same limits) as an Issue at path."""
-    from ..solvers.sparse_direct import diffusion_size_issue   # numpy only at module level
+    """[] or the direct_estimates.diffusion_size_issue of direct_unknowns on the physics' mesh (3D: its voxels) for
+    back_end ('scipy_splu' or a host direct one: the same limits) as an Issue at path."""
+    from ..solvers.direct_estimates import diffusion_size_issue   # numpy only at module level
     mesh = vctx.mesh
     if mesh is None:
         return []
@@ -751,10 +751,10 @@ def reduced_sweep_memory_items(context, unknowns, csr_entries) -> list:
 def cudss_external(factors, one_at_a_time=False, phases=None) -> dict:
     """MemoryEstimate.from_items kwargs external_items / external_transient_items / external_extra of cuDSS factors
     outside the cupy pool, factors = ((label, n_unknowns, entries, value_bytes, dimensions, mixed[, symmetric]), ...)
-    by cudss_factor.factor_device_bytes; phases {label: run phase or tuple of phases}: a factor alive only in those
+    by direct_estimates.factor_device_bytes; phases {label: run phase or tuple of phases}: a factor alive only in those
     transient phases (paired with their pool items in device_peak); one_at_a_time: each of the others is released
     before the next is planned (largest booked)."""
-    from ..solvers.cudss_factor import factor_device_bytes
+    from ..solvers.direct_estimates import factor_device_bytes
     phases = phases or {}
     sized = [(factor[0], *factor_device_bytes(*factor[1:6], symmetric=factor[6] if len(factor) > 6 else True))
              for factor in factors]

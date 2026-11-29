@@ -26,7 +26,7 @@ from ...core.constants import C0, MU0
 from ...core.solver_base import PhysicsSolver
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, ArpackShiftInvertSolver,
                                             pattern_combination)
-from ...solvers.sparse_direct import vector_3d_size_issue
+from ...solvers.direct_estimates import vector_3d_size_issue
 from ..em.eigenfrequency import solve_resonances
 from ..em.yee_grid import face_partner, face_shares
 from .boundaries3d import AXES, solver_boundary_config_3d

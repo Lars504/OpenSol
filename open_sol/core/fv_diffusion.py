@@ -364,7 +364,8 @@ class DiffusionSystem:
 
     def __init__(self, domain, precision, tol, max_iter, label, unknown_name, anchor_text, remedy_text,
                  compute_residual=False, axisymmetric=False, linear_solver=None, azimuthal_order=0):
-        from ..solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+        from ..solvers.diffusion_direct import DiffusionDirectSolver
+        from ..solvers.sparse_direct import SparseDirectSolver
         if isinstance(linear_solver, SparseDirectSolver):   # a sparse_direct node / the 2D cpu Automatic: direct solves
             linear_solver = DiffusionDirectSolver(linear_solver)
         if linear_solver is not None:   # the build's 'linear' solver (ctx.solvers): its precision, tol and limit win
@@ -523,7 +524,7 @@ class DiffusionSystem:
             self._geometry = FaceGeometry(self.metric, dtype, xp)
         dtype = self.dtype
         window_shape = self.window_shape
-        from ..solvers.sparse_direct import DiffusionDirectSolver
+        from ..solvers.diffusion_direct import DiffusionDirectSolver
         if isinstance(self.linear_solver, DiffusionDirectSolver):   # unknowns = window cells in C order
             self.linear_solver.grid_shape = tuple(window_shape)
         self.rhs = xp.zeros(self.n_window, dtype=dtype)          # eliminated rhs (solved)

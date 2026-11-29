@@ -192,7 +192,7 @@ class SolverWork:
     device_values: bool = False    # 2D cuDSS refactorisations refresh device values (factorize_pencil): the device curve
     pencil_terms: int = 2          # eigen role, plan_reused: ShiftPencil terms (K, M; a 'loaded' K, B, M: 3)
     ordering_kept: bool = False    # cuDSS plans find a kept ordering of the pattern (a later run on one mesh, an eigen
-                                   # role after the driven role): sparse_direct.cudss_plan_fraction
+                                   # role after the driven role): direct_estimates.cudss_plan_fraction
     device_arnoldi: bool = False   # eigen role on a cuDSS factor: the device Krylov-Schur of solve_resonances (no host
                                    # ARPACK basis, no vector transfers; arpack_shift_invert.eigs_device)
     run_backend: str = 'gpu'       # the run's backend even where `backend` says 'cpu' for host solves (TimeContext

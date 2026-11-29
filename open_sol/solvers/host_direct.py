@@ -72,7 +72,7 @@ import numpy as np
 
 from .cudss_factor import (ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, GMRES_RESTART, MIXED_SOLVE_BACKWARD_ERROR,
                            MIXED_SOLVE_TOLERANCE, SYMMETRY_TOLERANCE, ProbedFactor, _FactorRejected, _figure,
-                           canonical_csr, csr_rows, gmres_refine, relative_asymmetry)
+                           canonical_csr, csr_rows, gmres_refine, relative_asymmetry, reusable)
 
 HOST_DIRECT_BACK_ENDS = ('mumps', 'mumps_mixed', 'pardiso', 'pardiso_mixed')   # the one list (sparse_direct back_end)
 HOST_DIRECT_FACTORIZATIONS = HOST_DIRECT_BACK_ENDS                           # arpack_shift_invert factorization values
@@ -1091,16 +1091,12 @@ def host_direct_factorization(host_operator, back_end, previous=None, real=False
                          f'{back_end!r}')
     if not host_direct_available(back_end):
         raise ValueError(missing_text(back_end))
-    if (isinstance(previous, HostDirectFactorization) and previous.back_end == library_of(back_end)
-            and previous.n_unknowns == host_operator.shape[0]
-            and previous.can_refactorize(real, host_direct_precision(back_end), symmetric, positive_definite,
-                                         symmetrizer)):
-        previous.refactorize(host_operator, row_scale=row_scale, symmetrizer=symmetrizer,
-                             symmetric_known=symmetric_known)
-        return previous
-    release = getattr(previous, 'release', None)
-    if release is not None:
-        release()
+    reuse = reusable(previous, HostDirectFactorization, host_operator.shape[0], real, host_direct_precision(back_end),
+                     back_end=library_of(back_end), symmetric=symmetric, positive_definite=positive_definite,
+                     symmetrizer=symmetrizer)
+    if reuse is not None:
+        reuse.refactorize(host_operator, row_scale=row_scale, symmetrizer=symmetrizer, symmetric_known=symmetric_known)
+        return reuse
     return HostDirectFactorization(host_operator, back_end, real=real, symmetric=symmetric,
                                    positive_definite=positive_definite, symmetrizer=symmetrizer, row_scale=row_scale,
                                    symmetric_known=symmetric_known)
@@ -1115,15 +1111,12 @@ def host_direct_values_factorization(values, indptr, indices, back_end, previous
         raise ValueError(f"host_direct_values_factorization needs back_end one of {', '.join(HOST_DIRECT_BACK_ENDS)}, "
                          f'got {back_end!r}')
     n_rows = int(np.asarray(indptr).size) - 1
-    if (isinstance(previous, HostDirectFactorization) and previous.back_end == library_of(back_end)
-            and previous.n_unknowns == n_rows
-            and previous.can_refactorize(real, host_direct_precision(back_end), symmetric, positive_definite)):
-        previous.refactorize_values(values, indptr, indices, row_scale=row_scale, symmetric_known=symmetric_known,
-                                    defer_check=defer_check)
-        return previous
-    release = getattr(previous, 'release', None)
-    if release is not None:
-        release()
+    reuse = reusable(previous, HostDirectFactorization, n_rows, real, host_direct_precision(back_end),
+                     back_end=library_of(back_end), symmetric=symmetric, positive_definite=positive_definite)
+    if reuse is not None:
+        reuse.refactorize_values(values, indptr, indices, row_scale=row_scale, symmetric_known=symmetric_known,
+                                 defer_check=defer_check)
+        return reuse
     import scipy.sparse
     matrix = scipy.sparse.csr_matrix((np.asarray(values).reshape(-1), indices, indptr), shape=(n_rows, n_rows))
     matrix.has_canonical_format = True   # the caller's canonical pattern: no sort / duplicate pass

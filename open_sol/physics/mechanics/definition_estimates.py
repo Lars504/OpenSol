@@ -35,7 +35,7 @@ def factor_fill(mesh, order, unknowns, components, dimensions):
     dissection = getattr(mesh, 'dissection', None)
     if dissection is None:
         return dimensions
-    from ...solvers.cudss_factor import FactorFill
+    from ...solvers.direct_estimates import FactorFill
     share = min(float(unknowns) / max(components * dissection.n_nodes(order), 1), 1.0)
     return FactorFill(components ** 2 * dissection.node_pairs(order) * share)
 
@@ -46,8 +46,8 @@ def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, 
     tangents refactorise it on its pattern (the device value refresh)."""
     if not on_gpu:
         return [], [], []
-    from ...solvers.cudss_factor import (CUDSS_SOLVE_PHASE, index_map_bytes, operator_copy_bytes, refresh_peak_bytes,
-                                         solve_buffer_bytes, solve_peak_bytes)
+    from ...solvers.direct_estimates import (CUDSS_SOLVE_PHASE, index_map_bytes, operator_copy_bytes,
+                                             refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
     from ...solvers.sparse_direct import CUDSS_BACK_ENDS
     phase = 'static factorisation' if kept else LINEAR_STATIC_STATE_PHASE
     solution = ('linear free-dof solution vector (float64)', FLOAT64_BYTES * dofs)
@@ -109,7 +109,7 @@ def eigen_device_items(context, dofs, entries, value_bytes, terms=2, term_bytes=
     eigs_shifted path (a complex pencil: PML, loss, loaded electrodes; else eigsh_shifted), whose device matvec runs the
     device Krylov-Schur on n_basis vectors when device_arnoldi_fits; mass_entries: stored entries of M itself (None:
     the pencil's, an upper bound; a vector Lagrange mass: entries / components)."""
-    from ...solvers.cudss_factor import index_map_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+    from ...solvers.direct_estimates import index_map_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
     factorization = eigen_factorization(context.solvers)
     if factorization not in CUDSS_FACTORIZATIONS:
         return (), (), (), {}, False
@@ -173,8 +173,8 @@ def eigen_device_items(context, dofs, entries, value_bytes, terms=2, term_bytes=
 def harmonic_pencil_items(dofs, entries, back_end, term_value_bytes) -> list:
     """Pool run items of the kept frequency_response.HarmonicSystem on a cuDSS 'linear' runtime (DevicePencil, solve
     vectors, kept solution; no CSR copies: see eigen_device_items)."""
-    from ...solvers.cudss_factor import solve_buffer_bytes, solve_peak_bytes
-    from ...solvers.sparse_direct import device_pencil_bytes
+    from ...solvers.direct_estimates import solve_buffer_bytes, solve_peak_bytes
+    from ...solvers.direct_estimates import device_pencil_bytes
     mixed = back_end == 'cudss_mixed'
     return [('frequency response cuDSS rhs buffer, row scale and one solve\'s vectors (complex)',
              solve_buffer_bytes(dofs, 16, mixed) + solve_peak_bytes(dofs, 16, mixed)),

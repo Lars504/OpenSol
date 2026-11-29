@@ -50,7 +50,8 @@ from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, res
 from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
 from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, FEM_FDFD_LU_FILL, fem_fdfd_size_issue, scalar_unknowns
 from .fem_modes import DISCRETIZATION_ORDERS, PERIODIC_TEXT
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, expected_back_end, scipy_available, size_issue
+from ...solvers.direct_estimates import size_issue
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, expected_back_end, scipy_available
 from .fdfd_monitors import harmonic_far_field_result, harmonic_flux_result, harmonic_probe_result
 from .fdfd_ports import harmonic_mode_monitor_result, harmonic_mode_source_result
 from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT

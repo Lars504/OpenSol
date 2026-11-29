@@ -796,7 +796,8 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     planar optomechanics study, a strain-optic coupling from it and a 'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of
     its back_end choices); the host SuperLU size rule of its dofs (skipped with a cuDSS eigen factor in a modal study
     or a cuDSS 'linear' back_end in the other studies)."""
-    from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS   # numpy only
+    from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+    from ...solvers.sparse_direct import CUDSS_BACK_ENDS   # numpy only
     issues = []
     refused = 'is not available on a triangle mesh yet (use a tensor mesh for it)'
     if settings_values.get('piezoelectric'):

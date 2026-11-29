@@ -32,7 +32,8 @@ from ...model.geometry import expand_entities, point_z
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, device_pencil_bytes, scipy_available
+from ...solvers.direct_estimates import device_pencil_bytes
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
 from .selftests_harmonic import RIGID_DISK_DESCRIPTION, RIGID_DISK_LABEL, RIGID_DISK_SUMMARY, rigid_disk_spec

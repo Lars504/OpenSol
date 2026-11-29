@@ -111,8 +111,9 @@ at module level."""
 # operators and for symmetrizer factors.
 # Device copies (cupy pool): a symmetric factor keeps only the lower triangle L of E in value_dtype (residuals and mixed
 # refinement apply E y = L y + L^T y - diag(L) y; double: it is also the matrix cuDSS reads) plus, mixed, its
-# factor_dtype copy; a general factor keeps the full E (+ the factor_dtype copy when mixed). operator_copy_bytes
-# estimates them for the memory estimators (+ mixed: the GMRES vectors of one full-accuracy solve).
+# factor_dtype copy; a general factor keeps the full E (+ the factor_dtype copy when mixed).
+# direct_estimates.operator_copy_bytes estimates them for the memory estimators (+ mixed: the GMRES vectors of one
+# full-accuracy solve).
 # Fused refresh (K2): refactorize_device_values on the reused plan without symmetrizer or symmetry check (pencils of
 # full-pattern values, Newton Jacobians, host operators on the planned pattern with symmetric_known) writes R (and a
 # symmetric kind's diagonal) by one row kernel and E (+ its factor-dtype copy) by one entry kernel straight into the
@@ -628,141 +629,6 @@ def _rescaled_kernel():
     return _SINGLE_SOLVE_KERNELS['rescaled']
 
 
-CUDSS_SOLVE_PHASE = 'cuDSS solve'   # transient phase of one solve or probe: solve_peak_bytes
-CUDSS_DOUBLE_SOLVE_VECTORS = 4      # rhs copy, equilibrated rhs, cuDSS's solution, the rescaled one returned
-CUDSS_MIXED_SOLVE_VECTORS = 2 * GMRES_RESTART + 10   # + the GMRES basis and directions, residual, product temporaries
-
-
-def operator_copy_bytes(n_unknowns, entries, value_bytes=16, symmetric=True, mixed=False) -> int:
-    """Pool bytes of the CSR copies a CudssFactorization keeps per plan (_plan: value dtype, the lower triangle +
-    diagonal when symmetric; mixed: + the half-size factor copy) of `entries` stored entries (int32 indices); the rhs
-    buffer and row scale: solve_buffer_bytes, a solve's vectors: solve_peak_bytes."""
-    n_unknowns, entries = int(n_unknowns), int(entries)
-    stored = (entries + n_unknowns) // 2 if symmetric else entries
-    copies = ((value_bytes, value_bytes // 2) if mixed else (value_bytes,))
-    diagonal = value_bytes * n_unknowns if symmetric else 0
-    return sum((copy_bytes + 4) * stored + 4 * (n_unknowns + 1) for copy_bytes in copies) + diagonal
-
-
-def solve_buffer_bytes(n_unknowns, value_bytes=16, mixed=False) -> int:
-    """Pool bytes a plan keeps beside its CSR copies: the factor-dtype rhs buffer cuDSS reads (with RAW_SOLVE also the
-    kept solution buffer it writes) and the float64 row scale."""
-    buffers = 2 if RAW_SOLVE else 1
-    return (buffers * (int(value_bytes) // 2 if mixed else int(value_bytes)) + 8) * int(n_unknowns)
-
-
-def solve_peak_bytes(n_unknowns, value_bytes=16, mixed=False) -> int:
-    """Transient pool bytes of one solve or probe (CUDSS_SOLVE_PHASE): CUDSS_DOUBLE_SOLVE_VECTORS, mixed
-    CUDSS_MIXED_SOLVE_VECTORS (GMRES-IR) value-dtype vectors, the returned solution among them."""
-    vectors = CUDSS_MIXED_SOLVE_VECTORS if mixed else CUDSS_DOUBLE_SOLVE_VECTORS
-    return vectors * int(value_bytes) * int(n_unknowns)
-
-
-def index_map_bytes(n_unknowns, entries, symmetry_check=True, lower_only=False, symmetric=True) -> int:
-    """Pool bytes of the index maps a device refactorisation keeps per plan (rows, columns, lower take, its rows /
-    indices, diagonal slots; symmetry_check: the transpose map): a run item once the first refresh made them.
-    _DeviceIndexMaps uploads per key: lower_only (refactorize_device_lower, a lower-stored DevicePencil) = the lower
-    triangle's rows / indices / indptr, its diagonal slots and has_diagonal alone; symmetric False (a general LU) = no
-    lower-triangle arrays."""
-    n_unknowns, entries = int(n_unknowns), int(entries)
-    lower = (entries + n_unknowns) // 2
-    if lower_only:
-        return 8 * lower + 13 * n_unknowns + 4
-    transpose = 4 * entries if symmetry_check else 0
-    if not symmetric:
-        return 8 * entries + 13 * n_unknowns + 4 + transpose
-    return 8 * entries + 12 * lower + 29 * n_unknowns + transpose
-
-
-def refresh_peak_bytes(entries, value_bytes=16, symmetry_check=True, n_unknowns=0, mixed=False) -> int:
-    """Transient pool bytes of one refresh on the planned pattern (uploaded and equilibrated values, the float64
-    row-scale gathers; symmetry_check: the int64 keys of the transpose map), freed when it returns; n_unknowns: or the
-    uploaded and equilibrated values held through the factorisation's probe solve (solve_peak_bytes), if larger.
-    Without symmetry_check a refresh on the reused plan (K2, _fused_refresh) holds only the uploaded values: the count
-    is the first plan from device values (same item), which holds both."""
-    value_bytes, entries = int(value_bytes), int(entries)
-    refresh = (2 * value_bytes + 32 if symmetry_check else max(2 * value_bytes + 8, value_bytes + 24)) * entries
-    probe = 2 * value_bytes * entries + solve_peak_bytes(n_unknowns, value_bytes, mixed) if n_unknowns else 0
-    return max(refresh, probe)
-
-
-def refresh_bytes(n_unknowns, entries, value_bytes=16, symmetry_check=True) -> int:
-    """index_map_bytes + refresh_peak_bytes: what a refactorize on the planned pattern (H1: refactorize_device_values,
-    e.g. the next frequency, order or Newton step) adds to operator_copy_bytes; estimators book the two parts apart."""
-    return (index_map_bytes(n_unknowns, entries, symmetry_check)
-            + refresh_peak_bytes(entries, value_bytes, symmetry_check))
-
-
-# cuDSS factor size rule (outside the cupy pool: permanent_device_memory of the plan), fitted on one RTX 3050 to the
-# selftest counters cudss_factor_device_bytes / eigen_factor_device_bytes (2026-11): 2D complex symmetric 5-point FDFD
-# (900 .. 115,600 unknowns) ~ 54 B x n log2 n, 3D em_fdfd_3d curl-curl (13 per row, 1,440 .. 73,167 unknowns) ~ 95 B x
-# n^(4/3), the 2D P2 heat triangles (~19 per row, real) within 10 % with the square-root row scaling; BOR (6.3 / 8.9
-# per row) +3 / -23 % (2026-11 profile). Open, to settle from cudss_lu_entries (summary.json solvers counters, the
-# vram profiler's plan table): the fit is in bytes, so it books real values at half the complex bytes although the
-# index part does not halve, and it lumps cuDSS's per-row part (~300 B / row in the BOR plans) into the fill constant
-# (BOR m = 0 predicts 1.7x its lu entries, m >= 1 within 3 %). Known double count: those counters are device_bytes =
-# permanent + the in-pool operator copies, rhs, scales and index maps, which the estimators also book as pool items
-# (cudss_permanent_bytes / device_bytes 0.77 .. 0.89 on the 2D FDFD runs); the rule is to be rebuilt as factor entries
-# x the bytes each entry stores (no rescaling to measured bytes: hides an extra copy instead of showing it). The growth
-# law is the other open point: n^(4/3) holds for a mesh that is thick in all three directions; a film of a few swept
-# prism layers has line separators (a 2D mesh of node columns) and fills far less (sin_square_membrane_modes_3d, 2
-# quadratic layers, 355,555 unknowns, 73 entries per row: 138.5e6 factor entries where the rule counts 369e6;
-# float64 LDL^T permanent bytes / factor entry 10.5).
-# CUDSS_FILL_3D reads the 3D tensor-grid factors 48 % (mixed) / 76 % (double) low (em3d_fdfd): a 3D tensor caller
-# passes FactorFill(sparse_direct.box_dissection_entries(window shape, unknowns per cell)) instead (A5: the box
-# nested-dissection count, no refit to measured entries); the law stays for callers without a grid shape. The Yee
-# curl-curl passes yee_faces=True: cuDSS orders unknowns, not cells, and a plane's two tangential E components separate
-# the grid (the cell-wise count booked the 240 x 33 x 29 nanobeam eighth model 5.74 GiB, cuDSS held 3.72 GiB).
-CUDSS_FILL_2D = 3.4                   # factor values per n log2 n at CUDSS_REFERENCE_ROWS[2] stored entries per row
-CUDSS_FILL_3D = 6.0                   # factor values per n^(4/3) at CUDSS_REFERENCE_ROWS[3] entries per row
-CUDSS_REFERENCE_ROWS = {2: 5.0, 3: 13.0}
-CUDSS_FIXED_BYTES = 256 * 1024        # per factor, any size (workspace, plan data)
-CUDSS_PEAK_RATIO = 1.0                # peak_device_memory / permanent_device_memory: equal in every 2026-11 selftest run
-CUDSS_LU_OVER_LDLT = 2.0              # a general LU stores L and U: twice the entries of one triangle
-CUDSS_INDEX_BYTES = 8                 # per factor entry beyond its value (BOR plans: double - mixed = the value bytes alone)
-# Counted rule (a FactorFill in place of the growth law): permanent = factor entries x the factor's value bytes + the
-# matrix copy cuDSS keeps as given (lower triangle of a symmetric kind; factor value bytes + int32 column per stored
-# entry) + CUDSS_ROW_BYTES per row (index lists, permutations, solve workspace). The first two are what the plan
-# stores; the row part is what cudss_permanent_bytes leaves beyond them: 458 / 374 B on the 110^2 / 190^2 complex
-# 5-point FDFD grids, 560 B on the 355,555-unknown float64 film (hankel cudss - cudss_mixed = 8 B x (factor entries +
-# stored lower entries) exactly: values and matrix copy halve, nothing else does).
-CUDSS_ROW_BYTES = 450
-
-
-class FactorFill:
-    """Counted fill for factor_device_bytes, given in place of `dimensions`: entries of one triangle of the factor
-    (diagonal included) in unknowns, e.g. fem.dissection node pairs x (dofs per node)^2 on a built element mesh."""
-
-    def __init__(self, entries):
-        self.entries = float(entries)
-
-
-def factor_device_bytes(n_unknowns, entries, value_bytes=16, dimensions=2, mixed=False, symmetric=True) -> tuple:
-    """(permanent, peak extra) estimated device bytes of a cuDSS factor outside the cupy pool: n_unknowns rows,
-    `entries` stored operator entries (full pattern), value_bytes of the operator values (mixed: half-size values, the
-    CUDSS_INDEX_BYTES unchanged); dimensions 2 (n log2 n fill: tensor 2D, triangles, BOR) or 3 (n^(4/3): 3D grids,
-    tetrahedra), or a FactorFill: its counted entries x the factor value bytes + the kept matrix copy + CUDSS_ROW_BYTES
-    per row (no growth law, no fitted fill); symmetric False: a general LU (CUDSS_LU_OVER_LDLT). Fit: module notes."""
-    if isinstance(dimensions, FactorFill):
-        n_unknowns, entries = max(int(n_unknowns), 2), int(entries)
-        factor_value_bytes = int(value_bytes) // 2 if mixed else int(value_bytes)
-        stored = (entries + n_unknowns) // 2 if symmetric else entries
-        factor_entries = max(dimensions.entries * (1.0 if symmetric else CUDSS_LU_OVER_LDLT), float(stored))
-        permanent = int(CUDSS_FIXED_BYTES + factor_value_bytes * factor_entries
-                        + (factor_value_bytes + 4) * stored + CUDSS_ROW_BYTES * n_unknowns)
-        return permanent, int((CUDSS_PEAK_RATIO - 1.0) * permanent)
-    n_unknowns = max(int(n_unknowns), 2)
-    dimensions = 3 if dimensions == 3 else 2
-    rows = max(float(entries) / n_unknowns, 1.0)
-    growth = n_unknowns ** (4.0 / 3.0) if dimensions == 3 else n_unknowns * math.log2(n_unknowns)
-    fill = (CUDSS_FILL_3D if dimensions == 3 else CUDSS_FILL_2D) * math.sqrt(rows / CUDSS_REFERENCE_ROWS[dimensions])
-    stored_value_bytes = int(value_bytes) / 2 if mixed else int(value_bytes)
-    precision = (stored_value_bytes + CUDSS_INDEX_BYTES) / (int(value_bytes) + CUDSS_INDEX_BYTES)
-    scale = precision * (1.0 if symmetric else CUDSS_LU_OVER_LDLT)
-    permanent = int(CUDSS_FIXED_BYTES + fill * growth * int(value_bytes) * scale)
-    return permanent, int((CUDSS_PEAK_RATIO - 1.0) * permanent)
-
-
 _external = {'live': 0, 'high_water': 0}   # device bytes of the live cuDSS solvers (outside the pool), high-water mark
 
 
@@ -1187,6 +1053,29 @@ class ProbedFactor:
         """The last probe met residual_tolerance or BACKWARD_ERROR_TOLERANCE (False on NaN)."""
         return bool(self.probe_residual <= residual_tolerance
                     or self.probe_backward_error <= BACKWARD_ERROR_TOLERANCE)
+
+
+def release_factor(factor) -> None:
+    """factor.release() when it has one (cuDSS, MUMPS / PARDISO: memory outside the pools; SuperLU and None: none)."""
+    release = getattr(factor, 'release', None)
+    if release is not None:
+        release()
+
+
+def reusable(previous, factor_class, n_unknowns, real, precision, back_end=None, **request):
+    """`previous` when it is a valid factor_class factor (back_end: of that factor back_end, e.g. a host direct
+    library) of n_unknowns rows whose can_refactorize(real, precision, **request) serves the request, so the caller
+    refactorises it in place; else None, `previous` released first (it is being replaced: release_factor)."""
+    if (isinstance(previous, factor_class) and (back_end is None or previous.back_end == back_end)
+            and previous.n_unknowns == int(n_unknowns) and previous.can_refactorize(real, precision, **request)):
+        return previous
+    release_factor(previous)
+    return None
+
+
+def is_cudss_factor(factor) -> bool:
+    """True for a CudssFactorization (its back_end 'cudss', both precisions; host_direct.is_host_direct_factor alike)."""
+    return getattr(factor, 'back_end', None) == 'cudss'
 
 
 class CudssFactorization(ProbedFactor):
@@ -1732,7 +1621,7 @@ class CudssFactorization(ProbedFactor):
         largest = float(cp.abs(values).max()) if values.size else 0.0
         if largest == 0.0:
             return 0.0
-        if 'transpose' not in maps:   # int64 keys built in place (refresh_bytes: their peak)
+        if 'transpose' not in maps:   # int64 keys built in place (direct_estimates.refresh_peak_bytes: their peak)
             n_rows = self.n_unknowns
             keys = maps['rows'].astype(cp.int64)   # ascending: canonical CSR order
             keys *= n_rows

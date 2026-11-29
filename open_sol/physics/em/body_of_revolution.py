@@ -61,7 +61,7 @@ from .boundaries import BCType, cpml_axis_profiles
 from .eigenfrequency import EigenSolve, Resonance, solve_resonances
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
 from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
-from ...solvers.sparse_direct import size_issue
+from ...solvers.direct_estimates import size_issue
 from .operators import pml_stretch
 
 BOR_SOURCE_COMPONENTS = ('r', 'phi', 'z')

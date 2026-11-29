@@ -17,7 +17,7 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, eigen_factorizati
 from ...model.schema import DomainRequirements, FeatureType, Issue, Param, PhysicsType, solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
-from ...solvers.sparse_direct import vector_3d_size_issue
+from ...solvers.direct_estimates import vector_3d_size_issue
 from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY, _refractive_index,
                                     all_solved_wavelengths, boundary_settings_params, make_validate_physics,
                                     object_result, physics_counter, HOST_DIRECT_NAMES, resonance_eigenpairs,
@@ -326,7 +326,7 @@ def _memory_estimate(settings_values, mesh, context):
         factorization, 'eigen SuperLU L + U factors (3D curl-curl, counted box nested dissection)',
         host_counted_lu_bytes(counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=not general,
         eigen=True))
-    from ...solvers.cudss_factor import FactorFill
+    from ...solvers.direct_estimates import FactorFill
     cudss_items, external_items, external_extra = _cudss_eigen_items(factorization, unknowns, _ROW_ENTRIES * unknowns,
                                                                      general, 'the curl-curl operator',
                                                                      fill=FactorFill(cudss_counted))
@@ -386,7 +386,7 @@ def live_unknowns_estimate(mesh, config) -> int:
 @lru_cache(maxsize=16)
 def _box_fill(shape, unknowns_per_cell, yee_faces=False):
     """sparse_direct.box_dissection_entries of a grid shape (cached: a Python loop over the dissection boxes)."""
-    from ...solvers.sparse_direct import box_dissection_entries
+    from ...solvers.direct_estimates import box_dissection_entries
     return box_dissection_entries(shape, unknowns_per_cell, yee_faces=yee_faces)
 
 
@@ -482,7 +482,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             row_entries * unknowns, symmetric=symmetric, eigen=True))
     fill = 3
     if counted is not None:
-        from ...solvers.cudss_factor import FactorFill
+        from ...solvers.direct_estimates import FactorFill
         fill = FactorFill(counted)
     # a Bloch phase makes A nonsymmetric: the LU keeps the whole matrix, not the LDL^T lower triangle
     cudss_items, external_items, external_extra = _cudss_eigen_items(

@@ -36,8 +36,8 @@ open_sol/
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents,
 │                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
-│                    # sparse_direct, banded, arpack_shift_invert, block_eigen, cudss_factor, host_direct,
-│                    # explicit_kernels)
+│                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
+│                    # host_direct, explicit_kernels); direct_estimates: the direct solvers' size / memory / time rules
 ├── coupling/        # CouplingTerm / CouplingGroup, DynamicMaterialUpdate, MultiphysicsRunner, SlotSum, the coupling
 │                    # type definitions per partner family (definitions_*.py) and their self-tests
 ├── model/           # spec, schema (registry), expressions, geometry, validate, meshing, builder (-> Session),
@@ -340,7 +340,7 @@ first bring the background physics (those without the study's hook) to a station
   anything allocated lazily after `finalize` is a run item, or a transient item of its phase when it is freed again
   (phases never overlap, the estimate takes the largest: split a solve into phases in the order the code allocates;
   build temporaries are the part's build_extra). Factors outside the pools: cuDSS an external item from
-  `cudss_factor.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
+  `direct_estimates.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
   MUMPS / PARDISO a host item from `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus
   `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring.
   A new physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:

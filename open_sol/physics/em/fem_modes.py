@@ -46,9 +46,9 @@ from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_
 from ...fem.mesh import FACE_BITS
 from ...fem.quadrature import triangle_rule
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, device_factor_matvec
-from ...solvers.cudss_factor import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
-from ...solvers.sparse_direct import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from .boundaries import MIRROR_TYPES, BCType, _grading_values, cpml_sigma_max
 from .cross_section_modes import (_PML_MODE_FRACTION, _POWER_FLOOR, _RANK_DECIMALS, _SHIFT_RELATIVE_OFFSET,
                                   _START_VECTOR_SEED, _THETA_FLOOR, CrossSectionSolve)

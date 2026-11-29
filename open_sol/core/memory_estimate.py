@@ -12,7 +12,8 @@ BOOL_BYTES = 1
 # One CSR entry of a complex128 sparse matrix: value + int32 column index.
 COMPLEX128_CSR_ENTRY_BYTES = COMPLEX128_BYTES + INT32_BYTES
 # Host SuperLU fill-in heuristic (2D 5-point stencil, MMD ordering): nnz(L + U) ~ this x n log2 n. Calibrate against
-# the FDFD / em_modes host_factor_bytes the study log reports (solvers.sparse_direct.SPLU_LIMIT_UNKNOWNS: ~10 GB at 2e6).
+# the FDFD / em_modes host_factor_bytes the study log reports (solvers.direct_estimates.SPLU_LIMIT_UNKNOWNS: ~10 GB at
+# 2e6).
 LU_ENTRIES_PER_UNKNOWN_LOG2 = 10.0
 # ... of a real 3D 7-point system: nnz(L + U) ~ this x n^(4/3) (nested-dissection order of growth; uncalibrated:
 # compare with summary.json solvers <physics>.roles.linear.counters.host_factor_bytes)
@@ -331,7 +332,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
         build_extra = max(build_extra, alive + amg.setup_extra_bytes(cells, value_bytes, entries_per_row))
         if not (backend == 'gpu' and amg.DEVICE_AGGREGATION):   # the device twin holds no host copy of the CSR
             host_items.append(('multigrid aggregation (transient)', amg.aggregation_host_bytes(cells, entries_per_row)))
-    if direct:   # solvers.sparse_direct.DiffusionDirectSolver: one factor per assembly, the previous one dropped
+    if direct:   # solvers.diffusion_direct.DiffusionDirectSolver: one factor per assembly, the previous one dropped
         from ..solvers import host_direct   # numpy only (a function-level exception of the core rule)
         if direct in host_direct.HOST_DIRECT_BACK_ENDS:   # real SPD: PARDISO Cholesky / MUMPS LDL^T
             mixed = host_direct.host_direct_precision(direct) == 'mixed'

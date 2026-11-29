@@ -94,7 +94,8 @@ def profile_path(backend) -> str:
 
 
 # the code the curves time beside this module: the cuDSS curves run solvers.sparse_direct / cudss_factor, so a change
-# there (host / device routes, refresh kernels, probes) outdates them too (any edit of those files does)
+# there (host / device routes, refresh kernels, probes) outdates them too (any edit of those files does); the rules
+# that are no benchmark (size, memory, fill, time: solvers.direct_estimates; solvers.diffusion_direct) live elsewhere
 _TIMED_SOURCES = (os.path.join('..', 'solvers', 'sparse_direct.py'), os.path.join('..', 'solvers', 'cudss_factor.py'))
 
 

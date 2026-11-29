@@ -12,7 +12,8 @@ from ...core.fv_diffusion import edge_extension_views, host_copies, write_host_c
 from ...core.gpu_memory import format_bytes
 from ...core.mirror import touch_factor
 from ...core.solver_base import PhysicsSolver
-from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver, size_issue
+from ...solvers.direct_estimates import size_issue
+from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS, SparseDirectSolver
 from .drift_diffusion import COMPONENTS, DriftDiffusionSystem, thermal_voltage
 from .renderer import SEMICONDUCTOR_FIELD_INFOS, SemiconductorRenderer
 
@@ -42,7 +43,7 @@ def _is_number(value) -> bool:
 
 
 def linear_size_issue(back_end, window_cells_x, window_cells_y):
-    """sparse_direct.size_issue of the coupled system (3 unknowns per window cell; cusolver_qr sized as a (wx, 3 wy)
+    """direct_estimates.size_issue of the coupled system (3 unknowns per window cell; cusolver_qr sized as a (wx, 3 wy)
     grid, the interleaved index order, so its band estimate can be up to 3x low; MUMPS / PARDISO take the SuperLU rule
     (unknowns_per_cell 3: size_issue would otherwise size them as a cusolver_qr grid), uncalibrated); None,
     ('warning', text) or ('error', text). CPU only."""

@@ -2,8 +2,8 @@
 'explicit_kernels') and register(registry). Imports no cupy at module level; get_registry() imports it after
 model.study, before the physics definitions."""
 from ..model.schema import Issue, Param, solver_backend
-from . import (arpack_shift_invert, banded, block_eigen, explicit_kernels, host_direct, line_block, multigrid, pcg,
-               sparse_direct)
+from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, explicit_kernels, host_direct, line_block,
+               multigrid, pcg, sparse_direct)
 from .roles import SolverType
 
 _TOLERANCE_FLOOR = pcg.FLOAT32_TOLERANCE_FLOOR
@@ -356,7 +356,7 @@ SPARSE_DIRECT = SolverType(
     operators=('spd', 'complex_symmetric', 'general'), backends=('gpu', 'cpu'), precisions=('double',),
     grids=('tensor', 'triangles', 'tetrahedra'), create=_create_sparse_direct, validate=_validate_sparse_direct,
     memory_estimate=_empty_memory_estimate, backend_misfit=sparse_direct.backend_misfit,
-    time_estimate=sparse_direct.time_estimate,
+    time_estimate=direct_estimates.time_estimate,
     opt_in_settings={'back_end': sparse_direct.CUDSS_BACK_ENDS + host_direct.HOST_DIRECT_BACK_ENDS},
     unavailable_choices=_sparse_direct_unavailable)
 

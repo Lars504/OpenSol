@@ -28,7 +28,7 @@ coordinate rules stay in the root file.
   `free_all_blocks()`: it keeps the reserved high water that the run memory measurement (`pool_high_water_bytes`)
   reads. Between jobs: `release_all` (gc + cuFFT plan cache, cleared only when non-empty: cupy's `clear()` of an
   empty cache is a full `gc.collect`).
-- Outside the cupy pool: the cusolver_qr workspace (`sparse_direct.check_solver_size`), every cuDSS factor (its own
+- Outside the cupy pool: the cusolver_qr workspace (`direct_estimates.check_solver_size`), every cuDSS factor (its own
   plan estimate in `cudss_factor`; estimated as MemoryEstimate gpu_external) and MUMPS / PARDISO factors (host memory
   outside numpy, guarded against HOST_FRACTION of `host_memory.available_bytes()`, no guard when None): numpy-based
   checks (`owned_bytes(backend='cpu')`, the cpu MemoryLedger's tracemalloc) do not see them. `Simulation.memory_report`
@@ -261,10 +261,12 @@ A new accepted sync joins this list.
   max-abs checks and harmonic FDTD energies reduce axis-first, ~1.5x that curve at 1e6 values; 'fused' = an
   ElementwiseKernel / numpy expression twins; cuDSS = `sparse_direct.cudss_factorization` as the engines call it): an
   engine switching to another primitive needs its own curve. Real operators and other fills are the caller's `scale`
-  (`sparse_direct.cudss_2d_ops`), never extra curves.
+  (`direct_estimates.cudss_2d_ops`), never extra curves.
 - `code_hash` covers time_profile.py and `_TIMED_SOURCES` (solvers/sparse_direct.py, cudss_factor.py): any edit there
-  forces every user to re-profile, so code that is not a benchmark lives elsewhere (the outdated-profile fallback is
-  `model.time_estimate.stored_profile`). Progress texts key `task_seconds`: renaming one drops its previous time.
+  forces every user to re-profile, so code that is not a benchmark lives elsewhere (the direct solvers' size, memory
+  and time rules: `solvers.direct_estimates`; DiffusionDirectSolver: `solvers.diffusion_direct`; the outdated-profile
+  fallback is `model.time_estimate.stored_profile`). Progress texts key `task_seconds`: renaming one drops its
+  previous time.
 - Shared recipes: `explicit_step_estimate` (an engine giving another kernel a numba twin widens its `numba_items`
   predicate) and `diffusion_time_estimate` (a new DiffusionSystem type passes its `held` HeldValues; a
   refresh_diagonal / refresh_capacity factorises, so the role counter counts it as an assembly).
