@@ -18,16 +18,15 @@ see-through surfaces of revolution (its 3D button; the far half is the map's mir
 the caller passes that ViewerMirror).
 """
 
-import json
 import math
 import re
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 
 import numpy as np
 
 from .common import time_unit
 from .mode_player import _b64, length_scale
+from .page_common import render_page, write_page
 
 TEMPLATE_FILE = 'field_viewer.html'
 DATA_MARKER = '/*__FIELD_DATA__*/null'
@@ -1364,21 +1363,10 @@ def _phasor_range(layers):
 
 
 def render_html(data):
-    """The page text with data embedded ('</' escaped so the JSON cannot close its script element)."""
-    template = (Path(__file__).resolve().parent / TEMPLATE_FILE).read_text(encoding='utf-8')
-    if DATA_MARKER not in template:
-        raise RuntimeError(f'{TEMPLATE_FILE} has no data marker')
-    text = json.dumps(data, separators=(',', ':'), allow_nan=False).replace('</', '<\\/')
-    return template.replace(DATA_MARKER, text, 1)
+    """The page text with data embedded (page_common.render_page)."""
+    return render_page(TEMPLATE_FILE, DATA_MARKER, data)
 
 
 def write_field_viewer(path, frames, quantity, **options) -> str:
     """Write the viewer page (arguments of `viewer_data`); returns the path (.html added when missing)."""
-    path = Path(path)
-    if path.suffix.lower() not in ('.html', '.htm'):
-        path = path.with_suffix('.html')
-    text = render_html(viewer_data(frames, quantity, **options))
-    partial = path.with_name(path.name + '.partial')
-    partial.write_text(text, encoding='utf-8')
-    partial.replace(path)
-    return str(path)
+    return write_page(path, render_html(viewer_data(frames, quantity, **options)))
