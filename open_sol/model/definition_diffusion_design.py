@@ -96,7 +96,7 @@ def _window_issues(vctx, physics_spec, path):
     issues = []
     if vctx.spec.dimensions == 3:
         issues.append(Issue('error', path, 'the diffusion adjoint covers 1D and 2D models only'))
-    if getattr(vctx.spec.domain, 'coordinates', 'cartesian') == 'polar':
+    if getattr(vctx.spec.domain, 'coordinates', 'cartesian') != 'cartesian':
         issues.append(Issue('error', path, 'the diffusion adjoint does not cover polar / spherical domains (the density '
                                            'filter measures Cartesian distances)'))
     order = physics_spec.settings.get('azimuthal_order', 0) if isinstance(physics_spec.settings, dict) else 0
@@ -105,7 +105,7 @@ def _window_issues(vctx, physics_spec, path):
     return issues
 
 
-def _make_validate_design(refused_features):
+def _make_validate_design(refusal):
     def validate(vctx, physics_spec, feature_spec, values):
         path = feature_path(physics_spec, feature_spec)
         if vctx.study_type != OPTIMIZATION_STUDY:
@@ -115,9 +115,10 @@ def _make_validate_design(refused_features):
         if values.get('value_min') == values.get('value_max'):
             issues.append(Issue('warning', path, 'value_min equals value_max: the density changes nothing'))
         for feature in physics_spec.features:
-            if feature.enabled and feature.type in refused_features:
-                issues.append(Issue('error', path, f"{feature.type} '{feature.name}' makes the solve nonlinear, which "
-                                                   'the diffusion adjoint does not cover: disable it'))
+            reason = refusal(feature) if feature.enabled and refusal is not None else None
+            if reason:
+                issues.append(Issue('error', path, f"{feature.type} '{feature.name}': {reason}, which the diffusion "
+                                                   'adjoint does not cover: disable it'))
         mask = preview_selection_mask(vctx, feature_spec.selection)
         if mask is not None:
             for name, other in _earlier_design_masks(vctx, physics_spec, feature_spec):
@@ -183,10 +184,10 @@ def _objective_memory_estimate(values, n_selected_cells, mesh):
 
 
 def diffusion_design_features(value_label, value_unit, typical_min, typical_max, quantity_label, objective_unit,
-                              refused_features=()):
+                              refusal=None):
     """(design_region, adjoint_objective) FeatureTypes of a diffusion physics whose coefficient is value_label
-    [value_unit] and whose unknown is quantity_label [objective_unit]; refused_features: feature types that make the
-    solve nonlinear (validation errors in an optimization study)."""
+    [value_unit] and whose unknown is quantity_label [objective_unit]; refusal(feature_spec) -> why an enabled feature
+    leaves the linear steady solve (a validation error in an optimization study) or None."""
     design = FeatureType(
         DESIGN_FEATURE, 'Design region', 'domain_condition', 'domain',
         params=_design_params(value_label, value_unit, typical_min, typical_max, objective_unit), result_kind='xy',
@@ -204,7 +205,7 @@ def diffusion_design_features(value_label, value_unit, typical_min, typical_max,
             f'material charge excluded), fill_fraction, note.'),
         summary=f'Marks an area whose {value_label.lower()} an optimization study may change cell by cell, between two '
                 'values, to improve the optimisation objectives.',
-        apply=_apply_design, result=_design_result, validate=_make_validate_design(tuple(refused_features)),
+        apply=_apply_design, result=_design_result, validate=_make_validate_design(refusal),
         memory_estimate=_design_memory_estimate)
     objective = FeatureType(
         OBJECTIVE_FEATURE, 'Optimization objective', 'monitor', 'domain',

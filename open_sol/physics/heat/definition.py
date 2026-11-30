@@ -1432,7 +1432,8 @@ _FEATURES = (
                 apply=_apply_particle_noise, result=_thermorefractive_noise_result,
                 validate=_validate_particle_noise, memory_estimate=_thermorefractive_noise_memory),
     *diffusion_design_features('Thermal conductivity', _CONDUCTIVITY_UNIT, 0.1, 100.0, 'temperature', 'K',
-                               refused_features=('radiation',)),
+                               refusal=lambda feature: 'radiation makes the steady solve nonlinear'
+                               if feature.type == 'radiation' else None),
 )
 
 HEAT_PHYSICS = PhysicsType(

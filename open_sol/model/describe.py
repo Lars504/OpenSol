@@ -1004,11 +1004,14 @@ _RESULTS_NOTES = (
         'of the built session (a sweep: the value the run ended on) or null; sweep_index (0-based) of the sweep value '
         'that top-level derived, fields and results belong to, or null.',
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
-        'objective_initial, objective_final, continuation_stages, message} (optimization); noise_frequencies [Hz] '
+        'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
+        'message} (optimization); noise_frequencies [Hz] '
         '(thermal_noise, empty unless completed); n_modes (mode_analysis: mode snapshots); n_resonances '
         '(eigenfrequency, optomechanics: resonance snapshots); response_frequencies [Hz] (frequency_response: the '
         'solved ones in solve order) and frequency_sweep {method, physics: {name: reduced-model info}} '
-        '(frequency_response with sweep_method adaptive / modal; see that setting); n_channels (channel snapshots), nonlinear_solve {physics: {mode, order, '
+        '(frequency_response with sweep_method adaptive / modal; see that setting); wavelength_sweep {physics: {method, '
+        'tolerance, max_basis, exact_solves, reduced_solves, rejected_tries, restarts, deflated, basis_size, '
+        'worst_accepted_residual, acceptance}} (frequency_domain with sweep_method reduced); n_channels (channel snapshots), nonlinear_solve {physics: {mode, order, '
         'channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, method, '
         'gmres_iterations, backtracks}} and feedback (solution-feedback record or absent) (nonlinear_frequency_domain).',
         'convergence (StudySpec.adaptation; also convergence.json, Results.convergence()) {target, method, tolerance, '

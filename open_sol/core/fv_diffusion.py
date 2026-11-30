@@ -633,7 +633,7 @@ class DiffusionSystem:
     def held_mask(self):
         """The held-cell mask the face formulas of the last assembly used (fixed_user), None while no cell was ever
         held (the adjoint gradient of core.fv_adjoint)."""
-        return self._held_cells()
+        return self._held_cells
 
     def window_mask(self, mask, label):
         """Window view (bool) of a full-grid mask; ValueError naming `label` for another shape."""

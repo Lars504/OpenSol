@@ -1102,9 +1102,20 @@ def _make_mesh_method(kind):
 
 
 # ---- optimization study (core.fv_adjoint): design_region / adjoint_objective of each kind ----
+def _design_refusal(feature):
+    """Why an enabled feature leaves the linear steady solve the diffusion adjoint covers (None: it does not)."""
+    if _is_driven(feature):
+        return 'a driven waveform solves a superposition of bases'
+    if feature.type == _ELECTROLYTE_FEATURE and feature.params.get('model', 'linear') == 'nonlinear':
+        return 'a nonlinear electrolyte makes the solve nonlinear'
+    return None
+
+
 _DESIGN_FEATURES = {
-    'currents': diffusion_design_features('DC conductivity', 'S/m', 1e3, 1e7, 'potential', 'V'),
-    'electrostatics': diffusion_design_features('DC relative permittivity', '1', 1.0, 10.0, 'potential', 'V'),
+    'currents': diffusion_design_features('DC conductivity', 'S/m', 1e3, 1e7, 'potential', 'V',
+                                          refusal=_design_refusal),
+    'electrostatics': diffusion_design_features('DC relative permittivity', '1', 1.0, 10.0, 'potential', 'V',
+                                                refusal=_design_refusal),
 }
 
 
