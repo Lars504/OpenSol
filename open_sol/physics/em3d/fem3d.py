@@ -10,8 +10,8 @@ terms (fem_driven3d, one factor per frequency). Scripts use it directly; em_fdfd
 # curl W, M = int W . eps' W; A = -K + k_t^2 M on the free dofs (eigenfrequency.py sign, B = -M sparse). Walls:
 # pec / antisymmetric faces and the outer side of a PML shell (the industry-standard default exterior) fix the
 # tangential dofs; pmc / symmetric faces are natural (mirror planes = window faces); PEC elements drop out with every
-# dof they touch. Periodic faces (Bloch): the mesh's two sides must match node for node with the same
-# node order (the builtin Kuhn split does; fem.dofs3d.periodic_dof_partners raises otherwise); each hi-side dof stands
+# dof they touch; zero-thickness PEC sheets (TetrahedronMesh.sheets, kind pec) fix the dofs on their faces (_pinned).
+# Periodic faces (Bloch): the mesh's two sides must match node for node with the same node order (the builtin Kuhn split does; fem.dofs3d.periodic_dof_partners raises otherwise); each hi-side dof stands
 # for its lo-side master times e^{-j k L} per crossed period (fem.dofs3d.bloch_masters: F(x + L) = F(x) e^{-j k L}, L =
 # the node extent), u = P u_free, and the test space is the conjugate one, so A_free = P^H A P (likewise K, M, W):
 # Hermitian without loss / PML, not complex symmetric once a phase is complex (LU, no LDL^T or Rayleigh polish); k = 0
@@ -36,6 +36,7 @@ from ...fem.dofs import bloch_prolongation
 from ...fem.dofs3d import bloch_masters, nedelec_dofs_3d
 from ...fem.mesh3d import OUTER_FACES_3D
 from ...fem.sampling3d import PointLocator3D, evaluate_nedelec_3d
+from ...fem.sheets3d import sheet_dofs
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, pattern_combination
 from ...solvers.cudss_factor import is_cudss_factor
 from ...solvers.direct_estimates import vector_3d_size_issue
@@ -268,7 +269,8 @@ class FEMPhysics3D:
         return self._locator.locate(points)
 
     def _pinned(self, pec_elements):
-        """Sorted int64 pinned dofs: those of PEC elements, of no active element and on fixed outer faces."""
+        """Sorted int64 pinned dofs: those of PEC elements, of no active element, on fixed outer faces and on the mesh's
+        PEC sheets (fem.sheets3d.sheet_dofs: tangential E 0 on their faces)."""
         dofs = self.dofs
         pinned = [dofs.element_dofs_of(pec_elements)]
         used = np.zeros(dofs.n_dofs, dtype=bool)
@@ -277,6 +279,7 @@ class FEMPhysics3D:
         for face in OUTER_FACES_3D:
             if getattr(self.boundary_config, face) in _FIXED_FACE_TYPES:
                 pinned.append(dofs.face_dofs(self.mesh.face_tags[face]))
+        pinned.append(sheet_dofs(dofs))
         return np.unique(np.concatenate(pinned))
 
     # ---- assembly ----
