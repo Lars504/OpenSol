@@ -228,6 +228,25 @@ class HeatPhysics(DiffusionPhysicsBase):
         for probe in self.probes:
             probe.record(self.fields, record_time)
 
+    def conservation_records(self):
+        """ConservationSolver: heat_balance of the last solve over the free (not held) cells, from the assembled
+        system (DiffusionSystem.balance_terms): heat input = net boundary outflow + losses + stored heat rate."""
+        system = self.system
+        reason = system.balance_skip_reason()
+        if reason is not None:
+            return [{'check': 'heat_balance', 'skipped': reason}]
+        terms = system.balance_terms(self._Q_window, self._applied_source_window)
+        scale = sum(abs(terms[name]) for name in ('source', 'boundary_inflow', 'losses', 'azimuthal', 'stored'))
+        if scale == 0.0:
+            return [{'check': 'heat_balance', 'skipped': 'no heat flows in the last solve'}]
+        return [{'check': 'heat_balance', 'residual': abs(terms['imbalance']) / scale,
+                 'label': 'transient step' if system.capacity_over_dt is not None else 'steady solve',
+                 'terms': {'heat_input': terms['source'], 'boundary_inflow': terms['boundary_inflow'],
+                           'losses': terms['losses'], 'azimuthal_sink': terms['azimuthal'],
+                           'stored_rate': terms['stored'], 'imbalance': terms['imbalance']},
+                 'note': 'W (2D planar: per metre of depth; axisymmetric: whole ring); boundary_inflow includes held '
+                         'cells and outer faces'}]
+
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""
         for probe in self.probes:

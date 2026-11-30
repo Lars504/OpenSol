@@ -221,6 +221,12 @@ type's vocabulary and refusals are in its help texts and validation.
   keeps the FDTD amplitude meanings: phase 0 = FDTD DFT / S(omega)); u at cell centres on the A1 flat index, assembly /
   solve / `solution` complex128; FDTD sin carrier = phase -90, `phase` [deg] 0 = cos. A line current gives E_z =
   +(omega mu0 I / 4) H0^(2)(k r), H_z = +(omega eps0 K_m / 4) H0^(2)(k r) (em_fdfd_line_current_hankel).
+- Power balance (`fdfd_power_balance`, summary.json conservation em_power_balance): `_solve` takes P_src from the rhs
+  (overwriting it: its last use) and, with record_monitors, the rest after the monitors; the worst solve is kept
+  (`conservation_records`). It is the discrete Yee Poynting identity of the window cells (module header): a new
+  operator term (a loss, a face weight, a source written outside the rhs) must keep it exact or join the skip
+  reasons, else every run of it warns / fails. A source that also writes the physical E on faces (hz face currents)
+  needs `face_currents`, so the balance takes the equivalent-M E.
 - hz face eps (`yee_grid.face_average`, arithmetic with subpixel off): a change of it breaks the EME identity
   self-test eme_vs_fdfd_step_hz (eme sub file).
 - Conformal PEC: `ConformalFDFD` built once on the host, reset by any new PEC region; pec_cells = the staircase

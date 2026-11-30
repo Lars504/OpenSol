@@ -124,8 +124,10 @@ _PORTS_DESCRIPTION = (
     'amplitude; = |S|^2 for lossless propagating modes). Port mode k = the k-th mode of the first / last section '
     '(input_mode ranking). Extras: wavelength, input_face, input_mode, input_power, transmission and reflection '
     '(summed over every mode of the face), s_matrix_real / s_matrix_imag = port S-matrix [[S11, S12], [S21, S22]] '
-    "over the reported modes (lo first; S21 = lo -> hi), s_matrix_modes {'lo': n, 'hi': n}. Without this feature: "
-    'mode 1 at 1 W/m from lo. At most one per physics.')
+    "over the reported modes (lo first; S21 = lo -> hi), s_matrix_modes {'lo': n, 'hi': n}, s_matrix_power (p of "
+    'each reported mode, lo first) and s_matrix_propagating (p above 1e-3 of the largest of its face), which the run '
+    "conservation checks s_reciprocity and s_passivity read. Without this feature: mode 1 at 1 W/m from lo. At most "
+    'one per physics.')
 SECTION_TABLE_DESCRIPTION = (   # definition3d replaces 'along propagation_axis' and 'cell layers'
     "Sections of the last solve. Result 'table', one row per section from lo to hi: section (1-based), start and "
     'length [m] along propagation_axis, n_slices (cell layers), n_modes (modes found), n_eff_1 / n_eff_2 (Re n_eff '

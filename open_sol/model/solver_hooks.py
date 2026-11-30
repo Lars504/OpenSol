@@ -172,6 +172,14 @@ class ErrorIndicatorSolver(Protocol):
     def error_indicator(self): ...
 
 
+@runtime_checkable
+class ConservationSolver(Protocol):
+    """Optional (every run, model.conservation): conservation_records() -> list of {check (a conservation.CHECKS
+    name), residual (relative, >= 0), terms {name: number}, label, note} or {check, skipped: reason} of the solver's
+    own balances (worst over its solves since the build); read once after the study, cheap (no solve)."""
+    def conservation_records(self): ...
+
+
 def hook_names(protocol):
     """Member names of a hook Protocol (methods and annotated attributes, its Protocol bases included)."""
     names = []

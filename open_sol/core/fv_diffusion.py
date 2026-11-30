@@ -1431,6 +1431,65 @@ class DiffusionSystem:
         cells, conductance, rhs = self.face_terms[face]
         return float((rhs - conductance * self.unknown2d[cells]).sum())
 
+    def balance_skip_reason(self):
+        """Why balance_terms cannot judge the last solve (text), else None."""
+        if self.rhs_full is None or self.face_terms is None:
+            return 'no solve yet'
+        if self.operator_dirty:
+            return 'the operator changed after the last solve (coefficients of the solved state)'
+        if self.wrap_conductance is not None and self.wrap_sign < 0:
+            return 'antiperiodic angle wrap'
+        if self.held_wall is not None:
+            return 'cut-cell held walls'
+        return None
+
+    def balance_terms(self, coupled_source, applied_source) -> dict:
+        """Float64 balance [c u] over the free cells of the last solve (see balance_skip_reason first): source (the
+        rhs source of a steady solve; transient: these window source densities x cell_area), boundary_inflow (outer
+        faces, held cells and the other drive terms of rhs_drive), losses (diagonal / surface / radiation losses),
+        azimuthal (order m != 0 sink), stored (capacity x the step's rise change, transient) and imbalance = source +
+        boundary_inflow - losses - azimuthal - stored, the sum of the free rows A_eff u - rhs_full (solve residual and
+        any non-conservative operator entry; held rows excluded)."""
+        xp = self.xp
+        f64 = np.float64
+        free = self.free.astype(bool)
+        free_flat = free.ravel()
+        unknown = self.unknown.astype(f64)
+        unknown_window = unknown.reshape(self.window_shape)
+
+        def free_sum(values):
+            return xp.sum(xp.where(free, values, 0.0))
+
+        pattern = self.pattern
+        crossing = free_flat[pattern.entry_rows] & ~free_flat[pattern.indices]   # free row -> held column entries
+        crossing_rows, crossing_columns = pattern.entry_rows[crossing], pattern.indices[crossing]
+        coupling = self.operator_full.data[crossing].astype(f64)
+        held_inflow = -xp.sum(coupling * (unknown[crossing_columns] - unknown[crossing_rows]))
+        face_outflow = 0.0
+        for cells, conductance, _ in self.face_terms.values():
+            face_outflow = face_outflow + xp.sum(xp.asarray(conductance, dtype=f64) * unknown_window[cells]
+                                                 * free[cells])
+        extra_rhs = self.extra_rhs.astype(f64)
+        rhs_drive = self.rhs_drive.astype(f64)
+        boundary_inflow = free_sum(rhs_drive - extra_rhs) - face_outflow + held_inflow
+        losses = free_sum(self.extra_diag.astype(f64) * unknown_window - extra_rhs)
+        azimuthal = (0.0 if self.azimuthal_diagonal is None
+                     else free_sum(self.azimuthal_diagonal.astype(f64).reshape(self.window_shape) * unknown_window))
+        source_and_previous = free_sum(self.rhs_full.astype(f64) - rhs_drive)   # source (+ C/dt u_old)
+        if self.capacity_over_dt is None:
+            source, stored = source_and_previous, 0.0
+        else:
+            densities = xp.asarray(coupled_source, dtype=f64) + xp.asarray(applied_source, dtype=f64)
+            source = free_sum(densities * self.cell_area.astype(f64))
+            stored = (free_sum(self.capacity_over_dt.astype(f64) * unknown_window)
+                      - (source_and_previous - source))
+        terms = {name: float(value) for name, value in (('source', source), ('boundary_inflow', boundary_inflow),
+                                                         ('losses', losses), ('azimuthal', azimuthal),
+                                                         ('stored', stored))}
+        terms['imbalance'] = (terms['source'] + terms['boundary_inflow'] - terms['losses'] - terms['azimuthal']
+                              - terms['stored'])
+        return terms
+
     def flux_jump_indicator(self, flux=None):
         """S7.7 Kelly eta^2 parts (2, *window) host float64 of the last 2D assembly: normal-flux jumps of flux (default
         flux_at_centres()) over the faces it couples (g > 0, both cells free), 1 / c per cell; outer / wrap faces none."""

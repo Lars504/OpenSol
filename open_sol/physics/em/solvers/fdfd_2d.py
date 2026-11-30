@@ -28,6 +28,7 @@ from ....solvers.direct_estimates import host_size_back_end, qr_workspace_bytes,
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..fdfd_line_block import LINE_BLOCK_TEXT, WavelengthBatchPlan, fdfd_block_axis, fdfd_layout
 from ..fdfd_monitors import HarmonicFluxMonitor, HarmonicNearToFar, HarmonicProbe
+from ..fdfd_power_balance import harmonic_power_balance, harmonic_source_power, power_balance_skip_reason
 from ..fdfd_ports import HarmonicModeMonitor, ModeSourcePhasor
 from ..fdfd_sources import (ElectricDipolePhasor, FocusedBeamPhasor, MagneticCurrentPhasor, PlaneWavePhasor,
                             PointCurrentPhasor, SheetCurrentPhasor)
@@ -152,6 +153,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.n_line_block_fallbacks = 0   # driven systems the line-block factor rejected (solved by the reference)
         self.last_linear_text = None    # 'line-block' / 'sparse direct' of the last driven solve
         self.runtime_warnings = []      # append-only (rejected line-block solves); the studies log new entries
+        self._power_balance = None      # worst em_power_balance record of the driven solves (fdfd_power_balance)
+        self.n_power_balances = 0       # driven solves whose balance was computed
         if eigen_solver is None:
             eigen_solver = ArpackShiftInvertSolver()
             self._private_solvers.append(eigen_solver)
@@ -534,11 +537,15 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self._zero_fixed_rows(rhs, system)
         # Kept complex128: face fields, flux, q_abs and port amplitudes difference neighbours of it.
         solution = self._solve_linear(rhs.ravel()).reshape(rhs.shape)
-        del rhs
         if self.solution is None:
             self.solution = xp.empty(solution.shape, dtype=xp.complex128)
         xp.copyto(self.solution, solution)
         del solution
+        # conservation check (record_monitors: a final solve, not a nonlinear iterate): P_src from the rhs, which it
+        # overwrites (its last use)
+        balance_skip = power_balance_skip_reason(self, system) if record_monitors else 'not checked'
+        source_power = harmonic_source_power(self, system, rhs) if balance_skip is None else None
+        del rhs
         self.selected_resonance = None
         self._restored_sensitivity = None   # a solve is live again (restore_solution never outlives a read)
         self._refresh_state(system, lazy=not record_monitors)
@@ -547,7 +554,43 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.n_solves += 1
         if record_monitors:
             self.record_monitors()
+            self._note_power_balance(system, balance_skip, source_power)
         self.last_solve_seconds = time.perf_counter() - solve_start
+
+    def _note_power_balance(self, system, skip_reason, source_power):
+        """Keep the worst em_power_balance record of the driven solves (conservation_records), or the first skip."""
+        if skip_reason is not None:
+            if self._power_balance is None:
+                self._power_balance = {'check': 'em_power_balance', 'skipped': skip_reason}
+            return
+        face_fields = (self._face_fields if self._face_fields is not None   # ez: transient when no monitor read them
+                       else self._weighted_face_fields(*self.face_curls()))
+        plain_face_fields = None
+        if system.polarization == 'hz' and any(hasattr(source, 'face_currents') for source in self.sources):
+            ops = system.ops
+            flat, shape = self.solution.ravel(), self.solution.shape
+            plain_face_fields = self._weighted_face_fields((ops.dy_h @ flat).reshape(shape),
+                                                           (ops.dx_h @ flat).reshape(shape))
+        record = harmonic_power_balance(self, system, source_power, self._q_abs, face_fields, plain_face_fields)
+        del face_fields, plain_face_fields
+        self.n_power_balances += 1
+        previous = self._power_balance
+        if 'skipped' in record:
+            if previous is None:
+                self._power_balance = record
+        elif previous is None or 'skipped' in previous or record['residual'] > previous['residual']:
+            self._power_balance = record
+
+    def conservation_records(self):
+        """ConservationSolver: the worst em_power_balance over the driven solves since the build (or why none was
+        judged); [] before any driven solve."""
+        record = self._power_balance
+        if record is None:
+            return []
+        record = dict(record)
+        if 'skipped' not in record:
+            record['terms'] = {**record['terms'], 'solves_checked': self.n_power_balances}
+        return [record]
 
     def _zero_fixed_rows(self, rhs, system):
         """Zero the rhs (in place) on the identity rows: the system's PEC cells and the pinned outermost wall / mirror
