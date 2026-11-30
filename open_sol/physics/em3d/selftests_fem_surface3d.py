@@ -100,6 +100,12 @@ def _line_s(theta, characteristic, first, second) -> np.ndarray:
                      [2.0 * root / delta, (-a * second + b - c * first * second + d * first) / delta]])
 
 
+def _real_parts(matrix) -> dict:
+    """JSON-able {'re': [[...]], 'im': [[...]]} of a complex matrix (case details hold real numbers only)."""
+    matrix = np.asarray(matrix, dtype=np.complex128)
+    return {'re': matrix.real.tolist(), 'im': matrix.imag.tolist()}
+
+
 def _unitarity(s) -> float:
     return float(np.max(np.abs(s.conj().T @ s - np.eye(s.shape[0]))))
 
@@ -133,7 +139,8 @@ def _check_lumped_line(_):
     expected = _line_s(_GENERAL_K * _LINE[0], characteristic, first, second)
     add('general_line_s', float(np.max(np.abs(general - expected))), _S_TOLERANCE)
     add('general_reciprocity', abs(general[0, 1] - general[1, 0]), _EXACT_TOLERANCE)
-    return checks.result(half_wave_s=s.tolist(), general_s=general.tolist(), expected_s=expected.tolist())
+    return checks.result(half_wave_s=_real_parts(s), general_s=_real_parts(general),
+                         expected_s=_real_parts(expected))
 
 
 def _check_resistive_sheet(_):
@@ -155,7 +162,7 @@ def _check_resistive_sheet(_):
     loss = film.losses[float(solve.omega)][ports[0].excitation_labels()[0]]
     add('power_balance', abs(abs(s[0, 0]) ** 2 + abs(s[1, 0]) ** 2 + loss - 1.0), _EXACT_TOLERANCE)
     add('absorbed_half', abs(loss - (1.0 - reflection ** 2 - transmission ** 2)), _S_TOLERANCE)
-    return checks.result(s=s.tolist(), loss=loss)
+    return checks.result(s=_real_parts(s), loss=loss)
 
 
 def _check_waveguide_walls(_):
@@ -193,7 +200,7 @@ def _check_waveguide_walls(_):
     add('alpha_from_s21', abs(measured / alpha - 1.0), _ALPHA_TOLERANCE)
     add('alpha_from_loss', abs(from_loss / alpha - 1.0), _ALPHA_TOLERANCE)
     add('power_balance', abs(abs(s[0, 0]) ** 2 + abs(s[1, 0]) ** 2 + loss - 1.0), 1e-6)
-    return checks.result(alpha=alpha, alpha_s21=measured, alpha_loss=from_loss, s=s.tolist())
+    return checks.result(alpha=alpha, alpha_s21=measured, alpha_loss=from_loss, s=_real_parts(s))
 
 
 def _check_cavity_q(_):
