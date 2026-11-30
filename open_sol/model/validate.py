@@ -399,16 +399,29 @@ class _Validator:
                 self.error(path, f'z = {height:g} m lies outside the domain height 0 .. {size_z:g} m')
 
     def _check_gmsh_only_object(self, path, kind):
-        """cad_solid / sheet objects: every used mesh must be 'tetrahedra' with mesher 'gmsh' and no sweep_axis (the
-        tensor, builtin and swept meshers do not conform to them; tetrahedral_meshing.tetrahedralize refuses the
-        same)."""
+        """cad_solid objects: every used mesh 'tetrahedra' with mesher 'gmsh' and no sweep_axis; sheets: 'tetrahedra'
+        without sweep_axis (mesher builtin: a rectilinear polygon whose plane and vertex lines become node planes);
+        tetrahedral_meshing.tetrahedralize refuses the same."""
+        builtin_ok = kind.name == SHEET_KIND
         unfit = [mesh.name for mesh in self.spec.used_meshes()
-                 if not (mesh.kind == TETRAHEDRON_MESH and mesh.mesher == 'gmsh' and mesh.sweep_axis != 'z')]
+                 if not (mesh.kind == TETRAHEDRON_MESH and mesh.sweep_axis != 'z'
+                         and (mesh.mesher == 'gmsh' or builtin_ok))]
         if unfit:
             meshes = ', '.join(repr(name) for name in unfit)
-            self.error(path, f"a {kind.name} needs tetrahedron meshes made by gmsh: every mesh a physics uses must "
-                             f"have kind 'tetrahedra', mesher 'gmsh' and sweep_axis 'none' (gmsh fragments the volumes "
-                             f'with it), not so: {meshes}')
+            mesher = "mesher 'gmsh' or 'builtin'" if builtin_ok else "mesher 'gmsh'"
+            self.error(path, f"a {kind.name} needs tetrahedron meshes that conform to it: every mesh a physics uses "
+                             f"must have kind 'tetrahedra', {mesher} and sweep_axis 'none', not so: {meshes}")
+            return
+        shape = self.vctx.shapes.get(path[-1])
+        builtin = [mesh.name for mesh in self.spec.used_meshes() if mesh.mesher == 'builtin']
+        if builtin_ok and builtin and shape is not None:
+            polygon = np.asarray(shape.values['polygon'], dtype=np.float64)
+            edges = np.roll(polygon, -1, axis=0) - polygon
+            if not np.all((np.abs(edges[:, 0]) <= 1e-12 * np.abs(polygon).max())
+                          | (np.abs(edges[:, 1]) <= 1e-12 * np.abs(polygon).max())):
+                self.error(path, f"a sheet with slanted edges does not conform to the builtin Kuhn mesh (mesh "
+                                 f"{', '.join(repr(name) for name in builtin)}): give it edges along the axes or use "
+                                 "mesher 'gmsh'")
 
     def check_selections(self):
         for selection in self.spec.selections:

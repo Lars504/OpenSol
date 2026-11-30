@@ -1084,7 +1084,8 @@ _RESULTS_NOTES = (
         '(frequency_domain only: null without an em_fdtd_* physics, else {steps, simulated_time [s], stop_reason '
         'decayed | max_duration | cancelled, final_energy_ratio (window field energy / its peak at the end), '
         'source_end [s]} of the harmonic FDTD pulse), files {summary, log, arrays (results.npz or null), meshes '
-        '(meshes.npz or null), model (model.json or null), figures ["figures/<name>.png"]}.',
+        '(meshes.npz or null), model (model.json or null), figures ["figures/<name>.png"], exports [file names written '
+        'from feature results, e.g. the Touchstone <feature>.sNp of an em_fdfd_3d touchstone feature]}.',
         'status failed: see message (an out-of-GPU-memory failure says so and names the budget and the remedies), '
         'issues, errors and traceback; timeout: max_wall_time was reached and the results are partial; partial: '
         'a sweep finished but some values failed (message "k/n sweep values failed ...", sweep.failed; their derived '

@@ -1554,6 +1554,21 @@ def _sized_faces(spec, mesh_spec, parameters, shapes, h_max) -> tuple:
     return tuple(sized)
 
 
+def _sheet_snap_faces(shapes) -> dict:
+    """{axis: positions [m]} of the node planes builtin tetrahedra need for the sheets to conform (their plane and
+    every vertex coordinate along the in-plane axes: a rectilinear polygon then lies on grid lines; a slanted edge does
+    not conform and fem.sheets3d.sheet_faces refuses it at build); {} without sheets."""
+    snaps = {}
+    for shape in shapes.values():
+        if shape.kind != SHEET_KIND:
+            continue
+        normal, (first, second) = sheet_plane(shape.values)
+        polygon = np.asarray(shape.values['polygon'], dtype=np.float64)
+        for axis, values in ((normal, [shape.values['position']]), (first, polygon[:, 0]), (second, polygon[:, 1])):
+            snaps.setdefault('xyz'[axis], set()).update(float(value) for value in values)
+    return {axis: tuple(sorted(values)) for axis, values in snaps.items()}
+
+
 def _sheet_sized_faces(shapes, object_sizes, surface_sizes) -> tuple:
     """fem.gmsh3d.SizedFace per refined sheet (a refinement 'inside' or 'surface' of a zero-thickness sheet: the size
     on the rectangle bounding its polygon in its plane), its entries popped from object_sizes / surface_sizes (no
@@ -2014,8 +2029,10 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
         axis_plans = _axis_plans(mesh_spec, parameters, lengths)
         for axis_plan in axis_plans.values():
             axis_plan.bands = [band for band in axis_plan.bands if band[2] < h_max * (1.0 - _REFINEMENT_RTOL)]
-    if keep_uniform and not (refinements or sizing.face_sizes or any(axis_plan.bands or axis_plan.edges is not None
-                                                                     for axis_plan in axis_plans.values())):
+    sheet_snaps = _sheet_snap_faces(shapes)   # sheets conform only on node planes: their plane and vertex lines
+    if keep_uniform and not (refinements or sizing.face_sizes or sheet_snaps
+                             or any(axis_plan.bands or axis_plan.edges is not None
+                                    for axis_plan in axis_plans.values())):
         _check_cell_count(*(max(1, math.ceil(lengths[axis] / h_max - 1e-9)) for axis in axes))
         return {axis: _equal_window_edges(lengths[axis], h_max) for axis in axes}
     mesh_config, intervals = _graded_config(lengths, h_max, float(sizing.growth), mesh, axis_plans, refinements,
@@ -2029,6 +2046,8 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
         if GEOMETRY_KINDS[shape.kind].entity_kind == 'domain':
             for axis, positions in axis_parallel_faces(name, shapes).items():
                 mesh_config.add_snap_edges(axis, positions, h_max)
+    for axis, positions in sheet_snaps.items():
+        mesh_config.add_snap_edges(axis, positions, h_max)
     _check_cell_count(*(len(axis_plans[axis].edges) - 1 if axis_plans[axis].edges is not None
                         else _snapped_axis_cell_bound(mesh_config, axis, lengths[axis], h_max, intervals[axis], mesh)
                         for axis in axes))

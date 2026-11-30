@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..core.constants import PEC_SHEET, SHEET_KINDS
+from ..core.constants import LUMPED_PORT_SHEET, PEC_SHEET, RESISTIVE_SHEET, SHEET_KINDS
 from ..core.metric import ANGLE_WRAPS, AXIS_ANGLE_SNAP, CARTESIAN, Coordinates, from_cartesian, to_cartesian
 from .expressions import error_message, evaluate_scalar
 from .schema import Param, resolve_values, short_repr
@@ -353,11 +353,15 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
               tip='Corner points as in-plane x, y pairs separated by semicolons: at least 3, edges must not '
                   'cross.'),
         Param(name='sheet_kind', kind='choice', default=SHEET_KINDS[0], label='Sheet type', choices=SHEET_KINDS,
-              choice_labels=((PEC_SHEET, 'Perfect conductor'),),
+              choice_labels=((PEC_SHEET, 'Perfect conductor'), (RESISTIVE_SHEET, 'Resistive / impedance sheet'),
+                             (LUMPED_PORT_SHEET, 'Lumped port')),
               help="What the sheet is: 'pec' = a perfect electric conductor of zero thickness (em_fdfd_3d on "
-                   'tetrahedra fixes the tangential E on it; other physics see plain interior faces).',
-              tip='Perfect conductor: an infinitely thin metal sheet for the electromagnetic finite element '
-                  'solver.')),
+                   "tetrahedra fixes the tangential E on it); 'resistive' = a thin resistive / impedance film whose "
+                   "sheet impedance a sheet_impedance feature of em_fdfd_3d sets; 'lumped_port' = the gap a "
+                   'lumped_port feature of em_fdfd_3d drives (a rectangle). Other physics see plain interior faces.',
+              tip='Perfect conductor: an infinitely thin metal sheet. Resistive: a thin film with a sheet resistance '
+                  '(set by a Sheet impedance feature). Lumped port: the rectangle a Lumped port feature drives '
+                  'between two conductors.')),
         dimensions=(3,),
         summary='Zero-thickness planar sheet, e.g. a thin metal plate (3D models, gmsh tetrahedron meshes).',
         description='Zero-thickness planar sheet (sheet object, not a domain object: no material, no selection) in a '

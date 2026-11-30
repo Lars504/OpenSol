@@ -12,8 +12,9 @@ object interface face tags (mesh.object_faces from element_membership, the build
 # and rounded rectangles whose taper closes the corner radius before the far end (no ruled loft). Sheets go in as
 # fem.sheets3d.Sheet (model_sheets: TetrahedronMesh.sheets), cad_solid files as fem.gmsh3d.CadImport (cad_imports: one
 # import per (file, scale, offset); a cad_solid's elements are its volumes' columns of mesh.cad_volumes, never a point
-# test, also for the region tags, recomputed after gmsh). Both need mesher gmsh without sweep_axis (ValueError
-# otherwise; validate refuses them first). Open prism ends run SOLID_OVERHANG beyond the meshed box (the fragments
+# test, also for the region tags, recomputed after gmsh). CAD solids need mesher gmsh, sheets gmsh or the builtin Kuhn
+# split with the sheet plane and vertex lines snapped as node planes (meshing._sheet_snap_faces: rectilinear sheets
+# only, sheets3d.sheet_faces refuses the rest), neither swept layers (ValueError; validate refuses them first). Open prism ends run SOLID_OVERHANG beyond the meshed box (the fragments
 # outside are dropped). Sizes: a plain object's refinement size applies to its solids (a prism's over its bounding
 # box, a CAD solid's over its bounding box as a field only), a composite's to the composite only
 # (sized_regions: a gmsh3d.SizedRegion field tree, so a hole or the subtracted part stays at h_max; inputs without a gmsh
@@ -32,7 +33,7 @@ import numpy as np
 
 from ..fem.gmsh3d import CadImport, Solid, SizedRegion, mesh_solids_with_gmsh
 from ..fem.mesh3d import interface_faces, structured_box_mesh
-from ..fem.sheets3d import Sheet
+from ..fem.sheets3d import Sheet, sheet_faces
 from .geometry import (CAD_KIND, GEOMETRY_KINDS, PRISM_KINDS, SHEET_KIND, _plane_shape, _polygon_crosses_itself,
                        _taper_tan, composite_inputs, contains_points_3d, domain_entities,
                        domain_size, domain_size_z, plane_axes, primitive_names, resolve_geometry, rounded_corners,
@@ -61,9 +62,13 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
     names = [name for name in domain_entities(spec) if name != 'all' and name in shapes]
     cad, cad_columns = cad_imports(shapes)
     sheets = model_sheets(shapes)
-    if (cad or sheets) and (getattr(sizing, 'sweep_axis', '') or sizing.mesher != 'gmsh'):
-        raise ValueError("cad_solid and sheet objects need mesher 'gmsh' without sweep_axis (the builtin and swept "
-                         'meshers do not conform to them)')
+    swept = bool(getattr(sizing, 'sweep_axis', ''))
+    if cad and (swept or sizing.mesher != 'gmsh'):
+        raise ValueError("cad_solid objects need mesher 'gmsh' without sweep_axis (the builtin and swept meshers do "
+                         'not import CAD files)')
+    if sheets and swept:
+        raise ValueError("sheet objects need sweep_axis 'none' (mesher gmsh, or builtin with the sheets on node "
+                         'planes)')
 
     def region_of(centroids, cad_volumes=None):   # CAD solids only with the mesh's cad_volumes (none: untagged)
         region = np.full(len(centroids), -1, dtype=np.int32)
@@ -99,6 +104,8 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
         split = time.perf_counter()
         built = replace(raw, region=region_of(raw.inset_centroids()), region_names=tuple(names))
         timings.update(kuhn_split=split - started, region_tags=time.perf_counter() - split)
+        if sheets:   # node planes snapped to the sheets (meshing._sheet_snap_faces); a slanted edge is refused here
+            built = replace(built, sheets=sheet_faces(built, sheets))
     faces_started = time.perf_counter()
     object_faces = {name: interface_faces(built, element_membership(built, name, shapes)).astype(np.int32)
                     for name in names}
