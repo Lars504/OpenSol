@@ -179,10 +179,40 @@ def _check_reduced_sweep(_):
     s_reduced, power_reduced, record = runs['reduced']
     s_error = float(np.max(np.abs(s_reduced - s_direct)) / np.max(np.abs(s_direct)))
     power_error = float(np.max(np.abs(power_reduced / power_direct - 1.0)))
+    guide_error, guide_record = _reduced_waveguide_error()
     return failed_count_result(
         {'s_parameters': (s_error, _SWEEP_S_RTOL), 'source_power': (power_error, _SWEEP_S_RTOL),
-         'no_reduced_point': (0.0 if record.get('reduced_solves', 0) > 0 else 1.0, 0.5)},
-        {'record': record})
+         'no_reduced_point': (0.0 if record.get('reduced_solves', 0) > 0 else 1.0, 0.5),
+         'waveguide_s_parameters': (guide_error, _SWEEP_S_RTOL),
+         'waveguide_no_reduced_point': (0.0 if guide_record.get('reduced_solves', 0) > 0 else 1.0, 0.5)},
+        {'record': record, 'waveguide_record': guide_record})
+
+
+def _reduced_waveguide_error():
+    """(max |S_reduced - S_direct| / max |S_direct|, reduced record) of the dielectric-loaded PEC guide of the wave-port
+    self-tests (two TE10 wave ports, fem_ports3d) over 9 wavenumbers k0 a / pi = 1.3-1.8 (single-mode band): the ports
+    re-solve their modes and matrices per frequency inside the reduced sweep."""
+    from .selftests_fem_ports3d import _A, _LENGTH, _SLAB, _SLAB_CELLS_X, _fem, _guide_mesh, _port
+
+    x0, x1, eps = _SLAB
+    mesh = _guide_mesh(x_edges=np.linspace(0.0, _LENGTH, _SLAB_CELLS_X + 1))
+
+    def eps_of(centroids):
+        return np.where((centroids[:, 0] > x0) & (centroids[:, 0] < x1), eps, 1.0)
+
+    omegas = [C0 * factor * math.pi / _A for factor in np.linspace(1.3, 1.8, 9)]
+    results = {}
+    for method in ('direct', 'reduced'):
+        fem = _fem(mesh, {'x_lo': 'pmc', 'x_hi': 'pmc'}, eps_of)
+        fem.add_boundary_term(_port('port1', 'x_lo'))
+        fem.add_boundary_term(_port('port2', 'x_hi'))
+        if method == 'reduced':
+            fem.start_reduced(_SWEEP_TOLERANCE, _SWEEP_MAX_BASIS)
+            fem.plan_reduced(omegas)
+        s = np.stack([np.asarray(fem.solve_driven(omega).scattering.s) for omega in omegas])
+        results[method] = (s, fem.finish_reduced() if method == 'reduced' else {})
+    s_direct, s_reduced = results['direct'][0], results['reduced'][0]
+    return float(np.max(np.abs(s_reduced - s_direct)) / np.max(np.abs(s_direct))), results['reduced'][1]
 
 
 # ---- em3d_fem_driven_dipole (model layer, gpu) ----
@@ -307,7 +337,8 @@ FEM_DRIVEN_3D_CASES = (
                     'swept over 9 wavelengths 0.95-1.05 um, once directly (a factor per wavelength) and once by the '
                     'residual-checked reduced basis (rom_tolerance 1e-10, 32 columns, band edges solved exactly first): '
                     'S and the delivered power agree within 1e-6 at every wavelength and at least one wavelength was '
-                    'served by the basis. Tolerances are estimates, not yet run. error = number of failed sub-checks, '
+                    'served by the basis; likewise the dielectric-loaded PEC guide of the wave-port self-tests (two '
+                    'TE10 wave ports re-solved per frequency) over k0 a / pi = 1.3-1.8. Tolerances are estimates, not yet run. error = number of failed sub-checks, '
                     'tolerance 0.',
         specs=lambda: {},
         check=_check_reduced_sweep,
