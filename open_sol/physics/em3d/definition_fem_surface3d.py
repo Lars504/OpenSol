@@ -12,6 +12,7 @@ from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path,
                              resolve_values)
 from .boundaries3d import AXES
+from .definition_fem_ports3d import WAVE_PORT, _PARAMS as _WAVE_PORT_PARAMS
 from .fem_surface_terms3d import (IMPEDANCE_FACE_TYPE, ROUGHNESS_MODELS, LumpedPort3D, SurfaceImpedance3D,
                                   input_impedance)
 
@@ -480,13 +481,23 @@ def _validate_touchstone(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = _study_issues(vctx, path, feature_spec.type)
     ports = [feature for feature in physics_spec.features
-             if feature.enabled and feature.type in (LUMPED_PORT, 'wave_port')]
+             if feature.enabled and feature.type in (LUMPED_PORT, WAVE_PORT)]
     if not ports:
         issues.append(Issue('error', path, 'a Touchstone export needs port features (lumped_port, wave_port)'))
         return issues
+    for feature in ports:   # twin of touchstone_network's refusal: every column needs a port impedance
+        if feature.type != WAVE_PORT:
+            continue
+        try:
+            port_values = resolve_values(_WAVE_PORT_PARAMS, feature.params or {}, vctx.parameters)
+        except (ValueError, KeyError, TypeError):   # reported by that feature's own checks
+            continue
+        if port_values['impedance'] == 'none':
+            issues.append(Issue('error', path, f"wave port '{feature.name}' has no impedance definition: Touchstone "
+                                               'references need one (power_voltage or power_current with its line)'))
     if values['reference_impedance'] > 0.0:
         return issues
-    if any(feature.type == 'wave_port' for feature in ports):
+    if any(feature.type == WAVE_PORT for feature in ports):
         issues.append(Issue('error', path, 'wave-port impedances change with frequency: set reference_impedance '
                                            '(the S matrix is renormalised to it for the file)'))
         return issues
