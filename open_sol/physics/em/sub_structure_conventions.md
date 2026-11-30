@@ -505,6 +505,11 @@ type's vocabulary and refusals are in its help texts and validation.
 - bend_radius on triangles (refused) would need nu_t / nu_zz from the mu tensors, s continued into an x PML ring and
   the overlaps' metric.
 - Self-tests: selftests_modes_fem.
+- em3d wave ports (`physics/em3d/fem_ports3d`) solve their port modes with `fem_mode_layout` / `solve_fem_modes` on a
+  `fem.nedelec_faces3d.PortFace` mesh and rebuild H with `_faraday` and the ring stretch: they rely on the physical
+  [E_t; E_z] storage, the fem.dofs Nedelec ids (`global_ids`) of the layout, `layout.ring.stretch`, the walls rule
+  (subset boundary minus pmc / symmetric tagged edges) and the ranking by Re beta^2; a change of any of these changes
+  the port S (em3d_fem_wave_port_* self-tests).
 
 ## Body of revolution (em_fdfd_bor; body_of_revolution, bor_ports, solvers/fdfd_bor, renderer_bor, definition_bor)
 - Formulation (unknowns, axis rules, walls, PML, orders, materials, sources, flux, far field, driven order sum):

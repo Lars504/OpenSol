@@ -12,8 +12,8 @@ from ...model.schema import FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, f
 from ...solvers.sparse_direct import scipy_available
 from ..em.definition_common import object_result
 from .boundaries3d import AXES, MIRROR_TYPES_3D
-from .fem_ports3d import (IMPEDANCE_DEFINITIONS, MAX_PORT_DOFS, PORT_FACE_TYPE, WavePort3D, port_plane_axes,
-                          renormalize_scattering)
+from .fem_ports3d import (IMPEDANCE_DEFINITIONS, MAX_PORT_DOFS, PORT_FACE_TYPE, WavePort3D, column_impedances,
+                          port_plane_axes, renormalize_scattering)
 
 WAVE_PORT = 'wave_port'
 EXTENTS = ('whole_face', 'rectangle')
@@ -88,10 +88,10 @@ _DESCRIPTION = (
     'cross-section modes of the port face (quadratic / linear like the volume, materials of the adjacent elements, PEC '
     'on conductor elements and on an outline not on a domain face) are solved and normalised to 1 W, and the modal '
     'condition B = j omega mu0 sum_m u_m u_m^T / N_m (dense on the port unknowns) closes the face; each mode is one '
-    "excitation. Result 'xy' versus frequency: s_<i>_<j>_abs / _phase [deg] / _re / _im for this port's rows i of the "
-    'S matrix (1-based over the labels list of every port mode) and every column j, n_eff_<m>, n_eff_imag_<m>, '
-    'beta_<m> [1/m], beta_imag_<m>, impedance_<m> [ohm] per mode m; extras labels, rows, wavelength, renormalized, '
-    'reference_impedance. S_ij = outgoing power wave of mode i for a 1 W incident mode j (|S| <= 1 for passive '
+    "excitation. Result 'xy' versus wavelength (ascending, as every feature result): s_<i>_<j>_abs / _phase [deg] / "
+    "_re / _im for this port's rows i of the S matrix (1-based over the labels list of every port mode) and every "
+    'column j, n_eff_<m>, n_eff_imag_<m>, beta_<m> [1/m], beta_imag_<m>, impedance_<m> [ohm] per mode m; extras '
+    'labels, rows, frequency, wavelength, renormalized, reference_impedance. S_ij = outgoing power wave of mode i for a 1 W incident mode j (|S| <= 1 for passive '
     'models; evanescent modes: field amplitudes). Mode signs follow the impedance line, else a fixed trace '
     'coefficient (reproducible over frequencies).')
 
@@ -111,10 +111,10 @@ def _apply_wave_port(ctx, solver, feature_spec, values, selection):
 
 # ---- result ----
 def wave_port_result(port, solver) -> dict:
-    """'xy' versus frequency (feature description): this port's S rows over every column (renormalised when every
+    """'xy' versus wavelength (feature description): this port's S rows over every column (renormalised when every
     excitation is a single-mode WavePort3D with a reference impedance), mode n_eff / beta / impedance; ValueError
     before a driven solve."""
-    records = [record for _, record in solver.driven_record_items()][::-1]   # ascending frequency
+    records = [record for _, record in solver.driven_record_items()]   # ascending wavelength
     records = [record for record in records if record['scattering'] is not None]
     if not records:
         raise ValueError(f"wave port '{port.label}': no driven solve yet (run the frequency_domain study)")
@@ -131,9 +131,12 @@ def wave_port_result(port, solver) -> dict:
     for record in records:
         s = np.asarray(record['scattering'].s, dtype=np.complex128)
         if renormalized:
-            impedances = [float(record['term_results'][term.label]['impedance'][0]) for term in owners]
-            references = [term.reference_impedance for term in owners]
-            s = renormalize_scattering(s, impedances, references)
+            impedances = column_impedances(owners, record['term_results'])
+            if impedances is None:
+                raise ValueError(f"wave port '{port.label}': S cannot be renormalised at "
+                                 f"{record['scattering'].frequency:.6g} Hz: a port impedance is undefined there (an "
+                                 'evanescent mode)')
+            s = renormalize_scattering(s, impedances, [term.reference_impedance for term in owners])
         matrices.append(s)
     s = np.stack(matrices)                                                       # (f, n, n)
     series, units = {}, {}
@@ -153,8 +156,9 @@ def wave_port_result(port, solver) -> dict:
                        f'impedance_{index + 1}': np.array([float(extra['impedance'][index]) for extra in extras])})
         units.update({f'n_eff_{index + 1}': '1', f'n_eff_imag_{index + 1}': '1', f'beta_{index + 1}': '1/m',
                       f'beta_imag_{index + 1}': '1/m', f'impedance_{index + 1}': 'ohm'})
-    return {'kind': 'xy', 'x': frequency, 'x_label': 'Frequency', 'x_unit': 'Hz', 'y_label': 'S parameter',
-            'series': series, 'series_units': units, 'frequency': frequency.copy(), 'wavelength': C0 / frequency,
+    wavelength = C0 / frequency
+    return {'kind': 'xy', 'x': wavelength, 'x_label': 'Wavelength', 'x_unit': 'm', 'y_label': 'S parameter',
+            'series': series, 'series_units': units, 'frequency': frequency, 'wavelength': wavelength.copy(),
             'labels': list(labels), 'rows': [row + 1 for row in rows], 'renormalized': renormalized,
             'reference_impedance': port.reference_impedance}
 
@@ -335,9 +339,9 @@ def _validate_wave_port(vctx, physics_spec, feature_spec, values):
     issues = []
     if not scipy_available():
         issues.append(Issue('error', path, 'wave ports solve their modes with scipy on the host: pip install scipy'))
-    if vctx.study_type != FREQUENCY_DOMAIN_STUDY:
-        issues.append(Issue('warning', path, f'wave ports act only in the {FREQUENCY_DOMAIN_STUDY} study (driven '
-                                             'solves); this study ignores them'))
+    if vctx.spec.study.type != FREQUENCY_DOMAIN_STUDY:   # as definition_fdfd3d._driven_feature_study_issues
+        issues.append(Issue('warning', path, f'{feature_spec.type} acts only in a {FREQUENCY_DOMAIN_STUDY} study '
+                                             f'(driven solve); the {vctx.spec.study.type} study ignores it'))
     settings = _physics_settings(vctx, physics_spec)
     sizes = _domain_sizes(vctx)
     if settings is not None:

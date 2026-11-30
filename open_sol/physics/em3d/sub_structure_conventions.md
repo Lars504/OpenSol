@@ -117,6 +117,40 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Self-tests `selftests_fem_driven3d` (reciprocity with a probe term, Bloch S(k) = S(-k)^T; the gpu model dipole vs the
   analytic field and power), example em/fem_dipole_driven_3d.
 
+## Wave ports on tetrahedra (fem_ports3d, definition_fem_ports3d; surface infrastructure fem.nedelec_faces3d)
+- Formulation, normalisation, phase, reference shift and impedances: `fem_ports3d` header; face sets, traces and the
+  exact 2D <-> 3D dof map: fem sub file "Nedelec surface terms". A port is an outer face (or a rectangle on it) whose
+  bc is pmc: the port operator replaces that natural condition (a pec face would pin the port dofs, a cpml one absorb
+  them). Interior ports are not built: PEC elements pin every dof they touch (the plane too), and a port inside the
+  field needs a mode source, not a boundary condition.
+- Direction: fem_modes' modes travel +d; the formulas use the solver's e_t and d x h_t on both sides (a backward mode
+  flips H_t and the inward normal together), so nothing branches on the side: a shorted guide gives |S11| = 1 from
+  either side (em3d_fem_wave_port_short). Never flip h or beta per side.
+- 2D walls: port_boundary_config maps the 3D faces the port reaches (pec, pmc, cpml = a 2D ring that must cover the
+  whole shell: the stretches are then identical because fem_modes.pml_ring and fem3d.pml_shell_3d grade with the same
+  width / npml rule); an outline inside the domain is a PEC wall (put it on conductors), an outline on a PML window
+  plane and partial rings are refused, mirror / periodic faces at the port are refused (open: mirror factors of the
+  half port). The validate twins (`_wall_issues`, `_rectangle_issues`) mirror these and the mesh rule: rectangles only
+  on builtin non-swept meshes with sides on node planes (gmsh and swept meshes: whole_face with conductor objects).
+- B is dense on the port dofs (pattern fixed per mesh, every entry kept: cuDSS plan reuse); MAX_PORT_DOFS bounds it
+  (build) and the validate / memory estimate count face area / h_max^2 (a lower figure). A low-rank bordered form would
+  remove the limit but needs core support (open).
+- Normalisation: power waves for propagating modes (Re P = 1 W, real modes: N = 2, S = S^T and power balance are exact
+  in the linear algebra: em3d_fem_wave_port_guide pins both to 1e-8), unconjugated |N| / 2 = 1 for evanescent ones
+  (their S entries are field amplitudes, not power waves; an evanescent mode's N is imaginary, so S with evanescent
+  modes is not symmetric). `_port_mode` cross-checks N from the 2D fields against -u^T t from the 3D trace
+  (CONSISTENCY_RTOL): a failure means the dof map or the face quadrature changed.
+- Mode identity across frequencies: ranking by descending Re beta^2 (fem_modes) with the previous frequency's modes as
+  ARPACK start vector; crossing / degenerate modes may swap or mix (no tracking: open). The phase rule (impedance line
+  real positive, else the lowest-index largest trace coefficient) keeps S phases reproducible across sweeps.
+- Results: the feature reads `driven_record_items()` (S and each term's `result` per wavelength), renormalises with
+  `renormalize_scattering` only when every excitation is a single-mode WavePort3D with an impedance and a
+  reference_impedance; `column_impedances` gives ScatteringResult3D.impedances for Touchstone writers. The port's
+  mode solve uses fem.eigen_solver (the 'eigen' role when the study resolves it, else FEMPhysics3D's private SuperLU
+  one).
+- Self-tests `selftests_fem_ports3d` (CPU, script level: guide, short from both sides, dielectric cascade, two modes,
+  asymmetric lossy block); example em/fem_waveguide_dielectric_ports_3d.
+
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
 - DGTD would be a second solver (not a mesh-kind branch), L-XL (~6-10 kLOC; ~1 KB per tet at p = 3 vs Yee 26 B per

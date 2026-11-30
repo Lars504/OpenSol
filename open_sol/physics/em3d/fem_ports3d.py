@@ -151,6 +151,17 @@ def renormalize_scattering(s, impedances, reference) -> np.ndarray:
     return kappa[:, None] * inverse / kappa[None, :]
 
 
+def column_impedances(terms, term_results):
+    """(n,) float64 port impedances [ohm] of the S columns (excitation terms in order, a mode per column) when every
+    excitation term is a WavePort3D with an impedance definition and finite impedances in term_results ({label:
+    term.result(omega)}, e.g. a driven record's), else None (ScatteringResult3D.impedances, renormalize_scattering)."""
+    owners = [term for term in terms if int(term.n_excitations) > 0]
+    if not owners or not all(isinstance(term, WavePort3D) and term.impedance != 'none' for term in owners):
+        return None
+    values = np.concatenate([np.asarray(term_results[term.label]['impedance'], dtype=np.float64) for term in owners])
+    return values if np.all(np.isfinite(values)) else None
+
+
 def _plane_reference(port, bary) -> np.ndarray:
     """(k, q, 2) reference coordinates in each stored 2D triangle of face barycentrics (q, 3) in the ascending node
     order: (a, b, c) -> (L_b, L_c), swapped (b, a, c) -> (L_a, L_c) (nedelec_faces3d header)."""
