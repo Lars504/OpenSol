@@ -7,13 +7,12 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, MU0, TETRAHEDRON_MESH
+from ...core.constants import C0, EPS0, ETA0, MU0, TETRAHEDRON_MESH
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, SelfTestCase
 from ...model.selftest_helpers import failed_count_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
 
-ETA0 = math.sqrt(MU0 / EPS0)
 _WAVELENGTH = 1e-6
 _OMEGA = 2.0 * math.pi * C0 / _WAVELENGTH
 
