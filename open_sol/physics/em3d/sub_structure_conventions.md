@@ -127,10 +127,16 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   frequency, so out-of-order snapshots (band-edge seeds) would change the S phases (tried, dropped). The basis lives on
   the free numbering: a change of the free dofs mid-sweep raises (fixed materials: the study refuses couplings that
   read the harmonic field).
+- Low-rank terms (`low_rank` -> (U, D), fem_driven_terms3d header): the core borders the factored matrix with r
+  unknowns (fem_driven3d header: chosen over Woodbury, which fails where the port-closed cavity A is singular); the
+  border rows are dropped from the solution, `info['border_rank']` counts them, the reduced sweep applies U D U^T as a
+  product. A term with low_rank never has matrix() called. Warnings: terms / monitors return new texts from
+  `take_warnings()`; solve_harmonic appends them to runtime_warnings prefixed with the wavelength (the study logs each
+  frequency's), the size-rule warning once per run.
 - Mesh refinement 'adaptive' (gmsh tetrahedra; model sub file "Mesh refinement levels"): `error_indicator` =
   `fem_indicator3d` (explicit residual estimator, choice and formulas in its header) over every column of the last
-  driven frequency (each column scaled to a unit total; volume currents enter the sources column's residual, point
-  dipoles only through the jumps) or the shown resonance; PML shell and PEC elements get 0. A new volume source kind
+  driven frequency (each column scaled to a unit total; volume currents and point dipoles (their discrete
+  representer: fem_indicator3d header) enter the sources column's residual) or the shown resonance; PML shell and PEC elements get 0. A new volume source kind
   adds its J to `error_indicator`'s currents. Its closed-form curl curl / div of the degree-2 basis follow the
   `fem.elements3d` local order: a change of that order changes `_local_triples` too. `order` (the Nedelec degree)
   sizes the next level; `scattering_results` feeds the delta_s stop (solver_hooks.ScatteringSolver).

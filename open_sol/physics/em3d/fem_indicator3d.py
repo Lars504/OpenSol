@@ -13,12 +13,18 @@ of tangential nu curl E (H) and normal eps E (D) across interior faces; vectoris
 # W_ab = L_a G_b - L_b G_a (div of every component product is 0 for a diagonal eps):
 #   degree 1: curl curl W_ab = 0, div(eps W_ab) = 0;
 #   degree 2 (L_c W_ab): curl curl = 3 [(G_c . G_b) G_a - (G_c . G_a) G_b] (constant), div(eps L_c W_ab) = sum_k eps_k
-#   G_c,k W_ab,k. Point dipoles are left out of R (singular): the jumps around them still mark their elements. Several
-# fields (the columns of a driven solve) are each scaled to a unit total, then summed.
+#   G_c,k W_ab,k. Point dipoles: J = p delta(x - x0) is not square integrable, so R takes its discrete representer in
+# the element K0 holding x0: the density p phi(x) with phi the L2 projection of delta onto the scalar polynomials of
+# the Nedelec degree on K0 (int_K0 phi q = q(x0) for every such q; phi = L(x) . G^-1 L(x0) / |det J| with L the
+# Lagrange basis of that degree and G its reference Gram matrix). Every Nedelec component on K0 lies in that space, so
+# the representer gives exactly the discrete load int W_i . J; the singular remainder (the true field's 1 / r^3 near
+# x0) shows as a large residual and large jumps around K0, which is what refines towards the source. Several fields
+# (the columns of a driven solve) are each scaled to a unit total, then summed.
 import numpy as np
 
 from ...core.constants import C0, MU0
-from ...fem.elements3d import LOCAL_EDGES, LOCAL_FACES, REFERENCE_GRADIENTS_3D, barycentric_3d, tetrahedron_geometry
+from ...fem.elements3d import (LOCAL_EDGES, LOCAL_FACES, REFERENCE_GRADIENTS_3D, barycentric_3d, lagrange_basis_3d,
+                               tetrahedron_geometry)
 from ...fem.quadrature3d import tetrahedron_rule, triangle_face_rule
 from ...fem.sampling3d import evaluate_nedelec_3d
 
@@ -38,8 +44,30 @@ def _local_triples(order):
     return triples
 
 
-def _volume_terms(dofs, coefficients, elements, eps, inverse_mu, k0_squared, currents, omega):
-    """(m,) h_K^2 (||R||^2 + ||k0^2 div(eps E)||^2) of the elements (module header)."""
+def _point_densities(order, elements, determinants, point_sources, rule_points):
+    """(m, q, 3) complex J [A/m^2] at the rule points of the elements from the point dipoles in them (module header:
+    the L2 projection of delta onto the degree-`order` scalar polynomials), or None when none lies in them."""
+    if not point_sources:
+        return None
+    position = {int(element): index for index, element in enumerate(elements)}
+    hits = [(position[element], reference, moment) for element, reference, moment in point_sources
+            if element in position]
+    if not hits:
+        return None
+    basis, _ = lagrange_basis_3d(order, rule_points, gradients=False)   # (q, n)
+    weights = tetrahedron_rule(2 * order).weights
+    gram_inverse = np.linalg.inv(basis.T @ (weights[:, None] * basis))   # reference Gram matrix of the basis
+    densities = np.zeros((len(elements), len(rule_points), 3), dtype=np.complex128)
+    for index, reference, moment in hits:
+        at_point, _ = lagrange_basis_3d(order, np.asarray(reference, dtype=np.float64)[None, :], gradients=False)
+        profile = basis @ (gram_inverse @ at_point[0]) / abs(float(determinants[index]))   # (q,) [1/m^3]
+        densities[index] += profile[:, None] * np.asarray(moment, dtype=np.complex128)[None, :]
+    return densities
+
+
+def _volume_terms(dofs, coefficients, elements, eps, inverse_mu, k0_squared, currents, omega, point_sources=None):
+    """(m,) h_K^2 (||R||^2 + ||k0^2 div(eps E)||^2) of the elements (module header); point_sources [(element,
+    reference (3,), moment (3,) complex [A m])] of the field's point dipoles."""
     mesh, order = dofs.mesh, dofs.order
     geometry = tetrahedron_geometry(mesh, elements)
     # physical barycentric gradients (m, 4, 3): grad L_k = J^-T grad_ref L_k
@@ -66,6 +94,9 @@ def _volume_terms(dofs, coefficients, elements, eps, inverse_mu, k0_squared, cur
     residual = inverse_mu[elements][:, None, None] * curl_curl[:, None, :] - k0_squared * eps_e[:, None, :] * field
     if currents is not None:
         residual -= 1j * omega * MU0 * currents[elements][:, None, :]
+    densities = _point_densities(order, elements, geometry.determinant, point_sources, rule.points)
+    if densities is not None:
+        residual -= 1j * omega * MU0 * densities
     volume = np.abs(geometry.determinant)
     residual_norm = volume * np.einsum('q,mq->m', rule.weights, np.sum(np.abs(residual) ** 2, axis=2))
     divergence_norm = volume * np.einsum('q,mq->m', rule.weights, np.abs(k0_squared * divergence) ** 2)
@@ -134,20 +165,22 @@ def _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, 
 
 def nedelec_error_indicator(dofs, fields, eps, inverse_mu, pec, window) -> np.ndarray:
     """float64 (n_elements,) eta^2 (module header) of Nedelec fields [(coefficients (n_dofs,), omega [rad/s] (complex
-    for a resonance), currents (n_elements, 3) complex J_F [A/m^2] or None)], each scaled to a unit total and summed;
+    for a resonance), currents (n_elements, 3) complex J_F [A/m^2] or None, point dipoles [(element, reference (3,),
+    moment (3,) complex I l [A m])] or None)], each scaled to a unit total and summed;
     eps (m, 3) / inverse_mu (m,) complex per element, pec / window bool per element (0 outside window & ~pec)."""
     n_elements = dofs.mesh.n_elements
     active = np.asarray(window, dtype=bool) & ~np.asarray(pec, dtype=bool)
     elements = np.flatnonzero(active)
     owners, local = _interior_faces(dofs.mesh, active)
     total = np.zeros(n_elements)
-    for coefficients, omega, currents in fields:
+    for coefficients, omega, currents, point_sources in fields:
         coefficients = np.asarray(coefficients, dtype=np.complex128)
         k0_squared = (omega / C0) ** 2
         own = _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, n_elements)
         for start in range(0, len(elements), ELEMENT_CHUNK):
             chunk = elements[start:start + ELEMENT_CHUNK]
-            own[chunk] += _volume_terms(dofs, coefficients, chunk, eps, inverse_mu, k0_squared, currents, omega)
+            own[chunk] += _volume_terms(dofs, coefficients, chunk, eps, inverse_mu, k0_squared, currents, omega,
+                                        point_sources)
         own[~active] = 0.0
         weight = float(own.sum())
         if np.isfinite(weight) and weight > 0.0:

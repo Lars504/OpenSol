@@ -250,11 +250,11 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
     # ---- mesh refinement (solver_hooks.ErrorIndicatorSolver) ----
     def error_indicator(self):
         """eta^2 per element (float64 (n_elements,)) of fem_indicator3d: every column of the last driven solve (its
-        frequency; volume currents in the sources column's residual), or the shown resonance; ValueError before
-        either."""
+        frequency; volume currents and point dipoles in the sources column's residual), or the shown resonance;
+        ValueError before either."""
         fem = self.fem
         if self.selected_resonance is not None and fem.coefficients is not None:
-            fields, material_omega = [(fem.coefficients, fem.field_omega, None)], fem.omega
+            fields, material_omega = [(fem.coefficients, fem.field_omega, None, None)], fem.omega
         elif self.driven_shown and fem.driven is not None:
             solve = fem.driven
             currents = None
@@ -263,7 +263,13 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
                 currents = np.zeros((self.domain.n_elements, 3), dtype=np.complex128)
                 for source in volume:
                     currents[source.elements] += source.current_density
-            fields = [(solve.solutions[:, column], solve.omega, currents if label == SOURCES_COLUMN else None)
+            points = []   # point dipoles: (element, reference coordinates, moment vector I l e^{j phase} u)
+            for source in fem.sources:
+                if isinstance(source, PointDipole3D):
+                    elements, reference = fem.locate(source.position[None, :])
+                    points.append((int(elements[0]), reference[0], source.phasor * source.direction))
+            fields = [(solve.solutions[:, column], solve.omega, *((currents, points or None)
+                                                                  if label == SOURCES_COLUMN else (None, None)))
                       for column, label in enumerate(solve.labels)]
             material_omega = solve.omega
         else:
