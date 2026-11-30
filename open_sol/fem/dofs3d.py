@@ -102,6 +102,26 @@ def _entity_lookup(keys, wanted, what) -> np.ndarray:
     return found.astype(np.int64)
 
 
+def nedelec_degree_prolongation(dofs):
+    """Host CSR float64 P (n_dofs, n_edges) embedding degree-1 Nedelec coefficients into a degree-2 map (exact: the
+    degree-1 space lies in the degree-2 one): W_ab = (L_a + L_b + L_c + L_d) W_ab, so an edge's coefficient goes to both
+    its slots, and per face (p, q, r) (ascending) slot 0 gets w_qr - w_pq, slot 1 -w_pr - w_pq (L_p W_qr = F0, L_q
+    W_pr = -F1, L_r W_pq = -F0 - F1). The p-multigrid prolongation of solvers.nedelec_krylov."""
+    import scipy.sparse
+    if dofs.family != 'nedelec' or dofs.order != 2:
+        raise ValueError('nedelec_degree_prolongation needs a degree-2 Nedelec map')
+    mesh = dofs.mesh
+    n_edges, n_faces = mesh.n_edges, mesh.n_faces
+    edges = np.arange(n_edges, dtype=np.int64)
+    face_edges = _face_edges(mesh, np.arange(n_faces))                  # (n_faces, 3): pq, pr, qr
+    slot0 = 2 * n_edges + 2 * np.arange(n_faces, dtype=np.int64)
+    rows = np.concatenate([2 * edges, 2 * edges + 1, slot0, slot0, slot0 + 1, slot0 + 1])
+    columns = np.concatenate([edges, edges, face_edges[:, 2], face_edges[:, 0], face_edges[:, 1], face_edges[:, 0]])
+    values = np.concatenate([np.ones(2 * n_edges), np.ones(n_faces), -np.ones(n_faces), -np.ones(n_faces),
+                             -np.ones(n_faces)])
+    return scipy.sparse.csr_matrix((values, (rows, columns)), shape=(dofs.n_dofs, n_edges))
+
+
 def periodic_dof_partners(dofs, node_partners) -> np.ndarray:
     """int64 (n_dofs,): the dof of the partner entity of every dof on the hi side (node_partners of
     fem.mesh3d.periodic_node_partners), -1 elsewhere; ValueError when a partner edge / face is missing or (Nedelec) the
