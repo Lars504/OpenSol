@@ -228,10 +228,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 ## Curved elements (MeshSpec.geometry_order 2; fem sub file "Curved tetrahedra")
 - gmsh tetrahedra only (validate / meshing refuse the rest): `tetrahedral_meshing` snaps edge midpoints onto the
   spheres and cylinder mantles of the gmsh Solids after the region tags; em_fdfd_3d's assembly (K, M, PML callables
-  at the curved points), driven sources' moments (`PointDipole3D` / `VolumeCurrent3D` still use the affine element
-  map: open), field samples, surface terms and the far field follow the P2 map. Estimates: `curved3d.curved_estimates`
-  (edge midpoints, one chunk of P2 maps, assembly x CURVED_ASSEMBLY_FACTOR; uncalibrated). The residual error
-  indicator (fem_indicator3d) and the volume sources are affine on curved elements (open). Self-tests
+  at the curved points), driven sources' moments (per-point maps), field samples, surface terms and the far field
+  follow the P2 map. Estimates: `curved3d.curved_estimates` (edge midpoints, one chunk of P2 maps, assembly x
+  CURVED_ASSEMBLY_FACTOR; uncalibrated). The residual error indicator (fem_indicator3d) keeps affine element
+  geometry (its header: a marking approximation). Self-tests
   `em3d_fem_curved_sphere_cavity` (PMC sphere, straight vs curved), fem `fem_curved3d_*`.
 
 ## Far field on tetrahedra (fem_far_field3d, definition_fem_far_field3d)
