@@ -124,6 +124,19 @@ templates, describe. Current state, no changelog.
   `vertical_section` / `section_mask` / `material_preview(cut=)`. A taper makes every z cell its own run
   (`cross_section_runs`). Mesh snap faces come only from `axis_parallel_faces`: curved and tilted walls stay
   staircased.
+- CAD solids and sheets (gmsh tetrahedra only; validate `_check_gmsh_only_object` is the twin of tetrahedralize's
+  refusal): a `cad_solid` is a domain object whose only geometry in open_sol is the gmsh bounding box of its volume(s)
+  (`_BOX_LIKE_KINDS`: previews, rasters, estimates and `contains_points_3d` see that box); its real membership exists
+  only on a gmsh mesh (`tetrahedral_meshing.element_membership` reads `TetrahedronMesh.cad_volumes`, also for the
+  region tags), so a new consumer of object membership on tetrahedra goes through element_membership, never a point
+  test, and a cad_solid is refused as a composite input. Resolving one runs a cached gmsh query (file path, size,
+  mtime), so models holding one need gmsh even to validate; its values carry 'path', 'n_volumes' and 'file_stamp'
+  (the element-mesh reuse key follows file edits through it). Relative paths start at `ModelSpec.source_folder`, a
+  class attribute, not a field (load_model and the GUI document set it; `dataclasses.replace` / `from_dict` drop it,
+  `copy()` keeps it): code rebuilding a spec that may hold a cad_solid carries it over. A `sheet` has entity kind
+  'sheet': no selection kind, material, region or raster; geometry handles it only in bounding_box / z_extent /
+  outline / vertical_section / surface_faces (drawing), the mesh in tetrahedral_meshing.model_sheets; code walking
+  objects by entity kind skips it unless it draws it.
 - Polar / spherical domains (`DomainSpec.coordinates`; core sub file "Coordinate metric"): `geometry.DomainMap`
   (`domain_map(spec, parameters)`; also on ValidationContext, MeshEstimate (None on Cartesian), BuildContext, Session)
   is the one map between the drawing plane and the logical cells. Masks test the mapped centres over the whole window
@@ -201,7 +214,9 @@ templates, describe. Current state, no changelog.
   each material paints, the builder's rule) lets a physics whose dofs live on part of the mesh scale its estimate
   (solid_mechanics_3d: stiff materials). Builder object masks and the mesh's `object_faces` both come from
   `element_membership`: a tag rule changes there only. A non-EM physics pads the mesh with any boundary_config
-  carrying npml_sides (`pml3d.PMLPadding`). Session reads: `field_access_tetrahedra` (its refusals raise).
+  carrying npml_sides (`pml3d.PMLPadding`). Session reads: `field_access_tetrahedra` (its refusals raise). Which
+  primitives gmsh conforms to is `tetrahedral_meshing._solids` alone (validate's `primitives_without_solids` warnings
+  read it): a new 3D kind or prism option adds its solid there and its twins in fem.gmsh3d.
 - Builtin tetrahedra: `TetrahedronSizing.axis_edges` (`builtin_axis_edges` = `graded_window_edges` + the PML shell)
   is the one grid of mesher and estimate (`sizing_axis_edges`), so the estimate is exact; its repr is
   `axis_edges_digest` (swept: `layer_edges_digest`), so the element-mesh key follows every grading input. Snap merge

@@ -73,6 +73,12 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Feature applies shared with em_fdtd_3d (`_apply_pec`, `write_dispersive_regions_3d`) branch on
   `ctx.domain.grid_kind`: a shared apply handles 'tensor' and 'tetrahedra' (em_fdfd_3d on tetrahedra =
   `fem_solver3d.FEMResonancePhysics3D` around `fem3d.FEMPhysics3D`).
+- Zero-thickness sheets (geometry kind 'sheet', `TetrahedronMesh.sheets`, fem sub file "Sheets"): PEC sheets come
+  from the mesh, not from a feature: `FEMPhysics3D._pinned` (the one place eigen and driven assemblies gather fixed
+  dofs) adds `fem.sheets3d.sheet_dofs(dofs)`. A new sheet kind (impedance / resistive, lumped port) reads its faces
+  by kind from the mesh (`sheet_face_ids`) and enters as a DrivenBoundaryTerm3D on those faces (interior faces: both
+  sides' elements touch them), never by pinning in a feature apply. Sheets exist only on gmsh meshes (validate
+  refuses them elsewhere), so the tensor em_fdfd_3d / em_fdtd_3d never see them.
 - Self-tests `selftests_fdfd3d` / `selftests_fem3d`: model runs on the gpu with cudss_mixed; keep heavy cases and
   examples off the cpu (host SuperLU takes minutes there).
 - Cost: direct factor time ~ n^2; host SuperLU > 10 min at ~1e5 unknowns, gpu cudss_mixed ~1 s at 2.2e5. Study

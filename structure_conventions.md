@@ -200,6 +200,10 @@ first bring the background physics (those without the study's hook) to a station
 - z cells are graded like x / y: 3D code reads per-axis widths (`cell_widths()`, `grid.dz_arr`), never a scalar dz.
   Object shapes at a height only through `geometry` (prisms may be extruded along x / y or tapered: model sub file "3D
   prisms").
+- 3D-only kinds `cad_solid` (imported STEP / IGES / BREP) and `sheet` (zero-thickness plane) exist only on gmsh
+  tetrahedra (model sub file "CAD solids and sheets"): a cad_solid's point tests see just its bounding box, so object
+  membership on tetrahedra always comes from `tetrahedral_meshing.element_membership`; a sheet has entity kind 'sheet'
+  (besides domain / point / line), so code dispatching on `GeometryKind.entity_kind` names the kinds it handles.
 - `FACES` stays the 2D tuple (PML sides, BCs, templates); `FACES_3D` / `spec.OUTER_FACES_3D` add z_lo / z_hi, which
   are reserved names in every model but valid entities only in 3D (`spec.outer_faces(spec)`).
 - `PhysicsType.dimensions` (default (2,)) decides where a type may run (validate); a type whose vocabulary changes in
@@ -445,9 +449,9 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/mesh_study/`: parts, records and labels, variants.
 - `open_sol/fem/`: layout and imports, mesh data, built-in mesher, gmsh, elements and geometry, dofs and assembly
   (FixedPatternCsr, block patterns, device tangents, Bloch), domain / sampling / transfers, scalar diffusion (2D and
-  tetrahedra), factor entry count, error indicators, tetrahedra, Nedelec surface terms (ports), vector elasticity on
-  tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced sweeps, line elements, prestress,
-  self-tests.
+  tetrahedra), factor entry count, error indicators, tetrahedra (gmsh solids, sheets, CAD imports), Nedelec surface
+  terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
+  sweeps, line elements, prestress, self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, resonance
   finder, run-time estimate, step graphs, damped iteration, DiffusionSystem (`fv_diffusion`; heat, potential,
@@ -492,12 +496,12 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
-  examples / cache / subsets / backends / timing, schema, 3D prisms, polar / spherical / cylindrical domains, 1D
-  models, arrays, per-physics meshes / build / Session, triangle / tetrahedron / swept prism meshing, memory estimate,
-  build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks, Session reads, ring
-  angle of derived values, validation, worker, progress stages, run_study, reused sweep builds, studies, physics
-  drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter estimation,
-  run-time estimate rules, solve flow); registry / templates / describe; import contracts.
+  examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
+  cylindrical domains, 1D models, arrays, per-physics meshes / build / Session, triangle / tetrahedron / swept prism
+  meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
+  Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
+  studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
+  estimation, run-time estimate rules, solve flow); registry / templates / describe; import contracts.
 - `open_sol/io/`: atomic writes, writer / reader pairs, non-finite floats.
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,

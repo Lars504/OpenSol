@@ -1223,7 +1223,8 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             shapes.update({
                 'box': {**shapes['rectangle'], 'z0': center_z - half_height, 'z1': center_z + half_height},
                 'cylinder_z': {**shapes['circle'], 'z0': center_z - half_height, 'z1': center_z + half_height},
-                'sphere': {'cx': center_x, 'cy': center_y, 'cz': center_z, 'r': radius}})
+                'sphere': {'cx': center_x, 'cy': center_y, 'cz': center_z, 'r': radius},
+                'sheet': {**shapes['rectangle'], 'position': center_z}})   # a horizontal rectangle at mid-height
         return {name: _rounded(value) for name, value in shapes.get(kind, {}).items()}
 
     def _domain_size_z(self):

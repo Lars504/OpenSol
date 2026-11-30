@@ -172,7 +172,9 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   coordinates (u, v) = (x, z) / (y, z) (`_EvaluatedModel.scene_axes`); outlines, hits and preview belong to one view
   (re-evaluated on a view or cut change); side views select and highlight only (no draw tools or ROIs). In the field
   view the shown field's plane rules (`canvas._field_view`): its View combo / cut spin ask ResultsPanel
-  (`field_cut_requested`) and keep the shown cut until the fetched field arrives.
+  (`field_cut_requested`) and keep the shown cut until the fetched field arrives. Sheets (entity kind 'sheet') draw
+  as outlines only (no fill, no material): a horizontal one in the Top-view layer holding its plane
+  (`_absent_from_layer`), vertical ones as their cut segments; a cad_solid draws its gmsh bounding box.
 - 3D preview (`preview_3d`): field cut planes come only through `ResultsPanel.fetch_cut_planes` from its own redraw,
   refetched on `ResultsPanel.field_view_changed` (every way the shown session field changes emits it).
 - Mesh form (`mesh_form.MeshFormMixin`): its rows depend on kind, mesher, sweep_axis (`_tensor_graded`) and mode (`_set_mesh_mode` rewrites the

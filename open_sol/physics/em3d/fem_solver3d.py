@@ -5,7 +5,7 @@ attached boundary terms, S matrices per frequency) and FEMRenderer3D (point samp
 # Materials per element at omega (host): eps_xx / eps_yy / eps_r (eps_r for an unallocated component) - j sigma_e /
 # (omega eps0) + each pole's chi on its element mask, mu_r - j sigma_m / (omega mu0), PEC = the union of the pec_domain
 # element masks (their elements and every dof they touch drop out). Subpixel smoothing and conformal boundaries do not
-# apply (schema: element meshes follow the outlines; gmsh conforms to spheres / boxes / cylinders only).
+# apply (schema: element meshes follow the outlines; gmsh conforms to the 3D objects, sheets and CAD solids).
 # Driven records: per solved omega the DrivenSolve3D outputs without the column solutions (S matrix, source powers,
 # outgoing waves of the sources column, term extras), kept for the feature results of every wavelength; the column
 # solutions of the last solve only (the shown field; snapshots keep host copies through solution_state).

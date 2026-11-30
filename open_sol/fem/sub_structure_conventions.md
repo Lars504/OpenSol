@@ -177,6 +177,28 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   arrays change meaning; a gmsh binary replaced at the same path needs a new process. Size fields keep numpy twins
   (`SizedRegion.sizes` / `surface_sizes`, `Solid.edge_distance`) the estimate uses: change both. Self-tests clearing
   the memory cache (`fem_tetrahedron_composite_sizes`, `fem_gmsh3d_disk_cache`) count `gmsh_run_count()`.
+- gmsh3d solids (header "Prisms"): a cylinder or prism `Solid` keeps its own frame (`axis`, `FRAME_AXES` = the in-plane
+  axes of model.geometry.plane_axes, then the axis): code reading its values goes through `Solid.local` /
+  `model_point`, never x / y / z by position (axis 2 writes the .geo it always did, so caches and .geo-text self-tests
+  of z cylinders stay valid). Prism loops must keep equal structure at both ends (segment for segment, quarter arcs
+  between perpendicular radii: `_check_loops`), so a taper that changes the topology (a rounded corner closing) gets no
+  solid; the numpy twins sample arcs (PRISM_ARC_SAMPLES), so prism `contains` differs from the exact model test within
+  a sagitta. Prisms are sized over their bounding box and have no edge sizes: a sharper rule needs a gmsh field and its
+  numpy twin together. Prism points / curves / loops take `newp` / `newc` / `newcl` tags (a fixed tag can collide with
+  a primitive's own sub-entities); volume tags stay `_FIRST_SOLID_TAG + index`, CAD imports come after every solid so
+  their automatic volume tags cannot take a solid's.
+- Sheets (`sheets3d.py`; `TetrahedronMesh.sheets`: label -> SheetFaces kind / faces / nodes / area): any mesher may
+  conform to a sheet; `sheets3d.sheet_faces` is the one finder and refuses a sheet its faces do not cover (area check),
+  so a mesh that misses one fails at build, never a PEC with holes. Users of sheet faces (PEC dofs, later impedance /
+  resistive sheets, lumped ports) take them from `TetrahedronMesh.sheets` by kind (`sheet_face_ids`, `sheet_dofs`),
+  never by searching planes again; a new sheet kind joins `core.constants.SHEET_KINDS` (geometry, fem and the physics
+  read it there). Sheet faces are interior faces with two elements: a one-sided term (impedance) must pick its side
+  explicitly. `TetrahedronMesh` copies made with `replace` keep sheets and cad_volumes; a mesh rebuilt from points /
+  tets (refinement, transfers) loses them.
+- CAD imports (gmsh3d header "CAD imports"): fragments are classified against the far, never-fragmented Duplicata
+  copies, so `_split_cad_copies` / `_cad_membership` run on the RAW arrays (also from the disk cache) before clipping;
+  the copies' place (CAD_COPY_SHIFT) bounds how far a CAD shape may reach beyond the box (refused beyond). The file's
+  size / mtime sit in a .geo comment: without them an edited CAD file would hit the cached mesh.
 
 ## Nedelec surface terms on tetrahedra (`nedelec_faces3d.py`: ports, impedance, ABC)
 - Orientation rule (module header): traces use face data only (surface barycentric gradients), and every face-local
