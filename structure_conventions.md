@@ -200,10 +200,11 @@ first bring the background physics (those without the study's hook) to a station
 - z cells are graded like x / y: 3D code reads per-axis widths (`cell_widths()`, `grid.dz_arr`), never a scalar dz.
   Object shapes at a height only through `geometry` (prisms may be extruded along x / y or tapered: model sub file "3D
   prisms").
-- 3D-only kinds `cad_solid` (imported STEP / IGES / BREP) and `sheet` (zero-thickness plane) exist only on gmsh
-  tetrahedra (model sub file "CAD solids and sheets"): a cad_solid's point tests see just its bounding box, so object
-  membership on tetrahedra always comes from `tetrahedral_meshing.element_membership`; a sheet has entity kind 'sheet'
-  (besides domain / point / line), so code dispatching on `GeometryKind.entity_kind` names the kinds it handles.
+- 3D-only kinds `cad_solid` (imported STEP / IGES / BREP: gmsh tetrahedra only) and `sheet` (zero-thickness plane:
+  tetrahedra, gmsh or builtin; model sub file "CAD solids and sheets"): a cad_solid's point tests see just its bounding
+  box, so object membership on tetrahedra always comes from `tetrahedral_meshing.element_membership`; a sheet has entity
+  kind 'sheet' (besides domain / point / line), so code dispatching on `GeometryKind.entity_kind` names the kinds it
+  handles.
 - `FACES` stays the 2D tuple (PML sides, BCs, templates); `FACES_3D` / `spec.OUTER_FACES_3D` add z_lo / z_hi, which
   are reserved names in every model but valid entities only in 3D (`spec.outer_faces(spec)`).
 - `PhysicsType.dimensions` (default (2,)) decides where a type may run (validate); a type whose vocabulary changes in
@@ -473,8 +474,9 @@ first bring the background physics (those without the study's hook) to a station
   self-tests, cuDSS / host direct verdict, triangles (decision).
 - `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage),
   cylindrical sectors, subpixel smoothing, conformal PEC, em_fdfd_3d (tensor and tetrahedra), the driven solve on
-  tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), em_fdtd_3d on
-  tetrahedra (decision), sources / monitors / definition.
+  tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
+  (impedance walls, resistive sheets, lumped ports, Touchstone), em_fdtd_3d on tetrahedra (decision), sources /
+  monitors / definition.
 - `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading), thermal noise (and
   its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), element meshes, self-tests and open items
@@ -502,7 +504,7 @@ first bring the background physics (those without the study's hook) to a station
   Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
   studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
   estimation, run-time estimate rules, solve flow); registry / templates / describe; import contracts.
-- `open_sol/io/`: atomic writes, writer / reader pairs, non-finite floats.
+- `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,

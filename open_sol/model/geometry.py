@@ -363,13 +363,16 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                   '(set by a Sheet impedance feature). Lumped port: the rectangle a Lumped port feature drives '
                   'between two conductors.')),
         dimensions=(3,),
-        summary='Zero-thickness planar sheet, e.g. a thin metal plate (3D models, gmsh tetrahedron meshes).',
+        summary='Zero-thickness planar sheet: a thin metal plate, a resistive film or a lumped port gap (3D models, '
+                'tetrahedron meshes).',
         description='Zero-thickness planar sheet (sheet object, not a domain object: no material, no selection) in a '
-                    'plane normal to x, y or z: a rectangle or simple polygon embedded in the gmsh tetrahedron mesh so '
-                    'element faces cover it (TetrahedronMesh.sheets); sheet_kind pec is a perfect conductor for '
-                    'em_fdfd_3d on tetrahedra. A mesh refinement of a sheet (inside / surface) sizes the elements '
-                    "on the rectangle bounding it in its plane. 3D models with every mesh 'tetrahedra' and mesher "
-                    "'gmsh' only."),
+                    'plane normal to x, y or z: a rectangle or simple polygon embedded in the tetrahedron mesh so '
+                    'element faces cover it (TetrahedronMesh.sheets; gmsh fragments it, the builtin Kuhn split makes '
+                    'its plane and vertex lines node planes, so there its edges must run along the axes); sheet_kind '
+                    'pec is a perfect conductor for em_fdfd_3d on tetrahedra, resistive takes the impedance of a '
+                    'sheet_impedance feature, lumped_port is the gap of a lumped_port feature. A mesh refinement of a '
+                    'sheet (inside / surface) sizes the elements on the rectangle bounding it in its plane. 3D models '
+                    "with every mesh 'tetrahedra' (no sweep_axis) only."),
 )}
 PRISM_KINDS = ('rectangle', 'rounded_rectangle', 'circle', 'ellipse', 'polygon')   # 2D kinds extruded in 3D
 CAD_KIND = 'cad_solid'   # imported CAD solid: a box of its gmsh bounds for previews, membership from the mesh

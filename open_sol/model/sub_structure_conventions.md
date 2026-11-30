@@ -133,7 +133,9 @@ templates, describe. Current state, no changelog.
   mtime), so models holding one need gmsh even to validate; its values carry 'path', 'n_volumes' and 'file_stamp'
   (the element-mesh reuse key follows file edits through it). Relative paths start at `ModelSpec.source_folder`, a
   class attribute, not a field (load_model and the GUI document set it; `dataclasses.replace` / `from_dict` drop it,
-  `copy()` keeps it): code rebuilding a spec that may hold a cad_solid carries it over. A `sheet` has entity kind
+  `copy()` keeps it): code rebuilding a spec that may hold a cad_solid carries it over. Sheets conform on gmsh and
+  on builtin tetrahedra (meshing `_sheet_snap_faces` makes their plane and vertex lines node planes, even in uniform
+  mode: rectilinear polygons only, sheets3d.sheet_faces refuses the rest at build). A `sheet` has entity kind
   'sheet': no selection kind, material, region or raster; geometry handles it only in bounding_box / z_extent /
   outline / vertical_section / surface_faces (drawing), the mesh in tetrahedral_meshing.model_sheets, its refinements
   in meshing `_sheet_sized_faces` (SizedFaces on its bounding rectangle, popped from object_sizes: the object-size

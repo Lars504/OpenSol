@@ -76,9 +76,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Zero-thickness sheets (geometry kind 'sheet', `TetrahedronMesh.sheets`, fem sub file "Sheets"): PEC sheets come
   from the mesh, not from a feature: `FEMPhysics3D._pinned` (the one place eigen and driven assemblies gather fixed
   dofs) adds `fem.sheets3d.sheet_dofs(dofs)`. A new sheet kind (impedance / resistive, lumped port) reads its faces
-  by kind from the mesh (`sheet_face_ids`) and enters as a DrivenBoundaryTerm3D on those faces (interior faces: both
-  sides' elements touch them), never by pinning in a feature apply. Sheets exist only on gmsh meshes (validate
-  refuses them elsewhere), so the tensor em_fdfd_3d / em_fdtd_3d never see them.
+  by kind from the mesh (`sheet_face_ids` / `TetrahedronMesh.sheets[label]`) and enters as a DrivenBoundaryTerm3D
+  on those faces (interior faces: both sides' elements touch them; resistive and lumped-port sheets:
+  fem_surface_terms3d), never by pinning in a feature apply. Sheets exist only on tetrahedra (gmsh, or builtin with
+  node planes on them; validate refuses them elsewhere), so the tensor em_fdfd_3d / em_fdtd_3d never see them.
 - Self-tests `selftests_fdfd3d` / `selftests_fem3d`: model runs on the gpu with cudss_mixed; keep heavy cases and
   examples off the cpu (host SuperLU takes minutes there).
 - Cost: direct factor time ~ n^2; host SuperLU > 10 min at ~1e5 unknowns, gpu cudss_mixed ~1 s at 2.2e5. Study
@@ -187,6 +188,38 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   one).
 - Self-tests `selftests_fem_ports3d` (CPU, script level: guide, short from both sides, dielectric cascade, two modes,
   asymmetric lossy block); example em/fem_waveguide_dielectric_ports_3d.
+
+## RF surface terms on tetrahedra (fem_surface_terms3d, definition_fem_surface3d; core.touchstone)
+- Derivations (impedance wall, two-sided sheet, lumped port, power waves, loss): `fem_surface_terms3d` header. One
+  operator form serves walls and sheets (B = j omega mu0 / Z_s T on the faces); a lumped port is the same sheet
+  restricted to its direction plus an impressed current. A new impedance-like term reuses `assemble_tangential_mass`
+  (or `direction_terms` for a projected one) cached per dof map, and scales a copy per omega (pattern fixed: cuDSS
+  plan reuse).
+- Conductor regions go through PEC + claimed dofs: the feature adds the objects with `add_pec` and the term claims its
+  surface dofs (minus those other PEC elements touch). A term must never assemble volume elements of its region or
+  pin dofs itself; the claimed set is computed at every assembly from `fem.pec_elements()`, so a conductor touching
+  another conductor stays PEC along the contact.
+- Outer-face terms (surface impedance, lumped port on a face) need a natural face (`IMPEDANCE_FACE_TYPE` 'pmc'):
+  pec pins the face dofs before any claim (claims only lift PEC-element pinning), cpml makes a shell. Wave ports'
+  2D mode solves read the 3D face types at their outline, so impedance walls that a wave port must see as metal are
+  conductor objects (PEC triangles in the port solve), never pmc outer faces with an impedance.
+- Losses come from E_t (1/2 Re(1 / Z_s) e^H T e) through the DrivenMonitor3D side of the term (`record`: the column
+  solutions exist only then), so the power balance closes to round-off; H_t from curl E would not. Lumped ports
+  record V / I the same way; results key monitor records by the solve's omega (`driven_records` keys), never by a
+  wavelength recomputed from it.
+- The eigen path freezes passive terms (n_excitations 0) at omega_t (`FEMPhysics3D._with_passive_terms`): a new
+  passive term must work from prepare + matrix alone (no low_rank in the eigen path); ports never enter it.
+- ScatteringResult3D.impedances come from each excitation term's `result(omega)['impedance']`
+  (`fem_driven_terms3d.reference_impedances`): a new port term reports its reference / characteristic impedance
+  there, (n_excitations,), or Touchstone exports refuse it. Touchstone references are real and fixed per port: wave
+  ports (impedance varies with frequency) need the touchstone feature's reference_impedance (renormalisation through
+  Z, `core.touchstone.renormalize`). The file reaches the run directory as the result's `export_file` /
+  `export_text` (io sub file).
+- Self-tests `selftests_fem_surface3d` (CPU, script level: lumped-port line vs the TL matrix, resistive sheet, lossy
+  waveguide walls, cavity Q on the eigen path, Touchstone round trip); example em/fem_lossy_waveguide_walls_3d.
+- Open: a lumped port with a distributed (non-uniform) field across its width, multi-port lumped elements (R / L / C
+  loads without excitation: use a lumped port, its column then is unused), impedance terms in Bloch / mirror models
+  (untested), material-driven conversion of high-sigma materials into impedance walls.
 
 ## Curved elements (MeshSpec.geometry_order 2; fem sub file "Curved tetrahedra")
 - gmsh tetrahedra only (validate / meshing refuse the rest): `tetrahedral_meshing` snaps edge midpoints onto the
