@@ -1,0 +1,106 @@
+"""Boundary-term contract of the driven 3D Nedelec FEM solve (em_fdfd_3d on tetrahedra, frequency_domain):
+DrivenBoundaryTerm3D (ports, surface impedances: matrix, loads, outgoing wave amplitudes) and ScatteringResult3D
+(the S matrix of one frequency)."""
+# Driven system (exp(+j omega t), unconjugated Galerkin), written on the FULL Nedelec dof numbering of
+# fem.dofs3d.nedelec_dofs_3d (fem.dofs), before the core's restriction to free dofs / Bloch prolongation:
+#     (K - k0^2 M + sum_b B_b(omega)) e = sum_b f_b(omega, excitation) + f_sources
+# K = int curl W . nu' curl W, M = int W . eps' W as fem3d assembles them (PML stretches included), k0 = omega / C0,
+# e = Nedelec coefficients of E [V/m]. A term's B_b / f_b are surface (or lumped) integrals of the test functions W;
+# the core (fem3d.FEMPhysics3D.solve_driven) restricts them: rows / columns of pinned dofs (PEC, pec / antisymmetric
+# faces, outer side of a PML shell) are dropped, on Bloch meshes B -> P^H B P and f -> P^H f. A term never pins dofs
+# and never sees the free numbering.
+# Call order per frequency: prepare(fem, omega) once, then matrix(omega), load(omega, j) for every excitation j, and
+# after the one factorisation and the multi-column solve wave_amplitudes(omega, e, excitation) once per solved
+# column, finally result(omega). All loads of a frequency are stacked into one right-hand-side block (one factor,
+# one solve), so load / wave_amplitudes must be stateless between columns.
+# Power waves: a load drives the excitation's incident amplitude a = 1 (|a|^2 = 1 W incident power); b is the outgoing
+# amplitude with |b|^2 = outgoing power [W] of that excitation. S[i, j] = b_i of the solve driven by a_j = 1 (all
+# other incident amplitudes 0), the S of port / lumped-port / Touchstone convention (power-wave, reciprocal media:
+# S = S^T). Excitation labels: `excitation_labels` (one excitation: the term label; several: 'label:1', 'label:2'...).
+# Materials of the frequency for a term's prepare: fem.element_materials(omega) ((m, 3) complex eps_r, (m,) complex
+# 1 / mu_r, (m,) bool pec per element of fem.mesh), the mesh / dofs / BoundaryConfig3D as fem.mesh / fem.dofs /
+# fem.boundary_config, the PML shell fem.pml (PMLShell3D: stretches at points).
+# Registration: a feature apply of another module attaches its term to the em_fdfd_3d tetrahedral solver with
+# `physics.add_boundary_term(term)` (fem_solver3d.FEMResonancePhysics3D; scripts: FEMPhysics3D.add_boundary_term);
+# labels are unique per physics (checked there and at finalize). em3d sub file "Driven solve".
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+import numpy as np
+
+
+class DrivenBoundaryTerm3D(ABC):
+    """One boundary term of the driven Nedelec solve (module header): a port (n_excitations > 0: modes or one lumped
+    excitation) or a passive term (n_excitations 0: surface impedance). `label` is the feature label (unique per
+    physics); `symmetric` False only when B^T != B (the core then factors with a general LU)."""
+
+    label: str = ''
+    symmetric: bool = True   # B_b^T == B_b (unconjugated Galerkin: ports, lumped ports and impedances are)
+
+    @abstractmethod
+    def prepare(self, fem, omega) -> None:
+        """Solve port modes / build caches for omega [rad/s]; fem = fem3d.FEMPhysics3D. Called once per frequency
+        before matrix, load, wave_amplitudes and result."""
+
+    @abstractmethod
+    def matrix(self, omega):
+        """scipy.sparse CSR complex128 (fem.dofs.n_dofs, fem.dofs.n_dofs) B_b, or None (no matrix term)."""
+
+    @property
+    @abstractmethod
+    def n_excitations(self) -> int:
+        """0 for a passive term (surface impedance); the number of modes for a wave port; 1 for a lumped port."""
+
+    @abstractmethod
+    def load(self, omega, excitation: int) -> np.ndarray:
+        """(n_dofs,) complex128 f_b for unit incident power (1 W, a = 1) of `excitation` (0..n_excitations-1)."""
+
+    @abstractmethod
+    def wave_amplitudes(self, omega, e, excitation) -> np.ndarray:
+        """(n_excitations,) complex outgoing amplitudes b of the full-numbering solution e ((n_dofs,) complex128),
+        |b|^2 = power [W]. excitation: index of this term's excitation driven in e (incident a = 1 there, 0 for the
+        others: subtract it), or None when another term or a volume source drives e (all a = 0)."""
+
+    def result(self, omega) -> dict:
+        """Optional extras for the study result (n_eff, impedance, ...): {name: float / complex / array}."""
+        return {}
+
+    def excitation_labels(self) -> tuple:
+        """Column labels of the S matrix: the label alone for one excitation, 'label:1'.. for several."""
+        count = int(self.n_excitations)
+        if count == 1:
+            return (self.label,)
+        return tuple(f'{self.label}:{index + 1}' for index in range(count))
+
+
+@dataclass(frozen=True, eq=False)
+class ScatteringResult3D:
+    """S matrix of one frequency: frequency [Hz], labels (n,) of the excitation columns (term order of the physics,
+    `DrivenBoundaryTerm3D.excitation_labels`), s (n, n) complex128 with s[i, j] = b_i under a_j = 1 (power waves),
+    impedances (n,) complex reference / characteristic impedance [ohm] per column when every term reports one
+    (Touchstone renormalisation), else None."""
+    frequency: float
+    labels: tuple
+    s: np.ndarray
+    impedances: object = None
+
+    def __post_init__(self):
+        n = len(self.labels)
+        if self.s.shape != (n, n):
+            raise ValueError(f'ScatteringResult3D: s {self.s.shape} does not match {n} labels')
+        if self.impedances is not None and len(self.impedances) != n:
+            raise ValueError(f'ScatteringResult3D: {len(self.impedances)} impedances for {n} labels')
+
+
+def scattering_arrays(results) -> tuple:
+    """(frequencies (f,) float64 [Hz], s (f, n, n) complex128, labels) of a frequency-ordered sequence of
+    ScatteringResult3D; ValueError when the labels differ between frequencies."""
+    results = list(results)
+    if not results:
+        raise ValueError('scattering_arrays: no ScatteringResult3D')
+    labels = results[0].labels
+    for result in results[1:]:
+        if result.labels != labels:
+            raise ValueError(f'scattering_arrays: labels {result.labels} differ from {labels}')
+    return (np.array([result.frequency for result in results], dtype=np.float64),
+            np.stack([np.asarray(result.s, dtype=np.complex128) for result in results]), labels)
