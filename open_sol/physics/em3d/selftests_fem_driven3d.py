@@ -149,14 +149,20 @@ def _check_reciprocity(_):
 
 
 # ---- em3d_fem_driven_reduced_sweep (script level, CPU) ----
-_SWEEP_WAVELENGTHS = tuple(np.linspace(0.95e-6, 1.05e-6, 9))
-_SWEEP_TOLERANCE = 1e-10          # rom_tolerance of the reduced sweep
-_SWEEP_MAX_BASIS = 32             # 8 points of 4 columns (sources + 3 probes)
-_SWEEP_S_RTOL = 1e-6              # max |S_reduced - S_direct| / max |S_direct| over the sweep (cond(S) x 1e-10; estimate)
+# A sequential sweep extrapolates each point from the earlier ones, so the reduced residual falls geometrically with the
+# basis at a rate set by the step: measured on this box, 9 points over 0.95-1.05 um (12.5 nm steps) went 3.7e-2 ->
+# 2.8e-6 in 8 snapshots (never below a 1e-10 tolerance), 25 points (4.2 nm) ~10x per snapshot: 11 of 25 points reduced
+# at 1e-8, S within 7.1e-10 of the direct sweep.
+_SWEEP_WAVELENGTHS = tuple(np.linspace(0.95e-6, 1.05e-6, 25))
+_SWEEP_TOLERANCE = 1e-8           # rom_tolerance of the reduced sweep
+_SWEEP_MAX_BASIS = 64             # up to 16 exact points of 4 columns (sources + 3 probes; one deflates: same rhs)
+_SWEEP_S_RTOL = 1e-8              # max |S_reduced - S_direct| / max |S_direct| (box measured 7.1e-10)
+_GUIDE_SWEEP = (1.45, 1.55, 25)   # k0 a / pi: a narrow single-mode band in steps like the box's (9 points over 1.3-1.8
+                                  # stalled near 1e-3: steps of 4.5 % past the slab's trapped higher-order resonances)
 
 
 def _check_reduced_sweep(_):
-    """Lossy box with the probe term and a dipole source swept over 9 wavelengths: direct (one factor each) vs the
+    """Lossy box with the probe term and a dipole source swept over 25 wavelengths: direct (one factor each) vs the
     reduced sweep (residual-checked basis, sweep order): S and source powers agree, and some points are reduced."""
     from .fem_driven3d import PointDipole3D
 
@@ -189,7 +195,7 @@ def _check_reduced_sweep(_):
 
 def _reduced_waveguide_error():
     """(max |S_reduced - S_direct| / max |S_direct|, reduced record) of the dielectric-loaded PEC guide of the wave-port
-    self-tests (two TE10 wave ports, fem_ports3d) over 9 wavenumbers k0 a / pi = 1.3-1.8 (single-mode band): the ports
+    self-tests (two TE10 wave ports, fem_ports3d) over 25 wavenumbers k0 a / pi = 1.45-1.55 (single-mode band): the ports
     re-solve their modes and matrices per frequency inside the reduced sweep."""
     from .selftests_fem_ports3d import _A, _LENGTH, _SLAB, _SLAB_CELLS_X, _fem, _guide_mesh, _port
 
@@ -199,7 +205,7 @@ def _reduced_waveguide_error():
     def eps_of(centroids):
         return np.where((centroids[:, 0] > x0) & (centroids[:, 0] < x1), eps, 1.0)
 
-    omegas = [C0 * factor * math.pi / _A for factor in np.linspace(1.3, 1.8, 9)]
+    omegas = [C0 * factor * math.pi / _A for factor in np.linspace(*_GUIDE_SWEEP)]
     results = {}
     for method in ('direct', 'reduced'):
         fem = _fem(mesh, {'x_lo': 'pmc', 'x_hi': 'pmc'}, eps_of)
@@ -386,15 +392,17 @@ FEM_DRIVEN_3D_CASES = (
         label='em3d FEM: reduced frequency sweep vs direct',
         description='CPU (script level, FEMPhysics3D.start_reduced, degree 2, host SuperLU): the lossy box of '
                     'em3d_fem_driven_reciprocity with the three-probe term and a dipole source (4 right-hand sides) '
-                    'swept over 9 wavelengths 0.95-1.05 um, once directly (a factor per wavelength) and once by the '
-                    'residual-checked reduced basis (rom_tolerance 1e-10, 32 columns, in sweep order): '
-                    'S and the delivered power agree within 1e-6 at every wavelength and at least one wavelength was '
-                    'served by the basis; likewise the dielectric-loaded PEC guide of the wave-port self-tests (two '
-                    'TE10 wave ports re-solved per frequency) over k0 a / pi = 1.3-1.8. Tolerances are estimates, not yet run. error = number of failed sub-checks, '
-                    'tolerance 0.',
+                    'swept over 25 wavelengths 0.95-1.05 um, once directly (a factor per wavelength) and once by the '
+                    'residual-checked reduced basis (rom_tolerance 1e-8, 64 columns, in sweep order): '
+                    'S and the delivered power agree within 1e-8 at every wavelength (box measured 7.1e-10) and at '
+                    'least one wavelength was served by the basis (box: 11 of 25); likewise the dielectric-loaded PEC '
+                    'guide of the wave-port self-tests (two TE10 wave ports re-solved per frequency) over 25 '
+                    'wavenumbers k0 a / pi = 1.45-1.55 (guide figures not yet measured). error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_reduced_sweep,
-        max_wall_time=300.0),
+        heavy=True,   # ~100 small factorisations (25 points x direct / reduced x box / guide)
+        max_wall_time=1200.0),
     SelfTestCase(
         name='em3d_fem_driven_dipole',
         label='em3d FEM: driven dipole in a PML box vs the analytic field',

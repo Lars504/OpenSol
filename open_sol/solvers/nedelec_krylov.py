@@ -1,7 +1,8 @@
 """NedelecKrylovSolver: GMRES(m) with a two-level p-multigrid preconditioner for the driven degree-2 Nedelec systems of
 em_fdfd_3d on tetrahedra (the opt-in 'linear' solver type nedelec_krylov): the Galerkin degree-1 coarse operator P^T A P
-factorised by a sparse_direct back end, damped Jacobi smoothing on the degree-2 residual, every column of a frequency
-on one preconditioner; its memory items, run-time recipe and coarse size rule."""
+factorised by a sparse_direct back end, hybrid (Hiptmair) smoothing on the degree-2 residual (damped Jacobi plus Jacobi
+on the gradient potential space), every column of a frequency on one preconditioner; its memory items, run-time recipe
+and coarse size rule."""
 # Why: a direct factor of the degree-2 operator grows ~n^(4/3) in memory; the degree-1 (edge) system of the same mesh
 # has ~1/5 of the unknowns and ~1/10 of the entries, so its factor fits where the full one does not, and it carries what
 # Jacobi cannot fix in an indefinite Maxwell system with PML: the gradient (near-null) space and the propagating /
@@ -12,7 +13,14 @@ on one preconditioner; its memory items, run-time recipe and coarse size rule.""
 # for y with x = S y; the coarse correction stays in the degree-1 space (prolongation S^-1 P, coarse P^T A P).
 # Preconditioner (one V-cycle): `smoothing_steps` damped Jacobi sweeps x += w D^-1 (r - A^ x) with the absolute
 # diagonal D (|diag A^|, positive: no division by an indefinite diagonal) and w = damping / lambda_max(D^-1 A^) from
-# POWER_STEPS power iterations at prepare, the coarse correction, the same sweeps again.
+# POWER_STEPS power iterations at prepare, then one potential sweep, the coarse correction, a potential sweep and the
+# Jacobi sweeps again. Why the potential sweeps (Hiptmair's hybrid smoother): the gradients of the degree-2 Lagrange
+# edge bubbles lie in the degree-2 space but not in the degree-1 one, and on them A = -k0^2 M (curl 0): tiny against
+# the curl-curl diagonal and of the opposite sign, so point Jacobi neither damps them (D^-1 A eigenvalues ~ -k0^2 h^2,
+# |1 - w mu| >= 1) nor does the coarse level see them: GMRES stalled at a relative residual ~0.15 (em3d_fem_krylov_
+# agreement, 500 iterations). The potential sweep is Jacobi on A_phi = G^T A G (G = fem.dofs3d.nedelec_gradient_matrix,
+# exact gradients) with its own signed diagonal (A_phi ~ -k0^2 G^T M G is definite up to PML / loss), x += G
+# w_phi D_phi^-1 G^T r, w_phi = damping / lambda_max(D_phi^-1 A_phi). In the equilibrated system G becomes S^-1 G.
 # Krylov: GMRES(restart) with right preconditioning (the true residual is the minimised one, monotone; a short
 # recurrence (COCG / COCR for complex symmetric systems) is cheaper per iteration but stagnates or breaks down on these
 # indefinite PML systems, and the multigrid preconditioner is not symmetric with Jacobi sweeps), classical Gram-Schmidt
@@ -82,10 +90,11 @@ class NedelecKrylovSolver:
         self._counters = {'preparations': 0, 'columns': 0, 'iterations': 0, 'prepare_seconds': 0.0,
                           'solve_seconds': 0.0}
 
-    def prepare(self, operator, row_scale, prolongation, symmetric):
+    def prepare(self, operator, row_scale, prolongation, symmetric, potential=None):
         """KrylovSolve of the free-dof operator A (host scipy CSR, complex) with the caller's row scale (n,) and the
         degree-2 <- degree-1 prolongation P (host CSR (n, n_c)) on the free dofs: coarse factor of P^T A P, the
-        equilibrated operator and the Jacobi step (module header)."""
+        equilibrated operator and the Jacobi step (module header); potential: the gradient matrix G (host CSR (n,
+        n_phi), the operator's numbering) of the hybrid smoother, None = point Jacobi only."""
         import scipy.sparse
         from .cudss_factor import is_cudss_factor
         from .host_direct import is_host_direct_factor
@@ -108,7 +117,7 @@ class NedelecKrylovSolver:
                                             previous=previous, symmetric_known=bool(symmetric))
         if is_cudss_factor(factor) or is_host_direct_factor(factor):
             self._kept = factor
-        solve = KrylovSolve(self, operator, scale, prolongation, factor)
+        solve = KrylovSolve(self, operator, scale, prolongation, factor, potential)
         self._counters['preparations'] += 1
         self._counters['prepare_seconds'] += time.perf_counter() - started
         return solve
@@ -130,7 +139,7 @@ class KrylovSolve:
     """One frequency's preconditioned GMRES (module header): solve_host((n,)) / solve_host_block((n, k)) on host arrays;
     host_bytes = the coarse factor's."""
 
-    def __init__(self, solver, operator, scale, prolongation, factor):
+    def __init__(self, solver, operator, scale, prolongation, factor, potential=None):
         import scipy.sparse
         self.solver = solver
         self.factor = factor
@@ -154,16 +163,59 @@ class KrylovSolve:
             self.prolongation = restriction.astype(np.complex128)
             self.restriction = restriction.T.tocsr().astype(np.complex128)
             self.inverse_diagonal = 1.0 / diagonal
-        self.step = solver.damping / self._largest_eigenvalue()
+        self.step = solver.damping / self._largest_eigenvalue(self.operator, self.inverse_diagonal)
+        self.gradient = None   # S^-1 G and its transpose, A_phi's inverse diagonal and step (hybrid smoother)
+        if potential is not None:
+            self._prepare_potential(scipy.sparse.csr_matrix(potential), equilibrated, scale)
 
-    def _largest_eigenvalue(self) -> float:
-        """|lambda_max| of D^-1 A^ by POWER_STEPS power iterations (seeded, deterministic)."""
+    def _prepare_potential(self, potential, equilibrated, scale):
+        """S^-1 G (columns that keep a free dof), A_phi = (S^-1 G)^T A^ (S^-1 G), its signed inverse diagonal and the
+        Jacobi step of the potential sweep (module header)."""
+        import scipy.sparse
+        if potential.shape[0] != equilibrated.shape[0]:
+            raise ValueError(f'nedelec_krylov: potential space of {potential.shape[0]} rows for an operator of '
+                             f'{equilibrated.shape[0]}')
+        gradient = (scipy.sparse.diags(1.0 / scale) @ potential).tocsc()
+        gradient = gradient[:, np.flatnonzero(np.diff(gradient.indptr) > 0)].tocsr()   # all-pinned potentials dropped
+        operator_phi = (gradient.T @ equilibrated @ gradient).tocsr()
+        diagonal = operator_phi.diagonal()
+        keep = np.abs(diagonal) > 1e-14 * float(np.abs(diagonal).max(initial=0.0))
+        if not keep.any():
+            return
+        gradient = gradient[:, np.flatnonzero(keep)].tocsr()
+        operator_phi = operator_phi[keep][:, keep].tocsr()
+        inverse_diagonal = 1.0 / diagonal[keep]
+        if self.xp is not np:
+            import cupyx.scipy.sparse as device_sparse
+            gradient_device = device_sparse.csr_matrix(gradient.astype(np.complex128))
+            transpose_device = device_sparse.csr_matrix(gradient.T.tocsr().astype(np.complex128))
+            operator_device = device_sparse.csr_matrix(operator_phi.astype(np.complex128))
+            inverse_device = self.xp.asarray(inverse_diagonal)
+        else:
+            gradient_device = gradient.astype(np.complex128)
+            transpose_device = gradient.T.tocsr().astype(np.complex128)
+            operator_device = operator_phi.astype(np.complex128)
+            inverse_device = inverse_diagonal
+        step = self.solver.damping / self._largest_eigenvalue(operator_device, inverse_device)
+        self.gradient = (gradient_device, transpose_device, step * inverse_device)
+
+    def _potential_sweep(self, residual, smoothed):
+        """x += S^-1 G w_phi D_phi^-1 (S^-1 G)^T (r - A^ x) (in place; nothing without a potential space)."""
+        if self.gradient is None:
+            return smoothed
+        gradient, transpose, scaled_inverse = self.gradient
+        smoothed += gradient @ (scaled_inverse * (transpose @ (residual - self.operator @ smoothed)))
+        return smoothed
+
+    def _largest_eigenvalue(self, operator, inverse_diagonal) -> float:
+        """|lambda_max| of D^-1 A (inverse_diagonal x operator) by POWER_STEPS power iterations (seeded,
+        deterministic)."""
         xp = self.xp
         random = np.random.default_rng(0)
-        vector = xp.asarray(random.standard_normal(self.operator.shape[0]) + 0j)
+        vector = xp.asarray(random.standard_normal(operator.shape[0]) + 0j)
         estimate = 1.0
         for _ in range(POWER_STEPS):
-            vector = self.inverse_diagonal * (self.operator @ vector)
+            vector = inverse_diagonal * (operator @ vector)
             estimate = float(xp.linalg.norm(vector))
             if not estimate > 0.0:
                 raise ValueError('nedelec_krylov: the smoother power iteration vanished (zero operator)')
@@ -177,10 +229,12 @@ class KrylovSolve:
         smoothed = step * self.inverse_diagonal * residual
         for _ in range(self.solver.smoothing_steps - 1):
             smoothed += step * self.inverse_diagonal * (residual - self.operator @ smoothed)
+        smoothed = self._potential_sweep(residual, smoothed)
         coarse_residual = self.restriction @ (residual - self.operator @ smoothed)
         host_residual = coarse_residual.get() if xp is not np else coarse_residual
         correction = np.asarray(self.factor.solve_host(np.ascontiguousarray(host_residual)), dtype=np.complex128)
         smoothed += self.prolongation @ xp.asarray(correction)
+        smoothed = self._potential_sweep(residual, smoothed)
         for _ in range(self.solver.smoothing_steps):
             smoothed += step * self.inverse_diagonal * (residual - self.operator @ smoothed)
         return smoothed
@@ -301,7 +355,11 @@ def memory_items(values, unknowns, edges, backend) -> tuple:
     prolongation_bytes = 2 * 7 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)    # P and P^T (~7 entries per fine row)
     krylov = ((f'GMRES basis and directions ({2 * restart + 1} complex128 vectors)', (2 * restart + 1) * vector_bytes),
               ('equilibrated operator, prolongation / restriction copies', operator_bytes + prolongation_bytes),
-              ('smoother vectors (diagonal, iterate, residuals)', 4 * vector_bytes))
+              ('smoother vectors (diagonal, iterate, residuals)', 4 * vector_bytes),
+              # hybrid smoother: S^-1 G and its transpose (~4 entries per degree-2 row), A_phi on the P2 Lagrange dofs
+              # (~1 / 3 of the Nedelec unknowns, ~27 entries per row)
+              ('hybrid smoother potential space (S^-1 G, transpose, A_phi)',
+               2 * 4 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns) + 9 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)))
     coarse_choice = coarse_back_end(values.get('coarse_back_end', 'auto'), backend)
     coarse_item = ((f'coarse degree-1 factor ({coarse_choice}, {coarse:,} unknowns: 3D heuristic, uncalibrated)',
                     factor_bytes),)
@@ -316,8 +374,9 @@ def memory_items(values, unknowns, edges, backend) -> tuple:
 def time_estimate(values, work):
     """Run-time recipe of a nedelec_krylov role (core.time_estimate.SolverWork of the degree-2 operator): per
     factorization the coarse factor (the sparse_direct recipe at COARSE_YEE_FRACTION of the unknowns), per solve
-    ITERATIONS_GUESS GMRES iterations (2 smoothing passes x smoothing_steps + 2 Spmv of the operator, one coarse
-    solve, restart / 2 x 2 Gram-Schmidt vector passes on average)."""
+    ITERATIONS_GUESS GMRES iterations (2 smoothing passes x smoothing_steps + 2 Spmv of the operator, two potential
+    sweeps of 2 more operator-sized products each, one coarse solve, restart / 2 x 2 Gram-Schmidt vector passes on
+    average)."""
     from dataclasses import replace
 
     from ..core import time_estimate as te
@@ -334,6 +393,6 @@ def time_estimate(values, work):
     orthogonal = te.Elementwise(16.0 * unknowns * restart, 16.0 * unknowns * restart / 2.0, launches=4)
     iteration = te.TimeItem('GMRES iterations (smoothing, products, Gram-Schmidt)', 'iteration',
                             float(work.solves) * ITERATIONS_GUESS, 'guess',
-                            tuple((1.0, spmv) for _ in range(2 * steps + 2)) + ((1.0, orthogonal),),
+                            tuple((1.0, spmv) for _ in range(2 * steps + 6)) + ((1.0, orthogonal),),
                             limit=float(work.solves) * int(values.get('max_iterations', 2000)), per_step=work.per_step)
     return te.combine((coarse, te.TimeEstimate((iteration,))))

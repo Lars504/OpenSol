@@ -35,7 +35,7 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0
 from ...fem.assembly3d import element_blocks_csr, nedelec_blocks_3d
 from ...fem.dofs import bloch_prolongation
-from ...fem.dofs3d import bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d
+from ...fem.dofs3d import bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d, nedelec_gradient_matrix
 from ...fem.mesh3d import OUTER_FACES_3D
 from ...fem.sampling3d import PointLocator3D, evaluate_nedelec_3d
 from ...fem.sheets3d import sheet_dofs
@@ -228,6 +228,7 @@ class FEMPhysics3D:
             raise ValueError('the nedelec_krylov linear solver needs quadratic elements (its coarse level is the '
                              'linear one); use a sparse_direct linear solver for linear elements')
         self._hierarchy = None          # fem.dofs3d.nedelec_degree_prolongation (nedelec_krylov), built once
+        self._gradients = None          # fem.dofs3d.nedelec_gradient_matrix (nedelec_krylov hybrid smoother), once
         self._owns_linear_solver = linear_solver is None
         self.linear_solver = SparseDirectSolver('scipy_splu', backend='cpu') if linear_solver is None else linear_solver
         self.dofs = nedelec_dofs_3d(mesh, self.element_order)
@@ -607,16 +608,20 @@ class FEMPhysics3D:
                              'sparse_direct linear solver')
         if self._hierarchy is None:
             self._hierarchy = nedelec_degree_prolongation(self.dofs)
+            self._gradients = nedelec_gradient_matrix(self.dofs)
         free = system.free
         edges = free[(free < 2 * self.mesh.n_edges) & (free % 2 == 0)] // 2
         prolongation = self._hierarchy[free][:, edges]
         border = operator.shape[0] - len(free)
         if border < 0:
             raise ValueError(f'nedelec_krylov: operator of {operator.shape[0]} rows for {len(free)} free dofs')
+        potential = self._gradients[free]   # gradient potentials of the hybrid smoother (border rows: 0)
         if border:
             prolongation = scipy.sparse.block_diag(
                 [prolongation, scipy.sparse.identity(border, dtype=prolongation.dtype)], format='csr')
-        return self.linear_solver.prepare(operator, row_scale, prolongation, symmetric)
+            potential = scipy.sparse.vstack([potential, scipy.sparse.csr_matrix((border, potential.shape[1]))],
+                                            format='csr')
+        return self.linear_solver.prepare(operator, row_scale, prolongation, symmetric, potential=potential)
 
     @property
     def resonance_omega(self) -> complex:

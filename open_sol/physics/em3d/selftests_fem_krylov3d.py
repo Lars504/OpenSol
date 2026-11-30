@@ -83,6 +83,9 @@ def _check_agreement(_):
     prolongation = nedelec_degree_prolongation(nedelec_dofs_3d(mesh, 2))
     add('prolongation_constant_field', max_relative_error(prolongation @ _constant_coefficients(mesh, 1, vector),
                                                           _constant_coefficients(mesh, 2, vector)), 1e-12)
+    gradient_error, curl_size = _gradient_matrix_errors(mesh)
+    add('gradient_matrix_field', gradient_error, 1e-10)
+    add('gradient_matrix_curl', curl_size, 1e-10)
     krylov_fem, krylov_s = _guide((8, 4, 2), _krylov())
     _, direct_s = _guide((8, 4, 2), None)
     add('guide_s', max_relative_error(krylov_s, direct_s), _AGREEMENT)
@@ -92,6 +95,22 @@ def _check_agreement(_):
     _, direct_field = _dipole(None)
     add('dipole_field', max_relative_error(krylov_field, direct_field), _AGREEMENT)
     return checks.result(guide_iterations=iterations)
+
+
+def _gradient_matrix_errors(mesh):
+    """(max |W G c - grad (phi . c)| / max |grad|, max |curl W G c| / max |grad| x h) of fem.dofs3d.nedelec_gradient_matrix
+    for random P2 Lagrange coefficients c at a reference point in every element (degree 2)."""
+    from ...fem.dofs3d import lagrange_dofs_3d, nedelec_dofs_3d, nedelec_gradient_matrix
+    from ...fem.sampling3d import evaluate_lagrange_3d, evaluate_nedelec_3d
+    nedelec, lagrange = nedelec_dofs_3d(mesh, 2), lagrange_dofs_3d(mesh, 2)
+    coefficients = np.random.default_rng(5).standard_normal(lagrange.n_dofs)
+    elements = np.arange(mesh.n_elements)
+    reference = np.tile([0.21, 0.33, 0.17], (mesh.n_elements, 1))
+    _, expected = evaluate_lagrange_3d(lagrange, coefficients, elements, reference)
+    field, curl = evaluate_nedelec_3d(nedelec, nedelec_gradient_matrix(nedelec) @ coefficients, elements, reference)
+    scale = float(np.abs(expected).max())
+    size = float(np.ptp(mesh.points, axis=0).max())
+    return float(np.abs(field - expected).max()) / scale, float(np.abs(curl).max()) * size / scale
 
 
 def _check_iterations(_):
@@ -111,7 +130,9 @@ FEM_KRYLOV_3D_CASES = (
         name='em3d_fem_krylov_agreement',
         label='em3d FEM: iterative (p-multigrid GMRES) vs direct driven solves',
         description='CPU (script level): nedelec_degree_prolongation maps the Whitney interpolant of a constant field '
-                    'onto its degree-2 one (1e-12); NedelecKrylovSolver (tolerance 1e-10, host SuperLU coarse factor) '
+                    'onto its degree-2 one (1e-12); nedelec_gradient_matrix maps P2 Lagrange coefficients onto their exact gradient (field within '
+                    '1e-10, curl below 1e-10 relative); NedelecKrylovSolver (tolerance 1e-10, host SuperLU coarse '
+                    'factor, hybrid smoother) '
                     'against host SuperLU on the two-port TE10 waveguide of selftests_fem_ports3d (S within 1e-7, '
                     'iterations recorded per column) and on a z dipole in a PML-bounded vacuum box (the driven '
                     'coefficients within 1e-7). Tolerances are estimates, not yet run. error = number of failed '
