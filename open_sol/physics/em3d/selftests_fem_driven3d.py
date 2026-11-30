@@ -1,7 +1,8 @@
 """Self-tests of the driven tetrahedral Nedelec solve (fem_driven3d): reciprocity of the multi-column S-matrix path
 with a probe boundary term (lossy anisotropic medium; Bloch k against -k; the sources column against the same load
-as an excitation), the reduced frequency sweep against direct solves, and em_fdfd_3d in a frequency_domain study (point dipole and one-cell current box in a
-PML-bounded vacuum box against the analytic dipole field and radiated power)."""
+as an excitation), the reduced frequency sweep against direct solves, and em_fdfd_3d in a frequency_domain study
+(point dipole and one-cell current box in a PML-bounded vacuum box against the analytic dipole field and radiated
+power; adaptive refinement of a waveguide post with the delta S stop)."""
 import math
 
 import numpy as np
@@ -312,6 +313,60 @@ def _check_dipole(results_by_name):
     return failed_count_result(checks, details)
 
 
+# ---- em3d_fem_adaptive_ports (model layer, gpu, gmsh) ----
+_GUIDE_A, _GUIDE_B, _GUIDE_LENGTH = 0.02, 0.01, 0.04   # PEC guide [m]: broad side y, narrow z, length x
+_GUIDE_FREQUENCY = 10e9                                 # TE10 only (cutoffs 7.5 / 15 GHz)
+_GUIDE_POST = (0.018, 0.006, 0.0, 0.022, 0.010, 0.01, 6.0)   # off-centre full-height dielectric post, eps
+_ADAPTIVE_DELTA_S = 0.02
+_ADAPTIVE_FINAL_DELTA_S = 0.05    # the last level's max |delta S| (estimate, not yet run)
+
+
+def _adaptive_specs():
+    """em_fdfd_3d frequency_domain on gmsh tetrahedra: a PEC guide with an off-centre dielectric post between two TE10
+    wave ports, adaptation 'adaptive' with delta_s alone (3 levels, growth 1.8); {} without gmsh."""
+    from ...fem.gmsh_io import find_gmsh
+    if find_gmsh() is None:
+        return {}
+    from ...model.spec import AdaptationSpec
+    x0, y0, z0, x1, y1, z1, eps = _GUIDE_POST
+    settings = {'bc_x_lo': 'pmc', 'bc_x_hi': 'pmc', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec', 'bc_z_lo': 'pec',
+                'bc_z_hi': 'pec', 'wavelength': C0 / _GUIDE_FREQUENCY, 'discretization': 'quadratic'}
+    features = [FeatureSpec(name, 'wave_port', params={'face': face, 'extent': 'whole_face', 'n_modes': 1})
+                for name, face in (('port1', 'x_lo'), ('port2', 'x_hi'))] + [FeatureSpec('s_table', 's_parameters')]
+    return {'run': ModelSpec(
+        title='Self-test: adaptive tetrahedral refinement of a waveguide post (delta S stop)',
+        domain=DomainSpec(size_x=_GUIDE_LENGTH, size_y=_GUIDE_A, size_z=_GUIDE_B),
+        geometry=[GeometrySpec('post', 'box', {'x0': x0, 'y0': y0, 'z0': z0, 'x1': x1, 'y1': y1, 'z1': z1})],
+        materials=[MaterialSpec('air', properties={'eps_r': 1.0}, selection=['all']),
+                   MaterialSpec('ceramic', properties={'eps_r': eps}, selection=['post'])],
+        physics=[PhysicsSpec('em', 'em_fdfd_3d', settings=settings, features=features)],
+        mesh=MeshSpec(kind=TETRAHEDRON_MESH, mode='nonuniform', dx=0.004, mesher='gmsh'),
+        solver_defaults=SolverDefaultsSpec(backend='gpu'),
+        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': [C0 / _GUIDE_FREQUENCY]},
+                        adaptation=AdaptationSpec(target='', method='adaptive', delta_s=_ADAPTIVE_DELTA_S,
+                                                  max_levels=3, growth=1.8)))}
+
+
+def _check_adaptive(results_by_name):
+    """Convergence report: the element count grows, the raw indicator total falls from level 0 to the last level that
+    has one, max |delta S| falls between the first and last level that report it and ends <= 0.05."""
+    from ...model.selftest_helpers import skip_result
+    if not results_by_name:
+        return skip_result('gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)')
+    report = results_by_name['run'].summary()['convergence']
+    levels = report['levels']
+    cells = [record['n_cells'] for record in levels]
+    deltas = [record['delta_s'] for record in levels if record.get('delta_s') is not None]
+    indicators = [record['indicator_total'] for record in levels if record.get('indicator_total') is not None]
+    grows = all(later > earlier for earlier, later in zip(cells, cells[1:])) and len(cells) >= 2
+    return failed_count_result(
+        {'levels_grow': (0.0 if grows else 1.0, 0.5),
+         'indicator_falls': (0.0 if len(indicators) >= 2 and indicators[-1] < indicators[0] else 1.0, 0.5),
+         'delta_s_falls': (0.0 if len(deltas) >= 2 and deltas[-1] < deltas[0] else 1.0, 0.5),
+         'final_delta_s': (deltas[-1] if deltas else math.inf, _ADAPTIVE_FINAL_DELTA_S)},
+        {'cells': cells, 'delta_s': deltas, 'indicator_total': indicators, 'stop_reason': report['stop_reason']})
+
+
 FEM_DRIVEN_3D_CASES = (
     SelfTestCase(
         name='em3d_fem_driven_reciprocity',
@@ -356,4 +411,18 @@ FEM_DRIVEN_3D_CASES = (
         check=_check_dipole,
         heavy=True,
         max_wall_time=900.0),
+    SelfTestCase(
+        name='em3d_fem_adaptive_ports',
+        label='em3d FEM: adaptive mesh refinement with the delta S stop',
+        description='GPU (model layer, gmsh; skipped without gmsh): em_fdfd_3d frequency_domain at 10 GHz on a PEC '
+                    'guide (20 x 10 x 40 mm) with an off-centre full-height eps 6 post between two TE10 wave ports, '
+                    "adaptation 'adaptive' (fem_indicator3d residual indicator, gmsh size points / background view) "
+                    'with delta_s 0.02 alone, up to 3 levels at growth 1.8: the element count grows, the raw '
+                    'indicator total falls, max |delta S| falls and ends <= 0.05. Tolerances are estimates, not yet '
+                    'run. error = number of failed sub-checks, tolerance 0.',
+        specs=_adaptive_specs,
+        check=_check_adaptive,
+        backends=('gpu',),
+        heavy=True,
+        max_wall_time=1200.0),
 )

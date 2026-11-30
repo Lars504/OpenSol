@@ -1758,12 +1758,28 @@ class _Validator:
         if adaptation.method not in ADAPTATION_METHODS:
             self.error(path, f"adaptation method {short_repr(adaptation.method)} is not one of "
                              f"{', '.join(ADAPTATION_METHODS)}")
-        elif adaptation.method == 'adaptive' and self.spec.dimensions == 3:   # mesh_refinement.refined_axes
-            self.error(path, "adaptation: adaptive refinement of 3D meshes is not supported yet; use method 'uniform'")
+        elif adaptation.method == 'adaptive':   # mesh_refinement.adaptive_mesh_problem (also study_adaptation._setup)
+            from .mesh_refinement import adaptive_mesh_problem
+            names = adaptation.meshes if isinstance(adaptation.meshes, list) and adaptation.meshes else [
+                mesh_spec.name for mesh_spec in self.spec.used_meshes()]
+            for name in names:
+                try:
+                    problem = adaptive_mesh_problem(self.spec, self.spec.mesh_by_name(name), self.vctx.parameters)
+                except (KeyError, ValueError):   # unknown mesh / bad mesh values: reported at the meshes
+                    continue
+                if problem:
+                    self.error(path, f'adaptation: {problem}')
+        delta_s = adaptation.delta_s
+        if delta_s is not None and (isinstance(delta_s, bool) or not isinstance(delta_s, (int, float))
+                                    or not math.isfinite(delta_s) or delta_s <= 0.0):
+            self.error(path, f'adaptation delta_s must be null or a number > 0, got {short_repr(delta_s)}')
         derived_names = [derived.name for derived in self.spec.derived_values]
-        if adaptation.target not in derived_names:
+        if adaptation.target == '' and delta_s is not None:
+            pass   # delta_s alone stops the refinement
+        elif adaptation.target not in derived_names:
             self.error(path, f'adaptation target {short_repr(adaptation.target)} is not a derived value; derived '
-                             f'values: {_name_list(derived_names)} (the refinement stops when it converges)')
+                             f'values: {_name_list(derived_names)} (the refinement stops when it converges; \'\' only '
+                             'with delta_s)')
         for name, lower, inclusive, integer in (('tolerance', 0.0, False, False), ('max_levels', 1, True, True),
                                                 ('growth', 1.0, False, False)):
             value = getattr(adaptation, name)

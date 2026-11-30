@@ -182,6 +182,14 @@ class ErrorIndicatorSolver(Protocol):
     def error_indicator(self): ...
 
 
+@runtime_checkable
+class ScatteringSolver(Protocol):
+    """Optional (StudySpec.adaptation delta_s): scattering_results() -> the S matrices of the last study, one record per
+    solved frequency with .frequency [Hz], .labels and .s (n, n) complex (em3d fem_driven_terms3d.ScatteringResult3D);
+    [] without port excitations."""
+    def scattering_results(self): ...
+
+
 def hook_names(protocol):
     """Member names of a hook Protocol (methods and annotated attributes, its Protocol bases included)."""
     names = []

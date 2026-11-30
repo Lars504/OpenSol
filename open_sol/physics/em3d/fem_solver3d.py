@@ -68,6 +68,11 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         return self.fem.omega
 
     @property
+    def order(self) -> int:
+        """Nedelec degree (1 / 2): the element order the adaptive refinement sizes by (study_adaptation)."""
+        return self.fem.element_order
+
+    @property
     def linear_solver(self):
         """The 'linear' role's SparseDirectSolver of the driven solves (a private host SuperLU one in scripts)."""
         return self.fem.linear_solver

@@ -463,7 +463,12 @@ templates, describe. Current state, no changelog.
   elements of element meshes (`_built_counts`: their estimate is a size integral). Indicators: the solver's
   `solver_hooks.ErrorIndicatorSolver` hook (grep `def error_indicator`; triangles: fem sub file "Error indicators"),
   else `core.error_indicators` on `PhysicsType.indicator_fields`. Known gap: an FDFD TFSF plane wave's outline jump
-  is flagged as error.
+  is flagged as error. 3D 'adaptive': gmsh tetrahedra only (`mesh_refinement.adaptive_mesh_problem`, the one rule of
+  validate and `_setup`), new size points per level (gmsh3d turns many into one background view); the indicator is the
+  solver hook (em_fdfd_3d: `fem_indicator3d`, every column of the last driven frequency). Stop rule: the target and /
+  or `AdaptationSpec.delta_s` (max |delta S| between levels of every `solver_hooks.ScatteringSolver`, frequencies
+  matched; ignored with a warning when level 0 has no S matrices); rows carry delta_s and indicator_total (raw eta^2
+  sum of the level, before the per-physics scaling).
 - Parameter estimation (`study_estimation.py`; run-free parts `estimation.py`): `resolve_estimation` is the one rule
   set; validate imports it inside `_check_estimation`, so only estimation models depend on it in the selftest cache.
   Each evaluation is a spec copy with the estimated parameters as numbers, built and run like a sweep value (parity

@@ -368,9 +368,13 @@ _SPEC_FIELD_HELP = {
                             'until a derived value converges; null = none. Only study types that support it; no sweep '
                             'or parity sectors.',
     'AdaptationSpec.target': 'Derived value name whose relative change between levels stops the refinement '
-                             '(required).',
-    'AdaptationSpec.method': "'adaptive' (error indicator marks where to refine) or 'uniform' (every mesh size x "
-                             'growth^(-1/2) per level).',
+                             "(required unless delta_s is set; '' = delta_s alone).",
+    'AdaptationSpec.method': "'adaptive' (error indicator marks where to refine; 3D: tetrahedra meshed by gmsh, "
+                             'em_fdfd_3d residual indicator) or \'uniform\' (every mesh size x growth^(-1/2) per level).',
+    'AdaptationSpec.delta_s': 'HFSS-style stop for physics with S matrices (em_fdfd_3d ports, frequency_domain): '
+                              'converged when the largest |S_ij(level k) - S_ij(level k-1)| over every solved '
+                              'frequency is <= delta_s (with a target: both must converge); null = off. Typical 0.01 '
+                              '- 0.02; convergence rows report delta_s.',
     'AdaptationSpec.tolerance': 'Converged when |v_k - v_k-1| <= tolerance |v_k| (> 0).',
     'AdaptationSpec.max_levels': 'Levels after the model meshes (integer >= 1); reaching it unconverged warns.',
     'AdaptationSpec.growth': 'Cell / element count growth per level (> 1).',

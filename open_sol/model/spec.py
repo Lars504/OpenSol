@@ -188,7 +188,8 @@ class MeshSpec:
 @dataclass
 class AdaptationSpec:
     """Mesh refinement of a study (S7.7): 'adaptive' (error-indicator driven) or 'uniform' (a mesh-convergence
-    sequence) until the derived value `target` changes by <= tolerance (relative) between levels."""
+    sequence) until the derived value `target` changes by <= tolerance (relative) between levels and, with delta_s,
+    the largest |S_ij| change of every solved frequency between levels is <= delta_s ('' target: delta_s alone)."""
     target: str
     method: str = 'adaptive'                       # schema.ADAPTATION_METHODS
     tolerance: float | int = 1e-3
@@ -198,6 +199,7 @@ class AdaptationSpec:
     max_cells: int | None = None                   # stop before a level above this cell / element count
     anisotropic: bool = True                       # tensor: x / y bands from the dominant indicator part
     keep_levels: bool = False                      # store every level's snapshots, not only the last
+    delta_s: float | int | None = None             # max |S_k - S_k-1| stop of the S-matrix solvers (None = off)
 
 
 @dataclass
