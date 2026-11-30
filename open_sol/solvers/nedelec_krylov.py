@@ -11,16 +11,21 @@ and coarse size rule."""
 # included, complex symmetric when A is.
 # Equilibration: A^ = S A S with the caller's row scale S (fem3d: (|diag K| + k0^2 |diag M| + |diag B|)^-1/2), solved
 # for y with x = S y; the coarse correction stays in the degree-1 space (prolongation S^-1 P, coarse P^T A P).
-# Preconditioner (one V-cycle): `smoothing_steps` damped Jacobi sweeps x += w D^-1 (r - A^ x) with the absolute
-# diagonal D (|diag A^|, positive: no division by an indefinite diagonal) and w = damping / lambda_max(D^-1 A^) from
-# POWER_STEPS power iterations at prepare, then one potential sweep, the coarse correction, a potential sweep and the
-# Jacobi sweeps again. Why the potential sweeps (Hiptmair's hybrid smoother): the gradients of the degree-2 Lagrange
-# edge bubbles lie in the degree-2 space but not in the degree-1 one, and on them A = -k0^2 M (curl 0): tiny against
-# the curl-curl diagonal and of the opposite sign, so point Jacobi neither damps them (D^-1 A eigenvalues ~ -k0^2 h^2,
-# |1 - w mu| >= 1) nor does the coarse level see them: GMRES stalled at a relative residual ~0.15 (em3d_fem_krylov_
-# agreement, 500 iterations). The potential sweep is Jacobi on A_phi = G^T A G (G = fem.dofs3d.nedelec_gradient_matrix,
-# exact gradients) with its own signed diagonal (A_phi ~ -k0^2 G^T M G is definite up to PML / loss), x += G
-# w_phi D_phi^-1 G^T r, w_phi = damping / lambda_max(D_phi^-1 A_phi). In the equilibrated system G becomes S^-1 G.
+# Preconditioner (one V-cycle), every stage a minimal-residual step on the current residual r: a direction d, its image
+# A^ d and x += a d, r -= a A^ d with a = damping (A^ d)^H r / |A^ d|^2 (the complex step that minimises |r - a A^ d|,
+# so no stage can enlarge the residual). Stages: `smoothing_steps` Jacobi directions d = D^-1 r (D = |diag A^|,
+# positive), one potential direction, the coarse correction d = S^-1 P (P^T A P)^-1 P^T S^-1 r, a potential direction
+# and the Jacobi directions again. Why the potential directions (Hiptmair's hybrid smoother): the gradients of the
+# degree-2 Lagrange edge bubbles lie in the degree-2 space but not in the degree-1 one, and on them A = -k0^2 M (curl
+# 0), tiny against the curl-curl diagonal and of the opposite sign, so Jacobi neither damps them nor does the coarse
+# level see them (closed TE10 guide, measured: two-grid contraction 1.03, 184 GMRES iterations without, 0.86 and 35
+# with). The potential direction is d = G D_phi^-1 G^T r (G = fem.dofs3d.nedelec_gradient_matrix, exact gradients,
+# S^-1 G in the equilibrated system; D_phi the signed diagonal of A_phi = G^T A G). Why minimal-residual steps instead
+# of fixed Jacobi weights w / lambda_max(D^-1 A): with a PML the complex stretch puts eigenvalues of D^-1 A^ in the
+# left half plane, where |1 - w mu| > 1 for every real w > 0: the fixed-weight V-cycle diverged on the PML dipole box
+# (two-grid contraction 5.6, 3.0 with the hybrid sweeps; GMRES stalled at 0.156 after 500 iterations). The step a is
+# complex and adapts to the residual, so the preconditioner is nonlinear: the Krylov loop is flexible GMRES (it keeps
+# the preconditioned directions Z and forms x = Z y, as below).
 # Krylov: GMRES(restart) with right preconditioning (the true residual is the minimised one, monotone; a short
 # recurrence (COCG / COCR for complex symmetric systems) is cheaper per iteration but stagnates or breaks down on these
 # indefinite PML systems, and the multigrid preconditioner is not symmetric with Jacobi sweeps), classical Gram-Schmidt
@@ -34,7 +39,6 @@ import time
 import numpy as np
 
 COARSE_BACK_ENDS = ('auto', 'scipy_splu', 'cudss', 'cudss_mixed', 'mumps', 'pardiso')
-POWER_STEPS = 15              # power iterations of lambda_max(D^-1 A^) at prepare (the Jacobi step)
 ITERATIONS_GUESS = 60         # GMRES iterations per column (run-time recipe; uncalibrated)
 COARSE_YEE_FRACTION = 0.08    # coarse factor size / the degree-2 operator's Yee-equivalent unknowns (edges / 2 (edges +
                               # faces) ~ 0.19 times the YEE_EQUIVALENT_UNKNOWNS ratio 1.5 / 3.5)
@@ -55,7 +59,7 @@ def coarse_back_end(choice, backend) -> str:
 
 class NedelecKrylovSolver:
     """Runtime of the nedelec_krylov type (module header): tolerance (relative residual per column), max_iterations,
-    restart (GMRES basis), smoothing_steps, damping (Jacobi step = damping / lambda_max), coarse_back_end, backend
+    restart (GMRES basis), smoothing_steps, damping (x the minimal-residual step), coarse_back_end, backend
     'cpu' / 'gpu'. prepare(operator, row_scale, prolongation, symmetric) -> a factor-like KrylovSolve (solve_host /
     solve_host_block); the coarse factor is kept and refactorised in place by the next frequency where its back end can
     (release() frees it)."""
@@ -163,14 +167,13 @@ class KrylovSolve:
             self.prolongation = restriction.astype(np.complex128)
             self.restriction = restriction.T.tocsr().astype(np.complex128)
             self.inverse_diagonal = 1.0 / diagonal
-        self.step = solver.damping / self._largest_eigenvalue(self.operator, self.inverse_diagonal)
-        self.gradient = None   # S^-1 G and its transpose, A_phi's inverse diagonal and step (hybrid smoother)
+        self.gradient = None   # S^-1 G, its transpose and A_phi's signed inverse diagonal (hybrid smoother)
         if potential is not None:
             self._prepare_potential(scipy.sparse.csr_matrix(potential), equilibrated, scale)
 
     def _prepare_potential(self, potential, equilibrated, scale):
-        """S^-1 G (columns that keep a free dof), A_phi = (S^-1 G)^T A^ (S^-1 G), its signed inverse diagonal and the
-        Jacobi step of the potential sweep (module header)."""
+        """S^-1 G (columns that keep a free dof), A_phi = (S^-1 G)^T A^ (S^-1 G) and its signed inverse diagonal (the
+        potential direction, module header)."""
         import scipy.sparse
         if potential.shape[0] != equilibrated.shape[0]:
             raise ValueError(f'nedelec_krylov: potential space of {potential.shape[0]} rows for an operator of '
@@ -189,59 +192,52 @@ class KrylovSolve:
             import cupyx.scipy.sparse as device_sparse
             gradient_device = device_sparse.csr_matrix(gradient.astype(np.complex128))
             transpose_device = device_sparse.csr_matrix(gradient.T.tocsr().astype(np.complex128))
-            operator_device = device_sparse.csr_matrix(operator_phi.astype(np.complex128))
             inverse_device = self.xp.asarray(inverse_diagonal)
         else:
             gradient_device = gradient.astype(np.complex128)
             transpose_device = gradient.T.tocsr().astype(np.complex128)
-            operator_device = operator_phi.astype(np.complex128)
             inverse_device = inverse_diagonal
-        step = self.solver.damping / self._largest_eigenvalue(operator_device, inverse_device)
-        self.gradient = (gradient_device, transpose_device, step * inverse_device)
+        self.gradient = (gradient_device, transpose_device, inverse_device)
 
-    def _potential_sweep(self, residual, smoothed):
-        """x += S^-1 G w_phi D_phi^-1 (S^-1 G)^T (r - A^ x) (in place; nothing without a potential space)."""
-        if self.gradient is None:
-            return smoothed
-        gradient, transpose, scaled_inverse = self.gradient
-        smoothed += gradient @ (scaled_inverse * (transpose @ (residual - self.operator @ smoothed)))
-        return smoothed
-
-    def _largest_eigenvalue(self, operator, inverse_diagonal) -> float:
-        """|lambda_max| of D^-1 A (inverse_diagonal x operator) by POWER_STEPS power iterations (seeded,
-        deterministic)."""
+    def _minimal_residual_step(self, direction, smoothed, current) -> None:
+        """x += a d, r -= a A^ d in place with the residual-minimising complex a (x damping; module header)."""
         xp = self.xp
-        random = np.random.default_rng(0)
-        vector = xp.asarray(random.standard_normal(operator.shape[0]) + 0j)
-        estimate = 1.0
-        for _ in range(POWER_STEPS):
-            vector = inverse_diagonal * (operator @ vector)
-            estimate = float(xp.linalg.norm(vector))
-            if not estimate > 0.0:
-                raise ValueError('nedelec_krylov: the smoother power iteration vanished (zero operator)')
-            vector /= estimate
-        return estimate
+        image = self.operator @ direction
+        denominator = float(xp.vdot(image, image).real)
+        if not denominator > 0.0:
+            return
+        step = self.solver.damping * complex(xp.vdot(image, current)) / denominator
+        smoothed += step * direction
+        current -= step * image
+
+    def _potential_step(self, smoothed, current) -> None:
+        """Minimal-residual step along S^-1 G D_phi^-1 (S^-1 G)^T r (nothing without a potential space)."""
+        if self.gradient is None:
+            return
+        gradient, transpose, inverse_diagonal = self.gradient
+        self._minimal_residual_step(gradient @ (inverse_diagonal * (transpose @ current)), smoothed, current)
 
     def _precondition(self, residual):
-        """One V-cycle (module header) on the equilibrated system."""
+        """One V-cycle (module header) on the equilibrated system: every stage a minimal-residual step."""
         xp = self.xp
-        step = self.step
-        smoothed = step * self.inverse_diagonal * residual
-        for _ in range(self.solver.smoothing_steps - 1):
-            smoothed += step * self.inverse_diagonal * (residual - self.operator @ smoothed)
-        smoothed = self._potential_sweep(residual, smoothed)
-        coarse_residual = self.restriction @ (residual - self.operator @ smoothed)
+        smoothed = xp.zeros_like(residual)
+        current = residual.copy()   # r - A^ x, kept up to date by every step
+        for _ in range(self.solver.smoothing_steps):
+            self._minimal_residual_step(self.inverse_diagonal * current, smoothed, current)
+        self._potential_step(smoothed, current)
+        coarse_residual = self.restriction @ current
         host_residual = coarse_residual.get() if xp is not np else coarse_residual
         correction = np.asarray(self.factor.solve_host(np.ascontiguousarray(host_residual)), dtype=np.complex128)
-        smoothed += self.prolongation @ xp.asarray(correction)
-        smoothed = self._potential_sweep(residual, smoothed)
+        self._minimal_residual_step(self.prolongation @ xp.asarray(correction), smoothed, current)
+        self._potential_step(smoothed, current)
         for _ in range(self.solver.smoothing_steps):
-            smoothed += step * self.inverse_diagonal * (residual - self.operator @ smoothed)
+            self._minimal_residual_step(self.inverse_diagonal * current, smoothed, current)
         return smoothed
 
     def _gmres(self, rhs, column):
-        """(solution, iterations) of A^ y = rhs (device / host vector) by restarted right-preconditioned GMRES;
-        ValueError when max_iterations end above the tolerance."""
+        """(solution, iterations) of A^ y = rhs (device / host vector) by restarted flexible GMRES (the preconditioned
+        directions are kept: the V-cycle's minimal-residual steps make it nonlinear); ValueError when max_iterations
+        end above the tolerance."""
         xp = self.xp
         solver = self.solver
         size = rhs.shape[0]

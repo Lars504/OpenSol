@@ -613,11 +613,13 @@ NEDELEC_KRYLOV_PARAMS = (
           help='GMRES(m) basis size: 2 m + 1 complex vectors of the unknowns are held (memory estimate).'),
     Param('smoothing_steps', 'int', 2, label='Smoothing steps', unit='1', min=1,
           tip='Jacobi smoothing sweeps before and after each coarse correction.',
-          help='Damped Jacobi sweeps (absolute diagonal) before and after the degree-1 coarse correction per '
-               'preconditioner application.'),
+          help='Jacobi smoothing steps (absolute diagonal, each a minimal-residual step) before and after the '
+               'degree-1 coarse correction per preconditioner application, plus one gradient-potential step on each '
+               'side.'),
     Param('damping', 'float', 1.0, label='Smoother damping', unit='1', min=0.0, min_exclusive=True, max=2.0,
           tip='Scale of the smoother step; lower it if the iteration count grows on distorted meshes.',
-          help='Jacobi step = damping / lambda_max(D^-1 A) (power iteration at each frequency).'),
+          help='Every smoother / coarse step is damping x the residual-minimising complex step (1 = the minimum; '
+               'values in (0, 2) still never enlarge the residual).'),
     Param('coarse_back_end', 'choice', 'auto', label='Coarse factor back end', choices=nedelec_krylov.COARSE_BACK_ENDS,
           choice_labels=(('auto', 'Automatic'), ('scipy_splu', 'Direct solver on the processor'),
                          ('cudss', 'GPU cuDSS'), ('cudss_mixed', 'GPU cuDSS, mixed precision'),
