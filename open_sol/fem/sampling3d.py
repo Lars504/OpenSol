@@ -1,6 +1,11 @@
 """Point location and field evaluation on a TetrahedronMesh: the containing element of
 physical points by a k-d tree over element centroids, Lagrange fields (values and gradients) and Nedelec fields (values
-and curls) there, Lagrange values at element centroids. Host numpy, scipy inside functions."""
+and curls) there, also on curved (P2) elements, Lagrange values at element centroids. Host numpy, scipy inside
+functions."""
+# Curved elements (fem.curved3d): PointLocator3D stays affine (the straight elements; every caller shares it), and
+# evaluate_nedelec_3d turns the affine coordinates of a point in a curved element into its P2 coordinates by Newton
+# (the same physical point) before the per-point covariant map; points between a chord and its arc outside the
+# straight mesh stay unlocated (NaN). Lagrange evaluation stays affine.
 import numpy as np
 
 from .elements3d import lagrange_basis_3d, nedelec_basis_3d, reference_coordinates, tetrahedron_geometry
@@ -113,15 +118,50 @@ def centroid_values_3d(dofs, coefficients, elements=None) -> np.ndarray:
 
 def evaluate_nedelec_3d(dofs, coefficients, elements, reference) -> tuple:
     """(values (p, 3), curls (p, 3)) of the Nedelec field with dof coefficients (n_dofs,) at located points (elements
-    (p,), reference (p, 3) from PointLocator3D.locate); NaN where the element is -1."""
+    (p,), reference (p, 3) from PointLocator3D.locate: affine coordinates, turned into P2 coordinates in curved
+    elements, module header); NaN where the element is -1."""
+    mesh = dofs.mesh
+    elements = np.asarray(elements, dtype=np.int64)
+    reference = np.asarray(reference, dtype=np.float64)
+    if mesh.edge_midpoints is not None:
+        curved = np.flatnonzero((elements >= 0) & mesh.curved_elements()[np.maximum(elements, 0)])
+        if curved.size:
+            from .curved3d import p2_reference
+            geometry = tetrahedron_geometry(mesh, elements[curved])
+            physical = geometry.origin + np.einsum('pcd,pd->pc', geometry.jacobian, reference[curved])
+            reference = reference.copy()
+            reference[curved] = p2_reference(mesh, elements[curved], physical, reference[curved])
+    return nedelec_at_reference(dofs, coefficients, elements, reference)
+
+
+def nedelec_at_reference(dofs, coefficients, elements, reference) -> tuple:
+    """(values (p, 3), curls (p, 3)) of a Nedelec field at reference coordinates (p, 3) of their elements (p,; -1:
+    NaN): the affine map on straight elements, the per-point P2 map on curved ones (reference = P2 coordinates)."""
     coefficients = np.asarray(coefficients)
     elements = np.asarray(elements, dtype=np.int64)
+    reference = np.asarray(reference, dtype=np.float64)
     dtype = np.result_type(coefficients.dtype, np.float64)
     values = np.full((len(elements), 3), np.nan, dtype=dtype)
     curls = np.full((len(elements), 3), np.nan, dtype=dtype)
     found = np.flatnonzero(elements >= 0)
     if found.size == 0:
         return values, curls
+    mesh = dofs.mesh
+    if mesh.edge_midpoints is not None:
+        curved = mesh.curved_elements()[elements[found]]
+        if curved.any():
+            from .curved3d import p2_geometry
+            rows = found[curved]
+            reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, reference[rows])   # (p, n, 3)
+            _, jacobian, determinant, inverse = p2_geometry(mesh, elements[rows], reference[rows][:, None, :])
+            vectors = np.einsum('pji,pnj->pni', inverse[:, 0], reference_vectors)
+            curl_vectors = np.einsum('pij,pnj->pni', jacobian[:, 0], reference_curls) / determinant[:, 0, None, None]
+            local = coefficients[dofs.element_dofs[elements[rows]]]
+            values[rows] = np.einsum('pn,pni->pi', local, vectors)
+            curls[rows] = np.einsum('pn,pni->pi', local, curl_vectors)
+            found = found[~curved]
+            if found.size == 0:
+                return values, curls
     geometry = tetrahedron_geometry(dofs.mesh, elements[found])
     reference_vectors, reference_curls = nedelec_basis_3d(dofs.order, reference[found])   # (p, n, 3)
     vectors = np.einsum('pji,pnj->pni', geometry.inverse, reference_vectors)

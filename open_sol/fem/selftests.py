@@ -1,5 +1,6 @@
 """Self-test case list of the fem package (registered by model.study.register); later FEM stages append theirs."""
 from .selftests_builtin_tetrahedra import BUILTIN_TETRAHEDRA_SELFTEST_CASES
+from .selftests_curved3d import CURVED_3D_SELFTEST_CASES
 from .selftests_diffusion import DIFFUSION_SELFTEST_CASES
 from .selftests_diffusion3d import DIFFUSION_3D_SELFTEST_CASES
 from .selftests_display import DISPLAY_SELFTEST_CASES
@@ -32,4 +33,4 @@ FEM_SELFTEST_CASES = (MESHER_SELFTEST_CASES + ELEMENT_SELFTEST_CASES + DIFFUSION
                       + TANGENT_ASSEMBLER_SELFTEST_CASES + RESONANCE_SEARCH_SELFTEST_CASES
                       + REFINEMENT_PLACES_SELFTEST_CASES + SWEPT_PRISMS_SELFTEST_CASES
                       + ELASTIC_DRIVES_SELFTEST_CASES + NEDELEC_FACES_3D_SELFTEST_CASES
-                      + GMSH_SHAPES_3D_SELFTEST_CASES)
+                      + GMSH_SHAPES_3D_SELFTEST_CASES + CURVED_3D_SELFTEST_CASES)

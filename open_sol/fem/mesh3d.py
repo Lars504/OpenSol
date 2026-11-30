@@ -19,6 +19,7 @@ POOR_RADIUS_RATIO = 0.1   # first value: tune from the T5 measurements
 OBTUSE_DIHEDRAL_COS = -1e-6   # cos of a dihedral angle below this = obtuse (orthoschemes: exactly 90 deg at most)
 DEGENERATE_VOLUME_RTOL = 1e-13   # 6 |V| / longest edge^3 at or below which an element counts as flat (refused)
 ENTITY_MAJORITY = 0.9     # share of a mesher volume's elements whose common tag / membership it takes throughout
+CHORD_RTOL = 1e-9         # x the edge length: a geometry midpoint this far off the chord makes the edge curved
 _KUHN_PATHS = tuple(itertools.permutations(range(3)))   # 6 tetrahedra per cube: monotone corner paths 000 -> 111
 
 
@@ -58,6 +59,9 @@ class TetrahedronMesh:
     # bool (n_elements, n_cad_volumes): element inside imported CAD volume k (fem.gmsh3d CadImport volumes in import
     # order, every import's volumes in file order; majority per gmsh fragment); None: no CAD import
     cad_volumes: np.ndarray | None = None
+    # float64 (n_edges, 3) [m] mid-edge geometry nodes of second-order (P2 isoparametric) elements (fem.curved3d:
+    # chord midpoints except on curved surfaces); None: straight (affine) elements, the fast paths
+    edge_midpoints: np.ndarray | None = None
 
     @property
     def n_points(self) -> int:
@@ -133,6 +137,37 @@ class TetrahedronMesh:
         inside = self.in_window(self._centroids)
         inside.setflags(write=False)
         return inside
+
+    @property
+    def curved(self) -> bool:
+        """True when some element is curved (edge_midpoints set and off a chord somewhere)."""
+        return self.edge_midpoints is not None and bool(self._curved_edges.any())
+
+    def curved_edges(self) -> np.ndarray:
+        """Bool per edge (read-only): its geometry midpoint lies off the chord midpoint by more than CHORD_RTOL x the
+        edge length (all False on a straight mesh)."""
+        return self._curved_edges
+
+    def curved_elements(self) -> np.ndarray:
+        """Bool per element (read-only): any of its edges is curved (these take the P2 geometry of fem.curved3d)."""
+        return self._curved_elements
+
+    @cached_property
+    def _curved_edges(self) -> np.ndarray:
+        if self.edge_midpoints is None:
+            mask = np.zeros(self.n_edges, dtype=bool)
+        else:
+            ends = self.points[self.edges]
+            offset = np.linalg.norm(self.edge_midpoints - ends.mean(axis=1), axis=1)
+            mask = offset > CHORD_RTOL * np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)
+        mask.setflags(write=False)
+        return mask
+
+    @cached_property
+    def _curved_elements(self) -> np.ndarray:
+        mask = self._curved_edges[self.element_edges].any(axis=1)
+        mask.setflags(write=False)
+        return mask
 
     def by_entity_majority(self, values) -> np.ndarray:
         """Per-element tags / bool memberships with every mesher volume whose values agree on >= ENTITY_MAJORITY of

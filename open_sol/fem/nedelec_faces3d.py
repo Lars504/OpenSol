@@ -21,13 +21,19 @@ functions."""
 # id i (fem.dofs global_ids) -> 3D dof nedelec_map[0][i] with sign nedelec_map[1][i]; c3 = s c2 and c2 = s c3.
 # Coefficients of the face terms: a number, one value per FaceSet row (k,), or f(points (m, q, 3), mesh faces (m,)) ->
 # (m, q) at the face rule points (called per FACE_CHUNK rows). Unconjugated products throughout (complex symmetric).
+# Curved faces (FaceSet.curved: a face edge off its chord, fem.curved3d): their rule points lie on the P2 face, the
+# weights carry its area element, normals are per point (FaceSet.point_normals; FaceSet.normals stays the chord
+# normal, the side reference) and the traces come from the owner element's P2 map (W = J^-T W_ref per point, the
+# tangential part about the point normal; the face-local functions are the same ones: L_d still vanishes on the curved
+# face). Every function here handles both; straight rows keep the face-only fast path. Port faces must be flat.
 import functools
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .assembly3d import element_blocks_csr
-from .dofs3d import _face_edges
+from .dofs3d import _FACE_EDGE_TABLE, _face_edges
+from .elements3d import LOCAL_FACES, REFERENCE_VERTICES_3D, nedelec_basis_3d
 from .fixed_pattern import scatter_add
 from .mesh import FACE_BITS, build_triangle_mesh, side_members, signed_areas
 from .mesh3d import plane_slack
@@ -40,6 +46,10 @@ TRACE_KINDS = ('tangential', 'cross')   # load / overlap integrands: W_t . g, or
 NORMAL_RTOL = 1e-9       # |n . e_axis| of a plane face must be 1 within this (the face lies in the plane)
 _FACE_EDGE_NODES = ((0, 1), (0, 2), (1, 2))   # face-local edges ab, ac, bc (fem.dofs3d._FACE_EDGE_TABLE order)
 _FACE_FUNCTIONS = ((0, 1, 2), (1, 2, 0))      # (weight node, i, j) of L_a W_bc and L_b W_ca
+# element-local Nedelec indices (fem.elements3d order) of the face-local functions, per local face
+_OWNER_LOCAL = {1: np.asarray(_FACE_EDGE_TABLE, dtype=np.int64),
+                2: np.array([[2 * edge + slot for edge in edges for slot in (0, 1)] + [12 + 2 * face, 13 + 2 * face]
+                             for face, edges in enumerate(_FACE_EDGE_TABLE)], dtype=np.int64)}
 
 
 @dataclass(frozen=True, eq=False)
@@ -55,6 +65,7 @@ class FaceSet:
     normals: np.ndarray      # float64 (k, 3) unit normals pointing out of the owner element
     areas: np.ndarray        # float64 (k,) [m^2]
     gradients: np.ndarray    # float64 (k, 3, 3) surface gradients of lambda_a, lambda_b, lambda_c [1/m] (row = node)
+    curved: np.ndarray | None = None   # bool (k,): a face edge is curved (module header); None: every row flat
 
     def __len__(self) -> int:
         return int(self.faces.shape[0])
@@ -67,9 +78,73 @@ class FaceSet:
         """(points (k, q, 3) [m], weights (k, q) = rule weight x area [m^2]) of the face rule of `degree`
         (quadrature3d.triangle_face_rule, barycentrics in the ascending node order): the points where load / overlap
         field values are given."""
-        bary, rule_weights = triangle_face_rule(degree)
-        points = np.einsum('qi,kic->kqc', bary, self.mesh.points[self.nodes])
-        return points, self.areas[:, None] * rule_weights[None, :]
+        return _points_weights(self, slice(None), degree)
+
+    def curved_rows(self) -> np.ndarray:
+        """Sorted int64 rows of curved faces (empty on flat sets)."""
+        return np.zeros(0, dtype=np.int64) if self.curved is None else np.flatnonzero(self.curved)
+
+    def point_normals(self, degree) -> np.ndarray:
+        """(k, q, 3) unit normals at the rule points of `degree`, out of the owner (curved rows: of the P2 face)."""
+        return _point_normals(self, slice(None), degree)
+
+
+def _row_indices(faces, rows) -> np.ndarray:
+    """int64 row indices of a slice or index array."""
+    return np.arange(len(faces))[rows] if isinstance(rows, slice) else np.asarray(rows, dtype=np.int64)
+
+
+def _curved_subset(faces, rows) -> tuple:
+    """(positions within rows, FaceSet rows) of the curved rows among `rows` (empty without curved faces)."""
+    if faces.curved is None:
+        empty = np.zeros(0, dtype=np.int64)
+        return empty, empty
+    indices = _row_indices(faces, rows)
+    positions = np.flatnonzero(faces.curved[indices])
+    return positions, indices[positions]
+
+
+def _points_weights(faces, rows, degree) -> tuple:
+    """(points (m, q, 3), weights (m, q)) of FaceSet rows (slice or indices) at triangle_face_rule(degree): the chord
+    triangle, the P2 face on curved rows (weights x the area element)."""
+    bary, rule_weights = triangle_face_rule(degree)
+    points = np.einsum('qi,kic->kqc', bary, faces.mesh.points[faces.nodes[rows]])
+    weights = faces.areas[rows, None] * rule_weights[None, :]
+    positions, curved = _curved_subset(faces, rows)
+    if curved.size:
+        from .curved3d import p2_face_geometry
+        points[positions], length, _ = p2_face_geometry(faces.mesh, faces.nodes[curved], faces.edges[curved], bary)
+        weights[positions] = 0.5 * length * rule_weights[None, :]
+    return points, weights
+
+
+def _point_normals(faces, rows, degree) -> np.ndarray:
+    """(m, q, 3) unit normals of FaceSet rows at the rule points (chord normals; curved rows per point, oriented like
+    the chord normal)."""
+    bary, _ = triangle_face_rule(degree)
+    normals = np.repeat(faces.normals[rows][:, None, :], len(bary), axis=1)
+    positions, curved = _curved_subset(faces, rows)
+    if curved.size:
+        from .curved3d import p2_face_geometry
+        _, _, point = p2_face_geometry(faces.mesh, faces.nodes[curved], faces.edges[curved], bary)
+        side = np.sign(np.einsum('kqc,kc->kq', point, faces.normals[curved]))
+        normals[positions] = point * side[..., None]
+    return normals
+
+
+def _owner_traces(faces, rows, degree, rule_degree) -> np.ndarray:
+    """(m, q, n, 3) tangential traces of the face-local functions on curved FaceSet rows (indices) from the owner's P2
+    map at the rule points (module header)."""
+    from .curved3d import p2_geometry
+    bary, _ = triangle_face_rule(rule_degree)
+    local_faces = faces.local_faces[rows]
+    reference = np.einsum('qi,kic->kqc', bary, REFERENCE_VERTICES_3D[np.array(LOCAL_FACES)[local_faces]])
+    vectors, _ = nedelec_basis_3d(degree, reference)                          # (m, q, N, 3)
+    _, _, _, inverse = p2_geometry(faces.mesh, faces.elements[rows], reference)
+    physical = np.einsum('mqji,mqnj->mqni', inverse, vectors)                 # J^-T W_ref per point
+    physical = np.take_along_axis(physical, _OWNER_LOCAL[degree][local_faces][:, None, :, None], axis=2)
+    normals = _point_normals(faces, rows, rule_degree)
+    return physical - np.einsum('mqnc,mqc->mqn', physical, normals)[..., None] * normals[:, :, None, :]
 
 
 def face_set(mesh, faces, elements) -> FaceSet:
@@ -89,6 +164,8 @@ def face_set(mesh, faces, elements) -> FaceSet:
     if not (np.diff(nodes, axis=1) > 0).all():
         raise ValueError('face_set: face nodes are not ascending (the Nedelec traces assume fem.mesh3d ordering)')
     local_faces = np.argmax(mesh.element_faces[elements] == faces[:, None], axis=1).astype(np.int64)
+    edges = _face_edges(mesh, faces)
+    curved = mesh.curved_edges()[edges].any(axis=1) if mesh.edge_midpoints is not None else None
     corners = mesh.points[nodes]                                       # (k, 3 nodes, 3)
     normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])   # N, |N| = 2 area
     squared = np.einsum('kc,kc->k', normal, normal)
@@ -100,9 +177,9 @@ def face_set(mesh, faces, elements) -> FaceSet:
     opposite_edges = np.stack([corners[:, 2] - corners[:, 1], corners[:, 0] - corners[:, 2],
                                corners[:, 1] - corners[:, 0]], axis=1)   # s_a, s_b, s_c
     gradients = np.cross(normal[:, None, :], opposite_edges) / squared[:, None, None]
-    return FaceSet(mesh=mesh, faces=faces, nodes=nodes, edges=_face_edges(mesh, faces), elements=elements,
-                   local_faces=local_faces, normals=normal * (outward / length)[:, None], areas=0.5 * length,
-                   gradients=gradients)
+    return FaceSet(mesh=mesh, faces=faces, nodes=nodes, edges=edges, elements=elements, local_faces=local_faces,
+                   normals=normal * (outward / length)[:, None], areas=0.5 * length, gradients=gradients,
+                   curved=curved if curved is not None and curved.any() else None)
 
 
 def port_frame(axis) -> tuple:
@@ -255,7 +332,11 @@ def _pair_products(degree, rule_degree, summed) -> np.ndarray:
 def tangential_traces(faces, degree, rule_degree) -> np.ndarray:
     """(k, q, n, 3) physical tangential traces W_t of the face-local functions at triangle_face_rule(rule_degree)
     (callers chunk large sets)."""
-    return np.einsum('qnp,kpc->kqnc', _trace_coefficients(int(degree), int(rule_degree)), faces.gradients)
+    traces = np.einsum('qnp,kpc->kqnc', _trace_coefficients(int(degree), int(rule_degree)), faces.gradients)
+    rows = faces.curved_rows()
+    if rows.size:
+        traces[rows] = _owner_traces(faces, rows, int(degree), int(rule_degree))
+    return traces
 
 
 def trace_values(faces, dofs, coefficients, degree=None) -> np.ndarray:
@@ -267,7 +348,11 @@ def trace_values(faces, dofs, coefficients, degree=None) -> np.ndarray:
         raise ValueError(f'trace_values: {coefficients.shape} coefficients for {dofs.n_dofs} dofs')
     local = coefficients[face_local_dofs(faces, dofs)]                                   # (k, n)
     weights = np.einsum('qnp,kn->kqp', _trace_coefficients(dofs.order, rule_degree), local)
-    return np.einsum('kqp,kpc->kqc', weights, faces.gradients)
+    values = np.einsum('kqp,kpc->kqc', weights, faces.gradients)
+    rows = faces.curved_rows()
+    if rows.size:
+        values[rows] = np.einsum('kqnc,kn->kqc', _owner_traces(faces, rows, dofs.order, rule_degree), local[rows])
+    return values
 
 
 def _row_coefficient(coefficient, faces, rows, points) -> np.ndarray:
@@ -309,8 +394,9 @@ def tangential_mass_blocks(faces, dofs, coefficient=1.0, degree=None) -> np.ndar
         else:
             raise ValueError(f'face coefficient of shape {values.shape}: expected a number, ({len(faces)},) per face '
                              'row or a callable')
-        return _times(scale[:, None] * gram, _pair_products(dofs.order, rule_degree, True)).reshape(-1, n_local,
-                                                                                                   n_local)
+        blocks = _times(scale[:, None] * gram, _pair_products(dofs.order, rule_degree, True)).reshape(-1, n_local,
+                                                                                                     n_local)
+        return _curved_mass_rows(blocks, faces, dofs, coefficient, rule_degree)
     products = _pair_products(dofs.order, rule_degree, False)
     blocks = None
     for start in range(0, len(faces), FACE_CHUNK):
@@ -321,14 +407,28 @@ def tangential_mass_blocks(faces, dofs, coefficient=1.0, degree=None) -> np.ndar
         if blocks is None:
             blocks = np.empty((len(faces), chunk.shape[1]), dtype=chunk.dtype)
         blocks[rows] = chunk
-    return blocks.reshape(-1, n_local, n_local)
+    return _curved_mass_rows(blocks.reshape(-1, n_local, n_local), faces, dofs, coefficient, rule_degree)
+
+
+def _curved_mass_rows(blocks, faces, dofs, coefficient, rule_degree) -> np.ndarray:
+    """The blocks with the curved rows replaced by their point-by-point integrals (owner traces, P2 weights)."""
+    rows = faces.curved_rows()
+    if rows.size == 0:
+        return blocks
+    points, weights = _points_weights(faces, rows, rule_degree)
+    traces = _owner_traces(faces, rows, dofs.order, rule_degree)
+    scale = _row_coefficient(coefficient, faces, rows, points) * weights
+    curved_blocks = np.einsum('kqia,kqja,kq->kij', traces, traces, scale)
+    if np.iscomplexobj(curved_blocks) and not np.iscomplexobj(blocks):
+        blocks = blocks.astype(np.complex128)
+    blocks[rows] = curved_blocks
+    return blocks
 
 
 def _rule_rows(faces, rows, rule_degree) -> tuple:
-    """(points (m, q, 3), weights (m, q)) of FaceSet rows (slice) at triangle_face_rule(rule_degree)."""
-    bary, rule_weights = triangle_face_rule(rule_degree)
-    points = np.einsum('qi,kic->kqc', bary, faces.mesh.points[faces.nodes[rows]])
-    return points, faces.areas[rows, None] * rule_weights[None, :]
+    """(points (m, q, 3), weights (m, q)) of FaceSet rows (slice) at triangle_face_rule(rule_degree) (curved rows on
+    the P2 face)."""
+    return _points_weights(faces, rows, rule_degree)
 
 
 def assemble_tangential_mass(faces, dofs, coefficient=1.0, degree=None):
@@ -355,12 +455,13 @@ def _field_rows(field, faces, rows, points, n_points) -> np.ndarray:
     return values
 
 
-def _integrand_field(values, faces, rows, kind) -> np.ndarray:
-    """The field the trace W_t is dotted with: g ('tangential') or g x n ('cross': (n x W) . g = W . (g x n))."""
+def _integrand_field(values, faces, rows, kind, rule_degree) -> np.ndarray:
+    """The field the trace W_t is dotted with: g ('tangential') or g x n ('cross': (n x W) . g = W . (g x n), n per
+    point on curved rows)."""
     if kind == 'tangential':
         return values
     if kind == 'cross':
-        return np.cross(values, faces.normals[rows, None, :])
+        return np.cross(values, _point_normals(faces, rows, rule_degree))
     raise ValueError(f'trace kind must be one of {TRACE_KINDS}, got {kind!r}')
 
 
@@ -376,9 +477,14 @@ def assemble_tangential_load(faces, dofs, field, degree=None, kind='tangential')
     for start in range(0, len(faces), FACE_CHUNK):
         rows = slice(start, start + FACE_CHUNK)
         points, weights = _rule_rows(faces, rows, rule_degree)
-        values = _integrand_field(_field_rows(field, faces, rows, points, len(phi)), faces, rows, kind)
+        values = _integrand_field(_field_rows(field, faces, rows, points, len(phi)), faces, rows, kind, rule_degree)
         along = np.einsum('kpc,kqc->kqp', faces.gradients[rows], values)            # g_p . g
         chunk = np.einsum('qnp,kqp,kq->kn', phi, along, weights)
+        positions, curved = _curved_subset(faces, rows)
+        if curved.size:   # owner traces on the curved rows
+            chunk = chunk.astype(np.result_type(chunk, values))
+            chunk[positions] = np.einsum('kqnc,kqc,kq->kn', _owner_traces(faces, curved, dofs.order, rule_degree),
+                                         values[positions], weights[positions])
         if result is None or (np.iscomplexobj(chunk) and not np.iscomplexobj(result)):
             result = (np.zeros(dofs.n_dofs, dtype=chunk.dtype) if result is None
                       else result.astype(np.complex128))
@@ -396,7 +502,7 @@ def face_overlap(faces, dofs, coefficients, field, degree=None, kind='tangential
     rows = slice(0, len(faces))
     values = _field_rows(field, faces, rows, points, points.shape[1])
     if kind == 'cross':
-        traces = np.cross(faces.normals[:, None, :], traces)
+        traces = np.cross(faces.point_normals(rule_degree), traces)
     elif kind != 'tangential':
         raise ValueError(f'trace kind must be one of {TRACE_KINDS}, got {kind!r}')
     return complex(np.einsum('kqc,kqc,kq->', traces, values, weights))
@@ -499,6 +605,9 @@ def port_face_mesh(mesh, axis, position, bounds=None, inside=None, active=None) 
     span clipped to the face, pml_faces bits on triangles whose centroid lies outside it, region from the owner),
     the node / edge maps and the swapped flags."""
     faces = plane_faces(mesh, axis, position, bounds, inside, active)
+    if faces.curved is not None:
+        raise ValueError(f'port_face_mesh: {int(faces.curved.sum())} port faces are curved (an edge on a curved '
+                         'surface); a port face must be flat')
     u, v = port_frame(axis)
     nodes = np.unique(faces.nodes)
     triangles = np.searchsorted(nodes, faces.nodes)                      # ascending local ids (a, b, c)

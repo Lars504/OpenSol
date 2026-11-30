@@ -25,11 +25,11 @@ import numpy as np
 
 from ...core.constants import C0, ETA0, MU0
 from ...core.mirror import MIRROR_SIGNS, image_sign
-from ...fem.elements3d import (LOCAL_FACES, REFERENCE_VERTICES_3D, nedelec_basis_3d, piola_curls_3d,
-                               piola_vectors_3d, tetrahedron_geometry)
+from ...fem.elements3d import LOCAL_FACES, REFERENCE_VERTICES_3D
 from ...fem.mesh3d import OUTER_FACES_3D, window_faces
 from ...fem.nedelec_faces3d import region_faces
 from ...fem.quadrature3d import triangle_face_rule
+from ...fem.sampling3d import nedelec_at_reference
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven3d import SOURCES_COLUMN
 from .fem_driven_terms3d import DrivenMonitor3D
@@ -159,26 +159,24 @@ def far_field_surface(fem) -> tuple:
 
 def surface_fields(fem, faces, coefficients, omega, degree=SURFACE_RULE_DEGREE) -> tuple:
     """(points (p, 3), normals (p, 3), weights (p,), E (p, 3), H (p, 3)) at the face rule points of a FaceSet from the
-    owner elements' Nedelec field (coefficients (n_dofs,)): H = j curl E / (omega mu0 mu_r)."""
-    dofs, mesh = fem.dofs, fem.mesh
+    owner elements' Nedelec field (coefficients (n_dofs,)): H = j curl E / (omega mu0 mu_r); curved owners and faces
+    through their P2 maps (sampling3d.nedelec_at_reference, FaceSet rule points / point normals)."""
+    dofs = fem.dofs
     _, inverse_mu, _ = fem.element_materials(omega)
     bary, _ = triangle_face_rule(degree)
     points, weights = faces.rule_points(degree)
+    normals = faces.point_normals(degree)
     local_corners = REFERENCE_VERTICES_3D[np.array(LOCAL_FACES)[faces.local_faces]]   # (k, 3, 3)
     e_field = np.empty(points.shape, dtype=np.complex128)
     h_field = np.empty_like(e_field)
-    coefficients = np.asarray(coefficients)
     for start in range(0, len(faces), FACE_CHUNK):
         rows = slice(start, start + FACE_CHUNK)
-        elements = faces.elements[rows]
-        reference = np.einsum('qi,kic->kqc', bary, local_corners[rows])
-        vectors, curls = nedelec_basis_3d(dofs.order, reference)                     # (m, q, n, 3)
-        geometry = tetrahedron_geometry(mesh, elements)
-        local = coefficients[dofs.element_dofs[elements]]
-        e_field[rows] = np.einsum('mqni,mn->mqi', piola_vectors_3d(vectors, geometry), local)
-        curl = np.einsum('mqni,mn->mqi', piola_curls_3d(curls, geometry), local)
-        h_field[rows] = 1j * curl * np.asarray(inverse_mu)[elements][:, None, None] / (float(omega) * MU0)
-    normals = np.broadcast_to(faces.normals[:, None, :], points.shape)
+        elements = np.repeat(faces.elements[rows], len(bary))
+        reference = np.einsum('qi,kic->kqc', bary, local_corners[rows]).reshape(-1, 3)
+        values, curl = nedelec_at_reference(dofs, coefficients, elements, reference)
+        e_field[rows] = values.reshape(-1, len(bary), 3)
+        h_field[rows] = (1j * curl * np.asarray(inverse_mu)[elements][:, None] / (float(omega) * MU0)).reshape(
+            -1, len(bary), 3)
     return (points.reshape(-1, 3), normals.reshape(-1, 3), weights.reshape(-1), e_field.reshape(-1, 3),
             h_field.reshape(-1, 3))
 

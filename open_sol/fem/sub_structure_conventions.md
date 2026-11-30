@@ -209,6 +209,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   (degree 2: L_lo W, L_hi W per edge, then L_a W_bc, L_b W_ca = 3D face slots 0, 1). The owner element decides only the
   normal side and the materials; traces are owner-independent (fem_nedelec_faces3d_terms compares them with the volume
   basis in both neighbours). A mesh path that stops sorting nodes breaks this silently in the volume too.
+- Curved faces (FaceSet.curved, fem.curved3d): rule points / weights / `point_normals` follow the P2 face and traces
+  come from the owner's P2 map; `normals` stays the chord normal (side reference only). Integrals with a normal
+  inside (agent code: impedance, cross loads) take `point_normals(degree)`, never `normals[:, None]`.
 - Port face map (`PortFace`): 2D nodes keep the ascending 3D node order (2D edge dofs = 3D edge dofs, sign +1) and a
   triangle is stored (a, b, c) when CCW in (u, v), else (b, a, c): then the 2D interior dofs map to the 3D face dofs as
   a signed permutation (swapped: 2D slot 0 -> -F1, slot 1 -> -F0). Never rotate / re-order `PortFace.mesh` triangles
@@ -227,6 +230,24 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   face's dofs belong to its owner element): add it to K - k0^2 M with `pattern_sum`, never `+`.
 - `plane_faces` refuses a rectangle whose outline cuts faces (port outlines must be meshed) and an interior plane
   without `inside`; `active` masks elements out as owners (PEC / excluded regions).
+
+## Curved tetrahedra (`curved3d.py`; P2 isoparametric geometry of the Nedelec path)
+- A mesh is curved when `TetrahedronMesh.edge_midpoints` is set and some midpoint leaves its chord
+  (`curved_edges` / `curved_elements`, CHORD_RTOL); `curved_mesh` snaps only edges whose two nodes lie on one analytic
+  surface (spheres, cylinder mantles of the gmsh Solids) and returns the mesh itself when nothing moves, so straight
+  meshes keep `edge_midpoints` None and every fast path. A copy that changes nodes or edges must drop or rebuild the
+  midpoints (build_tetrahedron_mesh does not carry them; `replace` does: never `replace` points on a curved mesh).
+  The digest includes the midpoints.
+- Who honours it: `assembly3d.nedelec_blocks_3d` (split once per call, curved part point by point at the degree +
+  CURVED_EXTRA_DEGREE; `curved_nedelec_blocks` is the curved path, equal to the affine one on chord midpoints),
+  `sampling3d.evaluate_nedelec_3d` / `nedelec_at_reference` (affine locate, Newton to P2 coordinates),
+  `nedelec_faces3d` (curved rows: P2 face points / weights / point normals, owner traces) and the em3d far field.
+  Everything else (Lagrange assembly and sampling, `rule_values_3d`, error indicators, dissection counts, renderers'
+  point location) stays affine on a curved mesh: a new Nedelec-path consumer of element geometry must branch on
+  `mesh.edge_midpoints is not None` once per call (never per element) and use curved3d's maps.
+- Port faces must be flat (`port_face_mesh` refuses curved rows: the 2D mode mesh is straight, so a curved edge on a
+  port plane, e.g. a coax rim, breaks the exact dof map; open). Validity: `check_curved_elements` refuses folding
+  elements at build.
 
 ## Scalar diffusion on tetrahedra (`diffusion3d.py`)
 - FEMDiffusionSystem3D / FEMDiffusionPhysicsBase3D mirror the 2D classes through `diffusion.FEMDiffusionSystemCommon`
