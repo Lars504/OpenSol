@@ -1296,7 +1296,9 @@ _RESULTS_NOTES = (
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, log, is_live; summary() -> dict; '
         'field_names(), result_names(); convergence() -> copy of the mesh refinement report of a '
-        'StudySpec.adaptation run (KeyError without one); save(path, save_arrays=True); close(copy_to_host=True); '
+        'StudySpec.adaptation run (KeyError without one); network(physics, feature) -> {frequency [Hz], s, z [ohm], y '
+        '[S] (f, n, n) complex, references [ohm], labels} of an em_fdfd_3d touchstone feature (viz.network_figures '
+        's_parameter_figure / smith_chart_figure draw it); save(path, save_arrays=True); close(copy_to_host=True); '
         'Results.load(path).',
         'Results.field(name, physics=None, plane=None, unfold=False, native=False) -> FieldData: values float32 '
         '(nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, axes. '
