@@ -20,6 +20,8 @@ terms (fem_driven3d, one factor per frequency). Scripts use it directly; em_fdfd
 # extrudes the window-edge materials). PML share: the per-row energy of W = int W . |Re eps| W (no stretch), window
 # rows = dofs whose entity centre lies in the closed window. Equilibration of a cuDSS / MUMPS / PARDISO factor:
 # (|diag K| + k_t^2 |diag M|)^-1/2 (cudss_factor header). Rule degree 2 x degree, + 2 in PML elements (varying Lambda).
+# Eigen solves add the passive boundary terms (surface impedances: n_excitations 0) frozen at the target omega to K
+# (_with_passive_terms; complex B makes the resonances lossy: Q from Im omega); ports stay driven-only.
 # Driven solves (fem_driven3d header) assemble the same K, M at the solve's omega (no energy matrix / window rows) and
 # keep that system per omega beside the eigen one; omega (the wavelength setting) stays the eigen target. The shown
 # field (renderers, fields_at) is the selected resonance or one column of the last driven solve, H taken at its own
@@ -361,6 +363,7 @@ class FEMPhysics3D:
                                   for matrix in (curl, mass, energy))
         operator = equilibration = in_window = None
         if eigen:
+            curl = self._with_passive_terms(curl, omega, free, prolongation)
             target_squared = (omega / C0) ** 2
             operator = _shifted_operator(mass, curl, target_squared)   # every entry kept: cuDSS plan reuse
             equilibration = 1.0 / np.sqrt(np.abs(curl.diagonal()) + target_squared * np.abs(mass.diagonal()))
@@ -370,6 +373,21 @@ class FEMPhysics3D:
         return FEMSystem3D(omega=float(omega), free=free, operator=operator, curl=curl, mass=mass, energy=energy,
                            in_window=in_window, equilibration=equilibration, prolongation=prolongation,
                            symmetric=self.bloch is None or not self.bloch.complex_phase)
+
+    def _with_passive_terms(self, curl, omega, free, prolongation):
+        """K of the eigen system plus the passive boundary terms (n_excitations 0: surface impedances) frozen at the
+        target omega (their B(omega_t) restricted like K; ports are left out: they are driven-only), every entry kept."""
+        from .fem_driven3d import restrict_matrix
+        from ...fem.assembly import pattern_sum
+        frozen = []
+        for term in self.boundary_terms:
+            if int(term.n_excitations) != 0:
+                continue
+            term.prepare(self, omega)
+            matrix = term.matrix(omega)
+            if matrix is not None:
+                frozen.append(restrict_matrix(matrix.tocsr().astype(np.complex128), free, prolongation))
+        return curl if not frozen else pattern_sum([curl.astype(np.complex128)] + frozen)
 
     # ---- eigenfrequency study ----
     def solve_eigenfrequencies(self, n_resonances):
