@@ -34,6 +34,13 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # field), inverted tree) = size + slope x |distance to the region's surface| (CSG min / max of the primitives' analytic
 # distances: exact for one primitive, a bound near inner faces of a composite); SizedRegion.surface_sizes is the twin.
 # gmsh's Cylinder field is VIn where |(X - centre) . axis| < |axis|^2: its axis vector is the half length (_size_field).
+# Size points: up to SIZE_VIEW_MIN_POINTS each is a Ball field of radius 0 (size + ramp, as a sized solid); more (the
+# adaptive refinement levels: one per node of the marked elements) become ONE background view instead, since gmsh
+# evaluates a Min of N fields at every size query (O(N) per query, minutes at ~1e4 points): the size function
+# min(h_max, min_i size_i + slope_i x distance_i) (the Balls' own ramp) sampled at the Delaunay tetrahedra (scipy, QJ)
+# of the points plus a lattice of spacing h_max over the box, written into the .geo as an inline 'View' of SS
+# elements and read by a PostView field (ViewIndex 0: the only view; linear inside its tetrahedra). The .geo text
+# stays the whole input (one file, the caches key on it); meshing.size_point_function stays the numpy twin.
 # Disk cache (D4): the raw `read_msh_tetrahedra` arrays (normalised coordinates, before clipping / snapping) are kept as
 # .npz per sha256 of (format, gmsh path / size / mtime, .geo text) in OPEN_SOL_MESH_CACHE ('' = off), unset = the
 # user's cache folder (default_mesh_cache_folder, at most MESH_CACHE_MAX_BYTES); off inside the self-tests
@@ -92,6 +99,7 @@ MESH_CACHE_ENVIRONMENT = 'OPEN_SOL_MESH_CACHE'   # folder of the on-disk gmsh ca
 MESH_CACHE_MAX_BYTES = 2 * 1024 ** 3              # oldest cache files (by mtime) removed above this total
 _MESH_CACHE_FORMAT = 1    # bump when the cached arrays change meaning
 _MESH_CACHE_PREFIX = 'gmsh3d_'
+SIZE_VIEW_MIN_POINTS = 64   # more active size points than this: one PostView background field instead of Balls
 CAD_EXTENSIONS = ('.step', '.stp', '.iges', '.igs', '.brep', '.brp')   # CadImport files gmsh's OpenCASCADE reads
 CAD_COPY_SHIFT = 100.0    # box sides (normalised x) between the classifier copies of the CAD volumes (_cad_rows)
 CAD_SAMPLES = 24          # largest tetrahedra per gmsh fragment tested against each CAD volume (_cad_membership)
@@ -988,16 +996,23 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
             fields.append([f'Field[{size_number + 2}] = Max;',
                            f'Field[{size_number + 2}].FieldsList = {{{size_number}, {size_number + 1}}};'])
             helpers.update((size_number, size_number + 1))
-    for x, y, z, size in np.asarray(size_points if size_points is not None else (), dtype=np.float64).reshape(-1, 4):
-        if 0.0 < size < h_max:   # h + (growth - 1) x distance up to h_max: Ball of radius 0 ramping over Thickness
-            ramp = transition if growth is None else (h_max - size) / (float(growth) - 1.0)
-            centre = unit((x, y, z))
-            number = len(fields) + 1
-            fields.append([f'Field[{number}] = Ball;', f'Field[{number}].Radius = 0;',
-                           f'Field[{number}].Thickness = {_numbers(ramp / scale)};',
-                           *(f'Field[{number}].{axis}Center = {_numbers(centre[k])};' for k, axis in enumerate('XYZ')),
-                           f'Field[{number}].VIn = {_numbers(size / scale)};',
-                           f'Field[{number}].VOut = {_numbers(h_max / scale)};'])
+    active_points = np.asarray(size_points if size_points is not None else (), dtype=np.float64).reshape(-1, 4)
+    active_points = active_points[(active_points[:, 3] > 0.0) & (active_points[:, 3] < h_max)]
+    if len(active_points) > SIZE_VIEW_MIN_POINTS:   # module header "Size points": one view, not N Balls
+        rows += _size_view_rows(active_points, bounds, unit, scale, h_max, growth, transition)
+        number = len(fields) + 1
+        fields.append([f'Field[{number}] = PostView;', f'Field[{number}].ViewIndex = 0;'])
+        active_points = active_points[:0]
+    for x, y, z, size in active_points:
+        # h + (growth - 1) x distance up to h_max: Ball of radius 0 ramping over Thickness
+        ramp = transition if growth is None else (h_max - size) / (float(growth) - 1.0)
+        centre = unit((x, y, z))
+        number = len(fields) + 1
+        fields.append([f'Field[{number}] = Ball;', f'Field[{number}].Radius = 0;',
+                       f'Field[{number}].Thickness = {_numbers(ramp / scale)};',
+                       *(f'Field[{number}].{axis}Center = {_numbers(centre[k])};' for k, axis in enumerate('XYZ')),
+                       f'Field[{number}].VIn = {_numbers(size / scale)};',
+                       f'Field[{number}].VOut = {_numbers(h_max / scale)};'])
     for sized_region in sized_regions:   # the root goes into the Min list, its inner fields are helpers
         if 0.0 < sized_region.size < h_max:
             slope = (h_max - sized_region.size) / transition if growth is None else float(growth) - 1.0
@@ -1027,6 +1042,47 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
     for axis in periodic_axes:
         rows += _periodic_rows('xyz'.index(axis), outer_low, outer_high)
     return '\n'.join(rows) + '\n'
+
+
+def point_size_function(size_points, h_max, growth, transition):
+    """Element size [m] at points (..., 3) of size points (n, 4) [x, y, z, h] as the Ball fields give it: min(h_max,
+    min_i h_i + slope_i d_i), slope (growth - 1), else (h_max - h_i) / transition (one KD-tree per distinct size)."""
+    from scipy.spatial import cKDTree
+    size_points = np.asarray(size_points, dtype=np.float64).reshape(-1, 4)
+    groups = []
+    for size in np.unique(size_points[:, 3]):
+        slope = (float(growth) - 1.0) if growth is not None else (h_max - size) / transition
+        groups.append((float(size), slope, cKDTree(size_points[size_points[:, 3] == size, :3])))
+
+    def sizes(points):
+        points = np.asarray(points, dtype=np.float64)
+        flat = points.reshape(-1, 3)
+        result = np.full(len(flat), float(h_max))
+        for size, slope, tree in groups:
+            distance, _ = tree.query(flat)
+            np.minimum(result, size + slope * distance, out=result)
+        return result.reshape(points.shape[:-1])
+    return sizes
+
+
+def _size_view_rows(size_points, bounds, unit, scale, h_max, growth, transition) -> list:
+    """.geo rows of the inline background view of many size points (module header "Size points"): SS tetrahedra of
+    the Delaunay of the points and an h_max lattice over bounds, nodal values of point_size_function (normalised
+    coordinates and sizes)."""
+    from scipy.spatial import Delaunay
+    low, high = np.asarray(bounds[:3], dtype=np.float64), np.asarray(bounds[3:], dtype=np.float64)
+    axes = [np.linspace(low[k], high[k], max(int(np.ceil((high[k] - low[k]) / h_max)), 1) + 1) for k in range(3)]
+    lattice = np.stack(np.meshgrid(*axes, indexing='ij'), axis=-1).reshape(-1, 3)
+    nodes = np.concatenate([lattice, np.clip(size_points[:, :3], low, high)])
+    values = point_size_function(size_points, h_max, growth, transition)(nodes) / scale
+    tets = Delaunay(nodes, qhull_options='QJ').simplices
+    unit_nodes = unit(nodes)
+    rows = ['View "open_sol_sizes" {']
+    for tet in tets:
+        coordinates = _numbers(*unit_nodes[tet].ravel())
+        rows.append(f'SS({coordinates}){{{_numbers(*values[tet])}}};')
+    rows.append('};')
+    return rows
 
 
 def _periodic_rows(axis, low, high) -> list:

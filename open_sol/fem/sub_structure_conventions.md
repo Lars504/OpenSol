@@ -37,7 +37,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 ## gmsh (optional)
 - An external process (never imported, linked or vendored): rules in the `gmsh_io` / `gmsh3d` headers (pinned output
   options against user option files, exit 0 after an error, MathEval length). Numbers into .geo / .pos only via
-  `gmsh_io.geo_number`. 3D size fields and their estimate twins: model sub file "Tetrahedron meshes".
+  `gmsh_io.geo_number`. 3D size fields and their estimate twins: model sub file "Tetrahedron meshes". Many size
+  points (> `gmsh3d.SIZE_VIEW_MIN_POINTS`, the 3D adaptive levels) go in as one inline background view (PostView
+  field) sampled from `gmsh3d.point_size_function`, never as one Ball field each (a Min of N fields costs O(N) per
+  size query); a new user of size points keeps the Ball ramp semantics both share.
 
 ## Elements and geometry
 - Local numbering and bases: `elements.py` header and `nedelec_basis` (it applies the edge signs itself: dof maps carry
