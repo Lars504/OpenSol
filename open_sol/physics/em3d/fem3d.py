@@ -367,8 +367,9 @@ class FEMPhysics3D:
             curl, mass, energy = (None if matrix is None else (adjoint @ matrix @ prolongation).tocsr()
                                   for matrix in (curl, mass, energy))
         operator = equilibration = in_window = None
+        symmetric = self.bloch is None or not self.bloch.complex_phase
         if eigen:
-            curl = self._with_passive_terms(curl, omega, free, prolongation)
+            curl, symmetric = self._with_passive_terms(curl, omega, free, prolongation, symmetric)
             target_squared = (omega / C0) ** 2
             operator = _shifted_operator(mass, curl, target_squared)   # every entry kept: cuDSS plan reuse
             equilibration = 1.0 / np.sqrt(np.abs(curl.diagonal()) + target_squared * np.abs(mass.diagonal()))
@@ -377,22 +378,27 @@ class FEMPhysics3D:
         self._counters['assembly_seconds'] += time.perf_counter() - started
         return FEMSystem3D(omega=float(omega), free=free, operator=operator, curl=curl, mass=mass, energy=energy,
                            in_window=in_window, equilibration=equilibration, prolongation=prolongation,
-                           symmetric=self.bloch is None or not self.bloch.complex_phase)
+                           symmetric=symmetric)
 
-    def _with_passive_terms(self, curl, omega, free, prolongation):
-        """K of the eigen system plus the passive boundary terms (n_excitations 0: surface impedances) frozen at the
-        target omega (their B(omega_t) restricted like K; ports are left out: they are driven-only), every entry kept."""
-        from .fem_driven3d import restrict_matrix
+    def _with_passive_terms(self, curl, omega, free, prolongation, symmetric):
+        """(K of the eigen system plus the passive boundary terms (n_excitations 0: surface impedances) frozen at the
+        target omega, symmetric and every such term's flag): their B(omega_t) restricted like K, every entry kept;
+        ports are left out (driven-only). ValueError for a passive term with low_rank (the eigen path has no border)."""
+        from .fem_driven3d import _term_matrix, restrict_matrix
         from ...fem.assembly import pattern_sum
         frozen = []
         for term in self.boundary_terms:
             if int(term.n_excitations) != 0:
                 continue
             term.prepare(self, omega)
-            matrix = term.matrix(omega)
+            if term.low_rank(omega) is not None:
+                raise ValueError(f"boundary term '{term.label}': a passive low-rank term cannot enter the "
+                                 'eigenfrequency system (no border there); give it a sparse matrix()')
+            matrix = _term_matrix(term, omega, self.dofs.n_dofs)
             if matrix is not None:
-                frozen.append(restrict_matrix(matrix.tocsr().astype(np.complex128), free, prolongation))
-        return curl if not frozen else pattern_sum([curl.astype(np.complex128)] + frozen)
+                frozen.append(restrict_matrix(matrix, free, prolongation))
+                symmetric = symmetric and bool(term.symmetric)
+        return (curl if not frozen else pattern_sum([curl.astype(np.complex128)] + frozen)), symmetric
 
     # ---- eigenfrequency study ----
     def solve_eigenfrequencies(self, n_resonances):
@@ -589,7 +595,10 @@ class FEMPhysics3D:
 
     def _krylov_preconditioner(self, operator, symmetric, row_scale, omega):
         """solvers.nedelec_krylov KrylovSolve of the free-dof operator: the degree-1 prolongation on the free dofs
-        (an edge is free with both its slots); ValueError on Bloch faces (P^H A P free numbering: not built)."""
+        (an edge is free with both its slots); the r border unknowns of low-rank terms (fem_driven3d header: the
+        operator then has n_free + r rows) stay in the coarse space as identity columns, so the coarse operator is the
+        bordered degree-1 system. ValueError on Bloch faces (P^H A P free numbering: not built)."""
+        import scipy.sparse
         system = self.driven_system(omega)
         if system.prolongation is not None:
             raise ValueError('the nedelec_krylov linear solver does not support periodic (Bloch) faces; use a '
@@ -599,6 +608,12 @@ class FEMPhysics3D:
         free = system.free
         edges = free[(free < 2 * self.mesh.n_edges) & (free % 2 == 0)] // 2
         prolongation = self._hierarchy[free][:, edges]
+        border = operator.shape[0] - len(free)
+        if border < 0:
+            raise ValueError(f'nedelec_krylov: operator of {operator.shape[0]} rows for {len(free)} free dofs')
+        if border:
+            prolongation = scipy.sparse.block_diag(
+                [prolongation, scipy.sparse.identity(border, dtype=prolongation.dtype)], format='csr')
         return self.linear_solver.prepare(operator, row_scale, prolongation, symmetric)
 
     @property

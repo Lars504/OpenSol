@@ -303,7 +303,9 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
   `prepare(operator, row_scale, prolongation, symmetric)` per frequency; the runtime never sees a mesh (contract: runtimes
   import only solvers and core). The returned KrylovSolve is a factor stand-in (solve_host / solve_host_block,
   host_bytes = the coarse factor's), so fem_driven3d and the reduced sweep need no branch; fem3d branches once in its
-  factorize closure (Bloch refused: the P^H A P numbering has no edge structure; linear elements refused).
+  factorize closure (Bloch refused: the P^H A P numbering has no edge structure; linear elements refused). A bordered
+  operator (low-rank port terms: n_free + r rows) gets the r border unknowns as identity columns of the prolongation,
+  so the coarse operator is the bordered degree-1 system and the border stays exact on the coarse level.
 - The coarse factor is a private SparseDirectSolver of coarse_back_end ('auto': cudss on the gpu with nvmath, else
   scipy_splu, with the B1b SuperLU fallback); cuDSS / host direct factors are kept and refactorised in place (one
   pattern per mesh: P^T A P of a fixed-pattern A). release() frees it (FEMPhysics3D.release).
