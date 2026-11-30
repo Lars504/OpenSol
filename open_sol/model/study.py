@@ -2061,7 +2061,7 @@ _FREQUENCY_DOMAIN_PARAMS = (
           choice_labels=(('direct', 'Direct (one solve per wavelength)'), ('reduced', 'Reduced basis')),
           help="'direct': one assembly, factorisation and solve per wavelength and FDFD physics. 'reduced' "
                '(em_fdfd_ez / em_fdfd_hz on tensor meshes, em_fdfd_3d on tetrahedra: there every right-hand side of a '
-               'wavelength, sources and port excitations, must pass, and the band edges are solved exactly first; '
+               'wavelength, sources and port excitations, must pass; '
                'solvers.reduced_basis): each wavelength is assembled (ports included), then '
                'solved by the minimal residual over the span of earlier exact solutions, accepted only when its '
                'relative residual ||b - A x|| / ||b|| is <= rom_tolerance, else solved exactly (one factorisation) '

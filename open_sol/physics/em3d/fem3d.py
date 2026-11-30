@@ -241,7 +241,6 @@ class FEMPhysics3D:
         self._kept_factor = KeptFactor()   # cuDSS / MUMPS / PARDISO factor of the last driven solve (plan reuse)
         self._reduced_settings = None   # (tolerance, max_basis) while a reduced sweep runs (start_reduced)
         self._reduced = None            # its solvers.reduced_basis.ResidualReducedBasis (built at the first solve)
-        self._reduced_seeds = ()        # omegas solved exactly before the first sweep point (plan_reduced)
         self._locator = None
         self._field_cache = {}          # (id(elements), id(reference)) -> (elements, reference, read-only fields)
         self._field_cache_points = 0
@@ -494,10 +493,6 @@ class FEMPhysics3D:
                 self._reduced = ResidualReducedBasis(len(self.driven_system(omega).free), np, tolerance, max_basis,
                                                      label='em_fdfd_3d reduced sweep')
             reduced = self._reduced
-            seeds, self._reduced_seeds = self._reduced_seeds, ()
-            for seed in seeds:   # band-edge snapshots first: the sweep then interpolates (exact solves, not shown)
-                if seed != float(omega):
-                    solve_driven_3d(self, seed, factorize, reduced)
         solve = solve_driven_3d(self, omega, factorize, reduced)
         solve.info.update(warnings=tuple(warnings), back_end=self.linear_solver.back_end)
         self.driven = solve
@@ -509,23 +504,17 @@ class FEMPhysics3D:
         """Reduced frequency sweep (solvers.reduced_basis, fem_driven3d header): from now on every solve_driven first
         tries the minimal-residual solution of all its columns over the earlier exact solutions, accepted only when
         every column's true relative residual ||b - S x|| / ||b|| is <= tolerance (S(omega) assembled exactly, ports'
-        matrices included), else factorises and adds the exact columns. Materials must stay fixed over the sweep."""
+        matrices included), else factorises and adds the exact columns. Materials must stay fixed over the sweep. The
+        solves stay in sweep order (no out-of-order snapshots: wave ports track their modes and phases from the
+        previous frequency, so a different path would change the S phases)."""
         ResidualReducedBasis(1, np, tolerance, max_basis)   # checks the settings now (ValueError)
         self._reduced_settings = (float(tolerance), int(max_basis))
         self._reduced = None
-        self._reduced_seeds = ()
-
-    def plan_reduced(self, omegas):
-        """Sweep frequencies [rad/s] known before the loop: with >= 3 of them the lowest and highest are solved exactly
-        at the first solve_driven (band-edge snapshots); () or no reduced sweep: nothing."""
-        omegas = sorted(float(omega) for omega in omegas)
-        self._reduced_seeds = ((omegas[0], omegas[-1]) if self._reduced_settings is not None and len(omegas) >= 3
-                               else ())
 
     def finish_reduced(self) -> dict:
         """End the reduced sweep: its record (ResidualReducedBasis.record), basis freed; {} when none ran."""
         sweep, self._reduced = self._reduced, None
-        self._reduced_settings, self._reduced_seeds = None, ()
+        self._reduced_settings = None
         if sweep is None:
             return {}
         record = sweep.record()

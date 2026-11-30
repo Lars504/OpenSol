@@ -117,12 +117,13 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   factor is kept in `FEMPhysics3D._kept_factor` and refactorised in place at the next frequency (`release()` frees
   it); all columns go through one `solve_host_block` (solvers sub file "sparse_direct"). The driven system is
   assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target.
-- Reduced sweep (frequency_domain sweep_method 'reduced'; `FEMPhysics3D.start_reduced` / `plan_reduced` /
-  `finish_reduced`): S(omega) is assembled exactly at every wavelength (ports prepared and `matrix(omega)` called per
-  frequency: their modes change), then all columns are tried on the residual-checked basis (solvers sub file
-  "reduced_basis"); a miss factorises and adds every column. With >= 3 wavelengths the band edges are solved exactly
-  before the first point (not shown, counted as exact solves). The basis lives on the free numbering: a change of the
-  free dofs mid-sweep raises (fixed materials: the study refuses couplings that read the harmonic field).
+- Reduced sweep (frequency_domain sweep_method 'reduced'; `FEMPhysics3D.start_reduced` / `finish_reduced`): S(omega)
+  is assembled exactly at every wavelength (ports prepared and `matrix(omega)` called per frequency: their modes
+  change), then all columns are tried on the residual-checked basis (solvers sub file "reduced_basis"); a miss
+  factorises and adds every column. Strictly in sweep order: wave ports track mode order and phase from the previous
+  frequency, so out-of-order snapshots (band-edge seeds) would change the S phases (tried, dropped). The basis lives on
+  the free numbering: a change of the free dofs mid-sweep raises (fixed materials: the study refuses couplings that
+  read the harmonic field).
 - The Yee em_fdfd_3d stays eigen-only: validation refuses frequency_domain on a tensor mesh, so FDFDPhysics3D needs no
   HarmonicSolver hook. Not built: an affine / pencil split of S(omega) (window K and M are affine in eps(omega) but the
   PML shell and port blocks are not; the reduced sweep reassembles instead), field probes / flux of the driven field,

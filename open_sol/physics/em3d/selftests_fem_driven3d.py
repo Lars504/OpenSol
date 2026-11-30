@@ -157,7 +157,7 @@ _SWEEP_S_RTOL = 1e-6              # max |S_reduced - S_direct| / max |S_direct| 
 
 def _check_reduced_sweep(_):
     """Lossy box with the probe term and a dipole source swept over 9 wavelengths: direct (one factor each) vs the
-    reduced sweep (band-edge seeds, residual-checked basis): S and source powers agree, and some points are reduced."""
+    reduced sweep (residual-checked basis, sweep order): S and source powers agree, and some points are reduced."""
     from .fem_driven3d import PointDipole3D
 
     faces = {'x_lo': 'pec', 'y_lo': 'pec', 'z_lo': 'pec', 'x_hi': 'cpml', 'y_hi': 'cpml', 'z_hi': 'cpml'}
@@ -170,7 +170,6 @@ def _check_reduced_sweep(_):
         physics.add_source(PointDipole3D(*probes[1], 1.0, label='dipole'))
         if method == 'reduced':
             physics.start_reduced(_SWEEP_TOLERANCE, _SWEEP_MAX_BASIS)
-            physics.plan_reduced(omegas)
         solves = [physics.solve_driven(omega) for omega in omegas]
         record = physics.finish_reduced() if method == 'reduced' else {}
         runs[method] = (np.stack([solve.scattering.s for solve in solves]),
@@ -208,7 +207,6 @@ def _reduced_waveguide_error():
         fem.add_boundary_term(_port('port2', 'x_hi'))
         if method == 'reduced':
             fem.start_reduced(_SWEEP_TOLERANCE, _SWEEP_MAX_BASIS)
-            fem.plan_reduced(omegas)
         s = np.stack([np.asarray(fem.solve_driven(omega).scattering.s) for omega in omegas])
         results[method] = (s, fem.finish_reduced() if method == 'reduced' else {})
     s_direct, s_reduced = results['direct'][0], results['reduced'][0]
@@ -335,7 +333,7 @@ FEM_DRIVEN_3D_CASES = (
         description='CPU (script level, FEMPhysics3D.start_reduced, degree 2, host SuperLU): the lossy box of '
                     'em3d_fem_driven_reciprocity with the three-probe term and a dipole source (4 right-hand sides) '
                     'swept over 9 wavelengths 0.95-1.05 um, once directly (a factor per wavelength) and once by the '
-                    'residual-checked reduced basis (rom_tolerance 1e-10, 32 columns, band edges solved exactly first): '
+                    'residual-checked reduced basis (rom_tolerance 1e-10, 32 columns, in sweep order): '
                     'S and the delivered power agree within 1e-6 at every wavelength and at least one wavelength was '
                     'served by the basis; likewise the dielectric-loaded PEC guide of the wave-port self-tests (two '
                     'TE10 wave ports re-solved per frequency) over k0 a / pi = 1.3-1.8. Tolerances are estimates, not yet run. error = number of failed sub-checks, '

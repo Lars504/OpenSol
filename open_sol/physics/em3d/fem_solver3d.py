@@ -201,11 +201,6 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         """End the reduced sweep -> its record (summary wavelength_sweep), {} when none ran."""
         return self.fem.finish_reduced()
 
-    def plan_harmonic_frequencies(self, omegas):
-        """solver_hooks.HarmonicFrequencyPlanner: a reduced sweep solves the band edges exactly first
-        (FEMPhysics3D.plan_reduced); nothing otherwise; () ends the plan."""
-        self.fem.plan_reduced(omegas)
-
     def show_driven_column(self, column):
         """Show column `column` (index or label: 'sources' or an excitation label) of the last driven solve."""
         self.fem.show_driven_column(column)
