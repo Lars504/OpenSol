@@ -414,7 +414,8 @@ _DESIGN_DESCRIPTION = (
     'own section (one mode solve each per evaluation). Regions of one physics must not share cells. Output field '
     "design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial): series objective (J, unit 1) "
     'and grayness (mean 4 rho_bar (1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, '
-    'final_grayness, note.')
+    'final_grayness, eta_sensitivity (dJ/d projection_eta at the last evaluated design, unit 1; NaN outside an '
+    'optimization study or without a projection), note.')
 
 
 _FEATURES = (

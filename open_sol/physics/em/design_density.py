@@ -86,6 +86,26 @@ class DesignMap:
         steep = np.tanh(beta * (filtered_density - eta))
         return (math.tanh(beta * eta) + steep) / denominator, beta * (1.0 - steep ** 2) / denominator
 
+    def projection_eta_slope(self, filtered_density):
+        """d rho_bar / d eta of the tanh projection at fixed rho_tilde (0 without a projection, beta 0)."""
+        beta, eta = self.projection_beta, self.projection_eta
+        if beta == 0.0:
+            return np.zeros_like(filtered_density)
+        low, high = math.tanh(beta * eta), math.tanh(beta * (1.0 - eta))
+        steep = np.tanh(beta * (filtered_density - eta))
+        numerator, denominator = low + steep, low + high
+        numerator_slope = beta * ((1.0 - low ** 2) - (1.0 - steep ** 2))
+        denominator_slope = beta * ((1.0 - low ** 2) - (1.0 - high ** 2))
+        return (numerator_slope * denominator - numerator * denominator_slope) / denominator ** 2
+
+    def eta_gradient(self, density, eps_gradient) -> float:
+        """dJ/d eta of a per-cell dJ/d eps at densities rho: the change of J per unit raise of the projection threshold
+        over the whole region (> 0: J grows when the design erodes); NaN without a projection (beta 0)."""
+        if self.projection_beta == 0.0:
+            return float('nan')   # eta has no meaning without a projection
+        slope = self.projection_eta_slope(self.filtered(density))
+        return float(np.sum(eps_gradient * (self.eps_max - self.eps_min) * slope))
+
     def physical_density(self, density):
         """rho_bar (filtered, projected) of densities rho."""
         return self.projected(self.filtered(density))[0]
@@ -129,6 +149,9 @@ class DesignRegion:
                              filter_radius, projection_beta, projection_eta)
         self.density = np.full(self.n_cells, initial_density)
         self.history = []   # (iteration, objective J [W/m], grayness) per recorded iterate
+        # dJ/d eta of the last optimization evaluation at the nominal threshold (NaN until one): J's fabrication
+        # sensitivity to a uniform erosion (eta up) or dilation (eta down) of the region
+        self.eta_sensitivity = float('nan')
         self._materials = domain.materials
 
     def overlaps(self, other) -> bool:
@@ -174,6 +197,13 @@ class DesignRegion:
             raise ValueError(f'design region projection_beta must be finite and >= 0, got {beta!r}')
         self.map.projection_beta = beta
 
+    def set_projection_eta(self, eta):
+        """Change the projection threshold (robust optimization scenarios); the next set_density writes its eps."""
+        eta = float(eta)
+        if not 0.0 <= eta <= 1.0:
+            raise ValueError(f'design region projection_eta must be in [0, 1], got {eta!r}')
+        self.map.projection_eta = eta
+
     def gather(self, cell_values):
         """Host float64 values of a full-grid run-backend array on the design cells (density order)."""
         return to_host(cell_values[self.box])[self.host_mask].astype(np.float64)
@@ -181,6 +211,10 @@ class DesignRegion:
     def density_gradient(self, eps_gradient):
         """dJ/d rho of a dJ/d eps per design cell at the current densities."""
         return self.map.density_gradient(self.density, eps_gradient)
+
+    def eta_gradient(self, eps_gradient) -> float:
+        """dJ/d eta (projection threshold of the whole region) of a dJ/d eps per design cell at the current densities."""
+        return self.map.eta_gradient(self.density, eps_gradient)
 
     def physical_density(self):
         """Host rho_bar (filtered, projected) of the current densities."""
@@ -207,7 +241,8 @@ def paint_regions(regions, shape, xp):
 
 def design_region_result(region) -> dict:
     """'xy' result of the recorded iterates versus iteration (0 = initial design): series objective [region
-    objective_unit] and grayness [1]; extras of the current design. Never raises: without an iterate one point + note."""
+    objective_unit] and grayness [1]; extras of the current design (eta_sensitivity [objective_unit] = dJ/d eta of
+    the last optimization evaluation, NaN without one). Never raises: without an iterate one point + note."""
     physical = region.physical_density()
     grayness_now = float(np.mean(4.0 * physical * (1.0 - physical)))
     history = region.history or [(0, float('nan'), grayness_now)]
@@ -217,4 +252,5 @@ def design_region_result(region) -> dict:
             'series': {'objective': objectives, 'grayness': grayness},
             'series_units': {'objective': region.objective_unit, 'grayness': '1'}, 'n_cells': region.n_cells,
             'eps_min': region.map.eps_min, 'eps_max': region.map.eps_max,
-            'mean_density': float(physical.mean()), 'final_grayness': grayness_now, 'note': note}
+            'mean_density': float(physical.mean()), 'final_grayness': grayness_now,
+            'eta_sensitivity': region.eta_sensitivity, 'note': note}

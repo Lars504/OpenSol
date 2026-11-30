@@ -379,7 +379,10 @@ type's vocabulary and refusals are in its help texts and validation.
   then calls `materials_changed`. Regions of one physics may not share cells; the study refuses regions of different
   physics writing one array on a common cell, and chains the gradient of every physics whose `cell_gradients` names a
   region's array (same-polarisation physics share eps_r). Study: model/study_optimization.py (model sub file);
-  `set_projection_beta` takes effect at the next `set_density`. Template waveguide_bend_optimization.
+  `set_projection_beta` / `set_projection_eta` take effect at the next `set_density`. Robust runs shift eta per
+  scenario and restore the nominal eta (try / finally) before the next evaluation: code reading `map.projection_eta`
+  mid-evaluation sees a scenario value. `eta_gradient` / `eta_sensitivity` = dJ/d eta of the whole region (NaN at
+  beta 0; self-tests optimization_eta_gradient, em_fdfd_robust_gap). Template waveguide_bend_optimization.
 - Conducting sheets (`sheet_conductivity.py`): enter the OPERATOR only (ez diagonal on the line cells, hz hi-face
   weights, after face averaging, before PEC / even-wall zeroing); `cell_eps` / `eps_hi_*_faces` stay bulk (source /
   TFSF calibrations, eigen mass). Port modes and MaterialGrid maps never see a sheet (`_mark_system_dirty(ports=
