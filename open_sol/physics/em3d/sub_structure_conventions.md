@@ -104,6 +104,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   checked at add and again at finalize (`driven_labels`). Term order = S row / column order. Such a feature lists
   `grids=(TETRAHEDRON_MESH,)` on em_fdfd_3d, warns outside frequency_domain like `_driven_feature_study_issues`, and
   books its own memory (port data, extra columns beyond the one `_driven_columns` counts per source feature).
+- Optional hooks: a term's `claimed_dofs(fem)` (dofs PEC elements touch that must stay free: interior ports; removed
+  from the PEC-element pinning only) and `DrivenMonitor3D` outputs attached by `add_driven_monitor` (record(fem,
+  solve) after each driven solve: far fields).
 - `wave_amplitudes(omega, e, excitation)`: `excitation` is this term's driven index in that column (subtract the unit
   incident wave there) or None (another term or the volume sources drive it). Loads and amplitudes must be stateless
   between columns: all columns of a frequency are built first, then solved on one factor.
@@ -135,8 +138,11 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Formulation, normalisation, phase, reference shift and impedances: `fem_ports3d` header; face sets, traces and the
   exact 2D <-> 3D dof map: fem sub file "Nedelec surface terms". A port is an outer face (or a rectangle on it) whose
   bc is pmc: the port operator replaces that natural condition (a pec face would pin the port dofs, a cpml one absorb
-  them). Interior ports are not built: PEC elements pin every dof they touch (the plane too), and a port inside the
-  field needs a mode source, not a boundary condition.
+  them). Interior ports sit on a mesh plane with a PEC block behind every port triangle: the port returns its plane
+  dofs off the 2D walls from `claimed_dofs`, which fem3d `_pinned` removes from the PEC-element pinning only (walls,
+  sheets and the PML outer side still pin), so the plane becomes a natural boundary of the active region; an open
+  back or a plane the mesh does not follow (face area != port area) is refused. A port inside the field without a
+  block would need a mode source, not a boundary condition (not built).
 - Direction: fem_modes' modes travel +d; the formulas use the solver's e_t and d x h_t on both sides (a backward mode
   flips H_t and the inward normal together), so nothing branches on the side: a shorted guide gives |S11| = 1 from
   either side (em3d_fem_wave_port_short). Never flip h or beta per side.
@@ -154,9 +160,13 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   (their S entries are field amplitudes, not power waves; an evanescent mode's N is imaginary, so S with evanescent
   modes is not symmetric). `_port_mode` cross-checks N from the 2D fields against -u^T t from the 3D trace
   (CONSISTENCY_RTOL): a failure means the dof map or the face quadrature changed.
-- Mode identity across frequencies: ranking by descending Re beta^2 (fem_modes) with the previous frequency's modes as
-  ARPACK start vector; crossing / degenerate modes may swap or mix (no tracking: open). The phase rule (impedance line
-  real positive, else the lowest-index largest trace coefficient) keeps S phases reproducible across sweeps.
+- Mode identity across frequencies: the first frequency ranks by descending Re beta^2 (fem_modes) with the
+  deterministic phase rule; later ones solve TRACK_EXTRA_MODES more candidates, match them to the previous modes by
+  the normalised field overlap (Hungarian, `_track`) and keep sign / phase continuity (unless an impedance line fixes
+  the phase), warning on low overlaps and degenerate pairs (overlap or beta^2 split; `WavePort3D.warnings`, the
+  result's warnings extra). Tracking follows the study's solve order: unsorted wavelength lists track across jumps; a
+  PEC layout change (material sweep) restarts it. Exact degeneracy (symmetric cross-sections) still mixes the pair:
+  only an asymmetric cross-section or both modes in the port fixes that.
 - Results: the feature reads `driven_record_items()` (S and each term's `result` per wavelength), renormalises with
   `renormalize_scattering` only when every excitation is a single-mode WavePort3D with an impedance and a
   reference_impedance; `column_impedances` gives ScatteringResult3D.impedances for Touchstone writers. The port's
@@ -164,6 +174,22 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   one).
 - Self-tests `selftests_fem_ports3d` (CPU, script level: guide, short from both sides, dielectric cascade, two modes,
   asymmetric lossy block); example em/fem_waveguide_dielectric_ports_3d.
+
+## Far field on tetrahedra (fem_far_field3d, definition_fem_far_field3d)
+- Formulation and conventions: `fem_far_field3d` header (Balanis currents and signs as near_to_far3d; U = |r E|^2 /
+  (2 eta) in W/sr, not the FDTD a.u. 'power'). It is a `DrivenMonitor3D`: `record(fem, solve)` runs in
+  `FEMResonancePhysics3D.solve_harmonic` right after the solve, the only moment the column solutions exist (records
+  keep only the patterns); a reduced sweep still hands it full solutions.
+- Surface = the window faces of every cpml face (mesh faces whenever a shell exists, so no user box and no snapping),
+  owner = the window element, fields from the owner (H from its curl). Mirror faces drop out and unfold by images (one
+  per axis), other face types are refused; the background is the owners' one material (the shell extrudes it): a
+  substrate, lossy medium or conductor touching the window faces is refused at build (validate only reminds).
+- Powers: radiated_power is the surface flux (unfolded x 2 per mirror) and is the directivity's denominator;
+  radiated_power_far (pattern integral on the theta / phi grid) is a check of grid and mesh, not a second answer. Gain
+  divides by the delivered source power (sources column) or 1 - |S_jj|^2 (port column), realized gain by the
+  incident power (1 W for ports). Phases of E_theta / E_phi refer to the model origin.
+- Self-tests `selftests_fem_far_field3d` (CPU surface integrals of the analytic dipole currents, free and mirrored;
+  gpu model dipole in a PML box and over a PEC mirror, heavy).
 
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.
