@@ -19,7 +19,8 @@ side = Poynting flux out of the window + absorbed and magnetic loss, by the disc
 #       flux take that E.
 # A periodic axis has no edge (the wrapped terms telescope; its wrap face is a face between window cells); a
 # non-periodic window touching the grid edge has no face below index 0 (term 0), while the hi face of the last cell is
-# the one the operator uses. Mirror planes carry no real flux for real eps / mu at the plane. Not judged (skipped):
+# the one the operator uses. Pinned outermost wall / mirror rows inside the window (walls without padding) are left
+# out: their faces carry no real flux. Mirror planes carry no real flux for real eps / mu at the plane. Not judged (skipped):
 # polar grids, hz conformal PEC (face / area fractions), hz with eps_xy / gyration (eta couplings).
 import math
 
@@ -44,11 +45,23 @@ def power_balance_skip_reason(physics, system):
 
 
 class _Window:
-    """Window slices and the operator's float64 cell widths (grid_cell_widths) on the backend: full axes and window."""
+    """Balanced cells: the physical window without the pinned outermost wall / mirror rows inside it (a pec / pmc wall
+    without padding: E_z pinned 0, or H_z the filled image, no solved row), and the operator's float64 cell widths
+    (grid_cell_widths) on the backend: full axes and window."""
 
     def __init__(self, physics):
         xp = physics.xp
-        self.sx, self.sy = physics.domain.physical_window()
+        slices = list(physics.domain.physical_window())
+        shape = physics.solution.shape
+        for axis, outer, *_ in physics._wall_rows:   # FDFDPhysics wall rows: (axis, outermost index, ...)
+            start, stop = slices[axis].start, slices[axis].stop
+            index = outer % shape[axis]
+            if index == start:
+                start += 1
+            elif index == stop - 1:
+                stop -= 1
+            slices[axis] = slice(start, stop)
+        self.sx, self.sy = slices
         dx_cells, dy_cells = grid_cell_widths(physics.domain.grid)
         self.dx_full, self.dy_full = xp.asarray(dx_cells), xp.asarray(dy_cells)
         self.dx, self.dy = self.dx_full[self.sx], self.dy_full[self.sy]
