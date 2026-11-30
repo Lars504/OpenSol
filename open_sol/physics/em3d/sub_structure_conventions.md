@@ -215,7 +215,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   record V / I the same way; results key monitor records by the solve's omega (`driven_records` keys), never by a
   wavelength recomputed from it.
 - The eigen path freezes passive terms (n_excitations 0) at omega_t (`FEMPhysics3D._with_passive_terms`): a new
-  passive term must work from prepare + matrix alone (no low_rank in the eigen path); ports never enter it.
+  passive term must work from prepare + matrix alone (no low_rank in the eigen path); ports never enter it, nor do
+  their claimed dofs (`_pinned(eigen=True)` lifts only the passive terms' claims: an interior port's plane stays
+  PEC-backed in an eigenfrequency study).
 - ScatteringResult3D.impedances come from each excitation term's `result(omega)['impedance']`
   (`fem_driven_terms3d.reference_impedances`): a new port term reports its reference / characteristic impedance
   there, (n_excitations,), or Touchstone exports refuse it. Touchstone references are real and fixed per port: wave

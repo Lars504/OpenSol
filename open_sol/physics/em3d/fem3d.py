@@ -278,14 +278,16 @@ class FEMPhysics3D:
             self._locator = PointLocator3D(self.mesh)
         return self._locator.locate(points)
 
-    def _pinned(self, pec_elements):
-        """Sorted int64 pinned dofs: those of PEC elements (minus the boundary terms' claimed_dofs), of no active
-        element, on fixed outer faces and on the mesh's PEC sheets (fem.sheets3d.sheet_dofs: tangential E 0 on their
-        faces)."""
+    def _pinned(self, pec_elements, eigen=False):
+        """Sorted int64 pinned dofs: those of PEC elements (minus the boundary terms' claimed_dofs; eigen: only the
+        passive terms', as only they enter the eigen system: an interior port's plane stays PEC-backed there), of no
+        active element, on fixed outer faces and on the mesh's PEC sheets (fem.sheets3d.sheet_dofs: tangential E 0 on
+        their faces)."""
         dofs = self.dofs
         pec_dofs = dofs.element_dofs_of(pec_elements)
+        terms = [term for term in self.boundary_terms if not eigen or int(term.n_excitations) == 0]
         claimed = [np.asarray(values, dtype=np.int64).reshape(-1)
-                   for values in (term.claimed_dofs(self) for term in self.boundary_terms) if values is not None]
+                   for values in (term.claimed_dofs(self) for term in terms) if values is not None]
         if claimed:   # interior ports backed by PEC (fem_driven_terms3d header): free although PEC elements touch them
             pec_dofs = np.setdiff1d(pec_dofs, np.concatenate(claimed))
         pinned = [pec_dofs]
@@ -353,7 +355,7 @@ class FEMPhysics3D:
             curl.append(curl_pml)
             mass.append(mass_pml)
         element_dofs = dofs.element_dofs[elements]
-        pinned = self._pinned(pec)
+        pinned = self._pinned(pec, eigen)
         prolongation = None
         if self.bloch is None:
             free = np.setdiff1d(np.arange(dofs.n_dofs), pinned)
