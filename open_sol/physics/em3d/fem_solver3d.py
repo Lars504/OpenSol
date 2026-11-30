@@ -241,6 +241,8 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             f", host factor {info['factor_host_bytes'] / 2 ** 20:.4g} MiB")
         if info.get('reduced'):
             host_bytes += f" (reduced basis, relative residual {info['reduced_residual']:.2g}: no factorisation)"
+        if info.get('iterations'):   # nedelec_krylov: GMRES iterations per column (host bytes: the coarse factor)
+            host_bytes += f", GMRES iterations per column {list(info['iterations'])}"
         return (f"{info['unknowns']:,} Nedelec unknowns (degree {self.fem.element_order}, "
                 f"{self.domain.n_elements:,} tetrahedra), {info['columns']} right-hand side(s), sparse direct back end "
                 f"{info['back_end']} ({'symmetric' if info['symmetric'] else 'general'}): assembly "

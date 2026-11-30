@@ -22,6 +22,9 @@ from ...model.schema import (FREQUENCY_DOMAIN_STUDY, DomainRequirements, Feature
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
 from ...solvers.direct_estimates import CUDSS_SOLVE_PHASE, vector_3d_size_issue
+from ...solvers.nedelec_krylov import coarse_back_end as krylov_coarse_back_end
+from ...solvers.sparse_direct import SparseDirectSolver
+from ...solvers.nedelec_krylov import memory_items as krylov_memory_items
 from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY, POINT_SOURCE_SIGN,
                                     _refractive_index, all_solved_wavelengths, boundary_settings_params,
                                     make_validate_physics, object_result, physics_counter, HOST_DIRECT_NAMES,
@@ -57,7 +60,11 @@ _DRIVEN_GRIDS = (TETRAHEDRON_MESH,)        # the driven (frequency_domain) solve
 # nonsymmetric term) through factorize_host, one factor per frequency refactorised in place (plan / analysis reused);
 # cusolver_qr refused (factorize_host would silently run SuperLU). Automatic on the gpu: cudss_mixed (the eigen role's
 # choice: the 3D factor's memory binds first; refinement brings every column to double accuracy)
+# opt-in nedelec_krylov (solvers.nedelec_krylov): GMRES with the degree-1 p-multigrid, for degree-2 models whose
+# direct factor does not fit
+KRYLOV_TYPE = 'nedelec_krylov'
 DRIVEN_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=(FREQUENCY_DOMAIN_STUDY,), precisions=('double',),
+                                opt_in_types=(KRYLOV_TYPE,),
                                 setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                 auto_back_ends={TETRAHEDRON_MESH: 'cudss_mixed'})
 # tetrahedra: stored entries per Nedelec row (degree 1 ~18, degree 2 ~45; fem3d YEE_EQUIVALENT_UNKNOWNS) and Nedelec
@@ -169,7 +176,8 @@ def _create(ctx, physics_spec, settings_values):
                                         element_order=order, linear_solver=linear_solver)
         if getattr(eigen_solver, 'fallback_factorization', None) is not None:   # A4: bound the SuperLU fallback
             eigen_solver.fallback_refusal = _nedelec_fallback_refusal(ctx.domain.mesh, order)
-        if linear_solver is not None and linear_solver.fallback_back_end is not None:   # A4 for the driven factor
+        if (isinstance(linear_solver, SparseDirectSolver)   # A4 for the driven factor (nedelec_krylov: none)
+                and linear_solver.fallback_back_end is not None):
             linear_solver.fallback_refusal = _nedelec_fallback_refusal(ctx.domain.mesh, order, 'linear')
     else:
         physics = FDFDPhysics3D(ctx.domain, wavelength=settings_values['wavelength'], eigen_solver=eigen_solver)
@@ -394,6 +402,36 @@ def _study_factorization(solvers, study_type) -> tuple:
     return host_direct_back_end(solvers) or 'superlu', 'linear'
 
 
+def _linear_krylov(solvers, study_type):
+    """The resolved 'linear' ResolvedSolver when it is nedelec_krylov in a frequency_domain study, else None."""
+    resolved = (solvers or {}).get('linear')
+    if study_type != FREQUENCY_DOMAIN_STUDY or resolved is None or resolved.solver_type.name != KRYLOV_TYPE:
+        return None
+    return resolved
+
+
+def _krylov_issues(mesh, settings_values, resolved, path):
+    """nedelec_krylov: quadratic elements, no Bloch phase (errors), the size rule of its degree-1 coarse factor (the
+    mesh edges, counted as YEE_EQUIVALENT_UNKNOWNS[1] Yee unknowns; none on a cuDSS coarse back end)."""
+    issues = []
+    if element_order(settings_values) != 2:
+        issues.append(Issue('error', path, 'the nedelec_krylov linear solver needs discretization quadratic (its '
+                                           'coarse level is the linear element system); use sparse_direct for linear'))
+    if any(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES):
+        issues.append(Issue('error', path, 'the nedelec_krylov linear solver does not support periodic faces; use '
+                                           'sparse_direct'))
+    if mesh is None or mesh.kind != TETRAHEDRON_MESH:
+        return issues
+    coarse = krylov_coarse_back_end(resolved.values.get('coarse_back_end', 'auto'), 'cpu')
+    if coarse in ('cudss', 'cudss_mixed'):
+        return issues
+    issue = vector_3d_size_issue(int(mesh.n_edges * YEE_EQUIVALENT_UNKNOWNS[1]))
+    if issue is not None:
+        issues.append(Issue(issue[0], path, f'nedelec_krylov coarse factor ({coarse}): {issue[1]} (~{mesh.n_edges:,} '
+                                            'degree-1 unknowns)'))
+    return issues
+
+
 def _size_issues(vctx, physics_spec, settings_values, path):
     """direct_estimates.vector_3d_size_issue of 3 E unknowns per grid cell (PML and ghosts included; PEC / mirror drops
     make it an upper figure), on tetrahedra of the Nedelec unknowns x fem3d.YEE_EQUIVALENT_UNKNOWNS (+ a SuperLU warning
@@ -401,15 +439,21 @@ def _size_issues(vctx, physics_spec, settings_values, path):
     in a frequency_domain study the 'linear' back end)."""
     mesh = vctx.mesh
     factorization, role = _study_factorization(vctx.solvers(physics_spec), vctx.spec.study.type)
+    krylov = _linear_krylov(vctx.solvers(physics_spec), vctx.spec.study.type)
+    if krylov is not None:
+        return _krylov_issues(mesh, settings_values, krylov, path)
     if mesh is None or factorization in CUDSS_FACTORIZATIONS:
         return []
     if mesh.kind == TETRAHEDRON_MESH:
         order = element_order(settings_values)
         unknowns = nedelec_unknowns(mesh, settings_values)
         issue = vector_3d_size_issue(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]))
+        hint = ('; or a nedelec_krylov linear solver node (GMRES: it factors only the linear-element system)'
+                if order == 2 and role == 'linear' else '')
         issues = [] if issue is None else [Issue(issue[0], path, f'{issue[1]} (~{unknowns:,} Nedelec unknowns of '
                                                                  f'degree {order}, each counted as '
-                                                                 f'{YEE_EQUIVALENT_UNKNOWNS[order]:g} Yee unknowns)')]
+                                                                 f'{YEE_EQUIVALENT_UNKNOWNS[order]:g} Yee unknowns)'
+                                                                 f'{hint}')]
         # A4: SuperLU (the cpu Automatic) bounded by the counted fill of a built mesh
         counted = nedelec_factor_entries(mesh, order, unknowns) if factorization in ('superlu', 'auto') else None
         slow = '' if counted is None or (issue is not None and issue[0] == 'error') else _slow_superlu_text(
@@ -679,7 +723,12 @@ def _driven_memory_estimate(settings_values, mesh, context):
     symmetric = not _boundary_config(settings_values).has_bloch_phase   # LDL^T of the complex symmetric operator
     on_device = linear_solver_cudss(context.solvers)
     back_end = host_direct_back_end(context.solvers) or 'superlu'
-    if on_device:
+    krylov = _linear_krylov(context.solvers, context.spec.study.type)
+    if krylov is not None:   # solvers.nedelec_krylov: the degree-1 coarse factor and the Krylov work instead
+        factor_items, krylov_run = krylov_memory_items(krylov.values, unknowns, mesh.n_edges,
+                                                       solver_backend(context.spec))
+        on_device = False
+    elif on_device:
         factor_items = ()
     elif counted is not None:
         factor_items = tuple(host_factor_items(
@@ -714,6 +763,8 @@ def _driven_memory_estimate(settings_values, mesh, context):
     if reduced is not None:   # solvers.reduced_basis on the host: kept columns, per wavelength A V, Q, R, vectors
         host_items += (('reduced wavelength sweep basis (complex128 columns)', reduced['basis']),
                        ('reduced solve temporaries (A V, Q: complex128)', reduced['solve']))
+    if krylov is not None:
+        run_items = list(run_items) + list(krylov_run)
     return MemoryEstimate.from_items((), host_items=host_items, run_items=run_items, transient_items=transient_items,
                                      external_items=external_items, external_extra=external_extra)
 

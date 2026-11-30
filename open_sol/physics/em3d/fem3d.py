@@ -35,7 +35,7 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0
 from ...fem.assembly3d import element_blocks_csr, nedelec_blocks_3d
 from ...fem.dofs import bloch_prolongation
-from ...fem.dofs3d import bloch_masters, nedelec_dofs_3d
+from ...fem.dofs3d import bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d
 from ...fem.mesh3d import OUTER_FACES_3D
 from ...fem.sampling3d import PointLocator3D, evaluate_nedelec_3d
 from ...fem.sheets3d import sheet_dofs
@@ -43,6 +43,7 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInve
 from ...solvers.cudss_factor import is_cudss_factor
 from ...solvers.direct_estimates import vector_3d_size_issue
 from ...solvers.host_direct import is_host_direct_factor
+from ...solvers.nedelec_krylov import NedelecKrylovSolver
 from ...solvers.reduced_basis import ResidualReducedBasis
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..em.boundaries import _grading_values, cpml_sigma_max
@@ -220,9 +221,13 @@ class FEMPhysics3D:
         self.omega = 2.0 * math.pi * C0 / wavelength
         self._owns_eigen_solver = eigen_solver is None
         self.eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
-        if linear_solver is not None and not isinstance(linear_solver, SparseDirectSolver):
-            raise TypeError(f'FEMPhysics3D driven solves factorise with a sparse_direct SparseDirectSolver, got '
-                            f'{type(linear_solver).__name__}')
+        if linear_solver is not None and not isinstance(linear_solver, (SparseDirectSolver, NedelecKrylovSolver)):
+            raise TypeError(f'FEMPhysics3D driven solves factorise with a sparse_direct SparseDirectSolver (or iterate '
+                            f'with a NedelecKrylovSolver), got {type(linear_solver).__name__}')
+        if isinstance(linear_solver, NedelecKrylovSolver) and int(element_order) != 2:
+            raise ValueError('the nedelec_krylov linear solver needs quadratic elements (its coarse level is the '
+                             'linear one); use a sparse_direct linear solver for linear elements')
+        self._hierarchy = None          # fem.dofs3d.nedelec_degree_prolongation (nedelec_krylov), built once
         self._owns_linear_solver = linear_solver is None
         self.linear_solver = SparseDirectSolver('scipy_splu', backend='cpu') if linear_solver is None else linear_solver
         self.dofs = nedelec_dofs_3d(mesh, self.element_order)
@@ -486,6 +491,8 @@ class FEMPhysics3D:
         warnings = []
 
         def factorize(operator, symmetric, row_scale):
+            if isinstance(self.linear_solver, NedelecKrylovSolver):   # iterative: a preconditioner, no full factor
+                return self._krylov_preconditioner(operator, symmetric, row_scale, omega)
             issue = self.driven_size_issue(operator.shape[0])
             if issue is not None:
                 if issue[0] == 'error':
@@ -513,6 +520,8 @@ class FEMPhysics3D:
             reduced = self._reduced
         solve = solve_driven_3d(self, omega, factorize, reduced)
         solve.info.update(warnings=tuple(warnings), back_end=self.linear_solver.back_end)
+        if isinstance(self.linear_solver, NedelecKrylovSolver) and not solve.info.get('reduced'):
+            solve.info['iterations'] = tuple(self.linear_solver.last_iterations)   # GMRES per column
         self.driven = solve
         self._counters['driven_solves'] += 1
         self.show_driven_column(0)
@@ -575,6 +584,22 @@ class FEMPhysics3D:
     def release(self) -> None:
         """Free the kept driven factor (outside the cupy pool / numpy: root "GPU memory and session lifetime")."""
         self._kept_factor.release()
+        if isinstance(self.linear_solver, NedelecKrylovSolver):
+            self.linear_solver.release()
+
+    def _krylov_preconditioner(self, operator, symmetric, row_scale, omega):
+        """solvers.nedelec_krylov KrylovSolve of the free-dof operator: the degree-1 prolongation on the free dofs
+        (an edge is free with both its slots); ValueError on Bloch faces (P^H A P free numbering: not built)."""
+        system = self.driven_system(omega)
+        if system.prolongation is not None:
+            raise ValueError('the nedelec_krylov linear solver does not support periodic (Bloch) faces; use a '
+                             'sparse_direct linear solver')
+        if self._hierarchy is None:
+            self._hierarchy = nedelec_degree_prolongation(self.dofs)
+        free = system.free
+        edges = free[(free < 2 * self.mesh.n_edges) & (free % 2 == 0)] // 2
+        prolongation = self._hierarchy[free][:, edges]
+        return self.linear_solver.prepare(operator, row_scale, prolongation, symmetric)
 
     @property
     def resonance_omega(self) -> complex:
