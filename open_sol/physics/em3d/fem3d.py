@@ -1,7 +1,8 @@
-"""FEMPhysics3D: 3D EM resonances on a TetrahedronMesh: Nedelec first kind degree 1 / 2,
-materials and a Cartesian PML shell frozen at the target omega, resonances by the em_fdfd_3d eigen layer
-(eigenfrequency.solve_resonances, squared Cayley map, sparse mass, host SuperLU or a cuDSS factor). Scripts use it
-directly; em_fdfd_3d on a 'tetrahedra' mesh wraps it (fem_solver3d.FEMResonancePhysics3D)."""
+"""FEMPhysics3D: 3D EM on a TetrahedronMesh: Nedelec first kind degree 1 / 2, materials and a Cartesian PML
+shell at omega; resonances by the em_fdfd_3d eigen layer (eigenfrequency.solve_resonances, squared Cayley map, sparse
+mass, host SuperLU or a cuDSS factor, frozen at the target omega) and driven solves with volume sources and boundary
+terms (fem_driven3d, one factor per frequency). Scripts use it directly; em_fdfd_3d on a 'tetrahedra' mesh wraps it
+(fem_solver3d.FEMResonancePhysics3D)."""
 # Formulation (exp(+j omega t), unconjugated Galerkin: complex symmetric with PML / loss): curl (Lambda / mu)^-1 curl E
 # = k^2 eps Lambda E, k = omega / C0, Lambda = diag(s_y s_z / s_x, s_x s_z / s_y, s_x s_y / s_z) of the complex
 # coordinate stretches s = kappa + sigma / (alpha + j omega_t eps0) (em3d CPML grading over the shell width beyond each
@@ -19,6 +20,10 @@ directly; em_fdfd_3d on a 'tetrahedra' mesh wraps it (fem_solver3d.FEMResonanceP
 # extrudes the window-edge materials). PML share: the per-row energy of W = int W . |Re eps| W (no stretch), window
 # rows = dofs whose entity centre lies in the closed window. Equilibration of a cuDSS / MUMPS / PARDISO factor:
 # (|diag K| + k_t^2 |diag M|)^-1/2 (cudss_factor header). Rule degree 2 x degree, + 2 in PML elements (varying Lambda).
+# Driven solves (fem_driven3d header) assemble the same K, M at the solve's omega (no energy matrix / window rows) and
+# keep that system per omega beside the eigen one; omega (the wavelength setting) stays the eigen target. The shown
+# field (renderers, fields_at) is the selected resonance or one column of the last driven solve, H taken at its own
+# omega (complex for a resonance) with the 1 / mu of the materials it was solved with.
 import math
 import time
 from dataclasses import dataclass
@@ -32,10 +37,16 @@ from ...fem.dofs3d import bloch_masters, nedelec_dofs_3d
 from ...fem.mesh3d import OUTER_FACES_3D
 from ...fem.sampling3d import PointLocator3D, evaluate_nedelec_3d
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, pattern_combination
+from ...solvers.cudss_factor import is_cudss_factor
 from ...solvers.direct_estimates import vector_3d_size_issue
+from ...solvers.host_direct import is_host_direct_factor
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..em.boundaries import _grading_values, cpml_sigma_max
 from ..em.eigenfrequency import solve_resonances
+from ..em.solvers.kept_factor import KeptFactor
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR
+from .fem_driven3d import DrivenSource3D, solve_driven_3d
+from .fem_driven_terms3d import DrivenBoundaryTerm3D
 
 ELEMENT_ORDERS = (1, 2)
 FIELD_CACHE_POINTS = 500_000   # sampled points whose E / H (96 B each) fields_located keeps per selected resonance
@@ -164,7 +175,8 @@ def bloch_identification(dofs, boundary_config):
 class FEMSystem3D:
     """Host system of one assembly at omega [rad/s] on the free dofs: operator A, curl-curl K, mass M, energy matrix W
     (CSR), in_window (n,), equilibration (n,), free (n,) int64 dof indices (Bloch: the free masters), prolongation
-    (n_dofs, n) CSR u = P u_free with the Bloch phases (None: plain selection of `free`), symmetric (A^T = A)."""
+    (n_dofs, n) CSR u = P u_free with the Bloch phases (None: plain selection of `free`), symmetric (A^T = A). A driven
+    assembly (FEMPhysics3D.driven_system) leaves operator, energy, in_window and equilibration None."""
     omega: float
     free: np.ndarray
     operator: object
@@ -178,15 +190,16 @@ class FEMSystem3D:
 
 
 class FEMPhysics3D:
-    """Resonances of a TetrahedronMesh (module header): materials {region name: FEMMaterial3D} (background for
-    untagged elements) or a callable omega -> ((m, 3) complex eps, (m,) complex 1 / mu, (m,) bool pec) per element
-    (the model path, em3d fem_solver3d), a BoundaryConfig3D (cpml faces need the mesh's PML shell, periodic faces
-    matching mesh sides; bloch_k as em_fdfd_3d), element_order
-    1 / 2, the target wavelength [m]; solve_eigenfrequencies / select_resonance as em_fdfd_3d, fields_at
-    samples the selected resonance; invalidate() after a material change."""
+    """Resonances and driven solves of a TetrahedronMesh (module header): materials {region name: FEMMaterial3D}
+    (background for untagged elements) or a callable omega -> ((m, 3) complex eps, (m,) complex 1 / mu, (m,) bool pec)
+    per element (the model path, em3d fem_solver3d), a BoundaryConfig3D (cpml faces need the mesh's PML shell, periodic
+    faces matching mesh sides; bloch_k as em_fdfd_3d), element_order 1 / 2, the target wavelength [m];
+    solve_eigenfrequencies / select_resonance as em_fdfd_3d; add_source / add_boundary_term, then solve_driven(omega)
+    (linear_solver: a SparseDirectSolver, None = a private host SuperLU one); fields_at samples the shown resonance or
+    driven column; invalidate() after a material change; release() frees a kept cuDSS / host direct factor."""
 
     def __init__(self, mesh, boundary_config, materials=None, background=None, element_order=2, wavelength=1.55e-6,
-                 eigen_solver=None):
+                 eigen_solver=None, linear_solver=None):
         if element_order not in ELEMENT_ORDERS:
             raise ValueError(f'FEMPhysics3D element_order must be 1 or 2, got {element_order!r}')
         wavelength = float(wavelength)
@@ -203,32 +216,56 @@ class FEMPhysics3D:
         self.omega = 2.0 * math.pi * C0 / wavelength
         self._owns_eigen_solver = eigen_solver is None
         self.eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
+        if linear_solver is not None and not isinstance(linear_solver, SparseDirectSolver):
+            raise TypeError(f'FEMPhysics3D driven solves factorise with a sparse_direct SparseDirectSolver, got '
+                            f'{type(linear_solver).__name__}')
+        self._owns_linear_solver = linear_solver is None
+        self.linear_solver = SparseDirectSolver('scipy_splu', backend='cpu') if linear_solver is None else linear_solver
         self.dofs = nedelec_dofs_3d(mesh, self.element_order)
         self.pml = pml_shell_3d(mesh, boundary_config)
         self.bloch = bloch_identification(self.dofs, boundary_config)   # None without periodic faces
-        self.system = None             # FEMSystem3D of the last assembly
+        self.system = None             # FEMSystem3D of the last eigen assembly (at omega)
+        self._driven_system = None      # FEMSystem3D of the last driven assembly (at its own omega)
         self.eigen_solve = None
         self.selected_resonance = None  # 1-based
         self.resonance_region = None    # eigenfrequency.ResonanceRegion (cells = bool per element), None = none
-        self.coefficients = None        # complex (n_dofs,) Nedelec coefficients of the selected resonance
-        self._inverse_mu = None         # (m,) complex 1 / mu per element when it was selected
+        self.boundary_terms = []        # fem_driven_terms3d.DrivenBoundaryTerm3D, labels unique (add_boundary_term)
+        self.sources = []               # fem_driven3d.DrivenSource3D volume sources (add_source)
+        self.driven = None              # fem_driven3d.DrivenSolve3D of the last driven solve
+        self.shown_column = None        # column of self.driven shown (None: a resonance or nothing)
+        self.coefficients = None        # complex (n_dofs,) Nedelec coefficients of the shown field
+        self._field_omega = None        # omega of the shown field (complex for a resonance): H = j curl E / (omega mu)
+        self._inverse_mu = None         # (m,) complex 1 / mu per element of the shown field's materials
+        self._kept_factor = KeptFactor()   # cuDSS / MUMPS / PARDISO factor of the last driven solve (plan reuse)
         self._locator = None
         self._field_cache = {}          # (id(elements), id(reference)) -> (elements, reference, read-only fields)
         self._field_cache_points = 0
-        self._counters = {'assemblies': 0, 'assembly_seconds': 0.0}
+        self._counters = {'assemblies': 0, 'assembly_seconds': 0.0, 'driven_solves': 0}
 
     # ---- materials and walls ----
-    def _element_materials(self):
-        """((m, 3) complex eps, (m,) complex 1 / mu, (m,) bool pec) per element at self.omega."""
+    def element_materials(self, omega):
+        """((m, 3) complex eps_r, (m,) complex 1 / mu_r, (m,) bool pec) per element at omega [rad/s] (boundary terms
+        read them in prepare: fem_driven_terms3d header)."""
         if callable(self.materials):
-            return self.materials(self.omega)
+            return self.materials(omega)
         names = self.mesh.region_names
         table = [self.materials.get(name, self.background) for name in names] + [self.background]
         region = np.where(self.mesh.region >= 0, self.mesh.region, len(names))
-        eps = np.array([material.eps_at(self.omega) for material in table])[region]
-        inverse_mu = (1.0 / np.array([material.mu_at(self.omega) for material in table]))[region]
+        eps = np.array([material.eps_at(omega) for material in table])[region]
+        inverse_mu = (1.0 / np.array([material.mu_at(omega) for material in table]))[region]
         pec = np.array([material.pec for material in table])[region]
         return eps, inverse_mu, pec
+
+    def pec_elements(self) -> np.ndarray:
+        """Bool per element: perfect conductor (frequency independent)."""
+        return np.asarray(self.element_materials(self.omega)[2], dtype=bool)
+
+    def locate(self, points) -> tuple:
+        """(elements (p,) int64, -1 outside; reference coordinates (p, 3)) of points (p, 3) [m] (one kept
+        PointLocator3D)."""
+        if self._locator is None:
+            self._locator = PointLocator3D(self.mesh)
+        return self._locator.locate(points)
 
     def _pinned(self, pec_elements):
         """Sorted int64 pinned dofs: those of PEC elements, of no active element and on fixed outer faces."""
@@ -244,19 +281,30 @@ class FEMPhysics3D:
 
     # ---- assembly ----
     def invalidate(self):
-        """Materials changed: the next solve re-assembles (the shown resonance stays until then)."""
+        """Materials changed: the next solve re-assembles (the shown field stays until then)."""
         self.system = None
+        self._driven_system = None
 
     def _refresh_system(self):
         if self.system is None:
-            self.system = self._assemble()
+            self.system = self._assemble(self.omega)
         return self.system
 
-    def _assemble(self) -> FEMSystem3D:
-        """FEMSystem3D at self.omega (module header)."""
+    def driven_system(self, omega) -> FEMSystem3D:
+        """FEMSystem3D (K, M, free, prolongation; no eigen extras) at omega [rad/s], kept until invalidate() or another
+        omega."""
+        system = self._driven_system
+        if system is None or system.omega != float(omega):
+            self._driven_system = None   # the old matrices go before the new ones are assembled
+            self._driven_system = system = self._assemble(float(omega), eigen=False)
+        return system
+
+    def _assemble(self, omega, eigen=True) -> FEMSystem3D:
+        """FEMSystem3D at omega (module header); eigen False skips the operator, energy matrix, window rows and
+        equilibration (the driven solve forms its own)."""
         started = time.perf_counter()
-        omega, mesh, dofs = self.omega, self.mesh, self.dofs
-        eps, inverse_mu, pec = self._element_materials()
+        mesh, dofs = self.mesh, self.dofs
+        eps, inverse_mu, pec = self.element_materials(omega)
         in_pml = ~mesh.window_elements() if self.pml.active else np.zeros(mesh.n_elements, dtype=bool)
         degree = 2 * self.element_order
         energy_eps = np.abs(eps.real)
@@ -264,11 +312,13 @@ class FEMPhysics3D:
         # copy): one COO -> CSR slot map and one free restriction for all three (element_blocks_csr; the pattern is
         # value-free, explicit zeros kept)
         elements, curl, mass = nedelec_blocks_3d(dofs, inverse_mu, eps, elements=~pec & ~in_pml, degree=degree)
-        if np.array_equal(energy_eps[elements], eps[elements]):   # real eps >= 0: W blocks = M blocks (a view)
-            energy = mass.real
+        if not eigen:
+            energy = None
+        elif np.array_equal(energy_eps[elements], eps[elements]):   # real eps >= 0: W blocks = M blocks (a view)
+            energy = [mass.real]
         else:
-            _, _, energy = nedelec_blocks_3d(dofs, None, energy_eps, elements=elements, degree=degree)
-        curl, mass, energy = [curl], [mass], [energy]
+            energy = [nedelec_blocks_3d(dofs, None, energy_eps, elements=elements, degree=degree)[2]]
+        curl, mass = [curl], [mass]
         if in_pml.any():
             def stretched_nu(points, elements):
                 return inverse_mu[elements][:, None, None] / self.pml.tensor(points, omega)
@@ -278,11 +328,11 @@ class FEMPhysics3D:
 
             pml_elements, curl_pml, mass_pml = nedelec_blocks_3d(dofs, stretched_nu, stretched_eps,
                                                                  elements=~pec & in_pml, degree=degree + 2)
-            _, _, energy_pml = nedelec_blocks_3d(dofs, None, energy_eps, elements=pml_elements, degree=degree)
+            if eigen:
+                energy.append(nedelec_blocks_3d(dofs, None, energy_eps, elements=pml_elements, degree=degree)[2])
             elements = np.concatenate([elements, pml_elements])
             curl.append(curl_pml)
             mass.append(mass_pml)
-            energy.append(energy_pml)
         element_dofs = dofs.element_dofs[elements]
         pinned = self._pinned(pec)
         prolongation = None
@@ -295,14 +345,17 @@ class FEMPhysics3D:
             unpinned[pinned] = False   # a master is pinned with any dof it stands for (PEC or wall on either side)
             free, prolongation = bloch_prolongation(self.bloch.master, self.bloch.phase, unpinned)
             adjoint = prolongation.conj().T.tocsr()
-            curl, mass, energy = ((adjoint @ matrix @ prolongation).tocsr() for matrix in (curl, mass, energy))
-        target_squared = (omega / C0) ** 2
-        operator = _shifted_operator(mass, curl, target_squared)   # every entry kept: cuDSS plan reuse across sweeps
-        equilibration = 1.0 / np.sqrt(np.abs(curl.diagonal()) + target_squared * np.abs(mass.diagonal()))
-        in_window = mesh.in_window(dofs.dof_points()[free])
+            curl, mass, energy = (None if matrix is None else (adjoint @ matrix @ prolongation).tocsr()
+                                  for matrix in (curl, mass, energy))
+        operator = equilibration = in_window = None
+        if eigen:
+            target_squared = (omega / C0) ** 2
+            operator = _shifted_operator(mass, curl, target_squared)   # every entry kept: cuDSS plan reuse
+            equilibration = 1.0 / np.sqrt(np.abs(curl.diagonal()) + target_squared * np.abs(mass.diagonal()))
+            in_window = mesh.in_window(dofs.dof_points()[free])
         self._counters['assemblies'] += 1
         self._counters['assembly_seconds'] += time.perf_counter() - started
-        return FEMSystem3D(omega=omega, free=free, operator=operator, curl=curl, mass=mass, energy=energy,
+        return FEMSystem3D(omega=float(omega), free=free, operator=operator, curl=curl, mass=mass, energy=energy,
                            in_window=in_window, equilibration=equilibration, prolongation=prolongation,
                            symmetric=self.bloch is None or not self.bloch.complex_phase)
 
@@ -337,15 +390,128 @@ class FEMPhysics3D:
         """Resonance `number` (1-based) of the last solve becomes the sampled field (Bloch: hi-side dofs phased)."""
         resonance = self.eigen_solve.resonances[number - 1]
         if self.system.prolongation is not None:
-            self.coefficients = np.asarray(self.system.prolongation @ resonance.field, dtype=np.complex128)
+            coefficients = np.asarray(self.system.prolongation @ resonance.field, dtype=np.complex128)
         else:
             coefficients = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
             coefficients[self.system.free] = resonance.field
-            self.coefficients = coefficients
+        _, inverse_mu, _ = self.element_materials(self.omega)   # of the solved materials: H of fields_at
+        self._show(coefficients, complex(resonance.omega), inverse_mu)
+        self.selected_resonance = number
+        self.shown_column = None
+
+    def _show(self, coefficients, omega, inverse_mu):
+        """The sampled field: coefficients (n_dofs,), its omega (H) and the 1 / mu it was solved with; caches reset."""
+        self.coefficients = coefficients
+        self._field_omega = omega
+        self._inverse_mu = inverse_mu
         self._field_cache.clear()
         self._field_cache_points = 0
-        self.selected_resonance = number
-        _, self._inverse_mu, _ = self._element_materials()   # of the solved materials: H of fields_at
+
+    # ---- driven solves ----
+    def add_boundary_term(self, term):
+        """Attach a fem_driven_terms3d.DrivenBoundaryTerm3D (port, lumped port, surface impedance); TypeError for
+        another object, ValueError for an empty label or one already used by a term or source. Every driven solve
+        prepares the terms in this order (= the S matrix order)."""
+        if not isinstance(term, DrivenBoundaryTerm3D):
+            raise TypeError(f'add_boundary_term needs a DrivenBoundaryTerm3D, got {type(term).__name__}')
+        self._check_new_label(term.label, f'boundary term {type(term).__name__}')
+        self.boundary_terms.append(term)
+        return term
+
+    def add_source(self, source):
+        """Attach a fem_driven3d.DrivenSource3D (PointDipole3D, VolumeCurrent3D); labels as add_boundary_term."""
+        if not isinstance(source, DrivenSource3D):
+            raise TypeError(f'add_source needs a DrivenSource3D, got {type(source).__name__}')
+        self._check_new_label(source.label, f'driven source {type(source).__name__}')
+        self.sources.append(source)
+        return source
+
+    def _check_new_label(self, label, what):
+        if not isinstance(label, str) or not label:
+            raise ValueError(f'{what} needs a non-empty label, got {label!r}')
+        if label in self.driven_labels():
+            raise ValueError(f"{what}: label '{label}' is already used (labels are unique per physics: terms and "
+                             'sources name result columns)')
+
+    def driven_labels(self) -> tuple:
+        """Labels of the boundary terms, then of the sources; ValueError when one is empty or repeated (finalize)."""
+        labels = tuple(term.label for term in self.boundary_terms) + tuple(source.label for source in self.sources)
+        repeated = sorted({label for label in labels if labels.count(label) > 1})
+        if repeated or not all(isinstance(label, str) and label for label in labels):
+            raise ValueError(f'driven boundary terms and sources need unique non-empty labels; repeated: {repeated}')
+        return labels
+
+    def driven_size_issue(self, n_unknowns):
+        """(level, text) of the 3D host size rule for a driven factor of n_unknowns (None on a cuDSS back end, or
+        within the rule)."""
+        if self.linear_solver.back_end in CUDSS_BACK_ENDS:
+            return None
+        return vector_3d_size_issue(int(n_unknowns * YEE_EQUIVALENT_UNKNOWNS[self.element_order]))
+
+    def solve_driven(self, omega):
+        """Driven solve at omega [rad/s] (fem_driven3d.solve_driven_3d): one factorisation by the linear solver (a
+        cuDSS / MUMPS / PARDISO factor is kept and refactorised in place by the next frequency's), every column solved
+        on it; shows column 0 (the sources, else the first excitation) -> DrivenSolve3D (also self.driven)."""
+        self.driven = None
+        warnings = []
+
+        def factorize(operator, symmetric, row_scale):
+            issue = self.driven_size_issue(operator.shape[0])
+            if issue is not None:
+                if issue[0] == 'error':
+                    raise ValueError(f'driven solve ({operator.shape[0]:,} Nedelec degree-{self.element_order} '
+                                     f'unknowns): {issue[1]}')
+                warnings.append(issue[1])
+            previous = self._kept_factor.take_previous()
+            if previous is not None and self.linear_solver.back_end not in SYMMETRIC_OPTION_BACK_ENDS:
+                previous.release()   # an 'auto' runtime fell back to SuperLU (B1b)
+                previous = None
+            # symmetric_known: the canonical operator is complex symmetric by construction (no Bloch phase, symmetric
+            # terms): no canonicalising copy or asymmetry check; SuperLU ignores these options
+            factor = self.linear_solver.factorize_host(operator, symmetric=symmetric, row_scale=row_scale,
+                                                       previous=previous, symmetric_known=symmetric)
+            if is_cudss_factor(factor) or is_host_direct_factor(factor):
+                self._kept_factor.keep(factor)
+            return factor
+
+        solve = solve_driven_3d(self, omega, factorize)
+        solve.info.update(warnings=tuple(warnings), back_end=self.linear_solver.back_end)
+        self.driven = solve
+        self._counters['driven_solves'] += 1
+        self.show_driven_column(0)
+        return solve
+
+    def show_driven_column(self, column):
+        """Column `column` (index or label) of the last driven solve becomes the sampled field."""
+        if self.driven is None:
+            raise RuntimeError('FEMPhysics3D: show_driven_column before a driven solve')
+        if isinstance(column, str):
+            if column not in self.driven.labels:
+                raise ValueError(f'driven column {column!r} is not one of {self.driven.labels}')
+            column = self.driven.labels.index(column)
+        _, inverse_mu, _ = self.element_materials(self.driven.omega)
+        self._show(self.driven.solutions[:, int(column)], complex(self.driven.omega), inverse_mu)
+        self.shown_column = int(column)
+        self.selected_resonance = None
+
+    def shown_state(self) -> dict:
+        """Host copies of the shown field (snapshot solutions: fem_solver3d.solution_state)."""
+        return {'coefficients': None if self.coefficients is None else self.coefficients.copy(),
+                'field_omega': self._field_omega,
+                'inverse_mu': None if self._inverse_mu is None else self._inverse_mu.copy(),
+                'selected_resonance': self.selected_resonance, 'shown_column': self.shown_column}
+
+    def restore_shown(self, state) -> None:
+        """Write a shown_state back (field caches reset; the systems are not reassembled)."""
+        coefficients, inverse_mu = state['coefficients'], state['inverse_mu']
+        self._show(None if coefficients is None else coefficients.copy(), state['field_omega'],
+                   None if inverse_mu is None else inverse_mu.copy())
+        self.selected_resonance = state['selected_resonance']
+        self.shown_column = state['shown_column']
+
+    def release(self) -> None:
+        """Free the kept driven factor (outside the cupy pool / numpy: root "GPU memory and session lifetime")."""
+        self._kept_factor.release()
 
     @property
     def resonance_omega(self) -> complex:
@@ -353,24 +519,22 @@ class FEMPhysics3D:
         return complex(self.eigen_solve.resonances[self.selected_resonance - 1].omega)
 
     def fields_at(self, points) -> dict:
-        """{'e': (p, 3), 'h': (p, 3)} complex fields of the selected resonance at points (p, 3) [m] (NaN outside the
-        mesh): E from the coefficients, H = j curl E / (omega mu0 mu) at the resonance omega (unstretched: window)."""
-        if self._locator is None:
-            self._locator = PointLocator3D(self.mesh)
-        return self.fields_located(*self._locator.locate(points))
+        """{'e': (p, 3), 'h': (p, 3)} complex fields of the shown field at points (p, 3) [m] (NaN outside the mesh): E
+        from the coefficients, H = j curl E / (omega mu0 mu) at its omega (unstretched: window)."""
+        return self.fields_located(*self.locate(points))
 
     def fields_located(self, elements, reference) -> dict:
         """fields_at of points already located (PointLocator3D.locate: elements (p,), reference (p, 3)); read-only
         arrays, kept per located array pair until the next select_resonance (renderers read one plane per component)."""
         if self.coefficients is None:
-            raise RuntimeError('FEMPhysics3D: fields before select_resonance')
+            raise RuntimeError('FEMPhysics3D: fields before select_resonance or a driven solve')
         key = (id(elements), id(reference))
         cached = self._field_cache.get(key)
         if cached is not None and cached[0] is elements and cached[1] is reference:
             return cached[2]
         e_field, curl = evaluate_nedelec_3d(self.dofs, self.coefficients, elements, reference)
         element_inverse_mu = np.where(elements >= 0, self._inverse_mu[np.maximum(elements, 0)], np.nan)
-        h_field = 1j * curl * element_inverse_mu[:, None] / (self.resonance_omega * MU0)
+        h_field = 1j * curl * element_inverse_mu[:, None] / (self._field_omega * MU0)
         e_field.flags.writeable = False
         h_field.flags.writeable = False
         fields = {'e': e_field, 'h': h_field}
@@ -385,10 +549,12 @@ class FEMPhysics3D:
         return fields
 
     def work_counters(self) -> dict:
-        """Assemblies and their host seconds (+ the eigen solver's counters when it is private)."""
+        """Assemblies and their host seconds, driven solves (+ the eigen / linear solver's counters when private)."""
         counters = dict(self._counters)
         if self._owns_eigen_solver:
             counters.update(self.eigen_solver.work_counters())
+        if self._owns_linear_solver:
+            counters.update({f'linear_{name}': value for name, value in self.linear_solver.work_counters().items()})
         return counters
 
     @property

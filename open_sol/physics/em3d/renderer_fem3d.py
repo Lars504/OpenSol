@@ -16,7 +16,8 @@ _COMPONENT_INDEX = {'x': 0, 'y': 1, 'z': 2}
 
 
 class FEMRenderer3D(PhysicsRenderer):
-    """Point samples of a FEMResonancePhysics3D's selected resonance (zeros before a solve) and its eps_r."""
+    """Point samples of a FEMResonancePhysics3D's shown field (selected resonance or driven column; zeros before a
+    solve) and its eps_r."""
 
     name = 'em'
     field_infos = {name: replace(info, label=re.sub(r' \(\+[^)]*\)', '', info.label), staggered='')
@@ -39,7 +40,7 @@ class FEMRenderer3D(PhysicsRenderer):
         element = np.maximum(elements, 0)
         if component == 'eps_r':
             return np.where(inside, self._host('eps_r')[element], np.nan)
-        if self.em.selected_resonance is None:
+        if not self.em.has_shown_field:
             return np.where(inside, 0.0, np.nan)
         fields = self.em.fem.fields_located(elements, reference)
         if component in ('e_abs', 'e_intensity', 'h_abs'):
