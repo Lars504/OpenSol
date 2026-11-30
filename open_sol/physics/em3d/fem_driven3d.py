@@ -190,10 +190,11 @@ def restrict_vectors(block, free, prolongation):
 
 
 def expand_vectors(block, n_dofs, free, prolongation):
-    """Full-numbering (n_dofs, k) of free-dof solutions (n_free, k): P x, else zeros with the free rows set."""
+    """Full-numbering (n_dofs, k) of free-dof solutions (n_free, k): P x, else zeros with the free rows set; column-major
+    (each column a contiguous vector: the shown field, the terms' wave_amplitudes)."""
     if prolongation is not None:
-        return np.asarray(prolongation @ block, dtype=np.complex128)
-    full = np.zeros((n_dofs, block.shape[1]), dtype=np.complex128)
+        return np.asfortranarray(prolongation @ block, dtype=np.complex128)
+    full = np.zeros((n_dofs, block.shape[1]), dtype=np.complex128, order='F')
     full[free] = block
     return full
 

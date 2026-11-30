@@ -695,8 +695,8 @@ def _driven_memory_estimate(settings_values, mesh, context):
         (f'element assembly blocks ({n_local} x {n_local} per element: rows, columns, K and M)',
          n_elements * n_local * n_local * (2 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES)),   # int64 indices
         (f'driven operator, K, M and their free-dof slices (~{row_entries} entries per row)', 5 * matrix_bytes),
-        (f'column solutions and loads ({columns} column(s), complex128, full and free numbering)',
-         3 * columns * vector_bytes),
+        (f'column loads and solutions ({columns} column(s), complex128: loads, free rhs, free and full solutions)',
+         4 * columns * vector_bytes),
         ('system vectors (row scale, diagonals, dof indices)', 4 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
     )
