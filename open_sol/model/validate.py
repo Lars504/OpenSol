@@ -1174,6 +1174,11 @@ class _Validator:
         if mesh_spec.sweep_axis not in ('none', None) and mesh_spec.kind != TETRAHEDRON_MESH:
             self.error(path, f"sweep_axis applies to tetrahedron meshes only; set it to 'none' for kind "
                              f'{mesh_spec.kind}')
+        if mesh_spec.geometry_order not in (1, None) and not (mesh_spec.kind == TETRAHEDRON_MESH
+                                                              and mesh_spec.mesher == 'gmsh'
+                                                              and mesh_spec.sweep_axis != 'z'):
+            self.error(path, "geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
+                             "sweep_axis 'none'; set it to 1")
         if mesh_spec.face_sizes:
             if mesh_spec.kind != TETRAHEDRON_MESH:
                 self.error(path, f'face_sizes apply to tetrahedron meshes only; remove them for kind {mesh_spec.kind} '

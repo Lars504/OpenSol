@@ -175,6 +175,7 @@ class MeshSpec:
     curvature_factor: float | int | str = _MESH_DEFAULTS['curvature_factor']
     mesher: str = _MESH_DEFAULTS['mesher']
     sweep_axis: str = _MESH_DEFAULTS['sweep_axis']   # tetrahedra: 'z' = swept prism layers
+    geometry_order: int | str = _MESH_DEFAULTS['geometry_order']   # tetrahedra (gmsh): 2 = curved P2 geometry
     pml_layers: int | str = _MESH_DEFAULTS['pml_layers']
     # triangles: the half (quarter) window meshed and mirrored about the window centre line x / y
     mirror_x: bool = _MESH_DEFAULTS['mirror_x']

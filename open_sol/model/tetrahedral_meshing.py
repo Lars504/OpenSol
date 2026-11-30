@@ -26,11 +26,14 @@ object interface face tags (mesh.object_faces from element_membership, the build
 # [x, y, z, h] act through gmsh fields for any object kind; the builtin Kuhn split takes the sizing's graded axis edges
 # (meshing.builtin_axis_edges: refinements, axes options and face_sizes along whole axes, flat object faces snapped).
 # MeshSpec.sweep_axis 'z' dispatches to model.swept_meshing (the 2D footprint swept through z layers).
+# MeshSpec.geometry_order 2 (gmsh only): fem.curved3d.curved_mesh snaps the edge midpoints onto the spheres and
+# cylinder mantles of the same gmsh Solids (TetrahedronMesh.edge_midpoints), after the region tags.
 import time
 from dataclasses import replace
 
 import numpy as np
 
+from ..fem.curved3d import curved_mesh, solid_surfaces
 from ..fem.gmsh3d import CadImport, Solid, SizedRegion, mesh_solids_with_gmsh
 from ..fem.mesh3d import interface_faces, structured_box_mesh
 from ..fem.sheets3d import Sheet, sheet_faces
@@ -88,7 +91,8 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
         built = swept_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings)
     elif sizing.mesher == 'gmsh':
         low, high = tetrahedron_box(spec, parameters, sizing)
-        built = mesh_solids_with_gmsh(window, model_solids(shapes, sizing, low, high), sizing.h_max,
+        solids = model_solids(shapes, sizing, low, high)
+        built = mesh_solids_with_gmsh(window, solids, sizing.h_max,
                                       pml_widths=widths, h_min=sizing.h_min, growth=sizing.growth,
                                       curvature_factor=sizing.curvature_factor, region_of=region_of,
                                       region_names=tuple(names), periodic_axes=sizing.periodic_axes,
@@ -99,6 +103,10 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
         if cad:   # gmsh tagged the CAD solids' elements as untagged: the region rule again with their volumes
             built = replace(built, region=built.by_entity_majority(region_of(built.inset_centroids(),
                                                                              built.cad_volumes)))
+        if sizing.geometry_order == 2:   # module header: curved P2 geometry on the spheres / cylinder mantles
+            curving = time.perf_counter()
+            built = curved_mesh(built, solid_surfaces(solids))
+            timings['curved_geometry'] = time.perf_counter() - curving
     else:
         raw = structured_box_mesh(*sizing_axis_edges(sizing, sizes), window=window)   # meshing.builtin_axis_edges
         split = time.perf_counter()
@@ -124,7 +132,7 @@ def _timing_text(mesh_name, n_elements, total, timings) -> str:
         parts.append(f"gmsh {timings['gmsh']:.1f} s{sources.get(timings.get('source', 'gmsh'), '')}")
     labels = (('kuhn_split', 'Kuhn split'), ('footprint_triangles', 'footprint triangles'),
               ('prism_split', 'prism split'), ('region_tags', 'region tags'), ('mesh_tables', 'mesh tables'),
-              ('object_faces', 'object faces'))
+              ('object_faces', 'object faces'), ('curved_geometry', 'curved geometry'))
     parts += [f'{label} {timings[key]:.1f} s' for key, label in labels if key in timings]
     return f"mesh '{mesh_name}': {n_elements:,} tetrahedra in {total:.1f} s ({', '.join(parts)})"
 

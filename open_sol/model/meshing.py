@@ -170,6 +170,8 @@ class TriangleSizing:
     # tetrahedra with MeshSpec.sweep_axis 'z' (model.swept_meshing): 'z', and the float64 z node coordinates
     # [m] of the prism layers (graded_window_edges z, PML shell included); repr shows their sha1; '' / () elsewhere
     sweep_axis: str = ''
+    # tetrahedra: 2 = curved P2 element geometry (MeshSpec.geometry_order; mesher gmsh without sweep_axis), else 1
+    geometry_order: int = 1
     layer_edges: tuple | np.ndarray = field(default=(), repr=False)
     layer_edges_digest: str = ''
 
@@ -1417,6 +1419,15 @@ def tetrahedron_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) 
     return _element_sizing(TetrahedronSizing, FACES_3D, TETRAHEDRON_MESH, spec, mesh_spec, parameters, registry, shapes)
 
 
+def _geometry_order(label, mesh, three_d, swept) -> int:
+    """MeshSpec geometry_order resolved: 2 only on gmsh tetrahedra without sweep_axis (ValueError otherwise), else 1."""
+    order = int(mesh['geometry_order'])
+    if order == 2 and not (three_d and mesh['mesher'] == 'gmsh' and not swept):
+        raise ValueError(f"{label}: geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
+                         "sweep_axis 'none'")
+    return order
+
+
 def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters, registry, shapes):
     """The sizes of a triangle / tetrahedron mesh (triangle_sizing); PML widths over `faces`."""
     registry = registry if registry is not None else get_registry()
@@ -1491,6 +1502,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         h_max=float(h_max), h_min=h_min, growth=float(mesh['max_ratio']),
         curvature_factor=float(mesh['curvature_factor']), object_sizes=object_sizes,
         pml_widths=pml_widths, pml_layers=int(mesh['pml_layers']), mesher=mesh['mesher'],
+        geometry_order=_geometry_order(label, mesh, three_d, swept),
         wavelength_min=None if auto is None else auto.wavelength_min,
         wavelength_source='' if auto is None else auto.wavelength_source, auto_rule='' if auto is None else auto.rule,
         auto_dx=None if auto is None else float(auto.base_dx),
