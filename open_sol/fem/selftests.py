@@ -11,6 +11,7 @@ from .selftests_line_fem import LINE_FEM_SELFTEST_CASES
 from .selftests_mesh_sizes3d import MESH_SIZES_3D_SELFTEST_CASES
 from .selftests_mesh_symmetry import MESH_SYMMETRY_SELFTEST_CASES
 from .selftests_mesher import MESHER_SELFTEST_CASES
+from .selftests_nedelec_faces3d import NEDELEC_FACES_3D_SELFTEST_CASES
 from .selftests_periodic_mesh import PERIODIC_MESH_SELFTEST_CASES
 from .selftests_prestress import PRESTRESS_SELFTEST_CASES
 from .selftests_reduced_harmonic import REDUCED_HARMONIC_SELFTEST_CASES
@@ -29,4 +30,4 @@ FEM_SELFTEST_CASES = (MESHER_SELFTEST_CASES + ELEMENT_SELFTEST_CASES + DIFFUSION
                       + BUILTIN_TETRAHEDRA_SELFTEST_CASES + REDUCED_HARMONIC_SELFTEST_CASES
                       + TANGENT_ASSEMBLER_SELFTEST_CASES + RESONANCE_SEARCH_SELFTEST_CASES
                       + REFINEMENT_PLACES_SELFTEST_CASES + SWEPT_PRISMS_SELFTEST_CASES
-                      + ELASTIC_DRIVES_SELFTEST_CASES)
+                      + ELASTIC_DRIVES_SELFTEST_CASES + NEDELEC_FACES_3D_SELFTEST_CASES)

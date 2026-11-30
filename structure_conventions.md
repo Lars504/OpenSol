@@ -445,8 +445,9 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/mesh_study/`: parts, records and labels, variants.
 - `open_sol/fem/`: layout and imports, mesh data, built-in mesher, gmsh, elements and geometry, dofs and assembly
   (FixedPatternCsr, block patterns, device tangents, Bloch), domain / sampling / transfers, scalar diffusion (2D and
-  tetrahedra), factor entry count, error indicators, tetrahedra, vector elasticity on tetrahedra, complex scalar
-  harmonic systems, mixed u-p, squeeze film, reduced sweeps, line elements, prestress, self-tests.
+  tetrahedra), factor entry count, error indicators, tetrahedra, Nedelec surface terms (ports), vector elasticity on
+  tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced sweeps, line elements, prestress,
+  self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, resonance
   finder, run-time estimate, step graphs, damped iteration, DiffusionSystem (`fv_diffusion`; heat, potential,

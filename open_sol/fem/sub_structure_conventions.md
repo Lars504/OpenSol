@@ -178,6 +178,31 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   (`SizedRegion.sizes` / `surface_sizes`, `Solid.edge_distance`) the estimate uses: change both. Self-tests clearing
   the memory cache (`fem_tetrahedron_composite_sizes`, `fem_gmsh3d_disk_cache`) count `gmsh_run_count()`.
 
+## Nedelec surface terms on tetrahedra (`nedelec_faces3d.py`: ports, impedance, ABC)
+- Orientation rule (module header): traces use face data only (surface barycentric gradients), and every face-local
+  sign is +1 because element and face nodes ascend (Tetrahedra bullet): the face-local functions are W_ab, W_ac, W_bc
+  (degree 2: L_lo W, L_hi W per edge, then L_a W_bc, L_b W_ca = 3D face slots 0, 1). The owner element decides only the
+  normal side and the materials; traces are owner-independent (fem_nedelec_faces3d_terms compares them with the volume
+  basis in both neighbours). A mesh path that stops sorting nodes breaks this silently in the volume too.
+- Port face map (`PortFace`): 2D nodes keep the ascending 3D node order (2D edge dofs = 3D edge dofs, sign +1) and a
+  triangle is stored (a, b, c) when CCW in (u, v), else (b, a, c): then the 2D interior dofs map to the 3D face dofs as
+  a signed permutation (swapped: 2D slot 0 -> -F1, slot 1 -> -F0). Never rotate / re-order `PortFace.mesh` triangles
+  or renumber its nodes (another CCW rotation gives (-F0, F0 + F1), not a permutation). The map is indexed by
+  fem.dofs `global_ids`, so element-subset maps (fem_modes' PEC subset) go through `trace_coefficients` /
+  `mode_coefficients`, never by position. It relies on fem.elements' degree-2 interior functions (L_0 W_12, L_1 W_20,
+  unsigned) and fem.dofs' id layout: a change there breaks the port map (fem_nedelec_faces3d_port_map).
+- Frame: (u, v, d) = ((d + 1) % 3, (d + 2) % 3, d), right-handed; the 2D x, y, z of fem_modes are u, v, d, so its
+  exp(-j beta z) travels +d: a port whose inside is -d launches its mode along -d. Per-triangle materials are the owner
+  (inside) element's (`element_values`, diagonal tensors via `frame_components`); PortFace.mesh carries pml_faces bits
+  where the plane crosses the 3D PML shell (fem_modes' pml_ring then needs matching cpml faces).
+- Face coefficients here are a number, one value per FaceSet ROW (k,) or a callable of (points, mesh faces): unlike
+  assembly3d's face coefficients, never a per-mesh-face (n_faces,) array. The 'cross' load / overlap ((n x W) . g)
+  depend on FaceSet.normals (out of the owner); 'tangential' ones and the face mass do not. Overlaps are unconjugated.
+- The tangential mass keeps explicit zeros and its pattern lies inside the volume pattern of the same DofMap3D (a
+  face's dofs belong to its owner element): add it to K - k0^2 M with `pattern_sum`, never `+`.
+- `plane_faces` refuses a rectangle whose outline cuts faces (port outlines must be meshed) and an interior plane
+  without `inside`; `active` masks elements out as owners (PEC / excluded regions).
+
 ## Scalar diffusion on tetrahedra (`diffusion3d.py`)
 - FEMDiffusionSystem3D / FEMDiffusionPhysicsBase3D mirror the 2D classes through `diffusion.FEMDiffusionSystemCommon`
   / `FEMDiffusionPhysicsCommon`: a change to conditions, sequences, anchors, factor reuse or held / loss terms goes
