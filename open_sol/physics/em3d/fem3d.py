@@ -229,6 +229,7 @@ class FEMPhysics3D:
                              'linear one); use a sparse_direct linear solver for linear elements')
         self._hierarchy = None          # fem.dofs3d.nedelec_degree_prolongation (nedelec_krylov), built once
         self._gradients = None          # fem.dofs3d.nedelec_gradient_matrix (nedelec_krylov hybrid smoother), once
+        self._window_dofs = None        # bool (n_dofs,): a window element reaches the dof (nedelec_krylov coarse space)
         self._owns_linear_solver = linear_solver is None
         self.linear_solver = SparseDirectSolver('scipy_splu', backend='cpu') if linear_solver is None else linear_solver
         self.dofs = nedelec_dofs_3d(mesh, self.element_order)
@@ -600,7 +601,11 @@ class FEMPhysics3D:
         """solvers.nedelec_krylov KrylovSolve of the free-dof operator: the degree-1 prolongation on the free dofs
         (an edge is free with both its slots); the r border unknowns of low-rank terms (fem_driven3d header: the
         operator then has n_free + r rows) stay in the coarse space as identity columns, so the coarse operator is the
-        bordered degree-1 system. ValueError on Bloch faces (P^H A P free numbering: not built)."""
+        bordered degree-1 system. With a PML shell the coarse space is degree 1 only on the window: the degree-2 dofs no
+        window element reaches are identity columns (the shell exact on the coarse level, nedelec_krylov header "PML
+        shell"); the degree-1 columns are the edges of window elements (their window slots keep them independent of
+        the identity columns, and the shell-only edges lie in their span). ValueError on Bloch faces (P^H A P free
+        numbering: not built)."""
         import scipy.sparse
         system = self.driven_system(omega)
         if system.prolongation is not None:
@@ -609,9 +614,19 @@ class FEMPhysics3D:
         if self._hierarchy is None:
             self._hierarchy = nedelec_degree_prolongation(self.dofs)
             self._gradients = nedelec_gradient_matrix(self.dofs)
+            window_dofs = np.ones(self.dofs.n_dofs, dtype=bool)
+            if self.pml.active:
+                window_dofs[:] = False
+                window_dofs[self.dofs.element_dofs[self.mesh.window_elements()].ravel()] = True
+            self._window_dofs = window_dofs
         free = system.free
         edges = free[(free < 2 * self.mesh.n_edges) & (free % 2 == 0)] // 2
-        prolongation = self._hierarchy[free][:, edges]
+        edges = edges[self._window_dofs[2 * edges]]
+        shell = np.flatnonzero(~self._window_dofs[free])   # free positions of the shell-only degree-2 dofs
+        prolongation = scipy.sparse.hstack(
+            [self._hierarchy[free][:, edges],
+             scipy.sparse.csr_matrix((np.ones(shell.size), (shell, np.arange(shell.size))),
+                                     shape=(len(free), shell.size))], format='csr')
         border = operator.shape[0] - len(free)
         if border < 0:
             raise ValueError(f'nedelec_krylov: operator of {operator.shape[0]} rows for {len(free)} free dofs')

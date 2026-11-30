@@ -108,7 +108,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Iterative option: a 'linear' node of type nedelec_krylov (opt-in on DRIVEN_LINEAR_ROLE) replaces the factor by
   p-multigrid GMRES (solvers sub file "nedelec_krylov"); `_create` must not treat it as a SparseDirectSolver (no
   fallback hooks), the driven memory estimate books its coarse factor and Krylov work, the size rule its coarse
-  factor (`_krylov_issues`), and the direct size rule's text points to it for quadratic models.
+  factor (`_krylov_issues`), and the direct size rule's text points to it for quadratic models. Its coarse level
+  keeps the PML shell at degree 2 (`FEMPhysics3D._krylov_preconditioner`: identity columns for the dofs no window
+  element reaches), so the coarse factor grows with the shell (`pml_shell_fraction` in the estimates).
 - Optional hooks: a term's `claimed_dofs(fem)` (dofs PEC elements touch that must stay free: interior ports; removed
   from the PEC-element pinning only) and `DrivenMonitor3D` outputs attached by `add_driven_monitor` (record(fem,
   solve) after each driven solve: far fields).

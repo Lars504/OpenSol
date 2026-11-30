@@ -15,9 +15,9 @@ _TOLERANCE = 1e-10                     # GMRES relative residual of these checks
 _AGREEMENT = 1e-7                      # iterative vs direct S / field (relative)
 _ITERATION_GROWTH = 2.0                # iterations on the refined guide / the coarse one (bound; estimate)
 _ITERATION_SLACK = 10
-_BOX_SIDE = 0.6e-6                     # dipole box [m] (vacuum, PML shell on every face)
-_BOX_CELLS = 3
-_SHELL_CELLS = 2
+_BOX_SIDE = 0.8e-6                     # dipole box [m] (vacuum, PML shell on every face): 6 window cells (~lambda / 7.5
+_BOX_CELLS = 6                         # at degree 2) in a 2-cell shell (78 % of the cells; the earlier 3-cell window
+_SHELL_CELLS = 2                       # was 89 % shell, mostly a PML test)
 _WAVELENGTH = 1e-6
 
 
@@ -91,10 +91,10 @@ def _check_agreement(_):
     add('guide_s', max_relative_error(krylov_s, direct_s), _AGREEMENT)
     iterations = list(krylov_fem.driven.info['iterations'])
     add('guide_iterations_recorded', float(len(iterations)), 2.0, at_least=True)
-    _, krylov_field = _dipole(_krylov())
+    dipole_fem, krylov_field = _dipole(_krylov())
     _, direct_field = _dipole(None)
     add('dipole_field', max_relative_error(krylov_field, direct_field), _AGREEMENT)
-    return checks.result(guide_iterations=iterations)
+    return checks.result(guide_iterations=iterations, dipole_iterations=list(dipole_fem.driven.info['iterations']))
 
 
 def _gradient_matrix_errors(mesh):
@@ -134,9 +134,10 @@ FEM_KRYLOV_3D_CASES = (
                     '1e-10, curl below 1e-10 relative); NedelecKrylovSolver (tolerance 1e-10, host SuperLU coarse '
                     'factor, hybrid smoother) '
                     'against host SuperLU on the two-port TE10 waveguide of selftests_fem_ports3d (S within 1e-7, '
-                    'iterations recorded per column) and on a z dipole in a PML-bounded vacuum box (the driven '
-                    'coefficients within 1e-7). Tolerances are estimates, not yet run. error = number of failed '
-                    'sub-checks, tolerance 0.',
+                    'iterations recorded per column) and on a z dipole in a PML-bounded vacuum box (6 window cells, '
+                    '2-cell shell kept at degree 2 on the coarse level; the driven coefficients within 1e-7). The '
+                    'guide converges in 29 iterations (measured, shift 0); the dipole box with this coarse level is '
+                    'not yet run. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_agreement,
         max_wall_time=300.0),

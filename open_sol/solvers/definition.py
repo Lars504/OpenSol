@@ -620,12 +620,13 @@ NEDELEC_KRYLOV_PARAMS = (
           tip='Scale of the smoother step; lower it if the iteration count grows on distorted meshes.',
           help='Every smoother / coarse step is damping x the residual-minimising complex step (1 = the minimum; '
                'values in (0, 2) still never enlarge the residual).'),
-    Param('shift', 'float', 0.5, label='Preconditioner damping shift', unit='1', min=0.0, max=2.0,
-          tip='Artificial loss given to the preconditioner only (the solved system stays exact); about 0.5 makes '
-              'models with absorbing layers converge. 0 turns it off.',
+    Param('shift', 'float', 0.0, label='Preconditioner damping shift', unit='1', min=0.0, max=2.0,
+          tip='Artificial loss given to the preconditioner only (the solved system stays exact); 0 (off) suits most '
+              'models; try 0.3 - 1 if GMRES stalls on an electrically large model.',
           help='Complex shift b of the shifted-Laplace preconditioner: the V-cycle (smoother, potential space, '
-               'coarse factor) acts on A + j b k0^2 M while GMRES solves A; 0 = unshifted (closed, port-terminated '
-               'models converge without it). Typical 0.3 - 1; larger needs more iterations, smaller stalls with PML.'),
+               'coarse factor) acts on A + j b k0^2 M while GMRES solves A. 0 = unshifted, the default: the coarse '
+               'level is then the exact Galerkin operator (window linear elements, PML shell kept quadratic). A shift '
+               'damps waves the linear-element window level misplaces; larger needs more iterations.'),
     Param('coarse_back_end', 'choice', 'auto', label='Coarse factor back end', choices=nedelec_krylov.COARSE_BACK_ENDS,
           choice_labels=(('auto', 'Automatic'), ('scipy_splu', 'Direct solver on the processor'),
                          ('cudss', 'GPU cuDSS'), ('cudss_mixed', 'GPU cuDSS, mixed precision'),
@@ -674,10 +675,11 @@ NEDELEC_KRYLOV = SolverType(
     params=NEDELEC_KRYLOV_PARAMS,
     description='GMRES(restart) with right preconditioning by a two-level p-multigrid for the driven degree-2 '
                 '(quadratic) Nedelec systems of em_fdfd_3d on tetrahedra (opt-in linear role; Automatic stays '
-                'sparse_direct): the degree-1 Galerkin coarse operator P^T A P (exact embedding, ports and PML '
-                'included) factorised by coarse_back_end, damped Jacobi smoothing on the equilibrated degree-2 '
-                'residual, one preconditioner per frequency for every column. Factor memory is that of the linear '
-                'elements (~10 x fewer entries), so it runs where the direct degree-2 factor does not fit; each '
+                'sparse_direct): the Galerkin coarse operator P^T A P (degree 1 in the window, ports included; a '
+                'PML shell kept at degree 2) factorised by coarse_back_end, hybrid Jacobi / gradient-potential '
+                'smoothing on the equilibrated degree-2 residual, one preconditioner per frequency for every column. '
+                'Factor memory is that of the linear window elements (~10 x fewer entries) plus the thin PML shell, '
+                'so it runs where the direct degree-2 factor does not fit; each '
                 'column iterates to tolerance (an error above max_iterations); iterations per column in the solve '
                 'summary. Not for linear elements (use sparse_direct) or Bloch faces (refused).',
     summary='Iterative solver for large 3D frequency-domain wave models with quadratic elements: much less memory '

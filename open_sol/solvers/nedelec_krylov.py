@@ -1,6 +1,6 @@
 """NedelecKrylovSolver: GMRES(m) with a two-level p-multigrid preconditioner for the driven degree-2 Nedelec systems of
 em_fdfd_3d on tetrahedra (the opt-in 'linear' solver type nedelec_krylov): the Galerkin degree-1 coarse operator P^T A P
-factorised by a sparse_direct back end, hybrid (Hiptmair) smoothing on the degree-2 residual (damped Jacobi plus Jacobi
+(a PML shell kept at degree 2) factorised by a sparse_direct back end, hybrid (Hiptmair) smoothing on the degree-2 residual (damped Jacobi plus Jacobi
 on the gradient potential space), every column of a frequency on one preconditioner; its memory items, run-time recipe
 and coarse size rule."""
 # Why: a direct factor of the degree-2 operator grows ~n^(4/3) in memory; the degree-1 (edge) system of the same mesh
@@ -26,14 +26,20 @@ and coarse size rule."""
 # (two-grid contraction 5.6, 3.0 with the hybrid sweeps; GMRES stalled at 0.156 after 500 iterations). The step a is
 # complex and adapts to the residual, so the preconditioner is nonlinear: the Krylov loop is flexible GMRES (it keeps
 # the preconditioned directions Z and forms x = Z y, as below).
-# Complex shift (shifted-Laplace, Erlangga-Vuik-Oosterlee for Helmholtz, its curl-curl twin for Maxwell): the V-cycle
-# (smoother, potential space and coarse factor) works on A_b = A + j shift k0^2 M (the caller's shift_operator X =
-# k0^2 M on its numbering; border rows 0), GMRES on the true A, so the preconditioner approximates A_b^-1 and A A_b^-1
-# has its spectrum in a disc away from 0. Why: on the PML dipole box (kh ~ 1.3, degree-1 coarse level of the same mesh)
-# the unshifted V-cycle reduced a residual only to 0.81 and GMRES(60) stalled (8.4e-3 after 500 iterations): the
-# coarse level misplaces the propagating / PML modes, and the damping of the shift moves them off the real axis where
-# the smoother and the coarse solve act on them. shift 0 = unshifted (closed, port-terminated guides converge without
-# it: 29 iterations measured).
+# PML shell exact on the coarse level: the caller's prolongation may carry identity columns besides the degree-1 ones
+# (fem3d: every degree-2 dof no window element reaches), so P^T A P holds the whole shell at degree 2. Why: with the
+# shell only at degree 1 the V-cycle barely touched the shell rows (PML dipole box, 89 % shell rows, measured: residual
+# reduction 0.81 there, two-grid contraction 0.988, GMRES 8.4e-3 after 500 iterations; a complex shift below improved
+# it only to linear ~x0.5 per 25-50 iterations, 7.1e-6 after 500 at shift 1): the graded complex stretch makes the
+# shell's high-order error neither smooth for the coarse level nor local for Jacobi. Cost: the shell is a layer a few
+# cells thick, so its factor grows like a 2D one; the estimates book coarse unknowns as window edges plus the shell's
+# degree-2 share (coarse_unknowns).
+# Complex shift (shifted-Laplace, Erlangga-Vuik-Oosterlee for Helmholtz, its curl-curl twin for Maxwell), optional: the
+# V-cycle (smoother, potential space and coarse factor) works on A_b = A + j shift k0^2 M (the caller's shift_operator
+# X = k0^2 M on its numbering; border rows 0), GMRES on the true A, so the preconditioner approximates A_b^-1. Default
+# 0 (unshifted: the coarse level is then the exact Galerkin operator, PML shell included; the closed TE10 guide took
+# 29 / 41 / 55 iterations at shift 0 / 0.5 / 1, measured); a shift damps propagating modes the degree-1 window level
+# misplaces, worth trying when GMRES stalls on electrically large windows.
 # Krylov: GMRES(restart) with right preconditioning (the true residual is the minimised one, monotone; a short
 # recurrence (COCG / COCR for complex symmetric systems) is cheaper per iteration but stagnates or breaks down on these
 # indefinite PML systems, and the multigrid preconditioner is not symmetric with Jacobi sweeps), classical Gram-Schmidt
@@ -51,6 +57,8 @@ ITERATIONS_GUESS = 60         # GMRES iterations per column (run-time recipe; un
 COARSE_YEE_FRACTION = 0.08    # coarse factor size / the degree-2 operator's Yee-equivalent unknowns (edges / 2 (edges +
                               # faces) ~ 0.19 times the YEE_EQUIVALENT_UNKNOWNS ratio 1.5 / 3.5)
 DEGREE1_ROW_ENTRIES = 18      # stored entries per degree-1 Nedelec row (as definition_fdfd3d)
+DEGREE1_YEE_EQUIVALENT = 1.5  # Yee unknowns per degree-1 / degree-2 Nedelec unknown (fem3d YEE_EQUIVALENT_UNKNOWNS;
+DEGREE2_YEE_EQUIVALENT = 3.5  # runtimes import only solvers and core)
 
 
 def coarse_back_end(choice, backend) -> str:
@@ -75,7 +83,7 @@ class NedelecKrylovSolver:
     back_end = 'nedelec_krylov'
 
     def __init__(self, tolerance=1e-8, max_iterations=2000, restart=60, smoothing_steps=2, damping=1.0,
-                 coarse_back_end_choice='auto', backend='cpu', label=None, shift=0.5):
+                 coarse_back_end_choice='auto', backend='cpu', label=None, shift=0.0):
         from .sparse_direct import SparseDirectSolver
         if not (0.0 < float(tolerance) < 1.0):
             raise ValueError(f'nedelec_krylov: tolerance must lie in (0, 1), got {tolerance!r}')
@@ -360,35 +368,47 @@ class KrylovSolve:
 
 
 # ---- estimates (CPU; uncalibrated first figures) ----
-def coarse_unknowns(edges) -> int:
-    """Coarse (degree-1) unknowns of a mesh: its edges (before walls drop theirs: an upper figure)."""
-    return int(edges)
+def coarse_unknowns(edges, unknowns=0, shell_fraction=0.0) -> int:
+    """Coarse unknowns of a mesh of `edges` edges and `unknowns` degree-2 dofs: the window's edges plus the PML shell's
+    degree-2 dofs (module header "PML shell exact"), split by the shell's element fraction (an estimate; before walls
+    drop theirs: an upper figure)."""
+    if not 0.0 <= float(shell_fraction) <= 1.0:
+        raise ValueError(f'nedelec_krylov: shell_fraction must lie in [0, 1], got {shell_fraction!r}')
+    return int(round((1.0 - shell_fraction) * edges + shell_fraction * unknowns))
 
 
-def memory_items(values, unknowns, edges, backend) -> tuple:
+def coarse_yee_unknowns(edges, unknowns=0, shell_fraction=0.0) -> int:
+    """coarse_unknowns counted as Yee unknowns for the 3D factor heuristics (degree-1 rows x DEGREE1_YEE_EQUIVALENT,
+    degree-2 shell rows x DEGREE2_YEE_EQUIVALENT: an upper figure, the shell's factor grows like a 2D one)."""
+    window = coarse_unknowns(edges, 0, shell_fraction)
+    return int(DEGREE1_YEE_EQUIVALENT * window + DEGREE2_YEE_EQUIVALENT * (coarse_unknowns(edges, unknowns,
+                                                                                           shell_fraction) - window))
+
+
+def memory_items(values, unknowns, edges, backend, shell_fraction=0.0) -> tuple:
     """(host items, run items) ((label, bytes), ...) of a nedelec_krylov linear role on a degree-2 operator of
-    `unknowns` and a mesh of `edges` edges: the coarse factor (host SuperLU / host direct: the 3D heuristic at its
-    Yee-equivalent unknowns; cuDSS: the same count booked on the device), the equilibrated operator and prolongation
-    copies, the GMRES basis and directions (2 restart + 1 vectors), smoother vectors; the backend's arrays on the
-    gpu are run items."""
+    `unknowns` and a mesh of `edges` edges, shell_fraction of its elements in a PML shell: the coarse factor (host
+    SuperLU / host direct: the 3D heuristic at its Yee-equivalent unknowns; cuDSS: the same count booked on the
+    device), the equilibrated operator and prolongation copies, the GMRES basis and directions (2 restart + 1
+    vectors), smoother vectors; the backend's arrays on the gpu are run items."""
     from ..core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, host_lu_bytes
-    coarse = coarse_unknowns(edges)
-    factor_bytes = host_lu_bytes(int(1.5 * coarse), dimensions=3)
+    coarse = coarse_unknowns(edges, unknowns, shell_fraction)
+    factor_bytes = host_lu_bytes(coarse_yee_unknowns(edges, unknowns, shell_fraction), dimensions=3)
     restart = int(values.get('restart', 60))
     vector_bytes = COMPLEX128_BYTES * int(unknowns)
     operator_bytes = 45 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)          # degree-2 rows (~45 entries)
     prolongation_bytes = 2 * 7 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)    # P and P^T (~7 entries per fine row)
     krylov = ((f'GMRES basis and directions ({2 * restart + 1} complex128 vectors)', (2 * restart + 1) * vector_bytes),
               ('equilibrated operator (+ its shifted twin of the V-cycle), prolongation / restriction copies',
-               operator_bytes * (2 if float(values.get('shift', 0.5)) > 0.0 else 1) + prolongation_bytes),
+               operator_bytes * (2 if float(values.get('shift', 0.0)) > 0.0 else 1) + prolongation_bytes),
               ('smoother vectors (diagonal, iterate, residuals)', 4 * vector_bytes),
               # hybrid smoother: S^-1 G and its transpose (~4 entries per degree-2 row), A_phi on the P2 Lagrange dofs
               # (~1 / 3 of the Nedelec unknowns, ~27 entries per row)
               ('hybrid smoother potential space (S^-1 G, transpose, A_phi)',
                2 * 4 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns) + 9 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)))
     coarse_choice = coarse_back_end(values.get('coarse_back_end', 'auto'), backend)
-    coarse_item = ((f'coarse degree-1 factor ({coarse_choice}, {coarse:,} unknowns: 3D heuristic, uncalibrated)',
-                    factor_bytes),)
+    coarse_item = ((f'coarse factor ({coarse_choice}, {coarse:,} unknowns: window degree 1, PML shell degree 2; 3D '
+                    'heuristic, uncalibrated)', factor_bytes),)
     coarse_matrix = (('coarse operator P^T A P', DEGREE1_ROW_ENTRIES * COMPLEX128_CSR_ENTRY_BYTES * coarse),)
     if backend == 'gpu':
         on_device = coarse_item if coarse_choice in ('cudss', 'cudss_mixed') else ()

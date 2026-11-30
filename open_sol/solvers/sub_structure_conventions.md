@@ -303,22 +303,27 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
   `prepare(operator, row_scale, prolongation, symmetric, potential)` per frequency, potential = the free rows of
   `fem.dofs3d.nedelec_gradient_matrix` (exact P2 gradients: the hybrid smoother's space, zero border rows; without it
   point Jacobi stalls on the degree-2 gradient bubbles, module header) and shift_operator = k0^2 M (free rows, zero
-  border block) of the shifted-Laplace V-cycle (A + j shift k0^2 M; GMRES stays on A); the runtime never sees a mesh (contract: runtimes
-  import only solvers and core). The returned KrylovSolve is a factor stand-in (solve_host / solve_host_block,
-  host_bytes = the coarse factor's), so fem_driven3d and the reduced sweep need no branch; fem3d branches once in its
-  factorize closure (Bloch refused: the P^H A P numbering has no edge structure; linear elements refused). A bordered
-  operator (low-rank port terms: n_free + r rows) gets the r border unknowns as identity columns of the prolongation,
-  so the coarse operator is the bordered degree-1 system and the border stays exact on the coarse level.
+  border block) of the optional shifted-Laplace V-cycle (A + j shift k0^2 M; GMRES stays on A; default shift 0); the
+  runtime never sees a mesh (contract: runtimes import only solvers and core). The returned KrylovSolve is a factor
+  stand-in (solve_host / solve_host_block, host_bytes = the coarse factor's), so fem_driven3d and the reduced sweep
+  need no branch; fem3d branches once in its factorize closure (Bloch refused: the P^H A P numbering has no edge
+  structure; linear elements refused). Identity columns of the prolongation keep unknowns exact on the coarse level:
+  the r border unknowns of a bordered operator (low-rank port terms: n_free + r rows) and every degree-2 dof of a PML
+  shell that no window element reaches (the degree-1 columns are then only the window elements' edges). Why the shell:
+  at degree 1 only, the V-cycle barely reduced the shell rows and GMRES did not reach 1e-10 in 500 iterations on a PML
+  box, with or without a complex shift (module header, measured); a prolongation must keep full column rank (the coarse
+  factor raises on a zero diagonal, a dependent column makes it singular).
 - The coarse factor is a private SparseDirectSolver of coarse_back_end ('auto': cudss on the gpu with nvmath, else
   scipy_splu, with the B1b SuperLU fallback); cuDSS / host direct factors are kept and refactorised in place (one
   pattern per mesh: P^T A P of a fixed-pattern A). release() frees it (FEMPhysics3D.release).
 - Non-convergence raises ValueError naming the column, residual and iterations: never return a partial solution.
   Iterations per column reach DrivenSolve3D.info['iterations'] and the study's solve summary line.
-- Estimates: memory items (coarse factor at the edges' count, Krylov basis, device copies) come from
+- Estimates: memory items (coarse factor at `coarse_unknowns`: window edges plus the PML shell's degree-2 dofs, split
+  by definition_fdfd3d `pml_shell_fraction` of the mesh estimate; Krylov basis, device copies) come from
   `nedelec_krylov.memory_items` inside the em3d driven estimate (the SolverType memory_estimate is empty, as every
   solver whose size the physics knows); the size rule at validation counts the coarse factor
-  (definition_fdfd3d `_krylov_issues`); time recipe ITERATIONS_GUESS / COARSE_YEE_FRACTION: uncalibrated, compare
-  the summary's iterations.
+  (definition_fdfd3d `_krylov_issues`, `coarse_yee_unknowns`); time recipe ITERATIONS_GUESS / COARSE_YEE_FRACTION
+  (no shell share: the time recipe sees no mesh): uncalibrated, compare the summary's iterations.
 - Open: block / Gauss-Seidel smoothers, device-resident coarse solves (one host round trip per V-cycle on the gpu), a
   Hiptmair-Xu auxiliary-space level for low-frequency / quasi-static models (not built), recycled Krylov subspaces
   across columns / frequencies.

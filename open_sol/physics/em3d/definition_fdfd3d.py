@@ -23,6 +23,8 @@ from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZA
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
 from ...solvers.direct_estimates import CUDSS_SOLVE_PHASE, vector_3d_size_issue
 from ...solvers.nedelec_krylov import coarse_back_end as krylov_coarse_back_end
+from ...solvers.nedelec_krylov import coarse_unknowns as krylov_coarse_unknowns
+from ...solvers.nedelec_krylov import coarse_yee_unknowns as krylov_coarse_yee_unknowns
 from ...solvers.sparse_direct import SparseDirectSolver
 from ...solvers.nedelec_krylov import memory_items as krylov_memory_items
 from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY, POINT_SOURCE_SIGN,
@@ -410,9 +412,24 @@ def _linear_krylov(solvers, study_type):
     return resolved
 
 
+def pml_shell_fraction(mesh) -> float:
+    """Volume share of the PML shell of a TetrahedronMeshEstimate (npml_sides cells x dx_max per face over the extent:
+    an upper figure; 0 without a shell): the element split of nedelec_krylov's coarse level (window degree 1, shell
+    degree 2)."""
+    window = 1.0
+    for index, axis in enumerate(AXES):
+        length = float(mesh.extent[2 * index + 1] - mesh.extent[2 * index])
+        if length <= 0.0:
+            raise ValueError(f'pml_shell_fraction: mesh extent along {axis} is {length!r}')
+        width = (mesh.npml_sides[f'{axis}_lo'] + mesh.npml_sides[f'{axis}_hi']) * float(mesh.dx_max)
+        window *= max(length - width, 0.0) / length
+    return 1.0 - window
+
+
 def _krylov_issues(mesh, settings_values, resolved, path):
-    """nedelec_krylov: quadratic elements, no Bloch phase (errors), the size rule of its degree-1 coarse factor (the
-    mesh edges, counted as YEE_EQUIVALENT_UNKNOWNS[1] Yee unknowns; none on a cuDSS coarse back end)."""
+    """nedelec_krylov: quadratic elements, no Bloch phase (errors), the size rule of its coarse factor (window edges
+    plus the PML shell's degree-2 dofs, as Yee unknowns: nedelec_krylov.coarse_yee_unknowns; none on a cuDSS coarse
+    back end)."""
     issues = []
     if element_order(settings_values) != 2:
         issues.append(Issue('error', path, 'the nedelec_krylov linear solver needs discretization quadratic (its '
@@ -425,10 +442,13 @@ def _krylov_issues(mesh, settings_values, resolved, path):
     coarse = krylov_coarse_back_end(resolved.values.get('coarse_back_end', 'auto'), 'cpu')
     if coarse in ('cudss', 'cudss_mixed'):
         return issues
-    issue = vector_3d_size_issue(int(mesh.n_edges * YEE_EQUIVALENT_UNKNOWNS[1]))
+    unknowns, shell = nedelec_unknowns(mesh, settings_values), pml_shell_fraction(mesh)
+    issue = vector_3d_size_issue(krylov_coarse_yee_unknowns(mesh.n_edges, unknowns, shell))
     if issue is not None:
-        issues.append(Issue(issue[0], path, f'nedelec_krylov coarse factor ({coarse}): {issue[1]} (~{mesh.n_edges:,} '
-                                            'degree-1 unknowns)'))
+        issues.append(Issue(issue[0], path, f'nedelec_krylov coarse factor ({coarse}): {issue[1]} '
+                                            f'(~{krylov_coarse_unknowns(mesh.n_edges, unknowns, shell):,} unknowns: '
+                                            f'window degree 1, PML shell ({100.0 * shell:.0f} % of the volume) '
+                                            'degree 2)'))
     return issues
 
 
@@ -726,7 +746,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
     krylov = _linear_krylov(context.solvers, context.spec.study.type)
     if krylov is not None:   # solvers.nedelec_krylov: the degree-1 coarse factor and the Krylov work instead
         factor_items, krylov_run = krylov_memory_items(krylov.values, unknowns, mesh.n_edges,
-                                                       solver_backend(context.spec))
+                                                       solver_backend(context.spec), pml_shell_fraction(mesh))
         on_device = False
     elif on_device:
         factor_items = ()
