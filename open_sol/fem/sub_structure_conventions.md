@@ -211,7 +211,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   basis in both neighbours). A mesh path that stops sorting nodes breaks this silently in the volume too.
 - Curved faces (FaceSet.curved, fem.curved3d): rule points / weights / `point_normals` follow the P2 face and traces
   come from the owner's P2 map; `normals` stays the chord normal (side reference only). Integrals with a normal
-  inside (agent code: impedance, cross loads) take `point_normals(degree)`, never `normals[:, None]`.
+  inside (cross loads / overlaps, far-field currents) take `point_normals(degree)`, never `normals[:, None]`; code
+  integrating with `_trace_coefficients` / `gradients` / `areas` directly is flat-only and refuses `FaceSet.curved`
+  (em3d `direction_terms` of lumped ports).
 - Port face map (`PortFace`): 2D nodes keep the ascending 3D node order (2D edge dofs = 3D edge dofs, sign +1) and a
   triangle is stored (a, b, c) when CCW in (u, v), else (b, a, c): then the 2D interior dofs map to the 3D face dofs as
   a signed permutation (swapped: 2D slot 0 -> -F1, slot 1 -> -F0). Never rotate / re-order `PortFace.mesh` triangles
@@ -225,7 +227,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   where the plane crosses the 3D PML shell (fem_modes' pml_ring then needs matching cpml faces).
 - Face coefficients here are a number, one value per FaceSet ROW (k,) or a callable of (points, mesh faces): unlike
   assembly3d's face coefficients, never a per-mesh-face (n_faces,) array. The 'cross' load / overlap ((n x W) . g)
-  depend on FaceSet.normals (out of the owner); 'tangential' ones and the face mass do not. Overlaps are unconjugated.
+  depend on the normals out of the owner (`point_normals`: per point on curved rows); 'tangential' ones and the face
+  mass do not. Overlaps are unconjugated.
 - The tangential mass keeps explicit zeros and its pattern lies inside the volume pattern of the same DofMap3D (a
   face's dofs belong to its owner element): add it to K - k0^2 M with `pattern_sum`, never `+`.
 - `plane_faces` refuses a rectangle whose outline cuts faces (port outlines must be meshed) and an interior plane

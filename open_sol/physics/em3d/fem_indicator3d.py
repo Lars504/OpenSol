@@ -20,8 +20,8 @@ of tangential nu curl E (H) and normal eps E (D) across interior faces; vectoris
 # the representer gives exactly the discrete load int W_i . J; the singular remainder (the true field's 1 / r^3 near
 # x0) shows as a large residual and large jumps around K0, which is what refines towards the source. Curved (P2
 # geometry) elements: the volume terms take their chord (affine) map and the face terms the chord normals and areas,
-# while the fields come from the curved evaluation (sampling3d): an approximation of the marking quantity only (the
-# solve and the sources use the curved maps). Several fields
+# while the face fields come from the curved evaluation at the shared P2 face points (sampling3d.nedelec_at_reference):
+# an approximation of the marking quantity only (the solve and the sources use the curved maps). Several fields
 # (the columns of a driven solve) are each scaled to a unit total, then summed.
 import numpy as np
 
@@ -29,7 +29,7 @@ from ...core.constants import C0, MU0
 from ...fem.elements3d import (LOCAL_EDGES, LOCAL_FACES, REFERENCE_GRADIENTS_3D, barycentric_3d, lagrange_basis_3d,
                                tetrahedron_geometry)
 from ...fem.quadrature3d import tetrahedron_rule, triangle_face_rule
-from ...fem.sampling3d import evaluate_nedelec_3d
+from ...fem.sampling3d import nedelec_at_reference
 
 ELEMENT_CHUNK = 8192       # elements per vectorised volume chunk ((m, q, n, 3) complex arrays)
 FACE_CHUNK = 16384         # interior faces per vectorised jump chunk
@@ -148,7 +148,9 @@ def _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, 
         for side in range(2):
             elements = np.repeat(chunk_owners[:, side], q)
             reference = _face_reference(chunk_local[:, side], face_bary).reshape(-1, 3)
-            field, curl = evaluate_nedelec_3d(dofs, coefficients, elements, reference)
+            # reference coordinates of the face point in each owner: on curved owners the P2 face point both share
+            # (no affine-to-P2 Newton, which would move it to the chord)
+            field, curl = nedelec_at_reference(dofs, coefficients, elements, reference)
             sides.append((field.reshape(-1, q, 3) * eps[chunk_owners[:, side]][:, None, :],
                           curl.reshape(-1, q, 3) * inverse_mu[chunk_owners[:, side]][:, None, None]))
         nodes = mesh.tets[chunk_owners[:, 0][:, None], np.array(LOCAL_FACES)[chunk_local[:, 0]]]   # (f, 3)

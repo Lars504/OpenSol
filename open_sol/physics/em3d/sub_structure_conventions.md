@@ -135,7 +135,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Low-rank terms (`low_rank` -> (U, D), fem_driven_terms3d header): the core borders the factored matrix with r
   unknowns (fem_driven3d header: chosen over Woodbury, which fails where the port-closed cavity A is singular); the
   border rows are dropped from the solution, `info['border_rank']` counts them, the reduced sweep applies U D U^T as a
-  product. A term with low_rank never has matrix() called. Warnings: terms / monitors return new texts from
+  product, nedelec_krylov keeps the r border unknowns in its coarse space (identity columns appended to the degree-1
+  prolongation: `FEMPhysics3D._krylov_preconditioner`). A term with low_rank never has matrix() called; the eigen path
+  refuses a passive one (`_with_passive_terms`). Warnings: terms / monitors return new texts from
   `take_warnings()`; solve_harmonic appends them to runtime_warnings prefixed with the wavelength (the study logs each
   frequency's), the size-rule warning once per run.
 - Mesh refinement 'adaptive' (gmsh tetrahedra; model sub file "Mesh refinement levels"): `error_indicator` =
@@ -187,7 +189,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   only an asymmetric cross-section or both modes in the port fixes that.
 - Results: the feature reads `driven_record_items()` (S and each term's `result` per wavelength), renormalises with
   `renormalize_scattering` only when every excitation is a single-mode WavePort3D with an impedance and a
-  reference_impedance; `column_impedances` gives ScatteringResult3D.impedances for Touchstone writers. The port's
+  reference_impedance (`column_impedances`: real port impedances); ScatteringResult3D.impedances (Touchstone) come
+  from `fem_driven_terms3d.reference_impedances` (RF surface terms section). The port's
   mode solve uses fem.eigen_solver (the 'eigen' role when the study resolves it, else FEMPhysics3D's private SuperLU
   one).
 - Self-tests `selftests_fem_ports3d` (CPU, script level: guide, short from both sides, dielectric cascade, two modes,
@@ -228,8 +231,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 ## Curved elements (MeshSpec.geometry_order 2; fem sub file "Curved tetrahedra")
 - gmsh tetrahedra only (validate / meshing refuse the rest): `tetrahedral_meshing` snaps edge midpoints onto the
   spheres and cylinder mantles of the gmsh Solids after the region tags; em_fdfd_3d's assembly (K, M, PML callables
-  at the curved points), driven sources' moments (per-point maps), field samples, surface terms and the far field
-  follow the P2 map. Estimates: `curved3d.curved_estimates` (edge midpoints, one chunk of P2 maps, assembly x
+  at the curved points), driven sources' moments (per-point maps; a dipole's affine locator coordinates go through
+  `curved3d.p2_reference` first), field samples, impedance surfaces / resistive sheets and the far field follow the
+  P2 map; flat-only (refused on curved faces): wave-port faces (`port_face_mesh`) and lumped ports
+  (`fem_surface_terms3d.direction_terms`). Estimates: `curved3d.curved_estimates` (edge midpoints, one chunk of P2 maps, assembly x
   CURVED_ASSEMBLY_FACTOR; uncalibrated). The residual error indicator (fem_indicator3d) keeps affine element
   geometry (its header: a marking approximation). Self-tests
   `em3d_fem_curved_sphere_cavity` (PMC sphere, straight vs curved), fem `fem_curved3d_*`.

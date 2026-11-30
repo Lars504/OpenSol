@@ -240,7 +240,11 @@ class SurfaceImpedance3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
 
 def direction_terms(faces, dofs, direction) -> tuple:
     """(g (n_dofs,) float64 = int_S W_i . d dS, P CSR (n_dofs, n_dofs) = int_S (W_i . d)(W_j . d) dS) of a face set and
-    a unit vector d (3,) on the full Nedelec numbering (rule degree 2 x the Nedelec degree: exact for both)."""
+    a unit vector d (3,) on the full Nedelec numbering (rule degree 2 x the Nedelec degree: exact for both); flat faces
+    only (the chord traces and areas): ValueError on curved FaceSet rows."""
+    if faces.curved is not None:
+        raise ValueError(f'direction_terms: {int(faces.curved.sum())} faces are curved (an edge on a curved surface of '
+                         'a geometry_order 2 mesh); a lumped port needs flat faces')
     direction = np.asarray(direction, dtype=np.float64).reshape(3)
     rule_degree = 2 * dofs.order
     phi = _trace_coefficients(dofs.order, rule_degree)                         # (q, n, 3) on the gradients
