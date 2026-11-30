@@ -196,6 +196,24 @@ class Factorization:
             return solution[:, 0] + 1j * solution[:, 1]
         return self._lu_solve(rhs.astype(self.value_dtype, copy=False), trans)
 
+    def solve_host_block(self, rhs, transpose=False):
+        """numpy (n, k) solutions of A X = B (transpose: A^T) for a numpy (n, k) block B by one SuperLU solve of all k
+        columns (L and U read once; scipy_splu only); a real factor solves a complex block as its 2k real / imaginary
+        columns (complex128 solutions)."""
+        if self._host_lu is None:
+            raise ValueError("solve_host_block needs a 'scipy_splu' factorisation (cusolver_qr keeps no host factor)")
+        rhs = np.asarray(rhs)
+        if rhs.ndim != 2 or rhs.shape[0] != self.n_unknowns:
+            raise ValueError(f'rhs block must be ({self.n_unknowns}, k), got shape {rhs.shape}')
+        trans = 'T' if transpose else 'N'
+        count = rhs.shape[1]
+        if rhs.dtype.kind == 'c' and np.dtype(self.value_dtype).kind != 'c':
+            columns = np.empty((self.n_unknowns, 2 * count), dtype=self.value_dtype, order='F')
+            columns[:, :count], columns[:, count:] = rhs.real, rhs.imag
+            solution = self._lu_solve(columns, trans)
+            return solution[:, :count] + 1j * solution[:, count:]
+        return self._lu_solve(np.asfortranarray(rhs, dtype=self.value_dtype), trans)
+
     def inertia(self):
         """(n_positive, n_negative) of a symmetric / Hermitian A from its SuperLU factor (superlu_inertia); None
         without a host factor or after an off-diagonal pivot."""

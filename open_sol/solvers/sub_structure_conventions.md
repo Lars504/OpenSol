@@ -200,6 +200,12 @@ PARDISO: section "host_direct". Rules across files:
   HarmonicSystem; a HostPencil's copied terms as a host item). Per-frequency terms that are not polynomial in omega
   (port DtN blocks, the mechanics viscoelastic groups) go through `factorize_pencil(extra=)` at slots mapped once
   (`pencil.slots`; lower entries only on a lower-stored pencil), never as extra pencil terms.
+- Several right-hand sides on one factor: `solve_host_block(B)` ((n, k) numpy in and out) on every host-solvable
+  factor (Factorization: one SuperLU pass; HostDirectFactorization: one MUMPS NRHS / PARDISO nrhs call for an
+  unrefined double factor without a pending check, else per column; CudssFactorization: one upload / download, the
+  columns solved on the device in turn, since the plan is bound to its (n,) rhs buffer). Per-vector rules (probes,
+  deferred checks, mixed refinement) stay per column; a library returning another shape raises. Users: em3d
+  fem_driven3d (all columns of a frequency), reduced_basis greedy snapshots.
 - `DiffusionDirectSolver.release_factor()` before another large factorisation, or `detach_factor()` (the caller owns
   the factor: released, or passed as previous= to a factorisation of the same kind); `positive_definite = False`
   first makes every factorize path (host, device CSR, device values: `SparseDirectSolver.factorize_values(symmetric=,

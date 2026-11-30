@@ -2175,6 +2175,24 @@ class CudssFactorization(ProbedFactor):
         return cp.asnumpy(self.solve(rhs, transpose=transpose, refinement_steps=refinement_steps,
                                      backward_error=backward_error))
 
+    def solve_host_block(self, rhs, refinement_steps=None, transpose=False, backward_error=None):
+        """numpy (n, k) solutions of A X = B for a numpy (n, k) block B: one upload of B and one download of X, the
+        columns solved on the device one after another (the cuDSS plan is bound to its (n,) rhs buffer, so a batched
+        cuDSS solve would need a second plan; each column keeps the probe / deferred-check / refinement rules of
+        solve)."""
+        import cupy as cp
+        rhs = np.asarray(rhs)
+        if rhs.ndim != 2 or rhs.shape[0] != self.n_unknowns:
+            raise ValueError(f'rhs block must be ({self.n_unknowns}, k), got shape {rhs.shape}')
+        if not (self.real and rhs.dtype.kind == 'c'):
+            rhs = rhs.astype(self.value_dtype, copy=False)
+        if rhs.shape[1] == 0:
+            return np.zeros(rhs.shape, dtype=np.result_type(rhs.dtype, self.value_dtype))
+        device = cp.asarray(np.asfortranarray(rhs))
+        solutions = [self.solve(device[:, column], transpose=transpose, refinement_steps=refinement_steps,
+                                backward_error=backward_error) for column in range(device.shape[1])]
+        return cp.asnumpy(cp.stack(solutions, axis=1))
+
     def _track_external(self, permanent_bytes, peak_bytes) -> None:
         """Book a fresh plan in the process-wide outside-pool counters (external_live_bytes, its high-water mark)."""
         _external['high_water'] = max(_external['high_water'], _external['live'] + max(permanent_bytes, peak_bytes))

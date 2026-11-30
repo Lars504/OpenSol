@@ -11,8 +11,8 @@ calls it)."""
 # per source and dof map, so a frequency only scales it. Power a source delivers: P = 1/2 Re int E . J_F* dV =
 # 1/2 Re(e^T conj(g)) (its radiated + absorbed power; dipole in vacuum eta0 k^2 (I l)^2 / (12 pi)).
 # Columns: one 'sources' column (the sum of every volume source, when there are any) then one per excitation of every
-# term in term order; every column is solved on the one factor (column loop: the factor interfaces take (n,) right-hand
-# sides). S[i, j] = term_i.wave_amplitudes(omega, e_j, excitation) over the excitation columns. Equilibration of the
+# term in term order; every column is solved on the one factor by one solve_host_block call (SuperLU, MUMPS / PARDISO:
+# one multi-RHS library solve; cuDSS: one upload, the columns on the device). S[i, j] = term_i.wave_amplitudes(omega, e_j, excitation) over the excitation columns. Equilibration of the
 # factor: (|diag K| + k0^2 |diag M| + sum |diag B|)^-1/2 (the eigen path's rule plus the terms).
 import math
 import time
@@ -233,7 +233,7 @@ def _amplitudes(term, omega, solution, excitation):
 def solve_driven_3d(fem, omega, factorize) -> DrivenSolve3D:
     """Driven solve at omega [rad/s] (module header) of a fem3d.FEMPhysics3D with its boundary_terms and sources:
     assemble (fem.driven_system), prepare / restrict every term, one factor by factorize(operator, symmetric,
-    row_scale) -> a factor with solve_host (the caller owns and keeps it), every column solved on it; ValueError when
+    row_scale) -> a factor with solve_host_block (the caller owns and keeps it), every column solved on it; ValueError when
     nothing drives the system."""
     started = time.perf_counter()
     omega = float(omega)
@@ -295,9 +295,7 @@ def solve_driven_3d(fem, omega, factorize) -> DrivenSolve3D:
         operator.sum_duplicates()
     factor = factorize(operator, symmetric, row_scale)
     factored = time.perf_counter()
-    free_solutions = np.empty_like(rhs)
-    for column in range(rhs.shape[1]):
-        free_solutions[:, column] = factor.solve_host(np.ascontiguousarray(rhs[:, column]))
+    free_solutions = np.asarray(factor.solve_host_block(rhs), dtype=np.complex128)   # every column in one call
     solutions = expand_vectors(free_solutions, n_dofs, free, prolongation)
     del free_solutions, rhs
     # outputs: S over the excitation columns, the sources column's powers and outgoing waves

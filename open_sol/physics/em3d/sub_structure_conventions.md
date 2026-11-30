@@ -109,7 +109,7 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Factor: one per frequency through the 'linear' role (`DRIVEN_LINEAR_ROLE`, frequency_domain only, Automatic
   cudss_mixed on the gpu), `factorize_host(symmetric_known=)` on the canonical operator; a cuDSS / MUMPS / PARDISO
   factor is kept in `FEMPhysics3D._kept_factor` and refactorised in place at the next frequency (`release()` frees
-  it); columns are solved one by one on it (the factor interfaces take (n,) right-hand sides). The driven system is
+  it); all columns go through one `solve_host_block` (solvers sub file "sparse_direct"). The driven system is
   assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target.
 - The Yee em_fdfd_3d stays eigen-only: validation refuses frequency_domain on a tensor mesh, so FDFDPhysics3D needs no
   HarmonicSolver hook. Not built: a reduced / pencil sweep (window K and M are affine in eps(omega) but the PML shell is

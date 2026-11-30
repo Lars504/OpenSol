@@ -999,6 +999,42 @@ class HostDirectFactorization(ProbedFactor):
         # A^T = S^T D^-1: x = D S^-T b = D R E^-T R b (E^-1 for a symmetric S)
         return symmetrizer * (scale * self._solve_equilibrated(scale * rhs, transposed, **options))
 
+    @_openblas_quiet
+    def solve_host_block(self, rhs, transpose=False, refinement_steps=None, backward_error=None):
+        """numpy (n, k) solutions of A X = B for a numpy (n, k) block B: an unrefined double factor without a pending
+        check solves every column in one library call (MUMPS NRHS / PARDISO nrhs: the factor read once); a mixed or
+        refined factor, a pending deferred check or a real factor with a complex block solves column by column
+        (solve_host: refinement and checks are per vector)."""
+        if self._library is None:
+            raise RuntimeError('HostDirectFactorization.solve after release()')
+        rhs = np.asarray(rhs)
+        if rhs.ndim != 2 or rhs.shape[0] != self.n_unknowns:
+            raise ValueError(f'rhs block must be ({self.n_unknowns}, k), got shape {rhs.shape}')
+        if (self._check_pending or self.mixed_factor or self._double_refined or rhs.shape[1] < 2
+                or (self.real and rhs.dtype.kind == 'c')):
+            columns = [self.solve_host(np.ascontiguousarray(rhs[:, column]), transpose=transpose,
+                                       refinement_steps=refinement_steps, backward_error=backward_error)
+                       for column in range(rhs.shape[1])]
+            return (np.stack(columns, axis=1) if columns
+                    else np.zeros(rhs.shape, dtype=np.result_type(rhs.dtype, self.value_dtype)))
+        scale, symmetrizer = self._row_scale[:, None], self._symmetrizer
+        rhs = rhs.astype(self.value_dtype, copy=False)
+        transposed = transpose and not self.symmetric
+        if symmetrizer is not None and not transpose:
+            rhs = symmetrizer[:, None] * rhs
+        started = time.perf_counter()
+        solution = np.asarray(self._library.solve(np.asfortranarray(scale * rhs, dtype=self._factor_dtype),
+                                                  transposed), dtype=self.value_dtype)
+        self.solve_seconds += time.perf_counter() - started
+        self.n_solves += rhs.shape[1]
+        if solution.shape != rhs.shape:
+            raise RuntimeError(f'{type(self._library).__name__}: a block solve of {rhs.shape} returned '
+                               f'{solution.shape} (the library wrapper does not take several right-hand sides)')
+        solution = scale * solution
+        if symmetrizer is not None and transpose:
+            solution = symmetrizer[:, None] * solution
+        return solution
+
     def solve(self, rhs, transpose=False, refinement_steps=None, backward_error=None):
         """Solution x of A x = rhs (transpose: A^T x = rhs): numpy in / out with host_arrays or a numpy rhs, else a
         cupy rhs moved to the host and the solution back (one transfer each way)."""
