@@ -20,6 +20,7 @@ from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ..em.materials import material_solution_state, restore_material_solution
 from .fem3d import FEMPhysics3D
 from .fem_driven3d import PointDipole3D, VolumeCurrent3D
+from .fem_driven_terms3d import DrivenMonitor3D
 from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
 from .renderer_fem3d import FEMRenderer3D
 
@@ -53,6 +54,7 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.selected_resonance = None
         self.driven_shown = False      # the renderer shows a driven column (fem.shown_column)
         self.driven_records = {}       # omega [rad/s] -> driven record (module header)
+        self.driven_monitors = []      # fem_driven_terms3d.DrivenMonitor3D: record(fem, solve) after each driven solve
         self.host_factor_bytes = None
         self.last_driven_info = None   # DrivenSolve3D.info of the last driven solve
         self.fem = FEMPhysics3D(domain.mesh, boundary_config, materials=self._element_materials,
@@ -131,6 +133,13 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         labels unique per physics) -> the term."""
         return self.fem.add_boundary_term(term)
 
+    def add_driven_monitor(self, monitor):
+        """Attach a fem_driven_terms3d.DrivenMonitor3D (feature applies of far fields call this at build) -> it."""
+        if not isinstance(monitor, DrivenMonitor3D):
+            raise TypeError(f'add_driven_monitor needs a DrivenMonitor3D, got {type(monitor).__name__}')
+        self.driven_monitors.append(monitor)
+        return monitor
+
     def add_dipole(self, x, y, z, axis, current_moment, phase=0.0, label='dipole'):
         """Driven point dipole of moment I l [A m] along axis 'x' / 'y' / 'z' at (x, y, z) [m], phase [deg]
         (fem_driven3d.PointDipole3D: the em_fdtd_3d dipole_source amplitude and sign)."""
@@ -178,6 +187,8 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             'labels': solve.labels, 'scattering': solve.scattering, 'source_powers': dict(solve.source_powers),
             'outgoing': None if solve.outgoing is None else dict(solve.outgoing),
             'term_results': dict(solve.term_results)}
+        for monitor in self.driven_monitors:   # far fields: the column solutions exist only now
+            monitor.record(self.fem, solve)
         return solve
 
     def start_reduced_wavelengths(self, tolerance, max_basis):

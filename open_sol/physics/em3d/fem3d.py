@@ -273,10 +273,16 @@ class FEMPhysics3D:
         return self._locator.locate(points)
 
     def _pinned(self, pec_elements):
-        """Sorted int64 pinned dofs: those of PEC elements, of no active element, on fixed outer faces and on the mesh's
-        PEC sheets (fem.sheets3d.sheet_dofs: tangential E 0 on their faces)."""
+        """Sorted int64 pinned dofs: those of PEC elements (minus the boundary terms' claimed_dofs), of no active
+        element, on fixed outer faces and on the mesh's PEC sheets (fem.sheets3d.sheet_dofs: tangential E 0 on their
+        faces)."""
         dofs = self.dofs
-        pinned = [dofs.element_dofs_of(pec_elements)]
+        pec_dofs = dofs.element_dofs_of(pec_elements)
+        claimed = [np.asarray(values, dtype=np.int64).reshape(-1)
+                   for values in (term.claimed_dofs(self) for term in self.boundary_terms) if values is not None]
+        if claimed:   # interior ports backed by PEC (fem_driven_terms3d header): free although PEC elements touch them
+            pec_dofs = np.setdiff1d(pec_dofs, np.concatenate(claimed))
+        pinned = [pec_dofs]
         used = np.zeros(dofs.n_dofs, dtype=bool)
         used[dofs.element_dofs[~pec_elements].ravel()] = True
         pinned.append(np.flatnonzero(~used))

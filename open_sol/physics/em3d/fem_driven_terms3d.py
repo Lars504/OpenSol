@@ -1,6 +1,7 @@
 """Boundary-term contract of the driven 3D Nedelec FEM solve (em_fdfd_3d on tetrahedra, frequency_domain):
-DrivenBoundaryTerm3D (ports, surface impedances: matrix, loads, outgoing wave amplitudes) and ScatteringResult3D
-(the S matrix of one frequency)."""
+DrivenBoundaryTerm3D (ports, surface impedances: matrix, loads, outgoing wave amplitudes, claimed dofs),
+DrivenMonitor3D (outputs recorded from each frequency's column solutions: far fields) and ScatteringResult3D (the S
+matrix of one frequency)."""
 # Driven system (exp(+j omega t), unconjugated Galerkin), written on the FULL Nedelec dof numbering of
 # fem.dofs3d.nedelec_dofs_3d (fem.dofs), before the core's restriction to free dofs / Bloch prolongation:
 #     (K - k0^2 M + sum_b B_b(omega)) e = sum_b f_b(omega, excitation) + f_sources
@@ -23,6 +24,10 @@ DrivenBoundaryTerm3D (ports, surface impedances: matrix, loads, outgoing wave am
 # Registration: a feature apply of another module attaches its term to the em_fdfd_3d tetrahedral solver with
 # `physics.add_boundary_term(term)` (fem_solver3d.FEMResonancePhysics3D; scripts: FEMPhysics3D.add_boundary_term);
 # labels are unique per physics (checked there and at finalize). em3d sub file "Driven solve".
+# Claimed dofs: a term may return dofs from claimed_dofs(fem) that PEC elements touch but that must stay free (an
+# interior port plane backed by a PEC block): fem3d removes them from the PEC-element pinning only (pec / antisymmetric
+# faces and the PML outer side still pin them). Monitors: `physics.add_driven_monitor(monitor)`; record(fem, solve)
+# runs after every driven solve, the only time the column solutions of that frequency exist.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -65,12 +70,28 @@ class DrivenBoundaryTerm3D(ABC):
         """Optional extras for the study result (n_eff, impedance, ...): {name: float / complex / array}."""
         return {}
 
+    def claimed_dofs(self, fem):
+        """None, or int64 full-numbering dofs PEC elements touch that must stay free (module header); called at every
+        assembly (before prepare), so it may read fem.pec_elements() but nothing frequency dependent."""
+        return None
+
     def excitation_labels(self) -> tuple:
         """Column labels of the S matrix: the label alone for one excitation, 'label:1'.. for several."""
         count = int(self.n_excitations)
         if count == 1:
             return (self.label,)
         return tuple(f'{self.label}:{index + 1}' for index in range(count))
+
+
+class DrivenMonitor3D(ABC):
+    """A read-only output of the driven solve (module header): `label` (the feature label), record(fem, solve) with
+    the frequency's fem_driven3d.DrivenSolve3D (column solutions, S, source powers) right after the solve."""
+
+    label: str = ''
+
+    @abstractmethod
+    def record(self, fem, solve) -> None:
+        """Keep what the monitor reports from this frequency's solve (the solutions are dropped afterwards)."""
 
 
 @dataclass(frozen=True, eq=False)
