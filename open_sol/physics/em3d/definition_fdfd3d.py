@@ -441,10 +441,12 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
 
 def _cutoff_issues(vctx, physics_spec, settings_values, path):
     """Warning when the target lies beyond 2 n_max L (L: the largest window side, doubled across a mirror face) of a
-    model without periodic axes: every resonance then lies at shorter wavelengths, far from the frozen target."""
+    model without periodic axes: every resonance then lies at shorter wavelengths, far from the frozen target (none in
+    a frequency_domain study: its wavelengths replace the target)."""
     sizes = domain_sizes(vctx)
     wavelength = settings_values['wavelength']
-    if sizes is None or any(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES):
+    if (sizes is None or vctx.spec.study.type == FREQUENCY_DOMAIN_STUDY
+            or any(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES)):
         return []
     lengths = [size * (2.0 if any(settings_values[f'bc_{axis}_{side}'] in MIRROR_TYPES_3D for side in ('lo', 'hi'))
                        else 1.0) for axis, size in zip(AXES, sizes)]
