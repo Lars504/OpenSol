@@ -104,7 +104,11 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   (`_refinement_level` counts them).
 - Switch-on blockers (`settings_panel._adaptation_blocker`, `estimation_form.estimation_blocker`) repeat validation's
   rules (`validate._check_adaptation` / `_check_estimation`): a new refusal there goes into the blocker too. The
-  off-state groups re-check them in a refresher (a sweep or parity-sector edit only refreshes).
+  off-state groups re-check them in a refresher (a sweep or parity-sector edit only refreshes). AdaptationSpec.delta_s
+  (scattering-parameter stop): a check box + number row; switching it changes the target choices (a 'None' target
+  exists only with it), so it rebuilds, and switching it off with no target picks the first derived value; a model
+  without derived values switches refinement on with delta_s alone. The Convergence tab shows the target columns only
+  with a target and a delta S column / curve with delta_s.
 - Parameter estimation: `ESTIMATION_NODE` exists only while the study has one (no rename / move; Delete switches it
   off, a 'study' edit). Validation reports its issues on ('study',) with messages starting 'estimation': match issues
   to nodes only through `document.issue_node_path`, which moves them to the node.
