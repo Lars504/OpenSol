@@ -41,6 +41,7 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInve
 from ...solvers.cudss_factor import is_cudss_factor
 from ...solvers.direct_estimates import vector_3d_size_issue
 from ...solvers.host_direct import is_host_direct_factor
+from ...solvers.reduced_basis import ResidualReducedBasis
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..em.boundaries import _grading_values, cpml_sigma_max
 from ..em.eigenfrequency import solve_resonances
@@ -238,6 +239,9 @@ class FEMPhysics3D:
         self._field_omega = None        # omega of the shown field (complex for a resonance): H = j curl E / (omega mu)
         self._inverse_mu = None         # (m,) complex 1 / mu per element of the shown field's materials
         self._kept_factor = KeptFactor()   # cuDSS / MUMPS / PARDISO factor of the last driven solve (plan reuse)
+        self._reduced_settings = None   # (tolerance, max_basis) while a reduced sweep runs (start_reduced)
+        self._reduced = None            # its solvers.reduced_basis.ResidualReducedBasis (built at the first solve)
+        self._reduced_seeds = ()        # omegas solved exactly before the first sweep point (plan_reduced)
         self._locator = None
         self._field_cache = {}          # (id(elements), id(reference)) -> (elements, reference, read-only fields)
         self._field_cache_points = 0
@@ -477,12 +481,50 @@ class FEMPhysics3D:
                 self._kept_factor.keep(factor)
             return factor
 
-        solve = solve_driven_3d(self, omega, factorize)
+        reduced = None
+        if self._reduced_settings is not None:
+            if self._reduced is None:   # sized on the free dofs of the first assembly (kept by driven_system)
+                tolerance, max_basis = self._reduced_settings
+                self._reduced = ResidualReducedBasis(len(self.driven_system(omega).free), np, tolerance, max_basis,
+                                                     label='em_fdfd_3d reduced sweep')
+            reduced = self._reduced
+            seeds, self._reduced_seeds = self._reduced_seeds, ()
+            for seed in seeds:   # band-edge snapshots first: the sweep then interpolates (exact solves, not shown)
+                if seed != float(omega):
+                    solve_driven_3d(self, seed, factorize, reduced)
+        solve = solve_driven_3d(self, omega, factorize, reduced)
         solve.info.update(warnings=tuple(warnings), back_end=self.linear_solver.back_end)
         self.driven = solve
         self._counters['driven_solves'] += 1
         self.show_driven_column(0)
         return solve
+
+    def start_reduced(self, tolerance, max_basis):
+        """Reduced frequency sweep (solvers.reduced_basis, fem_driven3d header): from now on every solve_driven first
+        tries the minimal-residual solution of all its columns over the earlier exact solutions, accepted only when
+        every column's true relative residual ||b - S x|| / ||b|| is <= tolerance (S(omega) assembled exactly, ports'
+        matrices included), else factorises and adds the exact columns. Materials must stay fixed over the sweep."""
+        ResidualReducedBasis(1, np, tolerance, max_basis)   # checks the settings now (ValueError)
+        self._reduced_settings = (float(tolerance), int(max_basis))
+        self._reduced = None
+        self._reduced_seeds = ()
+
+    def plan_reduced(self, omegas):
+        """Sweep frequencies [rad/s] known before the loop: with >= 3 of them the lowest and highest are solved exactly
+        at the first solve_driven (band-edge snapshots); () or no reduced sweep: nothing."""
+        omegas = sorted(float(omega) for omega in omegas)
+        self._reduced_seeds = ((omegas[0], omegas[-1]) if self._reduced_settings is not None and len(omegas) >= 3
+                               else ())
+
+    def finish_reduced(self) -> dict:
+        """End the reduced sweep: its record (ResidualReducedBasis.record), basis freed; {} when none ran."""
+        sweep, self._reduced = self._reduced, None
+        self._reduced_settings, self._reduced_seeds = None, ()
+        if sweep is None:
+            return {}
+        record = sweep.record()
+        sweep.release()
+        return record
 
     def show_driven_column(self, column):
         """Column `column` (index or label) of the last driven solve becomes the sampled field."""

@@ -355,6 +355,8 @@ class PhysicsType:
     # frequency_domain sweep_method values the type's solver serves ('reduced': solver_hooks ReducedWavelengthSolver);
     # the study's validate refuses the others
     wavelength_sweep_methods: tuple = ('direct',)
+    # MESH_KINDS on which the non-direct sweep methods run (em_fdfd_ez / _hz: tensor; em_fdfd_3d: tetrahedra)
+    wavelength_sweep_grids: tuple = (TENSOR_MESH,)
     # eigenfrequency search values the type's solver serves ('targets' / 'band': solver_hooks MultiShiftEigenSolver);
     # the study's validate refuses the others
     eigen_searches: tuple = ('nearest',)

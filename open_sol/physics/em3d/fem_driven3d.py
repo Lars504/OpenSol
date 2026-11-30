@@ -230,11 +230,13 @@ def _amplitudes(term, omega, solution, excitation):
     return values
 
 
-def solve_driven_3d(fem, omega, factorize) -> DrivenSolve3D:
+def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
     """Driven solve at omega [rad/s] (module header) of a fem3d.FEMPhysics3D with its boundary_terms and sources:
     assemble (fem.driven_system), prepare / restrict every term, one factor by factorize(operator, symmetric,
-    row_scale) -> a factor with solve_host_block (the caller owns and keeps it), every column solved on it; ValueError when
-    nothing drives the system."""
+    row_scale) -> a factor with solve_host_block (the caller owns and keeps it), every column solved on it; ValueError
+    when nothing drives the system. reduced: a solvers.reduced_basis.ResidualReducedBasis of a reduced sweep, tried
+    first on the free-dof operator and loads (try_reduced_block: every column within its tolerance, then no factor),
+    else the exact solutions join it (add_block)."""
     started = time.perf_counter()
     omega = float(omega)
     if not (math.isfinite(omega) and omega > 0.0):
@@ -293,9 +295,16 @@ def solve_driven_3d(fem, omega, factorize) -> DrivenSolve3D:
     rhs = restrict_vectors(np.stack(loads, axis=1), free, prolongation)
     if not operator.has_canonical_format:
         operator.sum_duplicates()
-    factor = factorize(operator, symmetric, row_scale)
+    factor, free_solutions = None, None
+    if reduced is not None:
+        free_solutions = reduced.try_reduced_block(operator, rhs)
+    if free_solutions is None:
+        factor = factorize(operator, symmetric, row_scale)
     factored = time.perf_counter()
-    free_solutions = np.asarray(factor.solve_host_block(rhs), dtype=np.complex128)   # every column in one call
+    if factor is not None:
+        free_solutions = np.asarray(factor.solve_host_block(rhs), dtype=np.complex128)   # every column in one call
+        if reduced is not None:
+            reduced.add_block(free_solutions)
     solutions = expand_vectors(free_solutions, n_dofs, free, prolongation)
     del free_solutions, rhs
     # outputs: S over the excitation columns, the sources column's powers and outgoing waves
@@ -324,6 +333,8 @@ def solve_driven_3d(fem, omega, factorize) -> DrivenSolve3D:
     finished = time.perf_counter()
     info = {'unknowns': int(len(free)), 'columns': len(labels), 'symmetric': bool(symmetric),
             'assembly_seconds': assembled - started, 'factor_seconds': factored - assembled,
-            'solve_seconds': finished - factored, 'factor_host_bytes': getattr(factor, 'host_bytes', None)}
+            'solve_seconds': finished - factored, 'factor_host_bytes': getattr(factor, 'host_bytes', None),
+            'reduced': factor is None,
+            'reduced_residual': None if reduced is None else float(reduced.last_residual)}
     return DrivenSolve3D(omega=omega, labels=tuple(labels), solutions=solutions, scattering=scattering,
                          source_powers=source_powers, outgoing=outgoing, term_results=term_results, info=info)

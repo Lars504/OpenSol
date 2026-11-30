@@ -180,6 +180,20 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             'term_results': dict(solve.term_results)}
         return solve
 
+    def start_reduced_wavelengths(self, tolerance, max_basis):
+        """frequency_domain sweep_method 'reduced' (solver_hooks.ReducedWavelengthSolver): FEMPhysics3D.start_reduced
+        (every column of a wavelength from the residual-checked basis, else one exact factorisation added to it)."""
+        self.fem.start_reduced(tolerance, max_basis)
+
+    def finish_reduced_wavelengths(self):
+        """End the reduced sweep -> its record (summary wavelength_sweep), {} when none ran."""
+        return self.fem.finish_reduced()
+
+    def plan_harmonic_frequencies(self, omegas):
+        """solver_hooks.HarmonicFrequencyPlanner: a reduced sweep solves the band edges exactly first
+        (FEMPhysics3D.plan_reduced); nothing otherwise; () ends the plan."""
+        self.fem.plan_reduced(omegas)
+
     def show_driven_column(self, column):
         """Show column `column` (index or label: 'sources' or an excitation label) of the last driven solve."""
         self.fem.show_driven_column(column)
@@ -207,6 +221,8 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
             return None
         host_bytes = '' if not info.get('factor_host_bytes') else (
             f", host factor {info['factor_host_bytes'] / 2 ** 20:.4g} MiB")
+        if info.get('reduced'):
+            host_bytes += f" (reduced basis, relative residual {info['reduced_residual']:.2g}: no factorisation)"
         return (f"{info['unknowns']:,} Nedelec unknowns (degree {self.fem.element_order}, "
                 f"{self.domain.n_elements:,} tetrahedra), {info['columns']} right-hand side(s), sparse direct back end "
                 f"{info['back_end']} ({'symmetric' if info['symmetric'] else 'general'}): assembly "

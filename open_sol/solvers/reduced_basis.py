@@ -10,6 +10,11 @@ and adds that solution to the basis. Run-backend arrays (numpy / scipy CSR or cu
 # columns, a solution keeping less than DEFLATION_TOLERANCE of its norm adds nothing; a full basis restarts from the new
 # solution (a sequential sweep then tracks the local band). The QR runs on the kept columns only, so a rank-deficient W
 # (a basis vector with A v ~ 0, impossible for a non-singular A) would surface as an inaccurate solve, never accepted.
+# Several right-hand sides per point (the em3d tetrahedral driven solve: volume sources + every port excitation):
+# try_reduced_block shares A V and the QR among the columns and accepts the point only when every column meets the
+# tolerance (else one exact factorisation solves them all anyway); add_block keeps one point's columns together (a
+# restart happens before the block, never inside it). This is a least-squares Petrov-Galerkin projection (test space
+# A V), not Galerkin V^H A V: its residual is minimal and checked exactly, with no estimate.
 import math
 
 import numpy as np
@@ -71,6 +76,74 @@ class ResidualReducedBasis:
         self.n_reduced += 1
         self.worst_accepted = max(self.worst_accepted, residual)
         return basis @ coordinates
+
+    def try_reduced_block(self, operator, rhs_block):
+        """(n, k) minimal-residual solutions of operator X = B over the basis (one A V and one QR shared by the k
+        columns) when every column's relative residual is <= tolerance (zero columns give 0), else None (the caller
+        solves the block exactly and calls add_block); one point of the sweep record either way."""
+        xp = self._xp
+        rhs = xp.asarray(rhs_block, dtype=np.complex128)
+        if rhs.ndim != 2 or rhs.shape[0] != self.n_unknowns:
+            raise ValueError(f'{self.label}: rhs block of shape {rhs.shape}, the basis has {self.n_unknowns} unknowns')
+        rhs_norms = xp.linalg.norm(rhs, axis=0)
+        if self.size == 0:
+            self.last_residual = math.nan
+            return None
+        basis = self.columns[:, :self.size]
+        images = xp.asarray(operator @ basis, dtype=np.complex128)   # (n, size) dense
+        q, r = xp.linalg.qr(images)
+        coordinates = xp.linalg.solve(r, q.conj().T @ rhs)          # (size, k)
+        residual_norms = xp.linalg.norm(rhs - images @ coordinates, axis=0)
+        relative = xp.where(rhs_norms > 0.0, residual_norms / xp.where(rhs_norms > 0.0, rhs_norms, 1.0), 0.0)
+        residual = float(relative.max()) if relative.size else 0.0   # one host sync per point
+        self.last_residual = residual
+        if not (math.isfinite(residual) and residual <= self.tolerance):
+            self.n_rejected += 1
+            return None
+        self.n_reduced += 1
+        self.worst_accepted = max(self.worst_accepted, residual)
+        return basis @ coordinates
+
+    def add_block(self, solutions) -> int:
+        """Add the k exact solution columns (n, k) of one point (one exact solve in the record); a basis without room
+        for all k restarts from them, so one point's columns stay together. ValueError when k exceeds max_basis.
+        Returns the directions added."""
+        xp = self._xp
+        block = xp.asarray(solutions, dtype=np.complex128)
+        if block.ndim != 2 or block.shape[0] != self.n_unknowns:
+            raise ValueError(f'{self.label}: solution block of shape {block.shape}, the basis has {self.n_unknowns}')
+        count = block.shape[1]
+        if count > self.max_basis:
+            raise ValueError(f'{self.label}: {count} right-hand sides per point exceed rom_max_basis {self.max_basis}: '
+                             'raise rom_max_basis to a multiple of the excitations')
+        self.n_exact += 1
+        if self.size + count > self.max_basis:
+            self.size = 0
+            self.n_restarts += 1
+        added = 0
+        for column in range(count):
+            added += self._append(block[:, column])
+        return added
+
+    def _append(self, solution) -> bool:
+        """Orthonormalise one solution against the kept columns and keep it (False: no new direction)."""
+        xp = self._xp
+        vector = xp.array(solution, dtype=np.complex128).ravel()
+        norm = float(xp.linalg.norm(vector))
+        if norm == 0.0:
+            self.n_deflated += 1
+            return False
+        basis = self.columns[:, :self.size]
+        for _ in range(2):   # classical Gram-Schmidt twice
+            if self.size:
+                vector -= basis @ (basis.conj().T @ vector)
+        kept = float(xp.linalg.norm(vector))
+        if kept <= DEFLATION_TOLERANCE * norm:
+            self.n_deflated += 1
+            return False
+        self.columns[:, self.size] = vector / kept
+        self.size += 1
+        return True
 
     def add(self, solution) -> bool:
         """Add an exact solution (flat) to the basis (a full basis restarts from it); False when it added no

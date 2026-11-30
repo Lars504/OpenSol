@@ -30,7 +30,8 @@ from ..em.definition_fdfd import (_PHASE_PARAM, MIN_REGION_FRACTION_PARAM, reson
                                   validate_resonance_table)
 from ..em.eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
                                  resonance_table_result)
-from ..em.memory_estimates import (EIGEN_PHASE, _study_values, cudss_factor_items, cudss_own_factor_bytes, eigen_mixed,
+from ..em.memory_estimates import (EIGEN_PHASE, _reduced_sweep_bytes, _study_values, cudss_factor_items,
+                                   cudss_own_factor_bytes, eigen_mixed,
                                    host_factor_items, kept_cudss_items, later_factorisations, resonance_search_items)
 from .boundaries3d import AXES, FACE_TYPES_3D, MIRROR_TYPES_3D
 from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_PROPERTIES, _MATERIAL_SCHEMA,
@@ -703,6 +704,10 @@ def _driven_memory_estimate(settings_values, mesh, context):
         ('system vectors (row scale, diagonals, dof indices)', 4 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
     )
+    reduced = _reduced_sweep_bytes(context, unknowns)
+    if reduced is not None:   # solvers.reduced_basis on the host: kept columns, per wavelength A V, Q, R, vectors
+        host_items += (('reduced wavelength sweep basis (complex128 columns)', reduced['basis']),
+                       ('reduced solve temporaries (A V, Q: complex128)', reduced['solve']))
     return MemoryEstimate.from_items((), host_items=host_items, run_items=run_items, transient_items=transient_items,
                                      external_items=external_items, external_extra=external_extra)
 
@@ -819,7 +824,11 @@ def _driven_time_estimate(settings_values, mesh, context):
                            (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(200)),
                            counter=physics_counter(context, 'assemblies'))
     cudss = linear_solver_cudss(context.solvers)
-    return te.combine((te.TimeEstimate((assembly,)),
+    # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
+    reduced = context.study.values.get('sweep_method') == 'reduced'
+    return te.combine((te.TimeEstimate((assembly,), not_estimated=(
+                           ('reduced wavelength sweep: priced as one factorisation per wavelength (an upper bound); '
+                            'the reduced tries, O(unknowns x basis^2) each, are not priced',) if reduced else ())),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
                                            dimensions=3, solves=points * columns, factorizations=points,
                                            factor_scale=factor_scale,
@@ -872,6 +881,9 @@ EM_FDFD_3D = PhysicsType(
     output_fields=tuple(FDFDRenderer3D.field_infos.values()),
     source_slots=source_slot_docs(_SLOT_ARRAYS),
     supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY),   # frequency_domain: tetrahedra only
+    # sweep_method 'reduced': FEMResonancePhysics3D start_reduced_wavelengths (all columns of a wavelength at once)
+    wavelength_sweep_methods=('direct', 'reduced'),
+    wavelength_sweep_grids=(TETRAHEDRON_MESH,),
     default_study={'type': EIGENFREQUENCY_STUDY, 'settings': {'n_resonances': 6}},
     uses_dispersion=True,
     grids=_GRIDS,

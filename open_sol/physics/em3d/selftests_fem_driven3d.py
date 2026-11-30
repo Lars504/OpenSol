@@ -1,6 +1,6 @@
 """Self-tests of the driven tetrahedral Nedelec solve (fem_driven3d): reciprocity of the multi-column S-matrix path
 with a probe boundary term (lossy anisotropic medium; Bloch k against -k; the sources column against the same load
-as an excitation), and em_fdfd_3d in a frequency_domain study (point dipole and one-cell current box in a
+as an excitation), the reduced frequency sweep against direct solves, and em_fdfd_3d in a frequency_domain study (point dipole and one-cell current box in a
 PML-bounded vacuum box against the analytic dipole field and radiated power)."""
 import math
 
@@ -148,6 +148,43 @@ def _check_reciprocity(_):
          'factor_seconds': solve.info['factor_seconds']})
 
 
+# ---- em3d_fem_driven_reduced_sweep (script level, CPU) ----
+_SWEEP_WAVELENGTHS = tuple(np.linspace(0.95e-6, 1.05e-6, 9))
+_SWEEP_TOLERANCE = 1e-10          # rom_tolerance of the reduced sweep
+_SWEEP_MAX_BASIS = 32             # 8 points of 4 columns (sources + 3 probes)
+_SWEEP_S_RTOL = 1e-6              # max |S_reduced - S_direct| / max |S_direct| over the sweep (cond(S) x 1e-10; estimate)
+
+
+def _check_reduced_sweep(_):
+    """Lossy box with the probe term and a dipole source swept over 9 wavelengths: direct (one factor each) vs the
+    reduced sweep (band-edge seeds, residual-checked basis): S and source powers agree, and some points are reduced."""
+    from .fem_driven3d import PointDipole3D
+
+    faces = {'x_lo': 'pec', 'y_lo': 'pec', 'z_lo': 'pec', 'x_hi': 'cpml', 'y_hi': 'cpml', 'z_hi': 'cpml'}
+    probes = _probes_at(_RECIPROCITY_SIDE)
+    omegas = [2.0 * math.pi * C0 / wavelength for wavelength in _SWEEP_WAVELENGTHS]
+    runs = {}
+    for method in ('direct', 'reduced'):
+        physics = _box_physics((_RECIPROCITY_CELLS,) * 3, faces)
+        physics.add_boundary_term(_probe_term('probe', probes))
+        physics.add_source(PointDipole3D(*probes[1], 1.0, label='dipole'))
+        if method == 'reduced':
+            physics.start_reduced(_SWEEP_TOLERANCE, _SWEEP_MAX_BASIS)
+            physics.plan_reduced(omegas)
+        solves = [physics.solve_driven(omega) for omega in omegas]
+        record = physics.finish_reduced() if method == 'reduced' else {}
+        runs[method] = (np.stack([solve.scattering.s for solve in solves]),
+                        np.array([solve.source_powers['dipole'] for solve in solves]), record)
+    s_direct, power_direct, _ = runs['direct']
+    s_reduced, power_reduced, record = runs['reduced']
+    s_error = float(np.max(np.abs(s_reduced - s_direct)) / np.max(np.abs(s_direct)))
+    power_error = float(np.max(np.abs(power_reduced / power_direct - 1.0)))
+    return failed_count_result(
+        {'s_parameters': (s_error, _SWEEP_S_RTOL), 'source_power': (power_error, _SWEEP_S_RTOL),
+         'no_reduced_point': (0.0 if record.get('reduced_solves', 0) > 0 else 1.0, 0.5)},
+        {'record': record})
+
+
 # ---- em3d_fem_driven_dipole (model layer, gpu) ----
 _DIPOLE_SIDE = 1.2e-6             # window side [m] (vacuum), all faces cpml
 _DIPOLE_CELLS = 7                 # Kuhn cells per side: dx = lambda / 5.8, the centre is a cell centre
@@ -261,6 +298,19 @@ FEM_DRIVEN_3D_CASES = (
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_reciprocity,
+        max_wall_time=300.0),
+    SelfTestCase(
+        name='em3d_fem_driven_reduced_sweep',
+        label='em3d FEM: reduced frequency sweep vs direct',
+        description='CPU (script level, FEMPhysics3D.start_reduced, degree 2, host SuperLU): the lossy box of '
+                    'em3d_fem_driven_reciprocity with the three-probe term and a dipole source (4 right-hand sides) '
+                    'swept over 9 wavelengths 0.95-1.05 um, once directly (a factor per wavelength) and once by the '
+                    'residual-checked reduced basis (rom_tolerance 1e-10, 32 columns, band edges solved exactly first): '
+                    'S and the delivered power agree within 1e-6 at every wavelength and at least one wavelength was '
+                    'served by the basis. Tolerances are estimates, not yet run. error = number of failed sub-checks, '
+                    'tolerance 0.',
+        specs=lambda: {},
+        check=_check_reduced_sweep,
         max_wall_time=300.0),
     SelfTestCase(
         name='em3d_fem_driven_dipole',

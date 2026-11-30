@@ -291,6 +291,9 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
 - Unlike `fem.reduced_harmonic` (moment matching on an affine K / C / M split, sketched residual) it trains on the sweep
   itself in study order; a full basis restarts. A new user keeps the sweep order (mode ports track modes by overlap
   with the previous solve).
+- Several right-hand sides per point (em3d tetrahedral driven solve): `try_reduced_block` / `add_block`; a point is
+  reduced only when every column passes, a restart never splits a point's columns, and rom_max_basis below the
+  columns per point raises. Where each sweep runs is `PhysicsType.wavelength_sweep_grids` (study validate).
 
 ## Tried and dropped
 Three opt-in solvers, profiled on 2026-11-17 and dropped. Code: tag `archive/four-new-solvers`; the latest version

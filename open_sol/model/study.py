@@ -1792,10 +1792,12 @@ def _validate_frequency_domain(vctx, values):
                                                          f"({physics_type.label}) supports "
                                                          f"{', '.join(physics_type.wavelength_sweep_methods)} only; "
                                                          "use sweep_method 'direct'"))
-            elif _mesh_kind_of(vctx.spec, physics) != TENSOR_MESH:
+            elif _mesh_kind_of(vctx.spec, physics) not in physics_type.wavelength_sweep_grids:
                 issues.append(Issue('error', ('study',), f"sweep_method '{method}': physics '{physics.name}' runs on "
-                                                         'an element mesh; the reduced sweep covers tensor meshes only '
-                                                         "(use sweep_method 'direct')"))
+                                                         f"a {_mesh_kind_of(vctx.spec, physics)} mesh; its reduced "
+                                                         "sweep covers "
+                                                         f"{' / '.join(physics_type.wavelength_sweep_grids)} meshes "
+                                                         "only (use sweep_method 'direct')"))
     return issues
 
 
@@ -2058,7 +2060,9 @@ _FREQUENCY_DOMAIN_PARAMS = (
     Param('sweep_method', 'choice', 'direct', label='Sweep method', choices=WAVELENGTH_SWEEP_METHODS,
           choice_labels=(('direct', 'Direct (one solve per wavelength)'), ('reduced', 'Reduced basis')),
           help="'direct': one assembly, factorisation and solve per wavelength and FDFD physics. 'reduced' "
-               '(em_fdfd_ez / em_fdfd_hz on tensor meshes; solvers.reduced_basis): each wavelength is assembled, then '
+               '(em_fdfd_ez / em_fdfd_hz on tensor meshes, em_fdfd_3d on tetrahedra: there every right-hand side of a '
+               'wavelength, sources and port excitations, must pass, and the band edges are solved exactly first; '
+               'solvers.reduced_basis): each wavelength is assembled (ports included), then '
                'solved by the minimal residual over the span of earlier exact solutions, accepted only when its '
                'relative residual ||b - A x|| / ||b|| is <= rom_tolerance, else solved exactly (one factorisation) '
                'and added to the basis; so every stored field meets the tolerance (field error up to cond(A) times '
@@ -2066,7 +2070,8 @@ _FREQUENCY_DOMAIN_PARAMS = (
                'grids and smooth spectra of many wavelengths; summary wavelength_sweep {physics: exact_solves, '
                'reduced_solves, rejected_tries, restarts, worst_accepted_residual, ...}. Needs fixed materials over '
                'the sweep (no coupling reading the harmonic solution); every source and port is rebuilt per '
-               'wavelength as in direct. Memory: (3 x rom_max_basis + 3) complex128 per grid cell on the run backend.',
+               'wavelength as in direct. Memory: (3 x rom_max_basis + 3) complex128 per grid cell on the run backend '
+               '(em_fdfd_3d: per Nedelec unknown on the host; rom_max_basis >= the right-hand sides per wavelength).',
           tip='How the wavelengths are solved.\n\n'
               '- Direct: a full solve at every wavelength.\n'
               '- Reduced basis: wavelengths whose answer is already well described by earlier full solves are '
