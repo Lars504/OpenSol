@@ -162,6 +162,10 @@ _LINE_BLOCK_TOLERANCES = {'double': 1e-8, 'mixed': 1e-5}   # relative to the lar
 # Automatic vs line_block double / mixed, the tolerances above per wavelength. Two wavelengths already make a batch of
 # several shifts (a wrong shift index solves the other wavelength); 4 took ~20 s, the cost goes with the count.
 _BATCH_STUDY = {'wavelength_start': 0.95e-6, 'wavelength_stop': 1.05e-6, 'n_wavelengths': 2}
+# em_fdfd_reduced_sweep: the Fresnel glass strips (ez, hz) over 25 wavelengths, direct vs sweep_method 'reduced'
+_REDUCED_STUDY = {'wavelength_start': 0.9e-6, 'wavelength_stop': 1.1e-6, 'n_wavelengths': 25}
+_REDUCED_SETTINGS = {'sweep_method': 'reduced', 'rom_tolerance': 1e-10, 'rom_max_basis': 12}
+_REDUCED_FLUX_TOLERANCE = 1e-6   # max |reduced - direct| / max |direct| of the transmitted flux spectrum
 _BATCH_MODELS = ('hankel_ez', 'fresnel_ez', 'fresnel_hz')
 # em_fdfd_cudss: the same models and wavelengths with a sparse_direct node per cuDSS back end vs the Automatic SuperLU
 _CUDSS_BACK_ENDS = ('cudss', 'cudss_mixed')
@@ -470,6 +474,47 @@ def _line_block_wavelength_specs():
         spec.study = StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=dict(_BATCH_STUDY))
         specs[name] = spec
     return specs
+
+
+def _reduced_sweep_specs():
+    """'<polarization>_<method>': the Fresnel glass strip in a frequency_domain study of _REDUCED_STUDY, direct and
+    reduced (cpu)."""
+    specs = {}
+    for polarization in _POLARIZATIONS:
+        for method in ('direct', 'reduced'):
+            spec = _fresnel_spec(polarization, 'glass')
+            spec.physics_by_name(_PHYSICS_NAME).settings.pop('wavelength', None)
+            settings = dict(_REDUCED_STUDY, **(_REDUCED_SETTINGS if method == 'reduced' else {}))
+            spec.study = StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings=settings)
+            specs[f'{polarization}_{method}'] = spec
+    return cpu_specs(specs)
+
+
+def _check_reduced_sweep(results_by_name):
+    """Per polarization: the reduced flux spectrum against the direct one (relative to its maximum), and the summary
+    wavelength_sweep record: every wavelength solved once (exact + reduced), at least one reduced, the worst accepted
+    residual within the tolerance."""
+    from ...model.selftest_helpers import SubChecks
+    checks = SubChecks()
+    n_wavelengths = _REDUCED_STUDY['n_wavelengths']
+    records = {}
+    for polarization in _POLARIZATIONS:
+        direct = np.asarray(results_by_name[f'{polarization}_direct'].result(_PHYSICS_NAME, _FLUX)['power'],
+                            dtype=np.complex128).ravel()
+        reduced_results = results_by_name[f'{polarization}_reduced']
+        reduced = np.asarray(reduced_results.result(_PHYSICS_NAME, _FLUX)['power'], dtype=np.complex128).ravel()
+        scale = float(np.max(np.abs(direct))) if direct.size else 0.0
+        deviation = (float(np.max(np.abs(reduced - direct))) / scale if scale > 0.0 and reduced.shape == direct.shape
+                     else math.inf)
+        checks.add_error(f'{polarization} flux spectrum', deviation, _REDUCED_FLUX_TOLERANCE)
+        record = (reduced_results.summary().get('wavelength_sweep') or {}).get(_PHYSICS_NAME) or {}
+        records[polarization] = record
+        checks.add(f'{polarization} every wavelength solved once',
+                   record.get('exact_solves', 0) + record.get('reduced_solves', 0) == n_wavelengths, record)
+        checks.add(f'{polarization} reduced solves', record.get('reduced_solves', 0) >= 1, record.get('reduced_solves'))
+        checks.add_bound(f'{polarization} worst accepted residual', record.get('worst_accepted_residual', math.nan),
+                         _REDUCED_SETTINGS['rom_tolerance'])
+    return checks.result(records=records)
 
 
 def _cudss_specs():
@@ -1139,6 +1184,20 @@ FDFD_SELFTEST_CASES = (
                     'tolerance units, tolerance 1. Not yet confirmed by a run.',
         specs=_line_block_wavelength_specs,
         check=_check_line_block_wavelengths),
+    SelfTestCase(
+        name='em_fdfd_reduced_sweep',
+        label="EM FDFD reduced wavelength sweep vs direct",
+        description='The Fresnel ez / hz glass strips (y-periodic 5 x 0.1 um, 10 nm cells, line source and flux line, '
+                    f"cpu) in a frequency_domain study of {_REDUCED_STUDY['n_wavelengths']} wavelengths "
+                    f"{_REDUCED_STUDY['wavelength_start'] * 1e6:g}-{_REDUCED_STUDY['wavelength_stop'] * 1e6:g} um, "
+                    "solved direct and with sweep_method 'reduced' (rom_tolerance 1e-10, rom_max_basis 12; "
+                    'solvers.reduced_basis: minimal residual over earlier exact solutions, accepted below the '
+                    'tolerance, else an exact solve added to the basis). Sub-checks per polarization: max |reduced - '
+                    'direct| / max |direct| of the transmitted flux spectrum <= 1e-6; summary wavelength_sweep: exact '
+                    '+ reduced solves = the wavelength count, at least one reduced, the worst accepted relative '
+                    'residual <= 1e-10. Not yet confirmed by a run.',
+        specs=_reduced_sweep_specs,
+        check=_check_reduced_sweep),
     SelfTestCase(
         name='em_fdfd_cudss',
         label="EM FDFD cuDSS 'linear' back ends vs SuperLU",

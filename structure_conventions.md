@@ -31,14 +31,16 @@ open_sol/
 ├── simulation.py    # Simulation: Domain + named physics + one MultiphysicsRunner (scripting API)
 ├── core/            # constants (import, never redefine), grids and graded meshes, Domain / Domain3D, MaterialGrid,
 │                    # PhysicsSolver ABC, backend (cpu / gpu) and kernel twins, GPU / host memory, memory and run-time
-│                    # estimates, DiffusionSystem, metric, mirror planes, cut cells, grid transfers, resonance finder
+│                    # estimates, DiffusionSystem and its adjoint, design-density regions (EM and diffusion), metric,
+│                    # mirror planes, cut cells, grid transfers, resonance finder
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents,
 │                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
-│                    # host_direct, explicit_kernels); direct_estimates: the direct solvers' size / memory / time rules
+│                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps); direct_estimates: the direct
+│                    # solvers' size / memory / time rules
 ├── coupling/        # CouplingTerm / CouplingGroup, DynamicMaterialUpdate, MultiphysicsRunner, SlotSum, the coupling
 │                    # type definitions per partner family (definitions_*.py) and their self-tests
 ├── model/           # spec, schema (registry), expressions, geometry, validate, meshing, builder (-> Session),

@@ -10,6 +10,16 @@ class HarmonicSolver(Protocol):
 
 
 @runtime_checkable
+class ReducedWavelengthSolver(Protocol):
+    """Optional on a HarmonicSolver (frequency_domain sweep_method 'reduced'): start_reduced_wavelengths(tolerance,
+    max_basis) before the wavelength loop, then each solve_harmonic tries the residual-checked reduced basis
+    (solvers.reduced_basis) before an exact solve; finish_reduced_wavelengths() -> its JSON-able record, after the loop
+    (also after a failure or cancel)."""
+    def start_reduced_wavelengths(self, tolerance, max_basis): ...
+    def finish_reduced_wavelengths(self): ...
+
+
+@runtime_checkable
 class PulsedHarmonicSolver(Protocol):
     """frequency_domain beside time stepping (em_fdtd_*): DFT of the pulse at the study frequencies, one shown."""
     def attach_harmonic(self, frequencies): ...

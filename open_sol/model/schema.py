@@ -352,6 +352,9 @@ class PhysicsType:
     # frequency_response sweep_method values the type's solver serves ('adaptive' / 'modal': solver_hooks
     # ReducedSweepSolver); the study's validate refuses the others
     frequency_sweep_methods: tuple = ('direct',)
+    # frequency_domain sweep_method values the type's solver serves ('reduced': solver_hooks ReducedWavelengthSolver);
+    # the study's validate refuses the others
+    wavelength_sweep_methods: tuple = ('direct',)
     # eigenfrequency search values the type's solver serves ('targets' / 'band': solver_hooks MultiShiftEigenSolver);
     # the study's validate refuses the others
     eigen_searches: tuple = ('nearest',)

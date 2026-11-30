@@ -48,6 +48,7 @@ REFACTOR_PHASE = 'cuDSS refactorisation'    # refactorize on the planned pattern
 # these as numba): fields, update coefficients and the Bloch imaginary set (its bulk is fields)
 FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_BLOCH_ITEM = 'fields', 'update coefficients', 'Bloch imaginary field set'
 FDTD_NUMBA_STREAMED_ITEMS = (FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_BLOCH_ITEM)
+_REDUCED_PHASE = 'reduced solve'          # one reduced try of a reduced wavelength sweep: A V, Q, R
 ADJOINT_PHASE = 'adjoint solve'             # one eps_sensitivity: transposed-solve temporaries and the gradients
 FOCUSED_BEAM_RHS_PHASE = 'focused beam right-hand side'   # one TFSF rhs of a focused beam (FocusedBeamPhasor)
 BRILLOUIN_SCAN_PHASE = 'Brillouin scan solve'   # one scan position of brillouin_scattering: moved-beam solve + fields
@@ -480,10 +481,27 @@ def fdfd_memory_estimate(polarization):
         transient_items.append((ASSEMBLY_PHASE, 'Helmholtz assembly (term plan build sort / term buffer)'
                                 + (' before the solution and factor exist' if single_solve else ''),
                                 phase_before_items(assembly_bytes, later_bytes if single_solve else 0)))
+        reduced = _reduced_sweep_bytes(context, n_cells)
+        if reduced is not None:   # solvers.reduced_basis: kept columns, and per tried wavelength A V, Q, R, vectors
+            run_items.append(('reduced wavelength sweep basis (complex128 columns)', reduced['basis']))
+            transient_items.append((_REDUCED_PHASE, 'reduced solve temporaries (A V, Q: complex128)',
+                                    reduced['solve']))
         return MemoryEstimate.from_items(items, host_items=host_items, run_items=run_items,
                                          transient_items=transient_items, external_items=external_items,
                                          external_extra=external_extra)
     return estimate
+
+
+def _reduced_sweep_bytes(context, n_cells):
+    """solvers.reduced_basis.reduced_basis_bytes of a frequency_domain study with sweep_method 'reduced' (None
+    otherwise or when the study values do not resolve)."""
+    if context.spec.study.type != FREQUENCY_DOMAIN_STUDY:
+        return None
+    values = _study_values(context)
+    if values.get('sweep_method') != 'reduced':
+        return None
+    from ...solvers.reduced_basis import reduced_basis_bytes
+    return reduced_basis_bytes(n_cells, int(values.get('rom_max_basis') or 20))
 
 
 def _has_adjoint_objective(context) -> bool:

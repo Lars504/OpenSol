@@ -394,6 +394,10 @@ templates, describe. Current state, no changelog.
   its Protocol; the rest must have dt_limit inf) and `_background_stage`. frequency_domain: a time-stepped background
   physics must have `attach_harmonic` (em_fdtd_*: `_run_harmonic_pulse` steps only those, never `runner.advance`,
   which would step the background too).
+- frequency_domain sweep_method 'reduced': `_solve_wavelengths` starts every harmonic physics' reduced basis
+  (`ReducedWavelengthSolver`, PhysicsType.wavelength_sweep_methods; validate also refuses element meshes) before the
+  line-block plans and finishes it in the same finally (summary wavelength_sweep); the coupled wavelength scan refuses
+  it (materials change per wavelength).
 - Coupled wavelength scan (`StudyType.coupled_points`, frequency_domain only): `_run_coupled_wavelengths` is chosen when
   a runner coupling or DMU reads a harmonic / pulsed physics; validate turns the reader errors into one info only when
   every physics lists the background study (else the errors name the physics that cannot join: em_modes, FDTD).

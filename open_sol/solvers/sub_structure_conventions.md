@@ -274,6 +274,18 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
   (gradient-space projection + auxiliary-space preconditioner); the time recipe never prices a private multigrid build
   (`work.setup_ops` is only a flag).
 
+## reduced_basis (`ResidualReducedBasis`; frequency_domain sweep_method 'reduced')
+- Not a solver role: a physics holds it beside its 'linear' role for one sweep (FDFD `start_reduced_wavelengths` ..
+  `finish_reduced_wavelengths`, solver_hooks.ReducedWavelengthSolver) and calls `try_reduced(operator, rhs)` before
+  every driven factorisation, `add(solution)` after an exact solve. It needs only the assembled operator and rhs per
+  point (no affine split in omega), so every operator term stays exact; the accepted residual is the true one (one
+  sync per point). The rows the physics pins (identity rows, rhs 0) are 0 in every basis vector, so reduced solutions
+  keep them. A reduced solve leaves no factor behind: code reading the driven factor afterwards (the FDFD adjoint)
+  factorises on demand.
+- Unlike `fem.reduced_harmonic` (moment matching on an affine K / C / M split, sketched residual) it trains on the sweep
+  itself in study order; a full basis restarts. A new user keeps the sweep order (mode ports track modes by overlap
+  with the previous solve).
+
 ## Tried and dropped
 Three opt-in solvers, profiled on 2026-11-17 and dropped. Code: tag `archive/four-new-solvers`; the latest version
 (merged onto later main, with their sub-file sections): tag `archive/batched-direct-time-filter-mumps-blr`. Do not
