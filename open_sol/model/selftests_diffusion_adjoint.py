@@ -37,7 +37,7 @@ _PLATE_CELL = 4e-5
 _SINK = {'x0': 0.0, 'y0': 0.44e-3, 'x1': 0.08e-3, 'y1': 0.56e-3}
 _PLATE_Q = 1e9                 # W/m^3
 _SPREADER_ITERATIONS = 6
-_REQUIRED_RISE_RATIO = 0.7     # final / initial mean rise at most (not yet confirmed by a run)
+_REQUIRED_RISE_RATIO = 0.2     # final / initial mean rise at most (measured 0.08)
 
 
 def _rectangle(name, values):
@@ -232,8 +232,8 @@ DIFFUSION_ADJOINT_SELFTEST_CASES = (
                     f'held 300 K block on the middle of x_lo, is one design region (k 1 .. 100 W/(m K), SIMP 3, '
                     f'filter 80 um, initial density 0.3); the optimization study ({_SPREADER_ITERATIONS} iterations, '
                     f'tolerance 0) maximises -mean |T - T0| (p_norm, exponent 1). Without a material cost the '
-                    f'design fills the plate, so the final mean rise must be at most 0.7 of the initial one (not yet '
-                    f'confirmed by a run). Sub-checks: that ratio, J monotone over accepted iterations, the summary '
+                    f'design fills the plate, so the final mean rise must be at most {_REQUIRED_RISE_RATIO:g} of the '
+                    f'initial one (measured 0.08). Sub-checks: that ratio, J monotone over accepted iterations, the summary '
                     f'optimization record and design_density in [0, 1]. It pins the study loop on a diffusion physics '
                     f'(design writes, solve_design, eps_sensitivity, the design_density field).',
         specs=lambda: {'spreader': _spreader_spec()},

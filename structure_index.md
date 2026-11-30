@@ -6,30 +6,30 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 34-38
 - open_sol/api/: lines 40-48
-- open_sol/core/: lines 50-87
-- open_sol/coupling/: lines 89-116
-- open_sol/fem/: lines 118-187
-- open_sol/gui/: lines 189-224
-- open_sol/io/: lines 226-230
-- open_sol/materials/: lines 232-250
-- open_sol/mesh_study/: lines 252-262
-- open_sol/model/: lines 264-335
-- open_sol/physics/: lines 337-339
-- open_sol/physics/acoustics/: lines 341-359
-- open_sol/physics/em/: lines 361-481
-- open_sol/physics/em/solvers/: lines 483-507
-- open_sol/physics/em3d/: lines 509-545
-- open_sol/physics/eme/: lines 547-564
-- open_sol/physics/fluid/: lines 566-577
-- open_sol/physics/heat/: lines 579-604
-- open_sol/physics/magnetic/: lines 606-637
-- open_sol/physics/mechanics/: lines 639-734
-- open_sol/physics/membrane/: lines 736-754
-- open_sol/physics/nlfd/: lines 756-775
-- open_sol/physics/potential/: lines 777-794
-- open_sol/physics/semiconductor/: lines 796-809
-- open_sol/solvers/: lines 811-828
-- open_sol/viz/: lines 830-840
+- open_sol/core/: lines 50-89
+- open_sol/coupling/: lines 91-118
+- open_sol/fem/: lines 120-189
+- open_sol/gui/: lines 191-226
+- open_sol/io/: lines 228-232
+- open_sol/materials/: lines 234-252
+- open_sol/mesh_study/: lines 254-264
+- open_sol/model/: lines 266-339
+- open_sol/physics/: lines 341-343
+- open_sol/physics/acoustics/: lines 345-363
+- open_sol/physics/em/: lines 365-484
+- open_sol/physics/em/solvers/: lines 486-510
+- open_sol/physics/em3d/: lines 512-548
+- open_sol/physics/eme/: lines 550-567
+- open_sol/physics/fluid/: lines 569-580
+- open_sol/physics/heat/: lines 582-607
+- open_sol/physics/magnetic/: lines 609-640
+- open_sol/physics/mechanics/: lines 642-737
+- open_sol/physics/membrane/: lines 739-757
+- open_sol/physics/nlfd/: lines 759-778
+- open_sol/physics/potential/: lines 780-797
+- open_sol/physics/semiconductor/: lines 799-812
+- open_sol/solvers/: lines 814-832
+- open_sol/viz/: lines 834-844
 
 ## open_sol/
 
@@ -55,9 +55,11 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `constants.py`: Physical constants (C0, EPS0, MU0, ETA0, PLANCK, HBAR, K_B, ELEMENTARY_CHARGE, N_A, STEFAN_BOLTZMANN), the float32 DTYPE, the domain face names FACES / FACES_3D with their GUI labels and the setting names core reads.
 - `cut_cells.py`: Exact boundary geometry of the conformal options from a point-membership test inside(x, y) -> bool (segment_* / rectangle_free_areas: any dimension, inside(x, y, z) in 3D): crossing fractions along segments, free (outside) fractions of ...
 - `damped_iteration.py`: Damped fixed-point / Newton loop shared by the nonlinear DiffusionSystem loops (electrostatics Poisson-Boltzmann, magnetic B-H Picard), optionally Anderson-accelerated
+- `design_density.py`: Density design regions of the optimization study (C7): rho in [0, 1] per design cell -> area-weighted conic filter -> tanh projection -> value = v_min + rho_bar^p (v_max - v_min) (a permittivity for the EM physics, p = 1; a conductivity ...
 - `domain.py`: Domain: a 2D tensor grid (uniform or graded) with its MaterialGrid, per-side PML padding, cartesian or polar window coordinates, cell masks and the run backend.
 - `domain3d.py`: 3D Domain (B1): Grid3D + MaterialGrid (nx, ny, nz) + per-face PML padding over FACES_3D; the 2D Domain's coordinate rules per axis (physical origin at the window's lower corner, float64 read-only widths / edges / centres).
 - `error_indicators.py`: Mesh error indicators of the S7.7 refinement levels (host numpy, no cupy): the default interpolation-error indicator eta^2 = sum_axis (h_axis^2 d2u / d axis^2)^2 V on graded tensor cells, split per axis; the A2 physics indicators: Kelly ...
+- `fv_adjoint.py`: Adjoint sensitivity of the steady DiffusionSystem physics (heat, electric currents, electrostatics) on 2D tensor windows: cell objectives (mean or p-norm of the unknown over a mask), one solve of the symmetric eliminated system for the ...
 - `fv_diffusion.py`: Finite-volume scalar diffusion on the physical window: -div(c grad u) = s with Dirichlet / Neumann / Robin outer faces, fixed cells eliminated, Jacobi-PCG (solvers.pcg)
 - `fv_diffusion_3d.py`: Finite-volume diffusion operator on a 2D or 3D window from separable face factors (B3): slot-layout CSR pattern, series face conductances and lower-cell shares, outer-face terms, the anchor link graph, face flows / centre fluxes, and (3D) ...
 - `fv_diffusion_fused.py`: Fused DiffusionSystem re-assembly on a kept 5 / 7-point pattern (no phi wrap, c_xy term or cut cells): one kernel from the coefficients to the CSR values, face conductances, outer-face terms and the fixed-cell masks, one for the ...
@@ -268,6 +270,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `boundary_locator.py`: Point-membership tests of the drawn geometry for solver_defaults.conformal_boundaries: host numpy callables handed to the honouring solvers by the builder (2D inside(x, y), 3D inside(x, y, z)), plus their CPU memory estimate.
 - `build_masks.py`: MeshMasks: the grid-kind part of a BuildContext (domain-object masks, coordinates of field expressions, boundary and point lookups), one class per kind: Cartesian / mapped 2D windows, 3D tensor boxes / sectors, triangles, tetrahedra.
 - `builder.py`: Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`).
+- `definition_diffusion_design.py`: Feature types 'design_region' and 'adjoint_objective' of the DiffusionSystem physics (heat, electric_currents, electrostatics: core.fv_adjoint) for the optimization study, and their run-time count rule.
 - `definition_helpers.py`: Validate / apply helpers shared by the physics definition.py modules (point features, outer-face and held-object conflicts, parameter-evaluable predicates, the xy-tensor bound, the study duration, the wavelength-range check, the solver ...
 - `definition_resonance.py`: Shared 'resonance_monitor' feature row of the time-stepped physics with a point probe (em_fdtd_ez / _hz / _3d, elastic_waves): band / start Params, apply / result / validate callbacks over a physics' ResonanceProbe declaration, and the ...
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary, the material library and the templates: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
@@ -296,6 +299,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_conformal.py`: Self-tests of solver_defaults.conformal_boundaries: exact cut geometry and the conformal PEC operators of a disk cavity (CPU) and the heat cut cells at a held curved edge (GPU model run); the insulated-ring spec is graded in ...
 - `selftests_conformal_cuts.py`: Self-tests of the later cut-cell parts of solver_defaults.conformal_boundaries: outline pieces and dual-cell cuts (CPU), perimeter heat_flux / convection on a drawn curved edge and insulated walls, static and following k(T) (GPU heat ...
 - `selftests_conformal_polar.py`: Self-tests of solver_defaults.conformal_boundaries on polar / spherical domains (symmetry 2.16 item 3): outline pieces and staircased perimeter weights on the logical (r, phi) cells (CPU), held cut-cell edges and a perimeter heat flux of ...
+- `selftests_diffusion_adjoint.py`: Self-tests of the diffusion adjoint (core.fv_adjoint) and of the optimization study on the diffusion physics: the adjoint dJ/d density of heat (planar, axisymmetric), electric_currents and electrostatics models against central differences ...
 - `selftests_estimation.py`: Self-tests of the parameter estimation (StudySpec.estimation): CPU checks of its parts (curve interpolation, residuals, fit statistics, validation refusals, JSON round trip, renames) and 1D heat slab runs recovering the conductivity ...
 - `selftests_geometry_3d.py`: Self-test of the 3D prism extensions (extrusion axis x / y, sidewall angle): rasterised volumes against closed forms, an x / y extrusion against the equivalent slab stack, sections, mesh snap faces and the validation errors
 - `selftests_geometry_array.py`: Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters against the union of the copies, validation messages, 3D copies, and a 3 x 2 array of circles meshed like the same six ...
@@ -319,7 +323,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `study_estimation.py`: Parameter estimation of one study (StudySpec.estimation): the study is built and run per evaluation, scipy least_squares (TRF) or bounded Nelder-Mead searches the estimated parameters, and a run at the best point stays live (summary ...
 - `study_frequency_response.py`: The 'frequency_response' StudyType: background physics to a stationary fixed point, then the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, membrane, pressure_acoustics) at each frequency of a ...
 - `study_nonlinear.py`: The 'nonlinear_frequency_domain' StudyType (NLFD-chi): background physics to a stationary fixed point, then the cascaded chi(n) solve of every solver with solve_nonlinear (em_fdfd_nonlinear), one labelled snapshot per channel.
-- `study_optimization.py`: The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* / em_eme physics, maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient.
+- `study_optimization.py`: The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* / em_eme / em_fdfd_nonlinear physics and the steady diffusion physics (heat, electric_currents, electrostatics: ...
 - `study_optomechanics.py`: The 'optomechanics' StudyType: background physics to a stationary fixed point, the optical eigen-solve named by the solid's optomechanical_coupling features (em_modes modes or em_fdfd_ez / _hz / _bor resonances), the solid vibration modes, ...
 - `study_sectors.py`: Parity-sector runs of one study (symmetry 2.6, study setting parity_sectors): one build and run per symmetric / antisymmetric combination of the model's mirror faces (per sweep value with a parameter sweep), merged into one summary and one ...
 - `study_thermal_noise.py`: The 'thermal_noise' StudyType: background physics to a stationary fixed point, the mode solve of every em_modes physics, then the thermorefractive noise spectra of every heat physics (thermorefractive_noise features) on a log- or linearly ...
@@ -391,7 +395,6 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_phase_change.py`: C5 model feature 'phase_change_medium' of the in-plane EM types (em_fdtd_* / em_fdfd_*): a crystallinity state (physics/em/phase_change.py) whose mixed amorphous / crystalline permittivity replaces eps / sigma_e on the selected cells, ...
 - `definition_resonance.py`: EM resonance_monitor (A6) over the shared row of model.definition_resonance: the ResonanceProbe declarations of the FDTD EM types (em_fdtd_ez / _hz here, em_fdtd_3d through em_resonance_probe), the EM source pulse ends, and register() for ...
 - `definition_sphere.py`: Model definition of 'em_fdfd_sphere' (spherically symmetric FDFD: the radial equation of each multipole term on a spherical (r, theta) or 1D spherical domain, exact outgoing-wave boundary; spherical_multipoles, solvers/fdfd_sphere) with ...
-- `design_density.py`: Density design regions of the optimization study (C7): rho in [0, 1] per design cell -> area-weighted conic filter -> tanh projection -> eps = eps_min + rho_bar (eps_max - eps_min), and the transposed chain rule of a dJ/d eps per cell
 - `dispersion.py`: Complex permittivity eps(omega) of the FDTD material arrays in the exp(+j omega t) convention (lossy: Im < 0), one component at a time; H_z face values come from yee_grid.face_average of eps, sigma_e and the mask weights.
 - `effective_index.py`: Effective-index (2.5D) collapse of a vertical layer stack (B4): the guided mode of the stack, solved by the A3 slab mode solver on a fine 1D grid across the layers, gives n_eff; a 2D top view then uses eps = n_eff^2
 - `eigenfrequency.py`: A6 eigenfrequency solve of an assembled FDFD system (host numpy / scipy; with an own cuDSS factor the operator applications and the Krylov-Schur basis run on the GPU, cupy inside the solver): shift-invert Arnoldi about the target omega; ...
@@ -823,6 +826,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `line_block.py`: 'line_block' shifted-solver runtime: batched block-tridiagonal direct solves of (K + sum_i s_i M_i + sum_j t_j N_j) x = b, M_i diagonal, N_j sparse block-tridiagonal, on line-ordered grid unknowns: per shift a block Thomas factorisation ...
 - `multigrid.py`: Smoothed-aggregation algebraic multigrid: the 'multigrid' preconditioner of the pcg solver on assembled SPD CSR operators (DiffusionSystem), one symmetric V(1,1)-cycle per application, hierarchy in float32
 - `pcg.py`: 'pcg' LinearSolver runtime: preconditioned CG on an assembled CSR or matrix-free operator, device-side scalars, the residual read on the host every check_interval iterations; 'mixed' = float32 CG corrections (a float32 CSR copy, or the ...
+- `reduced_basis.py`: Residual-checked reduced basis of a parameter sweep of sparse systems A(p) x = b(p) (the FDFD wavelength sweeps of a frequency_domain study, sweep_method 'reduced'): each point first tries the minimal-residual solution in the span of ...
 - `roles.py`: Solver roles, SolverRole (what a physics hands out), SolverType (what a solver fills), ResolvedSolver, plus the one fit rule `solver_misfit`
 - `selftests.py`: CPU vs GPU parity self-tests of the solver runtimes: pcg, sparse_direct and line_block on small synthetic 2D grid operators, each backend against a scipy reference, the cuDSS eigen factorization against SuperLU and the cuDSS sparse_direct ...
 - `sparse_direct.py`: 'sparse_direct' solver type: sparse direct solves on the host (SuperLU 'scipy_splu', one factorisation reused for every right-hand side) or the device (cuSOLVER QR 'cusolver_qr', one factorisation per solve; cuDSS 'cudss' / 'cudss_mixed', ...

@@ -9,11 +9,11 @@ import numpy as np
 
 from ...core.constants import EPS0
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
-from ...model.selftest_helpers import float32_value, lithium_niobate_entry, scaled_worst_result, worst_result
+from ...model.selftest_helpers import (float32_value, lithium_niobate_entry, max_relative_error, scaled_worst_result,
+                                      worst_result)
 from ...model.spec import FeatureSpec, MaterialSpec, StudySpec
 from .selftests import _elastic
 from .selftests_fem3d import UM, _box, _point, _probe, _probes, _reaction, _solid_spec
-from .selftests_piezo import _relative
 
 _SOLID = 'solid'
 _PIEZO = {'piezoelectric': True}
@@ -163,21 +163,23 @@ def _check_bar(results_by_name):
                   'electric_field_z': abs(field), 'electric_displacement_x': abs(flux),
                   'electric_displacement_z': abs(flux)}
         for name, value in expected.items():
-            add(f'{run}.{name}', _relative(_probe(results, f'{name}_p'), value, scales[name]), _FIELD_TOLERANCE)
+            add(f'{run}.{name}', max_relative_error(_probe(results, f'{name}_p'), value, scales[name]),
+                _FIELD_TOLERANCE)
         drive, ground = results.result(_SOLID, 'drive'), results.result(_SOLID, 'ground')
-        add(f'{run}.V_drive', _relative(drive['V'], voltage, voltage), _VALUE_TOLERANCE)
-        add(f'{run}.Q_drive', _relative(drive['Q'], charge, charge), _VALUE_TOLERANCE)
-        add(f'{run}.Q_ground', _relative(ground['Q'], -charge, charge), _VALUE_TOLERANCE)
+        add(f'{run}.V_drive', max_relative_error(drive['V'], voltage, voltage), _VALUE_TOLERANCE)
+        add(f'{run}.Q_drive', max_relative_error(drive['Q'], charge, charge), _VALUE_TOLERANCE)
+        add(f'{run}.Q_ground', max_relative_error(ground['Q'], -charge, charge), _VALUE_TOLERANCE)
         force_scale = scale * stress_scale * area_z
-        add(f'{run}.F_x_low', _relative(_reaction(results, 'x_low')[0], -stress_xx * area_x, force_scale),
+        add(f'{run}.F_x_low', max_relative_error(_reaction(results, 'x_low')[0], -stress_xx * area_x, force_scale),
             _VALUE_TOLERANCE)
-        add(f'{run}.F_x_high', _relative(_reaction(results, 'x_high')[0], stress_xx * area_x, force_scale),
+        add(f'{run}.F_x_high', max_relative_error(_reaction(results, 'x_high')[0], stress_xx * area_x, force_scale),
             _VALUE_TOLERANCE)
-        add(f'{run}.F_y_sides', _relative(_reaction(results, 'y_sides')[1], 0.0, force_scale), _VALUE_TOLERANCE)
-        add(f'{run}.F_anchor', _relative(_reaction(results, 'anchor')[2], -stress_zz * area_z, force_scale),
+        add(f'{run}.F_y_sides', max_relative_error(_reaction(results, 'y_sides')[1], 0.0, force_scale),
+            _VALUE_TOLERANCE)
+        add(f'{run}.F_anchor', max_relative_error(_reaction(results, 'anchor')[2], -stress_zz * area_z, force_scale),
             _VALUE_TOLERANCE)
         if kind == 'blocked':
-            add(f'{run}.F_clamp', _relative(_reaction(results, 'clamp')[2], stress_zz * area_z, force_scale),
+            add(f'{run}.F_clamp', max_relative_error(_reaction(results, 'clamp')[2], stress_zz * area_z, force_scale),
                 _VALUE_TOLERANCE)
         details[run] = {'drive': [drive['V'], drive['Q']], 'expected_V_Q': [voltage, charge],
                         'stress_yy': stress_yy}
@@ -254,11 +256,11 @@ def _check_thickness(results_by_name):
             add(f'{run}.f{index + 1}', abs(measured / reference - 1.0))
         drive, ground = results.result(_SOLID, 'drive'), results.result(_SOLID, 'ground')
         if run == 'open':
-            add('open.V_drive', _relative(drive['V'], voltage_scale, voltage_scale))
-            add('open.Q_ground', _relative(ground['Q'], 0.0, charge_scale))
+            add('open.V_drive', max_relative_error(drive['V'], voltage_scale, voltage_scale))
+            add('open.Q_ground', max_relative_error(ground['Q'], 0.0, charge_scale))
         else:
-            add('short.Q_drive', _relative(drive['Q'], -charge_scale, charge_scale))
-            add('short.Q_ground', _relative(ground['Q'], charge_scale, charge_scale))
+            add('short.Q_drive', max_relative_error(drive['Q'], -charge_scale, charge_scale))
+            add('short.Q_ground', max_relative_error(ground['Q'], charge_scale, charge_scale))
         details[run] = {'measured_Hz': frequencies, 'drive_V_Q': [drive['V'], drive['Q']],
                         'ground_V_Q': [ground['V'], ground['Q']]}
     details.update({'expected_Hz': expected, 'constants': constants,
@@ -427,18 +429,18 @@ def _check_capacitor(results_by_name):
             scales = {'electric_potential': voltage, 'electric_field_x': field_scale, 'electric_field_z': field_scale,
                       'electric_displacement_x': abs(flux), 'electric_displacement_z': abs(flux), 'u_z': 1e-12}
             for name, value in values.items():
-                add(f'{run}.{point}.{name}', _relative(_probe(results, f'{name}_{point}'), value, scales[name]),
-                    _FIELD_TOLERANCE)
+                error = max_relative_error(_probe(results, f'{name}_{point}'), value, scales[name])
+                add(f'{run}.{point}.{name}', error, _FIELD_TOLERANCE)
         charge = capacitance * voltage
         drive, ground = results.result(_SOLID, 'drive'), results.result(_SOLID, 'ground')
-        add(f'{run}.V_drive', _relative(drive['V'], voltage, voltage), _VALUE_TOLERANCE)
-        add(f'{run}.Q_drive', _relative(drive['Q'], charge, charge), _VALUE_TOLERANCE)
-        add(f'{run}.Q_ground', _relative(ground['Q'], -charge, charge), _VALUE_TOLERANCE)
+        add(f'{run}.V_drive', max_relative_error(drive['V'], voltage, voltage), _VALUE_TOLERANCE)
+        add(f'{run}.Q_drive', max_relative_error(drive['Q'], charge, charge), _VALUE_TOLERANCE)
+        add(f'{run}.Q_ground', max_relative_error(ground['Q'], -charge, charge), _VALUE_TOLERANCE)
         if kind == 'island':
             island = results.result(_SOLID, 'island_electrode')
             island_voltage = voltage * (_LAYER_Z[0] / bottom_eps) / resistance
-            add(f'{run}.V_island', _relative(island['V'], island_voltage, voltage), _VALUE_TOLERANCE)
-            add(f'{run}.Q_island', _relative(island['Q'], 0.0, charge), _VALUE_TOLERANCE)
+            add(f'{run}.V_island', max_relative_error(island['V'], island_voltage, voltage), _VALUE_TOLERANCE)
+            add(f'{run}.Q_island', max_relative_error(island['Q'], 0.0, charge), _VALUE_TOLERANCE)
         details[run] = {'drive': [drive['V'], drive['Q']], 'expected_V_Q': [voltage, charge],
                         'capacitance_F': capacitance}
     return scaled_worst_result(errors, tolerances, **details)

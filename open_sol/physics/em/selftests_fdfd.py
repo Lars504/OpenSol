@@ -1195,7 +1195,8 @@ FDFD_SELFTEST_CASES = (
                     'tolerance, else an exact solve added to the basis). Sub-checks per polarization: max |reduced - '
                     'direct| / max |direct| of the transmitted flux spectrum <= 1e-6; summary wavelength_sweep: exact '
                     '+ reduced solves = the wavelength count, at least one reduced, the worst accepted relative '
-                    'residual <= 1e-10. Not yet confirmed by a run.',
+                    'residual <= 1e-10 (measured: flux 6e-11 ez / 1.3e-8 hz, 2 / 4 of 25 reduced with a restart: the '
+                    'strict tolerance accepts few; at the default 1e-7, 84 of 100 wavelengths were reduced).',
         specs=_reduced_sweep_specs,
         check=_check_reduced_sweep),
     SelfTestCase(

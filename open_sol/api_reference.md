@@ -20,110 +20,110 @@ Line ranges in api_reference.md (Read with offset / limit; Grep '^## ' lists the
 - lines 879-1041: Materials
 - lines 1043-1089: Mesh
 - lines 1091-1229: Solvers
-- lines 1231-1973: Shared help texts
-- lines 1975-2105: Physics type `drift_diffusion` - Semiconductor (drift-diffusion, 2D)
-- lines 2107-2301: Physics type `elastic_waves` - Elastic and Acoustic Waves, time domain (2D, in-plane)
-- lines 2303-2406: Physics type `electric_currents` - Electric Currents
-- lines 2408-2563: Physics type `electrostatics` - Electrostatics
-- lines 2565-2745: Physics type `em_eme` - Electromagnetic Waves, eigenmode expansion (2D)
-- lines 2747-2902: Physics type `em_eme_3d` - Electromagnetic Waves, eigenmode expansion (3D)
-- lines 2904-2991: Physics type `em_fdfd_3d` - Electromagnetic Waves, frequency domain (3D)
-- lines 2993-3172: Physics type `em_fdfd_bor` - Electromagnetic Waves, frequency domain (axisymmetric, azimuthal order m)
-- lines 3174-3311: Physics type `em_fdfd_conical` - Electromagnetic Waves, frequency domain (out-of-plane wave number k_z)
-- lines 3313-3580: Physics type `em_fdfd_ez` - Electromagnetic Waves, frequency domain (2D, electric field out of plane)
-- lines 3582-3869: Physics type `em_fdfd_hz` - Electromagnetic Waves, frequency domain (2D, magnetic field out of plane)
-- lines 3871-4260: Physics type `em_fdfd_nonlinear` - Nonlinear optics, frequency domain (2D, harmonic channels)
-- lines 4262-4366: Physics type `em_fdfd_sphere` - Electromagnetic Waves, frequency domain (spherically symmetric, multipole orders)
-- lines 4368-4613: Physics type `em_fdtd_3d` - Electromagnetic Waves, time domain (3D)
-- lines 4615-4803: Physics type `em_fdtd_bor` - Electromagnetic Waves, time domain (axisymmetric, azimuthal order m)
-- lines 4805-5105: Physics type `em_fdtd_ez` - Electromagnetic Waves, time domain (2D, electric field out of plane)
-- lines 5107-5415: Physics type `em_fdtd_hz` - Electromagnetic Waves, time domain (2D, magnetic field out of plane)
-- lines 5417-5559: Physics type `em_modes` - Electromagnetic Waves, cross-section modes
-- lines 5561-5808: Physics type `heat` - Heat Transfer in Solids
-- lines 5810-5943: Physics type `laminar_flow` - Laminar Flow (2D)
-- lines 5945-6084: Physics type `magnetic_fields_ac` - Magnetic Fields, AC (2D)
-- lines 6086-6205: Physics type `magnetostatics` - Magnetostatics (2D)
-- lines 6207-6321: Physics type `magnetostatics_3d` - Magnetostatics (3D)
-- lines 6323-6562: Physics type `membrane` - Membrane
-- lines 6564-6757: Physics type `pressure_acoustics` - Pressure Acoustics, frequency domain
-- lines 6759-7170: Physics type `solid_mechanics` - Solid Mechanics (2D)
-  - lines 6767-6808: Settings (PhysicsSpec.settings)
-  - lines 6810-6890: Material properties (MaterialSpec.properties)
-  - lines 6892-6926: Fields
-  - lines 6928-6932: Source slots
-  - lines 6934-6940: Feature `solid_mechanics.fixed` - Fixed
-  - lines 6942-6948: Feature `solid_mechanics.roller` - Roller
-  - lines 6950-6956: Feature `solid_mechanics.symmetry` - Symmetry
-  - lines 6958-6967: Feature `solid_mechanics.displacement` - Displacement
-  - lines 6969-6975: Feature `solid_mechanics.fixed_domain` - Fixed (domain)
-  - lines 6977-6986: Feature `solid_mechanics.prescribed_displacement_domain` - Prescribed displacement (domain)
-  - lines 6988-6998: Feature `solid_mechanics.boundary_load` - Boundary load
-  - lines 7000-7010: Feature `solid_mechanics.segment_load` - Boundary load (segment)
-  - lines 7012-7022: Feature `solid_mechanics.body_force` - Body force
-  - lines 7024-7032: Feature `solid_mechanics.temperature_change` - Temperature change
-  - lines 7034-7042: Feature `solid_mechanics.solid_probe` - Solid probe
-  - lines 7044-7050: Feature `solid_mechanics.frequency_probe` - Frequency probe
-  - lines 7052-7058: Feature `solid_mechanics.resonance_table` - Resonance table
-  - lines 7060-7068: Feature `solid_mechanics.thermoelastic_damping` - Thermoelastic damping
-  - lines 7070-7094: Feature `solid_mechanics.optomechanical_coupling` - Optomechanical coupling
-  - lines 7096-7128: Feature `solid_mechanics.brillouin_scattering` - Brillouin scattering spectrum
-  - lines 7130-7141: Feature `solid_mechanics.electrode` - Electrode
-  - lines 7143-7154: Feature `solid_mechanics.electrode_domain` - Electrode (domain)
-  - lines 7156-7170: Feature `solid_mechanics.admittance` - Admittance
-- lines 7172-7613: Physics type `solid_mechanics_3d` - Solid Mechanics (3D)
-  - lines 7180-7206: Settings (PhysicsSpec.settings)
-  - lines 7208-7332: Material properties (MaterialSpec.properties)
-  - lines 7334-7377: Fields
-  - lines 7379-7384: Source slots
-  - lines 7386-7392: Feature `solid_mechanics_3d.fixed` - Fixed
-  - lines 7394-7400: Feature `solid_mechanics_3d.roller` - Roller
-  - lines 7402-7408: Feature `solid_mechanics_3d.symmetry` - Symmetry
-  - lines 7410-7418: Feature `solid_mechanics_3d.displacement` - Displacement
-  - lines 7420-7426: Feature `solid_mechanics_3d.fixed_domain` - Fixed (domain)
-  - lines 7428-7436: Feature `solid_mechanics_3d.prescribed_displacement_domain` - Prescribed displacement (domain)
-  - lines 7438-7450: Feature `solid_mechanics_3d.boundary_load` - Boundary load
-  - lines 7452-7464: Feature `solid_mechanics_3d.body_force` - Body force
-  - lines 7466-7474: Feature `solid_mechanics_3d.temperature_change` - Temperature change
-  - lines 7476-7484: Feature `solid_mechanics_3d.solid_probe` - Solid probe
-  - lines 7486-7492: Feature `solid_mechanics_3d.frequency_probe` - Frequency probe
-  - lines 7494-7500: Feature `solid_mechanics_3d.resonance_table` - Resonance table
-  - lines 7502-7510: Feature `solid_mechanics_3d.mode_shapes` - Mode shapes
-  - lines 7512-7531: Feature `solid_mechanics_3d.squeeze_film_damping` - Squeeze-film damping
-  - lines 7533-7541: Feature `solid_mechanics_3d.thermoelastic_damping` - Thermoelastic damping
-  - lines 7543-7556: Feature `solid_mechanics_3d.electrode` - Electrode
-  - lines 7558-7571: Feature `solid_mechanics_3d.electrode_domain` - Electrode (domain)
-  - lines 7573-7587: Feature `solid_mechanics_3d.admittance` - Admittance
-  - lines 7589-7613: Feature `solid_mechanics_3d.optomechanical_coupling` - Optomechanical coupling
-- lines 7615-7621: Coupling type `acoustics_em_acousto_optic` - Acousto-optic effect (elastic waves -> electromagnetic waves)
-- lines 7623-7629: Coupling type `currents_heat_joule` - Joule heating (electric currents -> heat)
-- lines 7631-7639: Coupling type `electrostatics_acoustics_piezo` - Piezoelectric coupling (electrostatics <-> elastic waves)
-- lines 7641-7649: Coupling type `electrostatics_em_pockels` - Pockels effect (electrostatics -> electromagnetic waves)
-- lines 7651-7657: Coupling type `em_acoustics_photoacoustic` - Photoacoustic heating (electromagnetic waves -> elastic waves)
-- lines 7659-7665: Coupling type `em_heat_joule` - Joule heating (electromagnetic waves -> heat)
-- lines 7667-7677: Coupling type `em_semiconductor_generation` - Photogeneration (electromagnetic waves -> semiconductor)
-- lines 7679-7685: Coupling type `em_solid_optical_force` - Optical force (electromagnetic waves -> solid mechanics)
-- lines 7687-7699: Coupling type `field_transfer` - Field transfer
-- lines 7701-7707: Coupling type `fluid_heat_convection` - Convective heat transport (laminar flow -> heat)
-- lines 7709-7715: Coupling type `heat_em_phase_change` - Phase change (heat -> electromagnetic waves)
-- lines 7717-7723: Coupling type `heat_em_thermo_optic` - Thermo-optic effect (heat -> electromagnetic waves)
-- lines 7725-7731: Coupling type `heat_solid_thermal_strain` - Thermal expansion (heat -> solid mechanics)
-- lines 7733-7739: Coupling type `magnetic_heat_induction` - Induction heating (magnetic fields AC -> heat)
-- lines 7741-7747: Coupling type `magnetic_solid_lorentz_force` - Lorentz force (magnetic fields -> solid mechanics)
-- lines 7749-7761: Coupling type `semiconductor_em_plasma_dispersion` - Free-carrier plasma dispersion (semiconductor -> electromagnetic waves)
-- lines 7763-7771: Coupling type `solid_em_strain_optic` - Strain-optic effect (solid mechanics -> electromagnetic waves)
-- lines 7773-7781: Coupling type `solid_membrane_tension` - Film prestress (solid mechanics -> membrane)
-- lines 7783-7809: Study type `eigenfrequency` - Eigenfrequency
-- lines 7811-7837: Study type `frequency_domain` - Frequency domain
-- lines 7839-7875: Study type `frequency_response` - Frequency response
-- lines 7877-7891: Study type `mode_analysis` - Mode analysis
-- lines 7893-7908: Study type `nonlinear_frequency_domain` - Nonlinear frequency domain
-- lines 7910-7926: Study type `optimization` - Optimization
-- lines 7928-7945: Study type `optomechanics` - Optomechanics
-- lines 7947-7964: Study type `stationary` - Stationary
-- lines 7966-7989: Study type `thermal_noise` - Thermal noise
-- lines 7991-8006: Study type `time_dependent` - Time dependent
-- lines 8008-8076: Templates
-- lines 8078-8333: Results, reports and files
+- lines 1231-1997: Shared help texts
+- lines 1999-2129: Physics type `drift_diffusion` - Semiconductor (drift-diffusion, 2D)
+- lines 2131-2325: Physics type `elastic_waves` - Elastic and Acoustic Waves, time domain (2D, in-plane)
+- lines 2327-2464: Physics type `electric_currents` - Electric Currents
+- lines 2466-2655: Physics type `electrostatics` - Electrostatics
+- lines 2657-2837: Physics type `em_eme` - Electromagnetic Waves, eigenmode expansion (2D)
+- lines 2839-2994: Physics type `em_eme_3d` - Electromagnetic Waves, eigenmode expansion (3D)
+- lines 2996-3083: Physics type `em_fdfd_3d` - Electromagnetic Waves, frequency domain (3D)
+- lines 3085-3264: Physics type `em_fdfd_bor` - Electromagnetic Waves, frequency domain (axisymmetric, azimuthal order m)
+- lines 3266-3403: Physics type `em_fdfd_conical` - Electromagnetic Waves, frequency domain (out-of-plane wave number k_z)
+- lines 3405-3672: Physics type `em_fdfd_ez` - Electromagnetic Waves, frequency domain (2D, electric field out of plane)
+- lines 3674-3961: Physics type `em_fdfd_hz` - Electromagnetic Waves, frequency domain (2D, magnetic field out of plane)
+- lines 3963-4352: Physics type `em_fdfd_nonlinear` - Nonlinear optics, frequency domain (2D, harmonic channels)
+- lines 4354-4458: Physics type `em_fdfd_sphere` - Electromagnetic Waves, frequency domain (spherically symmetric, multipole orders)
+- lines 4460-4705: Physics type `em_fdtd_3d` - Electromagnetic Waves, time domain (3D)
+- lines 4707-4895: Physics type `em_fdtd_bor` - Electromagnetic Waves, time domain (axisymmetric, azimuthal order m)
+- lines 4897-5197: Physics type `em_fdtd_ez` - Electromagnetic Waves, time domain (2D, electric field out of plane)
+- lines 5199-5507: Physics type `em_fdtd_hz` - Electromagnetic Waves, time domain (2D, magnetic field out of plane)
+- lines 5509-5651: Physics type `em_modes` - Electromagnetic Waves, cross-section modes
+- lines 5653-5936: Physics type `heat` - Heat Transfer in Solids
+- lines 5938-6071: Physics type `laminar_flow` - Laminar Flow (2D)
+- lines 6073-6212: Physics type `magnetic_fields_ac` - Magnetic Fields, AC (2D)
+- lines 6214-6333: Physics type `magnetostatics` - Magnetostatics (2D)
+- lines 6335-6449: Physics type `magnetostatics_3d` - Magnetostatics (3D)
+- lines 6451-6690: Physics type `membrane` - Membrane
+- lines 6692-6885: Physics type `pressure_acoustics` - Pressure Acoustics, frequency domain
+- lines 6887-7298: Physics type `solid_mechanics` - Solid Mechanics (2D)
+  - lines 6895-6936: Settings (PhysicsSpec.settings)
+  - lines 6938-7018: Material properties (MaterialSpec.properties)
+  - lines 7020-7054: Fields
+  - lines 7056-7060: Source slots
+  - lines 7062-7068: Feature `solid_mechanics.fixed` - Fixed
+  - lines 7070-7076: Feature `solid_mechanics.roller` - Roller
+  - lines 7078-7084: Feature `solid_mechanics.symmetry` - Symmetry
+  - lines 7086-7095: Feature `solid_mechanics.displacement` - Displacement
+  - lines 7097-7103: Feature `solid_mechanics.fixed_domain` - Fixed (domain)
+  - lines 7105-7114: Feature `solid_mechanics.prescribed_displacement_domain` - Prescribed displacement (domain)
+  - lines 7116-7126: Feature `solid_mechanics.boundary_load` - Boundary load
+  - lines 7128-7138: Feature `solid_mechanics.segment_load` - Boundary load (segment)
+  - lines 7140-7150: Feature `solid_mechanics.body_force` - Body force
+  - lines 7152-7160: Feature `solid_mechanics.temperature_change` - Temperature change
+  - lines 7162-7170: Feature `solid_mechanics.solid_probe` - Solid probe
+  - lines 7172-7178: Feature `solid_mechanics.frequency_probe` - Frequency probe
+  - lines 7180-7186: Feature `solid_mechanics.resonance_table` - Resonance table
+  - lines 7188-7196: Feature `solid_mechanics.thermoelastic_damping` - Thermoelastic damping
+  - lines 7198-7222: Feature `solid_mechanics.optomechanical_coupling` - Optomechanical coupling
+  - lines 7224-7256: Feature `solid_mechanics.brillouin_scattering` - Brillouin scattering spectrum
+  - lines 7258-7269: Feature `solid_mechanics.electrode` - Electrode
+  - lines 7271-7282: Feature `solid_mechanics.electrode_domain` - Electrode (domain)
+  - lines 7284-7298: Feature `solid_mechanics.admittance` - Admittance
+- lines 7300-7741: Physics type `solid_mechanics_3d` - Solid Mechanics (3D)
+  - lines 7308-7334: Settings (PhysicsSpec.settings)
+  - lines 7336-7460: Material properties (MaterialSpec.properties)
+  - lines 7462-7505: Fields
+  - lines 7507-7512: Source slots
+  - lines 7514-7520: Feature `solid_mechanics_3d.fixed` - Fixed
+  - lines 7522-7528: Feature `solid_mechanics_3d.roller` - Roller
+  - lines 7530-7536: Feature `solid_mechanics_3d.symmetry` - Symmetry
+  - lines 7538-7546: Feature `solid_mechanics_3d.displacement` - Displacement
+  - lines 7548-7554: Feature `solid_mechanics_3d.fixed_domain` - Fixed (domain)
+  - lines 7556-7564: Feature `solid_mechanics_3d.prescribed_displacement_domain` - Prescribed displacement (domain)
+  - lines 7566-7578: Feature `solid_mechanics_3d.boundary_load` - Boundary load
+  - lines 7580-7592: Feature `solid_mechanics_3d.body_force` - Body force
+  - lines 7594-7602: Feature `solid_mechanics_3d.temperature_change` - Temperature change
+  - lines 7604-7612: Feature `solid_mechanics_3d.solid_probe` - Solid probe
+  - lines 7614-7620: Feature `solid_mechanics_3d.frequency_probe` - Frequency probe
+  - lines 7622-7628: Feature `solid_mechanics_3d.resonance_table` - Resonance table
+  - lines 7630-7638: Feature `solid_mechanics_3d.mode_shapes` - Mode shapes
+  - lines 7640-7659: Feature `solid_mechanics_3d.squeeze_film_damping` - Squeeze-film damping
+  - lines 7661-7669: Feature `solid_mechanics_3d.thermoelastic_damping` - Thermoelastic damping
+  - lines 7671-7684: Feature `solid_mechanics_3d.electrode` - Electrode
+  - lines 7686-7699: Feature `solid_mechanics_3d.electrode_domain` - Electrode (domain)
+  - lines 7701-7715: Feature `solid_mechanics_3d.admittance` - Admittance
+  - lines 7717-7741: Feature `solid_mechanics_3d.optomechanical_coupling` - Optomechanical coupling
+- lines 7743-7749: Coupling type `acoustics_em_acousto_optic` - Acousto-optic effect (elastic waves -> electromagnetic waves)
+- lines 7751-7757: Coupling type `currents_heat_joule` - Joule heating (electric currents -> heat)
+- lines 7759-7767: Coupling type `electrostatics_acoustics_piezo` - Piezoelectric coupling (electrostatics <-> elastic waves)
+- lines 7769-7777: Coupling type `electrostatics_em_pockels` - Pockels effect (electrostatics -> electromagnetic waves)
+- lines 7779-7785: Coupling type `em_acoustics_photoacoustic` - Photoacoustic heating (electromagnetic waves -> elastic waves)
+- lines 7787-7793: Coupling type `em_heat_joule` - Joule heating (electromagnetic waves -> heat)
+- lines 7795-7805: Coupling type `em_semiconductor_generation` - Photogeneration (electromagnetic waves -> semiconductor)
+- lines 7807-7813: Coupling type `em_solid_optical_force` - Optical force (electromagnetic waves -> solid mechanics)
+- lines 7815-7827: Coupling type `field_transfer` - Field transfer
+- lines 7829-7835: Coupling type `fluid_heat_convection` - Convective heat transport (laminar flow -> heat)
+- lines 7837-7843: Coupling type `heat_em_phase_change` - Phase change (heat -> electromagnetic waves)
+- lines 7845-7851: Coupling type `heat_em_thermo_optic` - Thermo-optic effect (heat -> electromagnetic waves)
+- lines 7853-7859: Coupling type `heat_solid_thermal_strain` - Thermal expansion (heat -> solid mechanics)
+- lines 7861-7867: Coupling type `magnetic_heat_induction` - Induction heating (magnetic fields AC -> heat)
+- lines 7869-7875: Coupling type `magnetic_solid_lorentz_force` - Lorentz force (magnetic fields -> solid mechanics)
+- lines 7877-7889: Coupling type `semiconductor_em_plasma_dispersion` - Free-carrier plasma dispersion (semiconductor -> electromagnetic waves)
+- lines 7891-7899: Coupling type `solid_em_strain_optic` - Strain-optic effect (solid mechanics -> electromagnetic waves)
+- lines 7901-7909: Coupling type `solid_membrane_tension` - Film prestress (solid mechanics -> membrane)
+- lines 7911-7937: Study type `eigenfrequency` - Eigenfrequency
+- lines 7939-7971: Study type `frequency_domain` - Frequency domain
+- lines 7973-8009: Study type `frequency_response` - Frequency response
+- lines 8011-8025: Study type `mode_analysis` - Mode analysis
+- lines 8027-8042: Study type `nonlinear_frequency_domain` - Nonlinear frequency domain
+- lines 8044-8066: Study type `optimization` - Optimization
+- lines 8068-8085: Study type `optomechanics` - Optomechanics
+- lines 8087-8104: Study type `stationary` - Stationary
+- lines 8106-8129: Study type `thermal_noise` - Thermal noise
+- lines 8131-8146: Study type `time_dependent` - Time dependent
+- lines 8148-8216: Templates
+- lines 8218-8473: Results, reports and files
 
 ## Model spec
 
@@ -582,8 +582,8 @@ Not usable as parameter names: every function and constant above and t, value, x
 
 - `drift_diffusion`: state fields V, N, P, E_x, E_y, J_x, J_y, Jn_x, Jn_y, Jp_x, Jp_y, phi_n, phi_p, net_doping, space_charge, recombination, generation, generation_ext; output fields: the state fields
 - `elastic_waves`: state fields pressure, sxx, syy, sxy, vx, vy; output fields: the state fields, plus stt, v_abs, elastic_strain_xx, elastic_strain_yy
-- `electric_currents`: state fields V, E_x, E_y, J_x, J_y, q_joule, current_source, current_source_ext, sigma_dc_xx, sigma_dc_yy; output fields: the state fields, plus E_z, J_z, sigma_dc_zz
-- `electrostatics`: state fields V, E_x, E_y, D_x, D_y, rho_free, rho_free_ext, rho_ion, eps_dc_xx, eps_dc_yy; output fields: the state fields, plus c_ion_1, c_ion_2, c_ion_3, c_ion_4, E_z, D_z, eps_dc_zz
+- `electric_currents`: state fields V, E_x, E_y, J_x, J_y, q_joule, current_source, current_source_ext, sigma_dc_xx, sigma_dc_yy; output fields: the state fields, plus design_density, E_z, J_z, sigma_dc_zz
+- `electrostatics`: state fields V, E_x, E_y, D_x, D_y, rho_free, rho_free_ext, rho_ion, eps_dc_xx, eps_dc_yy; output fields: the state fields, plus c_ion_1, c_ion_2, c_ion_3, c_ion_4, design_density, E_z, D_z, eps_dc_zz
 - `em_eme`: state fields ez_re, ez_im, hz_re, hz_im, e_intensity, eps_r, eps_xx, eps_yy, sigma_e; output fields: the state fields, plus ez_abs, ez_phase, e_abs, h_abs, absorbed_power, eps_sensitivity, design_density, hz_abs, hz_phase, eps_xy
 - `em_eme_3d`: state fields eps_r, eps_xx, eps_yy; output fields: the state fields, plus e_abs, e_intensity, ex_re, ex_im, ey_re, ey_im, ez_re, ez_im, absorbed_power, eps_sensitivity
 - `em_fdfd_3d`: state fields eps_r; output fields: the state fields, plus ex_re, ex_im, ex_abs, ey_re, ey_im, ey_abs, ez_re, ez_im, ez_abs, hx_re, hx_im, hx_abs, hy_re, hy_im, hy_abs, hz_re, hz_im, hz_abs, e_abs, e_intensity, h_abs, w_e
@@ -598,7 +598,7 @@ Not usable as parameter names: every function and constant above and t, value, x
 - `em_fdtd_ez`: state fields ez, hx, hy, eps_r, sigma_e, jz_total, q_accum; output fields: the state fields except jz_total, q_accum, plus e_abs, e_intensity, h_abs, absorbed_power, carrier_density, population_inversion, crystallinity, ez_re, ez_im, ez_abs, ez_phase, e_abs_harmonic, e_intensity_harmonic, absorbed_power_harmonic
 - `em_fdtd_hz`: state fields hz, eps_xx, eps_yy, sigma_e, q_accum; output fields: the state fields except q_accum, plus ex, ey, e_abs, e_intensity, h_abs, absorbed_power, carrier_density, population_inversion, crystallinity, hz_re, hz_im, hz_abs, hz_phase, e_abs_harmonic, e_intensity_harmonic, absorbed_power_harmonic
 - `em_modes`: state fields e_intensity, sz, eps_r, eps_xx, eps_yy, sigma_e; output fields: the state fields, plus ex, ey, ez, hx, hy, hz, e_abs, h_abs
-- `heat`: state fields T, Q, Q_ext, k_xx, k_yy, k_zz; output fields: the state fields except k_xx, k_yy, k_zz, plus T_rise, heat_flux_abs
+- `heat`: state fields T, Q, Q_ext, k_xx, k_yy, k_zz; output fields: the state fields except k_xx, k_yy, k_zz, plus T_rise, heat_flux_abs, design_density
 - `laminar_flow`: state fields u_x, u_y, u_abs, pressure; output fields: the state fields, plus vorticity, body_force_x, body_force_y, viscosity
 - `magnetic_fields_ac`: state fields B_abs, B_x_re, B_x_im, B_y_re, B_y_im, A_abs, A_re, A_im, J_total_abs, J_total_re, J_total_im, J_conduction_re, J_conduction_im, q_eddy, q_magnetic, w_mag, J_coupled, J_applied_re, J_applied_im, mu_dc_xx, mu_dc_yy, sigma_dc_xx; output fields: the state fields
 - `magnetostatics`: state fields B_abs, B_x, B_y, A, H_x, H_y, w_mag, J_coupled, J_applied, mu_dc_xx, mu_dc_yy; output fields: the state fields
@@ -1276,6 +1276,30 @@ Lagrange order on a triangles / tetrahedra mesh (ignored on tensor meshes): quad
 
 Potential (V) of the cell containing the point. time_dependent: one sample per re-solve plus one at the end (V holds in between; electrostatics with a waveform: one per step at its end time); stationary and the frequency-domain background stage: one per fixed-point iteration, all at t = 0.
 
+#### `electric_currents.design_region.penalty`
+
+SIMP exponent p of value = value_min + rho_bar^p (value_max - value_min): p > 1 makes intermediate densities poor value for their cost, so designs turn binary; 1 = linear. Typical 3.
+
+#### `electric_currents.design_region.filter_radius`
+
+Radius R of the area-weighted conic density filter (as the em_fdfd_* design_region): smallest feature ~R, no checkerboards; 0 = none. Use >= 2 cells. Host memory ~ cells x (R / dx)^2.
+
+#### `electric_currents.design_region.material_cost`
+
+The optimization study maximises J - material_cost x fill fraction (the area-weighted mean rho_bar of the region): a smooth material budget, since an objective alone (minimise the mean temperature) fills every cell; 0 = free material. Choose it near the J change a full fill brings (for weight -1 objectives: the V a fully filled region would save) and tune the fill from there.
+
+#### `electric_currents.adjoint_objective`
+
+Objective term of the diffusion adjoint over the selected domains: weight times the mean potential or its p-norm rise (smooth maximum). An optimization study maximises J = the sum of weight * quantity over the enabled objectives by the design_region densities of this physics. Result 'xy' versus solve (every solved design: line-search trials and robust scenarios included): series value (V) and weighted; extras quantity, weight, exponent, note (outside an optimization study: one NaN point).
+
+#### `electric_currents.adjoint_objective.quantity`
+
+V: mean = the volume-weighted mean potential over the selected domains (axisymmetric: ring volumes); p_norm = (mean |u|^p)^(1/p) of u = the potential minus the physics' reference (heat T - T0, potentials V), a smooth maximum over the selection approaching max |u| as the exponent grows (weight -1 minimises the hot spot).
+
+#### `electric_currents.adjoint_objective.exponent`
+
+p of the p_norm quantity: larger follows the true maximum more closely (within a factor n^(1/p) for n equal cells) but makes the objective stiffer; typical 6-16.
+
 #### `electrostatics.voltage.waveform`
 
 V(t) = voltage s(t) (the elastic_waves source waveforms): none = constant; ricker = Ricker wavelet peaking at frequency, value 1 at t0 = 4 / frequency; gaussian = sin carrier under a gaussian envelope of relative bandwidth (t0 = 4.5 / (pi bandwidth frequency)); cw = sin(2 pi f t) ramped in by 1 - exp(-t / (3 T)), T = 1 / f, steady after ~15 periods. Exact superposition of one static solve per distinct waveform plus the constant part (redone after every operator change), written at the end time of each step, charges included. time_dependent only (stationary: s(0) ~ 0, validation warns); not with an electrolyte (validation error). A 2D interdigital transducer is two terminals with the same waveform and opposite voltages.
@@ -1574,7 +1598,7 @@ Mode rank in descending Re(n_eff) (ranked by Re(k^2) of the transverse eigenvalu
 
 #### `em_fdfd_ez.design_region`
 
-Density design region on the selected domains (window cells only): each cell has a density rho in [0, 1], filtered and projected to rho_bar, and gets eps = eps_min + rho_bar (eps_max - eps_min) (em_fdfd_ez: eps_r; em_fdfd_hz: eps_xx and eps_yy), overwriting the material permittivity. The optimization study varies rho to maximise the adjoint_objective sum J; other studies solve the initial_density design. Regions of one physics must not share cells; keep them off source, port and objective lines and the cells past their hi faces (inexact gradient there). Output field design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial, one point per accepted L-BFGS-B iteration): series objective (J of the model, W/m) and grayness (mean 4 rho_bar (1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, final_grayness and note (non-empty outside an optimization study: iteration 0, objective NaN).
+Density design region on the selected domains (window cells only): each cell has a density rho in [0, 1], filtered and projected to rho_bar, and gets eps = eps_min + rho_bar (eps_max - eps_min) (em_fdfd_ez: eps_r; em_fdfd_hz: eps_xx and eps_yy), overwriting the material permittivity. The optimization study varies rho to maximise the adjoint_objective sum J; other studies solve the initial_density design. Regions of one physics must not share cells; keep them off source, port and objective lines and the cells past their hi faces (inexact gradient there). Output field design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial, one point per accepted L-BFGS-B iteration): series objective (J of the model, W/m) and grayness (mean 4 rho_bar (1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, final_grayness, fill_fraction (area-weighted mean rho_bar), eta_sensitivity (dJ/d projection_eta of the whole region at the last evaluated design, W/m; NaN outside an optimization study or without a projection: J changes by about eta_sensitivity x d eta when the fabricated design erodes, d eta > 0, or dilates, d eta < 0) and note (non-empty outside an optimization study: iteration 0, objective NaN).
 
 #### `em_fdfd_ez.resonance_table`
 
@@ -2304,9 +2328,9 @@ Params:
 
 Quasi-static -div(sigma_dc grad V) = s, s the current_source features plus the coupled slot, finite volumes on the physical window, outputs edge-extended into an EM PML ring. Unreferenced outer faces are insulated (zero normal current); a later boundary feature on a face wins (validation warning). Needs an anchor: a voltage or terminal touching every conducting region (a pure Neumann problem is singular). 2D units per m of depth: currents A/m, conductances S/m, resistances Ohm m (axisymmetric and 3D: whole totals). E_x / E_y and J_x / J_y are face fluxes averaged to the cell centres (E = 0 in non-conducting cells, E and J = 0 in held cells; J_x / J_y include the xy cross flux, E stays -grad V); q_joule [W/m^3] = each face dissipation split between its two cells by half-cell resistance, so its window integral equals the sum over voltage / terminal features of V * current plus V times the current_source and inward current_density (currents_heat_joule hands it to heat). A stationary study iterates it with the couplings and state-dependent properties (sigma_dc of heat_T); time_dependent re-solves only when sigma_dc, a boundary condition, a held potential or a source changed (sigma_dc(T) is rewritten right after each heat step: leave every at 1 so the currents re-solve before the Joule power goes to heat). Triangle meshes (planar or axisymmetric): elements of the discretization order, V nodal; a voltage on objects holds their outline edges, a terminal every node of its elements, object current_density / surface_charge is an outline edge source (both sides), a probe reads the point's node; held currents / charges are reactions (exact Gauss balance); E, J / D and q_joule are element means (q_joule integrates to V * I); electrolytes linear only (none in terminal elements; a selected voltage object carries ions); no waveforms or azimuthal_order. 3D models (size_z set) need a tetrahedra mesh (a 3D tensor mesh is a validation error): elements of the discretization order, diagonal sigma_dc_xx / _yy / _zz (sigma_dc_zz set by the isotropic sigma_dc; sigma_dc_xy is a validation error); a voltage on objects holds their interface faces, a terminal every node of its elements, object current_density is a sheet source on the interface faces (both sides); held currents are reactions in A (exact Gauss balance; the integral of q_joule equals the sum of V * I); E, J_x / J_y and q_joule are element means, plus 3D-only output fields E_z, J_z, sigma_dc_zz (not in expressions), sampled on the uniform mesh lattice. Mirror planes of the model (symmetry faces, x_lo ... z_hi) count held totals of the unfolded structure as in 2D. Not in 3D (validation errors): electrolytes, voltage waveforms, Stern layers, axisymmetric / azimuthal_order.
 
-- Default instance name `currents`; studies stationary, time_dependent (default {"type": "stationary"})
+- Default instance name `currents`; studies stationary, time_dependent, optimization (default {"type": "stationary"})
 - Backends gpu, cpu; mesh kinds tensor, triangles, tetrahedra; refinement indicator fields V; dispersion poles not used
-- Features: voltage, terminal, current_density, symmetry, current_source, potential_probe
+- Features: voltage, terminal, current_density, symmetry, current_source, potential_probe, design_region, adjoint_objective
 
 ### Settings (PhysicsSpec.settings)
 
@@ -2339,6 +2363,7 @@ Output fields (primary V; [state] = also a state field):
 - `current_source_ext` - Applied current source (A/m^3) [state]
 - `sigma_dc_xx` - DC conductivity xx (S/m) [state]
 - `sigma_dc_yy` - DC conductivity yy (S/m) [state]
+- `design_density` - Design density (1) [optimization study only]
 - `E_z` - Electric field z (V/m)
 - `J_z` - Current density z (A/m^2)
 - `sigma_dc_zz` - DC conductivity zz (S/m)
@@ -2405,13 +2430,46 @@ Help: shared `electric_currents.potential_probe`
 
 Params: none
 
+### Feature `electric_currents.design_region` - Design region
+
+Density design region on the selected domains (window cells, 1D / 2D tensor meshes, Cartesian planar or (r, z) axisymmetric at azimuthal_order 0): each cell has a density rho in [0, 1], filtered and projected to rho_bar (as the em_fdfd_* design_region), and gets DC conductivity = value_min + rho_bar^penalty (value_max - value_min) on its xx and yy components, overwriting the material value. The optimization study varies rho to maximise the adjoint_objective sum J (core.fv_adjoint: one adjoint solve on the forward operator per evaluation, exact for the discrete linear model); other studies solve the initial_density design; material_cost charges J for the area-weighted fill. Regions of one physics must not share cells. Output field design_density = rho_bar (optimization study). Result 'xy' versus iteration: series objective (J incl. the material charge, V) and grayness; extras n_cells, value_min, value_max, mean_density, final_grayness, eta_sensitivity (dJ/d projection_eta, the material charge excluded), fill_fraction, note.
+
+- Category domain_condition; selection domain entities, at least 1; result kind `xy`
+
+Params:
+- `value_min` [S/m] (default 1000; > 0) - DC conductivity at density 0
+  DC conductivity of empty design cells (> 0: a zero coefficient has no gradient and would change which cells conduct); typically 1e-3 to 1e-2 of value_max.
+- `value_max` [S/m] (default 1e+07; > 0) - DC conductivity at density 1
+  DC conductivity of filled design cells; both in-plane components (xx, yy) get the interpolated value, the xy component stays the material one.
+- `penalty` [1] (default 3; >= 1) - Penalty exponent. Help: shared `electric_currents.design_region.penalty`
+- `initial_density` [1] (default 0.5; [0, 1]) - Initial density
+  rho of every design cell before the first iteration (the fixed design outside an optimization study).
+- `filter_radius` [m] (default 0; >= 0) - Filter radius. Help: shared `electric_currents.design_region.filter_radius`
+- `projection_beta` [1] (default 0; >= 0) - Projection sharpness
+  beta of the tanh projection (as the em_fdfd_* design_region); 0 = none, typical final 8-32 with the optimization study continuation_stages.
+- `projection_eta` [1] (default 0.5; [0, 1]) - Projection threshold
+  eta of the projection: filtered densities above it move toward 1.
+- `material_cost` [V] (default 0; >= 0) - Material cost. Help: shared `electric_currents.design_region.material_cost`
+
+### Feature `electric_currents.adjoint_objective` - Optimization objective
+
+Help: shared `electric_currents.adjoint_objective`
+
+- Category monitor; selection domain entities, at least 1; result kind `xy`
+
+Params:
+- `quantity` (default "mean"; mean | p_norm) - Quantity. Help: shared `electric_currents.adjoint_objective.quantity`
+- `exponent` [1] (default 8; >= 1; visible when quantity in (p_norm)) - Exponent. Help: shared `electric_currents.adjoint_objective.exponent`
+- `weight` [1] (default 1) - Weight
+  Factor in J = sum of weight * quantity over the enabled objectives of the physics: 1 maximises, -1 minimises, 0 only records it.
+
 ## Physics type `electrostatics` - Electrostatics
 
 Quasi-static -div(eps0 eps_dc grad V) = rho_free + rho_ion, rho_free the charge_density features plus the coupled slot, rho_ion the electrolyte features, finite volumes on the physical window, outputs edge-extended into an EM PML ring. Unreferenced outer faces are insulated (zero normal D); a later boundary feature on a face wins (validation warning). Needs an anchor: one voltage, terminal or electrolyte anywhere (every cell is a dielectric) (a pure Neumann problem is singular). 2D units per m of depth: charges C/m, capacitances F/m (charge / voltage of a terminal with the others at 0 V) (axisymmetric and 3D: whole totals). E_x / E_y and D_x / D_y are face fluxes averaged to the cell centres (E = D / (eps0 eps_dc) without eps_dc_xy, both 0 in held cells; D_x / D_y include the xy cross flux, E stays -grad V). A stationary study iterates it with the couplings and state-dependent properties (eps_dc of heat_T); time_dependent re-solves only when eps_dc, a boundary condition, a held potential or a source changed (a state-dependent eps_dc re-solves at the cadence of the physics it reads; a voltage or terminal waveform writes its superposition every step instead). Triangle meshes (planar or axisymmetric): elements of the discretization order, V nodal; a voltage on objects holds their outline edges, a terminal every node of its elements, object current_density / surface_charge is an outline edge source (both sides), a probe reads the point's node; held currents / charges are reactions (exact Gauss balance); E, J / D and q_joule are element means (q_joule integrates to V * I); electrolytes linear only (none in terminal elements; a selected voltage object carries ions); no waveforms or azimuthal_order. 3D models (size_z set) need a tetrahedra mesh (a 3D tensor mesh is a validation error): elements of the discretization order, diagonal eps_dc_xx / _yy / _zz (eps_dc_zz set by the isotropic eps_dc; eps_dc_xy is a validation error); a voltage on objects holds their interface faces, a terminal every node of its elements, object surface_charge is a sheet source on the interface faces (both sides); held charges are reactions in C (exact Gauss balance); E, D_x / D_y are element means, plus 3D-only output fields E_z, D_z, eps_dc_zz (not in expressions), sampled on the uniform mesh lattice. Mirror planes of the model (symmetry faces, x_lo ... z_hi) count held totals of the unfolded structure as in 2D. Not in 3D (validation errors): electrolytes, voltage waveforms, Stern layers, axisymmetric / azimuthal_order.
 
-- Default instance name `electrostatics`; studies stationary, time_dependent (default {"type": "stationary"})
+- Default instance name `electrostatics`; studies stationary, time_dependent, optimization (default {"type": "stationary"})
 - Backends gpu, cpu; mesh kinds tensor, triangles, tetrahedra; refinement indicator fields V; dispersion poles not used
-- Features: voltage, terminal, surface_charge, symmetry, charge_density, potential_probe, electrolyte
+- Features: voltage, terminal, surface_charge, symmetry, charge_density, potential_probe, design_region, adjoint_objective, electrolyte
 
 ### Settings (PhysicsSpec.settings)
 
@@ -2464,6 +2522,7 @@ Output fields (primary V; [state] = also a state field):
 - `c_ion_4` - Ion concentration, species 4 (mol/L)
 - `eps_dc_xx` - DC relative permittivity xx (1) [state]
 - `eps_dc_yy` - DC relative permittivity yy (1) [state]
+- `design_density` - Design density (1) [optimization study only]
 - `E_z` - Electric field z (V/m)
 - `D_z` - Electric displacement z (C/m^2)
 - `eps_dc_zz` - DC relative permittivity zz (1)
@@ -2543,6 +2602,39 @@ Help: shared `electric_currents.potential_probe`
 - Category probe; selection point entities, object kinds point, exactly 1; mesh kinds tensor, triangles, tetrahedra; result kind `timeseries`
 
 Params: none
+
+### Feature `electrostatics.design_region` - Design region
+
+Density design region on the selected domains (window cells, 1D / 2D tensor meshes, Cartesian planar or (r, z) axisymmetric at azimuthal_order 0): each cell has a density rho in [0, 1], filtered and projected to rho_bar (as the em_fdfd_* design_region), and gets DC relative permittivity = value_min + rho_bar^penalty (value_max - value_min) on its xx and yy components, overwriting the material value. The optimization study varies rho to maximise the adjoint_objective sum J (core.fv_adjoint: one adjoint solve on the forward operator per evaluation, exact for the discrete linear model); other studies solve the initial_density design; material_cost charges J for the area-weighted fill. Regions of one physics must not share cells. Output field design_density = rho_bar (optimization study). Result 'xy' versus iteration: series objective (J incl. the material charge, V) and grayness; extras n_cells, value_min, value_max, mean_density, final_grayness, eta_sensitivity (dJ/d projection_eta, the material charge excluded), fill_fraction, note.
+
+- Category domain_condition; selection domain entities, at least 1; result kind `xy`
+
+Params:
+- `value_min` [1] (default 1; > 0) - DC relative permittivity at density 0
+  DC relative permittivity of empty design cells (> 0: a zero coefficient has no gradient and would change which cells conduct); typically 1e-3 to 1e-2 of value_max.
+- `value_max` [1] (default 10; > 0) - DC relative permittivity at density 1
+  DC relative permittivity of filled design cells; both in-plane components (xx, yy) get the interpolated value, the xy component stays the material one.
+- `penalty` [1] (default 3; >= 1) - Penalty exponent. Help: shared `electric_currents.design_region.penalty`
+- `initial_density` [1] (default 0.5; [0, 1]) - Initial density
+  rho of every design cell before the first iteration (the fixed design outside an optimization study).
+- `filter_radius` [m] (default 0; >= 0) - Filter radius. Help: shared `electric_currents.design_region.filter_radius`
+- `projection_beta` [1] (default 0; >= 0) - Projection sharpness
+  beta of the tanh projection (as the em_fdfd_* design_region); 0 = none, typical final 8-32 with the optimization study continuation_stages.
+- `projection_eta` [1] (default 0.5; [0, 1]) - Projection threshold
+  eta of the projection: filtered densities above it move toward 1.
+- `material_cost` [V] (default 0; >= 0) - Material cost. Help: shared `electric_currents.design_region.material_cost`
+
+### Feature `electrostatics.adjoint_objective` - Optimization objective
+
+Help: shared `electric_currents.adjoint_objective`
+
+- Category monitor; selection domain entities, at least 1; result kind `xy`
+
+Params:
+- `quantity` (default "mean"; mean | p_norm) - Quantity. Help: shared `electric_currents.adjoint_objective.quantity`
+- `exponent` [1] (default 8; >= 1; visible when quantity in (p_norm)) - Exponent. Help: shared `electric_currents.adjoint_objective.exponent`
+- `weight` [1] (default 1) - Weight
+  Factor in J = sum of weight * quantity over the enabled objectives of the physics: 1 maximises, -1 minimises, 0 only records it.
 
 ### Feature `electrostatics.electrolyte` - Electrolyte
 
@@ -2729,7 +2821,7 @@ Params:
 
 ### Feature `em_eme.design_region` - Design region
 
-Density design region on the selected domains: each window cell density rho in [0, 1] is conic-filtered and tanh-projected to rho_bar, which sets eps_r (ez) or eps_xx and eps_yy (hz, isotropic), overwriting the material permittivity; map and chain rule as the em_fdfd_* design_region. The optimization study varies rho to maximise the adjoint_objective sum J; other studies solve initial_density. Keep the region off the first and last cell layer along propagation_axis (port sections: the build refuses it). Every distinct slice of the region is its own section (one mode solve each per evaluation). Regions of one physics must not share cells. Output field design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial): series objective (J, unit 1) and grayness (mean 4 rho_bar (1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, final_grayness, note.
+Density design region on the selected domains: each window cell density rho in [0, 1] is conic-filtered and tanh-projected to rho_bar, which sets eps_r (ez) or eps_xx and eps_yy (hz, isotropic), overwriting the material permittivity; map and chain rule as the em_fdfd_* design_region. The optimization study varies rho to maximise the adjoint_objective sum J; other studies solve initial_density. Keep the region off the first and last cell layer along propagation_axis (port sections: the build refuses it). Every distinct slice of the region is its own section (one mode solve each per evaluation). Regions of one physics must not share cells. Output field design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial): series objective (J, unit 1) and grayness (mean 4 rho_bar (1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, final_grayness, fill_fraction, eta_sensitivity (dJ/d projection_eta at the last evaluated design, unit 1; NaN outside an optimization study or without a projection), note.
 
 - Category domain_condition; selection domain entities, at least 1; result kind `xy`
 
@@ -4118,7 +4210,7 @@ Params:
 
 ### Feature `em_fdfd_nonlinear.design_region` - Design region
 
-Density design region on the selected domains (window cells only): each cell has a density rho in [0, 1], filtered and projected to rho_bar, and gets eps = eps_min + rho_bar (eps_max - eps_min) (em_fdfd_ez: eps_r; em_fdfd_hz: eps_xx and eps_yy), overwriting the material permittivity. The optimization study varies rho to maximise the adjoint_objective sum J; other studies solve the initial_density design. Regions of one physics must not share cells; keep them off source, port and objective lines and the cells past their hi faces (inexact gradient there). Output field design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial, one point per accepted L-BFGS-B iteration): series objective (J of the model, W/m) and grayness (mean 4 rho_bar (1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, final_grayness and note (non-empty outside an optimization study: iteration 0, objective NaN). Here one region writes eps_r, eps_xx, eps_yy (every channel at its own frequency); chi2 / chi3 media and poling stay as drawn. Optimization: undepleted (cascade adjoint) or pump_depleted (fixed-point adjoint; iteration_method newton with a chi3 medium).
+Density design region on the selected domains (window cells only): each cell has a density rho in [0, 1], filtered and projected to rho_bar, and gets eps = eps_min + rho_bar (eps_max - eps_min) (em_fdfd_ez: eps_r; em_fdfd_hz: eps_xx and eps_yy), overwriting the material permittivity. The optimization study varies rho to maximise the adjoint_objective sum J; other studies solve the initial_density design. Regions of one physics must not share cells; keep them off source, port and objective lines and the cells past their hi faces (inexact gradient there). Output field design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial, one point per accepted L-BFGS-B iteration): series objective (J of the model, W/m) and grayness (mean 4 rho_bar (1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, final_grayness, fill_fraction (area-weighted mean rho_bar), eta_sensitivity (dJ/d projection_eta of the whole region at the last evaluated design, W/m; NaN outside an optimization study or without a projection: J changes by about eta_sensitivity x d eta when the fabricated design erodes, d eta > 0, or dilates, d eta < 0) and note (non-empty outside an optimization study: iteration 0, objective NaN). Here one region writes eps_r, eps_xx, eps_yy (every channel at its own frequency); chi2 / chi3 media and poling stay as drawn. Optimization: undepleted (cascade adjoint) or pump_depleted (fixed-point adjoint; iteration_method newton with a chi3 medium).
 
 - Category domain_condition; selection domain entities, at least 1; result kind `xy`
 
@@ -5562,9 +5654,9 @@ Params: none
 
 Anisotropic heat conduction, finite volumes on the rise T - T0, 2D per unit z length or 3D (7-point stencil with k_zz; boundary features on outer faces only, no k_xy, no out_of_plane_convection): steady state or implicit-Euler transient (time_mode), on the physical window (T edge-extended into an EM PML ring). Unreferenced outer faces are insulated (a later boundary feature on a face wins). A steady solve needs an anchor: a temperature, h > 0 convection, radiation, a fixed-temperature domain or out-of-plane convection. With EM in a time-dependent study set every to a few hundred EM steps (validation warns below 100). Triangle meshes (planar or axisymmetric): elements of the discretization order on the conducting window elements; object perimeters are outline edges (heat_flux heats both sides), a point is its mesh node, T nodal; no azimuthal_order, noise features or thermal_noise study. Tetrahedra (3D): the same with interface faces; fields sampled on the uniform mesh lattice (no field derived values yet); host SuperLU warns above ~1e5 P2 unknowns.
 
-- Default instance name `heat`; studies stationary, time_dependent, thermal_noise (default {"type": "stationary"})
+- Default instance name `heat`; studies stationary, time_dependent, thermal_noise, optimization (default {"type": "stationary"})
 - Backends gpu, cpu; mesh kinds tensor, triangles, tetrahedra; refinement indicator fields T; dispersion poles not used
-- Features: temperature, heat_flux, convection, radiation, symmetry, heat_source, point_heat_source, fixed_temperature_domain, out_of_plane_convection, initial_temperature, temperature_probe, thermorefractive_noise, particle_noise
+- Features: temperature, heat_flux, convection, radiation, symmetry, heat_source, point_heat_source, fixed_temperature_domain, out_of_plane_convection, initial_temperature, temperature_probe, thermorefractive_noise, particle_noise, design_region, adjoint_objective
 
 ### Settings (PhysicsSpec.settings)
 
@@ -5614,6 +5706,7 @@ Output fields (primary T; [state] = also a state field):
 - `Q` - Coupled heat source (W/m^3) [state]
 - `Q_ext` - Applied heat source (W/m^3) [state]
 - `heat_flux_abs` - Conductive heat flux magnitude (W/m^2)
+- `design_density` - Design density (1) [optimization study only]
 State fields that are no output field:
 - `k_xx` - Thermal conductivity xx (W/(m K))
 - `k_yy` - Thermal conductivity yy (W/(m K))
@@ -5806,6 +5899,41 @@ Params:
   w0 of g(z) = exp(-z^2 / w0^2); integral |g|^2 dz = w0 sqrt(pi / 2).
 - `axial_points` (int; default 8; [1, 64]; visible when axial_profile in (gaussian)) - Axial samples
   Gauss-Hermite nodes of the q integral, one factorisation per frequency each (equal |q| merged: q0 = 0 halves the cost). 6-12 typical.
+
+### Feature `heat.design_region` - Design region
+
+Density design region on the selected domains (window cells, 1D / 2D tensor meshes, Cartesian planar or (r, z) axisymmetric at azimuthal_order 0): each cell has a density rho in [0, 1], filtered and projected to rho_bar (as the em_fdfd_* design_region), and gets Thermal conductivity = value_min + rho_bar^penalty (value_max - value_min) on its xx and yy components, overwriting the material value. The optimization study varies rho to maximise the adjoint_objective sum J (core.fv_adjoint: one adjoint solve on the forward operator per evaluation, exact for the discrete linear model); other studies solve the initial_density design; material_cost charges J for the area-weighted fill. Regions of one physics must not share cells. Output field design_density = rho_bar (optimization study). Result 'xy' versus iteration: series objective (J incl. the material charge, K) and grayness; extras n_cells, value_min, value_max, mean_density, final_grayness, eta_sensitivity (dJ/d projection_eta, the material charge excluded), fill_fraction, note.
+
+- Category domain_condition; selection domain entities, at least 1; result kind `xy`
+
+Params:
+- `value_min` [W/(m K)] (default 0.1; > 0) - Thermal conductivity at density 0
+  Thermal conductivity of empty design cells (> 0: a zero coefficient has no gradient and would change which cells conduct); typically 1e-3 to 1e-2 of value_max.
+- `value_max` [W/(m K)] (default 100; > 0) - Thermal conductivity at density 1
+  Thermal conductivity of filled design cells; both in-plane components (xx, yy) get the interpolated value, the xy component stays the material one.
+- `penalty` [1] (default 3; >= 1) - Penalty exponent. Help: shared `electric_currents.design_region.penalty`
+- `initial_density` [1] (default 0.5; [0, 1]) - Initial density
+  rho of every design cell before the first iteration (the fixed design outside an optimization study).
+- `filter_radius` [m] (default 0; >= 0) - Filter radius. Help: shared `electric_currents.design_region.filter_radius`
+- `projection_beta` [1] (default 0; >= 0) - Projection sharpness
+  beta of the tanh projection (as the em_fdfd_* design_region); 0 = none, typical final 8-32 with the optimization study continuation_stages.
+- `projection_eta` [1] (default 0.5; [0, 1]) - Projection threshold
+  eta of the projection: filtered densities above it move toward 1.
+- `material_cost` [K] (default 0; >= 0) - Material cost
+  The optimization study maximises J - material_cost x fill fraction (the area-weighted mean rho_bar of the region): a smooth material budget, since an objective alone (minimise the mean temperature) fills every cell; 0 = free material. Choose it near the J change a full fill brings (for weight -1 objectives: the K a fully filled region would save) and tune the fill from there.
+
+### Feature `heat.adjoint_objective` - Optimization objective
+
+Objective term of the diffusion adjoint over the selected domains: weight times the mean temperature or its p-norm rise (smooth maximum). An optimization study maximises J = the sum of weight * quantity over the enabled objectives by the design_region densities of this physics. Result 'xy' versus solve (every solved design: line-search trials and robust scenarios included): series value (K) and weighted; extras quantity, weight, exponent, note (outside an optimization study: one NaN point).
+
+- Category monitor; selection domain entities, at least 1; result kind `xy`
+
+Params:
+- `quantity` (default "mean"; mean | p_norm) - Quantity
+  K: mean = the volume-weighted mean temperature over the selected domains (axisymmetric: ring volumes); p_norm = (mean |u|^p)^(1/p) of u = the temperature minus the physics' reference (heat T - T0, potentials V), a smooth maximum over the selection approaching max |u| as the exponent grows (weight -1 minimises the hot spot).
+- `exponent` [1] (default 8; >= 1; visible when quantity in (p_norm)) - Exponent. Help: shared `electric_currents.adjoint_objective.exponent`
+- `weight` [1] (default 1) - Weight
+  Factor in J = sum of weight * quantity over the enabled objectives of the physics: 1 maximises, -1 minimises, 0 only records it.
 
 ## Physics type `laminar_flow` - Laminar Flow (2D)
 
@@ -7764,7 +7892,7 @@ Params (CouplingSpec.params):
 
 Strain-optic effect: each transfer writes, per permittivity component ii of the EM type (E_z types: zz; H_z types: xx, yy; em_modes: all three), dn_ii = (n0_ii + dn_pe) sqrt(1 + w (strain_xx + strain_yy)) - n0_ii, dn_pe = -1/2 n0_ii^3 (photoelastic_p11 e_ii + photoelastic_p12 (e_jj + e_kk)) of the elastic strain e = elastic_strain_* (strain - alpha dT, e_zz = -alpha_zz dT: a measured dn/dT already contains the free thermal expansion), w = 1 with deformation (void cells: 0). Isotropic or cubic (axes along x, y, z) p11 / p12; the shear term p44 strain_xy is not modelled. An E13 index contributor: with heat_em_thermo_optic / electrostatics_em_pockels on the same physics the slot gets eps = (n0 + sum of dn)^2, all with one every. Plane strain is exact for a cross-section (em_modes); an in-plane EM target gets a validation info. Stationary: after the solid solve; frequency_domain / mode_analysis: once after the background solve. Source solid_mechanics only (solid_mechanics_3d: not modelled).
 
-- Source physics type solid_mechanics; target physics type em_eme or em_eme_3d or em_fdfd_3d or em_fdfd_bor or em_fdfd_conical or em_fdfd_ez or em_fdfd_hz or em_fdfd_sphere or em_fdtd_3d or em_fdtd_bor or em_fdtd_ez or em_fdtd_hz or em_modes; across meshes: not allowed (one mesh)
+- Source physics type solid_mechanics; target physics type em_eme or em_eme_3d or em_fdfd_3d or em_fdfd_bor or em_fdfd_conical or em_fdfd_ez or em_fdfd_hz or em_fdfd_nonlinear or em_fdfd_sphere or em_fdtd_3d or em_fdtd_bor or em_fdtd_ez or em_fdtd_hz or em_modes; across meshes: not allowed (one mesh)
 
 Params (CouplingSpec.params):
 - `deformation` (bool; default true) - Include deformation
@@ -7827,6 +7955,12 @@ Params (StudySpec.settings):
   em_fdtd_* only (harmonic FDTD): the pulse ends once t > 2 t0 and the EM energy over the window (checked ~10 times per wall second) is at most auto_shutoff times its running peak, or at max_duration. The truncated ring-down errs the harmonic fields by roughly sqrt(auto_shutoff) times the ring-down share (more for slowly decaying resonances); 1e-6 for percent-level comparisons.
 - `max_duration` [s] (default 2e-12; > 0) - Maximum pulse duration
   em_fdtd_* only: upper bound of the pulse time; ending before auto_shutoff logs a warning (high-Q resonances: raise it). Typical 1e-12 to 1e-11 s.
+- `sweep_method` (default "direct"; direct | reduced) - Sweep method
+  'direct': one assembly, factorisation and solve per wavelength and FDFD physics. 'reduced' (em_fdfd_ez / em_fdfd_hz on tensor meshes; solvers.reduced_basis): each wavelength is assembled, then solved by the minimal residual over the span of earlier exact solutions, accepted only when its relative residual ||b - A x|| / ||b|| is <= rom_tolerance, else solved exactly (one factorisation) and added to the basis; so every stored field meets the tolerance (field error up to cond(A) times it, near a resonance of quality Q about Q times). Pays where the factorisation dominates: large grids and smooth spectra of many wavelengths; summary wavelength_sweep {physics: exact_solves, reduced_solves, rejected_tries, restarts, worst_accepted_residual, ...}. Needs fixed materials over the sweep (no coupling reading the harmonic solution); every source and port is rebuilt per wavelength as in direct. Memory: (3 x rom_max_basis + 3) complex128 per grid cell on the run backend.
+- `rom_tolerance` [1] (default 1e-07; (0, 0.1]; visible when sweep_method in (reduced)) - Reduced residual tolerance
+  Largest relative residual ||b - A x|| / ||b|| a reduced solution may have; typical 1e-6 to 1e-9 (cudss_mixed / *_mixed factors reach ~1e-10).
+- `rom_max_basis` (int; default 20; [2, 200]; visible when sweep_method in (reduced)) - Reduced basis size
+  Largest number of exact solutions kept; a full basis restarts from the next exact solution (a sequential sweep then follows the local band). Per tried wavelength O(cells x size^2) work.
 - `max_iterations` (int; default 50; >= 1) - Maximum coupling iterations. Help: shared `eigenfrequency.max_iterations`
 - `tolerance` [1] (default 0.0001; > 0) - Relative tolerance. Help: shared `eigenfrequency.tolerance`
 - `relaxation` [1] (default 1; > 0) - Coupling relaxation. Help: shared `eigenfrequency.relaxation`
@@ -7909,7 +8043,7 @@ Params (StudySpec.settings):
 
 ## Study type `optimization` - Optimization
 
-Density-based topology optimisation over the design_region features: maximises J = the sum of weight * quantity of every adjoint_objective of every physics (weight -1 minimises), each physics at its own wavelength setting (several physics of one polarisation at different wavelengths share the permittivity arrays: one design region serves a broadband objective). Densities rho in [0, 1] are filtered, projected and mapped to eps (see design_region). scipy L-BFGS-B with bounds [0, 1] minimises -J / |J0| (J0 = J of the initial design); each evaluation writes the densities, solves every physics (scipy_splu reuses the previous factor as a GMRES preconditioner while the design changes little) and takes dJ/d eps from one transposed solve (eps_sensitivity). Stops at max_iterations, the tolerance or 5 x max_iterations evaluations, per continuation stage (iterations count on across stages, objective_initial is J at the first stage beta). Snapshots: the initial design (iteration 0) and every accepted iteration, labelled "iteration k: J = <value> W/m" (em_eme: no unit, a power fraction), plus "final: J = ..." when the last evaluated state differs; default stored fields include "<physics>.design_density"; afterwards the physics hold the returned design. Each design_region result is J and its grayness versus iteration; summary optimization {iterations, evaluations, design_cells, objective_initial, objective_final, continuation_stages, message}; ticks = iterations. Physics: em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme only; no couplings or state-dependent material properties. The gradient is exact for the discrete model except on source, port and objective lines (keep design regions off them); sigma_e, poles and mu_r of design cells are not optimised. em_fdfd_nonlinear: design_region writes eps_r, eps_xx, eps_yy; objectives of its channels; the adjoint is one transposed solve per channel in reverse order (undepleted) or the transposed fixed point by GMRES (pump_depleted; no free carriers, and iteration_method newton with a chi3 medium); chi2 / chi3 tensors and poling stay fixed. em_eme (polarization ez or hz, section_tolerance 0): design_region (ez: eps_r; hz: eps_xx, eps_yy) and port power fraction objectives (unit 1); each evaluation re-solves the changed sections, dJ/d eps from the cascade adjoint (exact for n_modes 0).
+Density-based topology optimisation over the design_region features: maximises J = the sum of weight * quantity of every adjoint_objective of every physics (weight -1 minimises), each physics at its own wavelength setting (several physics of one polarisation at different wavelengths share the permittivity arrays: one design region serves a broadband objective). Densities rho in [0, 1] are filtered, projected and mapped to eps (see design_region). scipy L-BFGS-B with bounds [0, 1] minimises -J / |J0| (J0 = J of the initial design); each evaluation writes the densities, solves every physics (scipy_splu reuses the previous factor as a GMRES preconditioner while the design changes little) and takes dJ/d eps from one transposed solve (eps_sensitivity). Stops at max_iterations, the tolerance or 5 x max_iterations evaluations, per continuation stage (iterations count on across stages, objective_initial is J at the first stage beta). Snapshots: the initial design (iteration 0) and every accepted iteration, labelled "iteration k: J = <value> W/m" (em_eme: no unit, a power fraction), plus "final: J = ..." when the last evaluated state differs; default stored fields include "<physics>.design_density"; afterwards the physics hold the returned design. Each design_region result is J and its grayness versus iteration; summary optimization {iterations, evaluations, design_cells, objective_initial, objective_final, continuation_stages, message}; ticks = iterations. Physics: em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme, and heat / electric_currents / electrostatics on 1D / 2D tensor meshes (steady, linear: no radiation, nonlinear electrolyte or driven terminals; design_region writes the xx and yy conductivity / permittivity by SIMP, adjoint_objective is a mean or p-norm of T or V over domains, the gradient one adjoint solve on the forward system: core.fv_adjoint); no couplings or state-dependent material properties. robust mean / worst: each evaluation solves the eroded, dilated and nominal designs (projection_eta + / - robust_eta_shift, then the nominal one) and J is their mean or smooth minimum; summary optimization also gives robust, scenario_objectives {eroded, dilated, nominal} (or {nominal}) of the last evaluation and eta_sensitivities (dJ/d projection_eta of each design region at the nominal design, region order; also the design_region result extra eta_sensitivity). The gradient is exact for the discrete model except on source, port and objective lines (keep design regions off them); sigma_e, poles and mu_r of design cells are not optimised. em_fdfd_nonlinear: design_region writes eps_r, eps_xx, eps_yy; objectives of its channels; the adjoint is one transposed solve per channel in reverse order (undepleted) or the transposed fixed point by GMRES (pump_depleted; no free carriers, and iteration_method newton with a chi3 medium); chi2 / chi3 tensors and poling stay fixed. em_eme (polarization ez or hz, section_tolerance 0): design_region (ez: eps_r; hz: eps_xx, eps_yy) and port power fraction objectives (unit 1); each evaluation re-solves the changed sections, dJ/d eps from the cascade adjoint (exact for n_modes 0).
 
 - Needs a physics that steps in time: no
 
@@ -7922,6 +8056,12 @@ Params (StudySpec.settings):
   Projection beta factor between consecutive continuation stages; typical 1.5-2.
 - `tolerance` [1] (default 1e-05; >= 0) - Relative tolerance
   L-BFGS-B ftol on f = -J / |J0|: stop once an iteration lowers f by at most tolerance * max(|f|, 1); 0 runs all max_iterations. Typical 1e-4 to 1e-6.
+- `robust` (default "none"; none | mean | worst) - Robust design
+  Fabrication-robust objective over projection thresholds (Wang, Lazarov, Sigmund 2011): 'none' optimises the nominal design; 'mean' and 'worst' solve each evaluation three times, at projection_eta + robust_eta_shift (eroded), - shift (dilated) and the nominal eta, and maximise the mean or a smooth minimum (Kreisselmeier-Steinhauser, robust_sharpness) of the three J. Needs projection_beta > 0 on every design_region and eta -/+ shift inside [0, 1]. Triples the cost per evaluation; the solvers, snapshots and results end on the nominal design, while the recorded J (history, objective_initial / _final) is the robust one; summary optimization scenario_objectives gives the three J of the last evaluation.
+- `robust_eta_shift` [1] (default 0.1; [0, 0.5]; visible when robust in (mean, worst)) - Erosion / dilation threshold shift
+  Shift d eta of the eroded (eta + d eta) and dilated (eta - d eta) designs. With a conic filter of radius R and a sharp projection an edge moves by roughly R d eta to 2 R d eta; typical 0.05-0.2 (match the expected edge bias of the process).
+- `robust_sharpness` [1] (default 20; > 0; visible when robust in (worst)) - Worst-case sharpness
+  robust 'worst': p of the smooth minimum m - log(mean exp(-p (J_s - m) / N)) N / p, N = max |J_s| of the first evaluation; it lies between the worst and the mean of the three, within about N log(3) / p of the worst. Larger: closer to the true minimum but a less smooth objective; typical 10-50.
 - `live_update_hz` [Hz] (default 5; >= 0) - Live update rate
   Maximum rate of the GUI live field frames; 0 disables them. Never changes results (headless api.run sets 0).
 
@@ -8057,8 +8197,6 @@ Their model JSON is in api_templates.md beside this file (its Contents gives eac
 - `heated_waveguide_stress` - Heated waveguide stress: Heat + solid mechanics (plane strain), stationary: cross-section of a 0.48 x 0.22 um silicon waveguide in silica under a 2 x 0.2 um gold heater (P_heater = 20 W/m), substrate y_lo held at 293.15 K and clamped, rollers on the sides; heat_solid_thermal_strain hands the temperature rise (~5 K at the core) to the solid; derived T_core, stress_xx_core, stress_yy_core, von_mises_max. Uses physics heat (heat_source, temperature, convection), solid_mechanics (fixed, roller); couplings heat_solid_thermal_strain; study stationary.
 - `silicon_beam_thermoelastic_damping` - Silicon beam thermoelastic damping: Solid mechanics (plane stress), eigenfrequency: half of a simply supported library-silicon beam (h = 2 um, L = 80 um, mirror roller at mid-span), its symmetric flexural modes with a resonance table and the thermoelastic_damping table (Q_TED per mode, T0 293.15 K); derived f_1 (1.19 MHz) and Q_ted_1 (1.3e5: far below the Debye peak, omega tau ~0.04; the 3rd and 5th flexural modes at 10.7 / 29 MHz reach 1.7e4 / 1.0e4, the peak Delta / 2 ~ 1e-4 sits near omega tau = 1; a lower k_beam or a thicker beam moves the fundamental towards it). Uses physics solid_mechanics (displacement, roller, resonance_table, thermoelastic_damping); study eigenfrequency.
 - `solid_bloch_band_diagram` - Phononic crystal band diagram (2D): Solid mechanics (2D, plane strain) on a quadratic triangle mesh: one unit cell (a = 1 um) of a square lattice of circular holes (radius 0.35 a) in silicon, periodic along x and y with bloch_kx = k_fraction pi / a swept over 0-1 (Gamma-X) and bloch_ky 0; an eigenfrequency study per k lists the 8 bands nearest 1 GHz (resonance_table; the target > 0 drops the two rigid translations at Gamma). The bands per k form the in-plane band diagram; gaps between them are the phononic band gaps of the lattice. Uses physics solid_mechanics (resonance_table); study eigenfrequency.
-- `silicon_ring_breathing_g0` - Silicon ring breathing g0: Optomechanics study: quasi-TE0 mode (em_modes, 1.55 um, group index) and the lowest in-plane vibration modes of a suspended 450 x 220 nm silicon strip (quarter domain with mirrors and rollers), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a ring of R = 10 um (length 2 pi R). Uses physics em_modes (mode_table), solid_mechanics (roller, optomechanical_coupling); study optomechanics.
-- `silicon_disk_wgm_g0` - Silicon disk breathing g0: Optomechanics study: in-plane whispering-gallery resonance (em_fdfd_hz eigen-solve near 1.55 um, quarter domain with mirrors) and the vibration modes of a 2D silicon disk of R = 1.5 um in air (plane strain, rollers on the mirror faces), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a 220 nm thick disk (length). Uses physics em_fdfd_hz, solid_mechanics (roller, optomechanical_coupling); study optomechanics.
 - `silicon_nitride_membrane_modes` - Silicon nitride membrane modes: A 1 x 0.7 mm silicon nitride membrane (50 nm film at 1 GPa stress: tension 50 N/m, areal density 1.55e-4 kg/m^2) clamped on its frame: the six lowest drum modes on quadratic triangles, f_mn = (c / 2) sqrt((m / a)^2 + (n / b)^2) with c = sqrt(T / rho_s) = 568 m/s (f_11 = 495 kHz), listed by the resonance table. Uses physics membrane (clamped, resonance_table); study eigenfrequency.
 - `ppln_slab_shg` - PPLN slab waveguide SHG (QPM tuning curve): Nonlinear FDFD (undepleted): a 1550 nm mode pumps a periodically poled z-cut lithium niobate slab in silica; sweep of the poling period over the QPM peak, forward second-harmonic mode power vs the coupled-mode sinc^2 curve. Uses physics em_fdfd_nonlinear (harmonic_channel, chi2_medium, mode_source, mode_monitor); study nonlinear_frequency_domain.
 - `gaas_disk_shg` - GaAs disk SHG (mixed polarisation): Nonlinear FDFD (undepleted): an H_z plane wave at 1550 nm on a GaAs disk generates an E_z second harmonic through d14; sweep of the crystal angle (90 degree period), SH far field. Uses physics em_fdfd_nonlinear (harmonic_channel, chi2_medium, plane_wave_tfsf, far_field); study nonlinear_frequency_domain.
@@ -8071,6 +8209,8 @@ Their model JSON is in api_templates.md beside this file (its Contents gives eac
 - `thermo_optic_heater` - Thermo-optic heater: Electric currents + heat + EM FDFD (E_z), stationary: a gold strip heater (1 x 8.8 um, V_heater = 0.02 V, sigma_dc(T)) 1.52 um beside a 0.48 um silicon slab waveguide in silica; Joule heating (~2 kW/m), out-of-plane sink (7e5 W/(m^2 K) through 1 um: heater rise ~60-80 K, waveguide ~20 K), thermo-optic phase of the guided mode (~0.1 rad, mode_monitor phase_positive); derived P_heater, T_max, T_waveguide. Uses physics em_fdfd_ez (mode_source, mode_monitor), heat (out_of_plane_convection, temperature_probe), electric_currents (terminal); couplings currents_heat_joule, heat_em_thermo_optic; study stationary.
 - `silicon_pn_photodiode` - Silicon pin photodiode: drift_diffusion, stationary: a lateral p+ / i / n+ silicon diode (4 x 0.2 um, 10 nm cells) reverse-biased by V_reverse = 1 V, with a uniform generation G_light = 1e27 1/(m^3 s) in the 2 um intrinsic absorber (photocurrent ~ q G A = 6.4e-5 A/m, read from the contact tables); derived R_total. Uses physics drift_diffusion (doping, ohmic_contact, generation); study stationary.
 - `induction_billet` - Induction heating of a billet: Magnetic fields AC + heat, axisymmetric, time-dependent: a 20-turn coil carrying I = 300 A peak at f = 1 kHz heats an aluminium billet (r = 20 mm, 60 mm tall) by eddy currents in its skin (delta ~2.7 mm); the eddy loss feeds transient heat for 20 s through magnetic_heat_induction. Probes record the surface and core temperature; derived the eddy loss P [W], the coil resistance and inductance and the hottest billet temperature. Uses physics magnetic_fields_ac (coil), heat (temperature, temperature_probe); couplings magnetic_heat_induction; study time_dependent.
+- `silicon_ring_breathing_g0` - Silicon ring breathing g0: Optomechanics study: quasi-TE0 mode (em_modes, 1.55 um, group index) and the lowest in-plane vibration modes of a suspended 450 x 220 nm silicon strip (quarter domain with mirrors and rollers), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a ring of R = 10 um (length 2 pi R). Uses physics em_modes (mode_table), solid_mechanics (roller, optomechanical_coupling); study optomechanics.
+- `silicon_disk_wgm_g0` - Silicon disk breathing g0: Optomechanics study: in-plane whispering-gallery resonance (em_fdfd_hz eigen-solve near 1.55 um, quarter domain with mirrors) and the vibration modes of a 2D silicon disk of R = 1.5 um in air (plane strain, rollers on the mirror faces), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a 220 nm thick disk (length). Uses physics em_fdfd_hz, solid_mechanics (roller, optomechanical_coupling); study optomechanics.
 - `yz_ln_saw_idt` - SAW from an IDT on YZ lithium niobate: Electrostatics + elastic_waves with electrostatics_acoustics_piezo (time_dependent): a 5-pair interdigital transducer (period 20 um, two driven terminals at +1 / -1 V, gaussian at f = v_R / period = 174 MHz, bandwidth 0.2) on a YZ lithium niobate substrate (a crystal entry, euler_deg 0, 90, 90: propagation along crystal Z, surface normal Y) launches surface acoustic waves; vy probes on the surface 100 and 200 um from the IDT. The literature Rayleigh velocity is ~3488 m/s (free surface); the coupling is two-way (bound charge: piezoelectric stiffening included, one electrostatics solve per acoustic step) and the in-plane c26 = c14 is stepped, so the remaining deviation is mesh dispersion (~20 cells per SAW wavelength) and the crystal data. Uses physics elastic_waves (field_probe), electrostatics (terminal); couplings electrostatics_acoustics_piezo; study time_dependent.
 - `tfln_acousto_optic_modulator` - Thin-film lithium niobate acousto-optic modulator: Elastic_waves + electrostatics + EM FDFD (H_z), time_dependent, in the sagittal plane: a 3-pair interdigital transducer (period 4.4 um, terminals at +V_drive / -V_drive, cw at f = 3400 m/s / period = 773 MHz) on a 1 um Y-cut lithium niobate film (crystal entry, euler_deg 0, 90, 90: SAW along crystal Z, surface normal Y; eps_xx = n_e^2, eps_r = n_o^2) on silica launches a surface acoustic wave (two-way piezoelectric coupling) along the film, which also guides 1.55 um TM light along x: a mode_source (mode 1) left of the IDT, mode_monitors of modes 1 and 2 near the right end. acoustics_em_acousto_optic (rotated photoelastic tensor: the diagonal rows and the eps_xy row of the shear and normal strains) and electrostatics_em_pockels (clamped r of the IDT field and of the SAW piezoelectric field, r51 into eps_xy) feed the optics, which re-solves every 100 acoustic steps on the frozen state (stroboscopic snapshots). The period aims at TM0 -> TM1 phase matching, period = lambda / (n_eff,1 - n_eff,2), from slab estimates (n_eff ~2.08 / ~1.73); the template is not tuned by a run: read n_eff of both monitors and the SAW speed from the surface vy probe, then adjust the finger geometry and the frequency. Derived values: through_fraction and converted_fraction (mode 2) of the last solve. Not modelled: metal of the fingers in the optics (vacuum there), eps_xy in the port modes (they follow the strained diagonal eps of their line), acoustic and optical loss. Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves. Uses physics elastic_waves (field_probe), electrostatics (terminal), em_fdfd_hz (mode_source, mode_monitor); couplings electrostatics_acoustics_piezo, acoustics_em_acousto_optic, electrostatics_em_pockels; study time_dependent.
 - `ln_phase_modulator` - Lithium niobate phase modulator: Electrostatics + EM FDFD (H_z) with the Pockels coupling, stationary, sweep over V_bias (0, 50, 100 V): an x-cut lithium niobate slab waveguide (1 um, along y, optic axis along x) in silica between two 10 um electrodes (terminals at +V_bias/2 and -V_bias/2, 3 um gap; pec_domain in the EM); derived phase (mode_monitor phase_positive) and E_x_core per value. Uniform-field estimate E = V / gap: V_pi L = lambda gap / (n_e^3 r33) = 1.5 V cm, 0.20 rad at 100 V; the silica gap (eps_dc 3.9 against 28 in the core) takes most of the voltage, so expect ~5x less (series estimate E = V / (w + (gap - w) 28 / 3.9)). Uses physics em_fdfd_hz (mode_source, mode_monitor, pec_domain), electrostatics (terminal); couplings electrostatics_em_pockels; study stationary.
@@ -8131,7 +8271,7 @@ Registered selftest cases are not listed here: describe('selftests') (python -m 
 - derived_series null or {kind xy, x [time s or wavelength m per stored snapshot, in record order], x_label Time | Wavelength, x_unit, y_label, series {name: [value per point]}, series_units}: every derived value without a source evaluated on the live state at each snapshot of a time_dependent or frequency_domain run (also once the 1 GB snapshot limit stops storing fields; NaN and one warning where it fails), null below 2 points; parity-sector runs give null.
 - wavelength_fixed_points (frequency_domain coupled wavelength scan only) [{wavelength, converged, iterations, relative_change, tolerance} per solved wavelength with a fixed-point loop]; fixed_point then holds converged = all of them, the largest iterations and relative_change.
 - run_memory null or {measured_bytes (pool high-water mark of the run since its build), estimated_bytes (gpu_steady + gpu_run of the estimate), unseen_bytes (as peak_unseen_bytes of the build), deviation (measured / estimated - 1)}; external_memory null or the same record of the cuDSS factors outside the pool (measured_bytes: high-water mark of the live factors since the build started, a plan counting its peak estimate; estimated_bytes: the estimate's external_peak; null when neither side has any); parameters {name: value} of the built session (a sweep: the value the run ended on) or null; sweep_index (0-based) of the sweep value that top-level derived, fields and results belong to, or null.
-- Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, objective_initial, objective_final, continuation_stages, message} (optimization); noise_frequencies [Hz] (thermal_noise, empty unless completed); n_modes (mode_analysis: mode snapshots); n_resonances (eigenfrequency, optomechanics: resonance snapshots); response_frequencies [Hz] (frequency_response: the solved ones in solve order) and frequency_sweep {method, physics: {name: reduced-model info}} (frequency_response with sweep_method adaptive / modal; see that setting); n_channels (channel snapshots), nonlinear_solve {physics: {mode, order, channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, method, gmres_iterations, backtracks}} and feedback (solution-feedback record or absent) (nonlinear_frequency_domain).
+- Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, message} (optimization); noise_frequencies [Hz] (thermal_noise, empty unless completed); n_modes (mode_analysis: mode snapshots); n_resonances (eigenfrequency, optomechanics: resonance snapshots); response_frequencies [Hz] (frequency_response: the solved ones in solve order) and frequency_sweep {method, physics: {name: reduced-model info}} (frequency_response with sweep_method adaptive / modal; see that setting); wavelength_sweep {physics: {method, tolerance, max_basis, exact_solves, reduced_solves, rejected_tries, restarts, deflated, basis_size, worst_accepted_residual, acceptance}} (frequency_domain with sweep_method reduced); n_channels (channel snapshots), nonlinear_solve {physics: {mode, order, channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, method, gmres_iterations, backtracks}} and feedback (solution-feedback record or absent) (nonlinear_frequency_domain).
 - convergence (StudySpec.adaptation; also convergence.json, Results.convergence()) {target, method, tolerance, max_levels, growth, max_cells, anisotropic, meshes [refined], levels [{level, cells {mesh: cells incl. padding}, window_cells {mesh: n}, n_cells, refined_cells (window cells of the refined meshes), value (target), relative_change, derived {name: value}, study_seconds, gpu_steady (estimate, bytes), status}], richardson null or {cells, values, levels, order_cells q, order (q x dimensions), dimensions, extrapolated, error_estimate, relative_error_estimate, coefficient C} of v = v_inf + C N^-q over the last three levels, richardson_note, converged, stop_reason (converged | max_levels | max_cells | memory | no_refinement | not_finite | cancelled | failed), message, adapted_meshes [MeshSpec objects of the last level]}; fields, results and derived are the last computed level's, ticks and study_seconds sum the levels; StudySpec.adaptation keep_levels adds the earlier levels' snapshots labelled 'level k: ...'.
 - estimation (StudySpec.estimation) {method, parameters [names], initial / lower / upper (null = unbounded) / fitted {name: value}, standard_errors {name: value} or null, correlation [[...]] or null, rank, reduced_chi_square, statistics_note, absolute_sigma, cost (0.5 sum r^2 at the best point), cost_initial, best_evaluation, evaluations, max_evaluations, targets [{derived, measured, sigma, model, residual}], curves [{source, n_points, rms_residual, max_abs_residual}], history {evaluation [k], cost [per evaluation], parameters {name: [value per evaluation]}}, live_is_best, converged, stop_reason (converged | max_evaluations | not_finite | failed | cancelled), message}; fields, results and derived are those of the best-point run (a cancelled search: the last run), ticks = evaluations (tick_unit evaluation), study_seconds sums every run.
 - parity_sectors null or (study setting parity_sectors) {faces [mirror faces], labels [sector label per run, the model's own signs last], status [per sector], combined (derived holds the quadratic-total combination), derived {name: [value per sector]}, results [{"physics.feature": digest} per sector], combined_results {"physics.feature": digest} (Results.sector_result(..., combined=True)), snapshot_sectors [sector label per snapshot, "" for a combined one]}; derived, fields and results of the summary are then the combination (derived) and the last sector (fields, results); ticks and study_seconds sum the sectors. With a parameter sweep: this block is the last value's, sweep derived holds the combined values per sweep value, sweep results the last sector's results per value and sweep sector_derived [{name: [value per sector]} per sweep value].
@@ -8288,7 +8428,7 @@ Produced by: em_fdfd_bor.far_field, em_fdfd_ez.far_field, em_fdfd_hz.far_field, 
 
 #### Result kind `xy`
 
-Produced by: em_eme.eme_length_sweep, em_eme.adjoint_objective, em_eme.design_region, em_eme_3d.eme_length_sweep, em_eme_3d.adjoint_objective, em_fdfd_bor.field_probe, em_fdfd_bor.mode_monitor, em_fdfd_conical.field_probe, em_fdfd_ez.field_probe, em_fdfd_ez.mode_monitor, em_fdfd_ez.adjoint_objective, em_fdfd_ez.design_region, em_fdfd_hz.field_probe, em_fdfd_hz.mode_monitor, em_fdfd_hz.adjoint_objective, em_fdfd_hz.design_region, em_fdfd_nonlinear.design_region, em_fdfd_nonlinear.field_probe, em_fdfd_nonlinear.mode_monitor, em_fdfd_nonlinear.adjoint_objective, em_fdfd_sphere.plane_wave, em_fdfd_sphere.dipole_source, em_fdfd_sphere.field_probe, em_fdtd_3d.mode_monitor, em_fdtd_bor.mode_monitor, em_fdtd_ez.mode_monitor, em_fdtd_hz.mode_monitor, em_modes.mode_dispersion, em_modes.shg_overlap, heat.thermorefractive_noise, heat.particle_noise, membrane.field_probe, membrane.port, membrane.mode_projection, pressure_acoustics.frequency_probe, pressure_acoustics.surface_pressure, solid_mechanics.frequency_probe, solid_mechanics.brillouin_scattering, solid_mechanics.admittance, solid_mechanics_3d.frequency_probe, solid_mechanics_3d.admittance
+Produced by: electric_currents.design_region, electric_currents.adjoint_objective, electrostatics.design_region, electrostatics.adjoint_objective, em_eme.eme_length_sweep, em_eme.adjoint_objective, em_eme.design_region, em_eme_3d.eme_length_sweep, em_eme_3d.adjoint_objective, em_fdfd_bor.field_probe, em_fdfd_bor.mode_monitor, em_fdfd_conical.field_probe, em_fdfd_ez.field_probe, em_fdfd_ez.mode_monitor, em_fdfd_ez.adjoint_objective, em_fdfd_ez.design_region, em_fdfd_hz.field_probe, em_fdfd_hz.mode_monitor, em_fdfd_hz.adjoint_objective, em_fdfd_hz.design_region, em_fdfd_nonlinear.design_region, em_fdfd_nonlinear.field_probe, em_fdfd_nonlinear.mode_monitor, em_fdfd_nonlinear.adjoint_objective, em_fdfd_sphere.plane_wave, em_fdfd_sphere.dipole_source, em_fdfd_sphere.field_probe, em_fdtd_3d.mode_monitor, em_fdtd_bor.mode_monitor, em_fdtd_ez.mode_monitor, em_fdtd_hz.mode_monitor, em_modes.mode_dispersion, em_modes.shg_overlap, heat.thermorefractive_noise, heat.particle_noise, heat.design_region, heat.adjoint_objective, membrane.field_probe, membrane.port, membrane.mode_projection, pressure_acoustics.frequency_probe, pressure_acoustics.surface_pressure, solid_mechanics.frequency_probe, solid_mechanics.brillouin_scattering, solid_mechanics.admittance, solid_mechanics_3d.frequency_probe, solid_mechanics_3d.admittance
 
 - `kind`: 'xy', str; the producing feature may add further keys, listed in its description
 - `x`: abscissa shared by every series, float64 (n,), in x_unit

@@ -325,6 +325,5 @@ OPTIMIZATION_SELFTEST_CASES = (
                     'optimization_eta_gradient.',
         specs=lambda: cpu_specs({'robust_gap': _robust_gap_spec()}),
         check=_check_robust_gap,
-        heavy=True,
         max_wall_time=900.0),
 )

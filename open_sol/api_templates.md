@@ -55,20 +55,20 @@ Line ranges in api_templates.md (Read with offset / limit; Grep '^## ' lists the
   - lines 6346-6540: `heated_waveguide_stress` - Heated waveguide stress
   - lines 6542-6664: `silicon_beam_thermoelastic_damping` - Silicon beam thermoelastic damping
   - lines 6666-6779: `solid_bloch_band_diagram` - Phononic crystal band diagram (2D)
-  - lines 6781-6890: `silicon_ring_breathing_g0` - Silicon ring breathing g0
-  - lines 6892-6999: `silicon_disk_wgm_g0` - Silicon disk breathing g0
-  - lines 7001-7098: `silicon_nitride_membrane_modes` - Silicon nitride membrane modes
-  - lines 7100-7334: `ppln_slab_shg` - PPLN slab waveguide SHG (QPM tuning curve)
-  - lines 7336-7495: `gaas_disk_shg` - GaAs disk SHG (mixed polarisation)
-  - lines 7497-7722: `silicon_thg_waveguide` - Silicon slab waveguide THG (absorbing silicon)
-  - lines 7724-7980: `shg_saturation_tanh` - Pump-depleted SHG saturation (tanh^2)
-  - lines 7982-8264: `silicon_fwm_waveguide` - Silicon waveguide FWM with TPA and free carriers
-  - lines 8266-8434: `gold_ridge_surface_shg` - Gold ridge surface SHG
-  - lines 8436-8668: `graphene_thg_grating` - Graphene on a nitride grating: THG
-  - lines 8670-8816: `shg_metasurface_optimization` - Inverse-designed SHG metasurface
-  - lines 8818-9038: `thermo_optic_heater` - Thermo-optic heater
-  - lines 9040-9185: `silicon_pn_photodiode` - Silicon pin photodiode
-  - lines 9187-9406: `induction_billet` - Induction heating of a billet
+  - lines 6781-6878: `silicon_nitride_membrane_modes` - Silicon nitride membrane modes
+  - lines 6880-7114: `ppln_slab_shg` - PPLN slab waveguide SHG (QPM tuning curve)
+  - lines 7116-7275: `gaas_disk_shg` - GaAs disk SHG (mixed polarisation)
+  - lines 7277-7502: `silicon_thg_waveguide` - Silicon slab waveguide THG (absorbing silicon)
+  - lines 7504-7760: `shg_saturation_tanh` - Pump-depleted SHG saturation (tanh^2)
+  - lines 7762-8044: `silicon_fwm_waveguide` - Silicon waveguide FWM with TPA and free carriers
+  - lines 8046-8214: `gold_ridge_surface_shg` - Gold ridge surface SHG
+  - lines 8216-8448: `graphene_thg_grating` - Graphene on a nitride grating: THG
+  - lines 8450-8596: `shg_metasurface_optimization` - Inverse-designed SHG metasurface
+  - lines 8598-8818: `thermo_optic_heater` - Thermo-optic heater
+  - lines 8820-8965: `silicon_pn_photodiode` - Silicon pin photodiode
+  - lines 8967-9186: `induction_billet` - Induction heating of a billet
+  - lines 9188-9297: `silicon_ring_breathing_g0` - Silicon ring breathing g0
+  - lines 9299-9406: `silicon_disk_wgm_g0` - Silicon disk breathing g0
   - lines 9408-9589: `yz_ln_saw_idt` - SAW from an IDT on YZ lithium niobate
   - lines 9591-9836: `tfln_acousto_optic_modulator` - Thin-film lithium niobate acousto-optic modulator
   - lines 9838-10038: `ln_phase_modulator` - Lithium niobate phase modulator
@@ -6778,226 +6778,6 @@ Solid mechanics (2D, plane strain) on a quadratic triangle mesh: one unit cell (
 }
 ```
 
-### `silicon_ring_breathing_g0` - Silicon ring breathing g0
-
-Optomechanics study: quasi-TE0 mode (em_modes, 1.55 um, group index) and the lowest in-plane vibration modes of a suspended 450 x 220 nm silicon strip (quarter domain with mirrors and rollers), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a ring of R = 10 um (length 2 pi R).
-
-```json
-{
-  "title": "Silicon ring breathing g0",
-  "description": "",
-  "version": 2,
-  "parameters": [],
-  "domain": {
-    "size_x": 1e-06,
-    "size_y": 8e-07,
-    "size_z": null,
-    "coordinates": "cartesian",
-    "radius_min": 0.0,
-    "angle_min": 0.0,
-    "angle_wrap": "none"
-  },
-  "geometry": [{"name": "core", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": 2.25e-07, "y1": 1.1e-07}}],
-  "selections": [],
-  "materials": [
-    {"name": "air", "library": "air", "properties": {}, "dispersion": null, "selection": ["all"]},
-    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["core"]}
-  ],
-  "physics": [
-    {
-      "name": "modes",
-      "type": "em_modes",
-      "settings": {
-        "wavelength": 1.55e-06,
-        "n_modes": 2,
-        "group_index": true,
-        "bc_x_lo": "antisymmetric",
-        "bc_y_lo": "symmetric",
-        "bc_x_hi": "cpml",
-        "bc_y_hi": "cpml"
-      },
-      "features": [{"name": "mode_table", "type": "mode_table", "selection": [], "params": {}, "enabled": true}],
-      "every": 1,
-      "solvers": {},
-      "mesh": ""
-    },
-    {
-      "name": "solid",
-      "type": "solid_mechanics",
-      "settings": {},
-      "features": [
-        {"name": "mirrors", "type": "roller", "selection": ["x_lo", "y_lo"], "params": {}, "enabled": true},
-        {
-          "name": "g0",
-          "type": "optomechanical_coupling",
-          "selection": [],
-          "params": {"optical_physics": "modes", "optical_mode": 1, "length": 6.283185307179587e-05},
-          "enabled": true
-        }
-      ],
-      "every": 1,
-      "solvers": {},
-      "mesh": ""
-    }
-  ],
-  "couplings": [],
-  "meshes": [
-    {
-      "name": "mesh",
-      "kind": "tensor",
-      "mode": "uniform",
-      "dx": 5e-09,
-      "max_ratio": null,
-      "wavelength_min": null,
-      "points_per_wavelength": null,
-      "refinements": [],
-      "outer_dx": null,
-      "outer_ratio": null,
-      "axes": [],
-      "h_min": null,
-      "curvature_factor": 0.3,
-      "mesher": "builtin",
-      "sweep_axis": "none",
-      "pml_layers": 8,
-      "mirror_x": false,
-      "mirror_y": false,
-      "size_points": [],
-      "face_sizes": []
-    }
-  ],
-  "solvers": [],
-  "solver_defaults": {
-    "backend": "auto",
-    "precision": "auto",
-    "subpixel_smoothing": false,
-    "conformal_boundaries": false,
-    "memory_check": "error"
-  },
-  "study": {
-    "type": "optomechanics",
-    "settings": {"n_mechanical_modes": 6},
-    "stored_fields": [],
-    "sweep": null,
-    "stored_cuts": [],
-    "adaptation": null,
-    "estimation": null,
-    "solved_physics": []
-  },
-  "derived_values": [],
-  "analytic_curves": [],
-  "derived_curves": []
-}
-```
-
-### `silicon_disk_wgm_g0` - Silicon disk breathing g0
-
-Optomechanics study: in-plane whispering-gallery resonance (em_fdfd_hz eigen-solve near 1.55 um, quarter domain with mirrors) and the vibration modes of a 2D silicon disk of R = 1.5 um in air (plane strain, rollers on the mirror faces), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a 220 nm thick disk (length).
-
-```json
-{
-  "title": "Silicon disk breathing g0",
-  "description": "",
-  "version": 2,
-  "parameters": [],
-  "domain": {
-    "size_x": 2.3e-06,
-    "size_y": 2.3e-06,
-    "size_z": null,
-    "coordinates": "cartesian",
-    "radius_min": 0.0,
-    "angle_min": 0.0,
-    "angle_wrap": "none"
-  },
-  "geometry": [{"name": "disk", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": 1.5e-06}}],
-  "selections": [],
-  "materials": [
-    {"name": "air", "library": "air", "properties": {}, "dispersion": null, "selection": ["all"]},
-    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["disk"]}
-  ],
-  "physics": [
-    {
-      "name": "em",
-      "type": "em_fdfd_hz",
-      "settings": {
-        "wavelength": 1.55e-06,
-        "bc_x_lo": "symmetric",
-        "bc_y_lo": "symmetric",
-        "bc_x_hi": "cpml",
-        "bc_y_hi": "cpml"
-      },
-      "features": [],
-      "every": 1,
-      "solvers": {},
-      "mesh": ""
-    },
-    {
-      "name": "solid",
-      "type": "solid_mechanics",
-      "settings": {"target_frequency": 1600000000.0},
-      "features": [
-        {"name": "mirrors", "type": "roller", "selection": ["x_lo", "y_lo"], "params": {}, "enabled": true},
-        {
-          "name": "g0",
-          "type": "optomechanical_coupling",
-          "selection": [],
-          "params": {"optical_physics": "em", "optical_mode": 1, "length": 2.2e-07},
-          "enabled": true
-        }
-      ],
-      "every": 1,
-      "solvers": {},
-      "mesh": ""
-    }
-  ],
-  "couplings": [],
-  "meshes": [
-    {
-      "name": "mesh",
-      "kind": "tensor",
-      "mode": "uniform",
-      "dx": 2e-08,
-      "max_ratio": null,
-      "wavelength_min": null,
-      "points_per_wavelength": null,
-      "refinements": [],
-      "outer_dx": null,
-      "outer_ratio": null,
-      "axes": [],
-      "h_min": null,
-      "curvature_factor": 0.3,
-      "mesher": "builtin",
-      "sweep_axis": "none",
-      "pml_layers": 8,
-      "mirror_x": false,
-      "mirror_y": false,
-      "size_points": [],
-      "face_sizes": []
-    }
-  ],
-  "solvers": [],
-  "solver_defaults": {
-    "backend": "auto",
-    "precision": "auto",
-    "subpixel_smoothing": false,
-    "conformal_boundaries": false,
-    "memory_check": "error"
-  },
-  "study": {
-    "type": "optomechanics",
-    "settings": {"n_mechanical_modes": 6, "n_optical_resonances": 4},
-    "stored_fields": [],
-    "sweep": null,
-    "stored_cuts": [],
-    "adaptation": null,
-    "estimation": null,
-    "solved_physics": []
-  },
-  "derived_values": [],
-  "analytic_curves": [],
-  "derived_curves": []
-}
-```
-
 ### `silicon_nitride_membrane_modes` - Silicon nitride membrane modes
 
 A 1 x 0.7 mm silicon nitride membrane (50 nm film at 1 GPa stress: tension 50 N/m, areal density 1.55e-4 kg/m^2) clamped on its frame: the six lowest drum modes on quadratic triangles, f_mn = (c / 2) sqrt((m / a)^2 + (n / b)^2) with c = sqrt(T / rho_s) = 568 m/s (f_11 = 495 kHz), listed by the resonance table.
@@ -9400,6 +9180,226 @@ Magnetic fields AC + heat, axisymmetric, time-dependent: a 20-turn coil carrying
       "point": ""
     }
   ],
+  "analytic_curves": [],
+  "derived_curves": []
+}
+```
+
+### `silicon_ring_breathing_g0` - Silicon ring breathing g0
+
+Optomechanics study: quasi-TE0 mode (em_modes, 1.55 um, group index) and the lowest in-plane vibration modes of a suspended 450 x 220 nm silicon strip (quarter domain with mirrors and rollers), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a ring of R = 10 um (length 2 pi R).
+
+```json
+{
+  "title": "Silicon ring breathing g0",
+  "description": "",
+  "version": 2,
+  "parameters": [],
+  "domain": {
+    "size_x": 1e-06,
+    "size_y": 8e-07,
+    "size_z": null,
+    "coordinates": "cartesian",
+    "radius_min": 0.0,
+    "angle_min": 0.0,
+    "angle_wrap": "none"
+  },
+  "geometry": [{"name": "core", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": 2.25e-07, "y1": 1.1e-07}}],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": "air", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["core"]}
+  ],
+  "physics": [
+    {
+      "name": "modes",
+      "type": "em_modes",
+      "settings": {
+        "wavelength": 1.55e-06,
+        "n_modes": 2,
+        "group_index": true,
+        "bc_x_lo": "antisymmetric",
+        "bc_y_lo": "symmetric",
+        "bc_x_hi": "cpml",
+        "bc_y_hi": "cpml"
+      },
+      "features": [{"name": "mode_table", "type": "mode_table", "selection": [], "params": {}, "enabled": true}],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {},
+      "features": [
+        {"name": "mirrors", "type": "roller", "selection": ["x_lo", "y_lo"], "params": {}, "enabled": true},
+        {
+          "name": "g0",
+          "type": "optomechanical_coupling",
+          "selection": [],
+          "params": {"optical_physics": "modes", "optical_mode": 1, "length": 6.283185307179587e-05},
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "mesh",
+      "kind": "tensor",
+      "mode": "uniform",
+      "dx": 5e-09,
+      "max_ratio": null,
+      "wavelength_min": null,
+      "points_per_wavelength": null,
+      "refinements": [],
+      "outer_dx": null,
+      "outer_ratio": null,
+      "axes": [],
+      "h_min": null,
+      "curvature_factor": 0.3,
+      "mesher": "builtin",
+      "sweep_axis": "none",
+      "pml_layers": 8,
+      "mirror_x": false,
+      "mirror_y": false,
+      "size_points": [],
+      "face_sizes": []
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto",
+    "precision": "auto",
+    "subpixel_smoothing": false,
+    "conformal_boundaries": false,
+    "memory_check": "error"
+  },
+  "study": {
+    "type": "optomechanics",
+    "settings": {"n_mechanical_modes": 6},
+    "stored_fields": [],
+    "sweep": null,
+    "stored_cuts": [],
+    "adaptation": null,
+    "estimation": null,
+    "solved_physics": []
+  },
+  "derived_values": [],
+  "analytic_curves": [],
+  "derived_curves": []
+}
+```
+
+### `silicon_disk_wgm_g0` - Silicon disk breathing g0
+
+Optomechanics study: in-plane whispering-gallery resonance (em_fdfd_hz eigen-solve near 1.55 um, quarter domain with mirrors) and the vibration modes of a 2D silicon disk of R = 1.5 um in air (plane strain, rollers on the mirror faces), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a 220 nm thick disk (length).
+
+```json
+{
+  "title": "Silicon disk breathing g0",
+  "description": "",
+  "version": 2,
+  "parameters": [],
+  "domain": {
+    "size_x": 2.3e-06,
+    "size_y": 2.3e-06,
+    "size_z": null,
+    "coordinates": "cartesian",
+    "radius_min": 0.0,
+    "angle_min": 0.0,
+    "angle_wrap": "none"
+  },
+  "geometry": [{"name": "disk", "kind": "circle", "params": {"cx": 0.0, "cy": 0.0, "r": 1.5e-06}}],
+  "selections": [],
+  "materials": [
+    {"name": "air", "library": "air", "properties": {}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {}, "dispersion": null, "selection": ["disk"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_hz",
+      "settings": {
+        "wavelength": 1.55e-06,
+        "bc_x_lo": "symmetric",
+        "bc_y_lo": "symmetric",
+        "bc_x_hi": "cpml",
+        "bc_y_hi": "cpml"
+      },
+      "features": [],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {"target_frequency": 1600000000.0},
+      "features": [
+        {"name": "mirrors", "type": "roller", "selection": ["x_lo", "y_lo"], "params": {}, "enabled": true},
+        {
+          "name": "g0",
+          "type": "optomechanical_coupling",
+          "selection": [],
+          "params": {"optical_physics": "em", "optical_mode": 1, "length": 2.2e-07},
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "mesh",
+      "kind": "tensor",
+      "mode": "uniform",
+      "dx": 2e-08,
+      "max_ratio": null,
+      "wavelength_min": null,
+      "points_per_wavelength": null,
+      "refinements": [],
+      "outer_dx": null,
+      "outer_ratio": null,
+      "axes": [],
+      "h_min": null,
+      "curvature_factor": 0.3,
+      "mesher": "builtin",
+      "sweep_axis": "none",
+      "pml_layers": 8,
+      "mirror_x": false,
+      "mirror_y": false,
+      "size_points": [],
+      "face_sizes": []
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto",
+    "precision": "auto",
+    "subpixel_smoothing": false,
+    "conformal_boundaries": false,
+    "memory_check": "error"
+  },
+  "study": {
+    "type": "optomechanics",
+    "settings": {"n_mechanical_modes": 6, "n_optical_resonances": 4},
+    "stored_fields": [],
+    "sweep": null,
+    "stored_cuts": [],
+    "adaptation": null,
+    "estimation": null,
+    "solved_physics": []
+  },
+  "derived_values": [],
   "analytic_curves": [],
   "derived_curves": []
 }
