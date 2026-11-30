@@ -209,14 +209,19 @@ def _layer_bounds(shapes, size_z):
 
 
 def _absent_from_layer(name, shapes, layer, size_z, outlines):
-    """True when a primitive, point or line has nothing in the layer slab (composites always show); a domain
-    primitive's outline at the layer's mid-height goes into outlines (the top view draws it, not computed twice)."""
+    """True when a primitive, point, line or sheet has nothing in the layer slab (composites always show); a domain
+    primitive's or sheet's outline at the layer's mid-height goes into outlines (the top view draws it, not computed
+    twice)."""
     shape = shapes[name]
     kind = GEOMETRY_KINDS[shape.kind]
     if kind.composite:
         return False
     if kind.entity_kind in ('point', 'line'):
         height = point_z(shape.values, size_z)
+        return not (layer[0] <= height < layer[1] or (height == layer[1] == size_z))
+    if kind.entity_kind == 'sheet' and shape.values['normal'] == 'z':   # a horizontal sheet: in its layer only
+        height = shape.values['position']
+        outlines[name] = outline(name, shapes)
         return not (layer[0] <= height < layer[1] or (height == layer[1] == size_z))
     drawn = outlines[name] = outline(name, shapes, z=0.5 * (layer[0] + layer[1]))
     return not drawn

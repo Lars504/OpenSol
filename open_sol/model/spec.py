@@ -411,6 +411,10 @@ class ModelSpec:
     derived_curves: list = field(default_factory=list)
     # ModelSpec(mesh=m) (scripts, self-tests) puts m in place of meshes[0]: a keyword of the __init__ wrapper below the
     # class, not a field or InitVar (dataclasses.replace would pass the old meshes[0] back in and undo a new one)
+    # folder of the model file relative file paths start at (cad_solid files; io.model_io.load_model sets it, the GUI
+    # document on open / save): a plain class attribute, no field, so it is never saved and dataclasses.replace /
+    # from_dict drop it ('' = the working directory); spec.copy() keeps it
+    source_folder = ''
 
     # ---- serialisation ----
     def to_dict(self) -> dict:

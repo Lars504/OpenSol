@@ -1047,7 +1047,9 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
                 fn(self.spec)
                 after = self.spec.to_dict()
             except BaseException:
+                folder = self.spec.source_folder
                 self.spec = ModelSpec.from_dict(before)
+                self.spec.source_folder = folder   # relative cad_solid files keep their folder
                 raise
             if after == before:
                 return False
@@ -1069,6 +1071,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             return
         label, snapshot = source_stack[-1]
         restored = ModelSpec.from_dict(snapshot)
+        restored.source_folder = self.spec.source_folder   # relative cad_solid files keep their folder
         source_stack.pop()
         target_stack.append((label, self._spec_dict))
         self._in_mutation = True
@@ -1124,6 +1127,8 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
 
     def _set_path(self, path):
         new_path = os.fspath(path) if path is not None else None
+        if new_path is not None:   # relative cad_solid files start at the model file's folder (ModelSpec.source_folder)
+            self.spec.source_folder = os.path.dirname(os.path.abspath(new_path))
         if new_path != self.path:
             self.path = new_path
             self.path_changed.emit(new_path or '')

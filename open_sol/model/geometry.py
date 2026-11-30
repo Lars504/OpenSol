@@ -6,10 +6,12 @@ cylinder_z / sphere; every 3D object is rasterised as xy cross-sections per z ce
 moved copies of its base (extra resolved shapes named '<array>[i,j]', is_array_copy), OR-ed like a union."""
 import itertools
 import math
+import os
 from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.constants import PEC_SHEET, SHEET_KINDS
 from ..core.metric import ANGLE_WRAPS, AXIS_ANGLE_SNAP, CARTESIAN, Coordinates, from_cartesian, to_cartesian
 from .expressions import error_message, evaluate_scalar
 from .schema import Param, resolve_values, short_repr
@@ -25,7 +27,7 @@ ARRAY_MAX_COPIES = 200_000         # copies of one array (each is a resolved sha
 _BUCKETED_COPIES = 8               # arrays of at least this many copies rasterize each copy only near its points
 # plain kinds whose rasterize test broadcasts (n, 1) x-centres against (1, m) y-centres (rasterize_window): only the
 # bool result and one float array are window-sized (full broadcast_to operands made 3-4 float64 window temporaries)
-_SEPARABLE_KINDS = ('rectangle', 'box', 'rounded_rectangle', 'circle', 'cylinder_z', 'sphere', 'ellipse')
+_SEPARABLE_KINDS = ('rectangle', 'box', 'rounded_rectangle', 'circle', 'cylinder_z', 'sphere', 'ellipse', 'cad_solid')
 _PLANE_AXES = {'z': ('x', 'y'), 'x': ('y', 'z'), 'y': ('x', 'z')}   # extrusion axis -> model axes of the shape's (x, y)
 
 
@@ -45,7 +47,7 @@ class GeometryKind:
     """A geometry object kind: entity kind, params and the description describe('geometry') shows."""
     name: str
     label: str
-    entity_kind: str          # 'domain' | 'point' | 'line'
+    entity_kind: str          # 'domain' | 'point' | 'line' | 'sheet' (zero-thickness planes: no selection kind)
     params: tuple = ()        # Param, in display order
     composite: bool = False   # boolean combination of other domain objects
     description: str = ''
@@ -53,9 +55,9 @@ class GeometryKind:
     dimensions: tuple = (2, 3)   # model dimensions the kind is allowed in (box / cylinder_z / sphere: (3,))
 
 
-def _length(name, default, label, help_text, tip, positive=False):
+def _length(name, default, label, help_text, tip, positive=False, visible_if=()):
     return Param(name=name, kind='float', default=default, label=label, unit='m', help=help_text, tip=tip,
-                 min=0.0 if positive else None, min_exclusive=positive)
+                 min=0.0 if positive else None, min_exclusive=positive, visible_if=visible_if)
 
 
 # description sentences shared by several kinds (origin, masks and extrusion: describe's geometry notes)
@@ -106,6 +108,8 @@ _PLANE_Z = Param(name='z', kind='float', default=None, label='z', unit='m', opti
                  tip='Height above the bottom of the simulated region.\n\nLeave empty for mid-height. '
                      + _TIP_ONLY_3D)
 _TIP_CENTRE_Z = 'Height of the centre above the bottom of the simulated region.'
+_SHEET_RECTANGLE = (('shape', ('rectangle',)),)   # visible_if of a sheet's rectangle corners
+_SHEET_PLANE_RTOL = 1e-9   # a z cut this close (relative) to a horizontal sheet's plane shows its polygon
 
 GEOMETRY_KINDS = {kind.name: kind for kind in (
     GeometryKind('rectangle', 'Rectangle', 'domain', (
@@ -139,8 +143,9 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
         summary='Rectangle aligned with the x and y axes with quarter-circle rounded corners.',
         description='Axis-aligned rectangle (domain object) between two opposite corners with its corners rounded to '
                     'quarter circles of radius r (a union of two rectangles and four circles). Triangle meshes follow '
-                    'the arcs exactly (P2 curved edges); gmsh tetrahedra export an untapered z prism as two boxes and '
-                    'four z cylinders, other axes and tapers are tagged per element.'),
+                    'the arcs exactly (P2 curved edges); gmsh tetrahedra export an untapered prism (any axis) as two '
+                    'boxes and four cylinders and a taper as a ruled loft, unless the taper closes the corner radius '
+                    'before the far end (then tagged per element).'),
     GeometryKind('circle', 'Circle', 'domain', (
         _length('cx', 2e-6, 'Centre x', 'x of the centre.', _TIP_CENTRE_X),
         _length('cy', 2e-6, 'Centre y', 'y of the centre.', _TIP_CENTRE_Y),
@@ -285,8 +290,85 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
         summary='Sphere given by its centre and radius (3D models).',
         description='Sphere (3D domain object) of radius r around (cx, cy, cz), closed; the 2D canvas draws its '
                     'cross-section at the shown layer. 3D models only.'),
+    GeometryKind('cad_solid', 'CAD solid (STEP / IGES / BREP)', 'domain', (
+        Param(name='file', kind='str', default='part.step', label='CAD file',
+              help='Path of a STEP (.step / .stp), IGES (.iges / .igs) or BREP (.brep / .brp) file holding solids, '
+                   'relative to the model file (absolute allowed); ASCII, no double quotes. gmsh reads it (its '
+                   "OpenCASCADE importer), so the model needs the gmsh program and every mesh 'tetrahedra' with "
+                   "mesher 'gmsh'.",
+              tip='The CAD file to import, next to the model file or given by its full path.\n\n'
+                  'It must hold solid bodies (not only surfaces). Needs the gmsh program and a tetrahedron mesh made '
+                  'by gmsh.'),
+        Param(name='scale', kind='float', default=1e-3, label='Scale', unit='m', min=0.0, min_exclusive=True,
+              help='Metres per file unit: model point = scale x file point + (x, y, z). gmsh reads STEP / IGES '
+                   'coordinates in millimetres (1e-3, the default) and BREP as stored.',
+              tip='Length of one file unit in metres: 0.001 for millimetres (the usual STEP unit), 1e-6 for '
+                  'micrometres.'),
+        _length('x', 0.0, 'Offset x', 'Translation along x added after the scaling.',
+                'Distance the imported shape is moved along x after scaling.'),
+        _length('y', 0.0, 'Offset y', 'Translation along y added after the scaling.',
+                'Distance the imported shape is moved along y after scaling.'),
+        _length('z', 0.0, 'Offset z', 'Translation along z added after the scaling.',
+                'Distance the imported shape is moved along z after scaling.'),
+        Param(name='volume', kind='int', default=0, label='Volume number', unit='1', min=0.0,
+              help='Which solid of the file this object is: 1-based in gmsh import order, 0 = every solid of the file '
+                   'as one object. Give one cad_solid per solid (same file, scale and offset) to paint them with '
+                   'different materials; the file is imported once.',
+              tip='Which solid body of the file this object stands for, counting from 1 in the order gmsh reads '
+                  'them; 0 takes all of them as one object.\n\nAdd one CAD solid per body (same file) to give the '
+                  'bodies different materials.')),
+        dimensions=(3,),
+        summary='Solid bodies imported from a STEP, IGES or BREP file (3D models, gmsh tetrahedron meshes).',
+        description='Imported CAD solid (3D domain object): the solid(s) of a STEP / IGES / BREP file, scaled and '
+                    'moved, fragmented into the gmsh tetrahedron mesh so its surfaces are element faces; elements '
+                    'belong to it by the mesher (each gmsh fragment inside the solid), not by a point test. Previews, '
+                    'estimates and the 2D canvas use its bounding box from gmsh. Not a composite input. 3D models with '
+                    "every mesh 'tetrahedra' and mesher 'gmsh' only."),
+    GeometryKind('sheet', 'Sheet (zero thickness)', 'sheet', (
+        Param(name='normal', kind='choice', default='z', label='Normal axis', choices=('z', 'x', 'y'),
+              choice_labels=(('z', 'z (sheet in an x-y plane)'), ('x', 'x (sheet in a y-z plane)'),
+                             ('y', 'y (sheet in an x-z plane)')),
+              help="Axis normal to the sheet's plane; the shape's (x, y) are read as (x, y) / (y, z) / (x, z) for "
+                   "normal 'z' / 'x' / 'y' (as a prism's extrusion axis).",
+              tip='Direction the sheet faces.\n\n- z: a horizontal sheet, drawn with x and y\n- x or y: a '
+                  "vertical sheet; its x and y are read as y, z (normal x) or x, z (normal y)."),
+        _length('position', 2e-6, 'Plane position', "Coordinate of the sheet's plane along the normal axis.",
+                f'Where the sheet lies along its normal axis, {_TIP_FROM_ORIGIN}.'),
+        Param(name='shape', kind='choice', default='rectangle', label='Shape', choices=('rectangle', 'polygon'),
+              help='Outline in the plane: a rectangle (x0, y0, x1, y1) or a simple polygon (points).',
+              tip='A rectangle given by two corners or a polygon given by its corner points.'),
+        _length('x0', 1.5e-6, 'Corner 1, x', "First in-plane coordinate of one corner (shape 'rectangle').",
+                "One corner's first in-plane coordinate (x for a horizontal sheet).", visible_if=_SHEET_RECTANGLE),
+        _length('y0', 1.5e-6, 'Corner 1, y', "Second in-plane coordinate of that corner (shape 'rectangle').",
+                "The same corner's second in-plane coordinate (y for a horizontal sheet).",
+                visible_if=_SHEET_RECTANGLE),
+        _length('x1', 2.5e-6, 'Corner 2, x', 'First in-plane coordinate of the opposite corner.',
+                "The opposite corner's first in-plane coordinate.", visible_if=_SHEET_RECTANGLE),
+        _length('y1', 2.5e-6, 'Corner 2, y', 'Second in-plane coordinate of the opposite corner.',
+                "The opposite corner's second in-plane coordinate.", visible_if=_SHEET_RECTANGLE),
+        Param(name='points', kind='points', default=((1.5e-6, 1.5e-6), (2.5e-6, 1.5e-6), (2e-6, 2.5e-6)),
+              label='Vertices', unit='m', visible_if=(('shape', ('polygon',)),),
+              help="Vertices [(x, y), ...] in the plane axes (shape 'polygon'): at least 3, a simple polygon (no "
+                   'crossing edges); implicitly closed.',
+              tip='Corner points as in-plane x, y pairs separated by semicolons: at least 3, edges must not '
+                  'cross.'),
+        Param(name='sheet_kind', kind='choice', default=SHEET_KINDS[0], label='Sheet type', choices=SHEET_KINDS,
+              choice_labels=((PEC_SHEET, 'Perfect conductor'),),
+              help="What the sheet is: 'pec' = a perfect electric conductor of zero thickness (em_fdfd_3d on "
+                   'tetrahedra fixes the tangential E on it; other physics see plain interior faces).',
+              tip='Perfect conductor: an infinitely thin metal sheet for the electromagnetic finite element '
+                  'solver.')),
+        dimensions=(3,),
+        summary='Zero-thickness planar sheet, e.g. a thin metal plate (3D models, gmsh tetrahedron meshes).',
+        description='Zero-thickness planar sheet (sheet object, not a domain object: no material, no selection) in a '
+                    'plane normal to x, y or z: a rectangle or simple polygon embedded in the gmsh tetrahedron mesh so '
+                    'element faces cover it (TetrahedronMesh.sheets); sheet_kind pec is a perfect conductor for '
+                    "em_fdfd_3d on tetrahedra. 3D models with every mesh 'tetrahedra' and mesher 'gmsh' only."),
 )}
 PRISM_KINDS = ('rectangle', 'rounded_rectangle', 'circle', 'ellipse', 'polygon')   # 2D kinds extruded in 3D
+CAD_KIND = 'cad_solid'   # imported CAD solid: a box of its gmsh bounds for previews, membership from the mesh
+SHEET_KIND = 'sheet'     # zero-thickness planar sheet (entity kind 'sheet')
+_BOX_LIKE_KINDS = ('rectangle', 'box', CAD_KIND)   # xy tests on (x0, y0, x1, y1) (a CAD solid: its bounding box)
 _QUARTER_TURN_STARTS = (-0.5 * math.pi, 0.0, 0.5 * math.pi, math.pi)   # corner arcs, counter-clockwise from (x1, y0)
 
 
@@ -696,9 +778,10 @@ def domain_extent(spec, parameters) -> tuple:
     return domain_map(spec, parameters).extent()
 
 
-def _resolve_object_values(obj, parameters) -> dict:
+def _resolve_object_values(obj, parameters, folder='') -> dict:
     """Evaluate one object's params (resolve_values checks types and r, a, b > 0) and check its shape; z0 / z1 come
-    back sorted when both are set."""
+    back sorted when both are set; a sheet gets its 'polygon', a CAD solid its file (relative to folder, '' = the
+    working directory) read by gmsh (_resolve_cad)."""
     kind = GEOMETRY_KINDS.get(obj.kind)
     if kind is None:
         raise ValueError(f"unknown geometry kind {obj.kind!r}; valid: {', '.join(GEOMETRY_KINDS)}")
@@ -740,9 +823,73 @@ def _resolve_object_values(obj, parameters) -> dict:
                              else f'{kind.name} needs at least one input object')
         if kind.name == 'array':
             _check_array(values)
+    elif kind.name == SHEET_KIND:
+        _resolve_sheet(values)
+    elif kind.name == CAD_KIND:
+        _resolve_cad(values, folder)
     if kind.name in PRISM_KINDS:
         _check_prism_3d(kind.name, values)
     return values
+
+
+def _resolve_sheet(values):
+    """Add a sheet's 'polygon' [(u, v), ...] [m] in its plane axes: the rectangle's sorted corners counter-clockwise or
+    the points; ValueError for a zero-size rectangle or a polygon with < 3 vertices, zero area or crossing edges."""
+    if values['shape'] == 'rectangle':
+        x0, x1 = sorted((values['x0'], values['x1']))
+        y0, y1 = sorted((values['y0'], values['y1']))
+        if x0 == x1 or y0 == y1:
+            raise ValueError(f'sheet rectangle has zero width or height (first axis {x0:g} .. {x1:g} m, second '
+                             f'{y0:g} .. {y1:g} m)')
+        values.update(x0=x0, y0=y0, x1=x1, y1=y1, polygon=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        return
+    points = values['points']
+    if len(points) < 3:
+        raise ValueError(f'sheet polygon needs at least 3 points, got {len(points)}')
+    if _points_on_one_line(points):
+        raise ValueError('sheet polygon has zero area (all vertices lie on one line)')
+    if _polygon_crosses_itself(np.asarray(points, dtype=np.float64)):
+        raise ValueError('sheet polygon crosses itself; sheets need a simple polygon')
+    values['polygon'] = [(float(u), float(v)) for u, v in points]
+
+
+def cad_file_path(file, folder='') -> str:
+    """Absolute path of a cad_solid file: as given when absolute, else relative to folder (the model file's,
+    ModelSpec.source_folder; '' = the working directory)."""
+    return os.path.abspath(os.path.join(folder or os.getcwd(), os.path.expanduser(file)))
+
+
+def _resolve_cad(values, folder):
+    """Add a CAD solid's absolute 'path', 'n_volumes' (solids in the file), 'file_stamp' (size:mtime) and the bounding
+    box x0, y0, z0, x1, y1, z1 [m] of the chosen volume(s) (gmsh's bounds, scaled and moved: fem.gmsh3d.CadImport.model_bounds); ValueError
+    for a missing or unreadable file, an unknown extension, a path gmsh's .geo cannot hold or a volume number beyond
+    the file's solids."""
+    from ..fem.gmsh3d import CAD_EXTENSIONS, CadImport
+    file = values['file']
+    if not file.strip():
+        raise ValueError('file: give the path of a STEP / IGES / BREP file')
+    path = cad_file_path(file, folder)
+    if os.path.splitext(path)[1].lower() not in CAD_EXTENSIONS:
+        raise ValueError(f"file {file!r}: the extension must be one of {', '.join(CAD_EXTENSIONS)}")
+    if not os.path.isfile(path):
+        where = f"the model file's folder {folder}" if folder else 'the working directory (no model file)'
+        raise ValueError(f'file {file!r} not found at {path} (relative paths start at {where})')
+    if '"' in path or not path.isascii():
+        raise ValueError(f'file {path!r}: gmsh needs an ASCII path without double quotes; move or rename the file')
+    try:
+        bounds = CadImport(path, values['scale'], (values['x'], values['y'], values['z'])).model_bounds()
+    except (RuntimeError, OSError) as exc:
+        raise ValueError(f'file {file!r}: {exc}') from None
+    count = len(bounds)
+    if values['volume'] > count:
+        raise ValueError(f"volume {values['volume']}: {file!r} holds {count} solid{'s' if count > 1 else ''} "
+                         f'(1 .. {count}, or 0 for all)')
+    chosen = bounds if values['volume'] == 0 else bounds[values['volume'] - 1:values['volume']]
+    low, high = chosen[:, :3].min(axis=0), chosen[:, 3:].max(axis=0)
+    status = os.stat(path)   # in the values, so the element-mesh reuse key follows edits of the file
+    values.update(path=path, n_volumes=count, file_stamp=f'{status.st_size}:{status.st_mtime_ns}',
+                  **{f'{axis}0': float(low[k]) for k, axis in enumerate('xyz')},
+                  **{f'{axis}1': float(high[k]) for k, axis in enumerate('xyz')})
 
 
 def _check_array(values):
@@ -949,7 +1096,7 @@ def resolve_geometry(spec, parameters, errors=None) -> dict:
             continue
         seen.add(obj.name)
         try:
-            evaluated[obj.name] = (obj.kind, _resolve_object_values(obj, parameters))
+            evaluated[obj.name] = (obj.kind, _resolve_object_values(obj, parameters, spec.source_folder))
         except (ValueError, KeyError, TypeError) as exc:
             failures[obj.name] = error_message(exc)
 
@@ -978,7 +1125,11 @@ def resolve_geometry(spec, parameters, errors=None) -> dict:
             elif all(item in shapes for item in inputs):
                 wrong = next((item for item in inputs
                               if GEOMETRY_KINDS[shapes[item].kind].entity_kind != 'domain'), None)
-                if wrong is not None:
+                imported = next((item for item in inputs if shapes[item].kind == CAD_KIND), None)
+                if imported is not None:
+                    failures[name] = (f'input {imported!r} is a cad_solid: imported solids take their elements from '
+                                      'the gmsh fragments and cannot be combined; use them as objects of their own')
+                elif wrong is not None:
                     candidates = [other for other in _objects_of_kind(spec, 'domain') if other != name]
                     failures[name] = (f"input {wrong!r} is a {shapes[wrong].kind}, not a domain object; domain "
                                       f"objects: {', '.join(map(str, candidates)) or 'none'}")
@@ -1072,7 +1223,7 @@ def rasterize(name, resolved, X, Y, xp):
     if not is_plain(shape):
         footprint = _footprint(shape)
         return rasterize(footprint.name, {footprint.name: footprint}, X, Y, xp)
-    if kind in ('rectangle', 'box'):
+    if kind in _BOX_LIKE_KINDS:
         return (X >= values['x0']) & (X < values['x1']) & (Y >= values['y0']) & (Y < values['y1'])
     if kind == 'rounded_rectangle':
         return _rounded_inside(values, 0.0, X, Y, xp)
@@ -1426,8 +1577,11 @@ def bounding_box(name, resolved) -> tuple:
     if not is_plain(shape):
         footprint = _footprint(shape)
         return bounding_box(footprint.name, {footprint.name: footprint})
-    if kind in ('rectangle', 'box', 'rounded_rectangle'):
+    if kind in _BOX_LIKE_KINDS + ('rounded_rectangle',):
         return (values['x0'], values['y0'], values['x1'], values['y1'])
+    if kind == SHEET_KIND:
+        corners = _sheet_points(values)
+        return (*corners[:, :2].min(axis=0).tolist(), *corners[:, :2].max(axis=0).tolist())
     if kind in ('circle', 'cylinder_z', 'sphere'):
         cx, cy, r = values['cx'], values['cy'], values['r']
         return (cx - r, cy - r, cx + r, cy + r)
@@ -1474,7 +1628,9 @@ def outline(name, resolved, n_segments=128, z=None) -> list:
             return [polyline for part in parts for polyline in outline(part.name, {part.name: part}, n_segments)]
     values = shape.values
     kind = shape.kind
-    if kind in ('rectangle', 'box'):
+    if kind == SHEET_KIND:
+        return _sheet_outline(values, z)
+    if kind in _BOX_LIKE_KINDS:
         x0, y0, x1, y1 = values['x0'], values['y0'], values['x1'], values['y1']
         return [np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], dtype=np.float64)]
     if kind == 'rounded_rectangle':
@@ -1741,6 +1897,9 @@ def z_extent(name, resolved) -> tuple:
         return (v_lo, v_hi)
     if kind in ('point', 'line'):
         return (-math.inf, math.inf) if values.get('z') is None else (values['z'], values['z'])
+    if kind == SHEET_KIND:
+        heights = _sheet_points(values)[:, 2]
+        return (float(heights.min()), float(heights.max()))
     if kind in UNION_KINDS + ('intersection',):
         inputs = values['inputs'] if kind != 'array' else [values['inputs'][0], values['inputs'][-1]]
         extents = [z_extent(item, resolved) for item in inputs]
@@ -1887,7 +2046,7 @@ def _line_intervals(shape, axis, position) -> list:
     values = shape.values
     kind = shape.kind
     along_x = axis == 'y'
-    if kind in ('rectangle', 'box'):
+    if kind in _BOX_LIKE_KINDS:
         u0, across_0 = _along_across(axis, values['x0'], values['y0'])
         u1, across_1 = _along_across(axis, values['x1'], values['y1'])
         return [(u0, u1)] if across_0 <= position < across_1 else []
@@ -1944,6 +2103,8 @@ def vertical_section(name, resolved, cut, size_z, tolerance=0.0, n_segments=128)
     kind = shape.kind
     if GEOMETRY_KINDS[kind].composite:
         return []
+    if kind == SHEET_KIND:
+        return _sheet_vertical_section(values, axis, position)
     if kind == 'point':
         u, across = _along_across(axis, values['x'], values['y'])
         return [np.array([[u, point_z(values, size_z)]])] if abs(across - position) <= tolerance else []
@@ -2034,18 +2195,84 @@ _AXIS_INDEX = {'x': 0, 'y': 1, 'z': 2}
 
 
 def surface_faces(name, resolved, size, n_segments=48) -> tuple:
-    """(faces, edges) of a primitive 3D domain object clipped to the physical box size = (size_x, size_y, size_z) [m]:
-    faces = float64 (N, 3) planar polygons [m], edges = float64 (M, 3) polylines of cap rims and polygon corners."""
+    """(faces, edges) of a primitive 3D domain object or a sheet clipped to the physical box size = (size_x, size_y,
+    size_z) [m]: faces = float64 (N, 3) planar polygons [m], edges = float64 (M, 3) polylines of cap rims and polygon
+    corners (a CAD solid: its bounding box; a sheet: its polygon and outline)."""
     shape = _shape(name, resolved)
     size = tuple(float(length) for length in size)
     if shape.kind == 'sphere':
         faces, edges = _sphere_faces(shape.values, n_segments), []
-    elif shape.kind in PRISM_KINDS + ('box', 'cylinder_z'):
+    elif shape.kind == SHEET_KIND:
+        corners = _sheet_points(shape.values)
+        faces, edges = [corners], [np.vstack([corners, corners[:1]])]
+    elif shape.kind in PRISM_KINDS + ('box', 'cylinder_z', CAD_KIND):
         faces, edges = _prism_faces(shape, size, n_segments)
     else:
         raise ValueError(f'surface_faces: {shape.kind!r} is not a primitive domain object')
     clipped_faces = [face for face in (_clip_polygon(face, size) for face in faces) if face is not None]
     return clipped_faces, [piece for polyline in edges for piece in _clip_polyline(polyline, size)]
+
+
+# ---- sheets (entity kind 'sheet': zero-thickness planes; drawing only, the mesher embeds them) ----
+def sheet_plane(values) -> tuple:
+    """(normal axis index 0 / 1 / 2, (first, second) in-plane model axis indices) of a resolved sheet's values (the
+    prism extrusion-axis convention, plane_axes)."""
+    normal = values['normal']
+    return _AXIS_INDEX[normal], tuple(_AXIS_INDEX[axis] for axis in _PLANE_AXES[normal])
+
+
+def _sheet_points(values) -> np.ndarray:
+    """Float64 (n, 3) model coordinates [m] of a resolved sheet's polygon vertices."""
+    normal, (first, second) = sheet_plane(values)
+    polygon = np.asarray(values['polygon'], dtype=np.float64)
+    points = np.empty((len(polygon), 3), dtype=np.float64)
+    points[:, first], points[:, second], points[:, normal] = polygon[:, 0], polygon[:, 1], values['position']
+    return points
+
+
+def _sheet_crossings(values, level) -> list:
+    """[(u_lo, u_hi)] where the line second axis = level crosses a sheet's polygon (first in-plane axis)."""
+    plane = ResolvedShape('sheet', 'polygon', {'points': [tuple(point) for point in values['polygon']]})
+    return _crossing_intervals(plane, 'y', level)
+
+
+def _sheet_outline(values, z) -> list:
+    """outline of a sheet: z None (the footprint): its polygon (z-normal) or the segment it covers in the x-y plane (x /
+    y normal); at height z the polygon of a z-normal sheet in that plane (relative _SHEET_PLANE_RTOL), the segments
+    where an x / y-normal sheet crosses z."""
+    normal, position = values['normal'], values['position']
+    if normal == 'z':
+        if z is not None and abs(float(z) - position) > _SHEET_PLANE_RTOL * max(abs(float(z)), abs(position)):
+            return []
+        corners = _sheet_points(values)[:, :2]
+        return [np.vstack([corners, corners[:1]])]
+    if z is None:
+        polygon = np.asarray(values['polygon'], dtype=np.float64)
+        intervals = [(float(polygon[:, 0].min()), float(polygon[:, 0].max()))]
+    else:
+        intervals = _sheet_crossings(values, float(z))
+    if normal == 'x':
+        return [np.array([[position, lo], [position, hi]], dtype=np.float64) for lo, hi in intervals]
+    return [np.array([[lo, position], [hi, position]], dtype=np.float64) for lo, hi in intervals]
+
+
+def _sheet_vertical_section(values, cut_axis, cut_position) -> list:
+    """vertical_section of a sheet on the cut (axis, position) (u as in _check_cut): its polygon when it lies in the
+    cut plane, else the segments where the cut plane crosses it ([] when it misses)."""
+    normal, position = values['normal'], values['position']
+    if normal == 'z':   # horizontal: the crossing intervals of the cut line at its height
+        polygon = ResolvedShape('sheet', 'polygon', {'points': [tuple(point) for point in values['polygon']]})
+        return [np.array([[lo, position], [hi, position]], dtype=np.float64)
+                for lo, hi in _crossing_intervals(polygon, cut_axis, cut_position)]
+    if normal == cut_axis:   # in the cut plane: (first axis, z) is (u, z)
+        if position != cut_position:
+            return []
+        polygon = np.asarray(values['polygon'], dtype=np.float64)
+        return [np.vstack([polygon, polygon[:1]])]
+    # vertical, across the cut: the cut crosses its horizontal in-plane axis at cut_position, z intervals there
+    rotated = ResolvedShape('sheet', 'polygon', {'points': [(v, u) for u, v in values['polygon']]})
+    return [np.array([[position, lo], [position, hi]], dtype=np.float64)
+            for lo, hi in _crossing_intervals(rotated, 'y', cut_position)]
 
 
 def _prism_faces(shape, size, n_segments) -> tuple:
@@ -2060,7 +2287,7 @@ def _prism_faces(shape, size, n_segments) -> tuple:
     end = size[along] if values.get('z1') is None else min(values['z1'], size[along])
     if not start < end:
         return [], []
-    plane_kind = {'box': 'rectangle', 'cylinder_z': 'circle'}.get(shape.kind, shape.kind)
+    plane_kind = {'box': 'rectangle', 'cylinder_z': 'circle', CAD_KIND: 'rectangle'}.get(shape.kind, shape.kind)
     plane = ResolvedShape(shape.name, plane_kind, values)
     tan_angle = _taper_tan(values)
     if plane_kind == 'rectangle' and not tan_angle:   # clamped to the domain: closed caps where it leaves the box

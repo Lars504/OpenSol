@@ -37,12 +37,15 @@ def save_model(spec, path, atomic=True):
 
 
 def load_model(path):
-    """ModelSpec from a JSON model file; ValueError naming the file for invalid JSON or an invalid model."""
+    """ModelSpec from a JSON model file (source_folder = the file's folder: relative cad_solid files start there);
+    ValueError naming the file for invalid JSON or an invalid model."""
     path = Path(path)
     try:
-        return ModelSpec.from_dict(json.loads(path.read_text(encoding='utf-8-sig')))
+        spec = ModelSpec.from_dict(json.loads(path.read_text(encoding='utf-8-sig')))
     except ValueError as exc:   # JSONDecodeError and UnicodeDecodeError are ValueErrors; OSError propagates
         raise ValueError(f'{path}: {exc}') from exc
+    spec.source_folder = str(path.resolve().parent)
+    return spec
 
 
 def export_field(field_data, path):

@@ -1727,8 +1727,9 @@ def _spec_notes():
             'object (the window edge is no perimeter). Point and line entities: point and line objects.',
             '3D models (DomainSpec.size_z set) add the outer faces z_lo and z_hi; the 2D domain kinds become prisms '
             'over z0 / z1 (null = full height), points and lines sit at their z (null = mid-height), and box, '
-            'cylinder_z and sphere are 3D-only. Fields are cut planes (the mid-height z cut unless an x / y / z '
-            'plane is chosen).',
+            'cylinder_z, sphere, cad_solid and sheet are 3D-only (cad_solid and sheet: gmsh tetrahedron meshes only; '
+            'a sheet is no domain object and no selection entity). Fields are cut planes (the mid-height z cut unless '
+            'an x / y / z plane is chosen).',
             'Inputs of a composite (union, intersection, difference, array) cannot be selected on their own.',
         ],
         'Values': [

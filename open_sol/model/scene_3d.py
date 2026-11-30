@@ -1,11 +1,12 @@
 """3D preview scene of a 3D model (view_3d C; numpy only, GUI-thread safe): surface faces of every domain object in
-its material's paint order, point / line glyphs and highlights; drawn by viz.scene_figure (no model import there).
+its material's paint order and of the sheets, point / line glyphs and highlights; drawn by viz.scene_figure (no model
+import there).
 Also the object outlines on one plane (a 2D model's drawing plane or a 3D cut) for the field web page."""
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from .geometry import (GEOMETRY_KINDS, UNION_KINDS, composite_inputs, consumed_objects, domain_size, domain_size_z,
+from .geometry import (GEOMETRY_KINDS, SHEET_KIND, UNION_KINDS, composite_inputs, consumed_objects, domain_size, domain_size_z,
                        expand_entities, is_array_copy, material_paint_order, material_selections, outline, point_z,
                        resolve_geometry, surface_faces, vertical_section)
 from .schema import known_physics
@@ -78,6 +79,11 @@ def build_scene(spec, parameters, registry=None, highlight=(), n_segments=None) 
         if faces or edges:
             scene.solids.append(SceneSolid(top, faces, edges, owners.get(top), solid,
                                            top in highlighted or leaf in highlighted))
+    for name, shape in shapes.items():   # zero-thickness sheets: a flat face and its outline, no material
+        if shape.kind == SHEET_KIND:
+            faces, edges = surface_faces(name, shapes, scene.size, n_segments)
+            if faces or edges:
+                scene.solids.append(SceneSolid(name, faces, edges, None, True, name in highlighted))
     categories = _glyph_categories(spec, registry) if registry is not None else {}
     for name, shape in shapes.items():
         entity_kind = GEOMETRY_KINDS[shape.kind].entity_kind
@@ -129,7 +135,8 @@ def plane_outlines(spec, parameters, plane=None, n_segments=128) -> tuple:
     problems = [f'{name}: {message}' for name, message in errors.items()]
     owners, _ = _material_owners(spec)
     outlines = []
-    for top, leaf, solid in _domain_leaves(spec, shapes):
+    sheets = [(name, name, True) for name, shape in shapes.items() if shape.kind == SHEET_KIND and plane is not None]
+    for top, leaf, solid in _domain_leaves(spec, shapes) + sheets:
         try:
             polylines = _plane_polylines(leaf, shapes, plane, size_z, n_segments)
         except (ValueError, KeyError, TypeError, ArithmeticError) as exc:

@@ -21,8 +21,8 @@ from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_N
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, holds_azimuthal_order,
                                  is_axisymmetric, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
-from .geometry import (DOMAIN_COORDINATES, GEOMETRY_KINDS, array_overlap, boundary_entities, bounding_box,
-                       box_window, composite_inputs,
+from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, SHEET_KIND, array_overlap, boundary_entities,
+                       bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, material_paint_order, paint_material_index, point_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
@@ -361,6 +361,8 @@ class _Validator:
                 self.error(path, self.vctx.geometry_errors[obj.name])
             if kind is not None and isinstance(obj.params, dict):
                 self._check_object_dimensions(path, obj, kind)
+            if kind is not None and kind.name in (CAD_KIND, SHEET_KIND):
+                self._check_gmsh_only_object(path, kind)
             shape = self.vctx.shapes.get(obj.name)
             if shape is not None and shape.kind == 'array' and name_counts[obj.name] == 1:
                 overlap = array_overlap(obj.name, self.vctx.shapes)
@@ -388,11 +390,25 @@ class _Validator:
                                  f"clear {'it' if len(set_z) == 1 else 'them'} or set the domain size_z")
             return
         size_z = self.vctx.size_z
-        height, message = (self._scalar(obj.params['z']) if obj.params.get('z') is not None else (None, None))
+        height, message = (self._scalar(obj.params['z'])
+                           if obj.params.get('z') is not None and kind.entity_kind in ('point', 'line')
+                           else (None, None))
         if size_z is not None and message is None and height is not None:
             tolerance = 1e-9 * size_z
             if not -tolerance <= height <= size_z + tolerance:
                 self.error(path, f'z = {height:g} m lies outside the domain height 0 .. {size_z:g} m')
+
+    def _check_gmsh_only_object(self, path, kind):
+        """cad_solid / sheet objects: every used mesh must be 'tetrahedra' with mesher 'gmsh' and no sweep_axis (the
+        tensor, builtin and swept meshers do not conform to them; tetrahedral_meshing.tetrahedralize refuses the
+        same)."""
+        unfit = [mesh.name for mesh in self.spec.used_meshes()
+                 if not (mesh.kind == TETRAHEDRON_MESH and mesh.mesher == 'gmsh' and mesh.sweep_axis != 'z')]
+        if unfit:
+            meshes = ', '.join(repr(name) for name in unfit)
+            self.error(path, f"a {kind.name} needs tetrahedron meshes made by gmsh: every mesh a physics uses must "
+                             f"have kind 'tetrahedra', mesher 'gmsh' and sweep_axis 'none' (gmsh fragments the volumes "
+                             f'with it), not so: {meshes}')
 
     def check_selections(self):
         for selection in self.spec.selections:
@@ -1264,13 +1280,29 @@ class _Validator:
         if builtin and mesh_spec.size_points:
             self.error(path, "size_points need mesher 'gmsh' (builtin tetrahedra are graded along whole axes by "
                              'refinements, face_sizes and the per-axis options); remove them or use mesher gmsh')
+        if mesh_spec.mesher == 'gmsh' and not swept:
+            self._check_unconformed_primitives(path)
         if not self._check_gmsh_found(path, mesh_spec, ' (bricks split into tetrahedra)') and builtin:
             self.info(path, "mesher 'builtin': rectilinear bricks split into 6 tetrahedra each (no slivers at any "
                             'aspect ratio), graded like a tensor mesh along whole axes (refinements with per-axis '
                             'sizes, face_sizes, per-axis options; then flat object faces are element faces, else '
                             'equal cubes); curved objects are tagged per element (a staircase; h_min unused); mesher '
-                            "'gmsh' follows spheres and cylinders")
-        self._model_wide_flags_info(path, TETRAHEDRON_MESH, 'gmsh elements follow spheres, boxes and cylinders')
+                            "'gmsh' follows curved and slanted walls, sheets and CAD solids")
+        self._model_wide_flags_info(path, TETRAHEDRON_MESH, 'gmsh elements follow the object surfaces')
+
+    def _check_unconformed_primitives(self, path):
+        """Warning naming the domain primitives a gmsh tetrahedron mesh gets no solid of (tagged per element centroid:
+        a staircase; tetrahedral_meshing._solids)."""
+        from .tetrahedral_meshing import primitives_without_solids
+        shapes = self.vctx.shapes
+        missing = sorted({primitive for name in interface_entities(self.spec) if name in shapes
+                          for primitive in primitives_without_solids(name, shapes)
+                          if shapes[primitive].kind != CAD_KIND and not is_array_copy(primitive)})
+        if missing:
+            self.warning(path, f"mesher 'gmsh' gets no solid of {', '.join(repr(name) for name in missing)} "
+                               '(self-crossing polygons; rounded rectangles whose taper closes the corner radius '
+                               'before the far end): their elements are tagged per element centroid (a staircase of '
+                               'element size); refine them, or draw a simple polygon / a smaller taper')
 
     def _check_element_mesh_space(self, path, kind, dimensions):
         """Error unless the model is a dimensions-D Cartesian one (kind 'triangles' 2D / 'tetrahedra' 3D), naming the
@@ -1443,11 +1475,13 @@ class _Validator:
         from .tetrahedral_meshing import primitives_without_solids
         missing = primitives_without_solids(refinement.object, self.vctx.shapes, edges=place == 'edges')
         if missing:
-            kinds = 'spheres have no edges; ' if place == 'edges' else ''
+            kinds = ('spheres and prism lofts (polygons, ellipses, tapers) have no sized edges; ' if place == 'edges'
+                     else '')
             self.warning(path, f"{label}: where '{place}': gmsh sizes nothing along "
-                               f"{', '.join(repr(name) for name in missing)} ({kinds}ellipses, polygons, x / y "
-                               'circles and tapered prisms get no gmsh solid and are tagged per element); refine '
-                               "them with where 'inside' or face_sizes")
+                               f"{', '.join(repr(name) for name in missing)} ({kinds}self-crossing polygons and "
+                               'rounded rectangles whose taper closes the corners get no gmsh solid and are tagged per '
+                               "element; CAD solids are imported, not sized); refine them with where 'inside' or "
+                               'face_sizes')
 
     def _check_face_size(self, path, index, face_size):
         """One MeshFaceSizeSpec of a tetrahedron mesh: an outer face (face '') or a domain object (face '' or one of

@@ -1,7 +1,7 @@
 """Tetrahedron mesh data: the frozen TetrahedronMesh with ascending element nodes, unique
-edges / faces and their element maps, outer-face and object-interface tags, region tags and quality; window / interface
-face selections; periodic node partners; the structured box mesh (Kuhn split of a tensor grid, conforming and
-gmsh-free: the CPU self-tests).
+edges / faces and their element maps, outer-face, object-interface and sheet tags, region tags and quality; window /
+interface face selections; periodic node partners; the structured box mesh (Kuhn split of a tensor grid, conforming
+and gmsh-free: the CPU self-tests).
 Host numpy; coordinates in m."""
 import hashlib
 import itertools
@@ -52,6 +52,12 @@ class TetrahedronMesh:
     # domain object name -> int32 sorted interface faces (membership changes across them, outer boundary faces of
     # member elements included; model.tetrahedral_meshing); None: no objects tagged
     object_faces: dict | None = None
+    # sheet label -> fem.sheets3d.SheetFaces (kind, faces, (n, 3) node ids, area) of the zero-thickness sheets the
+    # mesher embedded (interior or boundary faces the mesh conforms to; gmsh only); None: no sheets
+    sheets: dict | None = None
+    # bool (n_elements, n_cad_volumes): element inside imported CAD volume k (fem.gmsh3d CadImport volumes in import
+    # order, every import's volumes in file order; majority per gmsh fragment); None: no CAD import
+    cad_volumes: np.ndarray | None = None
 
     @property
     def n_points(self) -> int:
