@@ -8,7 +8,7 @@ from ...core.constants import C0
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks
 
-_CAVITY_CELLS = 4                  # Kuhn cells per side of the cube mapped to the ball
+_CAVITY_CELLS = 4                  # octant-split Kuhn cells per side of the cube mapped to the ball
 _CAVITY_RADIUS = 1e-6              # PMC sphere [m]
 _CAVITY_ROOT = 2.743707            # first root of (x j_1(x))' = 0: TM_1 of a PMC sphere (TE_1 of the PEC dual)
 _CAVITY_GAIN = 3.0                 # straight / curved resonance error (degree 2; estimate)
@@ -50,11 +50,11 @@ CURVED_FEM_3D_CASES = (
     SelfTestCase(
         name='em3d_fem_curved_sphere_cavity',
         label='em3d FEM: PMC sphere resonance, straight vs curved geometry',
-        description='CPU: a 4-cell Kuhn cube mapped onto a 1 um ball (every boundary face natural: a PMC sphere) '
-                    'through FEMPhysics3D (quadratic Nedelec, host SuperLU) with straight and with curved geometry '
-                    '(fem.curved3d.curved_mesh): the lowest TM_1 resonance k = 2.7437 / a within 1e-2 curved and 3 x '
-                    'closer than straight. Tolerances are estimates, not yet run. error = number of failed '
-                    'sub-checks, tolerance 0.',
+        description='CPU: a 4-cell octant-split Kuhn cube mapped onto a 1 um ball (every boundary face natural: a '
+                    'PMC sphere) through FEMPhysics3D (quadratic Nedelec, host SuperLU) with straight and with curved '
+                    'geometry (fem.curved3d.curved_mesh): the lowest TM_1 resonance k = 2.7437 / a within 1e-2 curved '
+                    'and 3 x closer than straight (measured 3.9e-4, 61 x). error = number of failed sub-checks, '
+                    'tolerance 0.',
         specs=lambda: {},
         check=_check_cavity,
         max_wall_time=300.0),

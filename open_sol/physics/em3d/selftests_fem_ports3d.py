@@ -300,8 +300,8 @@ def _check_tracking(_):
     port.prepare(fem, _omega(k0 * _TRACK_STEP))
     for index, (old, new) in enumerate(zip(previous, port.modes)):
         overlap = np.sum(np.einsum('kqc,kqc->kq', new.field, np.conj(old.field)) * port._weights)
-        norm = math.sqrt(np.sum(np.abs(new.field) ** 2 * port._weights) * np.sum(np.abs(old.field) ** 2
-                                                                                 * port._weights))
+        norm = math.sqrt(np.sum(np.sum(np.abs(new.field) ** 2, axis=-1) * port._weights)
+                         * np.sum(np.sum(np.abs(old.field) ** 2, axis=-1) * port._weights))
         add(f'continuity_mode_{index + 1}', abs(overlap / norm - 1.0), 2e-2)
     add('no_warnings', float(len(port.warnings)), 0.0)
     square = _guide_mesh(cells=(2, 4, 4), length=0.25 * _LENGTH, b=_A)

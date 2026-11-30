@@ -10,7 +10,7 @@ from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, max_relative_error
 
 _EQUIVALENCE_RTOL = 1e-12          # curved path with chord midpoints vs the affine path
-_BALL_CELLS = (4, 8)               # Kuhn cells per side of the cube mapped to the ball
+_BALL_CELLS = (4, 8)               # octant-split Kuhn cells per side of the cube mapped to the ball
 _BALL_RADIUS = 1.0
 _STRAIGHT_ORDER = 1.8              # observed volume convergence orders (asymptotic 2 / >= 3; estimates)
 _CURVED_ORDER = 2.8
@@ -26,15 +26,35 @@ def _box_mesh():
 
 
 def ball_mesh(cells, radius=_BALL_RADIUS):
-    """Kuhn cube [-1, 1]^3 with its nodes mapped p -> p |p|_inf / |p|_2 (cube surface onto the sphere), scaled to
-    radius; straight (no edge midpoints)."""
-    from .mesh3d import build_tetrahedron_mesh, structured_box_mesh
-    edges = np.linspace(-1.0, 1.0, cells + 1)
-    cube = structured_box_mesh(edges, edges, edges)
-    points = cube.points.copy()
+    """Kuhn cube [-1, 1]^3 (cells even) split per octant along the cell diagonal from the corner nearest the centre
+    (mirror-conforming on the mid planes), nodes mapped p -> p |p|_inf / |p|_2 (cube surface onto the sphere), scaled
+    to radius; straight (no edge midpoints). Every element keeps its inner corner off the surface: the plain Kuhn split
+    leaves flat elements with all four nodes on the sphere along the cube edges, which no P2 surface map can keep
+    valid (its two curved boundary faces bulge into each other)."""
+    from .mesh3d import _KUHN_PATHS, build_tetrahedron_mesh
+    if cells < 2 or cells % 2:
+        raise ValueError(f'ball_mesh needs an even number of cells per side, got {cells}')
+    size = cells + 1
+    axis = np.linspace(-1.0, 1.0, size)
+    points = np.stack(np.meshgrid(axis, axis, axis, indexing='ij'), axis=-1).reshape(-1, 3)
+    index = np.stack(np.meshgrid(*(np.arange(cells),) * 3, indexing='ij'), axis=-1).reshape(-1, 3)
+    mirrored = index < cells // 2                       # (c, 3): this axis's diagonal runs from the high side
+
+    def node(offset):
+        corner = index + np.where(mirrored, 1 - np.asarray(offset), np.asarray(offset))
+        return (corner[:, 0] * size + corner[:, 1]) * size + corner[:, 2]
+
+    tets = []
+    for path in _KUHN_PATHS:
+        offset = [0, 0, 0]
+        nodes = [node(offset)]
+        for step in path:
+            offset[step] = 1
+            nodes.append(node(offset))
+        tets.append(np.stack(nodes, axis=1))
     norm = np.linalg.norm(points, axis=1)
     scale = np.where(norm > 0.0, np.abs(points).max(axis=1) / np.where(norm > 0.0, norm, 1.0), 0.0)
-    return build_tetrahedron_mesh(radius * points * scale[:, None], cube.tets)
+    return build_tetrahedron_mesh(radius * points * scale[:, None], np.concatenate(tets))
 
 
 def sphere_surface(radius=_BALL_RADIUS):
@@ -144,10 +164,10 @@ CURVED_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='fem_curved3d_ball_volume',
         label='FEM tetrahedra: ball volume, straight vs curved geometry',
-        description='CPU: Kuhn cubes of 4 and 8 cells per side mapped onto the unit ball (curved_mesh snaps the '
-                    'boundary edge midpoints onto the sphere): straight volume error order >= 1.8, curved (P2 map, '
-                    'degree-6 rule) order >= 2.8 and 20 x smaller on the finer ball. Tolerances are estimates, not '
-                    'yet run. error = number of failed sub-checks, tolerance 0.',
+        description='CPU: octant-split Kuhn cubes of 4 and 8 cells per side mapped onto the unit ball (curved_mesh '
+                    'snaps the boundary edge midpoints onto the sphere): straight volume error order >= 1.8, curved '
+                    '(P2 map, degree-6 rule) order >= 2.8 and 20 x smaller on the finer ball (measured 1.93, 3.89, '
+                    '457). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_ball_volume,
         max_wall_time=60.0),

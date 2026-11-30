@@ -166,14 +166,16 @@ def _check_terms(_):
             add(f'load_{name}_p{degree}', max(abs(float(field @ load) / exact_load - 1.0),
                                               abs(float(field @ given) / exact_load - 1.0)), _INTEGRAL_RTOL)
             exact_cross = float(np.sum(faces.areas * (np.cross(normals, _CONSTANT_E) @ _CONSTANT_G)))
+            # absolute error over sum A |E| |g|: on the closed surface sum A n = 0, so the cross integral is 0 there
+            cross_scale = float(np.sum(faces.areas)) * float(np.linalg.norm(_CONSTANT_E) * np.linalg.norm(_CONSTANT_G))
             cross = assemble_tangential_load(faces, dofs, lambda p, f: np.broadcast_to(_CONSTANT_G, p.shape),
                                              kind='cross')
-            add(f'cross_load_{name}_p{degree}', abs(float(field @ cross) / exact_cross - 1.0), _INTEGRAL_RTOL)
+            add(f'cross_load_{name}_p{degree}', abs(float(field @ cross) - exact_cross) / cross_scale, _INTEGRAL_RTOL)
             overlap = face_overlap(faces, dofs, field, lambda p, f: np.broadcast_to(_CONSTANT_G, p.shape))
             cross_overlap = face_overlap(faces, dofs, field, lambda p, f: np.broadcast_to(_CONSTANT_G, p.shape),
                                          kind='cross')
             add(f'overlap_{name}_p{degree}', max(abs(overlap.real / exact_load - 1.0) + abs(overlap.imag),
-                                                 abs(cross_overlap.real / exact_cross - 1.0)), _INTEGRAL_RTOL)
+                                                 abs(cross_overlap - exact_cross) / cross_scale), _INTEGRAL_RTOL)
             traces = trace_values(faces, dofs, field)
             add(f'constant_trace_{name}_p{degree}',
                 max_relative_error(traces, np.broadcast_to(tangential[:, None, :], traces.shape)), _TRACE_RTOL)
@@ -250,7 +252,8 @@ NEDELEC_FACES_3D_SELFTEST_CASES = (
                     'field (Whitney dofs, degree 2 from them) gives int kappa |E_t|^2 dS with a complex kappa on the '
                     'box surface and the z_hi side, equal for a number, per-face values and a callable, a symmetric '
                     'matrix; its load int E_t . g, cross load int (n x E) . g (callable and sampled g) and overlaps '
-                    'match the exact integrals, its traces the tangential part (1e-12); traces of a random field '
+                    'match the exact integrals (cross terms as absolute errors over sum A |E| |g|: zero on the '
+                    'closed surface), its traces the tangential part (1e-12); traces of a random field '
                     'equal the volume basis evaluated in the owner element, for both owners of an interior plane and '
                     'on the box surface (1e-12: face functions and orientation). Tolerances are first estimates, '
                     'not yet run. error = number of failed sub-checks, tolerance 0.',

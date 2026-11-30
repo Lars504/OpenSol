@@ -236,10 +236,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 
 ## Curved tetrahedra (`curved3d.py`; P2 isoparametric geometry of the Nedelec path)
 - A mesh is curved when `TetrahedronMesh.edge_midpoints` is set and some midpoint leaves its chord
-  (`curved_edges` / `curved_elements`, CHORD_RTOL); `curved_mesh` snaps only edges whose two nodes lie on one analytic
-  surface (spheres, cylinder mantles of the gmsh Solids) and returns the mesh itself when nothing moves, so straight
-  meshes keep `edge_midpoints` None and every fast path. A copy that changes nodes or edges must drop or rebuild the
-  midpoints (build_tetrahedron_mesh does not carry them; `replace` does: never `replace` points on a curved mesh).
+  (`curved_edges` / `curved_elements`, CHORD_RTOL); `curved_mesh` snaps only edges of `surface_faces` (outer boundary
+  or region / mesher-volume interface) whose three nodes lie on one analytic surface (spheres, cylinder mantles of the
+  gmsh Solids): an interior chord between surface nodes stays straight (bending it folds its elements), and returns
+  the mesh itself when nothing moves, so straight meshes keep `edge_midpoints` None and every fast path. A copy that
+  changes nodes or edges must drop or rebuild the midpoints (build_tetrahedron_mesh does not carry them; `replace`
+  does: never `replace` points on a curved mesh).
   The digest includes the midpoints.
 - Who honours it: `assembly3d.nedelec_blocks_3d` (split once per call, curved part point by point at the degree +
   CURVED_EXTRA_DEGREE; `curved_nedelec_blocks` is the curved path, equal to the affine one on chord midpoints),
@@ -250,7 +252,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `mesh.edge_midpoints is not None` once per call (never per element) and use curved3d's maps.
 - Port faces must be flat (`port_face_mesh` refuses curved rows: the 2D mode mesh is straight, so a curved edge on a
   port plane, e.g. a coax rim, breaks the exact dof map; open). Validity: `check_curved_elements` refuses folding
-  elements at build.
+  elements at build. An element with all four nodes on one surface (two curved faces bulging into each other) cannot
+  stay valid: the plain Kuhn split of a cube mapped to a ball has them along the cube edges (selftests_curved3d
+  `ball_mesh` splits per octant from the inner corner instead); gmsh meshes rarely do.
 
 ## Scalar diffusion on tetrahedra (`diffusion3d.py`)
 - FEMDiffusionSystem3D / FEMDiffusionPhysicsBase3D mirror the 2D classes through `diffusion.FEMDiffusionSystemCommon`

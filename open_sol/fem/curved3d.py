@@ -3,15 +3,17 @@ mid-edge geometry nodes snapped onto them (TetrahedronMesh.edge_midpoints) with 
 with per-point Jacobians, its Newton inverse, and the P2 face map (points, area elements, normals). Host numpy."""
 # Geometry: an element maps the reference tetrahedron by the P2 Lagrange basis of elements3d (corners, then the
 # midpoints of LOCAL_EDGES) on its 4 corner nodes and the 6 mesh.edge_midpoints of its edges; x(xi), J = dx / dxi per
-# point. An edge whose two end nodes lie on one analytic surface (within SURFACE_RTOL of its radius) takes the chord
-# midpoint projected onto that surface; every other edge keeps its chord midpoint, so its elements stay affine
-# (TetrahedronMesh.curved_elements: the assemblers' straight fast path). Nedelec functions on a curved element map
-# covariantly per point (W = J^-T W_ref, curl W = J curl_ref W / det J; fem.assembly3d, sampling3d, nedelec_faces3d).
-# gmsh puts surface nodes on the CAD surface, so its sphere and cylinder nodes pass the surface test; the mid-edge
-# nodes come from the exact surface here instead of gmsh's own second-order meshes (exact for the analytic primitives,
-# no change of gmsh's output or cache). Prism lofts (arcs of tapered shapes) and CAD surfaces stay faceted (open).
-# Validity: det J at the corners and the rule points of tetrahedron_rule(CHECK_DEGREE) of every curved element keeps
-# the affine sign and at least MIN_JACOBIAN_RATIO of the affine |det J| (else ValueError: refine near the surface).
+# point. An edge of a boundary / interface face (surface_faces) whose three nodes lie on one analytic surface (within
+# SURFACE_RTOL of its radius) takes the chord midpoint projected onto that surface (interior chords between surface
+# nodes stay straight: bending them folds elements); every other edge keeps its chord midpoint, so its elements stay
+# affine (TetrahedronMesh.curved_elements: the assemblers' straight fast path). Nedelec functions on a curved element
+# map covariantly per point (W = J^-T W_ref, curl W = J curl_ref W / det J; fem.assembly3d, sampling3d,
+# nedelec_faces3d).
+# gmsh puts surface nodes on the CAD surface, so its sphere and cylinder nodes pass the surface test; the mid-edge nodes
+# come from the exact surface here instead of gmsh's own second-order meshes (exact for the analytic primitives, no
+# change of gmsh's output or cache). Prism lofts (arcs of tapered shapes) and CAD surfaces stay faceted (open).
+# Validity: det J at the corners and the rule points of tetrahedron_rule(CHECK_DEGREE) of every curved element keeps the
+# affine sign and at least MIN_JACOBIAN_RATIO of the affine |det J| (else ValueError: refine near the surface).
 import hashlib
 from dataclasses import dataclass, replace
 
@@ -80,15 +82,36 @@ def solid_surfaces(solids) -> tuple:
     return tuple(surfaces)
 
 
+def surface_faces(mesh) -> np.ndarray:
+    """Bool per mesh face: it can lie on a geometry surface, i.e. the outer boundary or an interface (the two elements
+    differ in region or mesher volume). Faces inside one volume are excluded: a face (or edge) whose nodes all lie on a
+    sphere can still cut through it (a chord), and bending it would fold its elements."""
+    pairs = mesh.face_elements.astype(np.int64)
+    inner = pairs[:, 1] >= 0
+    first, second = pairs[:, 0], np.maximum(pairs[:, 1], 0)
+    separates = mesh.region[first] != mesh.region[second]
+    if mesh.entities is not None:
+        separates |= mesh.entities[first] != mesh.entities[second]
+    return ~inner | separates
+
+
 def curved_mesh(mesh, surfaces):
-    """Copy of a TetrahedronMesh with edge_midpoints: edges with both ends on one surface take the projected chord
-    midpoint (the first surface wins), the rest the chord midpoint; the mesh itself when nothing curves. Digest
-    updated; ValueError when a curved element fails the validity check (module header)."""
+    """Copy of a TetrahedronMesh with edge_midpoints: edges of the surface_faces whose three nodes lie on one surface
+    take the projected chord midpoint (the first surface wins), the rest the chord midpoint (interior chords stay
+    straight); the mesh itself when nothing curves. Digest updated; ValueError when a curved element fails the validity
+    check (module header)."""
+    from .dofs3d import _face_edges
     ends = mesh.points[mesh.edges]                       # (n_edges, 2, 3)
     midpoints = ends.mean(axis=1)
     moved = np.zeros(mesh.n_edges, dtype=bool)
+    candidates = np.flatnonzero(surface_faces(mesh))
+    corners = mesh.points[mesh.faces[candidates]]        # (k, 3, 3)
+    candidate_edges = _face_edges(mesh, candidates)      # (k, 3)
     for surface in surfaces:
-        on_both = surface.on_surface(ends[:, 0]) & surface.on_surface(ends[:, 1]) & ~moved
+        on_face = surface.on_surface(corners.reshape(-1, 3)).reshape(-1, 3).all(axis=1)
+        on_both = np.zeros(mesh.n_edges, dtype=bool)
+        on_both[candidate_edges[on_face].ravel()] = True
+        on_both &= ~moved
         if on_both.any():
             midpoints[on_both] = surface.project(midpoints[on_both])
             moved |= on_both
