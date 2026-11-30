@@ -13,6 +13,7 @@ from ...core.backend import to_host
 from ...core.constants import C0, FACE_LABELS, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      INT32_BYTES, MemoryEstimate, host_counted_lu_bytes, host_lu_bytes)
+from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_subspace_size, element_order, host_direct_back_end,
                                          linear_solver_cudss, resolved_back_end)
@@ -708,7 +709,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
          4 * columns * vector_bytes),
         ('system vectors (row scale, diagonals, dof indices)', 4 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
-    )
+    ) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
     reduced = _reduced_sweep_bytes(context, unknowns)
     if reduced is not None:   # solvers.reduced_basis on the host: kept columns, per wavelength A V, Q, R, vectors
         host_items += (('reduced wavelength sweep basis (complex128 columns)', reduced['basis']),
@@ -765,7 +766,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes),
         ('system vectors (equilibration, window flags, energies, solve vectors)', 6 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
-    )
+    ) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
     return MemoryEstimate.from_items((), host_items=host_items, transient_items=cudss_items + tuple(search_transient),
                                      external_items=external_items, external_extra=external_extra)
 
@@ -825,8 +826,9 @@ def _driven_time_estimate(settings_values, mesh, context):
     columns = float(_driven_columns(context))
     factor_scale = (CURL_CURL_LU_SCALE
                     * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT)
+    curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
     assembly = te.TimeItem('Nedelec driven assembly', 'assembly', points, 'exact',
-                           (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(200)),
+                           (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor), te.PythonCalls(200)),
                            counter=physics_counter(context, 'assemblies'))
     cudss = linear_solver_cudss(context.solvers)
     # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time

@@ -754,6 +754,7 @@ def _selftest_cases():
     from .selftests_fdfd3d import FDFD_3D_CASES
     from .selftests_fem3d import FEM_3D_CASES
     from .selftests_fem_driven3d import FEM_DRIVEN_3D_CASES
+    from .selftests_curved_fem3d import CURVED_FEM_3D_CASES
     from .selftests_fem_far_field3d import FEM_FAR_FIELD_3D_CASES
     from .selftests_fem_ports3d import FEM_PORT_3D_CASES
     from .selftests_materials import MATERIAL_CASES
@@ -763,7 +764,8 @@ def _selftest_cases():
     from .selftests_sources3d import SOURCE_CASES
     return (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES, *BLOCH_3D_CASES,
             *EM3D_BACKEND_SELFTEST_CASES, *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES,
-            *FEM_DRIVEN_3D_CASES, *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_FAR_FIELD_3D_CASES)
+            *FEM_DRIVEN_3D_CASES, *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
+            *CURVED_FEM_3D_CASES)
 
 
 def register(registry):
