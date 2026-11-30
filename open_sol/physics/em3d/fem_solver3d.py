@@ -19,8 +19,9 @@ from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ..em.materials import material_solution_state, restore_material_solution
 from .fem3d import FEMPhysics3D
-from .fem_driven3d import PointDipole3D, VolumeCurrent3D
+from .fem_driven3d import SOURCES_COLUMN, PointDipole3D, VolumeCurrent3D
 from .fem_driven_terms3d import DrivenMonitor3D
+from .fem_indicator3d import nedelec_error_indicator
 from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
 from .renderer_fem3d import FEMRenderer3D
 
@@ -239,6 +240,31 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
                 f"{info['back_end']} ({'symmetric' if info['symmetric'] else 'general'}): assembly "
                 f"{info['assembly_seconds']:.3g} s, factorisation {info['factor_seconds']:.3g} s, solves "
                 f"{info['solve_seconds']:.3g} s{host_bytes}")
+
+    # ---- mesh refinement (solver_hooks.ErrorIndicatorSolver) ----
+    def error_indicator(self):
+        """eta^2 per element (float64 (n_elements,)) of fem_indicator3d: every column of the last driven solve (its
+        frequency; volume currents in the sources column's residual), or the shown resonance; ValueError before
+        either."""
+        fem = self.fem
+        if self.selected_resonance is not None and fem.coefficients is not None:
+            fields, material_omega = [(fem.coefficients, fem.field_omega, None)], fem.omega
+        elif self.driven_shown and fem.driven is not None:
+            solve = fem.driven
+            currents = None
+            volume = [source for source in fem.sources if isinstance(source, VolumeCurrent3D)]
+            if volume:
+                currents = np.zeros((self.domain.n_elements, 3), dtype=np.complex128)
+                for source in volume:
+                    currents[source.elements] += source.current_density
+            fields = [(solve.solutions[:, column], solve.omega, currents if label == SOURCES_COLUMN else None)
+                      for column, label in enumerate(solve.labels)]
+            material_omega = solve.omega
+        else:
+            raise ValueError('em_fdfd_3d on tetrahedra: no solution to estimate the mesh error of (an eigenfrequency '
+                             'or frequency_domain study first)')
+        eps, inverse_mu, pec = fem.element_materials(material_omega)
+        return nedelec_error_indicator(fem.dofs, fields, eps, inverse_mu, pec, self.domain.mesh.window_elements())
 
     # ---- snapshot solutions (solver_hooks.SolutionStateSolver) ----
     def solution_state(self, materials=False):

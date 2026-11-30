@@ -545,6 +545,11 @@ class FEMPhysics3D:
         self.shown_column = int(column)
         self.selected_resonance = None
 
+    @property
+    def field_omega(self):
+        """omega [rad/s] of the shown field (complex for a resonance), None before one is shown."""
+        return self._field_omega
+
     def shown_state(self) -> dict:
         """Host copies of the shown field (snapshot solutions: fem_solver3d.solution_state)."""
         return {'coefficients': None if self.coefficients is None else self.coefficients.copy(),
