@@ -134,6 +134,25 @@ class ScatteringResult3D:
             raise ValueError(f'ScatteringResult3D: {len(self.impedances)} impedances for {n} labels')
 
 
+def reference_impedances(terms, term_results):
+    """(n,) complex128 reference impedances [ohm] of the S columns (excitation terms in order) from each term's
+    result(omega)['impedance'] ((n_excitations,) values: a wave port's power-voltage / power-current impedance, a lumped
+    port's Z0), None when an excitation term reports none or a non-finite one (ScatteringResult3D.impedances)."""
+    values = []
+    for term in terms:
+        count = int(term.n_excitations)
+        if count == 0:
+            continue
+        impedance = term_results.get(term.label, {}).get('impedance')
+        if impedance is None:
+            return None
+        impedance = np.asarray(impedance, dtype=np.complex128).reshape(-1)
+        if impedance.shape != (count,) or not np.all(np.isfinite(impedance)):
+            return None
+        values.append(impedance)
+    return np.concatenate(values) if values else None
+
+
 def scattering_arrays(results) -> tuple:
     """(frequencies (f,) float64 [Hz], s (f, n, n) complex128, labels) of a frequency-ordered sequence of
     ScatteringResult3D; ValueError when the labels differ between frequencies."""

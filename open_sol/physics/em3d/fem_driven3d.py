@@ -32,7 +32,7 @@ from ...core.constants import C0, MU0
 from ...fem.assembly import pattern_sum, scatter_local
 from ...fem.elements3d import nedelec_basis_3d, piola_vectors_3d, tetrahedron_geometry
 from ...fem.quadrature3d import tetrahedron_rule
-from .fem_driven_terms3d import DrivenBoundaryTerm3D, ScatteringResult3D
+from .fem_driven_terms3d import DrivenBoundaryTerm3D, ScatteringResult3D, reference_impedances
 
 SOURCES_COLUMN = 'sources'   # label of the summed volume-source column
 CURRENT_CHUNK_ELEMENTS = 65_536   # elements per vectorised quadrature chunk of VolumeCurrent3D (bounds (m, q, n, 3))
@@ -430,14 +430,16 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
                 s[row:row + count, j] = _amplitudes(term, omega, solutions[:, column],
                                                     driven_excitation if index == driven_term else None)
                 row += count
-        scattering = ScatteringResult3D(frequency=omega / (2.0 * math.pi), labels=tuple(excitation_labels), s=s)
+    term_results = {term.label: dict(term.result(omega)) for term in terms}
+    if excitation_labels:
+        scattering = ScatteringResult3D(frequency=omega / (2.0 * math.pi), labels=tuple(excitation_labels), s=s,
+                                        impedances=reference_impedances(terms, term_results))
     source_powers, outgoing = {}, None
     if sources:
         field = solutions[:, 0]
         source_powers = {label: 0.5 * float(np.real(field @ np.conj(moments)))
                          for label, moments in source_moments.items()}
         outgoing = {term.label: _amplitudes(term, omega, field, None) for term in terms if int(term.n_excitations)}
-    term_results = {term.label: dict(term.result(omega)) for term in terms}
     term_warnings = [f"{term.label}: {text}" for term in terms for text in term.take_warnings()]
     finished = time.perf_counter()
     info = {'unknowns': int(len(free)), 'columns': len(labels), 'symmetric': bool(symmetric),
