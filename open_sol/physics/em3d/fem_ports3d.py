@@ -21,9 +21,10 @@ power-wave renormalisation of an S matrix to reference impedances."""
 #   u_m,i = int W_i . (d x h_m) dS,   a_m + b_m = -u_m^T e / N_m,   N_m = -u_m^T t_m (t_m: the 3D trace of e_m),
 #   B = j omega mu0 sum_m u_m u_m^T / N_m,   f_j = -2 j omega mu0 a_j u_j,   b_m = -u_m^T e / N_m - a_m.
 # Only the modelled modes carry the condition: other tangential fields see the natural (PMC-like) condition, so place
-# ports where unmodelled modes have decayed (no absorbing tail term). B is dense on the port dofs (low rank n_modes,
-# stored as a dense block: MAX_PORT_DOFS bounds it); its pattern is fixed per mesh (cuDSS plan reuse across
-# frequencies).
+# ports where unmodelled modes have decayed (no absorbing tail term). B is dense on the port dofs but of rank n_modes:
+# it goes to the core as low_rank (U = [u_m] on the port dofs, D = diag(j omega mu0 / N_m)), which borders the system
+# with n_modes unknowns instead of storing the dense block, so the port size is bounded only by the face mesh (the
+# border's pattern is fixed per mesh: cuDSS plan reuse across frequencies).
 # Normalisation (|b|^2 = power): a propagating mode (|P| >= POWER_FLOOR x int |E||H|) is scaled to P = 1/2 Re int (e x
 # h*) . d dS = 1 W (conjugated: power waves; for a lossless mode e_t and h_t are then real, so N = 2 and S is
 # reciprocal), an evanescent one to |N| / 2 = 1 (its b is a field amplitude, carrying no real power). Phase: with an
@@ -58,7 +59,6 @@ from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven_terms3d import DrivenBoundaryTerm3D
 
 PORT_FACE_TYPE = 'pmc'        # boundary type a port face needs (natural: the port condition replaces it)
-MAX_PORT_DOFS = 5000          # dense port block entries = dofs^2 (complex128 CSR ~20 B each: 0.5 GB at the limit)
 POWER_FLOOR = 1e-6            # |P| below this share of 1/2 int |e_u h_v| + |e_v h_u| dS: evanescent normalisation
 PHASE_TIE_RTOL = 1e-6         # trace coefficients this close to the largest tie; the lowest dof index wins
 CONSISTENCY_RTOL = 1e-8       # N from the 2D fields vs -u^T t from the 3D trace (the dof map and quadrature agree)
@@ -244,8 +244,9 @@ class WavePort3D(DrivenBoundaryTerm3D):
         self._line_points = None    # (points (p, 2), dl vectors (p, 2), fem.sampling Location) of the line / loop
         self._tracked = None        # (layout, [PortMode], [FEMMode]) of the last solve: tracking, ARPACK start vector
         self._weights = None        # (k, q) rule weights x areas of the port face (overlaps)
-        self._state = None          # (omega, [PortMode], B CSR) of the last prepare
+        self._state = None          # (omega, [PortMode], (U CSC, D) low-rank B) of the last prepare
         self.warnings = []          # mode-tracking warnings (newest last, at most MAX_WARNINGS)
+        self._pending_warnings = []   # raised since the last take_warnings (the study log per frequency)
 
     @property
     def n_excitations(self) -> int:
@@ -268,10 +269,6 @@ class WavePort3D(DrivenBoundaryTerm3D):
                                  'shell there); a port face needs the mesh to end on it')
             port = port_face_mesh(mesh, self.axis, position, bounds=self.bounds)
         port_dofs = np.unique(face_local_dofs(port.face_set, fem.dofs))
-        if port_dofs.size > MAX_PORT_DOFS:
-            raise ValueError(f"wave port '{self.label}': {port_dofs.size:,} port unknowns exceed {MAX_PORT_DOFS:,} "
-                             f'(the port operator is dense on them: {port_dofs.size ** 2:,} entries); coarsen the mesh '
-                             'on the port face, use discretization linear or a smaller port rectangle')
         self._plane_config = port_boundary_config(port, fem.boundary_config)
         self.port, self.port_dofs = port, port_dofs
         self._weights = port.face_set.rule_points(port_rule_degree(fem.element_order))[1]
@@ -338,6 +335,7 @@ class WavePort3D(DrivenBoundaryTerm3D):
     def _warn(self, text) -> None:
         self.warnings.append(text)
         del self.warnings[:-MAX_WARNINGS]
+        self._pending_warnings.append(text)
 
     def _line_quadrature(self) -> tuple:
         """(points (p, 2), dl vectors (p, 2)) [m] of the voltage line or of the counter-clockwise current loop."""
@@ -526,24 +524,19 @@ class WavePort3D(DrivenBoundaryTerm3D):
         return complex(trace[int(np.flatnonzero(magnitude >= (1.0 - PHASE_TIE_RTOL) * largest)[0])])
 
     def _operator(self, fem, modes, omega):
-        """CSR complex128 (n_dofs, n_dofs) B = j omega mu0 sum_m u_m u_m^T / N_m on the port dofs (dense block, every
-        entry stored: the pattern is fixed per mesh)."""
+        """(U CSC complex128 (n_dofs, n_modes), D (n_modes,)) of B = U diag(D) U^T = j omega mu0 sum_m u_m u_m^T / N_m:
+        U holds u_m on the port dofs (every port dof stored: the pattern is fixed per mesh)."""
         import scipy.sparse
         port_dofs = self.port_dofs
         count = port_dofs.size
         vectors = np.stack([mode.u for mode in modes], axis=1)                       # (p, n_modes)
-        weights = np.array([1j * omega * MU0 / mode.norm for mode in modes])
-        block = (vectors * weights[None, :]) @ vectors.T                              # (p, p)
+        weights = np.array([1j * omega * MU0 / mode.norm for mode in modes], dtype=np.complex128)
         n_dofs = fem.dofs.n_dofs
-        index_dtype = np.int32 if max(n_dofs, count * count) < 2 ** 31 else np.int64
-        row_counts = np.zeros(n_dofs + 1, dtype=np.int64)
-        row_counts[port_dofs + 1] = count
-        indptr = np.cumsum(row_counts).astype(index_dtype)
-        indices = np.tile(port_dofs.astype(index_dtype), count)
-        matrix = scipy.sparse.csr_matrix((np.ascontiguousarray(block.ravel(), dtype=np.complex128), indices, indptr),
-                                         shape=(n_dofs, n_dofs))
-        matrix.has_canonical_format = True
-        return matrix
+        indptr = np.arange(0, count * len(modes) + 1, count, dtype=np.int64)
+        indices = np.tile(port_dofs.astype(np.int64), len(modes))
+        columns = scipy.sparse.csc_matrix((np.ascontiguousarray(vectors.T.ravel(), dtype=np.complex128), indices,
+                                           indptr), shape=(n_dofs, len(modes)))
+        return columns, weights
 
     def _prepared(self, omega) -> list:
         if self._state is None or self._state[0] != float(omega):
@@ -556,13 +549,22 @@ class WavePort3D(DrivenBoundaryTerm3D):
 
     # ---- DrivenBoundaryTerm3D ----
     def matrix(self, omega):
+        return None   # low_rank gives B
+
+    def low_rank(self, omega):
+        """(U, D) of B (module header): the core borders the system with one unknown per mode."""
         self._prepared(omega)
         return self._state[2]
+
+    def take_warnings(self) -> list:
+        """Mode-tracking warnings raised since the last call (study log, per frequency)."""
+        pending, self._pending_warnings = self._pending_warnings, []
+        return pending
 
     def load(self, omega, excitation) -> np.ndarray:
         modes = self._prepared(omega)
         mode = modes[int(excitation)]
-        result = np.zeros(self._state[2].shape[0], dtype=np.complex128)
+        result = np.zeros(self._state[2][0].shape[0], dtype=np.complex128)
         result[self.port_dofs] = -2j * float(omega) * MU0 * self._shift(mode) * mode.u
         return result
 

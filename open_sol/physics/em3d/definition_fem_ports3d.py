@@ -7,12 +7,11 @@ import numpy as np
 
 from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate
-from ...model.definition_helpers import element_order
 from ...model.schema import FREQUENCY_DOMAIN_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from ...solvers.sparse_direct import scipy_available
 from ..em.definition_common import object_result
 from .boundaries3d import AXES, MIRROR_TYPES_3D
-from .fem_ports3d import (IMPEDANCE_DEFINITIONS, MAX_PORT_DOFS, PORT_FACE_TYPE, WavePort3D, column_impedances,
+from .fem_ports3d import (IMPEDANCE_DEFINITIONS, PORT_FACE_TYPE, WavePort3D, column_impedances,
                           renormalize_scattering)
 
 WAVE_PORT = 'wave_port'
@@ -22,7 +21,6 @@ DIRECTIONS = ('positive', 'negative')
 _OUTER = (('location', ('outer_face',)),)
 _INTERIOR = (('location', ('interior_plane',)),)
 _EDGE_RTOL = 1e-9          # x the domain size: a rectangle side this close to a node plane / domain edge lies on it
-_PORT_WARN_SHARE = 0.5     # estimated port unknowns above this share of MAX_PORT_DOFS warn
 _LINE_PARAMS = ('line_u0', 'line_v0', 'line_u1', 'line_v1')
 _RECTANGLE_PARAMS = ('u_min', 'v_min', 'u_max', 'v_max')
 _WITH_LINE = (('impedance', ('power_voltage', 'power_current')),)
@@ -114,7 +112,8 @@ _DESCRIPTION = (
     'interior mesh plane backed by a PEC block: per wavelength the cross-section modes of the port face (quadratic / '
     'linear like the volume, materials of the adjacent elements, PEC on conductor elements and on an outline not on a '
     'domain face) are solved and normalised to 1 W, and the modal condition B = j omega mu0 sum_m u_m u_m^T / N_m '
-    "(dense on the port unknowns) closes the face; each mode is one excitation. Result 'xy' versus wavelength "
+    "(rank n_modes: the solve borders the system with one unknown per mode, so no dense block and no port size cap) "
+    "closes the face; each mode is one excitation. Result 'xy' versus wavelength "
     "(ascending, as every feature result): s_<i>_<j>_abs / _phase [deg] / _re / _im for this port's rows i of the S "
     'matrix (1-based over the labels list of every port mode) and every column j, n_eff_<m>, n_eff_imag_<m>, beta_<m> '
     '[1/m], beta_imag_<m>, impedance_<m> [ohm] per mode m; extras labels, rows, frequency, wavelength, renormalized, '
@@ -337,22 +336,6 @@ def _renormalisation_issues(vctx, physics_spec, path, values):
     return issues
 
 
-def _size_issues(vctx, path, values, settings, sizes):
-    """Estimated port unknowns (face area / h_max^2: a lower figure) against MAX_PORT_DOFS (dense port block)."""
-    mesh = vctx.mesh
-    if mesh is None or mesh.kind != TETRAHEDRON_MESH or sizes is None:
-        return []
-    count = _port_unknowns(values, mesh, element_order(settings))
-    if count > MAX_PORT_DOFS:
-        return [Issue('error', path, f'~{count:,} port unknowns (at the maximum element size, a lower figure) exceed '
-                                     f'{MAX_PORT_DOFS:,}: the port operator is dense on them; coarsen the mesh on the '
-                                     'port, use discretization linear or a smaller port')]
-    if count > _PORT_WARN_SHARE * MAX_PORT_DOFS:
-        return [Issue('warning', path, f'~{count:,} port unknowns: the dense port block holds ~{count ** 2:,} entries '
-                                       f'(the build refuses above {MAX_PORT_DOFS:,} unknowns)')]
-    return []
-
-
 def _port_unknowns(values, mesh, order) -> int:
     """Nedelec unknowns of the port face at h_max: triangles ~ 2 area / h^2, edges ~ 1.5 x triangles; degree 2:
     2 (edges + triangles), degree 1: the edges."""
@@ -419,20 +402,20 @@ def _validate_wave_port(vctx, physics_spec, feature_spec, values):
     issues += _rectangle_issues(vctx, path, values, sizes) + _line_issues(path, values)
     issues += _interior_issues(vctx, path, values, sizes)
     issues += _renormalisation_issues(vctx, physics_spec, path, values)
-    issues += _size_issues(vctx, path, values, settings, sizes)
     return issues
 
 
 def _memory_estimate(values, n_selected_cells, mesh):
-    """Host: the dense port block (complex128 CSR) and its copy in the summed operator, mode vectors (degree 2: the
-    physics settings are not passed here, so an upper figure for linear elements)."""
+    """Host: the low-rank border U (n_modes columns on the port unknowns, CSC) with its restricted copy and its rows in
+    the bordered operator, mode vectors (degree 2: the physics settings are not passed here, so an upper figure for
+    linear elements)."""
     if mesh is None or mesh.kind != TETRAHEDRON_MESH:
         return MemoryEstimate.from_items(())
     count = _port_unknowns(values, mesh, 2)
     modes = int(values['n_modes'])
     return MemoryEstimate.from_items((), host_items=(
-        (f'wave port block (~{count:,}^2 complex128 CSR entries, and its copy in the summed operator)',
-         2 * count * count * COMPLEX128_CSR_ENTRY_BYTES),
+        (f'wave port border U (~{count:,} x {modes} complex128 CSC: the term, its free slice, both border blocks)',
+         4 * modes * count * COMPLEX128_CSR_ENTRY_BYTES),
         (f'wave port mode vectors ({modes} x 2 x complex128 per port unknown)', 2 * modes * count * COMPLEX128_BYTES)))
 
 

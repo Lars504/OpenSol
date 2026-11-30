@@ -159,9 +159,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   plane and partial rings are refused, mirror / periodic faces at the port are refused (open: mirror factors of the
   half port). The validate twins (`_wall_issues`, `_rectangle_issues`) mirror these and the mesh rule: rectangles only
   on builtin non-swept meshes with sides on node planes (gmsh and swept meshes: whole_face with conductor objects).
-- B is dense on the port dofs (pattern fixed per mesh, every entry kept: cuDSS plan reuse); MAX_PORT_DOFS bounds it
-  (build) and the validate / memory estimate count face area / h_max^2 (a lower figure). A low-rank bordered form would
-  remove the limit but needs core support (open).
+- B (dense on the port dofs, rank n_modes) goes to the core as `low_rank` (U = [u_m] CSC on the port dofs, pattern
+  fixed per mesh: cuDSS plan reuse; D = j omega mu0 / N_m), which borders the system (fem_driven3d header): no dense
+  block, no port size cap; `matrix` returns None. The memory estimate counts the border from face area / h_max^2.
 - Normalisation: power waves for propagating modes (Re P = 1 W, real modes: N = 2, S = S^T and power balance are exact
   in the linear algebra: em3d_fem_wave_port_guide pins both to 1e-8), unconjugated |N| / 2 = 1 for evanescent ones
   (their S entries are field amplitudes, not power waves; an evanescent mode's N is imaginary, so S with evanescent
