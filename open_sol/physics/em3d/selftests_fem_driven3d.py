@@ -1,0 +1,280 @@
+"""Self-tests of the driven tetrahedral Nedelec solve (fem_driven3d): reciprocity of the multi-column S-matrix path
+with a probe boundary term (lossy anisotropic medium; Bloch k against -k; the sources column against the same load
+as an excitation), and em_fdfd_3d in a frequency_domain study (point dipole and one-cell current box in a
+PML-bounded vacuum box against the analytic dipole field and radiated power)."""
+import math
+
+import numpy as np
+
+from ...core.constants import C0, EPS0, MU0, TETRAHEDRON_MESH
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, SelfTestCase
+from ...model.selftest_helpers import failed_count_result
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, SolverDefaultsSpec, StudySpec)
+
+ETA0 = math.sqrt(MU0 / EPS0)
+_WAVELENGTH = 1e-6
+_OMEGA = 2.0 * math.pi * C0 / _WAVELENGTH
+
+# ---- em3d_fem_driven_reciprocity (script level, CPU) ----
+_RECIPROCITY_SIDE = 0.6e-6        # box side [m]
+_RECIPROCITY_CELLS = 3            # Kuhn cells per side (degree 2), + _SHELL_CELLS PML cells on the cpml faces
+_SHELL_CELLS = 2
+_BLOCH_CELLS = 4                  # periodic x / y cells of the Bloch box
+_BLOCH_K_FRACTION = 0.3           # bloch_kx in units of 2 pi / L
+_RECIPROCITY_RTOL = 1e-9          # |S - S^T| / max |S| (direct solves of a complex symmetric / Bloch-paired system)
+_COLUMN_RTOL = 1e-12              # sources column vs the same load as an excitation (one factor, one rhs)
+# probe dipoles (position in box units, direction): three, so S has off-diagonal pairs in every combination
+_PROBES = (((0.31, 0.42, 0.37), (1.0, 0.0, 0.0)), ((0.68, 0.55, 0.61), (0.3, -0.5, 0.8)),
+           ((0.45, 0.71, 0.29), (0.0, 1.0, 0.2)))
+
+
+def _probe_term(label, probes):
+    """A DrivenBoundaryTerm3D whose excitations are unit point dipoles (moment 1 A m) and whose 'outgoing amplitude'
+    of probe i is g_i . e (minus the incident 1 on the driven one): S_ij = g_i^T A^-1 j omega mu0 g_j - delta_ij,
+    complex symmetric exactly when A is (no matrix term)."""
+    from .fem_driven3d import PointDipole3D
+    from .fem_driven_terms3d import DrivenBoundaryTerm3D
+
+    class ProbeTerm(DrivenBoundaryTerm3D):
+        def __init__(self):
+            self.label = label
+            self.dipoles = [PointDipole3D(position, direction, 1.0, label=f'{label}{index}')
+                            for index, (position, direction) in enumerate(probes)]
+            self.moments = None
+
+        def prepare(self, fem, omega):
+            self.moments = np.stack([dipole.moments(fem) for dipole in self.dipoles])
+
+        def matrix(self, omega):
+            return None
+
+        @property
+        def n_excitations(self):
+            return len(self.dipoles)
+
+        def load(self, omega, excitation):
+            return 1j * omega * MU0 * self.moments[excitation]
+
+        def wave_amplitudes(self, omega, e, excitation):
+            values = self.moments @ e
+            if excitation is not None:
+                values[excitation] -= 1.0
+            return values
+
+    return ProbeTerm()
+
+
+def _box_physics(cells, faces, bloch_k=(0.0, 0.0, 0.0), lossy=True):
+    """FEMPhysics3D (degree 2, private host SuperLU) of a Kuhn box of side _RECIPROCITY_SIDE per axis cell count, a PML
+    shell of _SHELL_CELLS on its cpml faces; lossy: an anisotropic lossy dielectric half (x < L / 2) and a magnetic
+    lossy corner block, else vacuum."""
+    from ...fem.mesh3d import structured_box_mesh
+    from .boundaries3d import BoundaryConfig3D
+    from .fem3d import FEMPhysics3D
+
+    side = _RECIPROCITY_SIDE
+    axes = []
+    for axis, count in enumerate(cells):
+        name = 'xyz'[axis]
+        step = side / count
+        edges = list(np.linspace(0.0, side, count + 1))
+        if faces[f'{name}_lo'] == 'cpml':
+            edges = list(np.linspace(-_SHELL_CELLS * step, 0.0, _SHELL_CELLS + 1)[:-1]) + edges
+        if faces[f'{name}_hi'] == 'cpml':
+            edges += list(np.linspace(side, side + _SHELL_CELLS * step, _SHELL_CELLS + 1)[1:])
+        axes.append(np.array(edges))
+    mesh = structured_box_mesh(*axes, window=(0.0, 0.0, 0.0, side, side, side))
+    centroids = mesh.centroids()
+
+    def materials(omega):
+        count = mesh.n_elements
+        eps = np.ones((count, 3), dtype=np.complex128)
+        inverse_mu = np.ones(count, dtype=np.complex128)
+        if lossy:
+            half = centroids[:, 0] < 0.5 * side
+            eps[half] = np.array([2.1 - 0.15j, 3.0 - 0.05j, 2.6 - 0.3j])
+            corner = np.all(centroids > 0.6 * side, axis=1)
+            inverse_mu[corner] = 1.0 / (1.3 - 0.1j)
+        return eps, inverse_mu, np.zeros(count, dtype=bool)
+
+    config = BoundaryConfig3D(faces, npml=_SHELL_CELLS, bloch_k=bloch_k)
+    return FEMPhysics3D(mesh, config, materials=materials, element_order=2, wavelength=_WAVELENGTH)
+
+
+def _probes_at(scale):
+    return [(tuple(scale * coordinate for coordinate in position), direction) for position, direction in _PROBES]
+
+
+def _asymmetry(matrix, other_transposed):
+    return float(np.max(np.abs(matrix - other_transposed)) / np.max(np.abs(matrix)))
+
+
+def _check_reciprocity(_):
+    """Lossy anisotropic box (pec lo faces, cpml hi faces): S = S^T of the probe term, the sources column (one dipole =
+    probe 0) equal to excitation column 0 and its delivered power 1/2 Re(e . conj(g)); Bloch box (x / y periodic, pec
+    z_lo, cpml z_hi): S(k) = S(-k)^T."""
+    from .fem_driven3d import PointDipole3D
+
+    faces = {'x_lo': 'pec', 'y_lo': 'pec', 'z_lo': 'pec', 'x_hi': 'cpml', 'y_hi': 'cpml', 'z_hi': 'cpml'}
+    physics = _box_physics((_RECIPROCITY_CELLS,) * 3, faces)
+    probes = _probes_at(_RECIPROCITY_SIDE)
+    physics.add_boundary_term(_probe_term('probe', probes))
+    physics.add_source(PointDipole3D(*probes[0], 1.0, label='dipole'))
+    solve = physics.solve_driven(_OMEGA)
+    s = solve.scattering.s
+    column_difference = float(np.max(np.abs(solve.solutions[:, 0] - solve.solutions[:, 1]))
+                              / np.max(np.abs(solve.solutions[:, 1])))
+    moments = physics.sources[0].moments(physics)
+    power = 0.5 * float(np.real(solve.solutions[:, 0] @ np.conj(moments)))
+    power_error = abs(solve.source_powers['dipole'] - power) / abs(power)
+
+    bloch_faces = {'x_lo': 'periodic', 'x_hi': 'periodic', 'y_lo': 'periodic', 'y_hi': 'periodic', 'z_lo': 'pec',
+                   'z_hi': 'cpml'}
+    bloch_k = _BLOCH_K_FRACTION * 2.0 * math.pi / _RECIPROCITY_SIDE
+    paired = []
+    for sign in (1.0, -1.0):
+        bloch = _box_physics((_BLOCH_CELLS, _BLOCH_CELLS, _RECIPROCITY_CELLS), bloch_faces,
+                             bloch_k=(sign * bloch_k, 0.0, 0.0))
+        bloch.add_boundary_term(_probe_term('probe', probes))
+        paired.append(bloch.solve_driven(_OMEGA).scattering.s)
+    return failed_count_result(
+        {'reciprocity': (_asymmetry(s, s.T), _RECIPROCITY_RTOL),
+         'bloch_reciprocity': (_asymmetry(paired[0], paired[1].T), _RECIPROCITY_RTOL),
+         'bloch_nonsymmetric': (1.0 if _asymmetry(paired[0], paired[0].T) < 1e-6 else 0.0, 0.5),
+         'sources_column': (column_difference, _COLUMN_RTOL),
+         'source_power': (power_error, _COLUMN_RTOL)},
+        {'s': [[str(value) for value in row] for row in s], 'unknowns': solve.info['unknowns'],
+         'factor_seconds': solve.info['factor_seconds']})
+
+
+# ---- em3d_fem_driven_dipole (model layer, gpu) ----
+_DIPOLE_SIDE = 1.2e-6             # window side [m] (vacuum), all faces cpml
+_DIPOLE_CELLS = 7                 # Kuhn cells per side: dx = lambda / 5.8, the centre is a cell centre
+_DIPOLE_PML_CELLS = 3
+_MOMENT = 1e-12                   # current moment I l [A m]
+# the dipole sits off the cube diagonal (all six Kuhn tetrahedra of a cell share it) by these fractions of dx
+_DIPOLE_OFFSET = (0.13, 0.07, 0.03)
+# field points relative to the window centre [m]: broadside along x and y, 45 deg, an oblique one; |r| 0.33-0.45 um
+_FIELD_POINTS = ((0.45e-6, 0.0, 0.0), (0.0, -0.42e-6, 0.0), (0.3e-6, 0.0, 0.3e-6), (-0.25e-6, 0.2e-6, -0.2e-6))
+_FIELD_RTOL = 0.15                # |E_h - E| / |E| per point (degree 2 at ~6 cells per wavelength, ~2-3 cells from the
+#                                   source; estimate, not yet run)
+_POWER_RTOL = 0.1                 # delivered power vs eta0 k^2 (I l)^2 / (12 pi) (estimate, not yet run)
+
+
+def _centre():
+    return np.full(3, 0.5 * _DIPOLE_SIDE)
+
+
+def _dipole_position():
+    return _centre() + np.array(_DIPOLE_OFFSET) * _DIPOLE_SIDE / _DIPOLE_CELLS
+
+
+def _driven_spec(source):
+    """em_fdfd_3d vacuum box on a builtin tetrahedra mesh (quadratic, all faces cpml, a 3-cell PML shell), driven at
+    _WAVELENGTH by a z dipole ('dipole') or a one-cell current box ('current', J dx^3 = I l), derived values of every
+    E component at _FIELD_POINTS; gpu backend (Automatic linear: cudss_mixed with nvmath)."""
+    centre = _centre()
+    dx = _DIPOLE_SIDE / _DIPOLE_CELLS
+    geometry = [GeometrySpec(f'p{index}', 'point', dict(zip('xyz', (centre + np.array(point)).tolist())))
+                for index, point in enumerate(_FIELD_POINTS)]
+    if source == 'dipole':
+        geometry.append(GeometrySpec('src', 'point', dict(zip('xyz', _dipole_position().tolist()))))
+        feature = FeatureSpec('src', 'dipole_source', selection=['src'],
+                              params={'dipole_axis': 'z', 'current_moment': _MOMENT})
+    else:
+        low, high = centre - 0.5 * dx, centre + 0.5 * dx
+        geometry.append(GeometrySpec('jbox', 'box', {'x0': low[0], 'y0': low[1], 'z0': low[2], 'x1': high[0],
+                                                     'y1': high[1], 'z1': high[2]}))
+        feature = FeatureSpec('src', 'volume_current', selection=['jbox'],
+                              params={'current_density_x': 0.0, 'current_density_y': 0.0,
+                                      'current_density_z': _MOMENT / dx ** 3})
+    derived = [DerivedValueSpec(f'p{index}_{component}_{part}', f'{component}_{part}', [], 'at', point=f'p{index}')
+               for index in range(len(_FIELD_POINTS)) for component in ('ex', 'ey', 'ez') for part in ('re', 'im')]
+    settings = {f'bc_{axis}_{side}': 'cpml' for axis in 'xyz' for side in ('lo', 'hi')}
+    settings.update(pml_cells=_DIPOLE_PML_CELLS, wavelength=_WAVELENGTH, discretization='quadratic')
+    return ModelSpec(
+        title=f'Self-test: em_fdfd_3d driven {source} in a PML-bounded vacuum box on tetrahedra',
+        domain=DomainSpec(size_x=_DIPOLE_SIDE, size_y=_DIPOLE_SIDE, size_z=_DIPOLE_SIDE),
+        geometry=geometry,
+        materials=[MaterialSpec('vacuum', properties={'eps_r': 1.0}, selection=['all'])],
+        physics=[PhysicsSpec('em', 'em_fdfd_3d', settings=settings, features=[feature])],
+        mesh=MeshSpec(kind=TETRAHEDRON_MESH, mode='uniform', dx=dx, mesher='builtin'),
+        solver_defaults=SolverDefaultsSpec(backend='gpu'),
+        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': [_WAVELENGTH]}),
+        derived_values=derived)
+
+
+def _dipole_specs():
+    return {'dipole': _driven_spec('dipole'), 'current': _driven_spec('current')}
+
+
+def dipole_field(points, source, moment_vector, omega):
+    """(p, 3) complex E [V/m] of a current element I l (moment_vector [A m]) at source, FDTD sign (minus the textbook
+    impressed current, fem_driven3d header): E = -1 / (4 pi eps0) e^{-jkr} [k^2 (n x p) x n / r + (3 n (n . p) - p)
+    (1 / r^3 + j k / r^2)], p = I l / (j omega)."""
+    k = omega / C0
+    p = np.asarray(moment_vector, dtype=np.complex128) / (1j * omega)
+    offsets = np.asarray(points, dtype=np.float64) - np.asarray(source, dtype=np.float64)
+    r = np.linalg.norm(offsets, axis=1)[:, None]
+    n = offsets / r
+    n_dot_p = n @ p
+    field = (k ** 2 * (p - n * n_dot_p[:, None]) / r
+             + (3.0 * n * n_dot_p[:, None] - p) * (1.0 / r ** 3 + 1j * k / r ** 2))
+    return -np.exp(-1j * k * r) * field / (4.0 * math.pi * EPS0)
+
+
+def _check_dipole(results_by_name):
+    """Per run: E at _FIELD_POINTS (derived 'at' values) vs dipole_field (_FIELD_RTOL per point) and the source's
+    delivered power vs eta0 k^2 (I l)^2 / (12 pi) (_POWER_RTOL)."""
+    k = _OMEGA / C0
+    expected_power = ETA0 * k ** 2 * _MOMENT ** 2 / (12.0 * math.pi)
+    points = _centre() + np.array(_FIELD_POINTS)
+    checks, details = {}, {}
+    for name, source in (('dipole', _dipole_position()), ('current', _centre())):
+        run = results_by_name[name]
+        derived = {key: float(value) for key, value in run.summary()['derived'].items()}
+        measured = np.array([[derived[f'p{index}_{component}_re'] + 1j * derived[f'p{index}_{component}_im']
+                              for component in ('ex', 'ey', 'ez')] for index in range(len(_FIELD_POINTS))])
+        expected = dipole_field(points, source, (0.0, 0.0, _MOMENT), _OMEGA)
+        errors = np.linalg.norm(measured - expected, axis=1) / np.linalg.norm(expected, axis=1)
+        power = float(np.asarray(run.result('em', 'src')['series']['power'])[0])
+        checks[f'{name}_field'] = (float(np.max(errors)) if np.all(np.isfinite(errors)) else math.inf, _FIELD_RTOL)
+        checks[f'{name}_power'] = (abs(power / expected_power - 1.0) if math.isfinite(power) else math.inf,
+                                   _POWER_RTOL)
+        details[name] = {'field_errors': errors.tolist(), 'power': power}
+    details['expected_power'] = expected_power
+    return failed_count_result(checks, details)
+
+
+FEM_DRIVEN_3D_CASES = (
+    SelfTestCase(
+        name='em3d_fem_driven_reciprocity',
+        label='em3d FEM: driven solve reciprocity and S-matrix columns',
+        description='CPU (script level, FEMPhysics3D.solve_driven, degree 2, host SuperLU): a probe boundary term with '
+                    'three unit point dipoles as excitations (S_ij = g_i . e_j - delta_ij) on a 0.6 um Kuhn box with an '
+                    'anisotropic lossy half and a lossy magnetic corner (pec lo faces, PML shell on the hi faces): S = '
+                    'S^T (1e-9: one factor, three columns of a complex symmetric system); a point dipole source equal '
+                    'to probe 0 gives a sources column equal to excitation column 0 and its delivered power 1/2 Re(e . '
+                    'conj(g)) (1e-12); x / y periodic box with Bloch k_x = 0.3 x 2 pi / L: S(k) = S(-k)^T (1e-9; P^H A '
+                    'P restriction and P^H f loads), S(k) itself not symmetric. Tolerances are estimates, not yet run. '
+                    'error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_reciprocity,
+        max_wall_time=300.0),
+    SelfTestCase(
+        name='em3d_fem_driven_dipole',
+        label='em3d FEM: driven dipole in a PML box vs the analytic field',
+        description='GPU (model layer: em_fdfd_3d frequency_domain on a builtin tetrahedra mesh, quadratic Nedelec, '
+                    'Automatic linear solver cudss_mixed with nvmath, else host SuperLU): a 1.2 um vacuum box (7 '
+                    'cells per side, 3-cell PML shell on every face) at lambda = 1 um driven by a z dipole_source of '
+                    '1e-12 A m (off the cell diagonal) and, in a second run, by a one-cell volume_current box of the '
+                    'same moment: E at four points 0.33-0.45 um from the source (derived at values of ex / ey / ez re / '
+                    'im) against the full analytic dipole field (near and far terms, FDTD sign) within 0.15 per point, '
+                    'the delivered power within 0.1 of eta0 k^2 (I l)^2 / (12 pi). Tolerances are estimates, not yet '
+                    'run. error = number of failed sub-checks, tolerance 0.',
+        specs=_dipole_specs,
+        check=_check_dipole,
+        heavy=True,
+        max_wall_time=900.0),
+)

@@ -1,7 +1,8 @@
 # open_sol/physics/em3d — conventions & gotchas
 
 Sub file of the root `structure_conventions.md` (read that first, incl. "3D models", and the core sub file's "3D
-contracts"). em_fdtd_3d (B2) and the eigensolver em_fdfd_3d (tensor Yee and tetrahedral Nedelec); 2D EM rules:
+contracts"). em_fdtd_3d (B2) and em_fdfd_3d (eigensolver on tensor Yee and tetrahedral Nedelec meshes, driven
+frequency_domain solve on tetrahedra only); 2D EM rules:
 `open_sol/physics/em/sub_structure_conventions.md`.
 
 ## Engine (engine3d, kernels3d, boundaries3d)
@@ -80,9 +81,41 @@ contracts"). em_fdtd_3d (B2) and the eigensolver em_fdfd_3d (tensor Yee and tetr
   uniform mesh has ceil(size / dx) cells: make the period whole cells. Bands above the light line are leaky.
 - Mirror sectors of a sphere (centre on the window corner): m_z (E azimuthal about z) is antisymmetric about x = 0,
   y = 0, symmetric about z = 0; p_z symmetric about x / y, antisymmetric about z.
-- Open: driven solves (then a SolutionStateSolver hook, root "Snapshot solutions"), conformal PEC, periodic gmsh
-  meshes (Nedelec pairs need equal node order), no self-test of a resonance_table region; uncalibrated: the size rule
-  `vector_3d_size_issue` (also for MUMPS / PARDISO), `NEDELEC_SUPERLU_SLOW_BYTES` and the tetrahedral run time.
+- Open: conformal PEC, periodic gmsh meshes (Nedelec pairs need equal node order), no self-test of a
+  resonance_table region; uncalibrated: the size rule `vector_3d_size_issue` (also for MUMPS / PARDISO),
+  `NEDELEC_SUPERLU_SLOW_BYTES` and the tetrahedral run time (eigen and driven).
+
+## Driven solve on tetrahedra (fem_driven_terms3d, fem_driven3d, fem3d, fem_solver3d)
+- Contract for ports / impedances: `fem_driven_terms3d.DrivenBoundaryTerm3D` (system, call order, power waves, S
+  convention: its module header). A term works on the FULL Nedelec numbering of `fem.dofs`; the core alone restricts
+  (pinned rows dropped, Bloch P^H B P / P^H f), so a term never pins dofs nor sees the free numbering. Its prepare reads
+  materials only through `FEMPhysics3D.element_materials(omega)` (the model path's callable re-reads the MaterialGrid:
+  thermo-optic changes reach the ports), never `domain.materials`. `matrix` B must be complex symmetric unless the
+  term sets `symmetric = False` (the factor then is a general LU); any nonzero pattern is fine (summed with
+  `pattern_sum`, every entry kept, so a value-free pattern keeps the cuDSS plan across frequencies).
+- Hook: a feature apply of another module calls `solver.add_boundary_term(term)` (FEMResonancePhysics3D; scripts
+  `FEMPhysics3D.add_boundary_term`); labels are unique among terms AND volume sources (both name result columns),
+  checked at add and again at finalize (`driven_labels`). Term order = S row / column order. Such a feature lists
+  `grids=(TETRAHEDRON_MESH,)` on em_fdfd_3d, warns outside frequency_domain like `_driven_feature_study_issues`, and
+  books its own memory (port data, extra columns beyond the one `_driven_columns` counts per source feature).
+- `wave_amplitudes(omega, e, excitation)`: `excitation` is this term's driven index in that column (subtract the unit
+  incident wave there) or None (another term or the volume sources drive it). Loads and amplitudes must be stateless
+  between columns: all columns of a frequency are built first, then solved on one factor.
+- Columns: 'sources' (sum of every volume source, FDTD amplitude sign, `fem_driven3d` header) first, then each
+  excitation; S from the excitation columns only. The shown field (renderer, snapshots) is column 0;
+  `show_driven_column` picks another (scripts). Per-frequency records (`driven_records`: S, source powers, outgoing
+  waves of the sources column, `term.result` extras) feed feature results sorted by wavelength;
+  `scattering_results()` gives ScatteringResult3D ascending in frequency (Touchstone order).
+- Factor: one per frequency through the 'linear' role (`DRIVEN_LINEAR_ROLE`, frequency_domain only, Automatic
+  cudss_mixed on the gpu), `factorize_host(symmetric_known=)` on the canonical operator; a cuDSS / MUMPS / PARDISO
+  factor is kept in `FEMPhysics3D._kept_factor` and refactorised in place at the next frequency (`release()` frees
+  it); columns are solved one by one on it (the factor interfaces take (n,) right-hand sides). The driven system is
+  assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target.
+- The Yee em_fdfd_3d stays eigen-only: validation refuses frequency_domain on a tensor mesh, so FDFDPhysics3D needs no
+  HarmonicSolver hook. Not built: a reduced / pencil sweep (window K and M are affine in eps(omega) but the PML shell is
+  not), field probes / flux of the driven field, conformal PEC, a coupled (settable-omega) wavelength scan.
+- Self-tests `selftests_fem_driven3d` (reciprocity with a probe term, Bloch S(k) = S(-k)^T; the gpu model dipole vs the
+  analytic field and power), example em/fem_dipole_driven_3d.
 
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.

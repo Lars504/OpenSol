@@ -1,0 +1,61 @@
+{
+  "title": "Driven Hertzian dipole on tetrahedra: radiated power vs wavelength (3D frequency domain, analytic)",
+  "description": "A z-oriented electric point dipole (current moment Il = 1e-12 A m) near the centre of a 1.2 um vacuum cube, solved by the frequency_domain study of em_fdfd_3d on a builtin 'tetrahedra' mesh (quadratic Nedelec edge elements, 7 elements per side) with a PML shell of 3 elements on all six faces. Each wavelength is one driven finite-element solve: one factorisation (Automatic linear solver on the gpu: cudss_mixed, needs nvmath-python; on the cpu backend host SuperLU, minutes per wavelength) and one right-hand side for the dipole. The dipole sits a small fraction of a cell off the cube diagonal, which the six tetrahedra of a cell share.\nAnalytic: delivered (= radiated) power P = eta0 k^2 (Il)^2 / (12 pi) (0.4 nW at 1 um, ~1/lambda^2).\nResults tab: em.src (power delivered by the dipole vs wavelength) against the dashed analytic curve.\nDerived values tab: P_rad (1 um), P_rad_short (0.9 um), P_rad_long (1.1 um) with their analytic references.\nField tab: the Snapshot slider steps through the wavelengths (e_abs and the E / H components, cut planes of the uniform sample lattice).\nExpected agreement (estimates, not yet run): a few % at about 6 elements per wavelength.",
+  "version": 2,
+  "parameters": [
+    {"name": "L_box", "expression": "1.2*um", "description": "cube side (the PML shell lies outside)"},
+    {"name": "h_el", "expression": "L_box/7", "description": "element size (uniform builtin Kuhn mesh, 7 per side)"},
+    {"name": "lambda0", "expression": "1*um", "description": "centre wavelength"},
+    {"name": "lambda_short", "expression": "0.9*um", "description": "short-wavelength comparison point"},
+    {"name": "lambda_long", "expression": "1.1*um", "description": "long-wavelength comparison point"},
+    {"name": "Il", "expression": 1e-12, "description": "current moment I l of the dipole [A m]"},
+    {"name": "x_c", "expression": "L_box/2", "description": "cube centre (x = y = z)"},
+    {"name": "eta0", "expression": "mu0_const*c_const", "description": "impedance of free space [Ohm]"},
+    {"name": "P_dipole", "expression": "eta0*(2*pi/lambda0)**2*Il**2/(12*pi)",
+     "description": "analytic radiated power at lambda0 [W]"},
+    {"name": "P_short", "expression": "eta0*(2*pi/lambda_short)**2*Il**2/(12*pi)",
+     "description": "analytic radiated power at lambda_short [W]"},
+    {"name": "P_long", "expression": "eta0*(2*pi/lambda_long)**2*Il**2/(12*pi)",
+     "description": "analytic radiated power at lambda_long [W]"}
+  ],
+  "domain": {"size_x": "L_box", "size_y": "L_box", "size_z": "L_box"},
+  "geometry": [
+    {"name": "src", "kind": "point", "params": {"x": "x_c + 0.13*h_el", "y": "x_c + 0.07*h_el", "z": "x_c + 0.03*h_el"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_3d",
+      "settings": {"bc_x_lo": "cpml", "bc_x_hi": "cpml", "bc_y_lo": "cpml", "bc_y_hi": "cpml", "bc_z_lo": "cpml",
+                   "bc_z_hi": "cpml", "pml_cells": 3, "wavelength": "lambda0", "discretization": "quadratic"},
+      "features": [
+        {"name": "src", "type": "dipole_source", "selection": ["src"],
+         "params": {"dipole_axis": "z", "current_moment": "Il", "phase": 0.0}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"kind": "tetrahedra", "mode": "uniform", "dx": "h_el", "mesher": "builtin"},
+  "solvers": [],
+  "solver_defaults": {"backend": "gpu", "subpixel_smoothing": false, "conformal_boundaries": false},
+  "study": {"type": "frequency_domain", "settings": {"wavelengths": ["lambda_short", "lambda0", "lambda_long"]},
+            "stored_fields": [], "sweep": null},
+  "derived_values": [
+    {"name": "P_rad", "expression": "power", "selection": [], "operation": "at", "source": "em.src",
+     "at": "lambda0", "reference": "P_dipole", "tolerance": 0.1},
+    {"name": "P_rad_short", "expression": "power", "selection": [], "operation": "at", "source": "em.src",
+     "at": "lambda_short", "reference": "P_short", "tolerance": 0.1},
+    {"name": "P_rad_long", "expression": "power", "selection": [], "operation": "at", "source": "em.src",
+     "at": "lambda_long", "reference": "P_long", "tolerance": 0.1}
+  ],
+  "analytic_curves": [
+    {"name": "radiated_power", "target": "em.src", "series": "power",
+     "expression": "eta0*(2*pi/wavelength)**2*Il**2/(12*pi)", "tolerance": 0.1}
+  ]
+}
