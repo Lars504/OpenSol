@@ -39,7 +39,8 @@ open_sol/
 │                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
-│                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps); direct_estimates: the direct
+│                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
+│                    # GMRES of the 3D Nedelec driven solves); direct_estimates: the direct
 │                    # solvers' size / memory / time rules
 ├── coupling/        # CouplingTerm / CouplingGroup, DynamicMaterialUpdate, MultiphysicsRunner, SlotSum, the coupling
 │                    # type definitions per partner family (definitions_*.py) and their self-tests
@@ -459,7 +460,7 @@ first bring the background physics (those without the study's hook) to a station
   magnetic).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
-  arpack_shift_invert, block_eigen, tried and dropped, host_direct, explicit_kernels.
+  arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
 - `open_sol/coupling/`: runner and couplings (cadence, hand-off, flush, protocol, change check, slots, EM loss
   protocol, not a coupling: study-time drives, extension modules), registered coupling types, couplings across meshes,
   additive source slots (`slot_sum`).

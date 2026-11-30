@@ -105,6 +105,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   checked at add and again at finalize (`driven_labels`). Term order = S row / column order. Such a feature lists
   `grids=(TETRAHEDRON_MESH,)` on em_fdfd_3d, warns outside frequency_domain like `_driven_feature_study_issues`, and
   books its own memory (port data, extra columns beyond the one `_driven_columns` counts per source feature).
+- Iterative option: a 'linear' node of type nedelec_krylov (opt-in on DRIVEN_LINEAR_ROLE) replaces the factor by
+  p-multigrid GMRES (solvers sub file "nedelec_krylov"); `_create` must not treat it as a SparseDirectSolver (no
+  fallback hooks), the driven memory estimate books its coarse factor and Krylov work, the size rule its coarse
+  factor (`_krylov_issues`), and the direct size rule's text points to it for quadratic models.
 - Optional hooks: a term's `claimed_dofs(fem)` (dofs PEC elements touch that must stay free: interior ports; removed
   from the PEC-element pinning only) and `DrivenMonitor3D` outputs attached by `add_driven_monitor` (record(fem,
   solve) after each driven solve: far fields).

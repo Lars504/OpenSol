@@ -297,6 +297,27 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
   reduced only when every column passes, a restart never splits a point's columns, and rom_max_basis below the
   columns per point raises. Where each sweep runs is `PhysicsType.wavelength_sweep_grids` (study validate).
 
+## nedelec_krylov (`NedelecKrylovSolver`; opt-in 'linear' of em_fdfd_3d on tetrahedra, frequency_domain)
+- Method and why GMRES, not COCG / COCR: module header. The physics owns the hierarchy: fem3d builds
+  `fem.dofs3d.nedelec_degree_prolongation` once and hands the free-dof slice (an edge is free with both its slots) to
+  `prepare(operator, row_scale, prolongation, symmetric)` per frequency; the runtime never sees a mesh (contract: runtimes
+  import only solvers and core). The returned KrylovSolve is a factor stand-in (solve_host / solve_host_block,
+  host_bytes = the coarse factor's), so fem_driven3d and the reduced sweep need no branch; fem3d branches once in its
+  factorize closure (Bloch refused: the P^H A P numbering has no edge structure; linear elements refused).
+- The coarse factor is a private SparseDirectSolver of coarse_back_end ('auto': cudss on the gpu with nvmath, else
+  scipy_splu, with the B1b SuperLU fallback); cuDSS / host direct factors are kept and refactorised in place (one
+  pattern per mesh: P^T A P of a fixed-pattern A). release() frees it (FEMPhysics3D.release).
+- Non-convergence raises ValueError naming the column, residual and iterations: never return a partial solution.
+  Iterations per column reach DrivenSolve3D.info['iterations'] and the study's solve summary line.
+- Estimates: memory items (coarse factor at the edges' count, Krylov basis, device copies) come from
+  `nedelec_krylov.memory_items` inside the em3d driven estimate (the SolverType memory_estimate is empty, as every
+  solver whose size the physics knows); the size rule at validation counts the coarse factor
+  (definition_fdfd3d `_krylov_issues`); time recipe ITERATIONS_GUESS / COARSE_YEE_FRACTION: uncalibrated, compare
+  the summary's iterations.
+- Open: block / Gauss-Seidel smoothers, device-resident coarse solves (one host round trip per V-cycle on the gpu), a
+  Hiptmair-Xu auxiliary-space level for low-frequency / quasi-static models (not built), recycled Krylov subspaces
+  across columns / frequencies.
+
 ## Tried and dropped
 Three opt-in solvers, profiled on 2026-11-17 and dropped. Code: tag `archive/four-new-solvers`; the latest version
 (merged onto later main, with their sub-file sections): tag `archive/batched-direct-time-filter-mumps-blr`. Do not
