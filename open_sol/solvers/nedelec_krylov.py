@@ -26,6 +26,14 @@ and coarse size rule."""
 # (two-grid contraction 5.6, 3.0 with the hybrid sweeps; GMRES stalled at 0.156 after 500 iterations). The step a is
 # complex and adapts to the residual, so the preconditioner is nonlinear: the Krylov loop is flexible GMRES (it keeps
 # the preconditioned directions Z and forms x = Z y, as below).
+# Complex shift (shifted-Laplace, Erlangga-Vuik-Oosterlee for Helmholtz, its curl-curl twin for Maxwell): the V-cycle
+# (smoother, potential space and coarse factor) works on A_b = A + j shift k0^2 M (the caller's shift_operator X =
+# k0^2 M on its numbering; border rows 0), GMRES on the true A, so the preconditioner approximates A_b^-1 and A A_b^-1
+# has its spectrum in a disc away from 0. Why: on the PML dipole box (kh ~ 1.3, degree-1 coarse level of the same mesh)
+# the unshifted V-cycle reduced a residual only to 0.81 and GMRES(60) stalled (8.4e-3 after 500 iterations): the
+# coarse level misplaces the propagating / PML modes, and the damping of the shift moves them off the real axis where
+# the smoother and the coarse solve act on them. shift 0 = unshifted (closed, port-terminated guides converge without
+# it: 29 iterations measured).
 # Krylov: GMRES(restart) with right preconditioning (the true residual is the minimised one, monotone; a short
 # recurrence (COCG / COCR for complex symmetric systems) is cheaper per iteration but stagnates or breaks down on these
 # indefinite PML systems, and the multigrid preconditioner is not symmetric with Jacobi sweeps), classical Gram-Schmidt
@@ -67,7 +75,7 @@ class NedelecKrylovSolver:
     back_end = 'nedelec_krylov'
 
     def __init__(self, tolerance=1e-8, max_iterations=2000, restart=60, smoothing_steps=2, damping=1.0,
-                 coarse_back_end_choice='auto', backend='cpu', label=None):
+                 coarse_back_end_choice='auto', backend='cpu', label=None, shift=0.5):
         from .sparse_direct import SparseDirectSolver
         if not (0.0 < float(tolerance) < 1.0):
             raise ValueError(f'nedelec_krylov: tolerance must lie in (0, 1), got {tolerance!r}')
@@ -82,6 +90,9 @@ class NedelecKrylovSolver:
         self.restart = int(restart)
         self.smoothing_steps = int(smoothing_steps)
         self.damping = float(damping)
+        if not (math.isfinite(float(shift)) and float(shift) >= 0.0):
+            raise ValueError(f'nedelec_krylov: shift must be a finite number >= 0, got {shift!r}')
+        self.shift = float(shift)
         self.backend = backend
         self.label = label if label is not None else (lambda: 'nedelec_krylov')
         resolved = coarse_back_end(coarse_back_end_choice, backend)
@@ -94,11 +105,12 @@ class NedelecKrylovSolver:
         self._counters = {'preparations': 0, 'columns': 0, 'iterations': 0, 'prepare_seconds': 0.0,
                           'solve_seconds': 0.0}
 
-    def prepare(self, operator, row_scale, prolongation, symmetric, potential=None):
+    def prepare(self, operator, row_scale, prolongation, symmetric, potential=None, shift_operator=None):
         """KrylovSolve of the free-dof operator A (host scipy CSR, complex) with the caller's row scale (n,) and the
-        degree-2 <- degree-1 prolongation P (host CSR (n, n_c)) on the free dofs: coarse factor of P^T A P, the
-        equilibrated operator and the Jacobi step (module header); potential: the gradient matrix G (host CSR (n,
-        n_phi), the operator's numbering) of the hybrid smoother, None = point Jacobi only."""
+        degree-2 <- degree-1 prolongation P (host CSR (n, n_c)) on the free dofs: coarse factor of P^T A_b P, the
+        equilibrated operators (module header); potential: the gradient matrix G (host CSR (n, n_phi), the operator's
+        numbering) of the hybrid smoother, None = point Jacobi only; shift_operator: X = k0^2 M of the complex shift
+        A_b = A + j shift X (None or shift 0: the V-cycle on A itself)."""
         import scipy.sparse
         from .cudss_factor import is_cudss_factor
         from .host_direct import is_host_direct_factor
@@ -109,7 +121,14 @@ class NedelecKrylovSolver:
             raise ValueError(f'nedelec_krylov: prolongation of {prolongation.shape[0]} rows for an operator of '
                              f'{operator.shape[0]}')
         scale = np.asarray(row_scale, dtype=np.float64)
-        coarse = (prolongation.T @ operator @ prolongation).tocsr()
+        shifted = operator
+        if shift_operator is not None and self.shift > 0.0:
+            shift_operator = scipy.sparse.csr_matrix(shift_operator)
+            if shift_operator.shape != operator.shape:
+                raise ValueError(f'nedelec_krylov: shift operator {shift_operator.shape} for an operator of '
+                                 f'{operator.shape}')
+            shifted = (operator + (1j * self.shift) * shift_operator).tocsr()
+        coarse = (prolongation.T @ shifted @ prolongation).tocsr()
         coarse.sum_duplicates()
         coarse.sort_indices()
         coarse_diagonal = np.abs(coarse.diagonal())
@@ -121,7 +140,7 @@ class NedelecKrylovSolver:
                                             previous=previous, symmetric_known=bool(symmetric))
         if is_cudss_factor(factor) or is_host_direct_factor(factor):
             self._kept = factor
-        solve = KrylovSolve(self, operator, scale, prolongation, factor, potential)
+        solve = KrylovSolve(self, operator, scale, prolongation, factor, potential, shifted)
         self._counters['preparations'] += 1
         self._counters['prepare_seconds'] += time.perf_counter() - started
         return solve
@@ -143,33 +162,39 @@ class KrylovSolve:
     """One frequency's preconditioned GMRES (module header): solve_host((n,)) / solve_host_block((n, k)) on host arrays;
     host_bytes = the coarse factor's."""
 
-    def __init__(self, solver, operator, scale, prolongation, factor, potential=None):
+    def __init__(self, solver, operator, scale, prolongation, factor, potential=None, shifted=None):
         import scipy.sparse
         self.solver = solver
         self.factor = factor
         self.host_bytes = factor.host_bytes or solver.coarse.host_bytes
         self.scale = scale
-        equilibrated = (scipy.sparse.diags(scale) @ operator @ scipy.sparse.diags(scale)).tocsr()
+        self.history = []   # per column of the last solve: GMRES relative residual estimate per iteration
+        scaling = scipy.sparse.diags(scale)
+        equilibrated = (scaling @ operator @ scaling).tocsr()
+        smoother = equilibrated if shifted is None or shifted is operator else (scaling @ shifted @ scaling).tocsr()
         restriction = (scipy.sparse.diags(1.0 / scale) @ prolongation).tocsr()   # S^-1 P (module header)
-        diagonal = np.abs(equilibrated.diagonal())
+        diagonal = np.abs(smoother.diagonal())
         diagonal = np.where(diagonal > 0.0, diagonal, 1.0)
         if solver.backend == 'gpu':
             import cupy
             import cupyx.scipy.sparse as device_sparse
             self.xp = cupy
             self.operator = device_sparse.csr_matrix(equilibrated.astype(np.complex128))
+            self.smoother_operator = (self.operator if smoother is equilibrated
+                                      else device_sparse.csr_matrix(smoother.astype(np.complex128)))
             self.prolongation = device_sparse.csr_matrix(restriction.astype(np.complex128))
             self.restriction = device_sparse.csr_matrix(restriction.T.tocsr().astype(np.complex128))
             self.inverse_diagonal = cupy.asarray(1.0 / diagonal)
         else:
             self.xp = np
             self.operator = equilibrated.astype(np.complex128)
+            self.smoother_operator = self.operator if smoother is equilibrated else smoother.astype(np.complex128)
             self.prolongation = restriction.astype(np.complex128)
             self.restriction = restriction.T.tocsr().astype(np.complex128)
             self.inverse_diagonal = 1.0 / diagonal
         self.gradient = None   # S^-1 G, its transpose and A_phi's signed inverse diagonal (hybrid smoother)
         if potential is not None:
-            self._prepare_potential(scipy.sparse.csr_matrix(potential), equilibrated, scale)
+            self._prepare_potential(scipy.sparse.csr_matrix(potential), smoother, scale)
 
     def _prepare_potential(self, potential, equilibrated, scale):
         """S^-1 G (columns that keep a free dof), A_phi = (S^-1 G)^T A^ (S^-1 G) and its signed inverse diagonal (the
@@ -200,9 +225,10 @@ class KrylovSolve:
         self.gradient = (gradient_device, transpose_device, inverse_device)
 
     def _minimal_residual_step(self, direction, smoothed, current) -> None:
-        """x += a d, r -= a A^ d in place with the residual-minimising complex a (x damping; module header)."""
+        """x += a d, r -= a A_b^ d in place with the residual-minimising complex a (x damping; module header: the
+        V-cycle works on the shifted operator)."""
         xp = self.xp
-        image = self.operator @ direction
+        image = self.smoother_operator @ direction
         denominator = float(xp.vdot(image, image).real)
         if not denominator > 0.0:
             return
@@ -291,6 +317,7 @@ class KrylovSolve:
                 projected[j] = np.conj(cosines[j]) * projected[j]
                 used = j + 1
                 iterations += 1
+                self.history[-1].append(abs(projected[j + 1]) / norm_rhs)
                 if abs(projected[j + 1]) <= target or norm_v == 0.0:
                     break
             weights = np.linalg.solve(np.triu(hessenberg[:used, :used]), projected[:used])
@@ -313,7 +340,9 @@ class KrylovSolve:
         xp = self.xp
         solutions = np.empty_like(block)
         counts = []
+        self.history = []
         for column in range(block.shape[1]):
+            self.history.append([])
             equilibrated = xp.asarray(self.scale * block[:, column])
             solution, count = self._gmres(equilibrated, column)
             solution = solution.get() if xp is not np else solution
@@ -350,7 +379,8 @@ def memory_items(values, unknowns, edges, backend) -> tuple:
     operator_bytes = 45 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)          # degree-2 rows (~45 entries)
     prolongation_bytes = 2 * 7 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)    # P and P^T (~7 entries per fine row)
     krylov = ((f'GMRES basis and directions ({2 * restart + 1} complex128 vectors)', (2 * restart + 1) * vector_bytes),
-              ('equilibrated operator, prolongation / restriction copies', operator_bytes + prolongation_bytes),
+              ('equilibrated operator (+ its shifted twin of the V-cycle), prolongation / restriction copies',
+               operator_bytes * (2 if float(values.get('shift', 0.5)) > 0.0 else 1) + prolongation_bytes),
               ('smoother vectors (diagonal, iterate, residuals)', 4 * vector_bytes),
               # hybrid smoother: S^-1 G and its transpose (~4 entries per degree-2 row), A_phi on the P2 Lagrange dofs
               # (~1 / 3 of the Nedelec unknowns, ~27 entries per row)

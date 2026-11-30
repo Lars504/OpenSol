@@ -302,7 +302,8 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
   `fem.dofs3d.nedelec_degree_prolongation` once and hands the free-dof slice (an edge is free with both its slots) to
   `prepare(operator, row_scale, prolongation, symmetric, potential)` per frequency, potential = the free rows of
   `fem.dofs3d.nedelec_gradient_matrix` (exact P2 gradients: the hybrid smoother's space, zero border rows; without it
-  point Jacobi stalls on the degree-2 gradient bubbles, module header); the runtime never sees a mesh (contract: runtimes
+  point Jacobi stalls on the degree-2 gradient bubbles, module header) and shift_operator = k0^2 M (free rows, zero
+  border block) of the shifted-Laplace V-cycle (A + j shift k0^2 M; GMRES stays on A); the runtime never sees a mesh (contract: runtimes
   import only solvers and core). The returned KrylovSolve is a factor stand-in (solve_host / solve_host_block,
   host_bytes = the coarse factor's), so fem_driven3d and the reduced sweep need no branch; fem3d branches once in its
   factorize closure (Bloch refused: the P^H A P numbering has no edge structure; linear elements refused). A bordered

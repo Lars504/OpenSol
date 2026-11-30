@@ -620,6 +620,12 @@ NEDELEC_KRYLOV_PARAMS = (
           tip='Scale of the smoother step; lower it if the iteration count grows on distorted meshes.',
           help='Every smoother / coarse step is damping x the residual-minimising complex step (1 = the minimum; '
                'values in (0, 2) still never enlarge the residual).'),
+    Param('shift', 'float', 0.5, label='Preconditioner damping shift', unit='1', min=0.0, max=2.0,
+          tip='Artificial loss given to the preconditioner only (the solved system stays exact); about 0.5 makes '
+              'models with absorbing layers converge. 0 turns it off.',
+          help='Complex shift b of the shifted-Laplace preconditioner: the V-cycle (smoother, potential space, '
+               'coarse factor) acts on A + j b k0^2 M while GMRES solves A; 0 = unshifted (closed, port-terminated '
+               'models converge without it). Typical 0.3 - 1; larger needs more iterations, smaller stalls with PML.'),
     Param('coarse_back_end', 'choice', 'auto', label='Coarse factor back end', choices=nedelec_krylov.COARSE_BACK_ENDS,
           choice_labels=(('auto', 'Automatic'), ('scipy_splu', 'Direct solver on the processor'),
                          ('cudss', 'GPU cuDSS'), ('cudss_mixed', 'GPU cuDSS, mixed precision'),
@@ -635,7 +641,7 @@ def _create_nedelec_krylov(ctx, request):
     values = request.values
     return nedelec_krylov.NedelecKrylovSolver(
         tolerance=values['tolerance'], max_iterations=values['max_iterations'], restart=values['restart'],
-        smoothing_steps=values['smoothing_steps'], damping=values['damping'],
+        smoothing_steps=values['smoothing_steps'], damping=values['damping'], shift=values['shift'],
         coarse_back_end_choice=values['coarse_back_end'], backend=request.backend,
         label=lambda: f'{request.physics_name} {request.role} solver')
 

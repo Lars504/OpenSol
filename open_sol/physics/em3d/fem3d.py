@@ -616,12 +616,16 @@ class FEMPhysics3D:
         if border < 0:
             raise ValueError(f'nedelec_krylov: operator of {operator.shape[0]} rows for {len(free)} free dofs')
         potential = self._gradients[free]   # gradient potentials of the hybrid smoother (border rows: 0)
+        shift_operator = ((omega / C0) ** 2 * system.mass).tocsr()   # the V-cycle's complex shift j b k0^2 M
         if border:
             prolongation = scipy.sparse.block_diag(
                 [prolongation, scipy.sparse.identity(border, dtype=prolongation.dtype)], format='csr')
             potential = scipy.sparse.vstack([potential, scipy.sparse.csr_matrix((border, potential.shape[1]))],
                                             format='csr')
-        return self.linear_solver.prepare(operator, row_scale, prolongation, symmetric, potential=potential)
+            shift_operator = scipy.sparse.block_diag(
+                [shift_operator, scipy.sparse.csr_matrix((border, border))], format='csr')
+        return self.linear_solver.prepare(operator, row_scale, prolongation, symmetric, potential=potential,
+                                          shift_operator=shift_operator)
 
     @property
     def resonance_omega(self) -> complex:
