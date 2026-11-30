@@ -462,7 +462,7 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
     info = {'unknowns': int(len(free)), 'columns': len(labels), 'symmetric': bool(symmetric),
             'border_rank': 0 if border is None else int(border.rank), 'term_warnings': tuple(term_warnings),
             'assembly_seconds': assembled - started, 'factor_seconds': factored - assembled,
-            'solve_seconds': finished - factored, 'factor_host_bytes': getattr(factor, 'host_bytes', None),
+            'solve_seconds': finished - factored, 'factor_host_bytes': None if factor is None else factor.host_bytes,
             'reduced': factor is None,
             'reduced_residual': None if reduced is None else float(reduced.last_residual)}
     return DrivenSolve3D(omega=omega, labels=tuple(labels), solutions=solutions, scattering=scattering,

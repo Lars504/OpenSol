@@ -134,7 +134,7 @@ class KrylovSolve:
         import scipy.sparse
         self.solver = solver
         self.factor = factor
-        self.host_bytes = getattr(factor, 'host_bytes', None) or solver.coarse.host_bytes
+        self.host_bytes = factor.host_bytes or solver.coarse.host_bytes
         self.scale = scale
         equilibrated = (scipy.sparse.diags(scale) @ operator @ scipy.sparse.diags(scale)).tocsr()
         restriction = (scipy.sparse.diags(1.0 / scale) @ prolongation).tocsr()   # S^-1 P (module header)

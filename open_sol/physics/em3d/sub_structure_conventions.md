@@ -143,8 +143,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Mesh refinement 'adaptive' (gmsh tetrahedra; model sub file "Mesh refinement levels"): `error_indicator` =
   `fem_indicator3d` (explicit residual estimator, choice and formulas in its header) over every column of the last
   driven frequency (each column scaled to a unit total; volume currents and point dipoles (their discrete
-  representer: fem_indicator3d header) enter the sources column's residual) or the shown resonance; PML shell and PEC elements get 0. A new volume source kind
-  adds its J to `error_indicator`'s currents. Its closed-form curl curl / div of the degree-2 basis follow the
+  representer: fem_indicator3d header) enter the sources column's residual) or the shown resonance; PML shell and
+  PEC elements get 0. A new volume source kind adds its J to `error_indicator`'s currents. Its closed-form curl curl / div of the degree-2 basis follow the
   `fem.elements3d` local order: a change of that order changes `_local_triples` too. `order` (the Nedelec degree)
   sizes the next level; `scattering_results` feeds the delta_s stop (solver_hooks.ScatteringSolver).
 - The Yee em_fdfd_3d stays eigen-only: validation refuses frequency_domain on a tensor mesh, so FDFDPhysics3D needs no
@@ -234,10 +234,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   at the curved points), driven sources' moments (per-point maps; a dipole's affine locator coordinates go through
   `curved3d.p2_reference` first), field samples, impedance surfaces / resistive sheets and the far field follow the
   P2 map; flat-only (refused on curved faces): wave-port faces (`port_face_mesh`) and lumped ports
-  (`fem_surface_terms3d.direction_terms`). Estimates: `curved3d.curved_estimates` (edge midpoints, one chunk of P2 maps, assembly x
-  CURVED_ASSEMBLY_FACTOR; uncalibrated). The residual error indicator (fem_indicator3d) keeps affine element
-  geometry (its header: a marking approximation). Self-tests
-  `em3d_fem_curved_sphere_cavity` (PMC sphere, straight vs curved), fem `fem_curved3d_*`.
+  (`fem_surface_terms3d.direction_terms`). Estimates: `curved3d.curved_estimates` (edge midpoints, one chunk of P2
+  maps, assembly x CURVED_ASSEMBLY_FACTOR; uncalibrated). The residual error indicator (fem_indicator3d) keeps affine
+  element geometry (its header: a marking approximation). Self-tests `em3d_fem_curved_sphere_cavity` (PMC sphere,
+  straight vs curved), fem `fem_curved3d_*`.
 
 ## Far field on tetrahedra (fem_far_field3d, definition_fem_far_field3d)
 - Formulation and conventions: `fem_far_field3d` header (Balanis currents and signs as near_to_far3d; U = |r E|^2 /
