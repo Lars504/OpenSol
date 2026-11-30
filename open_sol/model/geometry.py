@@ -363,7 +363,9 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
         description='Zero-thickness planar sheet (sheet object, not a domain object: no material, no selection) in a '
                     'plane normal to x, y or z: a rectangle or simple polygon embedded in the gmsh tetrahedron mesh so '
                     'element faces cover it (TetrahedronMesh.sheets); sheet_kind pec is a perfect conductor for '
-                    "em_fdfd_3d on tetrahedra. 3D models with every mesh 'tetrahedra' and mesher 'gmsh' only."),
+                    'em_fdfd_3d on tetrahedra. A mesh refinement of a sheet (inside / surface) sizes the elements '
+                    "on the rectangle bounding it in its plane. 3D models with every mesh 'tetrahedra' and mesher "
+                    "'gmsh' only."),
 )}
 PRISM_KINDS = ('rectangle', 'rounded_rectangle', 'circle', 'ellipse', 'polygon')   # 2D kinds extruded in 3D
 CAD_KIND = 'cad_solid'   # imported CAD solid: a box of its gmsh bounds for previews, membership from the mesh

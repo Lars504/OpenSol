@@ -23,9 +23,9 @@ from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_u
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
 from .expressions import ExpressionError, evaluate_scalar
-from .geometry import (GEOMETRY_KINDS, axis_parallel_faces, bounding_box, contains_points_3d, domain_map, domain_size,
-                       domain_size_z, expand_entities, is_plain, line_orientation, material_selections,
-                       paint_material_index, point_z, rasterize_window, resolve_geometry, z_extent)
+from .geometry import (GEOMETRY_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box, contains_points_3d, domain_map,
+                       domain_size, domain_size_z, expand_entities, is_plain, line_orientation, material_selections,
+                       paint_material_index, point_z, rasterize_window, resolve_geometry, sheet_plane, z_extent)
 from .schema import (MESH_KIND_DEFAULTS, MESH_PARAMS, DomainRequirements, array_owner, get_registry,
                      permittivity_arrays, resolve_values, resolved_solvers, solver_backend, study_default_roles)
 from .spec import REFINEMENT_PLACES
@@ -1467,6 +1467,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
             continue
         sizes = surface_sizes if refinement.where == 'surface' else object_sizes
         sizes[refinement.object_name] = min(sizes.get(refinement.object_name, math.inf), refinement.dx)
+    sheet_faces = _sheet_sized_faces(shapes, object_sizes, surface_sizes) if three_d else ()
     h_min = h_max / 100.0 if mesh['h_min'] is None else float(mesh['h_min'])
     if h_min > h_max:
         raise ValueError(f'{label}: h_min {h_min:g} m exceeds the maximum element size {h_max:g} m')
@@ -1499,7 +1500,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         edge_sizes=(_edge_sizes(spec, (*requirements.edge_sizes, *refined_edges), shapes, h_max) if three_d
                     else {}),
         mirror_axes=mirror_axes,
-        face_sizes=_sized_faces(spec, mesh_spec, parameters, shapes, h_max) if three_d else (),
+        face_sizes=(*_sized_faces(spec, mesh_spec, parameters, shapes, h_max), *sheet_faces) if three_d else (),
         surface_sizes=surface_sizes)
     if swept:   # the z layers: graded_window_edges z (object faces snapped) + the PML shell
         edges = layer_edges(spec, mesh_spec, parameters, shapes, sizing)
@@ -1550,6 +1551,23 @@ def _sized_faces(spec, mesh_spec, parameters, shapes, h_max) -> tuple:
             sized.append(SizedFace(axis, float((high if face.endswith('hi') else low)[axis]),
                                    tuple(float(low[k]) for k in others), tuple(float(high[k]) for k in others),
                                    float(size), float(distance)))
+    return tuple(sized)
+
+
+def _sheet_sized_faces(shapes, object_sizes, surface_sizes) -> tuple:
+    """fem.gmsh3d.SizedFace per refined sheet (a refinement 'inside' or 'surface' of a zero-thickness sheet: the size
+    on the rectangle bounding its polygon in its plane), its entries popped from object_sizes / surface_sizes (no
+    volume holds a sheet: the object-size rasters would test points in it)."""
+    from ..fem.gmsh3d import SizedFace
+    sized = []
+    for sizes in (object_sizes, surface_sizes):
+        for name in [name for name in sizes if name in shapes and shapes[name].kind == SHEET_KIND]:
+            size = sizes.pop(name)
+            normal, _ = sheet_plane(shapes[name].values)
+            polygon = np.asarray(shapes[name].values['polygon'], dtype=np.float64)
+            sized.append(SizedFace(normal, float(shapes[name].values['position']),
+                                   tuple(float(value) for value in polygon.min(axis=0)),
+                                   tuple(float(value) for value in polygon.max(axis=0)), float(size)))
     return tuple(sized)
 
 

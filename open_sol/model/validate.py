@@ -1468,6 +1468,8 @@ class _Validator:
         shape = self.vctx.shapes.get(refinement.object) if isinstance(refinement.object, str) else None
         if shape is None:
             return
+        if shape.kind == SHEET_KIND and place == 'surface':   # a sheet is its surface: sized like 'inside'
+            return
         if GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
             self.warning(path, f"{label}: where '{place}' sizes the edges / surface of domain objects; "
                                f"{refinement.object!r} is a {shape.kind}, so nothing is refined (use 'inside')")

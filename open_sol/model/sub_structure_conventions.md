@@ -135,8 +135,9 @@ templates, describe. Current state, no changelog.
   class attribute, not a field (load_model and the GUI document set it; `dataclasses.replace` / `from_dict` drop it,
   `copy()` keeps it): code rebuilding a spec that may hold a cad_solid carries it over. A `sheet` has entity kind
   'sheet': no selection kind, material, region or raster; geometry handles it only in bounding_box / z_extent /
-  outline / vertical_section / surface_faces (drawing), the mesh in tetrahedral_meshing.model_sheets; code walking
-  objects by entity kind skips it unless it draws it.
+  outline / vertical_section / surface_faces (drawing), the mesh in tetrahedral_meshing.model_sheets, its refinements
+  in meshing `_sheet_sized_faces` (SizedFaces on its bounding rectangle, popped from object_sizes: the object-size
+  rasters would test points in it); code walking objects by entity kind skips it unless it draws it.
 - Polar / spherical domains (`DomainSpec.coordinates`; core sub file "Coordinate metric"): `geometry.DomainMap`
   (`domain_map(spec, parameters)`; also on ValidationContext, MeshEstimate (None on Cartesian), BuildContext, Session)
   is the one map between the drawing plane and the logical cells. Masks test the mapped centres over the whole window
