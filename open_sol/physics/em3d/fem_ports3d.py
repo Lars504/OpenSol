@@ -8,7 +8,10 @@ power-wave renormalisation of an S matrix to reference impedances."""
 # where the port reaches a domain face, that face's type (pec, pmc; cpml = the 2D PML ring, which must then cover the
 # whole 3D shell: identical stretches, fem_modes.pml_ring and fem3d.pml_shell_3d grade alike); elsewhere the port
 # outline is a PEC wall (the industry-standard port rule: put the outline on conductors). Mirror and periodic faces
-# touching the port are refused (open).
+# touching the port are refused (open). Interior ports: a mesh plane strictly inside the window (its faces must cover
+# the port exactly) with a PEC block behind every port triangle (opposite to inside); the port claims its face dofs off
+# the 2D walls (claimed_dofs), so the backing block's PEC pinning leaves them free and the plane is a natural boundary
+# of the active region that the port condition closes, exactly like an outer pmc face.
 # Fields: modes of fem_modes travel +d (e^{-j beta d}); with the domain on either side, the incident mode (into the
 # domain, xi = -n) has E_t = e_t and xi x H_t = d x h_t of the solver mode (a backward mode flips H_t and xi together),
 # so every formula below uses the solver fields unchanged on both sides: |S11| = 1 for a shorted guide on either side.
@@ -25,8 +28,12 @@ power-wave renormalisation of an S matrix to reference impedances."""
 # h*) . d dS = 1 W (conjugated: power waves; for a lossless mode e_t and h_t are then real, so N = 2 and S is
 # reciprocal), an evanescent one to |N| / 2 = 1 (its b is a field amplitude, carrying no real power). Phase: with an
 # impedance line the line integral (voltage or current) is real positive, else the largest 3D trace coefficient (lowest
-# dof index among those within PHASE_TIE_RTOL of the largest) is: reproducible across frequencies and sweeps (mode
-# order: descending Re beta^2 of fem_modes; crossing modes swap).
+# dof index among those within PHASE_TIE_RTOL of the largest) is at the first frequency.
+# Mode tracking: every later frequency solves n_modes + TRACK_EXTRA_MODES candidates and assigns them to the previous
+# frequency's modes by the largest normalised |int e_prev . conj(e) dS| (Hungarian), keeping the previous order (so S
+# rows / columns follow the physical mode through crossings) and, without an impedance line, turning each matched mode
+# to a real positive overlap (sign / phase continuity); low overlaps and degenerate pairs warn (`warnings`). Tracking
+# follows the solve order of the study's wavelength list: sort it for continuous curves.
 # Reference shift d [m] (positive: the reference plane moves into the model, removing feed length): a load drives a = 1
 # at the shifted plane (a = e^{gamma d} at the port, gamma = j beta) and b is reported there (b e^{gamma d}), so S_ij
 # picks up e^{gamma_i d_i + gamma_j d_j}.
@@ -34,7 +41,7 @@ power-wave renormalisation of an S matrix to reference impedances."""
 # = 2 P / |I|^2, I = closed int H . dl around the current loop (counter-clockwise in (u, v)); NaN for evanescent modes.
 # renormalize_scattering maps S of power-normalised single-mode ports with these impedances to reference impedances.
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -58,6 +65,12 @@ CONSISTENCY_RTOL = 1e-8       # N from the 2D fields vs -u^T t from the 3D trace
 LINE_SEGMENT_POINTS = 5       # Gauss-Legendre points per sub-interval of an impedance line
 LINE_SUBINTERVALS = 64        # sub-intervals per straight impedance segment (piecewise polynomial E / H)
 IMPEDANCE_DEFINITIONS = ('none', 'power_voltage', 'power_current')
+COVERAGE_RTOL = 1e-9          # interior plane: port face area vs the rectangle / mesh cross-section (conformal plane)
+TRACK_EXTRA_MODES = 2         # candidate modes solved beyond n_modes, so a crossing mode can be followed
+TRACK_MIN_OVERLAP = 0.5       # normalised |overlap| with the previous frequency's mode below which it warns (new shape)
+DEGENERATE_OVERLAP = 0.3      # a second candidate this close to a previous mode: degenerate pair warning
+DEGENERATE_SPLIT = 1e-3       # |beta_i^2 - beta_j^2| / |beta_i^2| of two candidates below which they count degenerate
+MAX_WARNINGS = 20             # kept per port (WavePort3D.warnings)
 PORT_SIDES = ('lo', 'hi')
 # 2D face -> (column of (u, v), side)
 _PLANE_FACES = {'x_lo': (0, 'lo'), 'x_hi': (0, 'hi'), 'y_lo': (1, 'lo'), 'y_hi': (1, 'hi')}
@@ -83,6 +96,13 @@ class PortMode:
     propagating: bool
     impedance: float
     line_integral: complex
+    field: np.ndarray         # complex (k, q, 2) e_t at the port rule points (u, v): overlaps of mode tracking
+
+
+def _rephased(mode, phase) -> PortMode:
+    """The PortMode times the unit phase (u, trace, field, line integral; N times phase^2; P unchanged)."""
+    return replace(mode, u=mode.u * phase, trace=mode.trace * phase, field=mode.field * phase,
+                   line_integral=mode.line_integral * phase, norm=mode.norm * phase ** 2)
 
 
 def port_boundary_config(port, boundary_config) -> BoundaryConfig:
@@ -169,16 +189,28 @@ def _plane_reference(port, bary) -> np.ndarray:
 
 
 class WavePort3D(DrivenBoundaryTerm3D):
-    """Wave port on an outer face (module header): face 'x_lo' ... 'z_hi' (boundary type 'pmc'), bounds (u0, v0, u1,
-    v1) [m] of a rectangle in port_frame of the face axis (None: the whole face), n_modes modes (n_eff_guess None:
-    fem_modes' default shift), reference_shift [m], impedance 'none' / 'power_voltage' (line ((u0, v0), (u1, v1)) [m])
-    / 'power_current' (line = the corners of the current loop rectangle); reference_impedance [ohm] (None: none) is
-    read by the feature result's renormalisation; eigen_solver None = the FEMPhysics3D's eigen runtime."""
+    """Wave port (module header) on an outer face 'x_lo' ... 'z_hi' (boundary type 'pmc'), or with face None on the
+    interior plane x_axis = position (axis 0 / 1 / 2) backed by a PEC block on the side opposite to inside (+1: the
+    mode launches toward +axis); bounds (u0, v0, u1, v1) [m] of a rectangle in port_frame of the axis (None: the whole
+    face / plane), n_modes modes (n_eff_guess None: fem_modes' default shift), reference_shift [m], impedance 'none' /
+    'power_voltage' (line ((u0, v0), (u1, v1)) [m]) / 'power_current' (line = the corners of the current loop
+    rectangle); reference_impedance [ohm] (None: none) is read by the feature result's renormalisation; eigen_solver
+    None = the FEMPhysics3D's eigen runtime. Modes are tracked across frequencies (module header); `warnings` lists
+    tracking warnings."""
 
-    def __init__(self, label, face, bounds=None, n_modes=1, n_eff_guess=None, reference_shift=0.0, impedance='none',
-                 line=None, reference_impedance=None, eigen_solver=None):
-        if face not in ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi'):
-            raise ValueError(f"wave port '{label}': face must be one of x_lo .. z_hi, got {face!r}")
+    def __init__(self, label, face=None, bounds=None, n_modes=1, n_eff_guess=None, reference_shift=0.0,
+                 impedance='none', line=None, reference_impedance=None, eigen_solver=None, axis=None, position=None,
+                 inside=None):
+        self.interior = face is None
+        if self.interior:
+            if axis not in (0, 1, 2) or position is None or inside not in (1, -1):
+                raise ValueError(f"wave port '{label}': an interior port needs axis 0 / 1 / 2, a position and inside "
+                                 f'+1 / -1, got {axis!r}, {position!r}, {inside!r}')
+        else:
+            if face not in ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi'):
+                raise ValueError(f"wave port '{label}': face must be one of x_lo .. z_hi, got {face!r}")
+            if axis is not None or position is not None or inside is not None:
+                raise ValueError(f"wave port '{label}': give a face or (axis, position, inside), not both")
         if isinstance(n_modes, bool) or not isinstance(n_modes, (int, np.integer)) or n_modes < 1:
             raise ValueError(f"wave port '{label}': n_modes must be an integer >= 1, got {n_modes!r}")
         if impedance not in IMPEDANCE_DEFINITIONS:
@@ -188,8 +220,10 @@ class WavePort3D(DrivenBoundaryTerm3D):
             raise ValueError(f"wave port '{label}': an impedance definition needs its line, and a line its definition")
         self.label = str(label)
         self.face = face
-        self.axis = AXES.index(face[0])
-        self.side = face[2:]
+        self.axis = int(axis) if self.interior else AXES.index(face[0])
+        self.side = None if self.interior else face[2:]
+        self.position = None if position is None else float(position)
+        self.inside = None if inside is None else int(inside)
         self.bounds = None if bounds is None else tuple(float(value) for value in bounds)
         self._n_modes = int(n_modes)
         self.n_eff_guess = None if n_eff_guess is None else complex(n_eff_guess)
@@ -208,8 +242,10 @@ class WavePort3D(DrivenBoundaryTerm3D):
         self._plane_config = None   # 2D BoundaryConfig of the mode solve
         self._layouts = {}          # PEC triangle mask bytes -> FEMModeLayout
         self._line_points = None    # (points (p, 2), dl vectors (p, 2), fem.sampling Location) of the line / loop
-        self._previous = None       # (layout, modes) of the last solve: the next frequency's ARPACK start vector
+        self._tracked = None        # (layout, [PortMode], [FEMMode]) of the last solve: tracking, ARPACK start vector
+        self._weights = None        # (k, q) rule weights x areas of the port face (overlaps)
         self._state = None          # (omega, [PortMode], B CSR) of the last prepare
+        self.warnings = []          # mode-tracking warnings (newest last, at most MAX_WARNINGS)
 
     @property
     def n_excitations(self) -> int:
@@ -218,16 +254,19 @@ class WavePort3D(DrivenBoundaryTerm3D):
     # ---- geometry (once per mesh) ----
     def _build(self, fem):
         mesh = fem.mesh
-        kind = getattr(fem.boundary_config, self.face)
-        if kind != PORT_FACE_TYPE:
-            raise ValueError(f"wave port '{self.label}' on {self.face}: the face is {kind}; a port face must be "
-                             f"{PORT_FACE_TYPE} (the port condition replaces that natural one)")
-        offset = 0 if self.side == 'lo' else 3
-        position = float(mesh.window[self.axis + offset])
-        if abs(position - mesh.bounds[self.axis + offset]) > plane_slack(mesh.bounds):
-            raise ValueError(f"wave port '{self.label}': the mesh extends beyond the window at {self.face} (a PML "
-                             'shell there); a port face needs the mesh to end on it')
-        port = port_face_mesh(mesh, self.axis, position, bounds=self.bounds)
+        if self.interior:
+            port = self._interior_port(mesh)
+        else:
+            kind = getattr(fem.boundary_config, self.face)
+            if kind != PORT_FACE_TYPE:
+                raise ValueError(f"wave port '{self.label}' on {self.face}: the face is {kind}; a port face must be "
+                                 f"{PORT_FACE_TYPE} (the port condition replaces that natural one)")
+            offset = 0 if self.side == 'lo' else 3
+            position = float(mesh.window[self.axis + offset])
+            if abs(position - mesh.bounds[self.axis + offset]) > plane_slack(mesh.bounds):
+                raise ValueError(f"wave port '{self.label}': the mesh extends beyond the window at {self.face} (a PML "
+                                 'shell there); a port face needs the mesh to end on it')
+            port = port_face_mesh(mesh, self.axis, position, bounds=self.bounds)
         port_dofs = np.unique(face_local_dofs(port.face_set, fem.dofs))
         if port_dofs.size > MAX_PORT_DOFS:
             raise ValueError(f"wave port '{self.label}': {port_dofs.size:,} port unknowns exceed {MAX_PORT_DOFS:,} "
@@ -235,6 +274,7 @@ class WavePort3D(DrivenBoundaryTerm3D):
                              'on the port face, use discretization linear or a smaller port rectangle')
         self._plane_config = port_boundary_config(port, fem.boundary_config)
         self.port, self.port_dofs = port, port_dofs
+        self._weights = port.face_set.rule_points(port_rule_degree(fem.element_order))[1]
         if self.line is not None:
             points, vectors = self._line_quadrature()
             location = PointLocator(port.mesh, geometry_order=1).locate(points)
@@ -242,6 +282,62 @@ class WavePort3D(DrivenBoundaryTerm3D):
                 raise ValueError(f"wave port '{self.label}': {int((~location.found).sum())} impedance line points lie "
                                  'outside the port face')
             self._line_points = (points, vectors, location)
+
+    def _interior_port(self, mesh):
+        """PortFace of an interior plane: strictly inside the window along the axis, its faces covering the rectangle
+        (or the mesh cross-section) exactly (a plane the mesh does not follow is refused)."""
+        window, bounds = mesh.window, mesh.bounds
+        slack = plane_slack(bounds)
+        name = AXES[self.axis]
+        if not window[self.axis] + slack < self.position < window[3 + self.axis] - slack:
+            raise ValueError(f"wave port '{self.label}': the interior plane {name} = {self.position:.6g} m must lie "
+                             f'strictly inside the window along {name}; use a port on the outer face there')
+        port = port_face_mesh(mesh, self.axis, self.position, bounds=self.bounds, inside=self.inside)
+        u, v = port_frame(self.axis)
+        if self.bounds is None:
+            expected = (bounds[3 + u] - bounds[u]) * (bounds[3 + v] - bounds[v])
+        else:
+            expected = (self.bounds[2] - self.bounds[0]) * (self.bounds[3] - self.bounds[1])
+        area = float(port.face_set.areas.sum())
+        if abs(area / expected - 1.0) > COVERAGE_RTOL:
+            raise ValueError(f"wave port '{self.label}': mesh faces cover {area:.6g} of the {expected:.6g} m^2 port on "
+                             f'{name} = {self.position:.6g} m: the mesh does not follow that plane (builtin: a node '
+                             'plane, e.g. a box object face; gmsh: a face of a geometry object)')
+        return port
+
+    def _check_backing(self, pec):
+        """ValueError unless the element behind every port triangle (opposite to inside) is a perfect conductor."""
+        faces = self.port.face_set
+        pairs = faces.mesh.face_elements[faces.faces].astype(np.int64)
+        back = np.where(pairs[:, 0] == faces.elements, pairs[:, 1], pairs[:, 0])
+        open_back = (back < 0) | ~pec[np.maximum(back, 0)]
+        if open_back.any():
+            raise ValueError(f"wave port '{self.label}': {int(open_back.sum())} of {len(faces)} port triangles have no "
+                             'perfect conductor behind them; an interior port needs a pec_domain block on the side '
+                             'opposite to its direction')
+
+    def claimed_dofs(self, fem):
+        """Interior port: the port-face dofs of non-PEC triangles off the 2D walls (fem_driven_terms3d header: free
+        although the backing PEC block touches them); None for an outer-face port."""
+        if not self.interior:
+            return None
+        if self.port is None:
+            self._build(fem)
+        pec = np.asarray(fem.pec_elements(), dtype=bool)
+        self._check_backing(pec)
+        faces, plane = self.port.face_set, self.port.mesh
+        live = ~pec[faces.elements]
+        local = np.unique(face_local_dofs(faces, fem.dofs)[live])
+        pairs = plane.edge_elements
+        live_sides = live[pairs[:, 0]].astype(np.int64) + np.where(pairs[:, 1] >= 0, live[np.maximum(pairs[:, 1], 0)],
+                                                                   False)
+        walls = self.port.edges[live_sides < 2].astype(np.int64)   # 2D walls: the outline and PEC triangle edges
+        wall_dofs = walls if fem.dofs.order == 1 else np.concatenate([2 * walls, 2 * walls + 1])
+        return np.setdiff1d(local, wall_dofs)
+
+    def _warn(self, text) -> None:
+        self.warnings.append(text)
+        del self.warnings[:-MAX_WARNINGS]
 
     def _line_quadrature(self) -> tuple:
         """(points (p, 2), dl vectors (p, 2)) [m] of the voltage line or of the counter-clockwise current loop."""
@@ -274,7 +370,10 @@ class WavePort3D(DrivenBoundaryTerm3D):
             self._build(fem)
         port = self.port
         eps, inverse_mu, pec = fem.element_materials(omega)
-        pec_plane = np.asarray(port.element_values(np.asarray(pec, dtype=bool)), dtype=bool)
+        pec = np.asarray(pec, dtype=bool)
+        if self.interior:
+            self._check_backing(pec)
+        pec_plane = np.asarray(port.element_values(pec), dtype=bool)
         if pec_plane.all():
             raise ValueError(f"wave port '{self.label}': every port triangle belongs to a perfect conductor")
         components = port.frame_components(np.asarray(eps, dtype=np.complex128))
@@ -290,17 +389,61 @@ class WavePort3D(DrivenBoundaryTerm3D):
         if layout is None:
             layout = fem_mode_layout(port.mesh, fem.element_order, self._plane_config, pec=pec_plane)
             self._layouts[key] = layout
-        start = self._previous[1] if self._previous is not None and self._previous[0] is layout else None
+        tracked = self._tracked if self._tracked is not None and self._tracked[0] is layout else None
         eigen_solver = fem.eigen_solver if self.eigen_solver is None else self.eigen_solver
-        solve = solve_fem_modes(layout, materials, omega, self._n_modes, n_eff_guess=self.n_eff_guess,
-                                start_vector=start, eigen_solver=eigen_solver)
+        solve = solve_fem_modes(layout, materials, omega, self._n_modes + TRACK_EXTRA_MODES,
+                                n_eff_guess=self.n_eff_guess, start_vector=None if tracked is None else tracked[2],
+                                eigen_solver=eigen_solver)
         if len(solve.modes) < self._n_modes:
             raise ValueError(f"wave port '{self.label}': the mode solve found {len(solve.modes)} of {self._n_modes} "
                              f"modes at {omega / (2.0 * math.pi):.6g} Hz ({'; '.join(solve.info['warnings'])}); set "
                              'n_eff_guess near the wanted modes or lower n_modes')
-        self._previous = (layout, solve.modes)
-        modes = [self._port_mode(fem, layout, mode, mu, omega) for mode in solve.modes]
+        candidates = [self._port_mode(fem, layout, mode, mu, omega) for mode in solve.modes]
+        if tracked is None:   # first frequency (or a new PEC layout): the ranking, deterministic phases
+            order = list(range(self._n_modes))
+        else:
+            order, candidates = self._track(tracked[1], candidates, omega)
+        modes = [candidates[index] for index in order]
+        self._tracked = (layout, modes, [solve.modes[index] for index in order])
         self._state = (omega, modes, self._operator(fem, modes, omega))
+
+    def _track(self, previous, candidates, omega) -> tuple:
+        """(candidate index per previous mode, candidates with continuous phases): the assignment maximising the
+        normalised |int e_prev . conj(e_cand) dS| (Hungarian), each matched candidate turned to a real positive overlap
+        with its previous mode unless an impedance line fixes its phase; warnings for low overlaps (a new mode shape)
+        and degenerate pairs (two candidates close to one previous mode)."""
+        from scipy.optimize import linear_sum_assignment
+        weights = self._weights
+
+        def inner(first, second):
+            return complex(np.sum(np.einsum('kqc,kqc->kq', first.field, np.conj(second.field)) * weights))
+
+        previous_norms = np.sqrt([inner(mode, mode).real for mode in previous])
+        candidate_norms = np.sqrt([inner(mode, mode).real for mode in candidates])
+        overlap = np.array([[inner(candidate, mode) for candidate in candidates] for mode in previous])
+        overlap /= previous_norms[:, None] * candidate_norms[None, :]
+        magnitude = np.abs(overlap)
+        rows, columns = linear_sum_assignment(-magnitude)
+        order = [int(column) for _, column in sorted(zip(rows, columns))]
+        candidates = list(candidates)
+        frequency = omega / (2.0 * math.pi)
+        for index, column in enumerate(order):
+            if magnitude[index, column] < TRACK_MIN_OVERLAP:
+                self._warn(f"wave port '{self.label}' at {frequency:.6g} Hz: mode {index + 1} overlaps its previous "
+                           f'shape by only {magnitude[index, column]:.3g} (a mode crossing or a new mode; check '
+                           'n_modes and the frequency step)')
+            others = np.delete(magnitude[index], column)
+            squared = np.array([candidate.beta ** 2 for candidate in candidates])
+            split = np.abs(np.delete(squared, column) - squared[column]) / max(abs(squared[column]), 1e-300)
+            if (others.size and others.max() > DEGENERATE_OVERLAP) or (split.size and split.min() < DEGENERATE_SPLIT):
+                self._warn(f"wave port '{self.label}' at {frequency:.6g} Hz: mode {index + 1} has a near-degenerate "
+                           f'partner (overlaps {magnitude[index, column]:.3g} / {others.max(initial=0.0):.3g}, beta^2 '
+                           f'split {split.min(initial=math.inf):.3g}): the pair may mix; make the cross-section '
+                           'asymmetric or include both modes')
+            if self.line is None and magnitude[index, column] > 0.0:
+                phase = np.conj(overlap[index, column]) / magnitude[index, column]
+                candidates[column] = _rephased(candidates[column], phase)
+        return order, candidates
 
     def _mode_fields(self, layout, mode, mu, omega, elements, reference, points) -> tuple:
         """(e (m, q, 2), h (m, q, 2)) complex in-plane fields of a FEMMode at per-triangle reference points of 2D
@@ -371,7 +514,7 @@ class WavePort3D(DrivenBoundaryTerm3D):
             impedance = 2.0 * power / abs(line_integral) ** 2
         return PortMode(beta=complex(mode.beta), n_eff=complex(mode.n_eff), u=u, trace=trace, norm=complex(norm),
                         power=power, propagating=bool(propagating), impedance=float(impedance),
-                        line_integral=complex(line_integral))
+                        line_integral=complex(line_integral), field=e_field * factor)
 
     @staticmethod
     def _largest_coefficient(trace) -> complex:

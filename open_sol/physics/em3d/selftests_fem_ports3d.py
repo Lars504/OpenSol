@@ -1,7 +1,9 @@
 """Self-tests of the tetrahedral wave ports (fem_ports3d.WavePort3D in FEMPhysics3D.solve_driven; CPU, specs() empty,
 check({}) on structured Kuhn meshes of a PEC rectangular waveguide): TE10 / TE20 n_eff, two-port transmission with
 power balance and reciprocity, impedance and reference shift, shorted guides from either side, a dielectric-loaded
-section against the transmission-line cascade, an asymmetric (lossy) discontinuity, S renormalisation and refusals."""
+section against the transmission-line cascade, an asymmetric (lossy) discontinuity, S renormalisation and refusals,
+an interior PEC-backed port against the outer-face port, and mode tracking (assignment, phase continuity, degenerate
+warnings)."""
 import cmath
 import math
 
@@ -31,6 +33,9 @@ _ASYMMETRIC_BLOCK = (0.01, 0.015, 0.0, 0.01, 4.0 - 0.4j)   # x0, x1, y0, y1, eps
 _MODES_B = 0.4 * _A             # narrow side of the two-mode guide (TE01 cutoff 2.5 pi / a)
 _K0_TWO_MODES = 2.3 * math.pi / _A
 _RENORMALIZE_TOLERANCE = 1e-12
+_INTERIOR_CELLS = 3             # PEC block cells in front of the interior port (x cells of _LENGTH / _CELLS[0])
+_INTERIOR_TOLERANCE = 1e-8      # interior-port S vs the outer-face port S of the same active mesh (round-off)
+_TRACK_STEP = 1.02              # relative k0 step of the tracking check
 _SEED = 3
 
 
@@ -41,9 +46,9 @@ def _guide_mesh(cells=_CELLS, length=_LENGTH, b=_B, x_edges=None):
     return structured_box_mesh(x, np.linspace(0.0, _A, cells[1] + 1), np.linspace(0.0, b, cells[2] + 1))
 
 
-def _fem(mesh, faces, eps_of=None):
+def _fem(mesh, faces, eps_of=None, pec_of=None):
     """FEMPhysics3D of a PEC-walled guide: y / z faces pec, `faces` overrides (port faces pmc), eps per element from
-    eps_of(centroids) (vacuum without)."""
+    eps_of(centroids) (vacuum without), PEC elements where pec_of(centroids)."""
     from .boundaries3d import BoundaryConfig3D
     from .fem3d import FEMPhysics3D
     walls = {'x_lo': 'pec', 'x_hi': 'pec', 'y_lo': 'pec', 'y_hi': 'pec', 'z_lo': 'pec', 'z_hi': 'pec', **faces}
@@ -52,8 +57,11 @@ def _fem(mesh, faces, eps_of=None):
     if eps_of is not None:
         eps *= np.asarray(eps_of(mesh.centroids()), dtype=np.complex128)[:, None]
 
+    pec = (np.zeros(count, dtype=bool) if pec_of is None
+           else np.asarray(pec_of(mesh.centroids()), dtype=bool))
+
     def materials(omega):
-        return eps, np.ones(count, dtype=np.complex128), np.zeros(count, dtype=bool)
+        return eps, np.ones(count, dtype=np.complex128), pec
 
     return FEMPhysics3D(mesh, BoundaryConfig3D(walls), materials=materials, element_order=_ORDER)
 
@@ -240,6 +248,71 @@ def _check_asymmetric(_):
     return checks.result(**details)
 
 
+def _check_interior(_):
+    """An interior port at x = x_p in front of a PEC block (x < x_p) equals the outer-face port of the same active
+    mesh (translated: the Kuhn split and node order repeat), S to round-off; an interior port without the block is
+    refused."""
+    from .fem_ports3d import WavePort3D
+    checks = SubChecks()
+    add = checks.add_bound
+    cells = _CELLS[0]
+    step = _LENGTH / cells
+    block = _INTERIOR_CELLS * step
+    k0 = _K0_TE10
+    outer_mesh = _guide_mesh()
+    _, _, outer = _two_port(outer_mesh)
+    long_mesh = _guide_mesh(x_edges=np.linspace(0.0, _LENGTH + block, cells + _INTERIOR_CELLS + 1))
+    fem = _fem(long_mesh, {'x_hi': 'pmc'}, pec_of=lambda centroids: centroids[:, 0] < block)
+    first = fem.add_boundary_term(WavePort3D('port1', axis=0, position=block, inside=1))
+    fem.add_boundary_term(_port('port2', 'x_hi'))
+    interior = np.asarray(fem.solve_driven(_omega(k0)).scattering.s)
+    add('interior_equals_outer', max_relative_error(interior, outer), _INTERIOR_TOLERANCE)
+    add('interior_power_balance', _power_errors(interior), _POWER_TOLERANCE)
+    claimed = first.claimed_dofs(fem)
+    add('interior_claims_plane_dofs', float(claimed.size), 1.0, at_least=True)
+
+    def open_back():
+        bare = _fem(long_mesh, {'x_hi': 'pmc'})
+        bare.add_boundary_term(WavePort3D('port1', axis=0, position=block, inside=1))
+        bare.add_boundary_term(_port('port2', 'x_hi'))
+        bare.solve_driven(_omega(k0))
+    checks.add_raises('interior_without_block_refused', open_back)
+    return checks.result(interior=[[str(value) for value in row] for row in interior],
+                         outer=[[str(value) for value in row] for row in outer])
+
+
+def _check_tracking(_):
+    """Two-mode port: the assignment follows a reversed previous order and restores a flipped sign; a small frequency
+    step keeps order and phase (overlaps ~1, no warnings); a square guide (degenerate TE10 / TE01) warns."""
+    checks = SubChecks()
+    add = checks.add_bound
+    k0 = _K0_TWO_MODES
+    mesh = _guide_mesh(cells=(2, 8, 2), length=0.25 * _LENGTH, b=_MODES_B)
+    fem = _fem(mesh, {'x_lo': 'pmc'})
+    port = fem.add_boundary_term(_port('port', 'x_lo', n_modes=2))
+    port.prepare(fem, _omega(k0))
+    first, second = port.modes
+    from .fem_ports3d import _rephased
+    order, matched = port._track([second, _rephased(first, -1.0)], [first, second], _omega(k0))
+    add('assignment_reversed', float(order != [1, 0]), 0.0)
+    add('sign_restored', max_relative_error(matched[order[1]].field, -first.field), 1e-12)
+    previous = port.modes
+    port.prepare(fem, _omega(k0 * _TRACK_STEP))
+    for index, (old, new) in enumerate(zip(previous, port.modes)):
+        overlap = np.sum(np.einsum('kqc,kqc->kq', new.field, np.conj(old.field)) * port._weights)
+        norm = math.sqrt(np.sum(np.abs(new.field) ** 2 * port._weights) * np.sum(np.abs(old.field) ** 2
+                                                                                 * port._weights))
+        add(f'continuity_mode_{index + 1}', abs(overlap / norm - 1.0), 2e-2)
+    add('no_warnings', float(len(port.warnings)), 0.0)
+    square = _guide_mesh(cells=(2, 4, 4), length=0.25 * _LENGTH, b=_A)
+    square_fem = _fem(square, {'x_lo': 'pmc'})
+    degenerate = square_fem.add_boundary_term(_port('port', 'x_lo', n_modes=2))
+    degenerate.prepare(square_fem, _omega(_K0_TE10 * 1.6))
+    degenerate.prepare(square_fem, _omega(_K0_TE10 * 1.6 * _TRACK_STEP))
+    add('degenerate_warned', float(len(degenerate.warnings)), 1.0, at_least=True)
+    return checks.result(warnings=list(port.warnings) + list(degenerate.warnings))
+
+
 FEM_PORT_3D_CASES = (
     SelfTestCase(
         name='em3d_fem_wave_port_guide',
@@ -295,4 +368,25 @@ FEM_PORT_3D_CASES = (
         specs=lambda: {},
         check=_check_asymmetric,
         max_wall_time=120.0),
+    SelfTestCase(
+        name='em3d_fem_wave_port_interior',
+        label='em3d FEM: interior wave port backed by a PEC block',
+        description='CPU: the TE10 guide extended by 3 cells of PEC elements at x_lo with port 1 on the interior plane '
+                    'in front of them (inside +x, claimed plane dofs) and port 2 on x_hi: S equals the outer-face '
+                    'two-port of the same (translated) active mesh to 1e-8, power balance 1e-8; the same interior port '
+                    'without the PEC block is refused. Tolerances are estimates, not yet run. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_interior,
+        max_wall_time=120.0),
+    SelfTestCase(
+        name='em3d_fem_wave_port_tracking',
+        label='em3d FEM: wave-port mode tracking across frequencies',
+        description='CPU: two-mode ports (WavePort3D.prepare only): the overlap assignment follows a reversed previous '
+                    'order and restores a flipped sign (1e-12); a 2 % frequency step keeps both modes with normalised '
+                    'overlap 1 within 2e-2 and no warnings; a square guide (degenerate TE10 / TE01) warns. Tolerances '
+                    'are estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_tracking,
+        max_wall_time=60.0),
 )

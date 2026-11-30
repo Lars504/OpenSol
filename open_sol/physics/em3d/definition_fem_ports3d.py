@@ -13,10 +13,14 @@ from ...solvers.sparse_direct import scipy_available
 from ..em.definition_common import object_result
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_ports3d import (IMPEDANCE_DEFINITIONS, MAX_PORT_DOFS, PORT_FACE_TYPE, WavePort3D, column_impedances,
-                          port_plane_axes, renormalize_scattering)
+                          renormalize_scattering)
 
 WAVE_PORT = 'wave_port'
 EXTENTS = ('whole_face', 'rectangle')
+LOCATIONS = ('outer_face', 'interior_plane')
+DIRECTIONS = ('positive', 'negative')
+_OUTER = (('location', ('outer_face',)),)
+_INTERIOR = (('location', ('interior_plane',)),)
 _EDGE_RTOL = 1e-9          # x the domain size: a rectangle side this close to a node plane / domain edge lies on it
 _PORT_WARN_SHARE = 0.5     # estimated port unknowns above this share of MAX_PORT_DOFS warn
 _LINE_PARAMS = ('line_u0', 'line_v0', 'line_u1', 'line_v1')
@@ -26,12 +30,34 @@ _PLANE_HELP = ('(u, v) are the port-plane axes in cyclic order after the face ax
                'faces (x, y), in model coordinates [m].')
 
 _PARAMS = (
-    Param('face', 'choice', 'x_lo', label='Port face', choices=FACES_3D,
+    Param('location', 'choice', 'outer_face', label='Port location', choices=LOCATIONS,
+          choice_labels=(('outer_face', 'Outer face of the domain'),
+                         ('interior_plane', 'Plane inside, backed by metal')),
+          tip='On an outer face of the domain, or on a plane inside it with a perfect-conductor block directly behind '
+              'the port.',
+          help='outer_face: the port is (a rectangle of) face; interior_plane: the plane normal = position inside the '
+               'window, a mesh plane (builtin: a node plane such as a box object face; gmsh: a face of a geometry '
+               'object), with a pec_domain block behind every port triangle on the side opposite to direction (the '
+               "port frees its plane from that block's PEC pinning; the build refuses an open back or a plane the "
+               'mesh does not follow).'),
+    Param('face', 'choice', 'x_lo', label='Port face', choices=FACES_3D, visible_if=_OUTER,
           choice_labels=tuple((face, f'Domain face {face}') for face in FACES_3D),
           tip='Outer face of the domain the port lies on. Its boundary setting must be "Perfect magnetic conductor"; '
               'the port replaces it.',
           help=f'Outer face carrying the port; its bc_<face> must be {PORT_FACE_TYPE} (the port condition replaces '
                'that natural one: pec would pin the port, cpml absorb it). The mode travels into the domain.'),
+    Param('normal', 'choice', 'x', label='Plane normal', choices=AXES, visible_if=_INTERIOR,
+          choice_labels=(('x', 'Along x'), ('y', 'Along y'), ('z', 'Along z')),
+          tip='Axis perpendicular to the interior port plane (the guide axis).',
+          help='Normal axis of the interior port plane.'),
+    Param('position', 'float', 0.0, label='Plane position', unit='m', visible_if=_INTERIOR,
+          tip='Coordinate of the interior port plane along its normal, in metres from the lower domain edge.',
+          help='Plane coordinate, strictly inside the window along the normal (outer faces: location outer_face).'),
+    Param('direction', 'choice', 'positive', label='Launch direction', choices=DIRECTIONS, visible_if=_INTERIOR,
+          choice_labels=(('positive', 'Toward + along the normal'), ('negative', 'Toward - along the normal')),
+          tip='Side into which the port launches its mode; the metal block must sit on the other side.',
+          help='positive: the model lies at larger normal coordinates and the PEC block behind at smaller ones; '
+               'negative the reverse.'),
     Param('extent', 'choice', 'whole_face', label='Port area', choices=EXTENTS,
           choice_labels=(('whole_face', 'Whole face'), ('rectangle', 'Rectangle on the face')),
           tip='The whole face, or a rectangle on it. Outside the guide, make the face area metal (a perfect conductor '
@@ -84,16 +110,18 @@ _PARAMS = (
 )
 
 _DESCRIPTION = (
-    'Modal wave port on an outer face of a tetrahedra mesh (em_fdfd_3d, frequency_domain study): per wavelength the '
-    'cross-section modes of the port face (quadratic / linear like the volume, materials of the adjacent elements, PEC '
-    'on conductor elements and on an outline not on a domain face) are solved and normalised to 1 W, and the modal '
-    'condition B = j omega mu0 sum_m u_m u_m^T / N_m (dense on the port unknowns) closes the face; each mode is one '
-    "excitation. Result 'xy' versus wavelength (ascending, as every feature result): s_<i>_<j>_abs / _phase [deg] / "
-    "_re / _im for this port's rows i of the S matrix (1-based over the labels list of every port mode) and every "
-    'column j, n_eff_<m>, n_eff_imag_<m>, beta_<m> [1/m], beta_imag_<m>, impedance_<m> [ohm] per mode m; extras '
-    'labels, rows, frequency, wavelength, renormalized, reference_impedance. S_ij = outgoing power wave of mode i for a 1 W incident mode j (|S| <= 1 for passive '
-    'models; evanescent modes: field amplitudes). Mode signs follow the impedance line, else a fixed trace '
-    'coefficient (reproducible over frequencies).')
+    'Modal wave port of em_fdfd_3d on a tetrahedra mesh (frequency_domain study) on an outer pmc face or on an '
+    'interior mesh plane backed by a PEC block: per wavelength the cross-section modes of the port face (quadratic / '
+    'linear like the volume, materials of the adjacent elements, PEC on conductor elements and on an outline not on a '
+    'domain face) are solved and normalised to 1 W, and the modal condition B = j omega mu0 sum_m u_m u_m^T / N_m '
+    "(dense on the port unknowns) closes the face; each mode is one excitation. Result 'xy' versus wavelength "
+    "(ascending, as every feature result): s_<i>_<j>_abs / _phase [deg] / _re / _im for this port's rows i of the S "
+    'matrix (1-based over the labels list of every port mode) and every column j, n_eff_<m>, n_eff_imag_<m>, beta_<m> '
+    '[1/m], beta_imag_<m>, impedance_<m> [ohm] per mode m; extras labels, rows, frequency, wavelength, renormalized, '
+    'reference_impedance, warnings. S_ij = outgoing power wave of mode i for a 1 W incident mode j (|S| <= 1 for '
+    'passive models; evanescent modes: field amplitudes). Mode signs follow the impedance line, else a fixed trace '
+    'coefficient at the first wavelength and overlap continuity after it: modes are tracked across wavelengths by '
+    'the overlap of their fields (solve the wavelengths in order; tracking warnings in the warnings extra).')
 
 
 def _apply_wave_port(ctx, solver, feature_spec, values, selection):
@@ -102,10 +130,15 @@ def _apply_wave_port(ctx, solver, feature_spec, values, selection):
     line = None
     if values['impedance'] != 'none':
         line = ((values['line_u0'], values['line_v0']), (values['line_u1'], values['line_v1']))
-    port = WavePort3D(feature_spec.name, values['face'], bounds=bounds, n_modes=int(values['n_modes']),
+    if values['location'] == 'outer_face':
+        placement = {'face': values['face']}
+    else:
+        placement = {'axis': AXES.index(values['normal']), 'position': values['position'],
+                     'inside': 1 if values['direction'] == 'positive' else -1}
+    port = WavePort3D(feature_spec.name, bounds=bounds, n_modes=int(values['n_modes']),
                       n_eff_guess=values['n_eff_guess'] or None, reference_shift=values['reference_shift'],
                       impedance=values['impedance'], line=line,
-                      reference_impedance=values['reference_impedance'] or None)
+                      reference_impedance=values['reference_impedance'] or None, **placement)
     return solver.add_boundary_term(port)
 
 
@@ -160,6 +193,7 @@ def wave_port_result(port, solver) -> dict:
     return {'kind': 'xy', 'x': wavelength, 'x_label': 'Wavelength', 'x_unit': 'm', 'y_label': 'S parameter',
             'series': series, 'series_units': units, 'frequency': frequency, 'wavelength': wavelength.copy(),
             'labels': list(labels), 'rows': [row + 1 for row in rows], 'renormalized': renormalized,
+            'warnings': list(port.warnings),
             'reference_impedance': port.reference_impedance}
 
 
@@ -179,20 +213,21 @@ def _domain_sizes(vctx):
     return (*vctx.domain_size, vctx.size_z)
 
 
-def _face_axes(face):
-    """(axis, (u, v)) indices of an outer face."""
-    axis = AXES.index(face[0])
+def _port_axes(values):
+    """(normal axis, (u, v)) indices of the port plane (outer face or interior plane)."""
+    axis = AXES.index(values['face'][0] if values['location'] == 'outer_face' else values['normal'])
     return axis, ((axis + 1) % 3, (axis + 2) % 3)
 
 
 def _wall_issues(path, values, settings, sizes):
     """The port face type, mirror / periodic faces it touches, outlines on a PML window plane."""
-    face = values['face']
     issues = []
-    if settings[f'bc_{face}'] != PORT_FACE_TYPE:
-        issues.append(Issue('error', path, f"the port face {face} is {settings[f'bc_{face}']}: set bc_{face} to "
-                                           f'{PORT_FACE_TYPE} (the port condition replaces that natural one)'))
-    _, plane_axes = _face_axes(face)
+    if values['location'] == 'outer_face':
+        face = values['face']
+        if settings[f'bc_{face}'] != PORT_FACE_TYPE:
+            issues.append(Issue('error', path, f"the port face {face} is {settings[f'bc_{face}']}: set bc_{face} to "
+                                               f'{PORT_FACE_TYPE} (the port condition replaces that natural one)'))
+    _, plane_axes = _port_axes(values)
     rectangle = values['extent'] == 'rectangle'
     for column, axis in enumerate(plane_axes):
         for side in ('lo', 'hi'):
@@ -221,9 +256,8 @@ def _rectangle_issues(vctx, path, values, sizes):
     meshes."""
     if values['extent'] != 'rectangle':
         return []
-    face = values['face']
-    _, plane_axes = _face_axes(face)
-    u_name, v_name = port_plane_axes(face)
+    _, plane_axes = _port_axes(values)
+    u_name, v_name = (AXES[axis] for axis in plane_axes)
     low = (values['u_min'], values['v_min'])
     high = (values['u_max'], values['v_max'])
     issues = []
@@ -322,8 +356,7 @@ def _size_issues(vctx, path, values, settings, sizes):
 def _port_unknowns(values, mesh, order) -> int:
     """Nedelec unknowns of the port face at h_max: triangles ~ 2 area / h^2, edges ~ 1.5 x triangles; degree 2:
     2 (edges + triangles), degree 1: the edges."""
-    face = values['face']
-    _, plane_axes = _face_axes(face)
+    _, plane_axes = _port_axes(values)
     if values['extent'] == 'rectangle':
         area = (values['u_max'] - values['u_min']) * (values['v_max'] - values['v_min'])
     else:   # the node extent of the meshed box (a PML shell included)
@@ -332,6 +365,43 @@ def _port_unknowns(values, mesh, order) -> int:
     triangles = 2.0 * max(area, 0.0) / float(mesh.sizing.h_max) ** 2
     edges = 1.5 * triangles
     return int(2.0 * (edges + triangles) if order == 2 else edges)
+
+
+def _interior_issues(vctx, path, values, sizes):
+    """Interior plane: strictly inside the window, a node plane of the builtin mesh (graded axis_edges; swept: z
+    layers only), a reminder on gmsh meshes and on the PEC backing (both checked at build)."""
+    if values['location'] != 'interior_plane':
+        return []
+    axis = AXES.index(values['normal'])
+    position = values['position']
+    issues = [Issue('info', path, f"an interior port needs a pec_domain block directly behind the plane (toward "
+                                  f"{'-' if values['direction'] == 'positive' else '+'}{values['normal']}); the build "
+                                  'checks every port triangle')]
+    if sizes is not None:
+        tolerance = _EDGE_RTOL * max(sizes)
+        if not tolerance < position < sizes[axis] - tolerance:
+            return issues + [Issue('error', path, f"the interior plane {values['normal']} = {position:.6g} m must lie "
+                                                  f'strictly inside the domain (0, {sizes[axis]:.6g}) m; use location '
+                                                  'outer_face on a domain face')]
+    mesh = vctx.mesh
+    if mesh is None or mesh.kind != TETRAHEDRON_MESH or sizes is None:
+        return issues
+    sizing = mesh.sizing
+    tolerance = _EDGE_RTOL * max(sizes)
+    if sizing.sweep_axis:   # root rule: check the sweep before the mesher
+        layers = np.asarray(sizing.layer_edges, dtype=np.float64)
+        if values['normal'] != 'z' or np.min(np.abs(layers - position)) > tolerance:
+            issues.append(Issue('error', path, "on swept prism layers (sweep_axis 'z') an interior port plane must be "
+                                               'normal to z on a layer edge'))
+        return issues
+    if sizing.mesher == 'gmsh':
+        return issues + [Issue('warning', path, 'on a gmsh mesh the interior plane must be a face of a geometry '
+                                                'object (the PEC block), else the build refuses it')]
+    if sizing.axis_edges and np.min(np.abs(np.asarray(sizing.axis_edges[axis]) - position)) > tolerance:
+        issues.append(Issue('error', path, f"the interior plane {values['normal']} = {position:.6g} m is not a node "
+                                           'plane of the builtin mesh; put it on a box object face (snapped into the '
+                                           'grid)'))
+    return issues
 
 
 def _validate_wave_port(vctx, physics_spec, feature_spec, values):
@@ -347,6 +417,7 @@ def _validate_wave_port(vctx, physics_spec, feature_spec, values):
     if settings is not None:
         issues += _wall_issues(path, values, settings, sizes)
     issues += _rectangle_issues(vctx, path, values, sizes) + _line_issues(path, values)
+    issues += _interior_issues(vctx, path, values, sizes)
     issues += _renormalisation_issues(vctx, physics_spec, path, values)
     issues += _size_issues(vctx, path, values, settings, sizes)
     return issues
