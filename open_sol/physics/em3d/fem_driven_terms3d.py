@@ -28,6 +28,13 @@ matrix of one frequency)."""
 # interior port plane backed by a PEC block): fem3d removes them from the PEC-element pinning only (pec / antisymmetric
 # faces and the PML outer side still pin them). Monitors: `physics.add_driven_monitor(monitor)`; record(fem, solve)
 # runs after every driven solve, the only time the column solutions of that frequency exist.
+# Low-rank terms: low_rank(omega) may return (U, D) with B = U D U^T (U (n_dofs, r) full numbering, sparse or dense, D
+# (r,) diagonal or (r, r) symmetric, invertible); then matrix(omega) is not called and the core factors the bordered
+# system [[A, U], [U^T, -D^-1]] (one factor, symmetric when A is; robust where A alone is singular, e.g. the closed
+# PMC cavity behind a port at its resonances, which Woodbury on A's factor is not). A port's dense rank-n_modes block
+# so never enters the sparse pattern. The reduced sweep applies U D U^T as an operator (fem_driven3d header).
+# Warnings: take_warnings() of terms and monitors (texts raised since the last call, default none) are drained after
+# every frequency and logged by the study as runtime warnings of that frequency.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -70,6 +77,16 @@ class DrivenBoundaryTerm3D(ABC):
         """Optional extras for the study result (n_eff, impedance, ...): {name: float / complex / array}."""
         return {}
 
+    def low_rank(self, omega):
+        """None (default: matrix() gives B), or (U, D) with B = U D U^T (module header "Low-rank terms"): U (n_dofs, r)
+        scipy sparse or ndarray on the full numbering, D (r,) diagonal or (r, r) symmetric, invertible."""
+        return None
+
+    def take_warnings(self) -> list:
+        """Warning texts raised since the last call (mode tracking, degenerate modes, ...), then forgotten; [] default.
+        The core drains it after every frequency (study log, one entry per frequency)."""
+        return []
+
     def claimed_dofs(self, fem):
         """None, or int64 full-numbering dofs PEC elements touch that must stay free (module header); called at every
         assembly (before prepare), so it may read fem.pec_elements() but nothing frequency dependent."""
@@ -92,6 +109,10 @@ class DrivenMonitor3D(ABC):
     @abstractmethod
     def record(self, fem, solve) -> None:
         """Keep what the monitor reports from this frequency's solve (the solutions are dropped afterwards)."""
+
+    def take_warnings(self) -> list:
+        """Warning texts raised since the last call, then forgotten; [] default (drained after every record)."""
+        return []
 
 
 @dataclass(frozen=True, eq=False)

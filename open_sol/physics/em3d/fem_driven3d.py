@@ -14,6 +14,13 @@ calls it)."""
 # term in term order; every column is solved on the one factor by one solve_host_block call (SuperLU, MUMPS / PARDISO:
 # one multi-RHS library solve; cuDSS: one upload, the columns on the device). S[i, j] = term_i.wave_amplitudes(omega, e_j, excitation) over the excitation columns. Equilibration of the
 # factor: (|diag K| + k0^2 |diag M| + sum |diag B|)^-1/2 (the eigen path's rule plus the terms).
+# Low-rank terms (fem_driven_terms3d header): B = U D U^T enters as a border, [[S, U_f], [U_r, -D^-1]] [x; y] = [f; 0]
+# with U_f = U[free] / P^H U and U_r = U_f^T / U^T P (Bloch), so y = D U_r x and S x + U_f D U_r x = f; one factor of
+# the bordered matrix (symmetric without a Bloch phase), its border rows equilibrated by |diag D^-1|^-1/2. Chosen over
+# Woodbury on the factor of S: S alone is singular at the resonances of the structure closed by the natural (PMC)
+# port faces, where the Woodbury capacitance matrix cancels to round-off; the bordered matrix is singular only where
+# the ported system is. The reduced sweep sees S + U_f D U_r as one operator (_BorderedOperator: only products), so its
+# basis stays on the free numbering and the border unknowns are never kept.
 import math
 import time
 from abc import ABC, abstractmethod
@@ -214,6 +221,93 @@ def _term_matrix(term, omega, n_dofs):
     return matrix
 
 
+def _term_low_rank(term, omega, n_dofs):
+    """(U CSC complex128 (n_dofs, r), D (r, r) complex128) of a low-rank term, None for none; ValueError for a wrong
+    shape, a non-finite entry, an asymmetric or singular D."""
+    import scipy.sparse
+    factors = term.low_rank(omega)
+    if factors is None:
+        return None
+    vectors, middle = factors
+    vectors = (scipy.sparse.csc_matrix(vectors, dtype=np.complex128) if scipy.sparse.issparse(vectors)
+               else scipy.sparse.csc_matrix(np.asarray(vectors, dtype=np.complex128)))
+    if vectors.ndim != 2 or vectors.shape[0] != n_dofs or vectors.shape[1] < 1:
+        raise ValueError(f"boundary term '{term.label}': low_rank U must be ({n_dofs}, r >= 1), got {vectors.shape}")
+    middle = np.asarray(middle, dtype=np.complex128)
+    rank = vectors.shape[1]
+    middle = np.diag(middle) if middle.shape == (rank,) else middle
+    if middle.shape != (rank, rank):
+        raise ValueError(f"boundary term '{term.label}': low_rank D must be ({rank},) or ({rank}, {rank}), got "
+                         f'{middle.shape}')
+    if not (np.all(np.isfinite(vectors.data)) and np.all(np.isfinite(middle))):
+        raise ValueError(f"boundary term '{term.label}': low_rank has non-finite entries")
+    scale = float(np.max(np.abs(middle)))
+    if not scale > 0.0 or float(np.max(np.abs(middle - middle.T))) > 1e-12 * scale:
+        raise ValueError(f"boundary term '{term.label}': low_rank D must be symmetric and nonzero")
+    return vectors, middle
+
+
+class _Border:
+    """The border of the low-rank terms on the free numbering: columns U_f (n, r) CSC, rows U_r (r, n) CSR, D and
+    D^-1 (r, r); rank, diagonal() |diag U_f D U_r|, row_scale of the border rows, bordered(S) the CSR matrix,
+    operator(S) the product-only operator S + U_f D U_r."""
+
+    def __init__(self, columns, rows, middle):
+        self.columns, self.rows, self.middle = columns, rows, middle
+        self.rank = int(middle.shape[0])
+        try:
+            inverse = np.linalg.inv(middle)
+        except np.linalg.LinAlgError as exc:
+            raise ValueError('driven solve: a low-rank term has a singular D') from exc
+        self.inverse = 0.5 * (inverse + inverse.T)   # exactly symmetric: a symmetric factor reads one triangle
+        border_diagonal = np.abs(np.diag(self.inverse))
+        self.row_scale = 1.0 / np.sqrt(np.where(border_diagonal > 0.0, border_diagonal, 1.0))
+
+    def diagonal(self) -> np.ndarray:
+        product = self.columns @ self.middle   # dense (n, r)
+        return np.abs(np.asarray(self.rows.T.multiply(product).sum(axis=1)).ravel())
+
+    def bordered(self, operator):
+        import scipy.sparse
+        matrix = scipy.sparse.bmat([[operator, self.columns], [self.rows, scipy.sparse.csr_matrix(-self.inverse)]],
+                                   format='csr').astype(np.complex128)
+        matrix.sum_duplicates()
+        return matrix
+
+    def operator(self, operator):
+        return _BorderedOperator(operator, self.columns, self.middle, self.rows)
+
+
+class _BorderedOperator:
+    """S + U_f D U_r as a product-only operator (solvers.reduced_basis needs only `@` with an (n, k) block)."""
+
+    def __init__(self, operator, columns, middle, rows):
+        self.shape = operator.shape
+        self._parts = (operator, columns, middle, rows)
+
+    def __matmul__(self, block):
+        operator, columns, middle, rows = self._parts
+        return operator @ block + columns @ (middle @ (rows @ block))
+
+
+def _restricted_border(factors, free, prolongation):
+    """(U_f CSC (n_free, r), U_r CSR (r, n_free), D) of one low-rank term."""
+    vectors, middle = factors
+    if prolongation is not None:
+        return ((prolongation.conj().T @ vectors).tocsc(), (vectors.T @ prolongation).tocsr(), middle)
+    columns = vectors[free].tocsc()
+    return columns, columns.T.tocsr(), middle
+
+
+def _joined_border(borders) -> _Border:
+    """One _Border of every low-rank term (columns side by side, D block diagonal)."""
+    import scipy.linalg
+    import scipy.sparse
+    columns = scipy.sparse.hstack([border[0] for border in borders], format='csc')
+    rows = scipy.sparse.vstack([border[1] for border in borders], format='csr')
+    return _Border(columns, rows, scipy.linalg.block_diag(*[border[2] for border in borders]))
+
+
 def _term_load(term, omega, excitation, n_dofs):
     load = np.asarray(term.load(omega, excitation), dtype=np.complex128)
     if load.shape != (n_dofs,) or not np.all(np.isfinite(load)):
@@ -253,8 +347,13 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
         if not isinstance(term, DrivenBoundaryTerm3D):
             raise TypeError(f'driven solve: boundary terms must be DrivenBoundaryTerm3D, got {type(term).__name__}')
         term.prepare(fem, omega)
-    restricted, symmetric = [], system.symmetric
+    restricted, symmetric, borders = [], system.symmetric, []
     for term in terms:
+        factors = _term_low_rank(term, omega, n_dofs)
+        if factors is not None:   # matrix() is not called for a low-rank term
+            borders.append(_restricted_border(factors, free, prolongation))
+            symmetric = symmetric and bool(term.symmetric)
+            continue
         matrix = _term_matrix(term, omega, n_dofs)
         if matrix is not None:
             restricted.append(restrict_matrix(matrix, free, prolongation))
@@ -265,6 +364,9 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
         operator = pattern_sum([operator] + restricted)   # every entry kept: cuDSS plan reuse across frequencies
         for matrix in restricted:
             diagonal = diagonal + np.abs(matrix.diagonal())
+    border = _joined_border(borders) if borders else None
+    if border is not None:
+        diagonal = diagonal + border.diagonal()
     if not np.all(diagonal > 0.0):
         raise ValueError(f'driven solve: {int(np.sum(~(diagonal > 0.0)))} free unknowns have a zero diagonal')
     row_scale = 1.0 / np.sqrt(diagonal)
@@ -297,12 +399,18 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
         operator.sum_duplicates()
     factor, free_solutions = None, None
     if reduced is not None:
-        free_solutions = reduced.try_reduced_block(operator, rhs)
+        free_solutions = reduced.try_reduced_block(operator if border is None else border.operator(operator), rhs)
     if free_solutions is None:
-        factor = factorize(operator, symmetric, row_scale)
+        if border is None:
+            factor = factorize(operator, symmetric, row_scale)
+        else:
+            factor = factorize(border.bordered(operator), symmetric, np.concatenate([row_scale, border.row_scale]))
     factored = time.perf_counter()
     if factor is not None:
-        free_solutions = np.asarray(factor.solve_host_block(rhs), dtype=np.complex128)   # every column in one call
+        block = rhs if border is None else np.concatenate(
+            [rhs, np.zeros((border.rank, rhs.shape[1]), dtype=np.complex128)])
+        free_solutions = np.asarray(factor.solve_host_block(block), dtype=np.complex128)   # every column in one call
+        free_solutions = free_solutions[:len(free)]   # drop the border unknowns y = D U_r x
         if reduced is not None:
             reduced.add_block(free_solutions)
     solutions = expand_vectors(free_solutions, n_dofs, free, prolongation)
@@ -330,8 +438,10 @@ def solve_driven_3d(fem, omega, factorize, reduced=None) -> DrivenSolve3D:
                          for label, moments in source_moments.items()}
         outgoing = {term.label: _amplitudes(term, omega, field, None) for term in terms if int(term.n_excitations)}
     term_results = {term.label: dict(term.result(omega)) for term in terms}
+    term_warnings = [f"{term.label}: {text}" for term in terms for text in term.take_warnings()]
     finished = time.perf_counter()
     info = {'unknowns': int(len(free)), 'columns': len(labels), 'symmetric': bool(symmetric),
+            'border_rank': 0 if border is None else int(border.rank), 'term_warnings': tuple(term_warnings),
             'assembly_seconds': assembled - started, 'factor_seconds': factored - assembled,
             'solve_seconds': finished - factored, 'factor_host_bytes': getattr(factor, 'host_bytes', None),
             'reduced': factor is None,

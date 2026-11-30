@@ -186,15 +186,21 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.driven_shown = True
         self.host_factor_bytes = solve.info['factor_host_bytes']
         self.last_driven_info = dict(solve.info)
-        for warning in solve.info['warnings']:
+        for warning in solve.info['warnings']:   # size rule: once per run
             if warning not in self.runtime_warnings:
                 self.runtime_warnings.append(warning)
         self.driven_records[float(omega)] = {
             'labels': solve.labels, 'scattering': solve.scattering, 'source_powers': dict(solve.source_powers),
             'outgoing': None if solve.outgoing is None else dict(solve.outgoing),
             'term_results': dict(solve.term_results)}
+        raised = list(solve.info.get('term_warnings', ()))
         for monitor in self.driven_monitors:   # far fields: the column solutions exist only now
             monitor.record(self.fem, solve)
+            raised += [f'{monitor.label}: {text}' for text in monitor.take_warnings()]
+        # term / monitor warnings (port mode tracking, degenerate modes, ...): one entry per frequency, logged by the
+        # study after this wavelength (model.study _SolverWarnings reads runtime_warnings)
+        wavelength = f'{2.0 * math.pi * C0 / float(omega) * 1e9:.6g} nm'
+        self.runtime_warnings.extend(f'{wavelength}: {text}' for text in raised)
         return solve
 
     def start_reduced_wavelengths(self, tolerance, max_basis):
