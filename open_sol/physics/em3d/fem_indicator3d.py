@@ -18,7 +18,10 @@ of tangential nu curl E (H) and normal eps E (D) across interior faces; vectoris
 # the Nedelec degree on K0 (int_K0 phi q = q(x0) for every such q; phi = L(x) . G^-1 L(x0) / |det J| with L the
 # Lagrange basis of that degree and G its reference Gram matrix). Every Nedelec component on K0 lies in that space, so
 # the representer gives exactly the discrete load int W_i . J; the singular remainder (the true field's 1 / r^3 near
-# x0) shows as a large residual and large jumps around K0, which is what refines towards the source. Several fields
+# x0) shows as a large residual and large jumps around K0, which is what refines towards the source. Curved (P2
+# geometry) elements: the volume terms take their chord (affine) map and the face terms the chord normals and areas,
+# while the fields come from the curved evaluation (sampling3d): an approximation of the marking quantity only (the
+# solve and the sources use the curved maps). Several fields
 # (the columns of a driven solve) are each scaled to a unit total, then summed.
 import numpy as np
 

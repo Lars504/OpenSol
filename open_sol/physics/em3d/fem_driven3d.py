@@ -30,6 +30,7 @@ import numpy as np
 
 from ...core.constants import C0, MU0
 from ...fem.assembly import pattern_sum, scatter_local
+from ...fem.curved3d import p2_geometry
 from ...fem.elements3d import nedelec_basis_3d, piola_vectors_3d, tetrahedron_geometry
 from ...fem.quadrature3d import tetrahedron_rule
 from .fem_driven_terms3d import DrivenBoundaryTerm3D, ScatteringResult3D, reference_impedances
@@ -98,9 +99,12 @@ class PointDipole3D(DrivenSource3D):
         if fem.pec_elements()[element]:
             raise ValueError(f"point dipole '{self.label}' at {self.position.tolist()} m lies inside a perfect "
                              'conductor (its field is pinned to 0 there)')
-        geometry = tetrahedron_geometry(fem.mesh, elements[:1])
+        if fem.mesh.curved_elements()[element]:   # P2 geometry (fem.curved3d): J^-T at the point itself
+            inverse = p2_geometry(fem.mesh, elements[:1], reference[:1][:, None, :])[3][0, 0]
+        else:
+            inverse = tetrahedron_geometry(fem.mesh, elements[:1]).inverse[0]
         reference_vectors, _ = nedelec_basis_3d(fem.dofs.order, reference[:1])   # (1, n, 3)
-        vectors = np.einsum('ji,nj->ni', geometry.inverse[0], reference_vectors[0])   # covariant Piola (n, 3)
+        vectors = np.einsum('ji,nj->ni', inverse, reference_vectors[0])   # covariant Piola (n, 3)
         moments = np.zeros(fem.dofs.n_dofs, dtype=np.complex128)
         moments[fem.dofs.element_dofs[element]] = self.phasor * (vectors @ self.direction)
         return moments
@@ -131,14 +135,25 @@ class VolumeCurrent3D(DrivenSource3D):
         rule = tetrahedron_rule(fem.dofs.order)   # W of degree p times a constant J
         reference_vectors, _ = nedelec_basis_3d(fem.dofs.order, rule.points)   # (q, n, 3)
         moments = np.zeros(fem.dofs.n_dofs, dtype=np.complex128)
-        for start in range(0, selected.size, CURRENT_CHUNK_ELEMENTS):
-            chunk = selected[start:start + CURRENT_CHUNK_ELEMENTS]
-            geometry = tetrahedron_geometry(fem.mesh, chunk)
-            vectors = piola_vectors_3d(reference_vectors, geometry)   # (m, q, n, 3)
-            # int W_n . J = |det J| sum_q w_q W_n(q) . J; J constant: dot first, then the rule sum
-            projected = vectors @ self.current_density.real + 1j * (vectors @ self.current_density.imag)   # (m, q, n)
-            local = np.abs(geometry.determinant)[:, None] * np.einsum('q,mqn->mn', rule.weights, projected)
-            moments += scatter_local(fem.dofs.n_dofs, fem.dofs.element_dofs[chunk], local)
+        curved = fem.mesh.curved_elements()
+        if curved[selected].any():   # P2 geometry: a rule exact for the straight case, one degree more when curved
+            rule = tetrahedron_rule(fem.dofs.order + 2)
+            reference_vectors, _ = nedelec_basis_3d(fem.dofs.order, rule.points)
+        for part in (selected[~curved[selected]], selected[curved[selected]]):
+            for start in range(0, part.size, CURRENT_CHUNK_ELEMENTS):
+                chunk = part[start:start + CURRENT_CHUNK_ELEMENTS]
+                if curved[chunk[0]]:   # per-point J^-T and |det J| (fem.curved3d)
+                    _, _, determinant, inverse = p2_geometry(fem.mesh, chunk, rule.points)
+                    vectors = np.einsum('mqji,qnj->mqni', inverse, reference_vectors)
+                    weights = np.abs(determinant) * rule.weights[None, :]   # (m, q)
+                else:
+                    geometry = tetrahedron_geometry(fem.mesh, chunk)
+                    vectors = piola_vectors_3d(reference_vectors, geometry)   # (m, q, n, 3)
+                    weights = np.abs(geometry.determinant)[:, None] * rule.weights[None, :]
+                # int W_n . J = sum_q |det J| w_q W_n(q) . J; J constant: dot first, then the rule sum
+                projected = vectors @ self.current_density.real + 1j * (vectors @ self.current_density.imag)
+                local = np.einsum('mq,mqn->mn', weights, projected)
+                moments += scatter_local(fem.dofs.n_dofs, fem.dofs.element_dofs[chunk], local)
         return moments
 
 
