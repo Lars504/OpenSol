@@ -179,6 +179,18 @@ KEPT_PLANS = 1                 # K5: planned solvers parked by release() for a n
 ORDERING_STORE_ENVIRONMENT = 'OPEN_SOL_CUDSS_ORDERING_CACHE'   # K6: folder of the on-disk ordering store; unset = off
 ORDERING_STORE_MAX_BYTES = 256 * 1024 ** 2   # oldest store files (by mtime) removed above this total
 _PROBE_SEED = 11
+# Batched solves (solve_host_block): the factor lives in the planned solver's cuDSS data object, so a SOLVE phase on the
+# same handle / config / data / matrix with dense (n, k) descriptors of its own solves k columns in one pass over the
+# factor, and every refactorisation of the plan serves it too (no second plan, no second factor). Double factors
+# without a pending check only (a mixed factor refines per vector; a pending check judges one solve); blocks of more
+# than BLOCK_SOLVE_COLUMNS are chunked. The first batched solve of the process is compared with a single solve of its
+# first column (BLOCK_SOLVE_RTOL): a mismatch or any cuDSS error switches batching off with a RuntimeWarning and the
+# columns go one by one (correct, slower).
+BLOCK_SOLVE_COLUMNS = 64
+BLOCK_SOLVE_RTOL = 1e-8
+_CUDA_DATA_TYPES = {np.dtype(np.float32): 0, np.dtype(np.float64): 1, np.dtype(np.complex64): 4,
+                    np.dtype(np.complex128): 5}   # cudaDataType_t (CUDA_R_32F, CUDA_R_64F, CUDA_C_32F, CUDA_C_64F)
+_block_solves = {'verified': False, 'failed': ''}   # process-wide: the first batched solve's check / why batching is off
 _KIND_TEXTS = {'general': 'LU', 'symmetric': 'LDL^T', 'spd': 'Cholesky'}
 _LOGGER = logging.getLogger('open_sol.cudss')
 _LOGGER.setLevel(logging.ERROR)   # nvmath logs every phase at INFO and the unused threading layer at WARNING
@@ -2176,22 +2188,95 @@ class CudssFactorization(ProbedFactor):
                                      backward_error=backward_error))
 
     def solve_host_block(self, rhs, refinement_steps=None, transpose=False, backward_error=None):
-        """numpy (n, k) solutions of A X = B for a numpy (n, k) block B: one upload of B and one download of X, the
-        columns solved on the device one after another (the cuDSS plan is bound to its (n,) rhs buffer, so a batched
-        cuDSS solve would need a second plan; each column keeps the probe / deferred-check / refinement rules of
-        solve)."""
+        """numpy (n, k) solutions of A X = B for a numpy (n, k) block B: one upload and one download; a double factor
+        without a pending check solves all columns by batched cuDSS SOLVE phases (module "Batched solves"), otherwise
+        (mixed refinement, deferred check, batching off) column by column with the rules of solve. A real factor solves a
+        complex block as its 2k real / imaginary columns."""
         import cupy as cp
         rhs = np.asarray(rhs)
         if rhs.ndim != 2 or rhs.shape[0] != self.n_unknowns:
             raise ValueError(f'rhs block must be ({self.n_unknowns}, k), got shape {rhs.shape}')
-        if not (self.real and rhs.dtype.kind == 'c'):
-            rhs = rhs.astype(self.value_dtype, copy=False)
         if rhs.shape[1] == 0:
             return np.zeros(rhs.shape, dtype=np.result_type(rhs.dtype, self.value_dtype))
+        if self.real and rhs.dtype.kind == 'c':   # a cast would drop the imaginary part
+            count = rhs.shape[1]
+            parts = self.solve_host_block(np.concatenate([rhs.real, rhs.imag], axis=1), refinement_steps, transpose,
+                                          backward_error)
+            return parts[:, :count] + 1j * parts[:, count:]
+        rhs = rhs.astype(self.value_dtype, copy=False)
         device = cp.asarray(np.asfortranarray(rhs))
+        if (rhs.shape[1] >= 2 and not self.mixed_factor and not self._check_pending and self._solver is not None
+                and not _block_solves['failed'] and 'BLOCK_SOLVE' not in self._raw_failed
+                and not (transpose and not self.symmetric)):
+            solution = self._checked_batched_solve(device, transpose)
+            if solution is not None:
+                return cp.asnumpy(solution)
         solutions = [self.solve(device[:, column], transpose=transpose, refinement_steps=refinement_steps,
                                 backward_error=backward_error) for column in range(device.shape[1])]
         return cp.asnumpy(cp.stack(solutions, axis=1))
+
+    def _checked_batched_solve(self, device, transpose):
+        """_batched_solve, the process's first one checked against a single solve of column 0; None (batching off,
+        RuntimeWarning) on a cuDSS error or a mismatch."""
+        import warnings
+        import cupy as cp
+        try:
+            solution = self._batched_solve(device, transpose)
+        except Exception as error:   # binding / cuDSS refusal: the per-column path is exact
+            self._raw_failed.add('BLOCK_SOLVE')
+            _block_solves['failed'] = f'batched cuDSS solve failed ({error})'
+            warnings.warn(f"{_block_solves['failed']}; columns are solved one by one", RuntimeWarning, stacklevel=3)
+            return None
+        if not _block_solves['verified']:
+            single = self.solve(device[:, 0], transpose=transpose)
+            mismatch = float(cp.linalg.norm(solution[:, 0] - single)) / max(float(cp.linalg.norm(single)), 1e-300)
+            if not mismatch <= BLOCK_SOLVE_RTOL:
+                _block_solves['failed'] = (f'batched cuDSS solve differs from a single solve by {mismatch:.3g} '
+                                           f'(> {BLOCK_SOLVE_RTOL:g})')
+                warnings.warn(f"{_block_solves['failed']}; columns are solved one by one", RuntimeWarning,
+                              stacklevel=3)
+                return None
+            _block_solves['verified'] = True
+        return solution
+
+    def _batched_solve(self, device, transpose):
+        """cupy (n, k) value_dtype solutions of the double factor for a cupy F-order block: equilibrated as
+        _inner_solve, SOLVE phases on dense descriptors of BLOCK_SOLVE_COLUMNS columns at most (module "Batched
+        solves"), the symmetrizer as solve."""
+        import cupy as cp
+        from nvmath.bindings import cudss
+        rhs = device
+        if self._symmetrizer is not None and not transpose:
+            rhs = self._symmetrizer[:, None] * rhs
+        equilibrated = cp.asfortranarray((self._row_scale[:, None] * rhs).astype(self._factor_dtype, copy=False))
+        solution = cp.empty_like(equilibrated, order='F')
+        value_type = _CUDA_DATA_TYPES[np.dtype(self._factor_dtype)]
+        layout = int(cudss.Layout.COL_MAJOR)
+        n, count = equilibrated.shape
+        solver = self._solver
+        started = time.perf_counter()
+        cudss.set_stream(solver.handle, cp.cuda.get_current_stream().ptr)
+        for start in range(0, count, BLOCK_SOLVE_COLUMNS):
+            stop = min(start + BLOCK_SOLVE_COLUMNS, count)
+            columns = stop - start
+            rhs_descriptor = cudss.matrix_create_dn(n, columns, n, equilibrated[:, start:stop].data.ptr, value_type,
+                                                    layout)
+            try:
+                solution_descriptor = cudss.matrix_create_dn(n, columns, n, solution[:, start:stop].data.ptr,
+                                                             value_type, layout)
+                try:
+                    cudss.execute(solver.handle, cudss.Phase.SOLVE, solver.config_ptr, solver.data_ptr, solver.a_ptr,
+                                  solution_descriptor, rhs_descriptor)
+                finally:
+                    cudss.matrix_destroy(solution_descriptor)
+            finally:
+                cudss.matrix_destroy(rhs_descriptor)
+        result = self._row_scale[:, None] * solution.astype(self.value_dtype, copy=False)
+        if self._symmetrizer is not None and transpose:
+            result = self._symmetrizer[:, None] * result
+        self.solve_seconds += time.perf_counter() - started
+        self.n_solves += count
+        return result
 
     def _track_external(self, permanent_bytes, peak_bytes) -> None:
         """Book a fresh plan in the process-wide outside-pool counters (external_live_bytes, its high-water mark)."""

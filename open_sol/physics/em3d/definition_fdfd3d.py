@@ -20,7 +20,7 @@ from ...model.schema import (FREQUENCY_DOMAIN_STUDY, DomainRequirements, Feature
                              SolverRole, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
-from ...solvers.direct_estimates import vector_3d_size_issue
+from ...solvers.direct_estimates import CUDSS_SOLVE_PHASE, vector_3d_size_issue
 from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY, POINT_SOURCE_SIGN,
                                     _refractive_index, all_solved_wavelengths, boundary_settings_params,
                                     make_validate_physics, object_result, physics_counter, HOST_DIRECT_NAMES,
@@ -693,6 +693,9 @@ def _driven_memory_estimate(settings_values, mesh, context):
         from ...solvers.direct_estimates import FactorFill
         mixed = resolved_back_end(context.solvers) == 'cudss_mixed'
         kept_cudss_items(run_items, transient_items, unknowns, entries, mixed, later_factorisations(context))
+        if columns > 1 and not mixed:   # cudss_factor "Batched solves": the block on the device
+            transient_items.append((CUDSS_SOLVE_PHASE, f'cuDSS batched solve buffers ({columns} columns: upload, '
+                                    'equilibrated, solution, result; complex128)', 4 * columns * vector_bytes))
         external_items, external_extra = cudss_factor_items(
             'the Nedelec driven operator', unknowns, entries, dimensions=3 if counted is None else FactorFill(counted),
             mixed=mixed, general=not symmetric)

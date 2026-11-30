@@ -202,10 +202,12 @@ PARDISO: section "host_direct". Rules across files:
   (`pencil.slots`; lower entries only on a lower-stored pencil), never as extra pencil terms.
 - Several right-hand sides on one factor: `solve_host_block(B)` ((n, k) numpy in and out) on every host-solvable
   factor (Factorization: one SuperLU pass; HostDirectFactorization: one MUMPS NRHS / PARDISO nrhs call for an
-  unrefined double factor without a pending check, else per column; CudssFactorization: one upload / download, the
-  columns solved on the device in turn, since the plan is bound to its (n,) rhs buffer). Per-vector rules (probes,
-  deferred checks, mixed refinement) stay per column; a library returning another shape raises. Users: em3d
-  fem_driven3d (all columns of a frequency), reduced_basis greedy snapshots.
+  unrefined double factor without a pending check, else per column; CudssFactorization: a double factor without a
+  pending check runs SOLVE phases on dense (n, k) descriptors of its own over the plan's data object (no second plan
+  or factor; refactorisations serve it; chunks of BLOCK_SOLVE_COLUMNS; the process's first batch is checked against a
+  single solve, a mismatch or cuDSS error turns batching off with a RuntimeWarning), else per column). Per-vector rules
+  (probes, deferred checks, mixed refinement) stay per column; a library returning another shape raises. Users: em3d
+  fem_driven3d (all columns of a frequency; its estimate books the device block in CUDSS_SOLVE_PHASE).
 - `DiffusionDirectSolver.release_factor()` before another large factorisation, or `detach_factor()` (the caller owns
   the factor: released, or passed as previous= to a factorisation of the same kind); `positive_definite = False`
   first makes every factorize path (host, device CSR, device values: `SparseDirectSolver.factorize_values(symmetric=,
