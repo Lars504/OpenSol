@@ -355,3 +355,18 @@ A new accepted sync joins this list.
 - 3D (`domain.dimensions`): `system.metric` stays None (`metric_3d`); `dissipation_density` / `flux_jump_indicator`
   are 2D only (potential runs 3D only on tetrahedra). Face drives (a cell vector w whose physical flux is -c (grad u -
   w): magnetostatics_3d remanence and coils) are the `face_drive_*_3d` helpers of `fv_diffusion_3d`.
+
+## Design regions and the diffusion adjoint (`design_density`, `fv_adjoint`)
+- `design_density` (host map + run-backend writes) is shared by the EM (FDFD, EME, NLFD: eps, penalty 1) and the
+  diffusion physics (conductivity / eps_dc, SIMP penalty): a change of the map or its chain rule reaches both, and
+  `DesignMap.density_gradient`, `eta_gradient`, `fill_gradient` stay the exact transposes (self-tests
+  em_fdfd_design_chain_rule, optimization_eta_gradient, diffusion_adjoint_gradient). Bounds keep the EM names
+  eps_min / eps_max inside the map; results name them by `DesignRegion.bound_names`.
+- `fv_adjoint.coefficient_gradients` differentiates the face conductances through `face_lower_shares` (dg/dc_l = g
+  s_l / c_l): every new c-dependent operator term (a diagonal in c, a new face formula, the azimuthal diagonal, 3D
+  faces) needs its partial there, or the owner refuses the adjoint for it (`_design_refusal`, `_require_design_window`).
+  It reads the last assembly (`face_conductances`, `face_terms`, `assembled_c_*`, `held_mask()`), so it raises while
+  the operator is dirty; a Robin / Dirichlet face's partial reads the current `bcs` (update_face_value keeps them).
+- The adjoint solves on the forward `linear_solver` (A_solve is symmetric) into kept buffers: pcg CUDA graphs key on the
+  solution pointer, so a fresh vector per call would capture a new graph each time. Adjoint solves count in the solver's
+  n_solves / last_* record.

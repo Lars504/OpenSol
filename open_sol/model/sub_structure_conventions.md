@@ -364,6 +364,13 @@ templates, describe. Current state, no changelog.
   the FDFD estimator / resonance_table which FDFD physics is eigen-solved (one no optomechanical_coupling names runs as
   background, yet `_check_background_study` still refuses readers of it: its type lists the study); the solid field
   om_integrand exists in this study only.
+- Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
+  diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
+  material arrays the regions write (heat k_xx / k_yy, potential sigma_dc_* / eps_dc_*), whatever the property. A new
+  adjoint physics sets `objective_unit` (the log / label unit of J). Robust runs solve 3 scenarios per evaluation, the
+  nominal one last; time_counts 'scenarios' multiplies `definition_helpers.optimization_evaluations`, so recipes never
+  multiply it themselves. `material_cost` (DesignRegion.cost_terms) enters J and its gradient in the study, never in a
+  physics' eps_sensitivity.
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into

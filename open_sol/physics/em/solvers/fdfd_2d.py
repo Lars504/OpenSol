@@ -18,7 +18,7 @@ from ....core.cut_cells import union_test
 from ....core.metric import window_metric
 from ..boundaries import MIRROR_TYPES, WALL_SIGNS, BCType, solver_boundary_config
 from ..conformal_pec import build_conformal_fdfd
-from ..design_density import DesignRegion, paint_regions
+from ....core.design_density import DesignRegion, paint_regions
 from ..eigenfrequency import solve_resonances
 from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, ArpackShiftInvertSolver
 from ....solvers.cudss_factor import CudssAccuracyError, is_cudss_factor

@@ -1,5 +1,6 @@
 """The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* /
-em_eme physics, maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient."""
+em_eme / em_fdfd_nonlinear physics and the steady diffusion physics (heat, electric_currents, electrostatics:
+core.fv_adjoint), maximising J = the sum of their adjoint_objective terms by scipy L-BFGS-B on the adjoint gradient."""
 import math
 import time
 
@@ -11,8 +12,10 @@ from .study import (LIVE_UPDATE_PARAM, Cancelled, LogEvent, _count_progress, _Li
                     _scipy_issues, _SnapshotRecorder, _SolverWarnings, _StageProgress)
 
 STUDY_NAME = OPTIMIZATION_STUDY
-_DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (also em_eme's)
-_OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / physics.eme.definition feature type
+_DESIGN_FEATURE = 'design_region'          # = physics.em.definition_design feature type (em_eme, nlfd, diffusion too)
+_OBJECTIVE_FEATURE = 'adjoint_objective'   # = physics.em.definition_adjoint / eme / model.definition_diffusion_design
+_PHYSICS_TEXT = 'em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme / heat / electric_currents / electrostatics'
+
 _EVALUATIONS_PER_ITERATION = 5             # L-BFGS-B maxfun = this x max_iterations (line-search trials included)
 _OBJECTIVE_FLOOR = 1e-30                   # |J| (W/m, em_eme 1) of the initial design below it leaves J unscaled
 # robust optimization: each evaluation solves the design at projection_eta + shift (eroded), - shift (dilated) and the
@@ -23,9 +26,13 @@ _SCENARIO_NAMES = {1.0: 'eroded', -1.0: 'dilated', 0.0: 'nominal'}
 
 
 def _objective_unit_text(solvers):
-    """' W/m' (FDFD objectives), '' when every physics declares objective_unit '1' (em_eme power fractions)."""
+    """' <unit>' of J when every physics declares one objective_unit ('W/m' FDFD, 'K' heat, 'V' potentials; '' for
+    '1', em_eme power fractions), ' (mixed units)' when they differ (J is then their weighted sum)."""
     units = {getattr(solver, 'objective_unit', 'W/m') for solver in solvers.values()}
-    return '' if units == {'1'} else ' W/m'
+    if len(units) > 1:
+        return ' (mixed units)'
+    unit = units.pop()
+    return '' if unit == '1' else f' {unit}'
 
 
 def robust_combination(robust, objectives, gradients, sharpness=0.0):
@@ -122,9 +129,16 @@ class _DesignProblem:
                         region.set_projection_eta(self.nominal_etas[index] + sign * self.eta_shift)
                     region.set_density(densities[self.offsets[index]:self.offsets[index + 1]])
                 objective, eps_gradients = self._solve_written_design()
+                parts = []
+                for region, eps_gradient in zip(self.regions, eps_gradients):
+                    part = region.density_gradient(eps_gradient)
+                    cost, cost_gradient = region.cost_terms()   # J - material_cost x fill fraction
+                    if cost_gradient is not None:
+                        objective -= cost
+                        part = part - cost_gradient
+                    parts.append(part)
                 objectives.append(objective)
-                gradients.append(np.concatenate([region.density_gradient(eps_gradient)
-                                                 for region, eps_gradient in zip(self.regions, eps_gradients)]))
+                gradients.append(np.concatenate(parts))
         finally:   # a failed or cancelled scenario leaves no shifted threshold behind
             for region, eta in zip(self.regions, self.nominal_etas):
                 region.set_projection_eta(eta)
@@ -205,18 +219,18 @@ class _DesignProblem:
 
 
 def _design_solvers(runner):
-    """{name: solver} of every physics; ValueError unless each is an FDFD or 2D EME physics (eps_sensitivity), nothing
-    couples them and at least one has a design region."""
+    """{name: solver} of every physics; ValueError unless each has an adjoint sensitivity (FDFD, 2D EME, NLFD or a
+    2D diffusion physics), nothing couples them and at least one has a design region."""
     for name, solver in runner.physics.items():
         if not isinstance(solver, AdjointSolver):
-            raise ValueError(f"physics '{name}' has no adjoint sensitivity: an optimization study runs em_fdfd_ez / "
-                             'em_fdfd_hz / em_fdfd_nonlinear / em_eme physics only')
+            raise ValueError(f"physics '{name}' has no adjoint sensitivity: an optimization study runs {_PHYSICS_TEXT} "
+                             'physics only (diffusion physics on 1D / 2D tensor meshes)')
     if runner.couplings:
         raise ValueError(f"'{runner.couplings[0].name}' couples physics or rewrites materials, which an optimization "
                          'study does not support (it would overwrite the design permittivity or need its own '
                          'gradient): remove couplings and state-dependent material properties')
     if not any(solver.design_regions for solver in runner.physics.values()):
-        raise ValueError(f'no {_DESIGN_FEATURE} feature: add one to an em_fdfd_ez / em_fdfd_hz / em_eme physics')
+        raise ValueError(f'no {_DESIGN_FEATURE} feature: add one to an {_PHYSICS_TEXT} physics')
     return dict(runner.physics)
 
 
@@ -306,11 +320,10 @@ def _validate_optimization(vctx, values):
     for feature_type, role in ((_DESIGN_FEATURE, 'the cells it may change'), (_OBJECTIVE_FEATURE, 'what it maximises')):
         if feature_type not in enabled_types:
             issues.append(Issue('error', ('study',), f'the optimization study needs an enabled {feature_type} feature '
-                                                     f'on an em_fdfd_ez / em_fdfd_hz / em_fdfd_nonlinear / em_eme '
-                                                     f'physics ({role})'))
+                                                     f'on an {_PHYSICS_TEXT} physics ({role})'))
     for coupling in vctx.spec.couplings:
         if coupling.enabled:
-            issues.append(Issue('error', ('coupling', coupling.name), 'an optimization study runs the FDFD physics '
+            issues.append(Issue('error', ('coupling', coupling.name), 'an optimization study runs its physics '
                                                                       'uncoupled: disable this coupling'))
     if values['continuation_stages'] > 1 and not any(
             feature.enabled and feature.type == _DESIGN_FEATURE and feature.params.get('projection_beta', 0.0) != 0.0
@@ -425,7 +438,10 @@ _DESCRIPTION = (
     '"<physics>.design_density"; afterwards the physics hold the returned design. Each design_region result is J and '
     'its grayness versus iteration; summary optimization {iterations, evaluations, design_cells, objective_initial, '
     'objective_final, continuation_stages, message}; ticks = iterations. Physics: em_fdfd_ez / em_fdfd_hz / '
-    'em_fdfd_nonlinear / em_eme only; no couplings or state-dependent material properties. robust mean / worst: '
+    'em_fdfd_nonlinear / em_eme, and heat / electric_currents / electrostatics on 1D / 2D tensor meshes (steady, '
+    'linear: no radiation, nonlinear electrolyte or driven terminals; design_region writes the xx and yy '
+    'conductivity / permittivity by SIMP, adjoint_objective is a mean or p-norm of T or V over domains, the gradient '
+    'one adjoint solve on the forward system: core.fv_adjoint); no couplings or state-dependent material properties. robust mean / worst: '
     'each evaluation solves the eroded, dilated and nominal designs (projection_eta + / - robust_eta_shift, then the '
     'nominal one) and J is their mean or smooth minimum; summary optimization also gives robust, '
     'scenario_objectives {eroded, dilated, nominal} (or {nominal}) of the last evaluation and eta_sensitivities '
@@ -442,12 +458,11 @@ _DESCRIPTION = (
 
 def _time_counts(values):
     """Run-time estimate counts (StudyType.time_counts): the iteration limit over every stage and the evaluation limit
-    (the initial design + maxfun per stage; each a forward and an adjoint solve, line-search trials included), times
-    the solves per evaluation of a robust run."""
+    (the initial design + maxfun per stage; each a forward and an adjoint solve, line-search trials included) and the
+    scenarios (designs solved) per evaluation: 3 in a robust run."""
     iterations, stages = int(values['max_iterations']), int(values['continuation_stages'])
-    scenarios = len(_ROBUST_SHIFT_SIGNS[values['robust']])   # solves per evaluation
-    return {'iterations': iterations * stages,
-            'evaluations': scenarios * (1 + stages * _EVALUATIONS_PER_ITERATION * iterations)}
+    return {'iterations': iterations * stages, 'evaluations': 1 + stages * _EVALUATIONS_PER_ITERATION * iterations,
+            'scenarios': len(_ROBUST_SHIFT_SIGNS[values['robust']])}
 
 
 def register(registry):
@@ -455,7 +470,8 @@ def register(registry):
     registry.register_study(StudyType(
         STUDY_NAME, 'Optimization',
         summary='Changes the material of the design regions cell by cell to maximise the optimisation objectives of a '
-                'frequency-domain wave model, for example the power reaching an output waveguide.',
+                'frequency-domain wave model, for example the power reaching an output waveguide, or of a steady heat '
+                'or electrical model, for example the temperature of a hot spot.',
         description=_DESCRIPTION, params=_OPTIMIZATION_PARAMS, run=_run_optimization,
         validate=_validate_optimization, default_stored_fields=_default_stored_fields, time_counts=_time_counts,
         solver_protocols=(HarmonicAdjointSolver, DesignAdjointSolver)))

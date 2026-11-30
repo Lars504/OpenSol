@@ -75,7 +75,7 @@ def _graded_grid(rng, n_cells):
 def _check_chain_rule(results_by_name):
     """Per configuration: dJ/d rho of DesignMap.density_gradient vs central differences of F(eps(rho)) along random
     directions, and filter rows summing to one; measured = error = worst relative deviation / tolerance."""
-    from .design_density import DesignMap
+    from ...core.design_density import DesignMap
     rng = np.random.default_rng(7)
     x_centres, x_widths = _graded_grid(rng, 24)
     y_centres, y_widths = _graded_grid(rng, 20)
@@ -114,7 +114,7 @@ def _check_chain_rule(results_by_name):
 def _check_eta_gradient(results_by_name):
     """Per projected configuration: DesignMap.eta_gradient vs central differences of F(eps(rho; eta)) in eta, and NaN
     without a projection; measured = error = worst relative deviation / tolerance."""
-    from .design_density import DesignMap
+    from ...core.design_density import DesignMap
     rng = np.random.default_rng(11)
     x_centres, x_widths = _graded_grid(rng, 24)
     y_centres, y_widths = _graded_grid(rng, 20)

@@ -1,6 +1,7 @@
 """CurrentsRenderer / ElectrostaticsRenderer: window-shaped V, E, flux, source, Joule and ion-concentration fields
 of a PotentialPhysics (electric_currents / electrostatics); THREE_D_FIELD_INFOS, the z components on tetrahedra."""
 from ...core.renderer import FieldInfo, PhysicsRenderer, polar_field_infos
+from ...model.schema import OPTIMIZATION_STUDY
 from .electrolyte import ION_CONCENTRATION_FIELDS
 
 _ION_CONCENTRATION_INFOS = {   # computed on demand from V (PotentialPhysics.ion_concentration), not in state()
@@ -13,6 +14,9 @@ _POTENTIAL_INFOS = {
     'E_x': FieldInfo('E_x', 'Electric field x', unit='V/m', signed=True, cmap='RdBu_r', parity='polar_x'),
     'E_y': FieldInfo('E_y', 'Electric field y', unit='V/m', signed=True, cmap='RdBu_r', parity='polar_y'),
 }
+# design regions (optimization study only; not a state() field)
+DESIGN_DENSITY_INFO = FieldInfo('design_density', 'Design density', unit='1', cmap='Greys',
+                                requires_study=OPTIMIZATION_STUDY)
 
 
 # The z components of a tetrahedron-mesh run (FEMPotentialPhysics3D, 3D models only): output fields beside the 2D
@@ -62,6 +66,8 @@ class _PotentialRenderer(PhysicsRenderer):
             return getattr(physics.fields, attribute)[window]
         if component in ION_CONCENTRATION_FIELDS:
             return physics.ion_concentration(ION_CONCENTRATION_FIELDS.index(component))
+        if component == 'design_density':
+            return physics.design_density()
         return getattr(physics.domain.materials, component)[window]
 
     def time_label(self):
@@ -83,6 +89,7 @@ class CurrentsRenderer(_PotentialRenderer):
                                         cmap='RdBu_r', parity='scalar'),
         'sigma_dc_xx': FieldInfo('sigma_dc_xx', 'DC conductivity xx', unit='S/m', cmap='cividis'),
         'sigma_dc_yy': FieldInfo('sigma_dc_yy', 'DC conductivity yy', unit='S/m', cmap='cividis'),
+        'design_density': DESIGN_DENSITY_INFO,
     }
 
 
@@ -103,4 +110,5 @@ class ElectrostaticsRenderer(_PotentialRenderer):
         **_ION_CONCENTRATION_INFOS,
         'eps_dc_xx': FieldInfo('eps_dc_xx', 'DC relative permittivity xx', unit='1', cmap='YlOrBr'),
         'eps_dc_yy': FieldInfo('eps_dc_yy', 'DC relative permittivity yy', unit='1', cmap='YlOrBr'),
+        'design_density': DESIGN_DENSITY_INFO,
     }

@@ -182,9 +182,11 @@ CONTRACTS = (
     Contract('coupling_definitions_below_runtime', 'coupling and solver definitions never import the model runtime',
              importers=('coupling.definitions', 'coupling.definitions_*', 'solvers.definition'),
              never=PHYSICS_RUNTIME_LAYERS),
-    Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance (imported by every '
-             'physics definition) never import the model runtime, and open_sol.materials only inside functions',
-             importers=('model.definition_helpers', 'model.definition_resonance'), never=PHYSICS_RUNTIME_LAYERS),
+    Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
+             'definition_diffusion_design (imported by physics definitions) never import the model runtime, and '
+             'open_sol.materials only inside functions',
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design'),
+             never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance import '
              'open_sol.materials inside functions only (materials imports physics.em)', scope='module',
              importers=('model.definition_helpers', 'model.definition_resonance'), never=tree('materials')),

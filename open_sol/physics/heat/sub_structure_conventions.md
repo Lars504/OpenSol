@@ -40,6 +40,12 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   nothing combines them: no model gives a Rayleigh-Brillouin spectrum (the central entropy peak and the doublet
   together).
 
+## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`, features of `model.definition_diffusion_design`)
+- HeatPhysics (2D tensor, steady) designs k_xx / k_yy; mean objectives report T (offset T0), p_norm the rise. Radiation
+  and transient mode are refused (`_design_refusal`); validation refuses an enabled radiation feature, 3D, polar and
+  m != 0. A k(T) or a coupling never reaches the adjoint: the study refuses couplings and state-dependent materials.
+  Self-tests diffusion_adjoint_gradient, heat_topology_spreader (model selftests_diffusion_adjoint).
+
 ## Self-tests
 - Heat cases are discrete FV identities: source-free 1D conduction is exact on any widths, a uniformly heated slab or
   parabola only on uniform widths (graded cases keep Q = 0, or polar Q = q0 / r_c^2), a cell-centred cosine is an

@@ -19,7 +19,7 @@ from ..em.boundaries import BCType, solver_boundary_config
 from ..em.harmonic import cell_permittivity
 from ..em.placement import PERMITTIVITY_ARRAYS, PERMITTIVITY_SLOTS, sheet_line
 from ..em.adjoint import is_objective
-from ..em.design_density import DesignRegion, paint_regions
+from ...core.design_density import DesignRegion, paint_regions
 from ..em.solvers.fdfd_2d import FDFDPhysics
 from ..em.yee_grid import grid_cell_widths
 from .absorption import absorbed_power_density, carrier_density, kerr_density, kerr_terms, sheet_kerr_sites, work_fields

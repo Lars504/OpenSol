@@ -373,7 +373,7 @@ type's vocabulary and refusals are in its help texts and validation.
   dg). physics/nlfd/adjoint.py chains `objective_cotangents` -> `adjoint_source` -> `solve_adjoint` ->
   `permittivity_gradients` -> `sensitivity_density`, so a signature change must reach it. Self-tests
   em_fdfd_adjoint_gradient, em_fdfd_hz_eps_xy_adjoint_gradient.
-- Design regions (`design_density.py`): `DesignMap` (host only) = conic filter -> tanh projection -> eps;
+- Design regions (`core/design_density.py`, shared with the diffusion physics: core sub file): `DesignMap` (host only) = conic filter -> tanh projection -> eps;
   `density_gradient` is its exact transpose (em_fdfd_design_chain_rule). `DesignRegion` writes eps into every
   permittivity array of its physics (hz: xx and yy, so dJ/d eps = the sum) via `MaterialGrid.assign_window`; the caller
   then calls `materials_changed`. Regions of one physics may not share cells; the study refuses regions of different
