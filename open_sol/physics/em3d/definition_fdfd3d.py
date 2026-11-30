@@ -39,6 +39,7 @@ from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_P
                          _ignored_bloch_issues, _pec_memory, _validate_pec, _validate_point, _validate_z_faces,
                          write_dispersive_regions_3d)
 from .definition_sources3d import domain_sizes
+from .definition_fem_far_field3d import FAR_FIELD_FEATURES
 from .definition_fem_ports3d import WAVE_PORT_FEATURES
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, FDFDPhysics3D
 from .fem3d import YEE_EQUIVALENT_UNKNOWNS
@@ -873,7 +874,7 @@ EM_FDFD_3D = PhysicsType(
              'quality factor and the mode shape. Use it for photonic-crystal and nanobeam cavities, resonators and '
              'Bloch bands of periodic structures.'),
     settings=_settings(),
-    features=_FEATURES + WAVE_PORT_FEATURES,
+    features=_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
     material_schema=_MATERIAL_SCHEMA,
     optional_material_schema=_OPTIONAL_MATERIAL_SCHEMA,
