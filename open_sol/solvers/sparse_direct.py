@@ -31,7 +31,7 @@ from .cudss_factor import (CUDSS_REFUSALS, SYMMETRY_TOLERANCE, CudssFactorizatio
                            cudss_available, is_cudss_factor, relative_asymmetry, release_factor, reusable)
 from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS, host_direct_available,
                           host_direct_factorization, host_direct_values_factorization, is_host_direct_factor,
-                          missing_text, scaled_values)
+                          limited_blas_threads, missing_text, scaled_values)
 
 CUDSS_BACK_ENDS = ('cudss', 'cudss_mixed')
 BACK_ENDS = ('scipy_splu', 'cusolver_qr') + CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
@@ -44,6 +44,11 @@ HOST_FACTOR_BACK_ENDS = ('scipy_splu',) + HOST_DIRECT_BACK_ENDS        # factors
 # runtime then falls back to host SuperLU when cuDSS refuses an operator (B1b; shown in summary 'settings')
 AUTO_BACK_END_KEY = 'back_end_from_auto'
 _SPLU_PIVOT_THRESHOLD = 0.1           # SuperLU takes the diagonal pivot while |a_jj| >= this * column max
+# BLAS threads of every host SuperLU factorisation (every loaded BLAS pool held there, threadpoolctl; 0 = the library
+# default). SuperLU calls BLAS-2 (dgemv / dtrsv) per supernode: threaded MKL spun ~3 cores for nothing. Measured on an
+# idle 24-thread Raptor Lake, MKL 2025.3 at 16 threads vs 1, Brillouin operators 1.3e5 - 4.1e5 unknowns: 1 thread
+# 3.0 - 3.3x faster on every one (e.g. 4.1e5 mixed P2 solid 68.5 -> 20.7 s, BOR optics 35.2 -> 11.6 s), same factor
+SUPERLU_BLAS_THREADS = 1
 # grid_nested_dissection: boxes of at most this many cells (or < 3 cells along every axis) stay in index order
 ND_LEAF_CELLS = 64
 # A SuperLU factor of an earlier operator at the same omega (thermo-optic Picard step: A changes slightly) serves as
@@ -742,8 +747,9 @@ def _host_superlu(host_csc, pre_ordered=False):
     # operator A - sigma B is nearly structurally symmetric too). Symmetric mode applies that ordering to rows too and
     # the low threshold keeps the (dominant) diagonal pivots; with the default threshold 1 off-diagonal row swaps break
     # the ordering and add fill (SuperLU user guide, symmetric mode).
-    return scipy.sparse.linalg.splu(host_csc, permc_spec='NATURAL' if pre_ordered else 'MMD_AT_PLUS_A',
-                                    diag_pivot_thresh=_SPLU_PIVOT_THRESHOLD, options={'SymmetricMode': True})
+    with limited_blas_threads(SUPERLU_BLAS_THREADS):   # after the scipy import: the pool lookup sees _superlu
+        return scipy.sparse.linalg.splu(host_csc, permc_spec='NATURAL' if pre_ordered else 'MMD_AT_PLUS_A',
+                                        diag_pivot_thresh=_SPLU_PIVOT_THRESHOLD, options={'SymmetricMode': True})
 
 
 def superlu_inertia(host_lu):
@@ -759,8 +765,9 @@ def superlu_counting_inertia(host_matrix):
     """superlu_inertia of a SuperLU taken for counting only: symmetric mode, diagonal pivots whenever nonzero
     (diag_pivot_thresh 0); None when a zero diagonal forced a row swap. RuntimeError when singular."""
     import scipy.sparse.linalg
-    host_lu = scipy.sparse.linalg.splu(host_matrix.tocsc(), permc_spec='MMD_AT_PLUS_A', diag_pivot_thresh=0.0,
-                                       options={'SymmetricMode': True})
+    with limited_blas_threads(SUPERLU_BLAS_THREADS):
+        host_lu = scipy.sparse.linalg.splu(host_matrix.tocsc(), permc_spec='MMD_AT_PLUS_A', diag_pivot_thresh=0.0,
+                                           options={'SymmetricMode': True})
     return superlu_inertia(host_lu)
 
 

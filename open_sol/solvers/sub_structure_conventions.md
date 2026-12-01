@@ -161,6 +161,14 @@ PARDISO: section "host_direct". Rules across files:
 - A host SuperLU factor made on an ordering (`factorize_host(ordering=)`, the runtime's SuperLUOrdering reuse) factors
   A[p][:, p], one made with `factorize_host(row_scale=)` E = R A R: solve through `Factorization._lu_solve` /
   solve_host (both maps applied there), never `_host_lu.solve`.
+- SuperLU threads: `_host_superlu` (and `superlu_counting_inertia`) factor inside
+  `host_direct.limited_blas_threads(SUPERLU_BLAS_THREADS)`. Measured 2026-12-01 on the Brillouin operators (1.3e5 -
+  4.1e5 complex unknowns, idle 24-thread machine, MKL default 16 threads): 1 thread 3.0 - 3.3x faster, same factor.
+  The time profile's SuperLU curves call `_host_superlu`, so they measure the same setting. On the same operators MKL
+  PARDISO (default threads) refactorised on a kept analysis 7 - 60x faster than the 1-thread SuperLU kept-order
+  refactor (its LDL^T stores 2 - 5x fewer entries; the unsymmetric 2D Ez FDFD LU about as many), MUMPS (mumps-seq)
+  1.2 - 8x (its refactor barely beats a fresh analysis). Whether 'auto' on cpu should pick PARDISO when installed is
+  open (today opt-in only, section "host_direct").
 - SuperLU and row_scale: the runtime's SuperLU routes (`factorize_host`, the host branch of `factorize_pencil` after a
   fall_back) ignore row_scale unless the caller passes `scale_superlu=True`, which only operators whose rows carry
   different units do (the mechanics mixed u-p saddle point, `HarmonicSystem._factorize`): SuperLU's symmetric mode

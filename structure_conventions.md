@@ -326,8 +326,10 @@ first bring the background physics (those without the study's hook) to a station
   factors) kept across api runs hides code from the tracer: scope it to one `run_study`, as
   `meshing.element_meshes_kept`, `cudss_factor.cudss_orderings_kept` and `host_direct.host_analyses_kept`. A disk
   cache across processes is off inside the self-tests (`gmsh3d.default_disk_cache_off`).
-- Timing on a loaded shared machine: threaded OpenBLAS can slow host SuperLU factorisations 50-300x (seen 0.1 s ->
-  30 s), so time self-tests and examples with `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`.
+- Threaded BLAS (MKL or OpenBLAS) slows host SuperLU (BLAS-2 per supernode): 3x on an idle machine, 50-300x on a
+  loaded one. Every SuperLU factorisation therefore holds all BLAS pools at `sparse_direct.SUPERLU_BLAS_THREADS` (1,
+  threadpoolctl, a required package), so neither users nor self-test timings need thread variables; a new direct
+  `splu` call goes through `_host_superlu` or holds the same limit (solvers sub file "sparse_direct").
 - Solver roles: a physics' numerical jobs are `PhysicsType.solver_roles`; the build creates their runtimes in a stage
   of its own and the physics create takes them from `ctx.solvers(name)`, never building one itself (scripts still
   may). Solver knobs are never physics settings (a new type declares a role, a shared one from definition_helpers
