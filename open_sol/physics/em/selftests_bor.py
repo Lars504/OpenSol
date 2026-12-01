@@ -515,7 +515,7 @@ def _model_cavity_specs():
 _CUDSS_EPS = 2.0 - 0.02j
 _CUDSS_ORDERS = (0, 1)
 _CUDSS_FACTORIZATIONS = ('cudss', 'cudss_mixed')
-_CUDSS_TOLERANCE = 1e-9               # relative omega to the SuperLU solve (first estimate)
+_CUDSS_TOLERANCE = 1e-9               # relative omega to the SuperLU solve
 
 
 def _check_bor_cudss(results_by_name):
@@ -597,7 +597,7 @@ BOR_SELFTEST_CASES = (
             'computed resonance inside that band may match none (spurious modes). One BORAssembly serves every order '
             '(K0 + m K1 + m^2 K2 per axis class: the m sweep). Pins the ring metric, the axis rules per |m| (m = 0 '
             'H_z disc, |m| >= 1 no axis unknown), the pec walls and the static null-space filter. Orders 0..2 cover '
-            'the three axis classes (m = 3 dropped; not yet confirmed by a run without it). Then m = '
+            'the three axis classes (m = 3 dropped). Then m = '
             f'{_ON_RESONANCE_ORDER} is re-solved with its target on the discrete resonance nearest the first target '
             '(lossless: A = K - k_t^2 M singular there): the own factor at the offset shift k_t^2 (1 + '
             f'SHIFT_RELATIVE_OFFSET) must return it within {_ON_RESONANCE_TOLERANCE:g} relative omega and '
@@ -630,8 +630,7 @@ BOR_SELFTEST_CASES = (
             f'and an azimuthal ring current I exp(-j m phi) (m = {_RING_ORDER}, radius '
             f'{(_RING_CELL + 0.5) * _DIPOLE_CELL * 1e6:g} um) inside a closed cell box (axis to '
             f'{_BOX_R_CELLS[1] * _DIPOLE_CELL * 1e6:g} um, {(_BOX_Z_ROWS[1] - _BOX_Z_ROWS[0]) * _DIPOLE_CELL * 1e6:g} um '
-            'tall, 12 cells from the PML; the former 2 x 3 um window kept 20; not yet confirmed by a run on this '
-            'grid). Normalised errors (error / tolerance, the case passes at <= 1): box_flux vs '
+            'tall, 12 cells from the PML). Normalised errors (error / tolerance, the case passes at <= 1): box_flux vs '
             f'source_power (the exact discrete Poynting theorem, {_IDENTITY_TOLERANCE:g}), vs the analytic radiated '
             f'power ({_POWER_TOLERANCE:g}: eta0 k^2 (I h)^2 / (12 pi) and the ring power integral), the far-field '
             'pattern of far_field_samples / far_field_power vs the closed forms U = eta0 k^2 (I h)^2 sin^2 theta / '
@@ -652,8 +651,8 @@ BOR_SELFTEST_CASES = (
         description=(
             'CPU check of body_of_revolution.BORAssembly and the recycled host solve of solvers/sparse_direct (no model '
             f'run) on a small open grid ({_DIPOLE_CELL * 1e9:g} nm cells, window {_IDENTITY_WINDOW[0]} x '
-            f'{_IDENTITY_WINDOW[1]} cells, {_IDENTITY_PML}-cell cylindrical PML: both identities hold on any grid; '
-            'not yet confirmed by a run on it) with an anisotropic dielectric block (eps_rr / eps_phiphi / eps_zz = '
+            f'{_IDENTITY_WINDOW[1]} cells, {_IDENTITY_PML}-cell cylindrical PML: both identities hold on any grid) '
+            'with an anisotropic dielectric block (eps_rr / eps_phiphi / eps_zz = '
             f'{_RECYCLE_EPS:g} / {_RECYCLE_EPS + 0.5:g} / {_RECYCLE_EPS + 1:g}). Normalised errors '
             '(passes at <= 1): for m = -3..3 from one assembly the operator K0 + m K1 + m^2 K2 - k0^2 M vs the product '
             f'C(m)^T diag(V / mu) C(m) - k0^2 M (relative Frobenius norm, {_POLYNOMIAL_TOLERANCE:g}); a ring current '
@@ -695,10 +694,10 @@ BOR_SELFTEST_CASES = (
             f'dielectric eps = {_CUDSS_EPS.real:g} - {-_CUDSS_EPS.imag:g}j (complex symmetric, not Hermitian), orders '
             f'{", ".join(map(str, _CUDSS_ORDERS))}, solved with the eigen factorization superlu, cudss and '
             'cudss_mixed. Expected: every SuperLU resonance omega matched by the nearest one of each cuDSS solve to '
-            f'{_CUDSS_TOLERANCE:g} relative (first estimate), both cuDSS factors the LDL^T (the finite-integration '
+            f'{_CUDSS_TOLERANCE:g} relative, both cuDSS factors the LDL^T (the finite-integration '
             'operator C^T W C - k0^2 M is complex symmetric: D = I, no symmetrizer needed) and every cudss_mixed solve '
             'Rayleigh-polished. Recorded: factor texts (unrefined complex64 residual), device bytes, Rayleigh '
-            'changes. Skipped without nvmath-python. Written, not run.'),
+            'changes. Skipped without nvmath-python.'),
         specs=lambda: {},
         check=_check_bor_cudss,
         backends=('gpu',)),

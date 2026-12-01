@@ -254,7 +254,7 @@ HARMONIC_FDTD_SELFTEST_CASES = (
                     'rad over the 3.5 um path, more inside the cylinder at 25 cells per wavelength), the different '
                     'CPML stretches (real kappa folded vs complex), the truncated ring-down (energy 1e-6 of its peak) '
                     'and complex64 DFT sums; the sheet calibration is exact for both at the pulse centre; the '
-                    'staircased cylinder is shared by both runs. 20 nm mesh not yet confirmed by a run.',
+                    'staircased cylinder is shared by both runs.',
         specs=_harmonic_specs,
         check=_check_harmonic_vs_fdfd),
     SelfTestCase(
@@ -274,8 +274,7 @@ HARMONIC_FDTD_SELFTEST_CASES = (
                     'error = the worse of the two in tolerance units, expected 0, tolerance 1. Budget: the face-mean '
                     'eps on the two slab-edge E_y faces (O(dx^2) interface shift), CPML reflection, the truncated '
                     'ring-down (auto_shutoff 1e-6), complex64 DFT sums, the sheet calibration away from f0 (vacuum: '
-                    'cos(kappa / 2) changes by 2e-4), float32 snapshot values. Multi-wavelength study (replacing a '
-                    'sweep of the single wavelength) not yet confirmed by a run.',
+                    'cos(kappa / 2) changes by 2e-4), float32 snapshot values.',
         specs=lambda: {run: _slab_spec(run) for run in _SLAB_RUNS},
         check=_check_slab_airy),
 )

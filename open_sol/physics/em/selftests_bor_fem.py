@@ -20,7 +20,7 @@ _EIGEN_STUDY = EIGENFREQUENCY_STUDY
 
 # ---- PEC cylinder cavity on triangles (radius = height = 1 um, pec r_hi / z_lo / z_hi, the em_bor_pec_cylinder closed
 # forms): the three axis classes m = 0, 1, 2; quadratic elements at h = 50 nm (k h ~ 0.2), linear at the same mesh for
-# m = 2 (no axis layer: the clean order-2 check). Tolerances are first estimates (not run).
+# m = 2 (no axis layer: the clean order-2 check).
 _CAVITY_SIZE = 1.0e-6
 _CAVITY_H = 50e-9
 _CAVITY_TARGET = 1.5e-6
@@ -36,7 +36,7 @@ _LINEAR_TOLERANCE = 1e-2
 # ---- dielectric sphere (n 2, radius 1 um) in vacuum, quarter (r, z) disk with a pmc z_lo mirror, 0.8 um cylindrical PML
 # rings (12 layers, pml_kappa_max 1: radiating fields) on r_hi and z_hi, m = 4: every computed resonance with Q >=
 # _MIE_MIN_Q among those nearest the target is matched to the Mie pole (TE / TM, l >= 4) its secant refinement
-# reaches; first-estimate tolerances on Re omega and Q (PML reflection, mesh)
+# reaches; tolerances on Re omega and Q (PML reflection, mesh)
 _MIE_RADIUS = 1.0e-6
 _MIE_INDEX = 2.0
 _MIE_WINDOW = 1.6e-6
@@ -50,7 +50,7 @@ _MIE_MIN_Q = 10.0
 _MIE_MAX_DEGREE = 12
 _MIE_MATCHED_MIN = 2
 _MIE_TOLERANCES = (2e-3, 5e-2)        # relative Re omega, relative Q
-_CUDSS_TOLERANCE = 1e-9               # relative omega to the SuperLU solve (first estimate)
+_CUDSS_TOLERANCE = 1e-9               # relative omega to the SuperLU solve
 
 # ---- model run: PEC sphere cavity (radius 1 um, pec_domain outside the circle, pmc z_lo mirror) at m = 1 on a
 # triangles mesh (h = a / 16, quadratic, isoparametric wall): every table resonance vs the PEC sphere roots
@@ -59,7 +59,7 @@ _SPHERE_WINDOW = 1.05e-6
 _SPHERE_ORDER = 1
 _SPHERE_TARGET = 2.0 * math.pi * _SPHERE_RADIUS / 4.0   # k a = 4
 _SPHERE_RESONANCES = 4
-_SPHERE_TOLERANCE = 2e-4              # relative k (first estimate)
+_SPHERE_TOLERANCE = 2e-4              # relative k
 _SPHERE_MAX_DEGREE = 8
 
 
@@ -297,8 +297,7 @@ BOR_FEM_SELFTEST_CASES = (
             f'{_CAVITY_CHECKED} analytic resonances nearest the target each matched within {_QUADRATIC_TOLERANCE:g} '
             f'relative k, no computed one in that band matching none (spurious modes); linear elements at m = '
             f'{_LINEAR_ORDER} within {_LINEAR_TOLERANCE:g}. One assembly serves every order (K0 + m K1 + m^2 K2). '
-            'measured = error = the worst item in tolerance units, tolerance 1; tolerances are first estimates. '
-            'Written, not run.'),
+            'measured = error = the worst item in tolerance units, tolerance 1.'),
         specs=lambda: {},
         check=_check_cavity,
         max_wall_time=120.0),
@@ -310,7 +309,7 @@ BOR_FEM_SELFTEST_CASES = (
             f'eps_rr = eps_phiphi = {_UNIAXIAL_EPS[0]:g}, eps_zz = {_UNIAXIAL_EPS[1]:g}, quadratic elements, orders '
             f'{", ".join(map(str, _UNIAXIAL_ORDERS))}, matched to the TE / TM closed forms of em_bor_uniaxial_cavity '
             f'within {_QUADRATIC_TOLERANCE:g} (no spurious resonance). Pins eps_rr on E_r, eps_phiphi on w and eps_zz '
-            'on E_z. Tolerance a first estimate; written, not run.'),
+            'on E_z.'),
         specs=lambda: {},
         check=_check_uniaxial,
         max_wall_time=120.0),
@@ -326,8 +325,7 @@ BOR_FEM_SELFTEST_CASES = (
             f'resonance with Q >= {_MIE_MIN_Q:g} is matched to the Mie pole (TE / TM, l = {_MIE_ORDER} .. '
             f'{_MIE_MAX_DEGREE}) that a complex secant started at it reaches (within 5 %); at least '
             f'{_MIE_MATCHED_MIN} matched, each within {_MIE_TOLERANCES[0]:g} relative Re omega and '
-            f'{_MIE_TOLERANCES[1]:g} relative Q. measured = error = the worst item in tolerance units, tolerance 1; '
-            'tolerances are first estimates; written, not run.'),
+            f'{_MIE_TOLERANCES[1]:g} relative Q. measured = error = the worst item in tolerance units, tolerance 1.'),
         specs=lambda: {},
         check=_check_mie,
         max_wall_time=180.0),
@@ -337,10 +335,10 @@ BOR_FEM_SELFTEST_CASES = (
         description=(
             'GPU (fem_bor directly, no model run): the em_bor_fem_mie_sphere pencil (complex symmetric with the PML '
             'ring) solved with the eigen factorization superlu, cudss and cudss_mixed. Expected: every SuperLU '
-            f'resonance omega matched by the nearest one of each cuDSS solve to {_CUDSS_TOLERANCE:g} relative (first '
-            'estimate), both cuDSS factors the LDL^T (D = I, equilibrated by (|diag K| + k0^2 |diag M|)^-1/2) and the '
+            f'resonance omega matched by the nearest one of each cuDSS solve to {_CUDSS_TOLERANCE:g} relative, '
+            'both cuDSS factors the LDL^T (D = I, equilibrated by (|diag K| + k0^2 |diag M|)^-1/2) and the '
             'cudss_mixed solve Rayleigh-polished. Recorded: refinement steps, device bytes, the factor text (unrefined '
-            'complex64 residual), times. Skipped without nvmath-python. Written, not run.'),
+            'complex64 residual), times. Skipped without nvmath-python.'),
         specs=lambda: {},
         check=_check_fem_cudss,
         backends=('gpu',)),
@@ -353,9 +351,9 @@ BOR_FEM_SELFTEST_CASES = (
             f'{_SPHERE_WINDOW * 1e6:g} um square, pmc z_lo mirror, pec r_hi / z_hi), h = a / 16, discretization '
             f'quadratic, m = {_SPHERE_ORDER}, eigenfrequency study ({_SPHERE_RESONANCES} resonances near k a = 4). '
             'Expected: every resonance_table row matches a PEC sphere root (TE: j_l(k a) = 0, TM: (x j_l(x))\' = 0, '
-            f'l = 1 .. {_SPHERE_MAX_DEGREE}) within {_SPHERE_TOLERANCE:g} relative k (first estimate), at least '
+            f'l = 1 .. {_SPHERE_MAX_DEGREE}) within {_SPHERE_TOLERANCE:g} relative k, at least '
             f'{_SPHERE_RESONANCES - 1} rows, one snapshot per row. Pins the builder path (create on triangles, element '
-            'PEC masks, the curved isoparametric wall, resonance table, fem_field snapshots). Written, not run.'),
+            'PEC masks, the curved isoparametric wall, resonance table, fem_field snapshots).'),
         specs=_sphere_model_specs,
         check=_check_sphere_model),
 )

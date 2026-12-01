@@ -107,7 +107,9 @@ _SETTINGS = (
                "family, order by order (er before hr), resonance labels 'resonance k: l = <l> <family>, lambda = ...' "
                'and resonance_table columns multipole_order, family (a curve of lambda versus multipole_order gives '
                'the free spectral range of whispering-gallery modes). null or [] = multipole_order alone.',
-          tip='Several orders solved in one run, e.g. 1, 2, ..., 20 for the scattering of a plane wave.'),
+          tip='Several orders solved in one run, e.g. 1, 2, ..., 20 for the scattering of a plane wave.\n\nFor a '
+              'plane wave, list every order up to N + 4 N^(1/3) + 2, N being the number of outside wavelengths that '
+              "fit around the sphere's circumference."),
     Param('multipole_family', 'choice', 'both', label='Multipole family', choices=_FAMILY_CHOICES,
           choice_labels=(('both', 'Both'), ('er', 'Electric multipoles (radial E)'),
                          ('hr', 'Magnetic multipoles (radial H)')),

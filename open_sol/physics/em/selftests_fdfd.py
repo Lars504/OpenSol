@@ -1022,7 +1022,7 @@ FDFD_SELFTEST_CASES = (
                     '(filament) and k eta0 M^2 / 16 (dipole). Budget: the transform uses the continuum k0 while the '
                     'near field has the discrete dispersion ((k h)^2 / 24 ~ 0.1%), the trapezoid contour at 40 '
                     'samples per wavelength (~0.2%) and CPML reflections. measured = error = the worse part, both in '
-                    'tolerance units, tolerance 1. Not yet confirmed by a run as one case (merged, cpu backend).',
+                    'tolerance units, tolerance 1. cpu backend.',
         specs=_hankel_far_field_specs,
         check=_check_hankel_far_field),
     SelfTestCase(
@@ -1036,7 +1036,7 @@ FDFD_SELFTEST_CASES = (
                     'samples graded cells along it (actual centres, trapezoid weights) while the contour lines and the '
                     'flux lines stay in base cells. Same checks and tolerances as there (the far_field feature no '
                     'longer forces a uniform mesh); the check raises unless both builds reached '
-                    'dx_min <= 0.6 x the base cell (no silent uniform fallback). Not yet confirmed by a run.',
+                    'dx_min <= 0.6 x the base cell (no silent uniform fallback).',
         specs=lambda: cpu_specs(_graded_far_field_specs()),
         check=lambda results_by_name: _check_far_field_power(require_graded(results_by_name, _HANKEL_CELL))),
     SelfTestCase(
@@ -1058,8 +1058,7 @@ FDFD_SELFTEST_CASES = (
                     'discrete Yee flux of a plane wave carries cos(k h / 2) (0.05% / 0.2% in vacuum / glass); CPML '
                     'reflections enter only through the round trip between the interface and the x_lo PML '
                     '(counter-propagating waves add their fluxes without cross terms) and, for the absolute flux, '
-                    'through the x_lo echo of the backward wave (~2 |r|). cpu backend (not yet confirmed by a run '
-                    'there).',
+                    'through the x_lo echo of the backward wave (~2 |r|). cpu backend.',
         specs=lambda: cpu_specs(_fresnel_specs()),
         check=_check_fresnel),
     SelfTestCase(
@@ -1068,7 +1067,7 @@ FDFD_SELFTEST_CASES = (
         description=f'em_fdfd_fresnel_transmission (all six runs) on a {GRADED_FRESNEL_TEXT}; the absolute vacuum / '
                     'all-glass fluxes now also cross the graded cells. Same checks and tolerances as there; the '
                     'graded operator (A1 spacings on unequal widths) only refines the interface, so the uniform budget '
-                    'is expected to hold (not yet confirmed by a run). cpu backend.',
+                    'is expected to hold. cpu backend.',
         specs=lambda: cpu_specs(_graded_fresnel_specs()),
         check=lambda results_by_name: _check_fresnel(require_graded(results_by_name, _FRESNEL_CELL))),
     SelfTestCase(
@@ -1094,7 +1093,7 @@ FDFD_SELFTEST_CASES = (
                     '2e-3 leave room only for the guided-mode CPML reflection and solver round-off; n_eff 0.01 for '
                     'the discrete mode against the continuum: dispersion along x ((k dx)^2 / 24 ~ 0.25%) and the '
                     'transverse discretisation at 14 cells across the slab (~0.1%; H_z: the interface faces take the '
-                    'mean permittivity). Not yet confirmed by a run with two wavelengths on the cpu.',
+                    'mean permittivity).',
         specs=lambda: cpu_specs(_slab_specs()),
         check=_check_mode_port_slab),
     SelfTestCase(
@@ -1102,8 +1101,7 @@ FDFD_SELFTEST_CASES = (
         label='EM FDFD wall, mirror and PEC planes',
         description=f'{WALL_REFLECTION_TEXT} Ten stationary runs (cpu backend): em_fdfd_ez and em_fdfd_hz with '
                     'bc_x_lo pec, pmc, symmetric, antisymmetric and a pec_domain block, line-source phase 0, probe '
-                    'abs (H_z: E_y collocated from its two faces, cos(k dx/2) ~ 0.2%). Not yet confirmed by a run on '
-                    'the cpu.',
+                    'abs (H_z: E_y collocated from its two faces, cos(k dx/2) ~ 0.2%).',
         specs=lambda: cpu_specs(_wall_specs()),
         check=_check_wall_reflection),
     SelfTestCase(
@@ -1113,7 +1111,7 @@ FDFD_SELFTEST_CASES = (
                     'em_mie_drude_cylinder (r = 50 nm, omega_p 1.2e16 rad/s, gamma 1e14 rad/s, eps_inf 1, continuous '
                     'Drude chi at the solved omega) in a 0.4 x 0.4 um all-CPML box (2.5 nm mesh, 36,100 unknowns). '
                     'Four stationary runs (cpu backend): em_fdfd_ez and em_fdfd_hz at 0.6 and 0.9 um (the worst '
-                    'items sit at 0.6 um; not yet confirmed by a run with these settings). An outer closed flux box '
+                    'items sit at 0.6 um). An outer closed flux box '
                     'in the scattered field gives Q_sca = outward flux / (I 2a), an inner one in the total field Q_abs '
                     '= inward flux / (I 2a), I = A^2 / (2 eta0); they must match the Bohren & Huffman cylinder series '
                     '(case I for E_z, case II for H_z, m in the exp(-i omega t) convention), and the inward flux of '
@@ -1143,7 +1141,7 @@ FDFD_SELFTEST_CASES = (
                     f'= max(field ratio / {_LEAK_FIELD_TOLERANCE:g}, flux ratio / {_LEAK_FLUX_TOLERANCE:g}), expected 0, '
                     'tolerance 1: the TFSF correction is exact for any discrete homogeneous solution, so only solver '
                     'round-off remains (the closed-form uniform wave on these meshes leaks ~1e-3). Raises unless every '
-                    'build is graded (dx_min <= 0.6 x its base cell). cpu backend. Not yet confirmed by a run.',
+                    'build is graded (dx_min <= 0.6 x its base cell). cpu backend.',
         specs=lambda: cpu_specs(_leakage_specs()),
         check=_check_tfsf_leakage),
     SelfTestCase(
@@ -1162,7 +1160,7 @@ FDFD_SELFTEST_CASES = (
                     'complex64 block factors refined against the complex128 operator), and the run summary must record '
                     "the linear role as line_block with rejected_factor_solves 0 (a rejected solve falls back to a "
                     'host SuperLU and would hide the line-block result). measured = error = the worst item in '
-                    'tolerance units, tolerance 1. Not yet confirmed by a run with the smaller models.',
+                    'tolerance units, tolerance 1.',
         specs=_line_block_specs,
         check=_check_line_block),
     SelfTestCase(
@@ -1181,7 +1179,7 @@ FDFD_SELFTEST_CASES = (
                     'the run summary must record the linear role as line_block with batched_operators = the '
                     'wavelength count (every wavelength from a batch; a smaller count means the free memory held '
                     'fewer than all of them) and rejected_factor_solves 0. measured = error = the worst item in '
-                    'tolerance units, tolerance 1. Not yet confirmed by a run.',
+                    'tolerance units, tolerance 1.',
         specs=_line_block_wavelength_specs,
         check=_check_line_block_wavelengths),
     SelfTestCase(
@@ -1239,8 +1237,7 @@ FDFD_SELFTEST_CASES = (
                     'factorizations = host_direct_symmetric_factors = the wavelength count and no double fallback, the '
                     'eigen role with that factorization, eigen_factor_symmetric 1 and no double fallback. measured = '
                     'error = the worst item in tolerance units, tolerance 1; passes as skipped without both '
-                    'libraries. Not yet confirmed by a run (heavy by estimate: 5 runs per back end plus 4 references; '
-                    'record the wall time).',
+                    'libraries. Heavy by estimate: 5 runs per back end plus 4 references.',
         specs=_host_direct_specs,
         check=_check_host_direct),
 )

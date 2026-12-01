@@ -32,8 +32,8 @@ _WGM_PML_CELLS = 24
 _WGM_SECTORS = 16
 _WGM_SECTOR_CELLS = 8
 _WGM_ORDER = 6                      # phase 6 x 2 pi / 16 = 3 pi / 4 across the sector
-_WGM_OMEGA_TOLERANCE = 3e-3         # relative Re omega; estimated
-_WGM_Q_TOLERANCE = 5e-2             # relative Q; estimated (Q follows k exponentially)
+_WGM_OMEGA_TOLERANCE = 3e-3         # relative Re omega
+_WGM_Q_TOLERANCE = 5e-2             # relative Q (Q follows k exponentially)
 
 # ---- ring of N phased line currents I e^{-j m phi_j} (one per angle cell of column i0) in a C_4 sector, vacuum
 _RING_WAVELENGTH = 1e-6             # m
@@ -47,7 +47,7 @@ _RING_FLUX_COLUMNS = (40, 70)       # hi faces of these columns: lossless, befor
 _RING_CURRENT = 1e-3                # A (ez) / V (hz) per line current
 _RING_EXCLUDED = 3                  # cells beside the source column left out of the field comparison
 _RING_FIELD_TOLERANCE = 2e-2        # estimated: radial phase error k L (k dr)^2 / 24 ~ 3e-3, PML reflection
-_RING_FLUX_TOLERANCE = 2e-2         # closed-form power; estimated
+_RING_FLUX_TOLERANCE = 2e-2         # closed-form power
 _EXACT_TOLERANCE = 1e-8             # discrete power balance (solver precision)
 
 
@@ -291,7 +291,7 @@ POLAR_SELFTEST_CASES = (
                      f'for m = {", ".join(str(order) for order in _DISK_ORDERS)}: TM_m1 J_nu(k a) = 0 (em_fdfd_ez), '
                      "TE_m1 J_nu'(k a) = 0 (em_fdfd_hz) with the semi-discrete order nu = (2 / dphi) sin(m dphi / 2) "
                      '(exact for the angular differences; the radial error is second order). error = the largest '
-                     f'relative Re omega deviation, tolerance {_DISK_TOLERANCE:g} (estimated, not measured).'),
+                     f'relative Re omega deviation, tolerance {_DISK_TOLERANCE:g}.'),
         specs=lambda: {}, check=_check_disk_cavity, max_wall_time=120.0),
     SelfTestCase(
         name='em_fdfd_polar_whispering_gallery',
@@ -303,7 +303,7 @@ POLAR_SELFTEST_CASES = (
                      f'm = {_WGM_ORDER} (phase 3 pi / 4). The resonance nearest the closed form must match the '
                      "outgoing-wave matching root (ez: n J_nu'(n u) H2_nu(u) = J_nu(n u) H2_nu'(u); hz: J_nu' H2 / n "
                      '= J_nu H2\', u = k R, nu = the semi-discrete order): relative Re omega to '
-                     f'{_WGM_OMEGA_TOLERANCE:g} and Q to {_WGM_Q_TOLERANCE:g} (estimated). measured = error = the '
+                     f'{_WGM_OMEGA_TOLERANCE:g} and Q to {_WGM_Q_TOLERANCE:g}. measured = error = the '
                      'worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {}, check=_check_whispering_gallery, max_wall_time=120.0),
     SelfTestCase(
@@ -320,7 +320,6 @@ POLAR_SELFTEST_CASES = (
                      f'weights) = the source power 1/2 Re sum conj(u) I exactly ({_EXACT_TOLERANCE:g}); the flux vs '
                      f'2 |C J_nu(k r0)|^2 / (omega mu0) x span / 2 pi ({_RING_FLUX_TOLERANCE:g}); refusals (origin '
                      'without pmc, periodic phi faces without a joined domain and the reverse, TFSF, line source, '
-                     'electric dipole). measured = error = the worst deviation in tolerance units, tolerance 1; the '
-                     'approximate tolerances are estimated, not measured.'),
+                     'electric dipole). measured = error = the worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {}, check=_check_ring_source, max_wall_time=120.0),
 )

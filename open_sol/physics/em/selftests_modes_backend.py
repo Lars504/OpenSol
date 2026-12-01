@@ -121,7 +121,6 @@ MODES_BACKEND_SELFTEST_CASES = (
                      'the eigen role on the cpu. em_modes_bloch_plate checks the cpu backend against an exact '
                      'reference (the closed-form PEC guide is the example analytic_modes_pec_rectangular_waveguide). '
                      'Without a '
-                     'usable GPU the gpu run is skipped and only the cpu parts are checked. Not yet confirmed by a '
-                     'run in the 1.6 x 1.2 um window.'),
+                     'usable GPU the gpu run is skipped and only the cpu parts are checked.'),
         specs=_backend_runs, check=_check_backends, heavy=True),
 )

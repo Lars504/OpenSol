@@ -568,7 +568,7 @@ BEND_SELFTEST_CASES = (
                     'real coordinate the layer reflects a few % of the nearly grazing radiation, which once gave a '
                     '4 % loss error). The E_y mode (te_fraction < 0.5) nearest the reference must match Re n_eff to '
                     '1e-5 and loss_db_per_cm to 1e-2 relative (the Marcuse estimate is ~16 dB/cm). error = max(n_eff '
-                    'error / 1e-5, loss error / 1e-2) + failed checks, tolerance 1. Not yet run on the cpu backend.',
+                    'error / 1e-5, loss error / 1e-2) + failed checks, tolerance 1.',
         specs=lambda: {'bend_loss': _bend_loss_spec()},
         check=_check_bend_loss),
     SelfTestCase(

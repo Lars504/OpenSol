@@ -242,9 +242,8 @@ EIGENFREQUENCY_SELFTEST_CASES = (
                     'largest cell) up to the sign within '
                     f'{_FIELD_TOLERANCE:g} (peak 1, Im 0). measured = error = the worst deviation in tolerance units, '
                     'tolerance 1: this pins both wall planes, the shift-invert eigenvalue map, the ranking, the Q '
-                    'sign convention and the peak normalisation. cpu backend (host ARPACK on both) and 40 nm cells: '
-                    'not yet confirmed by a run with these settings (the omega item used 0.61 of its tolerance at 20 '
-                    'nm, an ARPACK floor).',
+                    'sign convention and the peak normalisation. cpu backend (host ARPACK on both) and 40 nm cells '
+                    '(the omega item used 0.61 of its tolerance at 20 nm, an ARPACK floor).',
         specs=lambda: cpu_specs(_cavity_specs()),
         check=_check_cavity),
     SelfTestCase(
@@ -253,8 +252,7 @@ EIGENFREQUENCY_SELFTEST_CASES = (
         description='The em_fdfd_eigenfrequency_pec_cavity cavities ez and ez_lossy on '
                     f'{_LINE_BLOCK_CELL * 1e9:g} nm cells (26 x 16; the hz walls are pinned by the SuperLU case, the '
                     'line-block factor is operator-agnostic) with a line_block solver node assigned '
-                    "as the 'linear' solver, precision double (both) and mixed (ez_lossy; 3 runs; not yet confirmed "
-                    'by a run with these settings): the '
+                    "as the 'linear' solver, precision double (both) and mixed (ez_lossy; 3 runs): the "
                     'shift-invert factor of the eigen-solve is then the line-block factor of the operator at the '
                     'target (every ARPACK step one block sweep plus refinement) instead of host SuperLU. The same '
                     'closed-form checks as em_fdfd_eigenfrequency_pec_cavity with relative omega / Q tolerances '

@@ -66,7 +66,7 @@ _CASE_TEXT = {
              'error. Tolerance 3%: the discrete dk / dn = k0 (1 + (k dx)^2 / 8) at 25 cells per medium wavelength '
              '(0.8%), the phase-matched third harmonic (~5% amplitude at the slab end, fitted out at 3 omega but '
              'draining the fundamental by ~0.1%), the ramp residual of the 36-period run (intensity ~5e-3 low at '
-             'the window start). 36 periods not yet confirmed by a run.'),
+             'the window start).'),
     'tpa': ('tpa_transmission', 'two-photon absorption transmission',
             'beta = 7.5e-11 m/W: T = 1 / (1 + beta I L) = 0.833 from dI/dz = -beta I^2; error = the larger of the '
             'relative error of the absorbed fraction 1 - T and of the power balance: with track_absorption, the '
@@ -74,7 +74,7 @@ _CASE_TEXT = {
             'one ending 10 periods earlier per window time and strip height) vs incident - transmitted intensity '
             '(fundamental + third harmonic of the probe fits). Tolerance 3%: third-harmonic currents, the discrete '
             'flux / amplitude relation (< 1%), the ramp residual of the 36-period run (intensity ~5e-3 low at the '
-            'window start). 36 periods not yet confirmed by a run.'),
+            'window start).'),
     'carriers': ('free_carrier_absorption', 'TPA free-carrier absorption and dispersion',
                  'beta as tpa, carrier lifetime 50 fs, FCA cross-section 2.9e-21 m^2, dn / dN = -6e-28 m^3: steady N = '
                  'tau beta I^2 / (2 hbar omega) ~ 1.7e25 m^-3 adds alpha = sigma N ~ 5e4 1/m and dn ~ -0.01; expected '
@@ -82,7 +82,7 @@ _CASE_TEXT = {
                  'larger relative error of the absorbed fraction and of the phase. Tolerance 5%: the carrier ripple at '
                  '2 omega (~0.7% of N at 2 omega tau = 190) beating with the field, the first-order index dn = -k N; '
                  '350 fs leave ~6.5 lifetimes after the transit and ramp before the window (N residual exp(-5.5) ~ '
-                 '4e-3). 350 fs not yet confirmed by a run.'),
+                 '4e-3).'),
     'gain': ('gain_small_signal', 'four-level small-signal gain',
              'gain_medium at line centre (lambda_a = 1 um, gamma = 1e14 rad/s, tau_21 = 1 ns, density 4e22 m^-3, half '
              'of it initially in level 2, no pump): chi = kappa (N1 - N2) / (eps0 (omega_a^2 - omega^2 + j gamma '
@@ -99,7 +99,7 @@ _SHG_TEXT = ('d_eff = 5e-12 m/V (chi2 = 2 d_eff): the P = eps0 chi2 E^2 of the i
              'space-time discrete wavenumbers sin(K h / 2) = n0 W h / (2 c), W = 2 sin(omega dt / 2) / dt (the FDTD '
              'numerical dispersion, so the slab is not exactly phase matched) and |E1| of the reference run; continuum '
              'limit omega d_eff |E1|^2 L / (n0 c) ~ 0.02 |E1|. error = relative error of |E_2w| (fitted at 2 omega). '
-             'Tolerance 1% (provisional, not yet run): the undepleted reference misses the pump depletion and the '
+             'Tolerance 1%: the undepleted reference misses the pump depletion and the '
              'cascaded third harmonic (both ~(E_2w / E_w)^2 ~ 4e-4) and the CPML reflection at 2 omega.')
 _CASE_TEXT['shg'] = ('chi2_second_harmonic', 'chi2 second-harmonic generation', _SHG_TEXT)
 _CASE_TEXT['shg_poled'] = ('chi2_poled_second_harmonic', 'chi2 second harmonic of a poled slab',

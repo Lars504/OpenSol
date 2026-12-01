@@ -158,8 +158,8 @@ _HZ_MATERIAL_PROPERTIES = em_material_params('hz', {
          'em_fdtd_hz and em_modes have no eps_xy.',
     tip='Cross term of the permittivity of a crystal whose axes are turned in the plane: an electric field along x '
         'then also polarises the material along y. Usually empty.\n\n'
-        'Keep it smaller than both the x and y values. The acousto-optic and Pockels couplings, where sound or a '
-        'voltage changes the crystal, add to it.'), Param(
+        'Its square must stay below the x value times the y value. The acousto-optic and Pockels couplings, where '
+        'sound or a voltage changes the crystal, add to it.'), Param(
     GYRATION_Z, 'float', 0.0, label='Gyration, z (magneto-optic)', unit='1', field_dependent=True,
     expands_to=(GYRATION_Z,),
     help='Gyration g (real) of a magneto-optic material magnetised along z: in-plane eps = [[eps_xx, eps_xy + j g], '
