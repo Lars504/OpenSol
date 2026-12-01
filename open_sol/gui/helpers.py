@@ -8,6 +8,7 @@ import re
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
 from ..model.expressions import ExpressionError, error_message, referenced_names
 from ..model.schema import MESH_PARAMS, output_field_names
@@ -22,7 +23,7 @@ MESH_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#9467bd', '#ff7f0e', '#17becf',
 _UNKNOWN_MESH_COLOR = '#808080'
 _MESH_MODE_TEXTS = {mode: label.lower() for mode, label in
                     next(param.choice_labels for param in MESH_PARAMS if param.name == 'mode')}
-_MESH_KIND_TEXTS = {'tensor': 'rectangular cells', 'triangles': 'triangles', 'tetrahedra': 'tetrahedra'}
+_MESH_KIND_TEXTS = {TENSOR_MESH: 'rectangular cells', TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
 
 
 def memory_estimate_text(estimate, budget, host_budget=None, backend='gpu', scope='Estimated'):
@@ -242,9 +243,9 @@ def mesh_kind_text(mesh_spec) -> str:
 
 def mesh_kind_shown(spec, kind) -> bool:
     """Whether the GUI offers mesh `kind` in this model at all: triangles only in 2D, tetrahedra only in 3D."""
-    if kind == 'triangles':
+    if kind == TRIANGLE_MESH:
         return spec.dimensions == 2
-    if kind == 'tetrahedra':
+    if kind == TETRAHEDRON_MESH:
         return spec.dimensions == 3
     return True
 
@@ -252,9 +253,9 @@ def mesh_kind_shown(spec, kind) -> bool:
 def mesh_kind_problem(spec, kind) -> str:
     """'' when a mesh of `kind` fits the model, else why not (the disabled Add mesh entries' tooltip)."""
     cartesian = spec.domain.coordinates == 'cartesian'
-    if kind == 'triangles' and not (spec.dimensions == 2 and cartesian):
+    if kind == TRIANGLE_MESH and not (spec.dimensions == 2 and cartesian):
         return 'Triangle meshes work in 2D models with a rectangular (x, y) grid only.'
-    if kind == 'tetrahedra' and not (spec.dimensions == 3 and cartesian):
+    if kind == TETRAHEDRON_MESH and not (spec.dimensions == 3 and cartesian):
         return 'Tetrahedron meshes work in 3D models with a rectangular (x, y, z) grid only.'
     return ''
 
@@ -264,7 +265,7 @@ def mesh_size_text(estimate) -> str:
     with the built mesh's counts); '' for None."""
     if estimate is None:
         return ''
-    if estimate.kind != 'tensor':
+    if estimate.kind != TENSOR_MESH:
         return f"{'' if estimate.counts_built else '~'}{int(estimate.n_elements):,} elements"
     z_count = f' × {estimate.nz}' if estimate.dz_cells is not None else ''
     return f'{estimate.nx} × {estimate.ny}{z_count} cells'

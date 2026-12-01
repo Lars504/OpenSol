@@ -417,13 +417,13 @@ def viscoelastic_counts(spec, parameters, settings_values, mesh, components, loc
 
 
 def scaled_fill(fill, counts):
-    """The factor fill argument of a mixed saddle point: a counted cudss_factor.FactorFill of the u block (definition
-    factor_fill on the u unknowns) times counts.fill_scale; a growth-law dimension (an int) unchanged (the true
-    unknowns and entries carry it)."""
+    """The factor fill argument of a mixed saddle point: a counted direct_estimates.FactorFill of the u block
+    (definition factor_fill on the u unknowns) times counts.fill_scale; a growth-law dimension (an int) unchanged (the
+    true unknowns and entries carry it)."""
     entries = getattr(fill, 'entries', None)
     if entries is None or not counts.mixed:
         return fill
-    from ...solvers.cudss_factor import FactorFill
+    from ...solvers.direct_estimates import FactorFill
     return FactorFill(entries * counts.fill_scale)
 
 
@@ -438,7 +438,8 @@ def viscoelastic_memory_items(counts, *, elements, local, scalar_dofs, matrix_ro
     M_p,g, the saddle blocks and the term values complex128, ElasticFEMSystem.stretch_arguments). Every item labelled
     from the code that allocates it."""
     from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
-    from ...solvers.sparse_direct import CUDSS_BACK_ENDS, LOWER_STORED_FRACTION
+    from ...solvers.direct_estimates import LOWER_STORED_FRACTION
+    from ...solvers.sparse_direct import CUDSS_BACK_ENDS
     host, run = [], []
     if counts.moduli:
         host.append(('viscoelastic element moduli (G0, K0, eta, viscosities and branches per element)',
@@ -539,7 +540,8 @@ def viscoelastic_time_items(counts, *, local, factorizations, kind, field_points
     about half of them again); loss: a mechanical_loss_factor is set (the solvers' _harmonic_moduli build the (C', C'')
     pair for it too, as the memory item booked beside the frequency-response items)."""
     from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
-    from ...solvers.sparse_direct import CUDSS_BACK_ENDS, LOWER_STORED_FRACTION
+    from ...solvers.direct_estimates import LOWER_STORED_FRACTION
+    from ...solvers.sparse_direct import CUDSS_BACK_ENDS
     items = []
     if field_points and output_ops and (counts.active or loss):   # the caller's outputs priced its real-moduli pass
         items.append(te.TimeItem('complex stress outputs (storage and loss moduli)', 'frequency', 0.5 * field_points,

@@ -66,22 +66,27 @@ class Transfer:
 @dataclass(frozen=True)
 class HostLU:
     """Host SuperLU factorisation of a 2D 5-point (dimensions 2) or 3D 7-point (3) grid operator; scale = measured
-    seconds over that curve for other operators of the same size (several unknowns per cell)."""
+    seconds over that curve for other operators of the same size (several unknowns per cell). library 'pardiso': the
+    profile's pardiso curves, analysis_share of the factorisations a new analysis, the rest a refactor (SuperLU's
+    curve when the profile has none)."""
     unknowns: float
     dimensions: int = 2
     complex: bool = False
     scale: float = 1.0
+    library: str = 'superlu'
+    analysis_share: float = 1.0
 
 
 @dataclass(frozen=True)
 class HostSolve:
     """Triangular solves on a HostLU factor, `rhs` right-hand sides; scale = measured seconds over the grid curve (as
-    HostLU.scale, for the factor of another operator of the same size)."""
+    HostLU.scale, for the factor of another operator of the same size); library as HostLU."""
     unknowns: float
     dimensions: int = 2
     complex: bool = False
     rhs: float = 1
     scale: float = 1.0
+    library: str = 'superlu'
 
 
 @dataclass(frozen=True)
@@ -192,7 +197,7 @@ class SolverWork:
     device_values: bool = False    # 2D cuDSS refactorisations refresh device values (factorize_pencil): the device curve
     pencil_terms: int = 2          # eigen role, plan_reused: ShiftPencil terms (K, M; a 'loaded' K, B, M: 3)
     ordering_kept: bool = False    # cuDSS plans find a kept ordering of the pattern (a later run on one mesh, an eigen
-                                   # role after the driven role): sparse_direct.cudss_plan_fraction
+                                   # role after the driven role): direct_estimates.cudss_plan_fraction
     device_arnoldi: bool = False   # eigen role on a cuDSS factor: the device Krylov-Schur of solve_resonances (no host
                                    # ARPACK basis, no vector transfers; arpack_shift_invert.eigs_device)
     single_basis: bool = False     # eigen role: that device Krylov-Schur keeps a complex64 basis (eigs_device
@@ -243,6 +248,7 @@ def explicit_step_estimate(context, label, dt_limit, launches, write_fraction=0.
     solve); counter = its own step counter (default: the runner ticks)."""
     memory = context.memory
     steady = float(memory.gpu_steady) if memory is not None else 0.0
+    # 'frequency_domain' = model.schema.FREQUENCY_DOMAIN_STUDY, spelled out: this module imports no package module
     run = float(memory.gpu_run) if memory is not None and context.study.type == 'frequency_domain' else 0.0
     launches = int(launches)
     if not numba or numba_items is None or memory is None:
@@ -391,6 +397,9 @@ def price(op, profile, backend) -> float:
         return op.count * profile.scalar('sync') if on_gpu else 0.0
     if isinstance(op, Transfer):
         return profile.seconds('transfer', op.bytes) if on_gpu and op.bytes > 0 else 0.0
+    if isinstance(op, (HostLU, HostSolve)) and op.library == 'pardiso' and profile.has(
+            f'pardiso_solve_{int(op.dimensions)}d'):
+        return _pardiso_seconds(op, profile)
     if isinstance(op, (HostLU, HostSolve)):
         kind = 'host_lu' if isinstance(op, HostLU) else 'host_solve'
         curve = f'{kind}_{int(op.dimensions)}d'
@@ -426,6 +435,25 @@ def price(op, profile, backend) -> float:
     if isinstance(op, PythonCalls):
         return op.count * profile.scalar('python_call')
     raise TypeError(f'unknown time op {type(op).__name__}')
+
+
+def _pardiso_seconds(op, profile) -> float:
+    """Seconds of a PARDISO HostLU (analysis_share x 'pardiso_analysis' + the rest x 'pardiso_refactor') or HostSolve
+    ('pardiso_solve') on the profile's curves of its dimensions (the complex one when measured, else the real one x
+    COMPLEX_LU_FACTOR), times op.scale (and rhs)."""
+    suffix, factor = f'_{int(op.dimensions)}d', 1.0
+    if op.complex:
+        if profile.has(f'pardiso_solve{suffix}_complex'):
+            suffix = f'{suffix}_complex'
+        else:
+            factor = COMPLEX_LU_FACTOR
+    unknowns = max(op.unknowns, 1.0)
+    if isinstance(op, HostSolve):
+        return factor * profile.seconds(f'pardiso_solve{suffix}', unknowns) * op.scale * op.rhs
+    share = min(max(float(op.analysis_share), 0.0), 1.0)
+    seconds = (share * profile.seconds(f'pardiso_analysis{suffix}', unknowns)
+               + (1.0 - share) * profile.seconds(f'pardiso_refactor{suffix}', unknowns))
+    return factor * seconds * op.scale
 
 
 def _block_inverse_seconds(profile, prefix, block, batch) -> float:
@@ -718,18 +746,14 @@ def time_check_warnings(record) -> list:
         measured, predicted = item['measured_count'], item['predicted_count']
         if (item['count_kind'] == 'exact' and measured is not None
                 and abs(measured - predicted) > max(EXACT_COUNT_TOLERANCE * predicted, 1.0)):
-            messages.append(f"run time check: {item['label']} ran {measured:.6g} {item['unit']}s, the model fixes "
-                            f"{predicted:.6g}: the run or the time recipe does other work than expected")
+            messages.append(f"run time: {item['label']} ran {measured:.6g} {item['unit']}s, estimated "
+                            f"{predicted:.6g}")
     low, high = UNIT_RATIO_BAND
     for group in record['groups']:
         ratio, measured = group['unit_ratio'], group['measured_seconds'] or 0.0
         if ratio is None or measured < MIN_CHECK_SECONDS or low <= ratio <= high:
             continue
-        what = ('the rest of the study (no own timer)' if group['group'] == 'study'
-                else ', '.join(group['items']))
-        hint = ('faster than estimated: check that the work was done (zero right-hand side, an early stop, a skipped '
-                'solve)' if ratio < low else 'slower than estimated: unfused path, extra syncs, host transfers, the '
-                'other backend, or work without a recipe')
-        messages.append(f'run time check: {what} took {ratio:.2g}x the estimated time '
-                        f"({format_seconds(measured)} vs {format_seconds(group['estimated_seconds'])}); {hint}")
+        what = 'the rest of the study' if group['group'] == 'study' else ', '.join(group['items'])
+        messages.append(f"run time: {what} took {format_seconds(measured)}, estimated "
+                        f"{format_seconds(group['estimated_seconds'])} ({ratio:.2g}x)")
     return messages

@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
-from ...model.selftest_helpers import float32_value, scaled_worst_result, worst_result
+from ...model.selftest_helpers import float32_value, max_relative_error, scaled_worst_result, worst_result
 from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_piezo import (_CELL, _CELLS, _DENSITY, _EPS_DC, _LENGTH, _PIEZO_E11, _POISSON_RATIO, _WIDTH,
                               _YOUNGS_MODULUS, _chain_frequencies, _moduli, _short_frequencies)
@@ -206,7 +206,7 @@ def _check_bar(results_by_name):
             plain = np.asarray(elastic.snapshot_field(index, f'{_PHYSICS}.{name}').values, dtype=np.float64)
             warm = np.asarray(heated.snapshot_field(index, f'{_PHYSICS}.{name}').values, dtype=np.float64)
             item = f'heated {factor:g} f_1 {name}'
-            errors[item] = float(np.max(np.abs(warm - plain))) / max(float(np.max(np.abs(plain))), 1e-300)
+            errors[item] = max_relative_error(warm, plain)
             tolerances[item] = _FIELD_TOLERANCE
     return scaled_worst_result(errors, tolerances, **details)
 

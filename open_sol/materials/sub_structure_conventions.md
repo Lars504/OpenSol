@@ -15,9 +15,11 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
 - A library material carries data for every physics in one merged dict (`model_properties`; crystal and nk_fit
   entries expanded by `effective_material_data`, precedence library < crystal < user properties): the builder ignores
   names no physics of the model reads, and validation warns only for user-set ones, never library-merged or
-  crystal-expanded ones. Validation code reading the selected materials' merged data goes through
-  `definition_helpers.selected_material_data` / `selected_material_sets` (the builder's merge, unresolved materials
-  skipped), never its own `effective_material_data` loop.
+  crystal-expanded ones. Definition code reading the merged data goes through `definition_helpers.merged_materials`
+  (validate callbacks, kept on the context) / `spec_merged_materials` (estimators) / `selected_material_data` /
+  `selected_material_sets` (the builder's merge; one except policy, `MATERIAL_MERGE_ERRORS`: an unresolved material
+  is listed with None, reported at the material, and each caller decides what it may be), never its own
+  `effective_material_data` loop.
 - Crystal entries: conventions (Voigt, Nye optics, SAW Euler angles, model axes per plane) in the `crystal_tensors`
   header comment; a 3D model needs `'plane': 'full'` written out, 2D defaults to 'sagittal' (validation
   `_check_crystal_entries`). `materials/__init__` detects crystal entries itself and imports crystal_tensors only to

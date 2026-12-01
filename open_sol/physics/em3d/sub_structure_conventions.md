@@ -1,7 +1,8 @@
 # open_sol/physics/em3d — conventions & gotchas
 
 Sub file of the root `structure_conventions.md` (read that first, incl. "3D models", and the core sub file's "3D
-contracts"). em_fdtd_3d (B2) and the eigensolver em_fdfd_3d (tensor Yee and tetrahedral Nedelec); 2D EM rules:
+contracts"). em_fdtd_3d (B2) and em_fdfd_3d (eigensolver on tensor Yee and tetrahedral Nedelec meshes, driven
+frequency_domain solve on tetrahedra only); 2D EM rules:
 `open_sol/physics/em/sub_structure_conventions.md`.
 
 ## Engine (engine3d, kernels3d, boundaries3d)
@@ -94,6 +95,13 @@ contracts"). em_fdtd_3d (B2) and the eigensolver em_fdfd_3d (tensor Yee and tetr
 - Feature applies shared with em_fdtd_3d (`_apply_pec`, `write_dispersive_regions_3d`) branch on
   `ctx.domain.grid_kind`: a shared apply handles 'tensor' and 'tetrahedra' (em_fdfd_3d on tetrahedra =
   `fem_solver3d.FEMResonancePhysics3D` around `fem3d.FEMPhysics3D`).
+- Zero-thickness sheets (geometry kind 'sheet', `TetrahedronMesh.sheets`, fem sub file "Sheets"): PEC sheets come
+  from the mesh, not from a feature: `FEMPhysics3D._pinned` (the one place eigen and driven assemblies gather fixed
+  dofs) adds `fem.sheets3d.sheet_dofs(dofs)`. A new sheet kind (impedance / resistive, lumped port) reads its faces
+  by kind from the mesh (`sheet_face_ids` / `TetrahedronMesh.sheets[label]`) and enters as a DrivenBoundaryTerm3D
+  on those faces (interior faces: both sides' elements touch them; resistive and lumped-port sheets:
+  fem_surface_terms3d), never by pinning in a feature apply. Sheets exist only on tetrahedra (gmsh, or builtin with
+  node planes on them; validate refuses them elsewhere), so the tensor em_fdfd_3d / em_fdtd_3d never see them.
 - Self-tests `selftests_fdfd3d` / `selftests_fem3d`: model runs on the gpu with cudss_mixed; keep heavy cases and
   examples off the cpu (host SuperLU takes minutes there).
 - Device memory of a solve is solve_resonances' (em sub file "FDFD", eigenfrequency): the estimators book it through
@@ -115,9 +123,177 @@ contracts"). em_fdtd_3d (B2) and the eigensolver em_fdfd_3d (tensor Yee and tetr
   uniform mesh has ceil(size / dx) cells: make the period whole cells. Bands above the light line are leaky.
 - Mirror sectors of a sphere (centre on the window corner): m_z (E azimuthal about z) is antisymmetric about x = 0,
   y = 0, symmetric about z = 0; p_z symmetric about x / y, antisymmetric about z.
-- Open: driven solves (then a SolutionStateSolver hook, root "Snapshot solutions"), conformal PEC, periodic gmsh
-  meshes (Nedelec pairs need equal node order), no self-test of a resonance_table region; uncalibrated: the size rule
-  `vector_3d_size_issue` (also for MUMPS / PARDISO), `NEDELEC_SUPERLU_SLOW_BYTES` and the tetrahedral run time.
+- Open: conformal PEC, periodic gmsh meshes (Nedelec pairs need equal node order), no self-test of a
+  resonance_table region; uncalibrated: the size rule `vector_3d_size_issue` (also for MUMPS / PARDISO),
+  `NEDELEC_SUPERLU_SLOW_BYTES` and the tetrahedral run time (eigen and driven).
+
+## Driven solve on tetrahedra (fem_driven_terms3d, fem_driven3d, fem3d, fem_solver3d)
+- Contract for ports / impedances: `fem_driven_terms3d.DrivenBoundaryTerm3D` (system, call order, power waves, S
+  convention: its module header). A term works on the FULL Nedelec numbering of `fem.dofs`; the core alone restricts
+  (pinned rows dropped, Bloch P^H B P / P^H f), so a term never pins dofs nor sees the free numbering. Its prepare reads
+  materials only through `FEMPhysics3D.element_materials(omega)` (the model path's callable re-reads the MaterialGrid:
+  thermo-optic changes reach the ports), never `domain.materials`. `matrix` B must be complex symmetric unless the
+  term sets `symmetric = False` (the factor then is a general LU); any nonzero pattern is fine (summed with
+  `pattern_sum`, every entry kept, so a value-free pattern keeps the cuDSS plan across frequencies).
+- Hook: a feature apply of another module calls `solver.add_boundary_term(term)` (FEMResonancePhysics3D; scripts
+  `FEMPhysics3D.add_boundary_term`); labels are unique among terms AND volume sources (both name result columns),
+  checked at add and again at finalize (`driven_labels`). Term order = S row / column order. Such a feature lists
+  `grids=(TETRAHEDRON_MESH,)` on em_fdfd_3d, warns outside frequency_domain like `_driven_feature_study_issues`, and
+  books its own memory (port data, extra columns beyond the one `_driven_columns` counts per source feature).
+- Iterative option: a 'linear' node of type nedelec_krylov (opt-in on DRIVEN_LINEAR_ROLE) replaces the factor by
+  p-multigrid GMRES (solvers sub file "nedelec_krylov"); `_create` must not treat it as a SparseDirectSolver (no
+  fallback hooks), the driven memory estimate books its coarse factor and Krylov work, the size rule its coarse
+  factor (`_krylov_issues`), and the direct size rule's text points to it for quadratic models. Its coarse level
+  keeps the PML shell at degree 2 (`FEMPhysics3D._krylov_preconditioner`: identity columns for the dofs no window
+  element reaches), so the coarse factor grows with the shell (`pml_shell_fraction` in the estimates).
+- Optional hooks: a term's `claimed_dofs(fem)` (dofs PEC elements touch that must stay free: interior ports; removed
+  from the PEC-element pinning only) and `DrivenMonitor3D` outputs attached by `add_driven_monitor` (record(fem,
+  solve) after each driven solve: far fields).
+- `wave_amplitudes(omega, e, excitation)`: `excitation` is this term's driven index in that column (subtract the unit
+  incident wave there) or None (another term or the volume sources drive it). Loads and amplitudes must be stateless
+  between columns: all columns of a frequency are built first, then solved on one factor.
+- Columns: 'sources' (sum of every volume source, FDTD amplitude sign, `fem_driven3d` header) first, then each
+  excitation; S from the excitation columns only. The shown field (renderer, snapshots) is column 0;
+  `show_driven_column` picks another (scripts). Per-frequency records (`driven_records`: S, source powers, outgoing
+  waves of the sources column, `term.result` extras) feed feature results sorted by wavelength;
+  `scattering_results()` gives ScatteringResult3D ascending in frequency (Touchstone order).
+- Factor: one per frequency through the 'linear' role (`DRIVEN_LINEAR_ROLE`, frequency_domain only, Automatic
+  cudss_mixed on the gpu), `factorize_host(symmetric_known=)` on the canonical operator; a cuDSS / MUMPS / PARDISO
+  factor is kept in `FEMPhysics3D._kept_factor` and refactorised in place at the next frequency (`release()` frees
+  it); all columns go through one `solve_host_block` (solvers sub file "sparse_direct"). The driven system is
+  assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target.
+- Reduced sweep (frequency_domain sweep_method 'reduced'; `FEMPhysics3D.start_reduced` / `finish_reduced`): S(omega)
+  is assembled exactly at every wavelength (ports prepared and `matrix(omega)` called per frequency: their modes
+  change), then all columns are tried on the residual-checked basis (solvers sub file "reduced_basis"); a miss
+  factorises and adds every column. Strictly in sweep order: wave ports track mode order and phase from the previous
+  frequency, so out-of-order snapshots (band-edge seeds) would change the S phases (tried, dropped). The basis lives on
+  the free numbering: a change of the free dofs mid-sweep raises (fixed materials: the study refuses couplings that
+  read the harmonic field).
+- Low-rank terms (`low_rank` -> (U, D), fem_driven_terms3d header): the core borders the factored matrix with r
+  unknowns (fem_driven3d header: chosen over Woodbury, which fails where the port-closed cavity A is singular); the
+  border rows are dropped from the solution, `info['border_rank']` counts them, the reduced sweep applies U D U^T as a
+  product, nedelec_krylov keeps the r border unknowns in its coarse space (identity columns appended to the degree-1
+  prolongation: `FEMPhysics3D._krylov_preconditioner`). A term with low_rank never has matrix() called; the eigen path
+  refuses a passive one (`_with_passive_terms`). Warnings: terms / monitors return new texts from
+  `take_warnings()`; solve_harmonic appends them to runtime_warnings prefixed with the wavelength (the study logs each
+  frequency's), the size-rule warning once per run.
+- Mesh refinement 'adaptive' (gmsh tetrahedra; model sub file "Mesh refinement levels"): `error_indicator` =
+  `fem_indicator3d` (explicit residual estimator, choice and formulas in its header) over every column of the last
+  driven frequency (each column an equal share of the raw eta^2 sum, never a unit total: study_adaptation reports
+  the sum as indicator_total; volume currents and point dipoles (their discrete
+  representer: fem_indicator3d header) enter the sources column's residual) or the shown resonance; PML shell and
+  PEC elements get 0. A new volume source kind adds its J to `error_indicator`'s currents. Its closed-form curl curl / div of the degree-2 basis follow the
+  `fem.elements3d` local order: a change of that order changes `_local_triples` too. `order` (the Nedelec degree)
+  sizes the next level; `scattering_results` feeds the delta_s stop (solver_hooks.ScatteringSolver).
+- The Yee em_fdfd_3d stays eigen-only: validation refuses frequency_domain on a tensor mesh, so FDFDPhysics3D needs no
+  HarmonicSolver hook. Not built: an affine / pencil split of S(omega) (window K and M are affine in eps(omega) but the
+  PML shell and port blocks are not; the reduced sweep reassembles instead), field probes / flux of the driven field,
+  conformal PEC, a coupled (settable-omega) wavelength scan.
+- Self-tests `selftests_fem_driven3d` (reciprocity with a probe term, Bloch S(k) = S(-k)^T, reduced vs direct sweep; the
+  gpu model dipole vs the analytic field and power), example em/fem_dipole_driven_3d.
+
+## Wave ports on tetrahedra (fem_ports3d, definition_fem_ports3d; surface infrastructure fem.nedelec_faces3d)
+- Formulation, normalisation, phase, reference shift and impedances: `fem_ports3d` header; face sets, traces and the
+  exact 2D <-> 3D dof map: fem sub file "Nedelec surface terms". A port is an outer face (or a rectangle on it) whose
+  bc is pmc: the port operator replaces that natural condition (a pec face would pin the port dofs, a cpml one absorb
+  them). Interior ports sit on a mesh plane with a PEC block behind every port triangle: the port returns its plane
+  dofs off the 2D walls from `claimed_dofs`, which fem3d `_pinned` removes from the PEC-element pinning only (walls,
+  sheets and the PML outer side still pin), so the plane becomes a natural boundary of the active region; an open
+  back or a plane the mesh does not follow (face area != port area) is refused. A port inside the field without a
+  block would need a mode source, not a boundary condition (not built).
+- Direction: fem_modes' modes travel +d; the formulas use the solver's e_t and d x h_t on both sides (a backward mode
+  flips H_t and the inward normal together), so nothing branches on the side: a shorted guide gives |S11| = 1 from
+  either side (em3d_fem_wave_port_short). Never flip h or beta per side.
+- 2D walls: port_boundary_config maps the 3D faces the port reaches (pec, pmc, cpml = a 2D ring that must cover the
+  whole shell: the stretches are then identical because fem_modes.pml_ring and fem3d.pml_shell_3d grade with the same
+  width / npml rule); an outline inside the domain is a PEC wall (put it on conductors), an outline on a PML window
+  plane and partial rings are refused, mirror / periodic faces at the port are refused (open: mirror factors of the
+  half port). The validate twins (`_wall_issues`, `_rectangle_issues`) mirror these and the mesh rule: rectangles only
+  on builtin non-swept meshes with sides on node planes (gmsh and swept meshes: whole_face with conductor objects).
+- B (dense on the port dofs, rank n_modes) goes to the core as `low_rank` (U = [u_m] CSC on the port dofs, pattern
+  fixed per mesh: cuDSS plan reuse; D = j omega mu0 / N_m), which borders the system (fem_driven3d header): no dense
+  block, no port size cap; `matrix` returns None. The memory estimate counts the border from face area / h_max^2.
+- Normalisation: power waves for propagating modes (Re P = 1 W, real modes: N = 2, S = S^T and power balance are exact
+  in the linear algebra: em3d_fem_wave_port_guide pins both to 1e-8), unconjugated |N| / 2 = 1 for evanescent ones
+  (their S entries are field amplitudes, not power waves; an evanescent mode's N is imaginary, so S with evanescent
+  modes is not symmetric). `_port_mode` cross-checks N from the 2D fields against -u^T t from the 3D trace
+  (CONSISTENCY_RTOL): a failure means the dof map or the face quadrature changed.
+- Mode identity across frequencies: the first frequency ranks by descending Re beta^2 (fem_modes) with the
+  deterministic phase rule; later ones solve TRACK_EXTRA_MODES more candidates, match them to the previous modes by
+  the normalised field overlap (Hungarian, `_track`) and keep sign / phase continuity (unless an impedance line fixes
+  the phase), warning on low overlaps and degenerate pairs (overlap or beta^2 split; `WavePort3D.warnings`, the
+  result's warnings extra). Tracking follows the study's solve order: unsorted wavelength lists track across jumps; a
+  PEC layout change (material sweep) restarts it. Exact degeneracy (symmetric cross-sections) still mixes the pair:
+  only an asymmetric cross-section or both modes in the port fixes that.
+- Results: the feature reads `driven_record_items()` (S and each term's `result` per wavelength), renormalises with
+  `renormalize_scattering` only when every excitation is a single-mode WavePort3D with an impedance and a
+  reference_impedance (`column_impedances`: real port impedances); ScatteringResult3D.impedances (Touchstone) come
+  from `fem_driven_terms3d.reference_impedances` (RF surface terms section). The port's
+  mode solve uses fem.eigen_solver (the 'eigen' role when the study resolves it, else FEMPhysics3D's private SuperLU
+  one).
+- Self-tests `selftests_fem_ports3d` (CPU, script level: guide, short from both sides, dielectric cascade, two modes,
+  asymmetric lossy block); example em/fem_waveguide_dielectric_ports_3d.
+
+## RF surface terms on tetrahedra (fem_surface_terms3d, definition_fem_surface3d; core.touchstone)
+- Derivations (impedance wall, two-sided sheet, lumped port, power waves, loss): `fem_surface_terms3d` header. One
+  operator form serves walls and sheets (B = j omega mu0 / Z_s T on the faces); a lumped port is the same sheet
+  restricted to its direction plus an impressed current. A new impedance-like term reuses `assemble_tangential_mass`
+  (or `direction_terms` for a projected one) cached per dof map, and scales a copy per omega (pattern fixed: cuDSS
+  plan reuse).
+- Conductor regions go through PEC + claimed dofs: the feature adds the objects with `add_pec` and the term claims its
+  surface dofs (minus those other PEC elements touch). A term must never assemble volume elements of its region or
+  pin dofs itself; the claimed set is computed at every assembly from `fem.pec_elements()`, so a conductor touching
+  another conductor stays PEC along the contact.
+- Outer-face terms (surface impedance, lumped port on a face) need a natural face (`IMPEDANCE_FACE_TYPE` 'pmc'):
+  pec pins the face dofs before any claim (claims only lift PEC-element pinning), cpml makes a shell. Wave ports'
+  2D mode solves read the 3D face types at their outline, so impedance walls that a wave port must see as metal are
+  conductor objects (PEC triangles in the port solve), never pmc outer faces with an impedance.
+- Losses come from E_t (1/2 Re(1 / Z_s) e^H T e) through the DrivenMonitor3D side of the term (`record`: the column
+  solutions exist only then), so the power balance closes to round-off; H_t from curl E would not. Lumped ports
+  record V / I the same way; results key monitor records by the solve's omega (`driven_records` keys), never by a
+  wavelength recomputed from it.
+- The eigen path freezes passive terms (n_excitations 0) at omega_t (`FEMPhysics3D._with_passive_terms`): a new
+  passive term must work from prepare + matrix alone (no low_rank in the eigen path); ports never enter it, nor do
+  their claimed dofs (`_pinned(eigen=True)` lifts only the passive terms' claims: an interior port's plane stays
+  PEC-backed in an eigenfrequency study).
+- ScatteringResult3D.impedances come from each excitation term's `result(omega)['impedance']`
+  (`fem_driven_terms3d.reference_impedances`): a new port term reports its reference / characteristic impedance
+  there, (n_excitations,), or Touchstone exports refuse it. Touchstone references are real and fixed per port: wave
+  ports (impedance varies with frequency) need the touchstone feature's reference_impedance (renormalisation through
+  Z, `core.touchstone.renormalize`). The file reaches the run directory as the result's `export_file` /
+  `export_text` (io sub file).
+- Self-tests `selftests_fem_surface3d` (CPU, script level: lumped-port line vs the TL matrix, resistive sheet, lossy
+  waveguide walls, cavity Q on the eigen path, Touchstone round trip); example em/fem_lossy_waveguide_walls_3d.
+- Open: a lumped port with a distributed (non-uniform) field across its width, multi-port lumped elements (R / L / C
+  loads without excitation: use a lumped port, its column then is unused), impedance terms in Bloch / mirror models
+  (untested), material-driven conversion of high-sigma materials into impedance walls.
+
+## Curved elements (MeshSpec.geometry_order 2; fem sub file "Curved tetrahedra")
+- gmsh tetrahedra only (validate / meshing refuse the rest): `tetrahedral_meshing` snaps edge midpoints onto the
+  spheres and cylinder mantles of the gmsh Solids after the region tags; em_fdfd_3d's assembly (K, M, PML callables
+  at the curved points), driven sources' moments (per-point maps; a dipole's affine locator coordinates go through
+  `curved3d.p2_reference` first), field samples, impedance surfaces / resistive sheets and the far field follow the
+  P2 map; flat-only (refused on curved faces): wave-port faces (`port_face_mesh`) and lumped ports
+  (`fem_surface_terms3d.direction_terms`). Estimates: `curved3d.curved_estimates` (edge midpoints, one chunk of P2
+  maps, assembly x CURVED_ASSEMBLY_FACTOR; uncalibrated). The residual error indicator (fem_indicator3d) keeps affine
+  element geometry (its header: a marking approximation). Self-tests `em3d_fem_curved_sphere_cavity` (PMC sphere,
+  straight vs curved), fem `fem_curved3d_*`.
+
+## Far field on tetrahedra (fem_far_field3d, definition_fem_far_field3d)
+- Formulation and conventions: `fem_far_field3d` header (Balanis currents and signs as near_to_far3d; U = |r E|^2 /
+  (2 eta) in W/sr, not the FDTD a.u. 'power'). It is a `DrivenMonitor3D`: `record(fem, solve)` runs in
+  `FEMResonancePhysics3D.solve_harmonic` right after the solve, the only moment the column solutions exist (records
+  keep only the patterns); a reduced sweep still hands it full solutions.
+- Surface = the window faces of every cpml face (mesh faces whenever a shell exists, so no user box and no snapping),
+  owner = the window element, fields from the owner (H from its curl). Mirror faces drop out and unfold by images (one
+  per axis), other face types are refused; the background is the owners' one material (the shell extrudes it): a
+  substrate, lossy medium or conductor touching the window faces is refused at build (validate only reminds).
+- Powers: radiated_power is the surface flux (unfolded x 2 per mirror) and is the directivity's denominator;
+  radiated_power_far (pattern integral on the theta / phi grid) is a check of grid and mesh, not a second answer. Gain
+  divides by the delivered source power (sources column) or 1 - |S_jj|^2 (port column), realized gain by the
+  incident power (1 W for ports). Phases of E_theta / E_phi refer to the model origin.
+- Self-tests `selftests_fem_far_field3d` (CPU surface integrals of the analytic dipole currents, free and mirrored;
+  gpu model dipole in a PML box and over a PEC mirror, heavy).
 
 ## em_fdtd_3d on tetrahedra / cuDSS: decision and plan (not built)
 - em_fdtd_3d stays tensor-only (Yee); no tetrahedral time-domain solver, no cuDSS in the stepper.

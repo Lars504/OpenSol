@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from .schema import SelfTestCase
+from ..core.constants import TRIANGLE_MESH
+from .schema import MODE_ANALYSIS_STUDY, STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks, normalized_result, with_exact_cg
 from .spec import (AdaptationSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
                    ModelSpec, ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec)
@@ -80,7 +81,7 @@ def _strip_heater_spec(adaptation):
                      parameters=[ParameterSpec('P_heater', 20.0), ParameterSpec('T_sub', 293.15)],
                      domain=DomainSpec(size_x=60e-6, size_y=15e-6), geometry=geometry, materials=materials,
                      physics=[heat], mesh=MeshSpec(mode='uniform', dx=_STRIP_DX),
-                     study=StudySpec(type='stationary', adaptation=adaptation),
+                     study=StudySpec(type=STATIONARY_STUDY, adaptation=adaptation),
                      derived_values=[DerivedValueSpec('dT_core', 'T - T_sub', ['core'], 'mean'),
                                      DerivedValueSpec('dT_heater', 'T - T_sub', ['heater'], 'mean')])
     return with_exact_cg(spec, preconditioner='multigrid')
@@ -109,7 +110,7 @@ def _disc_heater_spec(adaptation):
                      materials=[MaterialSpec('solid', properties={'k': 0.2}, selection=['all'])],
                      physics=[heat], mesh=MeshSpec(mode='uniform', dx=_DISC_LAYER),
                      solver_defaults=SolverDefaultsSpec(conformal_boundaries=True),
-                     study=StudySpec(type='stationary', adaptation=adaptation),
+                     study=StudySpec(type=STATIONARY_STUDY, adaptation=adaptation),
                      derived_values=[DerivedValueSpec('heater_mean_rise', 'T - T_s', ['heater'], 'mean')])
     return with_exact_cg(spec, preconditioner='multigrid')
 
@@ -136,7 +137,7 @@ def _rib_modes_spec(adaptation):
                      domain=DomainSpec(size_x='Lx', size_y='Ly'), geometry=geometry, materials=materials,
                      physics=[modes], mesh=MeshSpec(mode='uniform', dx=_RIB_DX),
                      solver_defaults=SolverDefaultsSpec(subpixel_smoothing=True),
-                     study=StudySpec(type='mode_analysis', adaptation=adaptation),
+                     study=StudySpec(type=MODE_ANALYSIS_STUDY, adaptation=adaptation),
                      derived_values=[DerivedValueSpec('n_eff_1', 'n_eff', [], 'at', source='modes.table', at=0)])
 
 
@@ -461,7 +462,7 @@ def _fem_heat_spec():
                       MaterialSpec('right_layer', properties={'k': 4.0}, selection=['right'])]
     spec.physics = [PhysicsSpec('heat', 'heat', features=[FeatureSpec('hot', 'temperature', ['x_lo'],
                                                                       {'temperature': 300.0})])]
-    spec.meshes = [MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_FEM_H)]
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_FEM_H)]
     spec.solver_defaults = SolverDefaultsSpec(backend='cpu')
     return spec
 
@@ -573,9 +574,9 @@ def _lshape_spec(adaptation):
                      materials=[MaterialSpec('metal', properties={'sigma_dc': 1e6}, selection=['all']),
                                 MaterialSpec('gap', properties={'sigma_dc': 0.0}, selection=['notch'])],
                      physics=[currents],
-                     meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_LSHAPE_H)],
+                     meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_LSHAPE_H)],
                      solver_defaults=SolverDefaultsSpec(backend='cpu'),
-                     study=StudySpec(type='stationary', adaptation=adaptation),
+                     study=StudySpec(type=STATIONARY_STUDY, adaptation=adaptation),
                      derived_values=[DerivedValueSpec('I_top', 'currents_current_top', [], 'mean')])
 
 
@@ -585,7 +586,7 @@ def _fem_rib_spec(adaptation):
     spec = _rib_modes_spec(adaptation)
     for parameter in spec.parameters:
         parameter.expression = _FEM_RIB_WINDOW.get(parameter.name, parameter.expression)
-    spec.meshes = [MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_FEM_RIB_DX)]
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_FEM_RIB_DX)]
     spec.solver_defaults = SolverDefaultsSpec(backend='cpu')
     settings = spec.physics[0].settings
     settings.update(bc_x_hi='pec', bc_y_lo='pec', bc_y_hi='pec', discretization='linear')

@@ -9,7 +9,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TETRAHEDRON_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import last_value, lithium_niobate_entry, worst_result
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverDefaultsSpec, StudySpec)
@@ -36,7 +37,7 @@ def _probes(point, components):
 
 
 def _tetrahedra(cell):
-    return [MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=cell, mesher='builtin')]
+    return [MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=cell, mesher='builtin')]
 
 
 def _solid_spec(title, size, materials, features, geometry=(), discretization='quadratic', cell=0.25 * UM,
@@ -52,7 +53,7 @@ def _solid_spec(title, size, materials, features, geometry=(), discretization='q
                              features=list(features))],
         meshes=_tetrahedra(cell),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=study or StudySpec(type='stationary'))
+        study=study or StudySpec(type=STATIONARY_STUDY))
 
 
 def _probe(results, feature):
@@ -219,7 +220,7 @@ def _thermal_specs():
             couplings=[CouplingSpec('expansion', _THERMAL_STRAIN, _HEAT, _SOLID)],
             meshes=_tetrahedra(0.25 * UM),
             solver_defaults=SolverDefaultsSpec(backend='cpu'),
-            study=StudySpec(type='stationary'))
+            study=StudySpec(type=STATIONARY_STUDY))
     return specs
 
 
@@ -408,7 +409,7 @@ def _modes_spec(target, count, properties=None):
                       selection=['all'])],
         [FeatureSpec('rollers', 'roller', ['x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi']),
          FeatureSpec(_TABLE, 'resonance_table')], cell=_MODES_CELL,
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': count}),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': count}),
         settings={'target_frequency': target})
 
 

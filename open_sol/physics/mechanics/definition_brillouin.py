@@ -13,7 +13,7 @@ import math
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import FACES
+from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.grid import uniform_cell_count
 from ...core.mesh import has_uniform_spacing
 from ...core.mirror import mirror_faces
@@ -22,8 +22,8 @@ from ...fem.elastic_drives import DRIVE_DEGREE, projection_iterations
 from ...fem.quadrature import gauss_line, triangle_rule
 from ...model.definition_helpers import (ORDER_SPLIT_READERS, azimuthal_order_of, element_order, evaluates_to,
                                          frequency_response_values, frequency_sweep_counts, is_axisymmetric,
-                                         mesh_kind_of, order_split_reads, plain_number, preview_selection_mask,
-                                         study_frequencies)
+                                         merged_materials, mesh_kind_of, order_split_reads, plain_number,
+                                         preview_selection_mask, spec_merged_materials, study_frequencies)
 from ...model.geometry import (domain_object_boxes, domain_size, expand_entities, preview_pixel_centers,
                                resolve_geometry)
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, coupling_writes, feature_path,
@@ -32,7 +32,7 @@ from .brillouin import (_CHUNK_VALUES, ANTI_STOKES_SERIES, AZIMUTHAL_PARTS, DB_S
                         IMAGE_TOLERANCE, MAX_REFERENCE_CELLS, MIN_PADDING, PSD_SERIES, REFERENCE_SERIES, REFERENCES,
                         SCAN_COLUMNS, STOKES_SERIES, X_LABEL, Y_LABEL, homogeneous_padding, scan_positions)
 from .brillouin_drive import LINE_BIN, BrillouinDrive
-from .definition_common import ROLLER_FEATURES, held_faces, merged_materials, plain_value, spec_merged_materials
+from .definition_common import ROLLER_FEATURES, held_faces, plain_value
 from .definition_optomechanics import _PHOTOELASTIC_NAMES, _crystal_regions, crystal_photoelastic_tensor
 from .definition_viscoelastic import _ELEMENT_MODULI_BYTES
 from .viscoelastic import MIXED
@@ -232,7 +232,7 @@ def _apply(ctx, solver, feature_spec, values, selection):
     2^(model mirror planes); planar crystal regions with photoelastic on) added to the solid (the frequency_response
     study binds it after the background stage). Rectangular cells: the masks per window cell, flat C order."""
     from ...core.backend import to_host   # lazy: definitions never load the backend at import
-    window = solver.system.window if getattr(ctx.domain, 'grid_kind', 'tensor') == 'tensor' else None
+    window = solver.system.window if ctx.domain.grid_kind == TENSOR_MESH else None
 
     def members(mask):   # bool per solid mesh element, or per window cell (flat) of a rectangular-cell solid
         mask = np.array(to_host(mask), dtype=bool)
@@ -260,7 +260,7 @@ def _positions(values) -> np.ndarray:
 
 BRILLOUIN_SCATTERING_FEATURE = FeatureType(
     BRILLOUIN_FEATURE, 'Brillouin scattering spectrum', 'monitor', 'domain', params=_PARAMS, result_kind='xy',
-    description=_DESCRIPTION, summary=_SUMMARY, apply=_apply, result=_result, grids=('tensor', 'triangles'))
+    description=_DESCRIPTION, summary=_SUMMARY, apply=_apply, result=_result, grids=(TENSOR_MESH, TRIANGLE_MESH))
 
 
 # ---- spec helpers (validation and estimators) ----
@@ -375,7 +375,7 @@ def _material_data(vctx, indices):
     for index in indices:
         if index <= 0 or index > len(merged):
             continue
-        material, properties = merged[index - 1]
+        material, properties, _ = merged[index - 1]
         try:
             tensor = crystal_photoelastic_tensor(material)
         except (ValueError, TypeError, KeyError):   # reported at the material
@@ -468,7 +468,7 @@ def brillouin_issues(vctx, physics_spec, settings_values, reported_planes=None) 
 
 def _feature_issues(vctx, physics_spec, settings_values, feature, values, reported_planes) -> list:
     path = feature_path(physics_spec, feature)
-    tensor = mesh_kind_of(vctx, physics_spec) == 'tensor'
+    tensor = mesh_kind_of(vctx, physics_spec) == TENSOR_MESH
     issues = []
     if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
         issues.append(Issue('warning', path, f'brillouin_scattering is filled only by a {FREQUENCY_RESPONSE_STUDY} '
@@ -602,7 +602,7 @@ def _element_mesh_issue(vctx, path, physics, what, consequence):
     """Error when an optical physics runs on an element mesh (its focused_beam solve needs a tensor mesh), else None
     (also for an unknown mesh: reported there)."""
     mesh_spec = vctx.spec.find_mesh(physics)
-    if mesh_spec is None or mesh_spec.kind == 'tensor':
+    if mesh_spec is None or mesh_spec.kind == TENSOR_MESH:
         return None
     return Issue('error', path, f"{what} '{physics.name}' runs on the {mesh_spec.kind} mesh '{mesh_spec.name}': "
                                 f'{consequence}')
@@ -613,7 +613,7 @@ def _optical_mesh(vctx, physics):
     missing estimate (reported elsewhere)."""
     mesh_spec = vctx.spec.find_mesh(physics)
     mesh = None if mesh_spec is None else vctx.meshes.get(mesh_spec.name)
-    return mesh if mesh is not None and getattr(mesh, 'kind', '') == 'tensor' else None
+    return mesh if mesh is not None and mesh.kind == TENSOR_MESH else None
 
 
 def _optical_issues(vctx, physics_spec, settings_values, path, values, issues):
@@ -1317,7 +1317,7 @@ def _optical_cells(spec, parameters, optical, feature, shapes, mesh):
     mesh_spec = spec.find_mesh(optical) if optical is not None else None
     if mesh_spec is None:
         return 0, 0, None
-    if getattr(mesh, 'kind', '') == 'tensor' and mesh.name == mesh_spec.name:
+    if mesh.kind == TENSOR_MESH and mesh.name == mesh_spec.name:
         expanded = _expanded(spec, feature.selection)
         if expanded is None:
             return 0, 0, None
@@ -1407,7 +1407,7 @@ def _homogeneous_padded_cells(context, feature, drive_cells, box, frequencies) -
     _reference_padding; MIN_PADDING^2 x the box cells when none resolves (validate reports the run's refusals)."""
     expanded = set(_expanded(context.spec, feature.selection) or ())
     largest = MIN_PADDING * MIN_PADDING
-    for material, properties in spec_merged_materials(context.spec):
+    for material, properties, _ in spec_merged_materials(context.spec):
         names = set(material.selection or ())
         if not names or not ('all' in expanded or 'all' in names or names & expanded):
             continue
@@ -1429,7 +1429,7 @@ class _SolidForm:
     stored entries of M_p and B the projected drive streams (definition_viscoelastic's counts at the whole mesh)."""
 
     def __init__(self, context, settings_values, mesh, *, unknowns, vector_dofs, local, components, moduli_kept=True):
-        self.tensor = getattr(mesh, 'kind', '') == 'tensor'
+        self.tensor = mesh.kind == TENSOR_MESH
         self.axisymmetric = is_axisymmetric(settings_values)
         self.order = azimuthal_order_of(settings_values) if self.axisymmetric else 0
         self.rows = 3 if not self.axisymmetric else (6 if self.order else 4)
@@ -1520,13 +1520,13 @@ def _drive_counts(context, settings_values, mesh) -> list:
     tensor solid: one point per drive cell, one per moving-boundary face."""
     spec, parameters = context.spec, context.parameters
     features = brillouin_features(context.physics_spec)
-    kind = getattr(mesh, 'kind', '')
-    if spec.study.type != FREQUENCY_RESPONSE_STUDY or not features or kind not in ('triangles', 'tensor'):
+    kind = mesh.kind
+    if spec.study.type != FREQUENCY_RESPONSE_STUDY or not features or kind not in (TRIANGLE_MESH, TENSOR_MESH):
         return []
     shapes = resolve_geometry(spec, parameters, errors={})
     study = frequency_response_values(spec, context.registry, parameters)
     frequencies = study_frequencies(study) if study else ()
-    element_points, edge_rule_points = (1, 1) if kind == 'tensor' else _rule_points()
+    element_points, edge_rule_points = (1, 1) if kind == TENSOR_MESH else _rule_points()
     counts = []
     for feature in features:
         try:
@@ -1537,7 +1537,7 @@ def _drive_counts(context, settings_values, mesh) -> list:
         if optical is None or optical.type not in BRILLOUIN_OPTICAL_TYPES:
             continue
         # the triangle solid: its elements times the selection box's share of the meshed area
-        elements = (_tensor_drive_cells(spec, feature, mesh, shapes) if kind == 'tensor'
+        elements = (_tensor_drive_cells(spec, feature, mesh, shapes) if kind == TENSOR_MESH
                     else context.selection_cells(feature.selection, shapes))
         edges = int(math.ceil(_INTERFACE_EDGES_GUESS * math.sqrt(elements))) if values['moving_boundary'] else 0
         collection = values['collection_physics']

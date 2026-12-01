@@ -1,15 +1,22 @@
-"""Tetrahedron meshes of 'tetrahedra' MeshSpecs: the model's 3D primitives as gmsh solids (the only
-reader of shape internals for the 3D mesher), the gmsh mesher or the builtin Kuhn split, element regions tagged by the
-builder's 3D inclusion rules (geometry.contains_points_3d at clamped centroids, majority per gmsh volume:
-TetrahedronMesh.by_entity_majority, as the builder's object masks), object interface face tags (mesh.object_faces from
-element_membership, the builder's mask rule). Host numpy only."""
-# gmsh solids: spheres, boxes, z cylinders, untapered z-prism circles (cylinders), rectangles of any axis (boxes) and
-# untapered z rounded rectangles (two cross boxes + four corner cylinders, fragmented together like any overlap),
-# composite inputs and array copies included (as triangle_meshing's outlines: resolve_geometry lists every copy as a
-# shape), so their surfaces are element faces. Other primitives
-# (ellipses, polygons, x / y circles and rounded rectangles, tapers) are not passed: their elements are tagged per
-# centroid (a staircase of element size; refine them). Open prism ends run SOLID_OVERHANG beyond the meshed box (the fragments outside are
-# dropped). Sizes: a plain object's refinement size applies to its solids, a composite's to the composite only
+"""Tetrahedron meshes of 'tetrahedra' MeshSpecs: the model's 3D primitives, sheets and CAD imports as gmsh
+inputs (the only reader of shape internals for the 3D mesher), the gmsh mesher or the builtin Kuhn split, element
+regions tagged by the builder's 3D inclusion rules (geometry.contains_points_3d at clamped centroids, majority per gmsh
+volume: TetrahedronMesh.by_entity_majority, as the builder's object masks; CAD solids by the mesh's cad_volumes),
+object interface face tags (mesh.object_faces from element_membership, the builder's mask rule). Host numpy only."""
+# gmsh solids: spheres, boxes, untapered rectangles of any axis (boxes), untapered circles of any axis and z cylinders
+# (cylinders), untapered rounded rectangles of any axis (two cross boxes + four corner cylinders, fragmented together
+# like any overlap), and as prisms (ruled lofts of lines and quarter arcs) tapered rectangles / circles / rounded
+# rectangles and every polygon / ellipse of any axis; composite inputs and array copies included (as
+# triangle_meshing's outlines: resolve_geometry lists every copy as a shape), so their surfaces are element faces. Not
+# passed (tagged per centroid: a staircase of element size; validate warns): self-crossing polygons (even-odd holes)
+# and rounded rectangles whose taper closes the corner radius before the far end (no ruled loft). Sheets go in as
+# fem.sheets3d.Sheet (model_sheets: TetrahedronMesh.sheets), cad_solid files as fem.gmsh3d.CadImport (cad_imports: one
+# import per (file, scale, offset); a cad_solid's elements are its volumes' columns of mesh.cad_volumes, never a point
+# test, also for the region tags, recomputed after gmsh). CAD solids need mesher gmsh, sheets gmsh or the builtin Kuhn
+# split with the sheet plane and vertex lines snapped as node planes (meshing._sheet_snap_faces: rectilinear sheets
+# only, sheets3d.sheet_faces refuses the rest), neither swept layers (ValueError; validate refuses them first). Open prism ends run SOLID_OVERHANG beyond the meshed box (the fragments
+# outside are dropped). Sizes: a plain object's refinement size applies to its solids (a prism's over its bounding
+# box, a CAD solid's over its bounding box as a field only), a composite's to the composite only
 # (sized_regions: a gmsh3d.SizedRegion field tree, so a hole or the subtracted part stays at h_max; inputs without a gmsh
 # solid drop out of the tree), an edge size (a physics' mesh_edge_sizes: electrode edges) to the edges of every
 # primitive under the object (hole rims are edges of the difference); the other primitives have no gmsh edges.
@@ -19,15 +26,21 @@ element_membership, the builder's mask rule). Host numpy only."""
 # [x, y, z, h] act through gmsh fields for any object kind; the builtin Kuhn split takes the sizing's graded axis edges
 # (meshing.builtin_axis_edges: refinements, axes options and face_sizes along whole axes, flat object faces snapped).
 # MeshSpec.sweep_axis 'z' dispatches to model.swept_meshing (the 2D footprint swept through z layers).
+# MeshSpec.geometry_order 2 (gmsh only): fem.curved3d.curved_mesh snaps the edge midpoints onto the spheres and
+# cylinder mantles of the same gmsh Solids (TetrahedronMesh.edge_midpoints), after the region tags.
 import time
 from dataclasses import replace
 
 import numpy as np
 
-from ..fem.gmsh3d import Solid, SizedRegion, mesh_solids_with_gmsh
+from ..fem.curved3d import curved_mesh, solid_surfaces
+from ..fem.gmsh3d import CadImport, Solid, SizedRegion, mesh_solids_with_gmsh
 from ..fem.mesh3d import interface_faces, structured_box_mesh
-from .geometry import (GEOMETRY_KINDS, composite_inputs, contains_points_3d, domain_entities, domain_size,
-                       domain_size_z, primitive_names, resolve_geometry, rounded_corners)
+from ..fem.sheets3d import Sheet, sheet_faces
+from .geometry import (CAD_KIND, GEOMETRY_KINDS, PRISM_KINDS, SHEET_KIND, _plane_shape, _polygon_crosses_itself,
+                       _taper_tan, composite_inputs, contains_points_3d, domain_entities,
+                       domain_size, domain_size_z, plane_axes, primitive_names, resolve_geometry, rounded_corners,
+                       sheet_plane)
 from .schema import get_registry
 
 SOLID_OVERHANG = 0.1   # x the longest box side: how far an open prism end reaches beyond the box
@@ -50,10 +63,23 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
     sizes = (*domain_size(spec, parameters), domain_size_z(spec, parameters))
     window = (0.0, 0.0, 0.0, *(float(size) for size in sizes))
     names = [name for name in domain_entities(spec) if name != 'all' and name in shapes]
+    cad, cad_columns = cad_imports(shapes)
+    sheets = model_sheets(shapes)
+    swept = bool(getattr(sizing, 'sweep_axis', ''))
+    if cad and (swept or sizing.mesher != 'gmsh'):
+        raise ValueError("cad_solid objects need mesher 'gmsh' without sweep_axis (the builtin and swept meshers do "
+                         'not import CAD files)')
+    if sheets and swept:
+        raise ValueError("sheet objects need sweep_axis 'none' (mesher gmsh, or builtin with the sheets on node "
+                         'planes)')
 
-    def region_of(centroids):
+    def region_of(centroids, cad_volumes=None):   # CAD solids only with the mesh's cad_volumes (none: untagged)
         region = np.full(len(centroids), -1, dtype=np.int32)
         for index, name in enumerate(names):
+            if name in cad_columns:
+                if cad_volumes is not None:
+                    region[cad_volumes[:, cad_columns[name]].any(axis=1)] = index
+                continue
             region[contains_points_3d(name, shapes, *np.asarray(centroids, dtype=np.float64).T)] = index
         return region
 
@@ -65,18 +91,29 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
         built = swept_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings)
     elif sizing.mesher == 'gmsh':
         low, high = tetrahedron_box(spec, parameters, sizing)
-        built = mesh_solids_with_gmsh(window, model_solids(shapes, sizing, low, high), sizing.h_max,
+        solids = model_solids(shapes, sizing, low, high)
+        built = mesh_solids_with_gmsh(window, solids, sizing.h_max,
                                       pml_widths=widths, h_min=sizing.h_min, growth=sizing.growth,
                                       curvature_factor=sizing.curvature_factor, region_of=region_of,
                                       region_names=tuple(names), periodic_axes=sizing.periodic_axes,
                                       sized_faces=sizing.face_sizes, size_points=sizing.size_points,
                                       sized_regions=sized_regions(shapes, sizing, low, high), timings=timings,
-                                      sized_surfaces=sized_surfaces(shapes, sizing, low, high))
+                                      sized_surfaces=sized_surfaces(shapes, sizing, low, high), sheets=sheets,
+                                      cad_imports=cad)
+        if cad:   # gmsh tagged the CAD solids' elements as untagged: the region rule again with their volumes
+            built = replace(built, region=built.by_entity_majority(region_of(built.inset_centroids(),
+                                                                             built.cad_volumes)))
+        if sizing.geometry_order == 2:   # module header: curved P2 geometry on the spheres / cylinder mantles
+            curving = time.perf_counter()
+            built = curved_mesh(built, solid_surfaces(solids))
+            timings['curved_geometry'] = time.perf_counter() - curving
     else:
         raw = structured_box_mesh(*sizing_axis_edges(sizing, sizes), window=window)   # meshing.builtin_axis_edges
         split = time.perf_counter()
         built = replace(raw, region=region_of(raw.inset_centroids()), region_names=tuple(names))
         timings.update(kuhn_split=split - started, region_tags=time.perf_counter() - split)
+        if sheets:   # node planes snapped to the sheets (meshing._sheet_snap_faces); a slanted edge is refused here
+            built = replace(built, sheets=sheet_faces(built, sheets))
     faces_started = time.perf_counter()
     object_faces = {name: interface_faces(built, element_membership(built, name, shapes)).astype(np.int32)
                     for name in names}
@@ -95,15 +132,54 @@ def _timing_text(mesh_name, n_elements, total, timings) -> str:
         parts.append(f"gmsh {timings['gmsh']:.1f} s{sources.get(timings.get('source', 'gmsh'), '')}")
     labels = (('kuhn_split', 'Kuhn split'), ('footprint_triangles', 'footprint triangles'),
               ('prism_split', 'prism split'), ('region_tags', 'region tags'), ('mesh_tables', 'mesh tables'),
-              ('object_faces', 'object faces'))
+              ('object_faces', 'object faces'), ('curved_geometry', 'curved geometry'))
     parts += [f'{label} {timings[key]:.1f} s' for key, label in labels if key in timings]
     return f"mesh '{mesh_name}': {n_elements:,} tetrahedra in {total:.1f} s ({', '.join(parts)})"
 
 
 def element_membership(mesh, name, shapes) -> np.ndarray:
     """Bool per element of a domain object: geometry.contains_points_3d at the inset centroids, majority per mesher
-    volume (TetrahedronMesh.by_entity_majority); the one rule of the builder's masks and the object_faces tags."""
+    volume (TetrahedronMesh.by_entity_majority); a CAD solid: its volumes' columns of mesh.cad_volumes (ValueError on
+    a mesh without them); the one rule of the builder's masks and the object_faces tags."""
+    if shapes[name].kind == CAD_KIND:
+        columns = cad_imports(shapes)[1][name]
+        if mesh.cad_volumes is None or mesh.cad_volumes.shape[1] <= max(columns):
+            raise ValueError(f'cad_solid {name!r}: the tetrahedron mesh carries no matching CAD volumes (mesher gmsh '
+                             'with the cad_solid objects of this model)')
+        return np.asarray(mesh.cad_volumes[:, columns].any(axis=1), dtype=bool)
     return np.asarray(mesh.by_entity_majority(contains_points_3d(name, shapes, *mesh.inset_centroids().T)), dtype=bool)
+
+
+def cad_imports(shapes) -> tuple:
+    """((fem.gmsh3d.CadImport, ...), {cad_solid name: [columns of TetrahedronMesh.cad_volumes]}): one import per
+    distinct (file, scale, offset) in shape order, its volumes' columns after the earlier imports' (n_volumes from the
+    resolved values); a cad_solid's columns are its volume (1-based; 0 = every volume of the file)."""
+    imports, offsets, columns = [], {}, {}
+    total = 0
+    for name, shape in shapes.items():
+        if shape.kind != CAD_KIND:
+            continue
+        values = shape.values
+        key = (values['path'], float(values['scale']), float(values['x']), float(values['y']), float(values['z']))
+        if key not in offsets:
+            offsets[key] = total
+            imports.append(CadImport(values['path'], key[1], key[2:]))
+            total += int(values['n_volumes'])
+        first = offsets[key]
+        columns[name] = (list(range(first, first + int(values['n_volumes']))) if values['volume'] == 0
+                         else [first + int(values['volume']) - 1])
+    return tuple(imports), columns
+
+
+def model_sheets(shapes) -> tuple:
+    """fem.sheets3d.Sheet of every sheet object (label = its name, kind = sheet_kind)."""
+    sheets = []
+    for name, shape in shapes.items():
+        if shape.kind == SHEET_KIND:
+            normal, _ = sheet_plane(shape.values)
+            sheets.append(Sheet(name, shape.values['sheet_kind'], normal, float(shape.values['position']),
+                                tuple(tuple(float(value) for value in vertex) for vertex in shape.values['polygon'])))
+    return tuple(sheets)
 
 
 def model_solids(shapes, sizing, low, high) -> list:
@@ -117,16 +193,20 @@ def model_solids(shapes, sizing, low, high) -> list:
         kind = GEOMETRY_KINDS[shape.kind]
         if kind.entity_kind != 'domain' or kind.composite:
             continue
-        for solid_kind, solid_values in _solids(shape, low - overhang, high + overhang):
+        for solid_kind, solid_values, axis, loops in _solids(shape, low - overhang, high + overhang):
             solids.append(Solid(name, solid_kind, solid_values, float(sizing.object_sizes.get(name, 0.0)),
-                                float(edge_sizes.get(name, 0.0))))
+                                float(edge_sizes.get(name, 0.0)), axis=axis, loops=loops))
     return solids
 
 
 def sized_regions(shapes, sizing, low, high) -> tuple:
     """fem.gmsh3d SizedRegions of the refined composite domain objects (union, intersection, difference, array): the
-    size holds inside the composite only, not over its inputs' whole volumes."""
-    return _sized_regions(shapes, sizing.object_sizes, low, high, composites_only=True)
+    size holds inside the composite only, not over its inputs' whole volumes; refined CAD solids by their bounding box
+    (a field only: no solid is fragmented in for them)."""
+    boxes = tuple(SizedRegion('solid', float(size), solid=Solid(name, 'box', tuple(
+        shapes[name].values[key] for key in ('x0', 'y0', 'z0', 'x1', 'y1', 'z1'))))
+        for name, size in sizing.object_sizes.items() if name in shapes and shapes[name].kind == CAD_KIND)
+    return _sized_regions(shapes, sizing.object_sizes, low, high, composites_only=True) + boxes
 
 
 def sized_surfaces(shapes, sizing, low, high) -> tuple:
@@ -153,15 +233,17 @@ def _sized_regions(shapes, object_sizes, low, high, composites_only=False) -> tu
 
 
 def primitives_without_solids(name, shapes, edges=False) -> list:
-    """Names of the plain domain primitives under a domain object that gmsh gets no solid of (tagged per element, so
-    no size field of theirs); edges=True also lists those without gmsh edges (spheres). [] for other objects."""
+    """Names of the plain domain primitives under a domain object that gmsh gets no solid of (tagged per element or, a
+    CAD solid, by its fragments: no size field of theirs); edges=True also lists those without gmsh edges (spheres,
+    prisms). [] for other objects."""
     shape = shapes.get(name)
     if shape is None or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
         return []
     corner = np.zeros(3)
     return [primitive for primitive in primitive_names(name, shapes)
             if not _solids(shapes[primitive], corner, corner + 1.0)
-            or (edges and all(kind == 'sphere' for kind, _ in _solids(shapes[primitive], corner, corner + 1.0)))]
+            or (edges and all(kind in ('sphere', 'prism') for kind, *_ in _solids(shapes[primitive], corner,
+                                                                                   corner + 1.0)))]
 
 
 def _sized_region(name, shapes, size, low, high):
@@ -172,8 +254,8 @@ def _sized_region(name, shapes, size, low, high):
         return None
     kind = GEOMETRY_KINDS[shape.kind]
     if not kind.composite:
-        leaves = [SizedRegion('solid', size, solid=Solid(name, solid_kind, values))
-                  for solid_kind, values in _solids(shape, low, high)]
+        leaves = [SizedRegion('solid', size, solid=Solid(name, solid_kind, values, axis=axis, loops=loops))
+                  for solid_kind, values, axis, loops in _solids(shape, low, high)]
         return _joined_region('union', leaves, size)
     children = [_sized_region(item, shapes, size, low, high) for item in composite_inputs(kind, shape.values)]
     if shape.kind == 'difference':
@@ -203,52 +285,94 @@ def _primitive_sizes(shapes, object_sizes) -> dict:
 
 
 def _solids(shape, low, high) -> list:
-    """[(gmsh3d kind, values)] of a primitive gmsh meshes conformally ([] for the others): one solid, or for an
-    untapered z rounded rectangle (r > 0) the union of its two cross boxes (zero-width ones dropped) and the four corner
-    cylinders (coincident ones once); open prism ends at low / high."""
+    """[(gmsh3d kind, values, axis, loops)] of a primitive gmsh meshes conformally ([] for the others, module header):
+    one solid, or for an untapered rounded rectangle (r > 0) of any axis the union of its two cross boxes (zero-width
+    ones dropped) and four corner cylinders (coincident ones once); open prism ends at low / high."""
     values = shape.values
-    if shape.kind != 'rounded_rectangle' or not values['r'] > 0.0:
-        solid = _solid(shape, low, high)
-        return [] if solid is None else [solid]
-    if values.get('sidewall_angle') or values.get('axis', 'z') != 'z':
-        return []   # gmsh3d cylinders stand along z only: x / y rounded prisms and tapers are tagged per element
-    start = values['z0'] if values.get('z0') is not None else float(low[2])
-    end = values['z1'] if values.get('z1') is not None else float(high[2])
+    if shape.kind == 'sphere':
+        return [('sphere', (values['cx'], values['cy'], values['cz'], values['r']), 2, ())]
+    if shape.kind == 'box':
+        return [('box', tuple(values[key] for key in ('x0', 'y0', 'z0', 'x1', 'y1', 'z1')), 2, ())]
+    if shape.kind == 'cylinder_z':
+        return [('cylinder', (values['cx'], values['cy'], values['z0'], values['r'], values['z1'] - values['z0']), 2,
+                 ())]
+    if shape.kind not in PRISM_KINDS:   # CAD solids: imported, not a solid
+        return []
+    axis_name = values.get('axis') or 'z'
+    axis = 'xyz'.index(axis_name)
+    start = values['z0'] if values.get('z0') is not None else float(low[axis])
+    end = values['z1'] if values.get('z1') is not None else float(high[axis])
+    tapered = bool(_taper_tan(values))
+    rounded = shape.kind == 'rounded_rectangle' and values['r'] > 0.0
+    if not tapered and (shape.kind == 'rectangle' or (shape.kind == 'rounded_rectangle' and not rounded)):
+        return [('box', _frame_box(axis, values['x0'], values['y0'], start, values['x1'], values['y1'], end), 2, ())]
+    if not tapered and shape.kind == 'circle':
+        return [('cylinder', (values['cx'], values['cy'], start, values['r'], end - start), axis, ())]
+    if not tapered and rounded:
+        return _rounded_solids(values, axis, start, end)
+    if shape.kind == 'polygon' and _polygon_crosses_itself(np.asarray(values['points'], dtype=np.float64)):
+        return []   # even-odd holes: no single loop
+    top_offset = (end - start) * _taper_tan(values)
+    if rounded and top_offset >= values['r']:
+        return []   # the corner radius closes before the far end: a kink, no ruled loft
+    loops = tuple(_section_loop(_plane_shape(shape, offset)) for offset in (0.0, top_offset))
+    return [('prism', (start, end), axis, loops)]
+
+
+def _frame_box(axis, first_low, second_low, start, first_high, second_high, end) -> tuple:
+    """gmsh3d box values (x0, y0, z0, x1, y1, z1) of a box given in the frame of extrusion axis 0 / 1 / 2 (in-plane
+    axes geometry.plane_axes, then the axis)."""
+    first, second = ('xyz'.index(name) for name in plane_axes('xyz'[axis]))
+    corner_low, corner_high = [0.0] * 3, [0.0] * 3
+    corner_low[first], corner_high[first] = first_low, first_high
+    corner_low[second], corner_high[second] = second_low, second_high
+    corner_low[axis], corner_high[axis] = start, end
+    return (*corner_low, *corner_high)
+
+
+def _rounded_solids(values, axis, start, end) -> list:
+    """Two cross boxes (zero-width ones dropped) and four corner cylinders (coincident ones once) of an untapered
+    rounded rectangle (r > 0) along axis 0 / 1 / 2 from start to end."""
     x0, y0, x1, y1, radius = values['x0'], values['y0'], values['x1'], values['y1'], values['r']
     sliver = _SLIVER * max(x1 - x0, y1 - y0)   # a stadium's zero-width box / coincident corner centres
-    solids = [('box', box) for box in ((x0 + radius, y0, start, x1 - radius, y1, end),
-                                       (x0, y0 + radius, start, x1, y1 - radius, end))
-              if box[3] - box[0] > sliver and box[4] - box[1] > sliver]
+    solids = [('box', _frame_box(axis, *box[:2], start, *box[2:], end), 2, ())
+              for box in ((x0 + radius, y0, x1 - radius, y1), (x0, y0 + radius, x1, y1 - radius))
+              if box[2] - box[0] > sliver and box[3] - box[1] > sliver]
     centres = []
     for cx, cy, _ in rounded_corners(values):
         if all(abs(cx - other_x) > sliver or abs(cy - other_y) > sliver for other_x, other_y in centres):
             centres.append((cx, cy))
-            solids.append(('cylinder', (cx, cy, start, radius, end - start)))
+            solids.append(('cylinder', (cx, cy, start, radius, end - start), axis, ()))
     return solids
 
 
-def _solid(shape, low, high):
-    """(gmsh3d kind, values) of a primitive gmsh meshes conformally, None for the others; open prism ends at low /
-    high (a rounded rectangle with r = 0 is a rectangle)."""
-    values = shape.values
-    if shape.kind == 'sphere':
-        return 'sphere', (values['cx'], values['cy'], values['cz'], values['r'])
-    if shape.kind == 'box':
-        return 'box', tuple(values[key] for key in ('x0', 'y0', 'z0', 'x1', 'y1', 'z1'))
-    axis = values.get('axis', 'z')
-    if values.get('sidewall_angle'):
-        return None
-    along_index = 'xyz'.index(axis)
-    start = values['z0'] if values.get('z0') is not None else float(low[along_index])
-    end = values['z1'] if values.get('z1') is not None else float(high[along_index])
-    if shape.kind in ('cylinder_z', 'circle') and axis == 'z':
-        return 'cylinder', (values['cx'], values['cy'], start, values['r'], end - start)
-    if shape.kind not in ('rectangle', 'rounded_rectangle'):   # rounded here only with r = 0 (_solids)
-        return None
-    # the rectangle's (x, y) are model axes geometry.plane_axes(axis): (x, y) for z, (y, z) for x, (x, z) for y
-    first, second = {'z': (0, 1), 'x': (1, 2), 'y': (0, 2)}[axis]
-    corner_low, corner_high = [0.0] * 3, [0.0] * 3
-    corner_low[first], corner_high[first] = values['x0'], values['x1']
-    corner_low[second], corner_high[second] = values['y0'], values['y1']
-    corner_low[along_index], corner_high[along_index] = start, end
-    return 'box', (*corner_low, *corner_high)
+def _section_loop(plane) -> tuple:
+    """gmsh3d prism loop ((vertex (u, v), centre | None), ...) of a plain 2D shape in its own plane coordinates
+    (geometry._plane_shape at an offset): rectangle / polygon corners (lines), a circle's or ellipse's four quarter
+    arcs (from the end of semi-axis a, counter-clockwise), a rounded rectangle's four corner arcs and its non-zero flat
+    sides; equal structure at every offset of one prism (flat sides keep their length under a taper)."""
+    values = plane.values
+    if plane.kind == 'rectangle' or (plane.kind == 'rounded_rectangle' and not values['r'] > 0.0):
+        x0, y0, x1, y1 = values['x0'], values['y0'], values['x1'], values['y1']
+        return tuple(((u, v), None) for u, v in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+    if plane.kind == 'polygon':
+        return tuple(((float(u), float(v)), None) for u, v in values['points'])
+    if plane.kind in ('circle', 'ellipse'):
+        semi_a, semi_b, angle = ((values['r'], values['r'], 0.0) if plane.kind == 'circle'
+                                 else (values['a'], values['b'], np.radians(values['angle'])))
+        centre = (float(values['cx']), float(values['cy']))
+        first = np.array([np.cos(angle), np.sin(angle)])
+        second = np.array([-np.sin(angle), np.cos(angle)])
+        ends = (semi_a * first, semi_b * second, -semi_a * first, -semi_b * second)
+        return tuple(((centre[0] + float(end[0]), centre[1] + float(end[1])), centre) for end in ends)
+    radius = values['r']   # rounded rectangle
+    width, height = values['x1'] - values['x0'], values['y1'] - values['y0']
+    loop = []
+    for index, (cx, cy, angle) in enumerate(rounded_corners(values)):
+        loop.append(((cx + radius * np.cos(angle), cy + radius * np.sin(angle)), (cx, cy)))
+        flat = (height if index % 2 == 0 else width) - 2.0 * radius   # the side after this corner's arc
+        if flat > _SLIVER * max(width, height):
+            end = angle + 0.5 * np.pi
+            loop.append(((cx + radius * np.cos(end), cy + radius * np.sin(end)), None))
+    return tuple(((float(u), float(v)), centre if centre is None else (float(centre[0]), float(centre[1])))
+                 for (u, v), centre in loop)

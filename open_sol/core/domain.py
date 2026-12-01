@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from .constants import DTYPE, FACES
+from .constants import DTYPE, FACES, TENSOR_MESH
 from .grid import Grid2D, edges_from_widths
 from .mesh import MeshConfig, NonUniformGrid2D
 from .material_grid import MaterialGrid
@@ -138,7 +138,7 @@ class Domain(TensorDomainBase):
     angle_min [rad] are logical (widths, edges, centres, masks), and only physics whose coordinate_grids list it run."""
 
     dimensions = 2   # core.domain3d.Domain3D: 3
-    grid_kind = 'tensor'   # S7.5: a triangle-mesh domain (fem) has 'triangles'
+    grid_kind = TENSOR_MESH   # S7.5: a triangle-mesh domain (fem) has 'triangles'
     mesh_name = ''         # S7.2: the model mesh it was built from (model.builder sets it; '' in scripts)
 
     def __init__(self, grid, materials: MaterialGrid, boundary_config=None,

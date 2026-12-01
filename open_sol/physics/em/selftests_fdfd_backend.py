@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import worst_item
+from ...model.selftest_helpers import require_roles_on, worst_item
 from ...model.spec import MeshSpec
 from .selftests import wall_run_name
 from .selftests_anisotropy import _slab_spec as _rotated_slab_spec
@@ -122,12 +122,6 @@ def _difference(cpu_values, gpu_values, phase):
     return _scaled_difference(cpu_values, gpu_values, _finite_peak(gpu_values))
 
 
-def _role_backends(results):
-    """{role: backend} of the physics 'em' role solvers in the summary 'solvers' record."""
-    roles = ((results.summary().get('solvers') or {}).get(_PHYSICS_NAME) or {}).get('roles') or {}
-    return {role: record.get('backend') for role, record in roles.items()}
-
-
 def _pair_errors(spec, cpu_results, gpu_results):
     """{item: relative difference} of one model on both backends: the out-of-plane phasor fields, every compared
     feature result and every derived value."""
@@ -159,10 +153,8 @@ def _check_backends(results_by_name):
     groups = _groups()
     for group, specs in groups.items():
         for key in specs:
-            backends = _role_backends(results_by_name[_run_name(group, key, 'cpu')])
-            if not backends or any(backend != 'cpu' for backend in backends.values()):
-                raise ValueError(f"run '{_run_name(group, key, 'cpu')}': expected every role solver of "
-                                 f"'{_PHYSICS_NAME}' on the cpu backend, summary 'solvers' records {backends!r}")
+            name = _run_name(group, key, 'cpu')
+            require_roles_on(results_by_name[name], 'cpu', f"run '{name}'", _PHYSICS_NAME)
     if not any(name.endswith('__gpu') for name in results_by_name):   # no usable GPU: the gpu runs were skipped
         return _check_cpu_only(results_by_name, groups)
     normalized, worst_items = {}, {}

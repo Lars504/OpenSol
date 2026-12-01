@@ -7,8 +7,8 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0
-from ...model.schema import SelfTestCase
+from ...core.constants import C0, EPS0, TETRAHEDRON_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import failed_count_result
 
 _LENGTH = 1e-6                    # cube side [m]
@@ -305,9 +305,9 @@ def _model_specs():
         materials=[MaterialSpec('fill', properties={'eps_r': _SOLVER_EPS}, selection=['all'])],
         physics=[PhysicsSpec('em', 'em_fdfd_3d', settings=settings,
                              features=[FeatureSpec('resonances', 'resonance_table')])],
-        mesh=MeshSpec(kind='tetrahedra', mode='uniform', dx=_LENGTH / _MODEL_CELLS, mesher='builtin'),
+        mesh=MeshSpec(kind=TETRAHEDRON_MESH, mode='uniform', dx=_LENGTH / _MODEL_CELLS, mesher='builtin'),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _MODEL_RESONANCES}))}
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODEL_RESONANCES}))}
 
 
 def _check_model_cube(results_by_name):
@@ -365,9 +365,9 @@ def _model_bloch_specs():
                    MaterialSpec('inner_fill', properties={'eps_r': _SOLVER_EPS}, selection=['inner'])],
         physics=[PhysicsSpec('em', 'em_fdfd_3d', settings=settings,
                              features=[FeatureSpec('resonances', 'resonance_table')])],
-        mesh=MeshSpec(kind='tetrahedra', mode='uniform', dx=_LENGTH / _MODEL_CELLS, mesher='builtin'),
+        mesh=MeshSpec(kind=TETRAHEDRON_MESH, mode='uniform', dx=_LENGTH / _MODEL_CELLS, mesher='builtin'),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': 2}),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}),
         derived_values=derived)}
 
 

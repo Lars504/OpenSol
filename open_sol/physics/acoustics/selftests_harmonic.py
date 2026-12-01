@@ -9,9 +9,10 @@ import math
 
 import numpy as np
 
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import (available_host_direct, normalized_result, skip_without_host_direct, solver_role,
-                                       with_direct_node)
+from ...model.selftest_helpers import (available_host_direct, max_relative_error, normalized_result,
+                                       skip_without_host_direct, solver_role, with_direct_node)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, SolverDefaultsSpec, StudySpec)
 
@@ -103,9 +104,9 @@ def _duct_spec(run, three_d):
     middle = 0.5 * _DUCT_WIDTH
     geometry, probes = _probes([(x, middle, middle) if three_d else (x, middle) for x in _DUCT_PROBE_X])
     if three_d:
-        mesh = MeshSpec(name='fluid', kind='tetrahedra', mode='uniform', dx=_DUCT_ELEMENT, mesher='builtin')
+        mesh = MeshSpec(name='fluid', kind=TETRAHEDRON_MESH, mode='uniform', dx=_DUCT_ELEMENT, mesher='builtin')
     else:
-        mesh = MeshSpec(name='fluid', kind='triangles', mode='uniform', dx=_DUCT_ELEMENT, pml_layers=_DUCT_PML_LAYERS)
+        mesh = MeshSpec(name='fluid', kind=TRIANGLE_MESH, mode='uniform', dx=_DUCT_ELEMENT, pml_layers=_DUCT_PML_LAYERS)
     domain = DomainSpec(size_x=_DUCT_LENGTH, size_y=_DUCT_WIDTH, size_z=_DUCT_WIDTH if three_d else None)
     return _model(f"Self-test: plane-wave duct, {run} end ({'tetrahedra' if three_d else 'triangles'})", domain,
                   geometry, features + probes, mesh, settings, {'frequencies': [_DUCT_FREQUENCY]})
@@ -140,7 +141,7 @@ def _check_duct(results_by_name, three_d=False):
             details['pml'] = {'forward': [forward.real, forward.imag], 'backward': [backward.real, backward.imag]}
             continue
         expected = _duct_expected(run, positions)
-        errors[f'{run} field'] = float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected)))
+        errors[f'{run} field'] = max_relative_error(measured, expected)
         tolerances[f'{run} field'] = _DUCT_FIELD_TOLERANCE
         details[run] = {'measured_abs': np.abs(measured).tolist(), 'expected_abs': np.abs(expected).tolist()}
     return _graded(errors, tolerances, details)
@@ -198,7 +199,7 @@ def _check_host_direct(results_by_name):
             expected = _probe_values(reference, count, frequency_index=index)
             measured = _probe_values(results, count, frequency_index=index)
             item = f'{back_end} {frequency:g} Hz'
-            errors[item] = float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected)))
+            errors[item] = max_relative_error(measured, expected)
             tolerances[item] = _HOST_DIRECT_TOLERANCE
         counters = solver_role(results, PHYSICS).get('counters') or {}
         record_ok = (counters.get('back_end') == back_end
@@ -237,7 +238,7 @@ def _empty_spec(run):
     else:
         top = 2.0 * _EMPTY_AMPLITUDE * math.cos(_wavenumber(_EMPTY_FREQUENCY) * _EMPTY_HEIGHT)
         features.append(FeatureSpec('top', 'prescribed_pressure', ['y_hi'], {'pressure': top}))
-    mesh = MeshSpec(name='fluid', kind='triangles', mode='uniform', dx=_EMPTY_ELEMENT)
+    mesh = MeshSpec(name='fluid', kind=TRIANGLE_MESH, mode='uniform', dx=_EMPTY_ELEMENT)
     return _model(f'Self-test: empty axisymmetric domain, {run} field (pressure_acoustics)',
                   DomainSpec(size_x=_EMPTY_RADIUS, size_y=_EMPTY_HEIGHT), geometry, features, mesh, settings,
                   {'frequencies': [_EMPTY_FREQUENCY]})
@@ -254,7 +255,7 @@ def _check_empty(results_by_name):
     errors, tolerances, details = {}, {}, {}
     for run, results in results_by_name.items():
         measured = _probe_values(results, len(_EMPTY_PROBES))
-        errors[f'{run} p'] = float(np.max(np.abs(measured - expected)) / scale)
+        errors[f'{run} p'] = max_relative_error(measured, expected, scale)
         tolerances[f'{run} p'] = _EMPTY_TOLERANCE
         if run == 'scattered':
             scattered = _probe_values(results, len(_EMPTY_PROBES), 'p_s')
@@ -311,7 +312,7 @@ def _mirror_spec(run):
                  FeatureSpec('mirror', run, ['y_hi']),
                  FeatureSpec('inlet', 'surface_pressure', ['x_lo'])]
     length = _MIRROR_ODD_LENGTH if odd else _DUCT_LENGTH
-    mesh = MeshSpec(name='fluid', kind='triangles', mode='uniform',
+    mesh = MeshSpec(name='fluid', kind=TRIANGLE_MESH, mode='uniform',
                     dx=_MIRROR_ODD_ELEMENT if odd else _MIRROR_SYMMETRY_ELEMENT)
     return _model(f'Self-test: half-width duct on a {run} face (pressure_acoustics)',
                   DomainSpec(size_x=length, size_y=_MIRROR_HALF_WIDTH), geometry, features, mesh,
@@ -340,7 +341,7 @@ def _check_mirror(results_by_name):
         positions = np.array(_MIRROR_ODD_PROBE_X if run == 'antisymmetry' else _DUCT_PROBE_X)
         measured = _probe_values(results, len(positions))
         expected = _mirror_expected(run, positions)
-        errors[f'{run} field'] = float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected)))
+        errors[f'{run} field'] = max_relative_error(measured, expected)
         tolerances[f'{run} field'] = _MIRROR_FIELD_TOLERANCE
         inlet = results.result(PHYSICS, 'inlet')
         series = inlet['series']
@@ -411,7 +412,7 @@ def _disk_model(title, study, stored, thickness=_DISK_THICKNESS):
         FeatureSpec('bottom', 'surface_pressure', ['disk'], {'side': '-y'})]
     settings = {'geometry': 'axisymmetric', 'discretization': 'quadratic', 'pml_x_hi': True, 'pml_y_lo': True,
                 'pml_y_hi': True, 'pml_cells': _DISK_PML_CELLS, 'pml_reflection': _DISK_PML_REFLECTION}
-    mesh = MeshSpec(name='fluid', kind='triangles', mode='nonuniform', dx=_DISK_ELEMENT, h_min=0.5 * thickness,
+    mesh = MeshSpec(name='fluid', kind=TRIANGLE_MESH, mode='nonuniform', dx=_DISK_ELEMENT, h_min=0.5 * thickness,
                     refinements=[RefinementSpec('disk', thickness)])
     return _model(title, DomainSpec(size_x=_DISK_DOMAIN[0], size_y=_DISK_DOMAIN[1]), [disk], features, mesh, settings,
                   study, stored)

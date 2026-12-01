@@ -2,6 +2,7 @@
 memory estimate, scalars) plus its templates and selftests; registered through definition.py. Its face / held-region
 features, material Params and validate_magnetic_common are shared with definition_ac. On a 'triangles' mesh the
 create builds MagneticFEMPhysics (stage 5, solver_fem.py). Imports no cupy at module level."""
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
                                      diffusion_system_estimate, window_cell_count)
 from ...core.mirror import feature_mirror_faces, mirror_faces
@@ -20,7 +21,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSI
                                          reports_model_checks, selected_material_data,
                                          single_precision_contrast_issues, validate_points_inside)
 from ...model.geometry import expand_entities
-from ...model.schema import FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
+from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             feature_path, resolve_values)
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_PROPERTY_ARRAYS, MAGNETIC_SCHEMA, OPTIONAL_MAGNETIC_SCHEMA,
                         REMANENCE_ARRAYS, SATURATION_ARRAY)
 from .renderer import MAGNETIC_FIELD_INFOS
@@ -33,7 +35,7 @@ MAGNETOSTATICS_TYPE_NAME = 'magnetostatics'   # = selftests.MAGNETOSTATICS_TYPE_
 _OUTER_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 _FACE_FEATURES = frozenset({'magnetic_insulation', 'symmetry'})
 _ANCHOR_FEATURES = frozenset({'external_field', 'fixed_potential'})
-_BOTH_GRIDS = ('tensor', 'triangles')   # FeatureType.grids of the features MagneticFEMPhysics applies too
+_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features MagneticFEMPhysics applies too
 
 
 # ---- settings ----
@@ -301,7 +303,7 @@ def _coil_result(session, solver, coil, feature_spec, options):
 
 def _coil_memory(values, n_selected_cells, mesh):
     """The coil's window bool mask (kept for its flux linkage; triangles: a host bool per element)."""
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return MemoryEstimate.from_items(host_items=(('coil element mask (host bool)', BOOL_BYTES * mesh.n_elements),))
     return MemoryEstimate.from_items((('coil mask (bool window)', BOOL_BYTES * window_cell_count(mesh)),))
 
@@ -547,7 +549,7 @@ def _mesh_kind_issues(vctx, physics_spec, settings_values):
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation and saturation method on mesh_kind, plus what that method cannot run here (the
     _mesh_kind_issues rules; on tensor meshes Picard with a saturating material as a caution)."""
-    triangles = mesh_kind == 'triangles'
+    triangles = mesh_kind == TRIANGLE_MESH
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     text = (f'Finite elements on triangles ({order} elements).' if triangles
             else 'Finite volumes on rectangular cells.')
@@ -612,7 +614,7 @@ def _create(ctx, physics_spec, values):
                  'nonlinear_max_iterations': values['nonlinear_max_iterations'],
                  'nonlinear_method': values['nonlinear_method']}
     linear_solver = ctx.solvers(physics_spec.name)['linear']
-    if ctx.domain.grid_kind == 'triangles':
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         from .solver_fem import MagneticFEMPhysics   # lazy: the solver imports cupy
         solver = MagneticFEMPhysics(ctx.domain, axisymmetric=is_axisymmetric(values),
                                     discretization=values[DISCRETIZATION_SETTING], linear_solver=linear_solver,
@@ -653,7 +655,7 @@ def _memory_estimate(settings_values, mesh, context):
     saturation loop state, J_s, proposal temporaries and the Anderson history when one sets saturation_polarization or
     a bh_curve; transient: a multigrid setup inside the saturation loop (beside those run items); a cuDSS 'linear'
     factor (fem.diffusion.cudss_diffusion_estimate). Triangles: _triangle_memory_estimate."""
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _triangle_memory_estimate(settings_values, mesh, context)
     window_cells = window_cell_count(mesh)
     precision = linear_solver_precision(context)
@@ -735,7 +737,7 @@ def _time_estimate(settings_values, mesh, context):
     unknowns with their CSR entries per row (fem.diffusion.fem_time_system), Newton steps + the B = 0 start solve
     (uncalibrated)."""
     iterations = saturation_iterations(settings_values, context)
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         if iterations is not None:
             iterations = (min(NEWTON_ITERATIONS_GUESS, iterations[1]) + 1, iterations[1] + 1)
         unknowns, entries = fem_time_system(mesh, element_order(settings_values))
@@ -859,8 +861,8 @@ MAGNETOSTATICS = PhysicsType(
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots={'current_density': _SLOT_DOCS},
-    supported_studies=('stationary', 'time_dependent'),
-    default_study={'type': 'stationary'},
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+    default_study={'type': STATIONARY_STUDY},
     uses_dispersion=False,
     solver_roles={'linear': CG_DIFFUSION_LINEAR_ROLE},
     create=_create,
@@ -871,7 +873,7 @@ MAGNETOSTATICS = PhysicsType(
     scalar_outputs_help=_SCALARS_HELP,
     dimensions=(2,),
     backends=('gpu', 'cpu'),   # MagneticPhysics on the Domain's xp; FEM: host + run backend
-    grids=('tensor', 'triangles'),   # triangles: MagneticFEMPhysics (solver_fem.py)
+    grids=(TENSOR_MESH, TRIANGLE_MESH),   # triangles: MagneticFEMPhysics (solver_fem.py)
     mesh_method=_mesh_method,
 )
 

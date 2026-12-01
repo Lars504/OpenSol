@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import EPS0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_centre
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 
@@ -75,7 +75,7 @@ def _cavity_spec(title, cells, points, monitors):
                                       + [FeatureSpec(name, 'resonance_monitor', list(selection), dict(monitor_params))
                                          for name, selection in monitors.items()])],
         mesh=MeshSpec(mode='uniform', dx=_CAVITY_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _CAVITY_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _CAVITY_DURATION}))
 
 
 def _nodal_specs():
@@ -102,7 +102,7 @@ def disk_resonator_spec():
             FeatureSpec(_RESONANCE_FEATURE, 'resonance_monitor', ['probe_point'],
                         {'component': 'ez', 'wavelength_min': 1.45e-6, 'wavelength_max': 1.65e-6})])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type='time_dependent', settings={'duration': 2e-12}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 2e-12}))
 
 
 # ---- checks ----

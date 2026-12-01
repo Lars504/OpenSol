@@ -11,10 +11,18 @@ Root rules: structure_conventions.md "Solver roles".
   wrapper.
 - Shared helpers, never a local copy (grep these modules first): cudss_factor (CSR canonicalisation `canonical_csr` /
   `csr_rows`, the GMRES-IR loop `gmres_refine` on any array module, the probed-factor base `ProbedFactor` of cuDSS and
-  host_direct), sparse_direct (`ExactSolveRecord`, `require_backend_operator`, `recycled_gmres`, `cudss_precision`),
-  pcg (`DeviceCsrProduct`, the capturable gpu CSR product; the CPU CG numbers of definition_helpers' warning),
-  device_matrices (`device_matrix`: the device copy of a host matrix that products read beside a factor; estimators
-  `device_matrix_bytes`, `device_product_bytes`).
+  host_direct; `reusable(previous, cls, n, real, precision, **request)`, the one "refactorise `previous=` or release
+  it" test of every factorize path, `release_factor`, `is_cudss_factor` beside `host_direct.is_host_direct_factor`),
+  sparse_direct (`require_backend_operator`, `recycled_gmres`, `cudss_precision`), diffusion_direct
+  (`ExactSolveRecord`), pcg (`DeviceCsrProduct`, the capturable gpu CSR product; the CPU CG numbers of
+  definition_helpers' warning), device_matrices (`device_matrix`: the device copy of a host matrix that products read
+  beside a factor; estimators `device_matrix_bytes`, `device_product_bytes`).
+- Profile hash: `core.time_profile` hashes sparse_direct.py, cudss_factor.py and host_direct.py (its cuDSS / PARDISO
+  curves run them; any edit
+  outdates every stored profile, core sub file "Run-time estimate"), so only runtime code lives there: size, memory,
+  fill and time rules go to `direct_estimates` (size limits, cusolver_qr workspace, DevicePencil and cuDSS pool /
+  factor bytes, FactorFill, box_dissection_entries, the sparse_direct time recipe), DiffusionDirectSolver /
+  ExactSolveRecord to `diffusion_direct`.
 - Real stays real on the device: a cupyx CSR of a real matrix times a complex cupy operand casts the MATRIX to
   complex128 on every product (cusparse `_cast_common_type`), so a stored float64 copy silently costs a complex copy
   per call. Real matrices meeting complex vectors go through `device_matrix` (float64 view of the operand), never a
@@ -34,7 +42,9 @@ Root rules: structure_conventions.md "Solver roles".
 - Automatic = `SolverRole.automatic(backend, grid, study)` (all required; study None = without study_defaults). The
   grid is `schema.solver_grid(spec, physics_spec)`, also required by `solver_misfit`, so no caller judges a 1D line or
   an FEM mesh as 'tensor'. 'line' (1D) and 'tensor_3d' are tensor meshes a declared 'tensor' fits (test
-  `roles.TENSOR_GRID_KINDS`, never == 'tensor'); 'tensor_3d' exists only so grid_defaults can differ from 2D.
+  `roles.TENSOR_GRID_KINDS`, never == TENSOR_MESH); 'tensor_3d' exists only so grid_defaults can differ from 2D.
+  `solvers.roles` imports no package module (contract solver_roles_pure), so its GRID_KINDS / TENSOR_GRID_KINDS spell
+  the mesh kinds out: they must equal `core.constants.TENSOR_MESH / TRIANGLE_MESH / TETRAHEDRON_MESH`.
   grid_defaults win over backend_defaults, so a backend default (the solids' gpu pcg 'mixed') holds on tensor meshes
   only. Role data and the measurements behind each choice sit at the roles (shared ones in model.definition_helpers,
   solid_mechanics' own in physics.mechanics.definition), not here.
@@ -44,7 +54,7 @@ Root rules: structure_conventions.md "Solver roles".
   creation (a later solver_defaults change does not reach them); JSON nodes without one follow it.
 - Study defaults (`SolverRole.study_defaults`, e.g. a kept sparse_direct factor in 2D diffusion / solid transients):
   `meshing.fitted_memory_estimate` resolves them without the study when the factor does not fit (`plain_roles`). The
-  builder (`_fitted_estimate`), api.check and the GUI document fit once and hand the same plain_roles to
+  builder, api.check and the GUI document fit once (`model.estimates.estimate_model`) and hand the same plain_roles to
   `resolved_solvers`, `estimate_memory`, `validate` and `estimate_time`: all but validate default to frozenset() and
   would silently resolve the study default. A self-test counting CG iterations in a 2D transient pins a pcg node.
 - Runtimes take `backend=` from `SolverRequest.backend` and work on that backend's arrays only
@@ -53,7 +63,7 @@ Root rules: structure_conventions.md "Solver roles".
 - A back end not every physics can hold goes into `SolverType.opt_in_settings` (offered where a role's
   `setting_choices` list it), a role of a shared type into `opt_in_roles` (offered where the physics' role lists the
   type in `opt_in_types`), so neither reaches other physics by default.
-- Size rules: `sparse_direct.diffusion_size_issue` / `vector_3d_size_issue` at validation (the diffusion and 2D solid
+- Size rules: `direct_estimates.diffusion_size_issue` / `vector_3d_size_issue` at validation (the diffusion and 2D solid
   linear roles through `definition_helpers.cg_solver_issues`, counting `SolverRole.direct_components` per cell / node);
   DiffusionDirectSolver refuses above the limit and the fit guard then resolves a study default without the study.
 - Estimators and physics validate callbacks read the resolution through the definition_helpers readers
@@ -172,6 +182,29 @@ PARDISO: section "host_direct". Rules across files:
 - A host SuperLU factor made on an ordering (`factorize_host(ordering=)`, the runtime's SuperLUOrdering reuse) factors
   A[p][:, p], one made with `factorize_host(row_scale=)` E = R A R: solve through `Factorization._lu_solve` /
   solve_host (both maps applied there), never `_host_lu.solve`.
+- SuperLU threads: `_host_superlu` (and `superlu_counting_inertia`) factor inside
+  `host_direct.limited_blas_threads(SUPERLU_BLAS_THREADS)`. Measured 2026-12-01 on the Brillouin operators (1.3e5 -
+  4.1e5 complex unknowns, idle 24-thread machine, MKL default 16 threads): 1 thread 3.0 - 3.3x faster, same factor.
+  Solves go through `superlu_solve` (`Factorization._lu_solve` does), which holds the limit per call from
+  SUPERLU_SOLVE_BLAS_MIN_ENTRIES L + U entries (1.1 - 1.4x; below, the ~5 us enter costs more than it gains). The time
+  profile's SuperLU curves call `_host_superlu` / `superlu_solve`, so they measure the same setting. A host ARPACK
+  loop on <= 3e4 unknowns is held at 1 thread as a whole (arpack_shift_invert E6, 1.2 - 3x); above, threads help
+  its orthogonalisation, so only the solves are held. On the same operators MKL
+  PARDISO (default threads) refactorised on a kept analysis 7 - 60x faster than the 1-thread SuperLU kept-order
+  refactor (its LDL^T stores 2 - 5x fewer entries; the unsymmetric 2D Ez FDFD LU about as many), MUMPS (mumps-seq)
+  1.2 - 8x (its refactor barely beats a fresh analysis). Hence 'auto' -> PARDISO below.
+- 'auto' -> PARDISO (cpu backend, pydiso installed): a SparseDirectSolver 'auto' runtime is undecided (`back_end`
+  answers 'scipy_splu' without keeping it) until `hint_unknowns(n)` (called by check_size, factorize, factorize_host,
+  pencil, factorize_values, DiffusionDirectSolver, host_fdfd `_factorize_operator`, system_fem) decides once:
+  'pardiso' from AUTO_PARDISO_MIN_UNKNOWNS (1e5), else SuperLU; the PARDISO runtime has `fallback_back_end` and a
+  HOST_DIRECT_REFUSALS refusal falls back like B1b (`fallen_from` 'pardiso'). A caller that branches on back_end before
+  factorising must hint first, or it gets the SuperLU branch. Measured 2026-12-01 (crossover script, 24 examples + the
+  Brillouin operators, each run's own factor / solve counts): SuperLU 2 - 7x faster below 1e4, even at 1e4 - 5e4,
+  PARDISO 2 - 30x from 1.2e5 when factor-dominated; ARPACK / modes (400 - 2400 solves per factor) SuperLU 0.6 - 0.94x
+  even at 1.6e5, so arpack_shift_invert 'auto' stays superlu. Residuals equal. Size and memory rules keep SuperLU's
+  for 'auto' (conservative); the time recipe prices it as PARDISO (Time recipe below). PARDISO runs on at most `host_direct.PARDISO_MAX_THREADS` (8) unless
+  MKL_NUM_THREADS / MKL_DOMAIN_NUM_THREADS is set: 8 = 16 idle, 1.5 - 4x faster than 16 with 12 busy processes at
+  1e4 - 5e4. Unmeasured: real SPD diffusion (heat / potential / FEM statics: PARDISO Cholesky) and 3D / BOR eigen.
 - SuperLU and row_scale: the runtime's SuperLU routes (`factorize_host`, the host branch of `factorize_pencil` after a
   fall_back) ignore row_scale unless the caller passes `scale_superlu=True`, which only operators whose rows carry
   different units do (the mechanics mixed u-p saddle point, `HarmonicSystem._factorize`): SuperLU's symmetric mode
@@ -189,16 +222,19 @@ PARDISO: section "host_direct". Rules across files:
 - cuDSS opt-in: a role lists cudss / cudss_mixed in `setting_choices['back_end']` only when every consumer on its
   grids holds a CudssFactorization (no transposed LU solve, not recyclable, no SuperLU inertia); the 'shifted' roles
   do not. Estimators book the factor as an external item (`linear_solver_cudss(solvers)`,
-  `cudss_factor.factor_device_bytes`); the host size rules skip it (`size_issue` None, `cg_solver_issues`).
+  `direct_estimates.factor_device_bytes`); the host size rules skip it (`size_issue` None, `cg_solver_issues`).
 - 'auto' -> cuDSS (B1b) only through `SolverRole.auto_back_ends` (grep `auto_back_ends=` for the roles), resolved by
   `schema.auto_back_end_values` (gpu with nvmath; values carry AUTO_BACK_END_KEY); role-less `expected_back_end` /
   `resolve_back_end` map 'auto' to SuperLU. The runtime then has `fallback_back_end='scipy_splu'`: a cuDSS refusal
   (CUDSS_REFUSALS) within SPLU_LIMIT_UNKNOWNS switches it to SuperLU for good (`fall_back`, RuntimeWarning, counter
   auto_fallbacks) and the entry point redoes the factorisation there; an explicit cuDSS node raises. Self-tests that
   need a SuperLU reference pin a scipy_splu node.
-- Host direct back ends: opt-in only, never 'auto'; on both backends (a cupyx operator is pulled to the host once,
-  solutions return as cupy); refusals raise, no fallback. `fall_back`, `device_pencil` and `factorize_device_csr` are
-  cuDSS only: ask `pencil` (a HostPencil on MUMPS / PARDISO).
+- Host direct back ends: opt-in, except 'auto' -> PARDISO above; on both backends (a cupyx operator is pulled to the
+  host once, solutions return as cupy); refusals of a chosen node raise, no fallback. `device_pencil` and
+  `factorize_device_csr` are cuDSS only: ask `pencil` (a HostPencil on MUMPS / PARDISO; after a PARDISO fall_back
+  `factorize_pencil` takes the held HostPencil to host SuperLU).
+- `previous=`: every factorize path decides by `cudss_factor.reusable` (valid, same class / library, size and request,
+  `can_refactorize`) and releases any other previous with a release() (also after a fall_back to SuperLU).
 - Entry points on fixed patterns: a DiffusionSystem CSR -> DiffusionDirectSolver (cuDSS: `factorize_device_csr`);
   FEM Newton tangents -> `factorize_host_operator(symmetric_known=, defer_check=)` / `factorize_device_values`;
   unsymmetric Newton Jacobians -> `factorize_values`; frequency sweeps of a pencil -> `pencil` + `factorize_pencil`
@@ -209,10 +245,18 @@ PARDISO: section "host_direct". Rules across files:
   HarmonicSystem; a HostPencil's copied terms as a host item). Per-frequency terms that are not polynomial in omega
   (port DtN blocks, the mechanics viscoelastic groups) go through `factorize_pencil(extra=)` at slots mapped once
   (`pencil.slots`; lower entries only on a lower-stored pencil), never as extra pencil terms.
+- Several right-hand sides on one factor: `solve_host_block(B)` ((n, k) numpy in and out) on every host-solvable
+  factor (Factorization: one SuperLU pass; HostDirectFactorization: one MUMPS NRHS / PARDISO nrhs call for an
+  unrefined double factor without a pending check, else per column; CudssFactorization: a double factor without a
+  pending check runs SOLVE phases on dense (n, k) descriptors of its own over the plan's data object (no second plan
+  or factor; refactorisations serve it; chunks of BLOCK_SOLVE_COLUMNS; the process's first batch is checked against a
+  single solve, a mismatch or cuDSS error turns batching off with a RuntimeWarning), else per column). Per-vector rules
+  (probes, deferred checks, mixed refinement) stay per column; a library returning another shape raises. Users: em3d
+  fem_driven3d (all columns of a frequency; its estimate books the device block in CUDSS_SOLVE_PHASE).
 - `DiffusionDirectSolver.release_factor()` before another large factorisation, or `detach_factor()` (the caller owns
   the factor: released, or passed as previous= to a factorisation of the same kind); `positive_definite = False`
-  first makes factorize_host_operator ask for the LDL^T of a shifted pencil instead of the SPD kind (mechanics stress
-  stiffening).
+  first makes every factorize path (host, device CSR, device values: `SparseDirectSolver.factorize_values(symmetric=,
+  positive_definite=)`) ask for the LDL^T of a shifted pencil instead of the SPD kind (mechanics stress stiffening).
 - defer_check (default True in factorize_pencil / factorize_values, False elsewhere): a refresh skips its probe and
   its first solve is the check, so the caller catches CudssAccuracyError (HostDirectAccuracyError) at the solve and,
   when `fall_back(error, n)` is True, drops the factor and factorises again; a first plan is always probed;
@@ -228,8 +272,11 @@ PARDISO: section "host_direct". Rules across files:
   `tools_profilers/time_profilers/cudss_phase_profile.py` shows a gain.
 - Time recipe: a caller sets `SolverWork.factor_scale` / `solve_scale` to its own fill over the profile curve (never
   the SuperLU fill unless nothing better is known), `device_values` for device refreshes, `ordering_kept` for a plan
-  on a kept ordering. Stored profiles hash sparse_direct.py and cudss_factor.py (`core.time_profile._TIMED_SOURCES`):
-  an edit there outdates them.
+  on a kept ordering. Stored profiles hash sparse_direct.py, cudss_factor.py and host_direct.py
+  (`core.time_profile._TIMED_SOURCES`): an edit there outdates them; the recipe itself lives in `direct_estimates`
+  (section "Layout and imports"). Double PARDISO (an explicit node, or 'auto' that `expected_back_end(...,
+  n_unknowns=work.unknowns)` resolves to it) prices on the profile's pardiso curves, one analysis per role's
+  factorisations (HostLU.analysis_share); MUMPS and the *_mixed host back ends still as SuperLU x HOST_DIRECT_*.
 - Self-tests: `selftests.py` (synthetic operators vs scipy; cuDSS cases gpu only, host direct cases skipped without
   the wrappers). `cudss_factor.gmres_refine` is checked on the GPU by solver_arpack_cudss, solver_sparse_direct_cudss
   and fem_harmonic_cudss_device_pencil, on the host by solver_host_direct_cpu_gpu.
@@ -276,9 +323,14 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
 - 'auto' -> cuDSS only where a role sets `eigen_role(auto_factorizations=)` (grep it): a CudssFactorization has no
   transposed LU solve, no recycling and no inertia of an LU / complex factor, so only roles whose consumers all cope
   get it; the rest stay superlu (unchecked). A runtime resolved from 'auto' falls back to SuperLU for good on
-  CUDSS_REFUSALS (`_fall_back`), unless the caller's `fallback_refusal` hook gives a reason (em_fdfd_3d tetrahedra:
-  SuperLU would take minutes at that fill), which then raises with the remedy.
-- cuDSS memory items (this role and sparse_direct): only through the cudss_factor helpers: per plan
+  CUDSS_REFUSALS (`SparseDirectSolver.fall_back`), unless the caller's `fallback_refusal` hook gives a reason
+  (em_fdfd_3d tetrahedra: SuperLU would take minutes at that fill), which then raises with the remedy.
+- Every factorisation goes through the runtime's private SparseDirectSolver (`_runtime`: factorize_host with the
+  `ordering=` / per-call `back_end=` of factorization_for, factorize_pencil for the ShiftPencil's DevicePencil), which
+  counts it; `work_counters` remaps its keys to the eigen_* ones (`_EIGEN_*_COUNTERS`) and adds only what the runtime
+  cannot see (the counting SuperLUs of inertia, the shift combination seconds): a new SparseDirectSolver counter the
+  eigen record needs joins that table, never a second count here.
+- cuDSS memory items (this role and sparse_direct): only through the direct_estimates helpers: per plan
   `operator_copy_bytes` + `solve_buffer_bytes` (kept), `solve_peak_bytes` as a transient (CUDSS_SOLVE_PHASE, or inside
   the phase of an own factor), refreshing callers `index_map_bytes` (run item) + `refresh_peak_bytes` (transient), the
   factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever the mesh gives one). A mixed
@@ -291,7 +343,7 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
 Layout, iteration, mixed phases, stall rules, the dense path and the callback contract: block_eigen.py header,
 `lowest`, `block_bytes`, `time_estimate`.
 - Opt-in only: SolverType `opt_in_roles=('eigen',)`, offered by `definition_helpers.eigen_role(block_eigen=True)`
-  (operator 'spd', precisions double / mixed); grids ('tensor',), so a triangle / tetrahedra physics misfits it. A new
+  (operator 'spd', precisions double / mixed); grids (TENSOR_MESH,), so a triangle / tetrahedra physics misfits it. A new
   consumer (today: grep `block_eigen=True`): such a role, a dispatch on `isinstance(eigen_solver, BlockEigenSolver)`
   where it calls the eigen runtime (`ElasticSystem3D.lowest_modes`), block callbacks of one launch each, exactly the
   eigenpairs it keeps (no EXTRA_EIGENVALUES margin), validation of what LOBPCG cannot do (interior targets, bands, zero
@@ -301,6 +353,52 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
   unconverged pairs (returned with a warning), FEM pencils (tetrahedra / triangles: SA-AMG of K + tau M), Maxwell
   (gradient-space projection + auxiliary-space preconditioner); the time recipe never prices a private multigrid build
   (`work.setup_ops` is only a flag).
+
+## reduced_basis (`ResidualReducedBasis`; frequency_domain sweep_method 'reduced')
+- Not a solver role: a physics holds it beside its 'linear' role for one sweep (FDFD `start_reduced_wavelengths` ..
+  `finish_reduced_wavelengths`, solver_hooks.ReducedWavelengthSolver) and calls `try_reduced(operator, rhs)` before
+  every driven factorisation, `add(solution)` after an exact solve. It needs only the assembled operator and rhs per
+  point (no affine split in omega), so every operator term stays exact; the accepted residual is the true one (one
+  sync per point). The rows the physics pins (identity rows, rhs 0) are 0 in every basis vector, so reduced solutions
+  keep them. A reduced solve leaves no factor behind: code reading the driven factor afterwards (the FDFD adjoint)
+  factorises on demand.
+- Unlike `fem.reduced_harmonic` (moment matching on an affine K / C / M split, sketched residual) it trains on the sweep
+  itself in study order; a full basis restarts. A new user keeps the sweep order (mode ports track modes by overlap
+  with the previous solve).
+- Several right-hand sides per point (em3d tetrahedral driven solve): `try_reduced_block` / `add_block`; a point is
+  reduced only when every column passes, a restart never splits a point's columns, and rom_max_basis below the
+  columns per point raises. Where each sweep runs is `PhysicsType.wavelength_sweep_grids` (study validate).
+
+## nedelec_krylov (`NedelecKrylovSolver`; opt-in 'linear' of em_fdfd_3d on tetrahedra, frequency_domain)
+- Method and why GMRES, not COCG / COCR: module header. The physics owns the hierarchy: fem3d builds
+  `fem.dofs3d.nedelec_degree_prolongation` once and hands the free-dof slice (an edge is free with both its slots) to
+  `prepare(operator, row_scale, prolongation, symmetric, potential)` per frequency, potential = the free rows of
+  `fem.dofs3d.nedelec_gradient_matrix` (exact P2 gradients: the hybrid smoother's space, zero border rows; without it
+  point Jacobi stalls on the degree-2 gradient bubbles, module header) and shift_operator = k0^2 M (free rows, zero
+  border block) of the optional shifted-Laplace V-cycle (A + j shift k0^2 M; GMRES stays on A; default shift 0); the
+  runtime never sees a mesh (contract: runtimes import only solvers and core). The returned KrylovSolve is a factor
+  stand-in (solve_host / solve_host_block, host_bytes = the coarse factor's), so fem_driven3d and the reduced sweep
+  need no branch; fem3d branches once in its factorize closure (Bloch refused: the P^H A P numbering has no edge
+  structure; linear elements refused). Identity columns of the prolongation keep unknowns exact on the coarse level:
+  the r border unknowns of a bordered operator (low-rank port terms: n_free + r rows) and every degree-2 dof of a PML
+  shell that no window element reaches (the degree-1 columns are then only the window elements' edges). Why the shell:
+  at degree 1 only, the V-cycle barely reduced the shell rows and GMRES did not reach 1e-10 in 500 iterations on a PML
+  box, with or without a complex shift (module header, measured); a prolongation must keep full column rank (the coarse
+  factor raises on a zero diagonal, a dependent column makes it singular).
+- The coarse factor is a private SparseDirectSolver of coarse_back_end ('auto': cudss on the gpu with nvmath, else
+  scipy_splu, with the B1b SuperLU fallback); cuDSS / host direct factors are kept and refactorised in place (one
+  pattern per mesh: P^T A P of a fixed-pattern A). release() frees it (FEMPhysics3D.release).
+- Non-convergence raises ValueError naming the column, residual and iterations: never return a partial solution.
+  Iterations per column reach DrivenSolve3D.info['iterations'] and the study's solve summary line.
+- Estimates: memory items (coarse factor at `coarse_unknowns`: window edges plus the PML shell's degree-2 dofs, split
+  by definition_fdfd3d `pml_shell_fraction` of the mesh estimate; Krylov basis, device copies) come from
+  `nedelec_krylov.memory_items` inside the em3d driven estimate (the SolverType memory_estimate is empty, as every
+  solver whose size the physics knows); the size rule at validation counts the coarse factor
+  (definition_fdfd3d `_krylov_issues`, `coarse_yee_unknowns`); time recipe ITERATIONS_GUESS / COARSE_YEE_FRACTION
+  (no shell share: the time recipe sees no mesh): uncalibrated, compare the summary's iterations.
+- Open: block / Gauss-Seidel smoothers, device-resident coarse solves (one host round trip per V-cycle on the gpu), a
+  Hiptmair-Xu auxiliary-space level for low-frequency / quasi-static models (not built), recycled Krylov subspaces
+  across columns / frequencies.
 
 ## Tried and dropped
 Three opt-in solvers, profiled on 2026-11-17 and dropped. Code: tag `archive/four-new-solvers`; the latest version
@@ -334,7 +432,9 @@ types and ordering: its adapter section (`_MumpsFactor`, `_PardisoFactor`). Rule
   `cudss_orderings_kept`; off for scripts and selftest checks), so a case never adopts another case's analysis.
 - `quiet_openblas` covers only a factor's own calls and loops wrapped in it; BLAS work of a physics between two PARDISO
   calls stays outside it (OPENBLAS_NUM_THREADS=1, INSTALL.md). `limited_blas_threads` (every BLAS pool) is
-  arpack_shift_invert's host_blas_limit; both are process-wide while held: vector-sized BLAS work only.
+  arpack_shift_invert's host_blas_limit (skipped for a MUMPS / PARDISO factorization) and SuperLU's (sparse_direct);
+  both are process-wide while held: vector-sized BLAS work only, never around PARDISO / MUMPS or dense BLAS-3 work
+  (those scale with threads).
 - Measured (2D FDFD, 160 000 unknowns, 4 threads, ~185 ms per PARDISO refactorisation): numeric factorisation ~50 %,
   equilibration + asymmetry check ~30 % (single-threaded; `symmetric_known` skips the check), pydiso's triu ~6 %, probe
   ~12 %. *_mixed halves the factor memory but costs time in 2D (a full-accuracy solve = 3 library solves + GMRES, the

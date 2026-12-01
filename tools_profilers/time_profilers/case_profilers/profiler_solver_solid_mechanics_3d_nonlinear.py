@@ -61,7 +61,7 @@ SYSTEM = 'open_sol.physics.mechanics.system_fem3d:ElasticFEMSystem3D'
 ASSEMBLER = 'open_sol.fem.elasticity3d:TangentAssembler3D'
 PARTS = STUDY_PARTS + SOLVER_ROLE_PARTS + tuple((f'{PHYSICS}.{method}', f'physics: {method}') for method in (
     'prepare', 'finalize', 'step', '_static_solve', '_assemble', 'initial_stress_imbalance', '_nonlinear_state',
-    '_tangent_assembler_3d', '_fixed_stress', '_external_load', '_total_load', '_initial_stress', 'warm_start_fields',
+    '_newton_assembler', '_fixed_stress', '_external_load', '_total_load', '_initial_stress', 'warm_start_fields',
     'seed_warm_start', 'reset_records', 'set_held_values', '_ensure_outputs', '_write_primary_outputs',
     '_write_outputs', '_write_mechanical_outputs', '_write_energy_outputs', '_point_values', '_record_probes',
     'reaction', 'state',

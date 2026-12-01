@@ -7,6 +7,7 @@ import tempfile
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH
 from .schema import SelfTestCase
 from .spec import DerivedValueSpec, MeshSpec
 
@@ -60,7 +61,7 @@ def _round_trip_problems(heat, currents, field_meshes):
     edges = {field.mesh: _uniform_edges(field.extent, field.values.shape) for field in (heat, currents)}
     record = FieldRecord(heat.physics, heat.component, heat.values, *edges[heat.mesh], heat.info, heat.time,
                          heat.time_label, mesh=heat.mesh)
-    meshes = {name: {'kind': 'tensor', 'x_edges': x_edges, 'y_edges': y_edges}
+    meshes = {name: {'kind': TENSOR_MESH, 'x_edges': x_edges, 'y_edges': y_edges}
               for name, (x_edges, y_edges) in edges.items()}
     data = ResultsData(summary={'status': 'completed', 'field_meshes': dict(field_meshes)},
                        fields={record.key: record}, snapshots=[Snapshot(time=0.0, fields={'heat.T': heat})],
@@ -77,7 +78,7 @@ def _round_trip_problems(heat, currents, field_meshes):
     if loaded.summary.get('field_meshes') != dict(field_meshes):
         problems.append('summary field_meshes did not round-trip')
     if sorted(loaded.meshes) != sorted(meshes) or not all(
-            loaded.meshes[name]['kind'] == 'tensor'
+            loaded.meshes[name]['kind'] == TENSOR_MESH
             and all(np.array_equal(loaded.meshes[name][axis], meshes[name][axis]) for axis in ('x_edges', 'y_edges'))
             for name in meshes):
         problems.append('meshes.npz did not round-trip')

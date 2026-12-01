@@ -8,7 +8,8 @@ from ...core.backend import array_module_of, to_host
 from ...solvers.host_direct import quiet_openblas
 from ...solvers.multigrid import MultigridPreconditioner
 from ...solvers.pcg import PCGSolver
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, DiffusionDirectSolver, SparseDirectSolver
+from ...solvers.diffusion_direct import DiffusionDirectSolver
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 
 # largest exp(max - min) of the change of ln c since the kept build: CG on the new operator with the kept
 # preconditioner is at most sqrt(spread) slower (the face conductances are harmonic means of the cells' c, so their

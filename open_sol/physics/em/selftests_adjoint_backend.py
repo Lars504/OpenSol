@@ -7,10 +7,10 @@ import math
 import numpy as np
 
 from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import worst_item
+from ...model.selftest_helpers import require_roles_on, worst_item
 from .selftests_adjoint import (_GRADIENT_VALUE, _OBJECTIVES, _PHYSICS_NAME, _XY_GRADIENT_VALUE, _adjoint_specs,
                                 _gradient_run, _objective_value, _xy_adjoint_specs)
-from .selftests_fdfd_backend import _difference, _role_backends, _run_name
+from .selftests_fdfd_backend import _difference, _run_name
 from .selftests_optimization import _DESIGN_FEATURE, _gap_spec
 
 _BACKENDS = ('cpu', 'gpu')
@@ -77,10 +77,7 @@ def _check_backends(results_by_name):
     in tolerance units. Raises unless every cpu role solver ran on the cpu."""
     cpu_names = [name for name in results_by_name if name.endswith('__cpu')]
     for name in cpu_names:
-        backends = _role_backends(results_by_name[name])
-        if not backends or any(backend != 'cpu' for backend in backends.values()):
-            raise ValueError(f"run '{name}': expected every role solver of '{_PHYSICS_NAME}' on the cpu backend, "
-                             f"summary 'solvers' records {backends!r}")
+        require_roles_on(results_by_name[name], 'cpu', f"run '{name}'", _PHYSICS_NAME)
     cpu_history, unit = _history(results_by_name[_run_name('optimization', _OPTIMIZATION_RUN, 'cpu')])
     gain = float(cpu_history[-1] / cpu_history[0]) if cpu_history[0] > 0.0 else math.nan
     normalized = {'cpu optimisation gain': 0.0 if gain >= _OPTIMIZATION_MIN_GAIN else math.nan,

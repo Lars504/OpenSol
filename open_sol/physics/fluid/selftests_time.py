@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_centre
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -63,7 +63,7 @@ def _transient_model(title, size, features, probe_xy, duration):
         physics=[PhysicsSpec(_FLUID, FLUID_TYPE_NAME, settings={'time_mode': 'transient'}, features=[
             *features, FeatureSpec('probe', 'flow_probe', ['probe_point'], {'component': 'u_x'})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': duration}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
 
 
 def _taylor_green_specs():

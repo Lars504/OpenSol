@@ -7,6 +7,7 @@ import numpy as np
 
 from ...core.constants import C0
 from ...model.schema import SelfTestCase
+from ...model.selftest_helpers import max_relative_error
 
 _WAVELENGTH = 1.55e-6                             # m, vacuum
 _CLADDING_INDEX = 1.444
@@ -141,8 +142,7 @@ def _check_te_slab(results_by_name):
     for number, (mode, reference) in enumerate(zip(te_modes, references)):
         errors[f'n_eff_te{number}'] = abs(mode.n_eff - reference.n_eff)
         profile = mode.ex[0, 1:-1] * math.sqrt(_SLAB_PERIOD)   # 1 W over the period vs 1 W/m
-        profile_errors[f'te{number}'] = (float(np.max(np.abs(profile - reference.profile)))
-                                         / float(np.max(np.abs(reference.profile))))
+        profile_errors[f'te{number}'] = max_relative_error(profile, reference.profile)
         if 1.0 - mode.te_fraction > _POLARIZATION_PURITY:
             violations.append(f'TE{number}: te_fraction {mode.te_fraction!r} differs from 1')
     if len(te_modes) == 2:

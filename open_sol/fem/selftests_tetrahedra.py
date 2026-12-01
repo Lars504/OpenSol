@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ..model.schema import SelfTestCase
-from ..model.selftest_helpers import SubChecks
+from ..model.selftest_helpers import SubChecks, max_relative_error
 from .selftests_harmonic import _graded
 
 _LENGTH = 1e-6                     # box side [m]
@@ -98,8 +98,7 @@ def _check_core(_):
     along = mesh.points[mesh.edges[:, 1]] - mesh.points[mesh.edges[:, 0]]   # Whitney dof: int E . t = E . (x_hi - x_lo)
     values, curls = evaluate_nedelec_3d(dofs, along @ constant, elements, reference)
     found = elements >= 0
-    add('constant_field_reproduced', float(np.abs(values[found] - constant).max()) / float(np.abs(constant).max()),
-        _REPRODUCTION_RTOL)
+    add('constant_field_reproduced', max_relative_error(values[found], constant), _REPRODUCTION_RTOL)
     add('constant_field_curl_free', float(np.abs(curls[found]).max()) * _LENGTH / float(np.abs(constant).max()),
         _REPRODUCTION_RTOL)
     return checks.result(**details)
@@ -131,7 +130,7 @@ def _sparse_relative(matrix, reference) -> float:
     """max |matrix - reference| / max |reference| of two CSRs with the same stored pattern (inf when it differs)."""
     if not (np.array_equal(matrix.indptr, reference.indptr) and np.array_equal(matrix.indices, reference.indices)):
         return math.inf
-    return float(np.abs(matrix.data - reference.data).max()) / max(float(np.abs(reference.data).max()), 1e-300)
+    return max_relative_error(matrix.data, reference.data)
 
 
 def _check_lagrange(_):
@@ -148,9 +147,6 @@ def _check_lagrange(_):
 
     checks = SubChecks()
     add = checks.add_bound
-
-    def relative(values, reference):
-        return float(np.abs(values - reference).max()) / max(float(np.abs(reference).max()), 1e-300)
 
     x_edges, y_edges, z_edges = (_graded(4, _LENGTH) * scale for scale in (1.0, 0.8, 1.2))
     mesh = structured_box_mesh(x_edges, y_edges, z_edges)
@@ -171,8 +167,8 @@ def _check_lagrange(_):
         stiffness = assemble_lagrange_stiffness_3d(dofs, tensor)
         fixed = dofs.face_dofs(boundary)
         system = eliminate_dirichlet(stiffness, assemble_lagrange_load_3d(dofs, source), fixed, exact[fixed])
-        add(f'dirichlet_patch_p{order}', relative(system.expand(spsolve(system.matrix.tocsc(), system.rhs)), exact),
-            _PATCH_RTOL)
+        solution = system.expand(spsolve(system.matrix.tocsc(), system.rhs))
+        add(f'dirichlet_patch_p{order}', max_relative_error(solution, exact), _PATCH_RTOL)
         linear = _linear(dof_points)   # Neumann patch: x_lo held, outward flux n . C g on the other faces
         flux = np.zeros(mesh.n_faces)
         for face, normal in _OUTWARD_NORMALS.items():
@@ -180,8 +176,8 @@ def _check_lagrange(_):
         neumann_faces = np.setdiff1d(boundary, mesh.face_tags['x_lo'])
         held = dofs.face_dofs(mesh.face_tags['x_lo'])
         system = eliminate_dirichlet(stiffness, assemble_face_load_3d(dofs, neumann_faces, flux), held, linear[held])
-        add(f'neumann_patch_p{order}', relative(system.expand(spsolve(system.matrix.tocsc(), system.rhs)), linear),
-            _PATCH_RTOL)
+        solution = system.expand(spsolve(system.matrix.tocsc(), system.rhs))
+        add(f'neumann_patch_p{order}', max_relative_error(solution, linear), _PATCH_RTOL)
         ones = np.ones(dofs.n_dofs)
         add(f'face_mass_area_p{order}', abs(ones @ (assemble_face_mass_3d(dofs, boundary) @ ones) / surface - 1.0),
             _INTEGRAL_RTOL)
@@ -194,17 +190,18 @@ def _check_lagrange(_):
         add(f'element_integrals_p{order}',
             max(abs(integrals['measure'].sum() / volume - 1.0),
                 abs(integrals['value'].sum() / (volume * float(_linear(centre[None, :])[0])) - 1.0),
-                relative(integrals['gradient'].sum(axis=0), _LINEAR_GRADIENT * volume)), _INTEGRAL_RTOL)
-        add(f'centroid_values_p{order}', relative(centroid_values_3d(dofs, linear), _linear(mesh.centroids())),
-            _INTEGRAL_RTOL)
+                max_relative_error(integrals['gradient'].sum(axis=0), _LINEAR_GRADIENT * volume)), _INTEGRAL_RTOL)
+        add(f'centroid_values_p{order}',
+            max_relative_error(centroid_values_3d(dofs, linear), _linear(mesh.centroids())), _INTEGRAL_RTOL)
         values, gradients = evaluate_lagrange_3d(dofs, exact, elements, reference)
         expected_gradient = (points @ (_QUADRATIC_FORM + _QUADRATIC_FORM.T) + _LINEAR_GRADIENT if order == 2
                              else np.broadcast_to(_LINEAR_GRADIENT, points.shape))
-        add(f'point_values_p{order}', max(relative(values, _quadratic(points) if order == 2 else _linear(points)),
-                                          relative(gradients, expected_gradient)), _INTEGRAL_RTOL * 100.0)
+        add(f'point_values_p{order}',
+            max(max_relative_error(values, _quadratic(points) if order == 2 else _linear(points)),
+                max_relative_error(gradients, expected_gradient)), _INTEGRAL_RTOL * 100.0)
         load = assemble_point_load_3d(dofs, elements[:5], reference[:5], np.arange(1.0, 6.0))
-        add(f'point_load_moments_p{order}', max(abs(load.sum() / 15.0 - 1.0),
-                                                relative(load @ dof_points, np.arange(1.0, 6.0) @ points[:5])),
+        add(f'point_load_moments_p{order}',
+            max(abs(load.sum() / 15.0 - 1.0), max_relative_error(load @ dof_points, np.arange(1.0, 6.0) @ points[:5])),
             _INTEGRAL_RTOL)
         # S4 paths: the affine reference form (stiffness above) = point-by-point quadrature of the same tensor, also
         # split over every other element; a kept slot map (repeated assemblies of one element set) = COO -> CSR

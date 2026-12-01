@@ -161,7 +161,7 @@ type's vocabulary and refusals are in its help texts and validation.
   adjoint gradient only when computed for that solve, else `eps_sensitivity` raises on the restored snapshot.
 - Monitor results: dft_fields / far_field carry 'quantity' (plots, GUI read it); flux_spectrum 'unit' FDTD 'a.u.'
   (dt-weighted), FDFD 'W/m'; hz dft_fields with freq_index adds 'hz_intensity' (absent from loaded Results). One
-  shared source waveform (coupling drives not counted) adds cw-equivalents (`results._shared_waveform_spectrum`).
+  shared source waveform (coupling drives not counted) adds cw-equivalents (`results.shared_waveform_spectrum`).
 - DFT spectra are dt-weighted (flux ~1e-40): form products in float64 on the host (float32 flushes to 0) and use
   relative thresholds only. Result maps take `viz.visualization.dft_map_edges`, never `viz.common.edges_from_centers`
   (downsampled maps).
@@ -182,7 +182,8 @@ type's vocabulary and refusals are in its help texts and validation.
   rows asked 6.5 GB); scale stored entries (`_column_scaled`, `_kept_entries`, `_entry_rows`).
 - Slab modes (`slab_modes`, A3; branch, normalisation, overlap and degenerate pairs: its header and docstrings): never
   force Im k_t <= 0 (header); compare asymmetric lines only after `align_phase`; complex lines above
-  `DENSE_COMPLEX_MAX_CELLS` shift-invert near max Re q and can miss modes far above it.
+  `DENSE_COMPLEX_MAX_CELLS` shift-invert near max Re q and can miss modes far above it (an ARPACK failure there is a
+  RuntimeWarning and a dense O(n^3) solve: slab_modes has no solver, so no runtime_warnings list).
 - Mode ports (`mode_ports`; span ends: `PortLine`): PortLine serves FDTD and FDFD ports and never reads
   `physics.engine`. ModeSource is a one-sided TFSF line exact at f0 only: fraction_* report off-f0 leakage as
   reflection / transmission loss (help texts say so); it warns above bandwidth 0.6 (env cos is no Hilbert partner of
@@ -192,7 +193,7 @@ type's vocabulary and refusals are in its help texts and validation.
 
 ## em_fdtd_ez / _hz on triangles / cuDSS: decision (nothing implemented)
 - Decision: tensor Yee only, as em_fdtd_3d (em3d sub file "em_fdtd_3d on tetrahedra / cuDSS"); `grids =
-  ('tensor',)` refuses a 'triangles' mesh. The 2D steppers hide no linear solve worth cuDSS (ports / TFSF are 1D
+  (TENSOR_MESH,)` refuses a 'triangles' mesh. The 2D steppers hide no linear solve worth cuDSS (ports / TFSF are 1D
   tridiagonal lines). 2D DGTD only if a reference case misses its target with the cheaper local fixes (conformal
   PEC / pole weights, subpixel smoothing, graded meshes); 2D FETD rejected (a solve per step): conforming
   frequency-domain answers belong in em_fdfd on triangles.
@@ -230,10 +231,12 @@ type's vocabulary and refusals are in its help texts and validation.
 ## Harmonic FDTD (em_fdtd_* in a frequency_domain study; harmonic_fdtd.py)
 - Flow: `model.study._run_frequency_domain` docstring. `attach_harmonic` before the first step (after it: ValueError) appends a
   `HarmonicAccumulator` (DFTMonitor, complex64, own `dft_sample_interval`) to `monitors`; all sources share one
-  gaussian / ricker waveform (`_shared_pulse`, validation `definition_harmonic_fdtd`).
-- `normalize` divides once by `results._shared_waveform_spectrum` (S over steps 1..n_step), so phasors follow the FDFD
-  convention (phase 0 = DFT / S); changing the accumulator's sample grid breaks that. Feature monitors keep
-  unnormalised spectra. Renderer fields carry `requires_study` (`schema.FREQUENCY_DOMAIN_STUDY`, also the BOR FDTD's);
+  gaussian / ricker waveform (`shared_pulse`, validation `definition_harmonic_fdtd`). The 2D, em3d and BOR accumulators
+  subclass `HarmonicAccumulatorBase` (normalize once, select, omega; 1 / S with its zero guard and the
+  outside-spectrum warning: `inverse_spectrum`), never a copy.
+- `normalize` divides once by `results.shared_waveform_spectrum` (S over steps 1..n_step; BOR: `shared_spectrum` of
+  solvers/fdtd_bor), so phasors follow the FDFD convention (phase 0 = DFT / S); changing the accumulator's sample grid
+  breaks that. Feature monitors keep unnormalised spectra. Renderer fields carry `requires_study` (`schema.FREQUENCY_DOMAIN_STUDY`, also the BOR FDTD's);
   `harmonic_primary` is the default stored field; `absorbed_power_harmonic` takes the continuous chi at the centres
   (hz per component, unlike the FDFD face mean). A calibrated sheet source is exact at f0 only (elsewhere its
   |eta / cos| mismatch).
@@ -252,6 +255,10 @@ type's vocabulary and refusals are in its help texts and validation.
   keeps the FDTD amplitude meanings: phase 0 = FDTD DFT / S(omega)); u at cell centres on the A1 flat index, assembly /
   solve / `solution` complex128; FDTD sin carrier = phase -90, `phase` [deg] 0 = cos. A line current gives E_z =
   +(omega mu0 I / 4) H0^(2)(k r), H_z = +(omega eps0 K_m / 4) H0^(2)(k r) (em_fdfd_line_current_hankel).
+- Reduced wavelength sweeps (`start_reduced_wavelengths`, solvers sub file "reduced_basis"): `_solve` routes the driven
+  solution through `_driven_solution`, so every driven-solve path that should honour the sweep calls `_solve`; the NLFD
+  iterates and `solve_moved_beam` do not (no sweep runs there). `plan_harmonic_frequencies` plans no line-block batch
+  while a reduced sweep runs. Self-test em_fdfd_reduced_sweep.
 - hz face eps (`yee_grid.face_average`, arithmetic with subpixel off): a change of it breaks the EME identity
   self-test eme_vs_fdfd_step_hz (eme sub file).
 - Conformal PEC: `ConformalFDFD` built once on the host, reset by any new PEC region; pec_cells = the staircase
@@ -314,10 +321,12 @@ type's vocabulary and refusals are in its help texts and validation.
   refuses a QR workspace over half the free device memory. A solve cannot be cancelled (Progress before each solve,
   cancel acts between). The study logs `solve_summary()` (not on the ABC) after the first solve. The HarmonicSystem
   keeps A on the device on both back ends (TFSF / mode rhs need it).
-- cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` =
-  `stretched_cell_areas`; a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change
-  keeps the factor as `_cudss_previous` (for its plan; its device memory stays during the next assembly) and
-  refactorises it in place (`previous=`). An adjoint solve on a general LU factorises the transpose
+- cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` = `stretched_cell_areas`;
+  a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change keeps the factor as
+  `_cudss_previous` (for its plan; its device memory stays during the next assembly) and refactorises it in place
+  (`previous=`). Kept factors (fdfd_2d, host_fdfd, fdfd_2d_fem) live in a `solvers/kept_factor.KeptFactor` (keep
+  releases an older one first, take_previous hands it on), never a bare attribute; the cuDSS test is
+  `solvers.cudss_factor.is_cudss_factor`. An adjoint solve on a general LU factorises the transpose
   (`_transposed_solve`): when A^T has A's pattern (5-point Bloch) the driven LU itself is refactorised into it and
   back (one LU on the device, its four slots `_factorization` / `_transposed_factorization` / `_cudss_previous` /
   `_transposed_previous` hold one object: a new driven or transposed factorisation takes the kept one as previous and
@@ -326,8 +335,8 @@ type's vocabulary and refusals are in its help texts and validation.
   'auto' runtime that cuDSS refuses falls back to SuperLU and fdfd_2d / fdfd_2d_fem / fdfd_bor / fdfd_conical free
   `_cudss_previous`. Deferred checks: fdfd_2d driven + transposed factorize and host_fdfd `_factorize_operator` refresh
   with `defer_check=True`, so CudssAccuracyError comes from the solve: fdfd_2d `_solve_linear` and host_fdfd
-  `_checked_solve_host` (BOR / conical driven solves, BOR order sums) catch it, ask `host_fdfd.fell_back_to_superlu`
-  and refactorise on SuperLU. A new refresh path passes defer_check only with that catch; fdfd_2d_fem and every other
+  `_checked_solve_host` (BOR / conical driven solves, BOR order sums) catch it, ask `host_fdfd.fell_back_to_superlu` and
+  refactorise on SuperLU. A new refresh path passes defer_check only with that catch; fdfd_2d_fem and every other
   `factorize_host(previous=)` caller has none, so its refreshes stay probed. BOR's C^T W C - k0^2 M also passes
   `symmetric_by_construction` (canonicalised in place + `symmetric_known`, no asymmetry check), conical (D A) not.
   Self-tests comparing with "SuperLU" (em_fdfd_cudss, selftests_fdfd line_block, em_bor_cudss_driven,
@@ -349,9 +358,12 @@ type's vocabulary and refusals are in its help texts and validation.
   axis = the periodic one) and one kept factor, no GMRES recycling. An adjoint solve runs on the kept factor as
   x = D solve(g / D) when D A is complex symmetric (`_adjoint_symmetrizer`, measured once per system); a rejected solve
   marks the system `_REJECTED` (line_block_fallbacks) and, like a non-symmetric adjoint solve, goes to the private
-  `_reference_solver` (role-less 'auto' = host SuperLU). Wavelength batches (`plan_harmonic_frequencies`, `model.solver_hooks.HarmonicFrequencyPlanner`):
-  each wavelength's own `_assemble` must give the identical operator, guarded by `_material_serial` (bumped by every
-  `_mark_system_dirty` but `omega_only`), so any change of the assembled system must go through `_mark_system_dirty`.
+  `_reference_solver` (role-less 'auto' = host SuperLU). Wavelength batches (`plan_harmonic_frequencies`,
+  `model.solver_hooks.HarmonicFrequencyPlanner`; the plan, its stale / upcoming rules and the batch count are
+  `fdfd_line_block.WavelengthBatchPlan`, shared with em_fdfd_bor and em_modes: a batch another consumer of the shared
+  solver invalidated ends the plan): each wavelength's own `_assemble` must give the identical operator, guarded by
+  `_material_serial` (bumped by every `_mark_system_dirty` but `omega_only`), so any change of the assembled system
+  must go through `_mark_system_dirty`.
   Self-tests em_fdfd_line_block, _line_block_wavelengths, em_fdfd_eigenfrequency_line_block.
 - Bloch k != 0: only the wrap entries change. `lower_wrap_factors` = e^{+j k L} per axis: every
   face-to-centre mean across the wrap takes it (`face_mean_at_centres(wrap_factor=)`; q_abs needs none; NF2FF boxes
@@ -456,13 +468,16 @@ type's vocabulary and refusals are in its help texts and validation.
   dg). physics/nlfd/adjoint.py chains `objective_cotangents` -> `adjoint_source` -> `solve_adjoint` ->
   `permittivity_gradients` -> `sensitivity_density`, so a signature change must reach it. Self-tests
   em_fdfd_adjoint_gradient, em_fdfd_hz_eps_xy_adjoint_gradient.
-- Design regions (`design_density.py`): `DesignMap` (host only) = conic filter -> tanh projection -> eps;
+- Design regions (`core/design_density.py`, shared with the diffusion physics: core sub file): `DesignMap` (host only) = conic filter -> tanh projection -> eps;
   `density_gradient` is its exact transpose (em_fdfd_design_chain_rule). `DesignRegion` writes eps into every
   permittivity array of its physics (hz: xx and yy, so dJ/d eps = the sum) via `MaterialGrid.assign_window`; the caller
   then calls `materials_changed`. Regions of one physics may not share cells; the study refuses regions of different
   physics writing one array on a common cell, and chains the gradient of every physics whose `cell_gradients` names a
   region's array (same-polarisation physics share eps_r). Study: model/study_optimization.py (model sub file);
-  `set_projection_beta` takes effect at the next `set_density`. Template waveguide_bend_optimization.
+  `set_projection_beta` / `set_projection_eta` take effect at the next `set_density`. Robust runs shift eta per
+  scenario and restore the nominal eta (try / finally) before the next evaluation: code reading `map.projection_eta`
+  mid-evaluation sees a scenario value. `eta_gradient` / `eta_sensitivity` = dJ/d eta of the whole region (NaN at
+  beta 0; self-tests optimization_eta_gradient, em_fdfd_robust_gap). Template waveguide_bend_optimization.
 - Conducting sheets (`sheet_conductivity.py`): enter the OPERATOR only (ez diagonal on the line cells, hz hi-face
   weights, after face averaging, before PEC / even-wall zeroing); `cell_eps` / `eps_hi_*_faces` stay bulk (source /
   TFSF calibrations, eigen mass). Port modes and MaterialGrid maps never see a sheet (`_mark_system_dirty(ports=
@@ -594,11 +609,19 @@ type's vocabulary and refusals are in its help texts and validation.
   lower triangle (`device_factor_matvec(symmetric=True)`: an unsymmetric B raises) and a polished solve keeps a
   complex64 Krylov basis (`eigs(single_basis=polish)`): either change of the pencil or the polish rule changes
   `memory_estimates.fem_modes_polished` (memory items and the triangle time recipe) too.
+- The pencil has a spurious beta^2 = 0 eigenspace ([0; psi], one per free Lagrange dof) nearer a real shift than any
+  evanescent mode: `solve_fem_modes` drops it (NULL_SPACE_RTOL). It still fills Arnoldi slots, so evanescent modes need
+  an imaginary n_eff guess; never rank or track the raw ARPACK vectors without that filter.
 - The size and time figures (`estimated_unknowns`, FEM_LU_FILL_FACTOR, FEM_MODE_ASSEMBLY_*) are uncalibrated; the
   triangle em_fdfd_bor / em_fdfd_conical estimates reuse them.
 - bend_radius on triangles (refused) would need nu_t / nu_zz from the mu tensors, s continued into an x PML ring and
   the overlaps' metric.
 - Self-tests: selftests_modes_fem.
+- em3d wave ports (`physics/em3d/fem_ports3d`) solve their port modes with `fem_mode_layout` / `solve_fem_modes` on a
+  `fem.nedelec_faces3d.PortFace` mesh and rebuild H with `_faraday` and the ring stretch: they rely on the physical
+  [E_t; E_z] storage, the fem.dofs Nedelec ids (`global_ids`) of the layout, `layout.ring.stretch`, the walls rule
+  (subset boundary minus pmc / symmetric tagged edges) and the ranking by Re beta^2; a change of any of these changes
+  the port S (em3d_fem_wave_port_* self-tests).
 
 ## Body of revolution (em_fdfd_bor; body_of_revolution, bor_ports, solvers/fdfd_bor, renderer_bor, definition_bor)
 - Formulation (unknowns, axis rules, walls, PML, orders, materials, sources, flux, far field, driven order sum):
@@ -655,7 +678,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - Self-tests: selftests_bor_fem (not yet run; tolerances first estimates).
 
 ## Body-of-revolution FDTD (em_fdtd_bor; fdtd_bor, fdtd_bor_ports, solvers/fdtd_bor, definition_fdtd_bor)
-- Yee only (grids ('tensor',)): the leap-frog has no linear solve; conforming answers belong in em_fdfd_bor on triangles.
+- Yee only (`grids = (TENSOR_MESH,)`): the leap-frog has no linear solve; conforming answers belong in em_fdfd_bor on
+  triangles.
 - Scheme (layouts, phasor convention, time step, CPML, poles, driven order sum, lockstep batch): `fdtd_bor` module
   header; ports: `fdtd_bor_ports` header. It steps the em_fdfd_bor curl (`stretched_assembly(...).curl_parts(m)`), so
   DFT phasors solve em_fdfd_bor at omega_tilde exactly: a change of a sample or injection time, or of the point / axis

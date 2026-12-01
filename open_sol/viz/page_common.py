@@ -1,0 +1,35 @@
+"""Writing the self-contained web pages (mode_player.html, field_viewer.html): `render_page` splices page_common.js (the
+JavaScript both pages share) and the page data into a page template; `write_page` writes the page in one step."""
+import json
+from pathlib import Path
+
+COMMON_FILE = 'page_common.js'
+COMMON_MARKER = '/*__PAGE_COMMON__*/'
+_HERE = Path(__file__).resolve().parent
+
+
+def render_page(template_file, data_marker, data):
+    """The text of the page viz/<template_file> with page_common.js at COMMON_MARKER and data at data_marker (JSON,
+    '</' escaped so it cannot close its script element); each marker must stand in the template exactly once."""
+    template = (_HERE / template_file).read_text(encoding='utf-8')
+    common = (_HERE / COMMON_FILE).read_text(encoding='utf-8')
+    for marker in (COMMON_MARKER, data_marker):
+        if template.count(marker) != 1:
+            raise RuntimeError(f'{template_file} holds {marker} {template.count(marker)} times, not once')
+    if '</script' in common.lower() or data_marker in common:
+        raise RuntimeError(f'{COMMON_FILE} holds a closing script tag or {data_marker}')
+    text = json.dumps(data, separators=(',', ':'), allow_nan=False).replace('</', '<\\/')
+    # the shared code first: the data (titles, labels) may hold any text, the marker too
+    return template.replace(COMMON_MARKER, common, 1).replace(data_marker, text, 1)
+
+
+def write_page(path, text) -> str:
+    """Write a page's text to path (.html added unless it ends in .html / .htm) through a .partial file, so no reader
+    sees half a page; returns the path."""
+    path = Path(path)
+    if path.suffix.lower() not in ('.html', '.htm'):
+        path = path.with_suffix('.html')
+    partial = path.with_name(path.name + '.partial')
+    partial.write_text(text, encoding='utf-8')
+    partial.replace(path)
+    return str(path)

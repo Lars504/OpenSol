@@ -1,5 +1,6 @@
 """HeatRenderer: window-shaped temperature, temperature rise, heat source and heat-flux fields of a HeatPhysics."""
 from ...core.renderer import FieldInfo, PhysicsRenderer
+from ...model.schema import OPTIMIZATION_STUDY
 
 
 class HeatRenderer(PhysicsRenderer):
@@ -12,6 +13,8 @@ class HeatRenderer(PhysicsRenderer):
         'Q': FieldInfo('Q', 'Coupled heat source', unit='W/m^3', cmap='magma'),
         'Q_ext': FieldInfo('Q_ext', 'Applied heat source', unit='W/m^3', cmap='magma'),
         'heat_flux_abs': FieldInfo('heat_flux_abs', 'Conductive heat flux magnitude', unit='W/m^2', cmap='viridis'),
+        'design_density': FieldInfo('design_density', 'Design density', unit='1', cmap='Greys',
+                                    requires_study=OPTIMIZATION_STUDY),
     }
 
     def __init__(self, heat_physics):
@@ -29,6 +32,8 @@ class HeatRenderer(PhysicsRenderer):
             return heat.fields.Q[window]
         if component == 'Q_ext':
             return heat.fields.Q_ext[window]
+        if component == 'design_density':
+            return heat.design_density()
         return heat.heat_flux_magnitude()
 
     def time_label(self):

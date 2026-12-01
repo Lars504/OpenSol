@@ -23,6 +23,7 @@ import math
 import numpy as np
 
 from ...core.backend import to_host
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 
 TABLE_COLUMNS = ('resonance_number', 'frequency', 'q_ted', 'ted_frequency_shift', 'q_other', 'q_total')
 TABLE_UNITS = ('1', 'Hz', '1', '1', '1', '1')
@@ -98,6 +99,7 @@ def _tensor_problem(solver):
     if getattr(solver, 'guided', False) or getattr(solver, 'piezoelectric', False):
         raise ValueError(f'{label}: thermoelastic damping is not available for guided (2.5D) or piezoelectric modes')
     import scipy.sparse
+    from ...fem.assembly import scatter_local
     nx, ny = system.element_shape
     ny_nodes = system.node_shape[1]
     solid = np.array(to_host(solver._solid), dtype=bool)
@@ -133,10 +135,7 @@ def _tensor_problem(solver):
         value = betas[0] * strain_xx + betas[1] * strain_yy + betas[2] * shear
         if axisymmetric:
             value = value + betas[3] * np.einsum('qa,ma->mq', shape, u_x) / radius
-        local = np.einsum('mq,qa->ma', value * weights, shape)
-        result = np.zeros(n_nodes, dtype=local.dtype)
-        np.add.at(result, nodes, local)
-        return result
+        return scatter_local(n_nodes, nodes, np.einsum('mq,qa->ma', value * weights, shape))
 
     k_x = k_xx[i_index, j_index][:, None, None, None]
     k_y = k_yy[i_index, j_index][:, None, None, None]
@@ -231,10 +230,10 @@ def thermal_problem(solver) -> ThermalProblem:
                                                        and not getattr(solver, 'azimuthal_order', 0)):
         raise ValueError('thermoelastic damping is not available for Bloch-periodic modes (the heat problem would need '
                          'the same periodic conditions)')
-    kind = getattr(solver.domain, 'grid_kind', 'tensor')
-    if kind == 'triangles':
+    kind = solver.domain.grid_kind
+    if kind == TRIANGLE_MESH:
         return _triangle_problem(solver)
-    if kind == 'tetrahedra':
+    if kind == TETRAHEDRON_MESH:
         return _tetrahedra_problem(solver)
     if hasattr(system, 'node_shape') and len(system.node_shape) == 2:
         return _tensor_problem(solver)

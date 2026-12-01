@@ -8,9 +8,9 @@ import math
 
 import numpy as np
 
-from ...core.constants import MU0
-from ...model.schema import SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import last_value, scaled_worst_result
+from ...core.constants import MU0, TRIANGLE_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
+from ...model.selftest_helpers import last_value, max_relative_error, scaled_worst_result
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverDefaultsSpec,
                            StudySpec, SweepSpec)
@@ -18,8 +18,9 @@ from .selftests import (_APPLIED_FIELD, _BAND, _COIL_CURRENT, _COIL_RANGES, _COI
                         _IRON_PERMEABILITY, _IRON_SATURATION, _LENGTH, _MAGNETIC, _REMANENCE, _RUN,
                         _SATURATING_CURRENT_DENSITY,
                         _SATURATING_FIELD, _UNIFORM_DOMAIN, _WIDTH, _Y_MIRROR_FACTOR, MAGNETOSTATICS_TYPE_NAME,
-                        _band_rectangle, _curve_field, _curve_flux_density, _derived_value, _energy_value, _iron,
-                        _mirror_y, _nonlinear_iterations, _scalar_value, _table_flux_density, _table_rows)
+                        _band_rectangle, _coil_pair_specs as _tensor_coil_pair_specs, _curve_field,
+                        _curve_flux_density, _derived_value, _energy_value, _iron, _mirror_y, _nonlinear_iterations,
+                        _table_flux_density, _table_rows)
 
 _ELEMENT = 1e-5                    # m, uniform triangle size of the 1 x 0.1 mm layout (as the tensor cells)
 _EXACT = 1e-9                      # relative, float64 results of the polynomial cases (energy, scalars)
@@ -117,8 +118,8 @@ def _fem_model(title, features, materials=(), geometry=(), derived_values=(), ax
         title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
         materials=list(materials),
         physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_TYPE_NAME, settings=settings, features=list(features))],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=element)],
-        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type='stationary'),
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=element)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY),
         derived_values=list(derived_values))
 
 
@@ -160,15 +161,8 @@ def _uniform_field_specs():
 
 
 def _coil_pair_specs():
-    """'run': coils go (+I) and back (-I), 10 turns each, between insulation x faces (P2); derived W, L_go, L_back."""
-    return {_RUN: _fem_model(
-        'Self-test: go / return coil pair on triangles (magnetostatics)',
-        [_mirror_y(),
-         FeatureSpec('go', 'coil', ['go'], {'current': _COIL_CURRENT, 'turns': _COIL_TURNS}),
-         FeatureSpec('back', 'coil', ['back'], {'current': -_COIL_CURRENT, 'turns': _COIL_TURNS})],
-        geometry=[_band_rectangle(name, *span) for name, span in _COIL_RANGES.items()],
-        derived_values=[_energy_value(), _scalar_value('L_go', f'{_MAGNETIC}_go_inductance'),
-                        _scalar_value('L_back', f'{_MAGNETIC}_back_inductance')])}
+    """'run': the coil pair of selftests on triangles (P2)."""
+    return _tensor_coil_pair_specs(_fem_model, 'Self-test: go / return coil pair on triangles (magnetostatics)')
 
 
 def _remanent_slab_specs():
@@ -232,7 +226,7 @@ def iron_c_core_model(title, description, linear=False, triangles=True, sweep=Tr
 
     iron = {'mu_dc': 4000.0} if linear else {'mu_dc': 4000.0, 'saturation_polarization': 1.8}
     if triangles:
-        mesh = MeshSpec(name='triangles', kind='triangles', mode='nonuniform', dx=3 * mm,
+        mesh = MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=3 * mm,
                         refinements=[RefinementSpec('gap_probe', 0.4 * mm)])
     else:
         mesh = MeshSpec(name='cells', mode='nonuniform', dx=1 * mm, refinements=[RefinementSpec('gap_probe', 0.25 * mm)])
@@ -254,7 +248,7 @@ def iron_c_core_model(title, description, linear=False, triangles=True, sweep=Tr
             FeatureSpec('coil_go', 'coil', ['coil_in'], {'current': 'I_coil', 'turns': 'N_turns'}),
             FeatureSpec('coil_return', 'coil', ['coil_out'], {'current': '-I_coil', 'turns': 'N_turns'})])],
         meshes=[mesh], solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary', sweep=SweepSpec('I_coil', list(_CORE_CURRENTS)) if sweep else None),
+        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('I_coil', list(_CORE_CURRENTS)) if sweep else None),
         derived_values=[DerivedValueSpec('B_gap', 'B_abs', ['gap_probe'], 'mean')],
         analytic_curves=([AnalyticCurveSpec('ideal_gap', 'sweep', 'mu0_const * N_turns * I_coil / gap_width',
                                             series='B_gap')] if sweep else []))
@@ -284,8 +278,7 @@ def _check_current_sheet(results_by_name):
                        / (_BAND[1] - _BAND[0]))
     energy = _derived_value(results, 'W')
     moment = _derived_value(results, 'B_moment')
-    errors = {'A_probes': float(np.max(np.abs(measured_potential - expected_potential))
-                                / np.max(np.abs(expected_potential))),
+    errors = {'A_probes': max_relative_error(measured_potential, expected_potential),
               'energy': abs(energy / (energy_per_width * _WIDTH) - 1.0),
               'B_moment': abs(moment / expected_moment - 1.0)}
     return scaled_worst_result(errors, {'A_probes': _FLOAT32, 'energy': _EXACT, 'B_moment': _FLOAT32},
@@ -348,8 +341,7 @@ def _check_remanent_slab(results_by_name):
     for order, results in results_by_name.items():
         values = {name: _derived_value(results, name) for name in ('W', *field_names, 'B_magnet')}
         measured_potential = _probe_values(results)
-        errors[f'{order}_A_probes'] = float(np.max(np.abs(measured_potential - expected_potential))
-                                            / np.max(np.abs(expected_potential)))
+        errors[f'{order}_A_probes'] = max_relative_error(measured_potential, expected_potential)
         errors[f'{order}_H'] = max(abs(values[name] / field - 1.0) for name in field_names)
         errors[f'{order}_B_magnet'] = abs(values['B_magnet'] / magnet_flux - 1.0)
         errors[f'{order}_energy'] = abs(values['W'] / expected_energy - 1.0)
@@ -382,7 +374,7 @@ def _make_sheet_check(density, flux_of_field, tolerance, step_limit):
         record = (results.summary().get('solvers') or {}).get(_MAGNETIC, {}).get('counters') or {}
         iterations = record.get('nonlinear_iterations')
         converged = record.get('nonlinear_unconverged', 1) == 0
-        errors = {'A_probes': float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected))),
+        errors = {'A_probes': max_relative_error(measured, expected),
                   'newton': 0.0 if converged and iterations is not None and iterations <= step_limit else math.inf}
         return scaled_worst_result(errors, {'A_probes': tolerance, 'newton': 1.0},
                                    A_measured=measured.tolist(), A_expected=expected.tolist(), counters=record)

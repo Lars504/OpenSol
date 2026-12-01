@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, api
+from .api.common import apply_parameters, cells_text
 from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
 from .model.describe import UnknownTopicError, reference_files
@@ -364,7 +365,7 @@ def _show_model(path, args, overrides):
         spec = None
     if spec is not None:
         try:
-            api._apply_parameters(spec, overrides)
+            apply_parameters(spec, overrides)
         except KeyError:   # unknown name: the check report holds the issue; the outline shows the file as is
             pass
     outline = None if spec is None else _model_outline(spec)
@@ -624,7 +625,7 @@ def _check_lines(report, model_path):
     if mesh is None:
         mesh_text = f"mesh not estimated ({report['mesh_error'] or 'see the issues'})"
     else:
-        mesh_text = (f"mesh {api._cells_text(mesh['nx'], mesh['ny'], mesh.get('nz'), mesh['n_cells'])}"
+        mesh_text = (f"mesh {cells_text(mesh['nx'], mesh['ny'], mesh.get('nz'), mesh['n_cells'])}"
                      if mesh.get('nx') is not None else f"mesh ~{mesh['n_cells']:,} {mesh.get('kind') or 'elements'}")
         if len(report.get('meshes') or []) > 1:
             mesh_text += f" (mesh '{mesh['name']}'; {len(report['meshes'])} meshes)"
@@ -648,7 +649,7 @@ def _summary_lines(summary):
     build = summary.get('build')
     if build:
         dt_text = '' if build.get('dt') is None else f"dt {_number(build['dt'])} s, "   # time-stepped physics only
-        lines.append(f"mesh {api._cells_text(build['nx'], build['ny'], build.get('nz'), build['n_cells'])}, "
+        lines.append(f"mesh {cells_text(build['nx'], build['ny'], build.get('nz'), build['n_cells'])}, "
                      f"{dt_text}built in {_number(build['build_seconds'])} s")
     references, errors = summary.get('derived_reference') or {}, summary.get('derived_error') or {}
     for name, value in (summary.get('derived') or {}).items():

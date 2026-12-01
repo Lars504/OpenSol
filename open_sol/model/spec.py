@@ -7,8 +7,8 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from ..core.constants import FACES, FACES_3D
 from .expressions import (ExpressionError, compile_expression, is_identifier, is_reserved_name,
                           rename_in_expression, reserved_name_message)
-from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, known_physics, output_field_names, scalar_output_names,
-                     state_field_names)
+from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, TIME_DEPENDENT_STUDY, known_physics, output_field_names,
+                     scalar_output_names, state_field_names)
 
 # version 2 adds DomainSpec.size_z and the geometry z params (3D); version 1 files load unchanged (read as version 2)
 SPEC_VERSION = 2
@@ -175,6 +175,7 @@ class MeshSpec:
     curvature_factor: float | int | str = _MESH_DEFAULTS['curvature_factor']
     mesher: str = _MESH_DEFAULTS['mesher']
     sweep_axis: str = _MESH_DEFAULTS['sweep_axis']   # tetrahedra: 'z' = swept prism layers
+    geometry_order: int | str = _MESH_DEFAULTS['geometry_order']   # tetrahedra (gmsh): 2 = curved P2 geometry
     pml_layers: int | str = _MESH_DEFAULTS['pml_layers']
     # triangles: the half (quarter) window meshed and mirrored about the window centre line x / y
     mirror_x: bool = _MESH_DEFAULTS['mirror_x']
@@ -188,7 +189,8 @@ class MeshSpec:
 @dataclass
 class AdaptationSpec:
     """Mesh refinement of a study (S7.7): 'adaptive' (error-indicator driven) or 'uniform' (a mesh-convergence
-    sequence) until the derived value `target` changes by <= tolerance (relative) between levels."""
+    sequence) until the derived value `target` changes by <= tolerance (relative) between levels and, with delta_s,
+    the largest |S_ij| change of every solved frequency between levels is <= delta_s ('' target: delta_s alone)."""
     target: str
     method: str = 'adaptive'                       # schema.ADAPTATION_METHODS
     tolerance: float | int = 1e-3
@@ -198,6 +200,7 @@ class AdaptationSpec:
     max_cells: int | None = None                   # stop before a level above this cell / element count
     anisotropic: bool = True                       # tensor: x / y bands from the dominant indicator part
     keep_levels: bool = False                      # store every level's snapshots, not only the last
+    delta_s: float | int | None = None             # max |S_k - S_k-1| stop of the S-matrix solvers (None = off)
 
 
 @dataclass
@@ -306,7 +309,7 @@ class SweepSpec:
 class StudySpec:
     """settings = values of the StudyType params; stored_fields 'physics.component' ([] -> every output field);
     stored_cuts: 3D cut planes [axis, position] snapshots store besides the mid-height z cut."""
-    type: str = 'time_dependent'
+    type: str = TIME_DEPENDENT_STUDY
     settings: dict = field(default_factory=dict)
     stored_fields: list = field(default_factory=list)
     sweep: SweepSpec | None = None
@@ -411,6 +414,10 @@ class ModelSpec:
     derived_curves: list = field(default_factory=list)
     # ModelSpec(mesh=m) (scripts, self-tests) puts m in place of meshes[0]: a keyword of the __init__ wrapper below the
     # class, not a field or InitVar (dataclasses.replace would pass the old meshes[0] back in and undo a new one)
+    # folder of the model file relative file paths start at (cad_solid files; io.model_io.load_model sets it, the GUI
+    # document on open / save): a plain class attribute, no field, so it is never saved and dataclasses.replace /
+    # from_dict drop it ('' = the working directory); spec.copy() keeps it
+    source_folder = ''
 
     # ---- serialisation ----
     def to_dict(self) -> dict:
@@ -534,14 +541,6 @@ class ModelSpec:
         for physics in self.physics:
             names.update(feature.name for feature in physics.features)
         return names
-
-    def unique_name(self, prefix) -> str:
-        """prefix + the smallest integer suffix >= 1 not used by any node."""
-        taken = self.all_names()
-        index = 1
-        while f'{prefix}{index}' in taken:
-            index += 1
-        return f'{prefix}{index}'
 
     # ---- renames / removal ----
     def rename_geometry(self, old, new, registry):

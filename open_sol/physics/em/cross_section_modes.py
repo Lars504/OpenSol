@@ -43,7 +43,7 @@ import numpy as np
 from ...core.constants import C0, EPS0, ETA0, FACES
 from .boundaries import MIRROR_TYPES, BCType, cpml_axis_profiles
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver, device_factor_matvec, guarded_start_vector
-from ...solvers.sparse_direct import size_issue
+from ...solvers.direct_estimates import size_issue
 from .operators import bloch_wrap_phases, pml_stretch, yee_operators
 from .slab_modes import _transverse_wavenumber, peak_cell
 from .yee_grid import face_average, face_partner, lower_face_partner, yee_inverse_spacings
@@ -246,7 +246,8 @@ class CrossSectionProblem:
 
 
 def size_issue_for(nx, ny):
-    """(level, text) of the host SuperLU size rule for 2 nx ny unknowns (sparse_direct.size_issue), None when fine; CPU."""
+    """(level, text) of the host SuperLU size rule for 2 nx ny unknowns (direct_estimates.size_issue), None when fine;
+    CPU."""
     return size_issue('scipy_splu', nx, ny, False, False, unknowns_per_cell=2, remedy=_SIZE_REMEDY)
 
 

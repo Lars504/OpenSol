@@ -6,16 +6,16 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
-from ...model.definition_helpers import optimization_evaluations
-from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
-                             known_physics)   # STATIONARY_STUDY re-exported for definition3d
+from ...model.definition_helpers import optimization_evaluations, spec_merged_materials
+from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             feature_path, known_physics)
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
 from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
                                     PERIODIC_BC_HELP, all_solved_wavelengths, apply_pec, boundary_settings_params,
                                     em_material_params, first_solved_wavelength, make_validate_physics, object_result,
                                     quasi_static_domain_requirements, shortest_solved_wavelength, source_slot_docs,
                                     unused_wavelength_issues, write_dispersive_materials)
-from ..em.definition_design import OPTIMIZATION_STUDY, design_region_feature
+from ..em.definition_design import design_region_feature
 from ..em.memory_estimates import pec_memory_estimate
 from ..em.materials import EM_MATERIAL_SCHEMAS
 from ..em.slab_modes import DENSE_COMPLEX_MAX_CELLS
@@ -414,7 +414,8 @@ _DESIGN_DESCRIPTION = (
     'own section (one mode solve each per evaluation). Regions of one physics must not share cells. Output field '
     "design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial): series objective (J, unit 1) "
     'and grayness (mean 4 rho_bar (1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, '
-    'final_grayness, note.')
+    'final_grayness, fill_fraction, eta_sensitivity (dJ/d projection_eta at the last evaluated design, unit 1; NaN outside an '
+    'optimization study or without a projection), note.')
 
 
 _FEATURES = (
@@ -657,15 +658,7 @@ def lossy_materials(context):
     """True when a material sets sigma_e / sigma_m or carries Drude / Lorentz poles (complex section operators)."""
     if context.material_sets('sigma_e') or context.material_sets('sigma_m'):
         return True
-    from ...materials import effective_material_data   # lazy: materials imports physics.em
-    for material in context.spec.materials:
-        try:
-            _, dispersion = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, KeyError, TypeError):   # reported by validate
-            continue
-        if dispersion:
-            return True
-    return False
+    return any(poles for _, _, poles in spec_merged_materials(context.spec))   # None: reported by validate
 
 
 def eme_solves(context):

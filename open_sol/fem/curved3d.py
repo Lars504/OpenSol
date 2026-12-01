@@ -1,0 +1,226 @@
+"""Curved (second-order isoparametric) tetrahedra: analytic surfaces (spheres, cylinder mantles) of the gmsh solids,
+mid-edge geometry nodes snapped onto them (TetrahedronMesh.edge_midpoints) with a validity check, the P2 element map
+with per-point Jacobians, its Newton inverse, and the P2 face map (points, area elements, normals). Host numpy."""
+# Geometry: an element maps the reference tetrahedron by the P2 Lagrange basis of elements3d (corners, then the
+# midpoints of LOCAL_EDGES) on its 4 corner nodes and the 6 mesh.edge_midpoints of its edges; x(xi), J = dx / dxi per
+# point. An edge of a boundary / interface face (surface_faces) whose three nodes lie on one analytic surface (within
+# SURFACE_RTOL of its radius) takes the chord midpoint projected onto that surface (interior chords between surface
+# nodes stay straight: bending them folds elements); every other edge keeps its chord midpoint, so its elements stay
+# affine (TetrahedronMesh.curved_elements: the assemblers' straight fast path). Nedelec functions on a curved element
+# map covariantly per point (W = J^-T W_ref, curl W = J curl_ref W / det J; fem.assembly3d, sampling3d,
+# nedelec_faces3d).
+# gmsh puts surface nodes on the CAD surface, so its sphere and cylinder nodes pass the surface test; the mid-edge nodes
+# come from the exact surface here instead of gmsh's own second-order meshes (exact for the analytic primitives, no
+# change of gmsh's output or cache). Prism lofts (arcs of tapered shapes) and CAD surfaces stay faceted (open).
+# Validity: det J at the corners and the rule points of tetrahedron_rule(CHECK_DEGREE) of every curved element keeps the
+# affine sign and at least MIN_JACOBIAN_RATIO of the affine |det J| (else ValueError: refine near the surface).
+import hashlib
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from .elements3d import REFERENCE_VERTICES_3D, lagrange_basis_3d, tetrahedron_geometry
+from .quadrature3d import tetrahedron_rule
+
+SURFACE_RTOL = 1e-6        # x the radius: a node this close to an analytic surface lies on it
+MIN_JACOBIAN_RATIO = 0.2   # curved det J / affine det J at the check points of every curved element (validity)
+CHECK_DEGREE = 4           # tetrahedron_rule of the validity check (plus the corners)
+NEWTON_STEPS = 20          # Newton iterations of the inverse P2 map
+NEWTON_TOLERANCE = 1e-12   # |xi step| at which the inverse map stops
+CHUNK_ELEMENTS = 4096      # elements per vectorised block
+_FRAME_AXES = {2: (0, 1, 2), 0: (1, 2, 0), 1: (0, 2, 1)}   # gmsh3d.FRAME_AXES: axis -> (first, second, along)
+
+
+@dataclass(frozen=True, eq=False)
+class AnalyticSurface:
+    """Sphere (centre (3,), radius) or cylinder mantle (centre (3,) on its axis at `start`, radius, axis 0 / 1 / 2,
+    length along +axis) [m]."""
+    kind: str
+    centre: np.ndarray
+    radius: float
+    axis: int = 2
+    length: float = 0.0
+
+    def _radial(self, points):
+        offsets = np.asarray(points, dtype=np.float64) - self.centre
+        if self.kind == 'sphere':
+            return offsets, np.ones(len(offsets), dtype=bool)
+        along = offsets[:, self.axis].copy()
+        offsets[:, self.axis] = 0.0
+        slack = SURFACE_RTOL * self.radius
+        return offsets, (along >= -slack) & (along <= self.length + slack)
+
+    def on_surface(self, points) -> np.ndarray:
+        """Bool per point (n, 3): on the sphere / on the cylinder mantle between its ends."""
+        offsets, within = self._radial(points)
+        return within & (np.abs(np.linalg.norm(offsets, axis=1) - self.radius) <= SURFACE_RTOL * self.radius)
+
+    def project(self, points) -> np.ndarray:
+        """(n, 3) radial projection onto the surface (sphere: from the centre; cylinder: from the axis)."""
+        points = np.asarray(points, dtype=np.float64)
+        offsets, _ = self._radial(points)
+        distance = np.linalg.norm(offsets, axis=1, keepdims=True)
+        if not (distance > 0.0).all():
+            raise ValueError('curved geometry: a point lies on the centre / axis of its surface')
+        return points + offsets * (self.radius / distance - 1.0)
+
+
+def solid_surfaces(solids) -> tuple:
+    """AnalyticSurfaces of fem.gmsh3d Solids: each sphere, each cylinder's mantle (boxes, prisms: none)."""
+    surfaces = []
+    for solid in solids:
+        if solid.kind == 'sphere':
+            cx, cy, cz, radius = solid.values
+            surfaces.append(AnalyticSurface('sphere', np.array([cx, cy, cz], dtype=np.float64), float(radius)))
+        elif solid.kind == 'cylinder':
+            first, second, start, radius, length = solid.values
+            axes = _FRAME_AXES[solid.axis]
+            centre = np.zeros(3)
+            centre[axes[0]], centre[axes[1]], centre[axes[2]] = first, second, start
+            surfaces.append(AnalyticSurface('cylinder', centre, float(radius), axis=int(solid.axis),
+                                            length=float(length)))
+    return tuple(surfaces)
+
+
+def surface_faces(mesh) -> np.ndarray:
+    """Bool per mesh face: it can lie on a geometry surface, i.e. the outer boundary or an interface (the two elements
+    differ in region or mesher volume). Faces inside one volume are excluded: a face (or edge) whose nodes all lie on a
+    sphere can still cut through it (a chord), and bending it would fold its elements."""
+    pairs = mesh.face_elements.astype(np.int64)
+    inner = pairs[:, 1] >= 0
+    first, second = pairs[:, 0], np.maximum(pairs[:, 1], 0)
+    separates = mesh.region[first] != mesh.region[second]
+    if mesh.entities is not None:
+        separates |= mesh.entities[first] != mesh.entities[second]
+    return ~inner | separates
+
+
+def curved_mesh(mesh, surfaces):
+    """Copy of a TetrahedronMesh with edge_midpoints: edges of the surface_faces whose three nodes lie on one surface
+    take the projected chord midpoint (the first surface wins), the rest the chord midpoint (interior chords stay
+    straight); the mesh itself when nothing curves. Digest updated; ValueError when a curved element fails the validity
+    check (module header)."""
+    from .dofs3d import _face_edges
+    ends = mesh.points[mesh.edges]                       # (n_edges, 2, 3)
+    midpoints = ends.mean(axis=1)
+    moved = np.zeros(mesh.n_edges, dtype=bool)
+    candidates = np.flatnonzero(surface_faces(mesh))
+    corners = mesh.points[mesh.faces[candidates]]        # (k, 3, 3)
+    candidate_edges = _face_edges(mesh, candidates)      # (k, 3)
+    for surface in surfaces:
+        on_face = surface.on_surface(corners.reshape(-1, 3)).reshape(-1, 3).all(axis=1)
+        on_both = np.zeros(mesh.n_edges, dtype=bool)
+        on_both[candidate_edges[on_face].ravel()] = True
+        on_both &= ~moved
+        if on_both.any():
+            midpoints[on_both] = surface.project(midpoints[on_both])
+            moved |= on_both
+    if not moved.any():
+        return mesh
+    digest = hashlib.sha256((mesh.digest + 'p2').encode() + midpoints.tobytes()).hexdigest()
+    curved = replace(mesh, edge_midpoints=midpoints, digest=digest)
+    check_curved_elements(curved)
+    return curved
+
+
+def check_curved_elements(mesh) -> None:
+    """ValueError when det J of a curved element changes sign or drops below MIN_JACOBIAN_RATIO of the affine one at
+    its corners or the CHECK_DEGREE rule points."""
+    elements = np.flatnonzero(mesh.curved_elements())
+    points = np.concatenate([REFERENCE_VERTICES_3D, tetrahedron_rule(CHECK_DEGREE).points])
+    bad = 0
+    for start in range(0, elements.size, CHUNK_ELEMENTS):
+        chunk = elements[start:start + CHUNK_ELEMENTS]
+        _, _, determinant, _ = p2_geometry(mesh, chunk, points)
+        affine = tetrahedron_geometry(mesh, chunk).determinant
+        bad += int(((determinant / affine[:, None]) < MIN_JACOBIAN_RATIO).any(axis=1).sum())
+    if bad:
+        raise ValueError(f'curved geometry: {bad} curved tetrahedra fold or nearly fold (det J below '
+                         f'{MIN_JACOBIAN_RATIO:g} of the straight element); refine the mesh near the curved surfaces '
+                         '(curvature_factor, a surface refinement)')
+
+
+def p2_nodes(mesh, elements) -> np.ndarray:
+    """(m, 10, 3) geometry nodes of mesh elements: corners, then the edge midpoints in LOCAL_EDGES order."""
+    elements = np.asarray(elements, dtype=np.int64)
+    return np.concatenate([mesh.points[mesh.tets[elements]], mesh.edge_midpoints[mesh.element_edges[elements]]],
+                          axis=1)
+
+
+def _inverse_3x3(jacobian):
+    """(determinant (...,), inverse (..., 3, 3)) of (..., 3, 3) matrices by cofactors (columns' cross products)."""
+    column_0, column_1, column_2 = jacobian[..., :, 0], jacobian[..., :, 1], jacobian[..., :, 2]
+    adjugate = np.stack([np.cross(column_1, column_2), np.cross(column_2, column_0), np.cross(column_0, column_1)],
+                        axis=-2)   # rows
+    determinant = np.einsum('...c,...c->...', column_0, adjugate[..., 0, :])
+    return determinant, adjugate / determinant[..., None, None]
+
+
+def p2_geometry(mesh, elements, reference) -> tuple:
+    """(points (m, q, 3), Jacobians J[c, d] = dx_c / dxi_d (m, q, 3, 3), signed determinants (m, q), inverses (m, q, 3,
+    3)) of the P2 map of mesh elements (m,) at reference points (q, 3) shared or (m, q, 3) per element."""
+    reference = np.asarray(reference, dtype=np.float64)
+    nodes = p2_nodes(mesh, elements)                                       # (m, 10, 3)
+    values, gradients = lagrange_basis_3d(2, reference)                    # (..., 10), (..., 10, 3)
+    if reference.ndim == 2:
+        points = np.einsum('qn,mnc->mqc', values, nodes)
+        jacobian = np.einsum('qnd,mnc->mqcd', gradients, nodes)
+    else:
+        points = np.einsum('mqn,mnc->mqc', values, nodes)
+        jacobian = np.einsum('mqnd,mnc->mqcd', gradients, nodes)
+    determinant, inverse = _inverse_3x3(jacobian)
+    return points, jacobian, determinant, inverse
+
+
+def p2_reference(mesh, elements, points, start) -> np.ndarray:
+    """(p, 3) reference coordinates of physical points (p, 3) in their elements (p,) under the P2 map (Newton from
+    start (p, 3), e.g. the affine coordinates); ValueError when NEWTON_STEPS do not converge."""
+    elements = np.asarray(elements, dtype=np.int64)
+    reference = np.array(start, dtype=np.float64).reshape(-1, 3)
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    active = np.arange(len(points))
+    for _ in range(NEWTON_STEPS):
+        if active.size == 0:
+            return reference
+        mapped, _, _, inverse = p2_geometry(mesh, elements[active], reference[active][:, None, :])
+        step = np.einsum('pij,pj->pi', inverse[:, 0], points[active] - mapped[:, 0])
+        reference[active] += step
+        active = active[np.linalg.norm(step, axis=1) > NEWTON_TOLERANCE]
+    if active.size:
+        raise ValueError(f'curved geometry: the inverse P2 map did not converge for {active.size} points')
+    return reference
+
+
+def p2_face_geometry(mesh, face_nodes, face_edges, bary) -> tuple:
+    """(points (k, q, 3), area element |x_xi x x_eta| (k, q), unit normals (k, q, 3) along x_xi x x_eta) of the P2
+    triangle map of faces (corner nodes (k, 3) ascending a, b, c; mesh edges ab, ac, bc (k, 3)) at face barycentrics
+    (q, 3) (xi = L_b, eta = L_c). Flat faces give the chord triangle (area element 2 x area)."""
+    corners = mesh.points[face_nodes]                                     # (k, 3, 3)
+    middles = mesh.edge_midpoints[face_edges]                             # (k, 3, 3): ab, ac, bc
+    a, b, c = bary.T
+    values = np.stack([a * (2 * a - 1), b * (2 * b - 1), c * (2 * c - 1), 4 * a * b, 4 * a * c, 4 * b * c], axis=1)
+    # d / d xi (L_b up, L_a down) and d / d eta (L_c up, L_a down)
+    d_xi = np.stack([-(4 * a - 1), 4 * b - 1, np.zeros_like(a), 4 * (a - b), -4 * c, 4 * c], axis=1)
+    d_eta = np.stack([-(4 * a - 1), np.zeros_like(a), 4 * c - 1, -4 * b, 4 * (a - c), 4 * b], axis=1)
+    nodes = np.concatenate([corners, middles], axis=1)                    # (k, 6, 3)
+    points = np.einsum('qn,knc->kqc', values, nodes)
+    tangent_xi = np.einsum('qn,knc->kqc', d_xi, nodes)
+    tangent_eta = np.einsum('qn,knc->kqc', d_eta, nodes)
+    normal = np.cross(tangent_xi, tangent_eta)
+    length = np.linalg.norm(normal, axis=2)
+    return points, length, normal / length[..., None]
+
+
+# ---- estimates (uncalibrated first figures) ----
+CURVED_ASSEMBLY_FACTOR = 3.0   # assembly work of a curved mesh / its straight twin (per-point maps on the curved share)
+_CHUNK_POINTS = 24             # points of the largest rule the curved assembly chunk evaluates (degree 6: 24)
+
+
+def curved_estimates(geometry_order, n_edges) -> tuple:
+    """(host items ((label, bytes), ...), assembly work factor) of a tetrahedron mesh estimate's geometry order: the edge
+    midpoints and one chunk of per-point P2 maps (points, J, J^-1, det) for order 2; ((), 1.0) for straight meshes."""
+    if int(geometry_order) != 2:
+        return (), 1.0
+    chunk = CHUNK_ELEMENTS * _CHUNK_POINTS * (3 + 9 + 9 + 1) * 8
+    return ((('curved geometry: edge midpoints (float64)', 24 * int(n_edges)),
+             ('curved geometry: one assembly chunk of per-point P2 maps', chunk)), CURVED_ASSEMBLY_FACTOR)

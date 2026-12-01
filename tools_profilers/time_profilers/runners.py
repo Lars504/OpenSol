@@ -184,7 +184,8 @@ def _run_grid_direct(problem, values, arrays) -> dict:
 
 
 def _run_diffusion_direct(problem, values, arrays) -> dict:
-    from open_sol.solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+    from open_sol.solvers.diffusion_direct import DiffusionDirectSolver
+    from open_sol.solvers.sparse_direct import SparseDirectSolver
     backend = arrays.backend
     runtime = SparseDirectSolver(back_end=values['back_end'], label=_label, backend=backend)
     direct = DiffusionDirectSolver(runtime)

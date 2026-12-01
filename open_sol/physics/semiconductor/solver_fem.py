@@ -6,14 +6,15 @@ import time
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE
+from ...core.constants import DTYPE, TRIANGLE_MESH
 from ...fem.diffusion import ring_dof_locations
 from ...fem.dofs import lagrange_dofs
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import evaluate
 from ...solvers.host_direct import factor_label
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .drift_diffusion import COMPONENTS
 from .drift_diffusion_fem import FEMDriftDiffusionSystem
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
@@ -51,7 +52,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
 
     def prepare(self, domain) -> None:
         """Register the material arrays, allocate the per-element fields and the nodal system (features come later)."""
-        if getattr(domain, 'grid_kind', 'tensor') != 'triangles':
+        if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f"drift_diffusion '{self.name}': FEMDriftDiffusionPhysics needs a triangle mesh")
         self._check_first_prepare()
         self.domain = domain

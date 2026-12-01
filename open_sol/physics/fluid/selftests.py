@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import solver_role, with_exact_cg
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, SolverSpec, StudySpec)
@@ -77,7 +77,7 @@ def _channel_model(title, length, height, fluid_features, materials, physics=(),
                  *physics],
         couplings=list(couplings),
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=study or StudySpec(type='stationary'))
+        study=study or StudySpec(type=STATIONARY_STUDY))
 
 
 def _force_specs():
@@ -98,7 +98,7 @@ def _startup_specs(precision):
         [FeatureSpec('periodic_x', 'periodic', ['x_lo', 'x_hi']),
          FeatureSpec('walls', 'wall', ['y_lo', 'y_hi']),
          FeatureSpec('drive', 'body_force', ['all'], {'f_x': _DRIVE_GRADIENT, 'f_y': 0.0})],
-        [_liquid(['all'])], study=StudySpec(type='time_dependent', settings={'duration': _STARTUP_DURATION}))
+        [_liquid(['all'])], study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _STARTUP_DURATION}))
     spec.physics[0].settings = {'time_mode': 'transient'}
     if precision != 'single':
         spec.solvers = [SolverSpec('stepper_populations', 'explicit_kernels', {'precision': precision})]
@@ -152,7 +152,7 @@ def _plug_specs():
             FeatureSpec('inflow', 'temperature', ['x_lo'], {'temperature': _T_IN}),
             FeatureSpec('outflow', 'temperature', ['x_hi'], {'temperature': _T_OUT})])],
         couplings=[CouplingSpec('convection', CONVECTION_TYPE_NAME, _FLUID, _HEAT)],
-        study=StudySpec(type='stationary', settings={'tolerance': _PLUG_LOOP_TOLERANCE, 'max_iterations': 200})))}
+        study=StudySpec(type=STATIONARY_STUDY, settings={'tolerance': _PLUG_LOOP_TOLERANCE, 'max_iterations': 200})))}
 
 
 # ---- checks (CPU, on Results-like objects) ----
@@ -284,7 +284,7 @@ def heated_microchannel_spec():
                      FeatureSpec('heater', 'heat_source', ['heater'], {'Q': 'Q_heater'})])],
         couplings=[CouplingSpec('convection', CONVECTION_TYPE_NAME, _FLUID, _HEAT)],
         mesh=MeshSpec(mode='uniform', dx=2e-6),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max'),
                         DerivedValueSpec('T_outlet', 'T', ['outlet_band'], 'mean'),
                         DerivedValueSpec('U_max', 'u_abs', [], 'max')])

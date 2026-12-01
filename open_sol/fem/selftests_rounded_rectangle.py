@@ -25,6 +25,7 @@ _ON_BOUNDARY = 1e-12            # x the longest window side: outline vertices / 
 _P2_AREA_RTOL = 5e-5
 _SECTION_MISMATCH = 1e-3        # 3D: rasterize_box (float32 centres) vs contains_points_3d (float64), share of cells
 _GMSH_VOLUME_RTOL = 2e-2        # gmsh: member element volume vs the exact prism volume (faceted cylinders)
+_TAPER_MISMATCH = 1e-3          # share of random points: tapered loft (sampled arcs) vs the exact test
 _DOMAIN_3D = (1.4 * _UM, 1.0 * _UM, 0.6 * _UM)
 
 
@@ -302,8 +303,9 @@ def _check_triangle_mesh(results_by_name):
 
 # ---- tetrahedra (model.tetrahedral_meshing) ----
 def _check_tetrahedra(results_by_name):
-    """model_solids per rounded prism (2 boxes + 4 cylinders; stadium 1 + 2; circle 1 cylinder; r = 0 a box; x axis /
-    taper none), their union = contains_points_3d at random points, and with gmsh the member volume."""
+    """model_solids per rounded prism (2 boxes + 4 cylinders, also along x; stadium 1 + 2; circle 1 cylinder; r = 0 a
+    box; a taper one prism loft), their union = contains_points_3d at random points (the taper's sampled arcs within
+    _TAPER_MISMATCH of the points), and with gmsh the member volume."""
     from ..model.geometry import contains_points_3d
     from ..model.meshing import TetrahedronSizing
     from ..model.tetrahedral_meshing import element_membership, model_solids, tetrahedralize
@@ -332,11 +334,12 @@ def _check_tetrahedra(results_by_name):
     solids = model_solids(shapes, sizing, low, high)
     counts = {name: sorted(solid.kind for solid in solids if solid.name == name) for name in objects}
     expected = {'plain': ['box'] * 2 + ['cylinder'] * 4, 'stadium': ['box', 'cylinder', 'cylinder'],
-                'disc': ['cylinder'], 'sharp': ['box'], 'sideways': [], 'tapered': []}
+                'disc': ['cylinder'], 'sharp': ['box'], 'sideways': ['box'] * 2 + ['cylinder'] * 4,
+                'tapered': ['prism']}
     add('solid_counts', counts == expected, counts)
     rng = np.random.default_rng(7)
     mismatches = {}
-    for name in ('plain', 'stadium', 'disc', 'sharp'):
+    for name in ('plain', 'stadium', 'disc', 'sharp', 'sideways', 'tapered'):
         points = rng.uniform(low, high, size=(20000, 3))
         union = np.zeros(len(points), dtype=bool)
         for solid in solids:
@@ -344,7 +347,8 @@ def _check_tetrahedra(results_by_name):
                 union |= solid.contains(points)
         inside = contains_points_3d(name, shapes, *points.T)
         mismatches[name] = int((union != inside).sum())
-        add(f'{name}_solids_union_matches', mismatches[name] == 0 and inside.any(), mismatches[name])
+        allowed = _TAPER_MISMATCH * len(points) if name == 'tapered' else 0   # chords of 16 samples per quarter arc
+        add(f'{name}_solids_union_matches', mismatches[name] <= allowed and inside.any(), mismatches[name])
     if find_gmsh() is None:
         add('gmsh_member_volume', True, 'skipped: gmsh not found (OPEN_SOL_GMSH or PATH)')
         return checks_result(checks)
@@ -399,8 +403,9 @@ ROUNDED_RECTANGLE_SELFTEST_CASES = (
         label='Rounded rectangle tetrahedra: box and cylinder solids',
         description=(
             'CPU checks of tetrahedral_meshing.model_solids for rounded_rectangle prisms (G4): 2 boxes + 4 z cylinders, '
-            'a stadium 1 box + 2 cylinders, a circle 1 cylinder, r = 0 one box, x axis and tapers none; the union of '
-            'Solid.contains equals contains_points_3d at 20000 random points each; with gmsh the member elements of '
+            'a stadium 1 box + 2 cylinders, a circle 1 cylinder, r = 0 one box, along x 2 boxes + 4 x cylinders, a '
+            'taper one prism loft; the union of Solid.contains equals contains_points_3d at 20000 random points each '
+            f'(the taper within {_TAPER_MISMATCH:g} of the points: sampled arcs); with gmsh the member elements of '
             f'a meshed prism hold its exact volume within {_GMSH_VOLUME_RTOL:g} (skipped without gmsh). error = '
             'failed sub-checks, tolerance 0. Written, not run.'),
         specs=lambda: {},

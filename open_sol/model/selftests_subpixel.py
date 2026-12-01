@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ..core.constants import C0, EPS0
-from .schema import SelfTestCase
+from .schema import EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks, float_list, tolerance_units_result
 from .spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                    SolverDefaultsSpec, StudySpec)
@@ -40,9 +40,9 @@ def _consistency_spec(type_name, backend='auto'):
     """Glass disk + silicon slab in vacuum, uniform 20 nm cells, CPML, subpixel smoothing on, one physics, on
     `backend` ('auto' | 'gpu' | 'cpu')."""
     if type_name.startswith('em_fdtd'):
-        study = StudySpec(type='time_dependent', settings={'duration': 1e-15})
+        study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1e-15})
     else:
-        study = StudySpec(type='mode_analysis' if type_name == 'em_modes' else 'stationary')
+        study = StudySpec(type=MODE_ANALYSIS_STUDY if type_name == 'em_modes' else STATIONARY_STUDY)
     return ModelSpec(
         title=f'subpixel smoothing consistency ({type_name})',
         domain=DomainSpec(size_x=_SIZE, size_y=_SIZE),
@@ -271,7 +271,7 @@ def _spec_3d(backend='auto'):
         physics=[PhysicsSpec(_PHYSICS, 'em_fdtd_3d', settings={'pml_cells': _PML_3D})],
         mesh=MeshSpec(mode='uniform', dx=_CELL_3D),
         solver_defaults=SolverDefaultsSpec(backend=backend, subpixel_smoothing=True),
-        study=StudySpec(type='time_dependent', settings={'duration': 1e-15}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1e-15}))
 
 
 def _pillar_modes_spec(backend='auto'):
@@ -285,7 +285,7 @@ def _pillar_modes_spec(backend='auto'):
         physics=[PhysicsSpec(_PHYSICS, 'em_modes', settings={'pml_cells': _PML_3D})],
         mesh=MeshSpec(mode='uniform', dx=_CELL_3D),
         solver_defaults=SolverDefaultsSpec(backend=backend, subpixel_smoothing=True),
-        study=StudySpec(type='mode_analysis'))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
 
 
 def _engine_face_eps(engine):
@@ -485,7 +485,7 @@ def _disk_spec(polarization, offset):
                              features=[FeatureSpec('resonances', 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=_DISK_CELL),
         solver_defaults=SolverDefaultsSpec(subpixel_smoothing=True),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _DISK_RESONANCES}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _DISK_RESONANCES}))
 
 
 def _disk_specs():

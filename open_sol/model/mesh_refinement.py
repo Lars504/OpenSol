@@ -1,11 +1,19 @@
 """Refined MeshSpecs of the S7.7 refinement levels (CPU, no GPU work): a mesh frozen to explicit numeric sizes, the
 'uniform' sequence (every size x factor), the 'adaptive' tensor bands from marked indicator cells and the adaptive
-triangle sizes (MeshSpec.size_points at the nodes of marked elements, rebuilt by the mesher)."""
+triangle / gmsh tetrahedron sizes (MeshSpec.size_points at the nodes of marked elements, rebuilt by the mesher)."""
+# 3D 'adaptive': tetrahedra meshed by gmsh only (adaptive_mesh_problem). Builtin tetrahedra are Kuhn splits of a
+# tensor grid graded along whole axes and swept prisms grade per layer, so neither can refine locally; 3D tensor
+# meshes have no 3D band planner. Tetrahedra follow the triangle rule in 3D: h_new = h min(1, (eta_target /
+# eta)^(1 / (p + 1))) per window element (h its mean edge), eta_target by bisection so the plain predicted count sum
+# max((h / h_new)^3, 1) ~ growth x the window elements (the gmsh ramp around the points adds some: the next level's
+# estimate is the judge), size points [x, y, z, h] at the nodes of the marked elements where finer than the mesh
+# there (the smallest incident element), many of them realised by gmsh3d as one background view.
 import math
 from dataclasses import replace
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from .geometry import GEOMETRY_KINDS, axis_parallel_faces, domain_map, domain_size, domain_size_z
 from .meshing import (MESH_ESTIMATE_ERRORS, UNIFORM_AUTO_DIVISORS, _auto_sizes, _axis_plans, _explicit_refinements,
                       _features_requiring_uniform_mesh, estimate_mesh, mesh_values)
@@ -21,11 +29,27 @@ SIZE_POINT_RTOL = 1e-3         # triangles: a node gets a size point when its ne
 GRADING_ROUNDS = 3             # triangles: threshold rounds correcting the plain count by the graded prediction
 
 
+def adaptive_mesh_problem(spec, mesh_spec, parameters) -> str:
+    """'' when 'adaptive' can refine this mesh, else the reason (3D: only tetrahedra meshed by gmsh without swept
+    layers; module header)."""
+    if spec.dimensions != 3:
+        return ''
+    values = mesh_values(mesh_spec, parameters)
+    if values['kind'] != TETRAHEDRON_MESH:
+        return (f"mesh '{mesh_spec.name}': adaptive refinement of a 3D {values['kind']} mesh is not supported (use a "
+                "tetrahedra mesh with mesher 'gmsh', or method 'uniform')")
+    if values['mesher'] != 'gmsh' or values['sweep_axis'] == 'z':
+        return (f"mesh '{mesh_spec.name}': adaptive refinement needs mesher 'gmsh' without swept layers (builtin "
+                "tetrahedra and swept prisms grade whole axes / layers, so they cannot refine locally); use mesher "
+                "'gmsh' or method 'uniform'")
+    return ''
+
+
 def refined_axes(spec, parameters) -> tuple:
     """Axes the adaptive bands refine: ('x', 'y') on a 2D Cartesian window, ('x',) on a 1D model or a polar /
-    spherical window (radius only: the angle takes no bands); ValueError in 3D."""
+    spherical window (radius only: the angle takes no bands); ValueError in 3D (tetrahedra refine by size points)."""
     if spec.dimensions == 3:
-        raise ValueError("adaptive refinement of 3D meshes is not supported yet; use adaptation method 'uniform'")
+        raise ValueError("adaptive bands are 2D / 1D only; 3D refines gmsh tetrahedra by size points")
     if spec.dimensions == 1 or domain_map(spec, parameters).mapped:
         return ('x',)
     return ('x', 'y')
@@ -44,8 +68,8 @@ def frozen_mesh_spec(spec, mesh_spec, parameters, registry, shapes):
         mode, refinements = ('uniform', []) if auto.rule == 'uniform_flow' else ('nonuniform',
                                                                                   auto.refinements + refinements)
     axes = []   # tensor meshes, builtin and swept tetrahedra (meshing.graded_window_edges) grade by them
-    graded_builtin = mesh['kind'] == 'tetrahedra' and (mesh['mesher'] == 'builtin' or mesh['sweep_axis'] == 'z')
-    if mode != 'uniform' and (mesh['kind'] == 'tensor' or graded_builtin):
+    graded_builtin = mesh['kind'] == TETRAHEDRON_MESH and (mesh['mesher'] == 'builtin' or mesh['sweep_axis'] == 'z')
+    if mode != 'uniform' and (mesh['kind'] == TENSOR_MESH or graded_builtin):
         size_x, size_y = domain_size(spec, parameters)
         size_z = domain_size_z(spec, parameters)
         lengths = {'x': size_x, 'y': size_y} if size_z is None else {'x': size_x, 'y': size_y, 'z': size_z}
@@ -89,10 +113,17 @@ def adaptive_mesh_spec(spec, frozen, estimate, parts, growth, anisotropic, param
     eta^2 (parts: per refined_axes axis, window-shaped) marked by bisection so the estimated cell count ~ growth x
     estimate.n_cells, turned into axis bands at about half the local width (BAND_MARGIN_CELLS on each side); None
     when no cell has a positive indicator. Triangles: adaptive_triangle_spec (parts = eta^2 per element of
-    triangle_mesh, the built fem TriangleMesh). ValueError in 3D or for a mesh that must stay uniform."""
-    if frozen.kind == 'triangles':
+    triangle_mesh, the built fem TriangleMesh); gmsh tetrahedra: adaptive_tetrahedron_spec (triangle_mesh = the built
+    TetrahedronMesh). ValueError for other 3D meshes or a mesh that must stay uniform."""
+    if frozen.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
         if triangle_mesh is None:
-            raise ValueError(f"mesh '{frozen.name}': adaptive refinement of a triangle mesh needs the built mesh")
+            raise ValueError(f"mesh '{frozen.name}': adaptive refinement of an element mesh needs the built mesh")
+        if frozen.kind == TETRAHEDRON_MESH:
+            problem = adaptive_mesh_problem(spec, frozen, parameters)
+            if problem:
+                raise ValueError(problem)
+            return adaptive_tetrahedron_spec(spec, frozen, triangle_mesh, parts, element_order, growth, parameters,
+                                             registry)
         return adaptive_triangle_spec(spec, frozen, triangle_mesh, parts, element_order, growth, parameters, registry,
                                       shapes)
     axes = refined_axes(spec, parameters)
@@ -267,6 +298,76 @@ def adaptive_triangle_spec(spec, frozen, mesh, eta_squared, element_order, growt
     return mesh_spec, count_estimate, n_marked
 
 
+def tetrahedron_edge_sizes(mesh) -> np.ndarray:
+    """float64 (n_elements,) mean edge length [m] of each tetrahedron (the gmsh size measure)."""
+    corners = mesh.points[mesh.tets]
+    pairs = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+    return np.mean([np.linalg.norm(corners[:, b] - corners[:, a], axis=1) for a, b in pairs], axis=0)
+
+
+def adaptive_tetrahedron_spec(spec, frozen, mesh, eta_squared, element_order, growth, parameters, registry):
+    """(MeshSpec, its estimate, marked elements) of the next 'adaptive' level of a gmsh tetrahedron mesh (module
+    header): new size points at the nodes of the marked window elements; None when no element has a positive
+    indicator."""
+    eta_squared = np.nan_to_num(np.asarray(eta_squared, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    if eta_squared.shape != (mesh.n_elements,):
+        raise ValueError(f"mesh '{frozen.name}': indicator of shape {eta_squared.shape} does not match its "
+                         f'{mesh.n_elements} elements')
+    window = np.asarray(mesh.window_elements(), dtype=bool)
+    eta = np.sqrt(np.where(window, np.maximum(eta_squared, 0.0), 0.0))
+    positive = eta > 0.0
+    if not positive.any():
+        return None
+    h_min = mesh_values(frozen, parameters)['h_min']
+    h_min = float(h_min) if h_min else 0.0
+    sizes = tetrahedron_edge_sizes(mesh)
+    exponent = 1.0 / (float(element_order) + 1.0)
+    current = int(window.sum())
+    target = float(growth) * current
+
+    def factors(eta_target):
+        ratio = np.where(positive, eta_target / np.where(positive, eta, 1.0), np.inf)
+        return np.minimum(1.0, ratio ** exponent)
+
+    def plain_count(eta_target):   # every window element split by (h / h_new)^3, no grading around it
+        new = np.maximum(sizes * factors(eta_target), h_min)
+        return float(np.sum(np.maximum((sizes / new) ** 3, 1.0)[window]))
+
+    high = float(eta.max())
+    low = high
+    for _ in range(MAX_BISECTIONS * 4):
+        if plain_count(low) >= target or low < 1e-300:
+            break
+        low *= 0.25
+    eta_target = low
+    for _ in range(MAX_BISECTIONS * 2):
+        middle = math.sqrt(low * high)
+        middle_count = plain_count(middle)
+        eta_target = middle
+        if abs(middle_count / target - 1.0) <= COUNT_RTOL or high / low < 1.0 + 1e-12:
+            break
+        if middle_count >= target:
+            low = middle
+        else:
+            high = middle
+    factor = factors(eta_target)
+    marked = window & (factor < 1.0)
+    node_size = np.full(mesh.n_points, np.inf)
+    np.minimum.at(node_size, mesh.tets[marked].ravel(), np.repeat(sizes[marked] * factor[marked], 4))
+    node_size = np.maximum(node_size, h_min)
+    present = np.full(mesh.n_points, np.inf)   # the mesh's own size at a node: its smallest incident element
+    np.minimum.at(present, mesh.tets.ravel(), np.repeat(sizes, 4))
+    chosen = np.flatnonzero(node_size < (1.0 - SIZE_POINT_RTOL) * present)
+    points = np.column_stack([mesh.points[chosen], node_size[chosen]])
+    mesh_spec = replace(frozen, size_points=list(frozen.size_points) + points.tolist())
+    candidate_spec = replace(spec, meshes=[mesh_spec if other.name == frozen.name else other for other in spec.meshes])
+    try:
+        count_estimate = estimate_mesh(candidate_spec, parameters, registry, frozen.name)
+    except MESH_ESTIMATE_ERRORS as exc:
+        raise ValueError(f"mesh '{frozen.name}': the adapted tetrahedron sizes give an invalid mesh: {exc}") from exc
+    return mesh_spec, count_estimate, int(marked.sum())
+
+
 def snap_refinements(spec, shapes, mesh_spec) -> list:
     """RefinementSpecs at SNAP_DX_FRACTION x dx (margin 0) of every domain object with flat x / y faces that the mesh
     does not refine yet, so its faces stay cell edges once bands grade the grid."""
@@ -329,7 +430,7 @@ def with_bands(mesh_spec, bands):
 
 def window_cells(estimate) -> int:
     """Cells of an estimate inside the physical window (padding excluded); triangles: the elements."""
-    if estimate.kind != 'tensor':
+    if estimate.kind != TENSOR_MESH:
         return int(estimate.n_cells)
     return int(math.prod(estimate.window_axis_cells))
 

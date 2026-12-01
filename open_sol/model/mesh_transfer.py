@@ -4,7 +4,7 @@ coupling's transform runs."""
 import numpy as np
 
 from ..core.backend import array_module_of
-from ..core.constants import DTYPE
+from ..core.constants import DTYPE, TENSOR_MESH, TRIANGLE_MESH
 from ..core.grid_transfer import GridTransfer
 
 
@@ -13,7 +13,7 @@ def make_transfer(kind, source_domain, target_domain, axisymmetric=False):
     target's backend); axisymmetric: r-weighted conservative measures. A triangle mesh on either side: a
     TriangleTransfer (same apply interface)."""
     kinds = (source_domain.grid_kind, target_domain.grid_kind)
-    if kinds == ('tensor', 'tensor'):
+    if kinds == (TENSOR_MESH, TENSOR_MESH):
         return GridTransfer.between(kind, source_domain, target_domain, axisymmetric)
     return TriangleTransfer(kind, source_domain, target_domain, axisymmetric)
 
@@ -26,16 +26,17 @@ class TriangleTransfer:
 
     def __init__(self, kind, source_domain, target_domain, axisymmetric=False):
         for domain in (source_domain, target_domain):
-            if domain.grid_kind not in ('tensor', 'triangles'):
+            if domain.grid_kind not in (TENSOR_MESH, TRIANGLE_MESH):
                 raise ValueError(f"no cross-mesh transfers with a {domain.grid_kind} mesh (triangle and tensor meshes "
                                  'only)')
-            if domain.grid_kind == 'tensor' and (domain.dimensions != 2 or domain.coordinates.polar):
+            if domain.grid_kind == TENSOR_MESH and (domain.dimensions != 2 or domain.coordinates.polar):
                 raise ValueError('transfers with a triangle mesh need a 2D Cartesian tensor grid on the other side')
         self.kind = kind
         self.source_domain = source_domain
         self.target_domain = target_domain
         self.axisymmetric = bool(axisymmetric) and kind == 'conservative'
-        self.source_ndim = 1 if source_domain.grid_kind == 'triangles' else 2   # coupling_term: which state arrays move
+        # coupling_term: which state arrays move
+        self.source_ndim = 1 if source_domain.grid_kind == TRIANGLE_MESH else 2
         self._transfers = {}   # source space key -> (its DofMap or None, FEMTransfer)
 
     @property
@@ -46,8 +47,8 @@ class TriangleTransfer:
         """(key, DofMap or None for a tensor source) of a source array of `length` values."""
         from ..fem.dofs import lagrange_dofs
 
-        if self.source_domain.grid_kind == 'tensor':
-            return 'tensor', None
+        if self.source_domain.grid_kind == TENSOR_MESH:
+            return TENSOR_MESH, None
         if dofs is not None:
             return id(dofs), dofs
         mesh = self.source_domain.mesh
@@ -64,7 +65,7 @@ class TriangleTransfer:
         from ..fem.dofs import lagrange_dofs
 
         source, target = self.source_domain, self.target_domain
-        target_dofs = lagrange_dofs(target.mesh, 0) if target.grid_kind == 'triangles' else None
+        target_dofs = lagrange_dofs(target.mesh, 0) if target.grid_kind == TRIANGLE_MESH else None
         if source_dofs is None:
             return fem_transfer.tensor_to_triangles(self.kind, *source.cell_edges(), source.physical_window(),
                                                     target_dofs, self.axisymmetric)

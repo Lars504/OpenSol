@@ -6,7 +6,7 @@ import numbers
 import types
 from dataclasses import MISSING, asdict, fields, is_dataclass
 
-from ..core.constants import FACE_LABELS
+from ..core.constants import FACE_LABELS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import primary_field_info
 from ..materials import REGISTRY as MATERIAL_LIBRARY
 from ..materials.crystal_tensors import CRYSTALS
@@ -368,9 +368,13 @@ _SPEC_FIELD_HELP = {
                             'until a derived value converges; null = none. Only study types that support it; no sweep '
                             'or parity sectors.',
     'AdaptationSpec.target': 'Derived value name whose relative change between levels stops the refinement '
-                             '(required).',
-    'AdaptationSpec.method': "'adaptive' (error indicator marks where to refine) or 'uniform' (every mesh size x "
-                             'growth^(-1/2) per level).',
+                             "(required unless delta_s is set; '' = delta_s alone).",
+    'AdaptationSpec.method': "'adaptive' (error indicator marks where to refine; 3D: tetrahedra meshed by gmsh, "
+                             'em_fdfd_3d residual indicator) or \'uniform\' (every mesh size x growth^(-1/2) per level).',
+    'AdaptationSpec.delta_s': 'HFSS-style stop for physics with S matrices (em_fdfd_3d ports, frequency_domain): '
+                              'converged when the largest |S_ij(level k) - S_ij(level k-1)| over every solved '
+                              'frequency is <= delta_s (with a target: both must converge); null = off. Typical 0.01 '
+                              '- 0.02; convergence rows report delta_s.',
     'AdaptationSpec.tolerance': 'Converged when |v_k - v_k-1| <= tolerance |v_k| (> 0).',
     'AdaptationSpec.max_levels': 'Levels after the model meshes (integer >= 1); reaching it unconverged warns.',
     'AdaptationSpec.growth': 'Cell / element count growth per level (> 1).',
@@ -1004,11 +1008,14 @@ _RESULTS_NOTES = (
         'of the built session (a sweep: the value the run ended on) or null; sweep_index (0-based) of the sweep value '
         'that top-level derived, fields and results belong to, or null.',
         'Study-specific keys, present only when that study ran: optimization {iterations, evaluations, design_cells, '
-        'objective_initial, objective_final, continuation_stages, message} (optimization); noise_frequencies [Hz] '
+        'objective_initial, objective_final, continuation_stages, robust, scenario_objectives, eta_sensitivities, '
+        'message} (optimization); noise_frequencies [Hz] '
         '(thermal_noise, empty unless completed); n_modes (mode_analysis: mode snapshots); n_resonances '
         '(eigenfrequency, optomechanics: resonance snapshots); response_frequencies [Hz] (frequency_response: the '
         'solved ones in solve order) and frequency_sweep {method, physics: {name: reduced-model info}} '
-        '(frequency_response with sweep_method adaptive / modal; see that setting); n_channels (channel snapshots), nonlinear_solve {physics: {mode, order, '
+        '(frequency_response with sweep_method adaptive / modal; see that setting); wavelength_sweep {physics: {method, '
+        'tolerance, max_basis, exact_solves, reduced_solves, rejected_tries, restarts, deflated, basis_size, '
+        'worst_accepted_residual, acceptance}} (frequency_domain with sweep_method reduced); n_channels (channel snapshots), nonlinear_solve {physics: {mode, order, '
         'channel_solves, sweeps, converged, residual, tolerance, residual_history, continuation_steps, method, '
         'gmres_iterations, backtracks}} and feedback (solution-feedback record or absent) (nonlinear_frequency_domain).',
         'convergence (StudySpec.adaptation; also convergence.json, Results.convergence()) {target, method, tolerance, '
@@ -1077,7 +1084,8 @@ _RESULTS_NOTES = (
         '(frequency_domain only: null without an em_fdtd_* physics, else {steps, simulated_time [s], stop_reason '
         'decayed | max_duration | cancelled, final_energy_ratio (window field energy / its peak at the end), '
         'source_end [s]} of the harmonic FDTD pulse), files {summary, log, arrays (results.npz or null), meshes '
-        '(meshes.npz or null), model (model.json or null), figures ["figures/<name>.png"]}.',
+        '(meshes.npz or null), model (model.json or null), figures ["figures/<name>.png"], exports [file names written '
+        'from feature results, e.g. the Touchstone <feature>.sNp of an em_fdfd_3d touchstone feature]}.',
         'status failed: see message (an out-of-GPU-memory failure says so and names the budget and the remedies), '
         'issues, errors and traceback; timeout: max_wall_time was reached and the results are partial; partial: '
         'a sweep finished but some values failed (message "k/n sweep values failed ...", sweep.failed; their derived '
@@ -1288,7 +1296,9 @@ _RESULTS_NOTES = (
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, log, is_live; summary() -> dict; '
         'field_names(), result_names(); convergence() -> copy of the mesh refinement report of a '
-        'StudySpec.adaptation run (KeyError without one); save(path, save_arrays=True); close(copy_to_host=True); '
+        'StudySpec.adaptation run (KeyError without one); network(physics, feature) -> {frequency [Hz], s, z [ohm], y '
+        '[S] (f, n, n) complex, references [ohm], labels} of an em_fdfd_3d touchstone feature (viz.network_figures '
+        's_parameter_figure / smith_chart_figure draw it); save(path, save_arrays=True); close(copy_to_host=True); '
         'Results.load(path).',
         'Results.field(name, physics=None, plane=None, unfold=False, native=False) -> FieldData: values float32 '
         '(nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, axes. '
@@ -1724,8 +1734,9 @@ def _spec_notes():
             'object (the window edge is no perimeter). Point and line entities: point and line objects.',
             '3D models (DomainSpec.size_z set) add the outer faces z_lo and z_hi; the 2D domain kinds become prisms '
             'over z0 / z1 (null = full height), points and lines sit at their z (null = mid-height), and box, '
-            'cylinder_z and sphere are 3D-only. Fields are cut planes (the mid-height z cut unless an x / y / z '
-            'plane is chosen).',
+            'cylinder_z, sphere, cad_solid and sheet are 3D-only (cad_solid and sheet: gmsh tetrahedron meshes only; '
+            'a sheet is no domain object and no selection entity). Fields are cut planes (the mid-height z cut unless '
+            'an x / y / z plane is chosen).',
             'Inputs of a composite (union, intersection, difference, array) cannot be selected on their own.',
         ],
         'Values': [
@@ -1922,7 +1933,7 @@ def _mesh_section(physics_types):
     uniform_features = [f'{physics_type.name}.{feature.name}' for physics_type in physics_types
                         for feature in physics_type.features if feature.requires_uniform_mesh]
     on_triangles, on_tetrahedra = ([physics_type.name for physics_type in physics_types if kind in physics_type.grids]
-                                   for kind in ('triangles', 'tetrahedra'))
+                                   for kind in (TRIANGLE_MESH, TETRAHEDRON_MESH))
     return {
         'about': 'ModelSpec.meshes sets the cell sizes, one MeshSpec per mesh; each physics runs on one '
                  '(PhysicsSpec.mesh, "" = the first). check.json reports the resulting grids (cells, dx range, dt, '
@@ -2004,7 +2015,8 @@ def _solvers_section(registry, physics_types):
             'Opt-in: line_block fills the linear role of em_fdfd_ez / em_fdfd_hz only (shifted role: heat thermal '
             'noise, em_fdfd_bor, em_modes); as the linear solver of any other physics it is a misfit.',
             "sparse_direct back_end auto: a role's auto_back_end_by_grid (pressure_acoustics on triangles / "
-            'tetrahedra, membrane on triangles: cudss_mixed) applies on the gpu backend when nvmath-python is '
+            'tetrahedra, membrane and solid_mechanics on triangles: cudss_mixed) applies on the gpu backend when '
+            'nvmath-python is '
             'installed, for Automatic and for nodes leaving back_end auto; else auto is host SuperLU (scipy_splu).',
             'sparse_direct back_end / arpack_shift_invert factorization '
             f"{', '.join(host_direct.HOST_DIRECT_BACK_ENDS)}: the optional multicore host solvers MUMPS "
@@ -2457,7 +2469,7 @@ def _feature_blocks(physics_name, entry, shared):
     facts = [f"Category {entry['category']}", f'selection {_selection_text(entry)}']
     if entry['requires_uniform_mesh']:
         facts.append('requires a uniform mesh (see mesh)')
-    if entry['grids'] != ['tensor']:
+    if entry['grids'] != [TENSOR_MESH]:
         facts.append(f"mesh kinds {_names_text(entry['grids'])}")
     if entry['precisions']:
         facts.append(f"stepper precisions {_names_text(entry['precisions'])} only (see solvers)")

@@ -3,7 +3,8 @@ curve B = mu0 H + J_s a H / (1 + a H), a = mu0 (mu_dc - 1) / J_s, with its close
 (and the secant permeability of |H| for magnetostatics_3d), and
 the tabulated piecewise-linear bh_curve with its secant reluctivity |H| / B(|H|) (forward interpolation). Stage 5
 (triangles, Newton): both curves B-indexed with the secant nu, differential nu_d = d|H| / d|B| and energy density
-w(|B|) = int_0^B H dB (*_curve_terms)."""
+w(|B|) = int_0^B H dB (*_curve_terms). The Anderson / Picard loops' nonlinear set (nonlinear_set) and driver
+(run_saturation_loop) shared by the tensor 2D / 3D and tetrahedra solvers."""
 import math
 from dataclasses import dataclass
 
@@ -180,3 +181,62 @@ def refuse_curve_conflicts(label, item, curve_and_polarization=False, saturating
     if saturating_remanence:
         raise NotImplementedError(f'{label}: {article} {item} sets both a saturation (saturation_polarization or '
                                   'bh_curve) and a remanence (a saturating permanent magnet is not modelled)')
+
+
+def nonlinear_set(xp, saturating, curve_masks, remanent, label, item, previous=None):
+    """(cells, flat, reset, compact_curve_masks) of the Anderson / Picard saturation loops (tensor 2D / 3D,
+    tetrahedra): the bool items (window cells / elements) with J_s > 0 (`saturating`, None when none) or under a B-H
+    curve (`curve_masks`: the add_bh_curve masks, each non-empty, same shape), their flat indices (k,: the compact loop
+    state's items), each curve mask compacted to them, and reset (the loop state must restart: the set changed or
+    emptied). previous: the last call's (cells, flat), None when there was no loop; cells / flat None: no loop.
+    Refuses (refuse_curve_conflicts) a curve item with J_s > 0 and a nonlinear item with a remanence (remanent():
+    bool mask or None, called only for a non-empty set). One sync per check and per set comparison; compactions index
+    by flat, never by a bool mask (a cupy host sync)."""
+    if saturating is None and not curve_masks:
+        return None, None, True, []
+    cells = saturating
+    if curve_masks:
+        tabulated = curve_masks[0].copy()
+        for mask in curve_masks[1:]:
+            tabulated |= mask
+        refuse_curve_conflicts(label, item, curve_and_polarization=(
+            saturating is not None and bool(xp.any(tabulated & saturating))))
+        cells = tabulated if saturating is None else saturating | tabulated
+    remanence = remanent()
+    refuse_curve_conflicts(label, item, saturating_remanence=(
+        remanence is not None and bool(xp.any(cells & remanence))))
+    reset = previous is None or not bool(xp.array_equal(cells, previous[0]))
+    flat = xp.flatnonzero(cells.ravel()) if reset else previous[1]
+    return cells, flat, reset, [mask.reshape(-1)[flat] for mask in curve_masks]
+
+
+def run_saturation_loop(solver, state, propose_core, kept=None, stall=False) -> bool:
+    """One saturation loop on solver.picard (core.damped_iteration; scale 1: the state is ln of the coefficients, its
+    change their relative change): propose_core(state, full) assembles with the state (full: the loop's first assembly,
+    which also checks), solves without fields and returns the proposal (a new array); kept: the
+    KeptPreconditionerSolver offered each state before its assembly (None: none); stall: a Float32StallWatch ends the
+    loop (float32 linear solves; counted unconverged). Then solver._update_fields() once: the fields are the last
+    iterate's solve, not the final proposal; the state stays the warm start of the next loop. An unconverged loop
+    appends picard.last_warning to solver.runtime_warnings. Returns converged."""
+    first = [True]
+    watch = Float32StallWatch() if stall else None
+
+    def propose(current):
+        full = first[0]
+        first[0] = False
+        if kept is not None:   # later iterations may keep its build
+            kept.offer_state(current, fresh=full)
+        proposal = propose_core(current, full)
+        if watch is not None and watch.check(proposal, current):
+            return current.copy()   # ends the run; counted unconverged below
+        return proposal
+
+    picard = solver.picard
+    converged = picard.run(state, propose, 1.0)
+    solver._update_fields()
+    if watch is not None and watch.stalled:
+        watch.record_stop(picard)
+        converged = False
+    if not converged:
+        solver.runtime_warnings.append(picard.last_warning)
+    return converged

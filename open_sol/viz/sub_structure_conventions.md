@@ -33,9 +33,13 @@ plot, imports of `viz.common` / `DARK_CMAPS`, canvas cell edges) live in the gui
 ## HTML pages (mode_player, field_viewer)
 
 - Both pages are self-contained on purpose (hand-written WebGL2, data embedded at `DATA_MARKER`, work offline in a
-  talk): no external scripts, fonts or CDNs. field_viewer.html copies mode_player.html's camera, colour maps
-  (`CMAPS` / `CMAP_CHOICES`), recording (`// ---------- video` block) and `.empty[hidden]` CSS: change both (the head
-  comment of each page says so).
+  talk): no external scripts, fonts or CDNs. JavaScript both pages run lives once in `page_common.js` (base64
+  helpers, `CMAPS` / `CMAP_CHOICES`, vector math and `eyeDir` / `viewMatrix` / `projMatrix`, the MP4 encoder and
+  muxer with `video`), spliced in at each page's `/*__PAGE_COMMON__*/` line by `page_common.render_page` when the page
+  is written (never a `<script src>`); a page keeps its own orbit frame, camera fit and Record button glue. Its top
+  level declares only functions and constants that read nothing of the page, and it never holds a closing script tag
+  or a data marker (render_page refuses both). A new page file joins pyproject's package-data, as page_common.js.
+  CSS (theme variables, `.empty[hidden]`) is still per page: change both.
 - Plot settings (field_viewer only): the page takes the keys and checks from `DATA.figure_rules` (`FIGURE_CHOICES` /
   `_RANGES` / `_LIMITS` / `_LENGTHS` / `_VALUES` / `_COLORS` of field_viewer.py; `_COLORS` keys take a word or '#rrggbb'
   (a select with 'Custom' beside a colour picker); `_VALUES` and colour limits are in the field unit

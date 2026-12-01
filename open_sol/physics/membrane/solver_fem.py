@@ -17,7 +17,7 @@ import warnings
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE, FACES
+from ...core.constants import DTYPE, FACES, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...fem.assembly import _to_csr
 from ...fem.diffusion import window_face_edges
@@ -139,7 +139,7 @@ class MembraneFEMPhysics(MembraneBase):
     def __init__(self, domain, *, linear_solver=None, eigen_solver=None, target_frequency=0.0,
                  discretization='quadratic', pml_faces=(), pml_reflection=DEFAULT_PML_REFLECTION, pml_frequency=None,
                  periodic=(False, False), bloch_k=(0.0, 0.0)):
-        if getattr(domain, 'grid_kind', 'tensor') != 'triangles':
+        if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError('membrane: MembraneFEMPhysics needs a triangle mesh (fem TriangleDomain); a 1D model uses '
                              'MembraneLinePhysics')
         unknown = [face for face in pml_faces if face not in FACES]

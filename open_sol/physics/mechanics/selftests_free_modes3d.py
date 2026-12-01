@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, scaled_worst_result
 from ...model.spec import FeatureSpec, MaterialSpec, StudySpec
 from .selftests import _elastic, _lame
@@ -125,7 +125,7 @@ def _free_bar_spec():
                        [MaterialSpec('bar', properties=_elastic(youngs_modulus, poisson_ratio, rho=density),
                                      selection=['all'])],
                        [FeatureSpec(_TABLE, 'resonance_table')], cell=_BAR_CELL,
-                       study=StudySpec(type='eigenfrequency', settings={'n_resonances': _BAR_MODES}),
+                       study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BAR_MODES}),
                        settings={'target_frequency': _TARGET_FRACTION * _longitudinal_frequency()})
 
 

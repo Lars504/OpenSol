@@ -6,7 +6,8 @@ import time
 import numpy as np
 
 from .cudss_factor import canonical_csr
-from .sparse_direct import ExactSolveRecord, require_backend_operator
+from .diffusion_direct import ExactSolveRecord
+from .sparse_direct import require_backend_operator
 
 SYMMETRY_TOLERANCE = 1e-12   # max |A - A^T| / max |A| above which upper_bands refuses the operator (as cuDSS)
 

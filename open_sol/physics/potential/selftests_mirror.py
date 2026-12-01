@@ -1,7 +1,7 @@
 """Mirror-plane self-test of the held fluxes of electric_currents and electrostatics (symmetry 2.5): half vs full
 domain under an EM mirror face of the model and under the types' own symmetry features; specs built fresh, no physics
 imports."""
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import with_exact_cg, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -83,7 +83,7 @@ def _mirror_spec(variant):
         physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _check_mirror(results_by_name):

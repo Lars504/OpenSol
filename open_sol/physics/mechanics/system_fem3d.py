@@ -1,8 +1,8 @@
 """ElasticFEMSystem3D: the host float64 vector P1 / P2 elasticity of a solid on a tetrahedron mesh (fem.elasticity3d):
 holds on the full-mesh dof ids, the active dofs of the solid elements, the 6 x 6 Gram rigid-mode check per solid region,
-one factorisation of K_ff per assembly by the 'linear' sparse_direct runtime (through sparse_direct.DiffusionDirectSolver,
-the operator handed over on the run backend), solves, Newton tangent solves (geometric nonlinearity), reactions and the
-consistent mass. numpy at module level."""
+one factorisation of K_ff per assembly by the 'linear' sparse_direct runtime (through
+diffusion_direct.DiffusionDirectSolver, the operator handed over on the run backend), solves, Newton tangent solves
+(geometric nonlinearity), reactions and the consistent mass. numpy at module level."""
 import math
 import time
 
@@ -29,7 +29,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
     _reaction_components = COMPONENTS
 
     def __init__(self, mesh, order, label, linear_solver=None, backend='cpu'):
-        from ...solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+        from ...solvers.diffusion_direct import DiffusionDirectSolver
+        from ...solvers.sparse_direct import SparseDirectSolver
         if order not in (1, 2):
             raise ValueError(f'{label()}: element order must be 1 or 2, got {order!r}')
         if linear_solver is None:   # scripts: the tetrahedra Automatic (host SuperLU)

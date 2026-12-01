@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ETA0
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import solver_role, tolerance_units_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, SolverSpec, StudySpec)
@@ -81,7 +81,7 @@ _FF_ANGLES = 36
 _FF_MIN_PATTERN = 0.25                # compare only where cos^2(angle) >= this (away from the nulls along z)
 _HALF_STORAGE_VARIANT = 'half_storage'
 _HALF_STORAGE_TOLERANCE = 0.06        # the 1-2 % discretisation error plus the fp16 storage noise (~1e-3 per field)
-_HALF_STORAGE_NODE = f'{_HALF_STORAGE_VARIANT}_{_PHYSICS_NAME}_stepper'   # node name of api._variant_spec
+_HALF_STORAGE_NODE = f'{_HALF_STORAGE_VARIANT}_{_PHYSICS_NAME}_stepper'   # node name of selftest_runner._variant_spec
 
 # ---- stepper spectrum_precision mixed against double (monitors3d.SpectrumStore) ----
 # Bound of a mixed spectrum: gamma_N x the gross sum |sample| (monitors3d SPECTRUM_BLOCK_WORST_ERROR, 3.8e-6 for full
@@ -132,7 +132,7 @@ def _column_spec(title, layer_z, material, courant=DEFAULT_COURANT, direction='+
                                                    {**_PW_PULSE, 'direction': direction}),
                                        *flux_features])],
         mesh=MeshSpec(mode='uniform', dx=_PW_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _PW_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PW_DURATION}))
 
 
 def plane_wave_half_space_spec(direction='+z'):
@@ -275,7 +275,7 @@ def graded_tfsf_box_spec():
                                        *flux_features])],
         mesh=MeshSpec(mode='nonuniform', dx=_PW_CELL,
                       refinements=[RefinementSpec('fine', _PW_CELL, 0.0, dx_z=_GT_FINE_CELL)]),
-        study=StudySpec(type='time_dependent', settings={'duration': _PW_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PW_DURATION}))
 
 
 def _check_graded_tfsf_box(results_by_name):
@@ -312,7 +312,7 @@ def closed_tfsf_box_spec(direction, polarization):
                         {**_PW_PULSE, 'direction': direction, 'polarization': polarization}),
             FeatureSpec('scattered', 'flux_box', ['flux_surface'], dict(_PW_BAND))])],
         mesh=MeshSpec(mode='uniform', dx=_PW_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _CB_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _CB_DURATION}))
 
 
 def _check_closed_tfsf_box(results_by_name):
@@ -353,7 +353,7 @@ def waveguide_mode_spec():
                                                            'mode_number': 1, **_WG_BAND}),
             FeatureSpec('through', 'flux_plane', [], {'normal': 'z', 'position': _WG_DOWNSTREAM_Z, **_WG_BAND})])],
         mesh=MeshSpec(mode='uniform', dx=_WG_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _WG_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _WG_DURATION}))
 
 
 def _check_waveguide(results_by_name):

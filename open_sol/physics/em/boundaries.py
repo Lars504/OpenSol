@@ -320,14 +320,6 @@ class BoundaryConfig:
     def periodic_xy(cls):
         return cls('periodic', 'periodic', 'periodic', 'periodic')
 
-    @classmethod
-    def with_bloch_y(cls, npml_x: int = 15, ky: float = 0.0):
-        """Bloch along y with wave vector ky [rad/m] (k = 0 is plain periodic), CPML along x."""
-        bc = cls('cpml', 'cpml', 'bloch', 'bloch')
-        bc.cpml_npml = npml_x
-        bc.bloch_ky = float(ky)
-        return bc
-
     def __repr__(self):
         return (f"BoundaryConfig(x_lo='{self.x_lo.value}', x_hi='{self.x_hi.value}', "
                 f"y_lo='{self.y_lo.value}', y_hi='{self.y_hi.value}')")

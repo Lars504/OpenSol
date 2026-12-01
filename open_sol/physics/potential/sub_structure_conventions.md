@@ -19,8 +19,8 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   currents feedback is a state-dependent `sigma_dc` expression of `heat_T` (a DynamicMaterialUpdate), not a coupling.
 - Outputs are edge-extended into the PML ring like heat's T, so a field-dependent 'all' material or an eps
   field_transfer sees no step at the CPML.
-- Probes sample only after a re-solve or at dt = inf (`step`): sampling every finite-dt tick would store one copy per
-  EM step.
+- Probes sample only after a re-solve or at dt = inf (`step` = `core.solver_base.quasi_static_step`; the driven
+  terminals path samples every call): sampling every finite-dt tick would store one copy per EM step.
 - Mirror planes: every solver gets `set_mirror_faces(mirror_faces(spec))` at create (EM mirror faces and every
   MIRROR_FEATURES face, its own `symmetry` included); `held_flux` alone scales by `mirror_factor(region)`, the region
   fluxes and driven basis fluxes stay drawn-half values. `FEMPotentialMixin.mirror_factor` serves triangles and
@@ -44,6 +44,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   `DIFFUSION_DIRECT_BACK_ENDS` (shared with heat and magnetic). Element meshes re-factor only on material, BC-kind or
   held changes (fem sub file "Scalar diffusion"), so a coupled sigma(T) loop is where the cuDSS plan / analysis reuse
   pays.
+
+## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
+- PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries
+  `coefficient_scale`, so dJ/d eps_dc = EPS0 dJ/dc); a nonlinear electrolyte or driven terminals are refused at
+  solve_design. The xy array stays the material's. `design_density` is a renderer field but not a state() field.
 
 ## Self-tests and open items
 - Cases: `selftests*.py` (one module per area; each description states what it pins); uniform-mesh and

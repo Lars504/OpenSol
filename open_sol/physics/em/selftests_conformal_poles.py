@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, checks_result, float_list, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -112,7 +112,7 @@ def _film_spec(polarization, run):
             FeatureSpec(_FLUX, 'flux_monitor', ['flux_line'], dict(_SPECTRAL))])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
         solver_defaults=SolverDefaultsSpec(conformal_boundaries=run == 'on'),
-        study=StudySpec(type='time_dependent', settings={'duration': _DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
 
 
 def _film_specs():

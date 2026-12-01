@@ -115,24 +115,6 @@ class MeshConfig:
             raise ValueError(f"refinement line axis must be 'x' or 'y', got {axis!r}")
         self._lines.append(MeshLine(axis, position, dx_target, width))
 
-    def add_refinement_for_shape(self, shape_type, dx_target, margin=None, **kwargs):
-        if margin is None:
-            margin = 3.0 * dx_target
-
-        if shape_type == 'circle':
-            self.add_refinement_circle(
-                kwargs['cx'], kwargs['cy'], kwargs['radius'], dx_target, margin
-            )
-        elif shape_type == 'rectangle':
-            x0, x1 = sorted((kwargs['x0'], kwargs['x1']))
-            y0, y1 = sorted((kwargs['y0'], kwargs['y1']))
-            self.add_refinement_region(
-                x0 - margin, y0 - margin, x1 + margin, y1 + margin, dx_target)
-            for axis, edges in (('x', (x0, x1)), ('y', (y0, y1))):   # snapped to cell edges (`snap_positions`)
-                self._snap_edges[axis] += [(float(edge), float(dx_target)) for edge in edges]
-        else:
-            raise ValueError(f"Unknown shape_type: {shape_type}")
-
     def add_refinement_band(self, axis, lo, hi, dx_target, snap_edges=()):
         """Refine the band [lo, hi] (any order) along `axis` only to dx_target; snap_edges (object faces) become cell
         edges of that axis. 'z' needs size_z."""

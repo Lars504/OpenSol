@@ -31,6 +31,7 @@ import numpy as np
 from ...core.constants import C0
 from ...solvers.arpack_shift_invert import (LDLT_FACTORIZATIONS, ArpackShiftInvertSolver, arnoldi_basis_size,
                                             device_arnoldi_fits)
+from ...solvers.cudss_factor import is_cudss_factor
 from ...solvers.host_direct import is_host_direct_factor, library_solve_text
 
 PML_RESONANCE_FRACTION = 0.5    # resonances with a larger share of the |u|^2 energy weights in PML cells are dropped
@@ -415,7 +416,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
         factorization = eigen_solver.factorize_host(factor_operator, ordering=ordering,
                                                     symmetric=symmetrized or bool(symmetric), row_scale=equilibration)
         owned.append(factorization)
-        on_device = factorization.back_end == 'cudss'
+        on_device = is_cudss_factor(factorization)
         # a mixed LDL^T: cuDSS on the device, MUMPS / PARDISO on the host (factor_precision 'double' after a fallback);
         # a double one of a complex A whose caller floored ARPACK (module constants)
         mixed = getattr(factorization, 'factor_precision', 'double') == 'mixed'

@@ -9,10 +9,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.backend import to_host, write_host_into
-from ...core.constants import DTYPE, FACES, MU0
+from ...core.constants import DTYPE, FACES, MU0, TRIANGLE_MESH
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
-from ...core.solver_base import PhysicsSolver
+from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
 from ...fem.renderer import FEMFieldRenderer
 from .materials import MAGNETIC_SCHEMA, PERMEABILITY_ARRAYS, REMANENCE_ARRAYS, SATURATION_ARRAY
@@ -191,7 +191,7 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def __init__(self, domain, axisymmetric: bool = False, discretization: str = 'quadratic', linear_solver=None,
                  nonlinear_tolerance: float = 1e-6, nonlinear_max_iterations: int = 100,
                  nonlinear_method: str = 'newton'):
-        if getattr(domain, 'grid_kind', 'tensor') != 'triangles':
+        if domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f'{self.type_label}: MagneticFEMPhysics needs a triangle mesh (fem TriangleDomain); a '
                              'tensor grid uses MagneticPhysics')
         if discretization not in DISCRETIZATIONS:
@@ -240,20 +240,23 @@ class MagneticFEMPhysics(TriangleMagneticBase):
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when materials, constraints or a source changed (always at the first call); probes sample after
         a re-solve and at every dt = inf call."""
-        t = 0.0 if t is None else float(t)
         system = self.system
-        re_solve = self._materials_dirty or system.operator_dirty or self._source_dirty or system.n_solves == 0
-        if re_solve:
-            if self._materials_dirty:
-                self._set_materials()
-            density = _host(self.fields.J_coupled) + _host(self.fields.J_applied)
-            if not system.solve(density, self.nonlinear_tolerance, self.nonlinear_max_iterations):
-                self.runtime_warnings.append(system.last_warning)
-            self._publish()
-            self._source_dirty = False
-        if re_solve or dt is None or not math.isfinite(dt):
-            for probe, node in self.probes:
-                probe.record_value(np.float32(system.values[node]), t, t > 0.0)
+        quasi_static_step(t, dt, (self._materials_dirty or system.operator_dirty or self._source_dirty
+                                  or system.n_solves == 0), self._re_solve, self._record_probes)
+
+    def _re_solve(self):
+        """Materials when dirty, the (Newton) solve and the published fields."""
+        if self._materials_dirty:
+            self._set_materials()
+        density = _host(self.fields.J_coupled) + _host(self.fields.J_applied)
+        if not self.system.solve(density, self.nonlinear_tolerance, self.nonlinear_max_iterations):
+            self.runtime_warnings.append(self.system.last_warning)
+        self._publish()
+        self._source_dirty = False
+
+    def _record_probes(self, time, replace_same_time) -> None:
+        for probe, node in self.probes:
+            probe.record_value(np.float32(self.system.values[node]), time, replace_same_time)
 
     def dt_limit(self) -> float:
         return math.inf

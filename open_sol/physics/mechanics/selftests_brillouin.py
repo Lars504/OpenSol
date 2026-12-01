@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import OPTOMECHANICS_STUDY, SelfTestCase
 from ...model.selftest_helpers import no_runs
 from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_optomechanics import (_FD_STEP, _P11, _P12, _SLAB_PERIOD, _TWIN_CELL, _TWIN_CLADDING,
@@ -244,7 +244,7 @@ def _chain_specs():
                              settings={'target_frequency': _CHAIN_TARGET_OFFSET * _chain_frequency()},
                              features=features)],
         mesh=MeshSpec(mode='uniform', dx=_BULK_CELL),
-        study=StudySpec(type='optomechanics', settings={'n_mechanical_modes': _CHAIN_MODES}))
+        study=StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': _CHAIN_MODES}))
     return {'backward': spec}
 
 

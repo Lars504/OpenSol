@@ -14,7 +14,7 @@ from functools import partial
 import numpy as np
 
 from ..core import host_memory
-from ..core.constants import C0, FACES, FACES_3D, FREE_MESH_KINDS, Z_FACES
+from ..core.constants import C0, FACES, FACES_3D, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH, Z_FACES
 from ..core.domain import Domain, containing_cell
 from ..core.domain3d import Domain3D
 from ..core.grid import DEFAULT_COURANT_FACTOR, courant_time_step, edges_from_widths, uniform_cell_count
@@ -25,9 +25,9 @@ from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_u
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
 from .expressions import ExpressionError, evaluate_scalar
-from .geometry import (GEOMETRY_KINDS, axis_parallel_faces, bounding_box, contains_points_3d, domain_map, domain_size,
-                       domain_size_z, expand_entities, is_plain, line_orientation, material_selections,
-                       paint_material_index, point_z, rasterize_window, resolve_geometry, z_extent)
+from .geometry import (GEOMETRY_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box, contains_points_3d, domain_map,
+                       domain_size, domain_size_z, expand_entities, is_plain, line_orientation, material_selections,
+                       paint_material_index, point_z, rasterize_window, resolve_geometry, sheet_plane, z_extent)
 from .schema import (MESH_KIND_DEFAULTS, MESH_PARAMS, DomainRequirements, array_owner, get_registry,
                      permittivity_arrays, resolve_values, resolved_solvers, solver_backend, study_default_roles)
 from .spec import REFINEMENT_PLACES
@@ -107,7 +107,7 @@ class MeshEstimate:
     # angle - angle_min [rad]; dx_min / dx_max physical lengths, dt None); None on a Cartesian grid
     domain_map: object = None
     name: str = 'mesh'                    # the MeshSpec it describes
-    kind: str = 'tensor'
+    kind: str = TENSOR_MESH
     auto_rule: str = ''                   # auto mode: 'wavelength', 'physics' (physics-controlled) or 'uniform_flow'
     auto_dx: float | None = None          # auto mode: the base cell size its rule chose [m]
     auto_refinements: tuple = ()          # auto mode: (object, size [m]) its rule refines, finer than auto_dx
@@ -172,6 +172,8 @@ class TriangleSizing:
     # tetrahedra with MeshSpec.sweep_axis 'z' (model.swept_meshing): 'z', and the float64 z node coordinates
     # [m] of the prism layers (graded_window_edges z, PML shell included); repr shows their sha1; '' / () elsewhere
     sweep_axis: str = ''
+    # tetrahedra: 2 = curved P2 element geometry (MeshSpec.geometry_order; mesher gmsh without sweep_axis), else 1
+    geometry_order: int = 1
     layer_edges: tuple | np.ndarray = field(default=(), repr=False)
     layer_edges_digest: str = ''
 
@@ -190,7 +192,7 @@ class TriangleMeshEstimate:
     dx_max: float
     extent: tuple                 # (x0, x1, y0, y1) [m] of the meshed region, absorbing ring included
     note: str = ''
-    kind: str = 'triangles'
+    kind: str = TRIANGLE_MESH
     dt: float | None = None
     nz: int = 1
     dz_cells: None = None
@@ -244,7 +246,7 @@ class TetrahedronMeshEstimate(TriangleMeshEstimate):
     meshed box, PML shell included; material_elements = estimated elements each spec material paints (the builder's
     paint order on centres clamped into the window), e.g. a solid's share of the dofs."""
     n_faces: int = 0
-    kind: str = 'tetrahedra'
+    kind: str = TETRAHEDRON_MESH
     npml_sides: dict = field(default_factory=lambda: {face: 0 for face in FACES_3D})
 
 
@@ -325,9 +327,9 @@ def estimate_mesh(spec, parameters, registry=None, mesh=None, shapes=None):
     mesh_spec = spec.mesh_by_name(default_mesh_name(spec) if mesh is None else mesh)
     shapes = resolve_geometry(spec, parameters, errors={}) if shapes is None else shapes
     kind = mesh_values(mesh_spec, parameters)['kind']
-    if kind == 'triangles':
+    if kind == TRIANGLE_MESH:
         return _triangle_estimate(spec, mesh_spec, parameters, registry, shapes)
-    if kind == 'tetrahedra':
+    if kind == TETRAHEDRON_MESH:
         return _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes)
     plan = _plan(spec, parameters, registry, shapes, mesh_spec)
     if plan.mapped_widths is not None:
@@ -540,7 +542,7 @@ def element_mesh_key(sizing, size, shapes) -> str:
 def element_window_size(spec, parameters, kind) -> tuple:
     """(size_x, size_y(, size_z)) [m] of the window an element mesh of `kind` covers."""
     size = tuple(domain_size(spec, parameters))
-    return size + (domain_size_z(spec, parameters),) if kind == 'tetrahedra' else size
+    return size + (domain_size_z(spec, parameters),) if kind == TETRAHEDRON_MESH else size
 
 
 def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log=None):
@@ -551,7 +553,7 @@ def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log
     mesh_spec = spec.mesh_by_name(default_mesh_name(spec) if mesh is None else mesh)
     shapes = resolve_geometry(spec, parameters) if shapes is None else shapes
     kind = mesh_values(mesh_spec, parameters)['kind']
-    if kind == 'tetrahedra':
+    if kind == TETRAHEDRON_MESH:
         from .tetrahedral_meshing import tetrahedralize
         mesher = partial(tetrahedralize, log=log)
         sizing = tetrahedron_sizing(spec, mesh_spec, parameters, registry, shapes)
@@ -596,16 +598,16 @@ def with_built_counts(estimate, counts):
 def has_estimated_counts(estimate) -> bool:
     """True for an element mesh estimate whose counts are still size-based; tensor estimates and the builtin
     tetrahedra (grid boxes split into 6) are exact."""
-    kind = getattr(estimate, 'kind', 'tensor')
+    kind = getattr(estimate, 'kind', TENSOR_MESH)
     if kind not in FREE_MESH_KINDS or estimate.counts_built:
         return False
-    return not (kind == 'tetrahedra' and estimate.sizing.mesher == 'builtin' and not estimate.sizing.sweep_axis)
+    return not (kind == TETRAHEDRON_MESH and estimate.sizing.mesher == 'builtin' and not estimate.sizing.sweep_axis)
 
 
 def awaits_built_mesh(estimate) -> bool:
     """True for an element mesh estimate not yet counted on its built mesh: size-based counts, or exact builtin
     tetrahedra counts still without the built mesh's factor count (MeshEstimate.dissection)."""
-    return getattr(estimate, 'kind', 'tensor') in FREE_MESH_KINDS and not estimate.counts_built
+    return getattr(estimate, 'kind', TENSOR_MESH) in FREE_MESH_KINDS and not estimate.counts_built
 
 
 def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None, log=None) -> dict:
@@ -635,7 +637,7 @@ def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh
         if reused and log is not None:
             log('info', f"mesh '{mesh_spec.name}': reused the {element_grid.n_elements:,} {kind} made earlier from "
                         'the same mesh settings and geometry (not meshed again)')
-        if kind == 'triangles':
+        if kind == TRIANGLE_MESH:
             from ..fem.domain import TriangleDomain
             return TriangleDomain(element_grid)
         from ..fem.domain3d import TetrahedronDomain
@@ -1403,7 +1405,7 @@ def triangle_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) -> 
         model_text = f'{spec.dimensions}D' if spec.dimensions != 2 else window_map.grid_text
         raise ValueError(f"mesh '{mesh_spec.name}': triangle meshes need a 2D Cartesian domain (this model: "
                          f"{model_text}); use kind 'tensor'{' or tetrahedra' if spec.dimensions == 3 else ''}")
-    return _element_sizing(TriangleSizing, FACES, 'triangles', spec, mesh_spec, parameters, registry, shapes)
+    return _element_sizing(TriangleSizing, FACES, TRIANGLE_MESH, spec, mesh_spec, parameters, registry, shapes)
 
 
 def tetrahedron_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) -> TetrahedronSizing:
@@ -1416,7 +1418,16 @@ def tetrahedron_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) 
         raise ValueError(f"mesh '{mesh_spec.name}': tetrahedron meshes need a 3D Cartesian domain (this model: "
                          f"{spec.dimensions}D, coordinates '{spec.domain.coordinates}'); use kind 'tensor'"
                          f"{' or triangles' if spec.dimensions == 2 else ''}")
-    return _element_sizing(TetrahedronSizing, FACES_3D, 'tetrahedra', spec, mesh_spec, parameters, registry, shapes)
+    return _element_sizing(TetrahedronSizing, FACES_3D, TETRAHEDRON_MESH, spec, mesh_spec, parameters, registry, shapes)
+
+
+def _geometry_order(label, mesh, three_d, swept) -> int:
+    """MeshSpec geometry_order resolved: 2 only on gmsh tetrahedra without sweep_axis (ValueError otherwise), else 1."""
+    order = int(mesh['geometry_order'])
+    if order == 2 and not (three_d and mesh['mesher'] == 'gmsh' and not swept):
+        raise ValueError(f"{label}: geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
+                         "sweep_axis 'none'")
+    return order
 
 
 def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters, registry, shapes):
@@ -1469,6 +1480,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
             continue
         sizes = surface_sizes if refinement.where == 'surface' else object_sizes
         sizes[refinement.object_name] = min(sizes.get(refinement.object_name, math.inf), refinement.dx)
+    sheet_faces = _sheet_sized_faces(shapes, object_sizes, surface_sizes) if three_d else ()
     h_min = h_max / 100.0 if mesh['h_min'] is None else float(mesh['h_min'])
     if h_min > h_max:
         raise ValueError(f'{label}: h_min {h_min:g} m exceeds the maximum element size {h_max:g} m')
@@ -1492,6 +1504,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         h_max=float(h_max), h_min=h_min, growth=float(mesh['max_ratio']),
         curvature_factor=float(mesh['curvature_factor']), object_sizes=object_sizes,
         pml_widths=pml_widths, pml_layers=int(mesh['pml_layers']), mesher=mesh['mesher'],
+        geometry_order=_geometry_order(label, mesh, three_d, swept),
         wavelength_min=None if auto is None else auto.wavelength_min,
         wavelength_source='' if auto is None else auto.wavelength_source, auto_rule='' if auto is None else auto.rule,
         auto_dx=None if auto is None else float(auto.base_dx),
@@ -1501,7 +1514,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         edge_sizes=(_edge_sizes(spec, (*requirements.edge_sizes, *refined_edges), shapes, h_max) if three_d
                     else {}),
         mirror_axes=mirror_axes,
-        face_sizes=_sized_faces(spec, mesh_spec, parameters, shapes, h_max) if three_d else (),
+        face_sizes=(*_sized_faces(spec, mesh_spec, parameters, shapes, h_max), *sheet_faces) if three_d else (),
         surface_sizes=surface_sizes)
     if swept:   # the z layers: graded_window_edges z (object faces snapped) + the PML shell
         edges = layer_edges(spec, mesh_spec, parameters, shapes, sizing)
@@ -1552,6 +1565,38 @@ def _sized_faces(spec, mesh_spec, parameters, shapes, h_max) -> tuple:
             sized.append(SizedFace(axis, float((high if face.endswith('hi') else low)[axis]),
                                    tuple(float(low[k]) for k in others), tuple(float(high[k]) for k in others),
                                    float(size), float(distance)))
+    return tuple(sized)
+
+
+def _sheet_snap_faces(shapes) -> dict:
+    """{axis: positions [m]} of the node planes builtin tetrahedra need for the sheets to conform (their plane and
+    every vertex coordinate along the in-plane axes: a rectilinear polygon then lies on grid lines; a slanted edge does
+    not conform and fem.sheets3d.sheet_faces refuses it at build); {} without sheets."""
+    snaps = {}
+    for shape in shapes.values():
+        if shape.kind != SHEET_KIND:
+            continue
+        normal, (first, second) = sheet_plane(shape.values)
+        polygon = np.asarray(shape.values['polygon'], dtype=np.float64)
+        for axis, values in ((normal, [shape.values['position']]), (first, polygon[:, 0]), (second, polygon[:, 1])):
+            snaps.setdefault('xyz'[axis], set()).update(float(value) for value in values)
+    return {axis: tuple(sorted(values)) for axis, values in snaps.items()}
+
+
+def _sheet_sized_faces(shapes, object_sizes, surface_sizes) -> tuple:
+    """fem.gmsh3d.SizedFace per refined sheet (a refinement 'inside' or 'surface' of a zero-thickness sheet: the size
+    on the rectangle bounding its polygon in its plane), its entries popped from object_sizes / surface_sizes (no
+    volume holds a sheet: the object-size rasters would test points in it)."""
+    from ..fem.gmsh3d import SizedFace
+    sized = []
+    for sizes in (object_sizes, surface_sizes):
+        for name in [name for name in sizes if name in shapes and shapes[name].kind == SHEET_KIND]:
+            size = sizes.pop(name)
+            normal, _ = sheet_plane(shapes[name].values)
+            polygon = np.asarray(shapes[name].values['polygon'], dtype=np.float64)
+            sized.append(SizedFace(normal, float(shapes[name].values['position']),
+                                   tuple(float(value) for value in polygon.min(axis=0)),
+                                   tuple(float(value) for value in polygon.max(axis=0)), float(size)))
     return tuple(sized)
 
 
@@ -1998,8 +2043,10 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
         axis_plans = _axis_plans(mesh_spec, parameters, lengths)
         for axis_plan in axis_plans.values():
             axis_plan.bands = [band for band in axis_plan.bands if band[2] < h_max * (1.0 - _REFINEMENT_RTOL)]
-    if keep_uniform and not (refinements or sizing.face_sizes or any(axis_plan.bands or axis_plan.edges is not None
-                                                                     for axis_plan in axis_plans.values())):
+    sheet_snaps = _sheet_snap_faces(shapes)   # sheets conform only on node planes: their plane and vertex lines
+    if keep_uniform and not (refinements or sizing.face_sizes or sheet_snaps
+                             or any(axis_plan.bands or axis_plan.edges is not None
+                                    for axis_plan in axis_plans.values())):
         _check_cell_count(*(max(1, math.ceil(lengths[axis] / h_max - 1e-9)) for axis in axes))
         return {axis: _equal_window_edges(lengths[axis], h_max) for axis in axes}
     mesh_config, intervals = _graded_config(lengths, h_max, float(sizing.growth), mesh, axis_plans, refinements,
@@ -2013,6 +2060,8 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
         if GEOMETRY_KINDS[shape.kind].entity_kind == 'domain':
             for axis, positions in axis_parallel_faces(name, shapes).items():
                 mesh_config.add_snap_edges(axis, positions, h_max)
+    for axis, positions in sheet_snaps.items():
+        mesh_config.add_snap_edges(axis, positions, h_max)
     _check_cell_count(*(len(axis_plans[axis].edges) - 1 if axis_plans[axis].edges is not None
                         else _snapped_axis_cell_bound(mesh_config, axis, lengths[axis], h_max, intervals[axis], mesh)
                         for axis in axes))
@@ -2337,19 +2386,20 @@ def memory_owner_text(owner) -> str:
 
 
 def fitted_memory_estimate(spec, parameters, registry, mesh_estimate, memory_budget, estimate=None, by_mesh=None,
-                           shapes=None, host_budget=None) -> tuple:
+                           shapes=None, host_budget=None, by_physics=None) -> tuple:
     """(MemoryEstimate, plain_roles): the study_default_roles resolve without their study (D1 4b) when that estimate is
     lower and a kept cuDSS factor's gpu estimate exceeds memory_budget, or a host factor's host estimate (backend_memory)
     exceeds host_budget (None: the available RAM); a host factor over the host SuperLU size limit always; else
-    frozenset(). estimate: a given one."""
+    frozenset(). estimate: a given one (by_mesh / by_physics then hold its parts, replaced when roles change)."""
     if estimate is None:
-        estimate = estimate_memory(spec, parameters, registry, mesh_estimate, by_mesh=by_mesh, shapes=shapes)
+        estimate = estimate_memory(spec, parameters, registry, mesh_estimate, by_mesh=by_mesh, by_physics=by_physics,
+                                   shapes=shapes)
     if memory_budget and solver_backend(spec) != 'cpu' and estimate.device_peak > memory_budget:
         roles = study_default_roles(spec, registry, parameters)
         fitted = _plain_estimate(spec, parameters, registry, mesh_estimate, shapes, estimate, roles,
                                  lambda memory: memory.device_peak)
         if fitted is not None:
-            return _with_parts(fitted, by_mesh), roles
+            return _with_parts(fitted, by_mesh, by_physics), roles
     host_roles = study_default_roles(spec, registry, parameters, host=True)
     if not host_roles:
         return estimate, frozenset()
@@ -2358,39 +2408,42 @@ def fitted_memory_estimate(spec, parameters, registry, mesh_estimate, memory_bud
         fitted = _plain_estimate(spec, parameters, registry, mesh_estimate, shapes, estimate, host_roles,
                                  lambda memory: backend_memory(spec, memory).host)
         if fitted is not None:
-            return _with_parts(fitted, by_mesh), host_roles
+            return _with_parts(fitted, by_mesh, by_physics), host_roles
     oversize = _over_direct_size_limit(spec, parameters, registry, mesh_estimate, shapes, host_roles)
     if not oversize:
         return estimate, frozenset()
     fitted = _plain_estimate(spec, parameters, registry, mesh_estimate, shapes, estimate, oversize, None)
-    return _with_parts(fitted, by_mesh), oversize
+    return _with_parts(fitted, by_mesh, by_physics), oversize
 
 
 def _plain_estimate(spec, parameters, registry, mesh_estimate, shapes, estimate, roles, peak):
-    """(estimate, by_mesh parts) with roles resolved without their study; None without roles or when peak (a
-    MemoryEstimate -> bytes; None: no test) of it is not below that of estimate."""
+    """(estimate, by_mesh parts, by_physics parts) with roles resolved without their study; None without roles or when
+    peak (a MemoryEstimate -> bytes; None: no test) of it is not below that of estimate."""
     if not roles:
         return None
-    parts = {}
-    plain = estimate_memory(spec, parameters, registry, mesh_estimate, by_mesh=parts, shapes=shapes, plain_roles=roles)
+    parts, physics_parts = {}, {}
+    plain = estimate_memory(spec, parameters, registry, mesh_estimate, by_mesh=parts, by_physics=physics_parts,
+                            shapes=shapes, plain_roles=roles)
     if peak is not None and peak(plain) >= peak(estimate):
         return None
-    return plain, parts
+    return plain, parts, physics_parts
 
 
-def _with_parts(fitted, by_mesh):
-    """The fitted estimate of _plain_estimate, its per-mesh parts copied into by_mesh (when given)."""
-    plain, parts = fitted
-    if by_mesh is not None:
-        by_mesh.clear()
-        by_mesh.update(parts)
+def _with_parts(fitted, by_mesh, by_physics=None):
+    """The fitted estimate of _plain_estimate, its per-mesh / per-physics parts copied into by_mesh / by_physics (when
+    given)."""
+    plain, parts, physics_parts = fitted
+    for target, source in ((by_mesh, parts), (by_physics, physics_parts)):
+        if target is not None:
+            target.clear()
+            target.update(source)
     return plain
 
 
 def _over_direct_size_limit(spec, parameters, registry, mesh_estimate, shapes, roles) -> frozenset:
     """The roles (host-factor study defaults) whose direct_unknowns exceed the host SuperLU limit
-    (sparse_direct.SPLU_LIMIT_UNKNOWNS, 3D: SPLU_3D_LIMIT_UNKNOWNS), which DiffusionDirectSolver refuses at run time."""
-    from ..solvers.sparse_direct import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS   # numpy only at module level
+    (direct_estimates.SPLU_LIMIT_UNKNOWNS, 3D: SPLU_3D_LIMIT_UNKNOWNS), which DiffusionDirectSolver refuses at run time."""
+    from ..solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS   # numpy only at module level
     from .definition_helpers import direct_unknowns
     limit = SPLU_3D_LIMIT_UNKNOWNS if spec.is_3d else SPLU_LIMIT_UNKNOWNS
     meshes = _mesh_estimate_map(spec, parameters, registry, mesh_estimate, shapes)
@@ -2450,7 +2503,7 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
             parked.update(physics_type.parked_material_arrays(spec, registry, physics_spec, parameters))
     parts = [_model_arrays_estimate(spec, registry, mesh, present_types, None if not several else names,
                                     parked=frozenset(parked))]
-    if mesh.kind == 'tensor':   # subpixel smoothing and conformal boundaries are moot on triangles
+    if mesh.kind == TENSOR_MESH:   # subpixel smoothing and conformal boundaries are moot on triangles
         parts += [subpixel_memory_estimate(view, registry, shapes, mesh),
                   conformal_memory_estimate(view, registry, shapes, mesh)]
     for physics_spec in on_mesh:
@@ -2519,7 +2572,7 @@ def mesh_transfers(spec, registry, meshes) -> list:
         if source is None or target is None:
             continue
         kind = 'interpolate' if coupling_type.mesh_transfer == 'field' else coupling_type.value_kind
-        if source.kind == 'tensor' and target.kind == 'tensor':
+        if source.kind == TENSOR_MESH and target.kind == TENSOR_MESH:
             axes = ('x_edges', 'y_edges') if source.z_edges is None else ('x_edges', 'y_edges', 'z_edges')
             nnz, size = grid_transfer_estimate([getattr(source, axis) for axis in axes],
                                                [getattr(target, axis) for axis in axes], kind)
@@ -2543,7 +2596,7 @@ def _material_region_infos(spec, shapes, mesh, present_types):
             except (ValueError, TypeError):   # reported by validate
                 dispersion = []
             models = [pole.get('model') for pole in dispersion if isinstance(pole, dict)]
-        bounds = _selection_bounds(spec, material.selection, shapes, mesh) if mesh.kind == 'tensor' else ()
+        bounds = _selection_bounds(spec, material.selection, shapes, mesh) if mesh.kind == TENSOR_MESH else ()
         regions.append(MaterialRegionInfo(material.name, selection_cells(spec, material.selection, shapes, mesh),
                                           models.count('drude'), models.count('lorentz'), bounds))
     return tuple(regions)
@@ -2552,7 +2605,7 @@ def _material_region_infos(spec, shapes, mesh, present_types):
 def selection_cells(spec, entities, shapes, mesh):
     """Full-grid cells of the union bounding box of the selected objects (_selection_bounds; 0 when no object
     resolves); a triangle mesh: its elements times the box's share of the meshed area."""
-    if mesh.kind == 'tensor':
+    if mesh.kind == TENSOR_MESH:
         return _bounds_cells(_selection_bounds(spec, entities, shapes, mesh))
     try:
         expanded = expand_entities(spec, entities)

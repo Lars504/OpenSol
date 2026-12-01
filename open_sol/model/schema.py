@@ -13,14 +13,15 @@ from functools import cached_property
 
 import numpy as np
 
-from ..core.constants import FREE_MESH_KINDS   # element mesh kinds (sized by h_max / h_min / growth), re-exported
+from ..core.constants import (FREE_MESH_KINDS,   # element mesh kinds (sized by h_max / h_min / growth), re-exported
+                              TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.mesh import has_uniform_spacing
 from ..core.metric import GRIDS
 from ..core.renderer import FieldInfo
 from ..core.backend import cupy_installed
 from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,   # pure (no model imports):
-                             SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported
-                             unavailable_reason)
+                             SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
+                             unavailable_reason)   # noqa: F401 (re-exported)
 from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, evaluate_parameters,
                           evaluate_scalar, is_identifier)
 
@@ -63,12 +64,12 @@ SPACES = {**SPACES_2D, '3d': 'a 3D model'}
 # DomainSpec.coordinates of a polar grid -> the SPACES its physics take (validate's _check_coordinate_grid: the
 # coordinates fix how the drawing extends into 3D); a Cartesian domain restricts nothing
 COORDINATE_SPACES = {'polar': ('planar', 'cross_section'), 'spherical': ('axisymmetric',)}
-MESH_KINDS = ('tensor',) + FREE_MESH_KINDS   # MeshSpec.kind; also the grid kinds PhysicsType.grids name
+MESH_KINDS = (TENSOR_MESH,) + FREE_MESH_KINDS   # MeshSpec.kind; also the grid kinds PhysicsType.grids name
 # MeshSpec values whose null means a default of the mesh kind (free triangle / tetrahedron meshes: the industry-standard
 # growth 1.3; five quadratic elements per wavelength)
-MESH_KIND_DEFAULTS = {'tensor': {'max_ratio': 1.15, 'points_per_wavelength': 20.0},
-                      'triangles': {'max_ratio': 1.3, 'points_per_wavelength': 5.0},
-                      'tetrahedra': {'max_ratio': 1.3, 'points_per_wavelength': 5.0}}
+MESH_KIND_DEFAULTS = {TENSOR_MESH: {'max_ratio': 1.15, 'points_per_wavelength': 20.0},
+                      TRIANGLE_MESH: {'max_ratio': 1.3, 'points_per_wavelength': 5.0},
+                      TETRAHEDRON_MESH: {'max_ratio': 1.3, 'points_per_wavelength': 5.0}}
 MESH_TRANSFERS = ('field', 'value')                  # CouplingType.mesh_transfer (None = one mesh required)
 TRANSFER_KINDS = ('interpolate', 'conservative')     # how a value crosses meshes (CouplingType.value_kind)
 ADAPTATION_METHODS = ('adaptive', 'uniform')         # AdaptationSpec.method
@@ -229,7 +230,7 @@ class FeatureType:
     # stepper precisions the feature works at (validate checks the resolved 'stepper' solver)
     precisions: tuple = tuple(PRECISIONS)
     # MESH_KINDS of the meshes the feature works on (validate refuses an enabled one on another kind)
-    grids: tuple = ('tensor',)
+    grids: tuple = (TENSOR_MESH,)
     # study types in which a GUI Compute adds the feature (default params) to a solved physics without one of its
     # type (with_gui_run_features); headless runs never add it. Must mirror the feature's own validate rule.
     gui_run_studies: tuple = ()
@@ -349,7 +350,7 @@ class PhysicsType:
     coordinate_grids: tuple = ('cartesian',)
     # MESH_KINDS of the meshes the type runs on (S7.5: it dispatches on the kind of its mesh; validate refuses others;
     # solver_misfit reads it as the physics' grid kinds)
-    grids: tuple = ('tensor',)
+    grids: tuple = (TENSOR_MESH,)
     # mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters) -> (text, problems): GUI texts (mesh
     # form) naming how the type solves on that mesh kind and, as problems, what that method cannot handle in this
     # model (mirrors validation); CPU, GUI-thread safe, never raises for model errors; None = no text
@@ -360,6 +361,11 @@ class PhysicsType:
     # frequency_response sweep_method values the type's solver serves ('adaptive' / 'modal': solver_hooks
     # ReducedSweepSolver); the study's validate refuses the others
     frequency_sweep_methods: tuple = ('direct',)
+    # frequency_domain sweep_method values the type's solver serves ('reduced': solver_hooks ReducedWavelengthSolver);
+    # the study's validate refuses the others
+    wavelength_sweep_methods: tuple = ('direct',)
+    # MESH_KINDS on which the non-direct sweep methods run (em_fdfd_ez / _hz: tensor; em_fdfd_3d: tetrahedra)
+    wavelength_sweep_grids: tuple = (TENSOR_MESH,)
     # eigenfrequency search values the type's solver serves ('targets' / 'band': solver_hooks MultiShiftEigenSolver);
     # the study's validate refuses the others
     eigen_searches: tuple = ('nearest',)
@@ -619,15 +625,18 @@ def coupling_role_text(coupling_type, role) -> str:
     return 'any' if accepted is None else ' or '.join(f"'{name}'" for name in accepted)
 
 
-# built-in study names (model.study / study_eigenfrequency / study_frequency_response / study_optomechanics
-# register them); physics compare study names against these, never the literal (FieldInfo.requires_study of harmonic
-# fields, wavelength settings frequency_domain overrides)
+# built-in study names (model.study and the model/study_*.py modules register them); code names a study by these,
+# never by the literal (FieldInfo.requires_study of harmonic fields, wavelength settings frequency_domain overrides)
 FREQUENCY_DOMAIN_STUDY = 'frequency_domain'   # the wavelength-based harmonic study
 EIGENFREQUENCY_STUDY = 'eigenfrequency'
 TIME_DEPENDENT_STUDY = 'time_dependent'
 STATIONARY_STUDY = 'stationary'
 FREQUENCY_RESPONSE_STUDY = 'frequency_response'   # the frequency-list (Hz) harmonic study
 OPTOMECHANICS_STUDY = 'optomechanics'
+OPTIMIZATION_STUDY = 'optimization'
+NONLINEAR_STUDY = 'nonlinear_frequency_domain'   # the cascaded chi(n) study (model.study_nonlinear)
+THERMAL_NOISE_STUDY = 'thermal_noise'
+MODE_ANALYSIS_STUDY = 'mode_analysis'
 
 
 @dataclass(frozen=True)
@@ -710,8 +719,8 @@ class TemplateEntry:
 
 @dataclass(frozen=True)
 class SelfTestVariant:
-    """A repeat of a SelfTestCase's runs on another backend and / or solver precision, passed against its own
-    tolerance: api.selftest re-runs specs() (or only its `runs`) moved by api._variant_spec and re-uses check()."""
+    """A repeat of a SelfTestCase's runs on another backend and / or solver precision, passed against its own tolerance:
+    api.selftest re-runs specs() (or only its `runs`) moved by api.selftest_runner._variant_spec and re-uses check()."""
     name: str                       # identifier, unique within the case (report key, run directory variant_<name>)
     tolerance: float                # replaces the tolerance check() returns
     backend: str | None = None      # 'cpu' | 'gpu': solver_defaults.backend of every run; None = the specs' own
@@ -719,7 +728,7 @@ class SelfTestVariant:
     # roles the precision applies to; () = every role whose resolved solver type has a 'precision' setting
     roles: tuple = ()
     # run names of specs() the variant repeats (e.g. a cpu variant leaving out a 3D direct solve the cpu cannot hold);
-    # () = every run; a name specs() lacks raises at the variant's run (api._variant_specs)
+    # () = every run; a name specs() lacks raises at the variant's run (api.selftest_runner.variant_specs)
     runs: tuple = ()
 
     def __post_init__(self):
@@ -859,7 +868,7 @@ class ValidationContext:
     def mesh_uniform(self):
         """True when a tensor mesh estimate exists and its dx, dy (3D: dz) cell widths are each constant (rel 1e-6) over
         the full grid, PML included (MeshEstimate.uniform judges the window only)."""
-        return (self.mesh is not None and self.mesh.kind == 'tensor' and has_uniform_spacing(self.mesh.dx_cells)
+        return (self.mesh is not None and self.mesh.kind == TENSOR_MESH and has_uniform_spacing(self.mesh.dx_cells)
                 and has_uniform_spacing(self.mesh.dy_cells)
                 and (self.mesh.dz_cells is None or has_uniform_spacing(self.mesh.dz_cells)))
 
@@ -1162,7 +1171,7 @@ def solver_grid(spec, physics_spec=None) -> str:
     an unknown mesh name)."""
     if spec.dimensions == 1:
         return 'line'
-    tensor = 'tensor_3d' if spec.dimensions == 3 else 'tensor'
+    tensor = 'tensor_3d' if spec.dimensions == 3 else TENSOR_MESH
     try:
         mesh_spec = spec.mesh_of(physics_spec) if physics_spec is not None else spec.meshes[0]
     except (KeyError, IndexError):   # reported by validate
@@ -1234,9 +1243,6 @@ def default_precision_ignored(spec, registry, study) -> list:
     return ignored
 
 
-_SUBPIXEL_IGNORED_STUDY = 'optimization'   # its adjoint gradient (physics/em/adjoint) assumes the plain face means
-
-
 def _on_element_mesh(spec, physics_spec) -> bool:
     """Whether the physics runs on a triangle / tetrahedron mesh (unknown mesh names count as not; validate reports
     them)."""
@@ -1271,7 +1277,7 @@ def subpixel_smoothing_physics(spec, registry) -> tuple:
     ((), {}) when off. CPU, GUI-thread safe (validate, builder, memory estimate, GUI)."""
     def study_reason(physics_spec, physics_type):
         return ('the optimization study needs the plain face means for its gradient'
-                if spec.study.type == _SUBPIXEL_IGNORED_STUDY else None)
+                if spec.study.type == OPTIMIZATION_STUDY else None)   # the adjoint gradient (physics/em/adjoint)
     return _honouring_physics(spec, registry, spec.solver_defaults.subpixel_smoothing, 'subpixel_smoothing',
                               study_reason)
 
@@ -1574,9 +1580,9 @@ RESULT_KIND_DOCS = {
 
 
 MESH_PARAMS = (
-    Param('kind', 'choice', 'tensor', label='Mesh kind', choices=MESH_KINDS,
-          choice_labels=(('tensor', 'Rectangular cells'), ('triangles', 'Triangles (finite elements)'),
-                         ('tetrahedra', 'Tetrahedra (finite elements, 3D)')),
+    Param('kind', 'choice', TENSOR_MESH, label='Mesh kind', choices=MESH_KINDS,
+          choice_labels=((TENSOR_MESH, 'Rectangular cells'), (TRIANGLE_MESH, 'Triangles (finite elements)'),
+                         (TETRAHEDRON_MESH, 'Tetrahedra (finite elements, 3D)')),
           tip='Shape of the mesh elements.\n\n'
               '- Rectangular cells: rows and columns of cells, uniform or graded. Every physics runs on them.\n'
               '- Triangles: free triangles that follow curved boundaries, for the physics that support them (2D '
@@ -1713,7 +1719,7 @@ MESH_PARAMS = (
                'rectangles / circles (composite inputs included), other objects are tagged per element.'),
     Param('sweep_axis', 'choice', 'none', label='Swept layers', choices=('none', 'z'),
           choice_labels=(('none', 'Off'), ('z', 'Along z (prism layers)')),
-          visible_if=(('kind', ('tetrahedra',)),),
+          visible_if=(('kind', (TETRAHEDRON_MESH,)),),
           tip='Along z: triangles are made in the x-y plane (by the chosen mesher) and stacked in z layers; each '
               'prism between two layers is cut into 3 tetrahedra.\n\n'
               'For thin plates, films and other flat structures: a few thin layers across the thickness instead of '
@@ -1731,14 +1737,27 @@ MESH_PARAMS = (
                'rectangles; spheres, other x / y prisms and tapers are tagged per element (a warning). The x / y PML '
                'ring has pml_layers layers. Refused: size_points, x / y axes options, dx_x / dx_y unlike dx, face '
                'sizes on x / y faces, where edges / surface.'),
+    Param('geometry_order', 'int', 1, label='Element geometry order', unit='1', min=1.0, max=2.0,
+          visible_if=(('kind', (TETRAHEDRON_MESH,)),),
+          tip='2 bends the edges of the tetrahedra on spheres and cylinders onto the true surface (curved elements); '
+              '1 keeps every element straight.\n\nCurved elements make resonances and scattering of round '
+              'objects far more accurate on the same mesh. They need the Gmsh mesher and apply to the finite-element '
+              'wave model (other physics on the mesh keep straight elements).',
+          help="Tetrahedra, mesher 'gmsh' without sweep_axis: 2 = second-order (P2 isoparametric) geometry: the "
+               'midpoint of every element edge whose two nodes lie on a sphere or a cylinder mantle of the model is '
+               'moved onto that surface (exact for these primitives; prism lofts and CAD surfaces stay faceted), so '
+               'volume and surface errors drop from ~h^2 to ~h^3-h^4; only em_fdfd_3d (Nedelec elements: assembly, '
+               'field samples, surface terms, far field) uses it, Lagrange physics stay straight. Elements that would '
+               'fold refuse the mesh (refine near the surface). Port faces must stay flat (no curved edge on a wave '
+               'port plane). 1 = straight elements (the default, the builtin and swept meshers).'),
     Param('pml_layers', 'int', 8, label='Absorbing layers', unit='1', min=1.0,
-          visible_if=(('kind', ('triangles',)), ('sweep_axis', ('z',))),
+          visible_if=(('kind', (TRIANGLE_MESH,)), ('sweep_axis', ('z',))),
           tip='Number of structured element layers across each absorbing (PML) boundary layer of a triangle mesh '
               '(swept layers: of the x and y sides).',
           help='Triangles (and swept tetrahedra, sweep_axis z: the x / y sides): structured element layers across '
                'each PML ring side (thickness = the PML cells of the physics x the maximum element size, the tensor '
                'CPML stretch profile).'),
-    Param('mirror_x', 'bool', False, label='Mirror-symmetric in x', visible_if=(('kind', ('triangles',)),),
+    Param('mirror_x', 'bool', False, label='Mirror-symmetric in x', visible_if=(('kind', (TRIANGLE_MESH,)),),
           tip='Make the triangles the mirror image of themselves across the vertical centre line of the domain: '
               'the left half is meshed and copied to the right.\n\n'
               'For structures that are symmetric left to right, so the results keep the symmetry exactly (no '
@@ -1749,7 +1768,7 @@ MESH_PARAMS = (
                'even drive gives no odd response beyond rounding). Needs equal absorbing rings on x_lo and x_hi; a '
                'warning names material objects that are not mirror symmetric (sources and probes are not '
                'checked).'),
-    Param('mirror_y', 'bool', False, label='Mirror-symmetric in y', visible_if=(('kind', ('triangles',)),),
+    Param('mirror_y', 'bool', False, label='Mirror-symmetric in y', visible_if=(('kind', (TRIANGLE_MESH,)),),
           tip='Like Mirror-symmetric in x, across the horizontal centre line: the bottom half is meshed and copied '
               'to the top. Both together mesh one quarter.',
           help='Triangles: as mirror_x about y = size_y / 2 (equal absorbing rings on y_lo and y_hi); with mirror_x '

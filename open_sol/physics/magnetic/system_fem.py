@@ -34,7 +34,8 @@ class MagneticFEMSystem:
 
     def __init__(self, mesh, order, axisymmetric, label, linear_solver=None, backend='cpu',
                  anchor_text='magnetic insulation face, held potential or external field', remedy_text=''):
-        from ...solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+        from ...solvers.diffusion_direct import DiffusionDirectSolver
+        from ...solvers.sparse_direct import SparseDirectSolver
         if order not in (1, 2):
             raise ValueError(f'{label()}: element order must be 1 or 2, got {order!r}')
         if linear_solver is None:   # scripts: the triangle Automatic

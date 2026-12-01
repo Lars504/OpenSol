@@ -25,7 +25,7 @@ from ...core.solver_base import PhysicsSolver
 from ...core.wavelengths import wavelength_label
 from ..em.adjoint import EpsSensitivity
 from ..em.boundaries import WALL_SIGNS, BCType, MIRROR_TYPES, solver_boundary_config
-from ..em.design_density import DesignRegion, paint_regions
+from ...core.design_density import DesignRegion, paint_regions
 from ..em.materials import DrudePole, LorentzPole, register_em_arrays
 from ..em.mode_ports import PortLine
 from ..em.operators import check_zero_bloch

@@ -5,8 +5,8 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0
-from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import relative_error
+from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
+from ...model.selftest_helpers import max_relative_error, relative_error
 from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 
 _TYPE = 'em_modes'      # = definition_modes.EM_MODES.name (definition_modes imports this module)
@@ -38,7 +38,7 @@ def _voigt_contraction_error(nonlinear_overlap):
     expected = np.array([sum(values[f'd{i}{l}'] * pairs[l - 1] for l in range(1, 7)) for i in (1, 2, 3)])
     measured = nonlinear_overlap.second_order_polarization(nonlinear_overlap.voigt_tensor(values),
                                                            np.array([a, b, c]))
-    return float(np.max(np.abs(measured - expected)) / np.max(np.abs(expected)))
+    return max_relative_error(measured, expected)
 
 
 _RING_RADIUS = 20e-6        # m
@@ -122,7 +122,7 @@ def _model_spec():
             FeatureSpec('shg_cross', 'shg_overlap', ['all'], {**common, 'harmonic_mode': 2, 'd21': _D21}),
             FeatureSpec('shg_orthogonal', 'shg_overlap', ['all'], {**common, 'harmonic_mode': 2, 'd11': _D11})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='mode_analysis'))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
 
 
 def _check_model(results_by_name):

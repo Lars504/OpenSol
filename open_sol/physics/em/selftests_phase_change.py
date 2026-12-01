@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, ELEMENTARY_CHARGE, EPS0, K_B
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, vertical_line
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -147,7 +147,7 @@ def _anneal_spec(case):
                              settings={'time_mode': 'transient', 'time_step': time_step, 'T0': temperature})],
         couplings=[CouplingSpec('phase', PHASE_CHANGE_COUPLING, _HEAT, _EM)],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='time_dependent', settings={'duration': duration}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}))
 
 
 def _check_anneal(results_by_name, case):
@@ -224,7 +224,7 @@ def phase_change_gst_switch_spec():
         couplings=[CouplingSpec('joule', 'em_heat_joule', _EM, _HEAT),
                    CouplingSpec('phase', PHASE_CHANGE_COUPLING, _HEAT, _EM)],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type='time_dependent', settings={'duration': 1e-6},
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1e-6},
                         stored_fields=[f'{_EM}.crystallinity', f'{_HEAT}.T']))
 
 

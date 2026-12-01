@@ -2,7 +2,7 @@
 thickness (N_ij = h sigma_ij per element) overwriting the membrane's coupled tension slots;
 discovered and registered by definitions.register."""
 from ..core.backend import array_module_of
-from ..core.constants import DTYPE, FACES
+from ..core.constants import DTYPE, FACES, TRIANGLE_MESH
 from ..model.definition_helpers import evaluates_to, is_axisymmetric, selected_material_data
 from ..model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, CouplingType, Issue, Param
 from .coupling_term import CouplingGroup, CouplingTerm
@@ -16,7 +16,6 @@ MEMBRANE_TYPE_NAME = 'membrane'                    # = physics.membrane.definiti
 STRESS_TO_TENSION = (('stress_xx', 'coupled_tension_xx'), ('stress_yy', 'coupled_tension_yy'),
                      ('stress_xy', 'coupled_tension_xy'))
 _PLANE_STRESS = 'plane_stress'                     # = physics.mechanics.solver_common PLANE_STRESS (not imported)
-_TRIANGLES = 'triangles'
 _STUDY_SOLVED_SOLID_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)   # where the solid is solved itself
 _MEMBRANE_TENSION_PROPERTIES = ('tension', 'tension_xx', 'tension_yy', 'tension_xy')
 
@@ -108,7 +107,7 @@ def _validate_tension(vctx, coupling_spec, values):
         mesh_kind = vctx.spec.mesh_of(solid_spec).kind
     except KeyError:   # reported at the physics
         mesh_kind = None
-    if mesh_kind is not None and mesh_kind != _TRIANGLES:
+    if mesh_kind is not None and mesh_kind != TRIANGLE_MESH:
         issues.append(Issue('error', path, f"solid '{solid_spec.name}' must run on a triangle mesh (the membrane's): "
                                            'the tension is written per element'))
     membrane_settings = vctx.values(membrane_type.settings, membrane_spec.settings) or {}

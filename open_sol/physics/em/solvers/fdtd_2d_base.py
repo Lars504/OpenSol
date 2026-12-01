@@ -2,7 +2,6 @@
 plus PEC-mask and dispersive-region helpers."""
 import ctypes
 import math
-import warnings
 
 import numpy as np
 from ....core.backend import check_backend_array, host_copy, to_host, write_host_into
@@ -11,6 +10,7 @@ from ....core.constants import DTYPE, MU0
 from ....core.monitors import FieldProbe, FieldProbeRows
 from ....core.solver_base import PhysicsSolver
 from ....core.sources import PointSource
+from ....core.step_graphs import StepGraphCache
 from ..materials import register_em_arrays
 from ..placement import PERMITTIVITY_SLOTS
 from ..sources import ElectricDipoleSource, MagneticLineCurrentSource
@@ -141,11 +141,12 @@ def _curl_spacings(cell_dx, cell_dy, cpml, xp, dtype=DTYPE):
     """Run-backend (inv_dx_e, inv_dx_h, inv_dy_e, inv_dy_h) of yee_inverse_spacings in the field `dtype`, CPML kappa
     folded in (cpml None: bulk only); *_e at cell centres, *_h at hi faces (last entry = periodic wrap)."""
     spacings = yee_inverse_spacings(cell_dx, cell_dy)
-    curl_arrays = []
-    for name in ('inv_dx_e', 'inv_dx_h', 'inv_dy_e', 'inv_dy_h'):
-        bulk = getattr(spacings, name).astype(dtype)
-        curl_arrays.append(xp.asarray(bulk, dtype=dtype) if cpml is None else getattr(cpml, f'build_{name}')(bulk))
-    return tuple(curl_arrays)
+    bulk = tuple(array.astype(dtype) for array in (spacings.inv_dx_e, spacings.inv_dx_h, spacings.inv_dy_e,
+                                                    spacings.inv_dy_h))
+    if cpml is None:
+        return tuple(xp.asarray(array, dtype=dtype) for array in bulk)
+    return (cpml.build_inv_dx_e(bulk[0]), cpml.build_inv_dx_h(bulk[1]), cpml.build_inv_dy_e(bulk[2]),
+            cpml.build_inv_dy_h(bulk[3]))
 
 
 class _FieldSet:
@@ -291,11 +292,9 @@ class _YeeEngine2DBase(PhysicsSolver):
         self.nonlinear = None
         self.gain_media = []
 
-        # (phase key) -> [graph or None after its eager run, kept inputs] (_fixed_block; gpu only); n_step_graphs =
-        # captures made
-        self.use_step_graphs = STEP_GRAPHS and self.xp is not np
-        self._step_graphs = {}
-        self.n_step_graphs = 0
+        # phase key -> CUDA graph of its fixed launches (_fixed_block; gpu only)
+        self._step_graphs = StepGraphCache(self.xp, _MAX_STEP_GRAPHS, f'em_fdtd_{self.polarization}',
+                                           enabled=STEP_GRAPHS)
         # (source tuple, whether its injections can reach a wall row) of the last source list (_walls_need_repin)
         self._repin_check = None
         # gpu: the FieldProbes among the monitors, sampled by one launch per step at the end of the real set's E graph
@@ -725,48 +724,21 @@ class _YeeEngine2DBase(PhysicsSolver):
             getattr(cpml, f'apply_{kind}')(*arrays)
 
     def _fixed_block(self, key, kept, block):
-        """Run block() (launches with fixed arguments, no sync, no allocation): eagerly on the cpu, on the first step of
-        a key and when capture failed, else replayed from its CUDA graph. key holds the ids of the replaceable inputs,
-        kept alive with the entry (an id is never reused while its graph lives); fields, CPML psi, coefficients and the
-        1D spacings are rewritten in place, never reassigned (physics/em sub file "FDTD step graphs"), except the
+        """Run block() (launches with fixed arguments) through the step-graph cache (core.step_graphs): key holds the
+        ids of the replaceable inputs, kept alive with the entry; fields, CPML psi, coefficients and the 1D spacings
+        are rewritten in place, never reassigned (physics/em sub file "FDTD step graphs"), except the
         coefficient storage tuples on a layout change (their ids are in the keys)."""
-        if not self.use_step_graphs:
-            block()
-            return
-        entry = self._step_graphs.get(key)
-        if entry is None:   # eager run first: compiles / loads the kernels outside the capture
-            if len(self._step_graphs) >= _MAX_STEP_GRAPHS:
-                self._step_graphs.clear()
-            self._step_graphs[key] = [None, kept]
-            block()
-            return
-        if entry[0] is None:
-            entry[0] = self._capture(block)
-            if entry[0] is None:
-                block()
-                return
-        entry[0].launch(self.xp.cuda.get_current_stream())
+        self._step_graphs.run(key, kept, block)
 
-    def _capture(self, block):
-        """CUDA graph of block() (None, with a warning and eager steps from now on, when capture fails)."""
-        cupy = self.xp
-        stream = cupy.cuda.Stream(non_blocking=True)
-        try:
-            with stream:
-                stream.begin_capture()
-                try:
-                    block()
-                finally:
-                    graph = stream.end_capture()
-        except Exception as error:   # capture unsupported here: the same kernels launched one by one
-            self.use_step_graphs = False
-            self._step_graphs.clear()
-            warnings.warn(f'em_fdtd_{self.polarization}: CUDA graph capture of the step kernels failed '
-                          f'({type(error).__name__}: {error}); launching them one by one from now on', RuntimeWarning,
-                          stacklevel=4)
-            return None
-        self.n_step_graphs += 1
-        return graph
+    @property
+    def use_step_graphs(self) -> bool:
+        """Whether blocks replay as CUDA graphs (gpu, STEP_GRAPHS, no failed capture)."""
+        return self._step_graphs.enabled
+
+    @property
+    def n_step_graphs(self) -> int:
+        """CUDA graph captures made."""
+        return self._step_graphs.n_captured
 
     # --- masks ----------------------------------------------------------------
 

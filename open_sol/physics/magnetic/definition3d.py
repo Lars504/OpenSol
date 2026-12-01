@@ -3,10 +3,12 @@ permeable and saturating materials, permanent magnets, ideal iron, a uniform app
 reduced scalar potential; settings, features, material vocabulary, validation, memory estimate, scalars) plus its
 template and selftests; registered through definition.py. On a 'tetrahedra' mesh the create builds MagneticFEMPhysics3D
 (solver_fem3d.py). Imports no cupy at module level (the solver inside create)."""
-from ...core.constants import MU0
+import math
+
+from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
-                                     diffusion_system_estimate, window_cell_count)
+                                     diffusion_system_estimate)
 from ...core.time_estimate import HeldValues, diffusion_time_estimate
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate, pcg_linear_solver
 from ...fem.diffusion import lagrange_entries_per_dof
@@ -17,7 +19,8 @@ from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATIO
                                          linear_solver_precision, mirror_feature_issues, point_cells,
                                          reports_model_checks, single_precision_contrast_issues,
                                          validate_points_inside)
-from ...model.schema import FeatureType, Issue, Param, PhysicsType, resolve_values
+from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
+                             resolve_values)
 from ...solvers.roles import resolved_precision
 from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURVE_PROPOSAL_ARRAYS, _MU_DC_TIP,
                                         _NONLINEAR_SETTINGS, _bh_curve_material_count, _bh_curve_rows, _coil_result,
@@ -35,7 +38,7 @@ from .selftests_3d import NEEDLE_3D_DESCRIPTION, NEEDLE_3D_LABEL, needle_3d_spec
 MAGNETOSTATICS_3D_TYPE_NAME = 'magnetostatics_3d'   # = selftests_3d.MAGNETOSTATICS_3D_TYPE_NAME (not imported)
 _FACE_FEATURES = frozenset({'magnetic_insulation', 'symmetry'})
 _SETTINGS = (*_NONLINEAR_SETTINGS, DISCRETIZATION_PARAM)
-_GRIDS = ('tensor', 'tetrahedra')   # PhysicsType / FeatureType grids: MagneticPhysics3D, MagneticFEMPhysics3D
+_GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # PhysicsType / FeatureType grids: MagneticPhysics3D, MagneticFEMPhysics3D
 
 
 # ---- material vocabulary (the 2D Params' kind / unit / bounds / flags; expands_to and texts of 3D) ----
@@ -171,12 +174,6 @@ def _apply_coil(ctx, solver, feature_spec, values, selection):
                            values['current'])
 
 
-def _window_cells_3d(mesh):
-    """Physical-window voxels of a 3D MeshEstimate (PML layers excluded along x, y and z)."""
-    sides = mesh.npml_sides
-    return window_cell_count(mesh) * (int(mesh.nz) - sides.get('z_lo', 0) - sides.get('z_hi', 0))
-
-
 _LATTICE_POINT_BYTES = 80   # coil lattice per point: points, element, reference, flags, ramp (uncalibrated)
 _LOCATE_POINT_BYTES = 400   # PointLocator3D candidates and distances per located point (24 nearest)
 
@@ -186,12 +183,12 @@ def _coil_memory(values, n_selected_cells, mesh):
     scalars read, inside the drive and scalar transients), with the winding mask and ramp of add_coil; build extra:
     the device window mask. Tetrahedra: the host float64 edge dofs of T per ampere; build extra the winding lattice at
     its cap."""
-    if mesh.kind == 'tetrahedra':
+    if mesh.kind == TETRAHEDRON_MESH:
         from .coils3d import LATTICE_MAX_POINTS, LOCATE_CHUNK   # lazy: coils3d imports scipy
         return MemoryEstimate.from_items(
             build_extra=LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES,
             host_items=(('coil T per ampere (float64 edge integrals, host)', FLOAT64_BYTES * int(mesh.n_edges)),))
-    window_cells = _window_cells_3d(mesh)
+    window_cells = math.prod(mesh.window_axis_cells)
     return MemoryEstimate.from_items(
         build_extra=BOOL_BYTES * window_cells,
         host_items=(('coil T per ampere (float64 window, host)', FLOAT64_BYTES * window_cells),
@@ -199,7 +196,7 @@ def _coil_memory(values, n_selected_cells, mesh):
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
-    if ctx.domain.grid_kind == 'tetrahedra':   # evaluated at the point
+    if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # evaluated at the point
         if len(selection.objects) != 1:
             raise ValueError(f"magnetic probe '{feature_spec.name}' needs exactly one point object, got "
                              f'{len(selection.objects)}')
@@ -313,7 +310,7 @@ def _create(ctx, physics_spec, values):
     nonlinear = {name: values[name] for name in ('nonlinear_tolerance', 'nonlinear_max_iterations',
                                                  'nonlinear_relaxation', 'nonlinear_method')}
     linear_solver = ctx.solvers(physics_spec.name)['linear']
-    tetrahedra = ctx.domain.grid_kind == 'tetrahedra'
+    tetrahedra = ctx.domain.grid_kind == TETRAHEDRON_MESH
     if tetrahedra:
         from .solver_fem3d import MagneticFEMPhysics3D   # lazy: the solver imports cupy
         solver = MagneticFEMPhysics3D(ctx.domain, order=element_order(values), linear_solver=linear_solver,
@@ -354,13 +351,13 @@ def _time_estimate(settings_values, mesh, context):
     """The 3D DiffusionSystem recipe on the window voxels, times the saturation loop; tetrahedra: the recipe at the
     Lagrange unknowns with their CSR entries per row (fem.diffusion3d, uncalibrated)."""
     iterations = saturation_iterations(settings_values, context)
-    if mesh.kind == 'tetrahedra':
+    if mesh.kind == TETRAHEDRON_MESH:
         order = element_order(settings_values)
         unknowns = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
         return diffusion_time_estimate(context, unknowns, 3, iterations=iterations, every_step=False,
                                        held=_HELD_POTENTIAL, entries_per_row=lagrange_entries_per_dof(mesh, order))
-    return diffusion_time_estimate(context, _window_cells_3d(mesh), 3, iterations=iterations, every_step=False,
-                                   held=_HELD_POTENTIAL)
+    return diffusion_time_estimate(context, math.prod(mesh.window_axis_cells), 3, iterations=iterations,
+                                   every_step=False, held=_HELD_POTENTIAL)
 
 
 # MagneticFEMPhysics3D host arrays (uncalibrated): per element float64 results (8 fields + B_rms + J (3)), mu_dc /
@@ -404,9 +401,9 @@ def _memory_estimate(settings_values, mesh, context):
     field-update and scalar temporaries (axis by axis), a multigrid setup inside the saturation loop (beside the run
     items); a cuDSS 'linear' factor (fem.diffusion.cudss_diffusion_estimate). Tetrahedra:
     _tetrahedra_memory_estimate."""
-    if mesh.kind == 'tetrahedra':
+    if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_memory_estimate(settings_values, mesh, context)
-    window_cells = _window_cells_3d(mesh)
+    window_cells = math.prod(mesh.window_axis_cells)
     precision = linear_solver_precision(context)
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
     features = [feature for feature in context.physics_spec.features if feature.enabled]
@@ -536,8 +533,8 @@ MAGNETOSTATICS_3D = PhysicsType(
     optional_material_schema=dict(OPTIONAL_MAGNETIC_3D_SCHEMA),
     state_fields=_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
-    supported_studies=('stationary', 'time_dependent'),
-    default_study={'type': 'stationary'},
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+    default_study={'type': STATIONARY_STUDY},
     uses_dispersion=False,
     solver_roles={'linear': CG_DIFFUSION_LINEAR_ROLE},
     create=_create,

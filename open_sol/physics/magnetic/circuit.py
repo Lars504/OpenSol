@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...solvers.host_direct import factor_label
-from ...solvers.sparse_direct import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 
 CONDUCTORS = ('stranded', 'solid')   # coil kinds of magnetic_fields_ac
 DRIVES = ('current', 'voltage')       # solid-conductor drives (stranded coils are always current-driven)

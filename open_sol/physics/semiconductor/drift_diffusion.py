@@ -512,9 +512,8 @@ class DriftDiffusionCore:
         except (CudssAccuracyError, HostDirectAccuracyError) as exc:   # probe missed after refinement: not a zero pivot
             raise ValueError(f'{self.label()}: {exc}') from exc
         except RuntimeError as exc:   # SuperLU 'Factor is exactly singular', Cudss- / HostDirectSingularError
-            raise ValueError(f'{self.label()}: singular linear system ({exc}); every insulating region (n_intrinsic '
-                             '0) must touch a semiconductor or a gate, and every semiconductor region an ohmic '
-                             'contact') from exc
+            raise ValueError(f'{self.label()}: linear solve of the Newton step failed '
+                             f'({type(exc).__name__}: {exc})') from exc
         back_end = self.linear_solver.back_end
         self.host_factor_bytes = None if back_end in CUDSS_BACK_ENDS else factor.host_bytes
         return solution, (None if back_end == 'cusolver_qr' else (factor, row_norm))

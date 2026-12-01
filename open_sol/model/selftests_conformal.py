@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ..core.constants import C0
-from .schema import SelfTestCase
+from .schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from .selftest_helpers import failed_count_result, with_exact_cg
 from .spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                    SolverDefaultsSpec, StudySpec)
@@ -160,7 +160,7 @@ def _cavity_spec(polarization):
                                                     'wavelength_max': wavelength_max})])],
         mesh=MeshSpec(mode='uniform', dx=_CAVITY_CELL),
         solver_defaults=SolverDefaultsSpec(conformal_boundaries=True),
-        study=StudySpec(type='time_dependent', settings={'duration': _CAVITY_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _CAVITY_DURATION}))
 
 
 def _cavity_grid():
@@ -304,7 +304,7 @@ def _annulus_spec():
             FeatureSpec('cold', 'fixed_temperature_domain', ['shell'], {'temperature': _T_OUTER})])],
         mesh=MeshSpec(mode='uniform', dx=_HEAT_CELL),
         solver_defaults=SolverDefaultsSpec(conformal_boundaries=True),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _heat_radial(results):
@@ -347,7 +347,7 @@ def _insulated_spec():
             FeatureSpec('heating', 'heat_source', ['ring'], {'Q': _SOURCE_DENSITY})])],
         mesh=MeshSpec(mode='uniform', dx=_HEAT_CELL),
         solver_defaults=SolverDefaultsSpec(conformal_boundaries=True),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _insulated_error(results):

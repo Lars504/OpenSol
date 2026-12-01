@@ -5,9 +5,9 @@ sphere on gmsh tetrahedra (heavy, skipped without gmsh) and cpu vs gpu. Specs bu
 definition3d."""
 import numpy as np
 
-from ...core.constants import MU0
-from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import last_value, scaled_worst_result, worst_error
+from ...core.constants import MU0, TETRAHEDRON_MESH
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
+from ...model.selftest_helpers import last_value, max_relative_error, scaled_worst_result, worst_error
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, SolverDefaultsSpec, StudySpec)
 from .selftests import _NONLINEAR_SETTINGS as _SATURATION_SETTINGS, _nonlinear_iterations
@@ -24,7 +24,7 @@ _ORDERS = ('quadratic', 'linear')
 
 # ---- shared helpers ----
 def _tetrahedra_mesh(cell):
-    return MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=cell, mesher='builtin')
+    return MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=cell, mesher='builtin')
 
 
 def _fem_spec(title, size, features, materials=(), geometry=(), cell=_SLAB_CELL, discretization='quadratic',
@@ -40,7 +40,7 @@ def _fem_spec(title, size, features, materials=(), geometry=(), cell=_SLAB_CELL,
                              features=list(features))],
         meshes=[mesh if mesh is not None else _tetrahedra_mesh(cell)],
         solver_defaults=SolverDefaultsSpec(backend=backend),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 # ---- magnet3d_fem_coil_drive (CPU) ----
@@ -125,7 +125,7 @@ def _uniform_errors(results, field):
     potential, _ = _volume(results, 'phi_m')
     grids = np.meshgrid(*centres, indexing='ij')
     expected = -(applied[0] * grids[0] + applied[1] * grids[1] + applied[2] * grids[2]) / MU0
-    errors['phi_m'] = float(np.max(np.abs(potential - expected))) / float(np.max(np.abs(expected)))
+    errors['phi_m'] = max_relative_error(potential, expected)
     errors['probe_B_abs'] = abs(last_value(results, _MAGNETIC, 'probe') - scale) / scale
     return errors
 
@@ -304,7 +304,7 @@ def _sphere_runs():
     if find_gmsh() is None:
         return {}
     centre = 0.5 * _SPHERE_BOX
-    mesh = MeshSpec(name='tetrahedra', kind='tetrahedra', mode='nonuniform', dx=_SPHERE_SIZES[0], max_ratio=1.3,
+    mesh = MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_SPHERE_SIZES[0], max_ratio=1.3,
                     mesher='gmsh', refinements=[RefinementSpec('sphere', _SPHERE_SIZES[1])])
     probes = {'probe_centre': centre, 'probe_inner': centre + 0.5 * _SPHERE_RADIUS}
     return {'quadratic': _fem_spec(
@@ -347,8 +347,7 @@ def _check_backends(results_by_name):
     gpu_runs = [case for case in ('uniform', 'coil') if f'{case}_gpu' in results_by_name]
     for case in gpu_runs:
         magnitudes = [_volume(results_by_name[f'{case}_{backend}'], 'B_abs')[0] for backend in ('cpu', 'gpu')]
-        errors[f'{case}_B_abs_cpu_gpu'] = (float(np.max(np.abs(magnitudes[0] - magnitudes[1])))
-                                           / float(np.max(np.abs(magnitudes[1]))))
+        errors[f'{case}_B_abs_cpu_gpu'] = max_relative_error(magnitudes[0], magnitudes[1])
     return _report(errors, gpu_runs=gpu_runs)
 
 

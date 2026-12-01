@@ -3,6 +3,7 @@ settings, features, material vocabulary, validation) plus their template and sel
 registry (physics/potential/__init__.py must not import it)."""
 from dataclasses import dataclass, replace
 
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
                                      diffusion_system_estimate, window_cell_count)
@@ -17,19 +18,23 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          azimuthal_order_of,
                                          cg_solver_issues, conducting_fraction, conducts, cross_term_materials,
                                          element_order, evaluates_to, face_conflicts, geometry_param,
-                                         held_object_conflicts, indefinite_cross_term_issue, is_axisymmetric,
+                                         held_object_conflicts, held_outline, indefinite_cross_term_issue,
+                                         is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, make_apply_inward_flux, make_point_probe,
-                                         mapped_domain_issues, material_follows_state,
+                                         mapped_domain_issues, material_follows_state, merged_materials,
                                          mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
-                                         optional_material_param, own_mirror_face_conflicts, reports_model_checks,
-                                         validate_points_inside, validated_linear_precision)
+                                         optional_material_param, own_mirror_face_conflicts,
+                                         possible_material_names, reports_model_checks, validate_points_inside,
+                                         validated_linear_precision)
 from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
-from ...model.schema import FREE_MESH_KINDS, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
+from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
+                             Issue, Param, PhysicsType, feature_path)
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           debye_length, ionic_strength, screening_coefficient, stern_capacitance)
-from .renderer import THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
+from .renderer import DESIGN_DENSITY_INFO, THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (ELECTROLYTE_SCALAR_PREFIXES, HELD_SCALAR_PREFIXES, KINDS, NEWTON_MAX_STEP,
                      OPTIONAL_POCKELS_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS, TERMINAL_WAVEFORMS,
@@ -129,8 +134,8 @@ _SETTINGS = {
     'electrostatics': (_GEOMETRY_PARAMS['electrostatics'], AZIMUTHAL_ORDER_PARAM, DISCRETIZATION_PARAM,
                        *_NONLINEAR_SETTINGS),
 }
-_BOTH_GRIDS = ('tensor', 'triangles')   # FeatureType.grids of the features that run on triangle meshes too
-_FEM_GRIDS = ('tensor', 'triangles', 'tetrahedra')   # ... and on tetrahedra (FEMPotentialPhysics3D)
+_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # FeatureType.grids of the features that run on triangle meshes too
+_FEM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH)   # ... and on tetrahedra (FEMPotentialPhysics3D)
 
 
 # ---- material vocabulary ----
@@ -453,9 +458,9 @@ def _electrolyte_memory_estimate(values, n_selected_cells, mesh):
     nonlinear: of a Newton iteration) as a transient item, taken as not overlapping the physics' own refactorisation
     phase; triangles (linear only): the medium's element mask and the per-element ionic loss / charge temporaries;
     tetrahedra (refused by FeatureType.grids): nothing."""
-    if mesh.kind == 'tetrahedra':
+    if mesh.kind == TETRAHEDRON_MESH:
         return MemoryEstimate()
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         n_elements = int(mesh.n_elements)
         return MemoryEstimate.from_items(host_items=(
             ('electrolyte element mask (bool)', BOOL_BYTES * n_elements),
@@ -550,7 +555,7 @@ def _terminal_waveform(values):
 
 def _validate_driven(vctx, physics_spec, feature_spec, values):
     """Warning: a waveform outside a time_dependent study (held at voltage x s(0) ~ 0 V)."""
-    if values.get('waveform', 'none') == 'none' or vctx.spec.study.type == 'time_dependent':
+    if values.get('waveform', 'none') == 'none' or vctx.spec.study.type == TIME_DEPENDENT_STUDY:
         return []
     return [Issue('warning', feature_path(physics_spec, feature_spec),
                   f"waveform {values['waveform']}: outside a time_dependent study the voltage is voltage x s(0), about "
@@ -595,13 +600,13 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
         else:
             solver.set_driven_face_voltage(face, voltage, waveform, stern)
     hold = outline = None
-    if ctx.domain.grid_kind == 'triangles':   # outlines: Dirichlet on their edges (no waveform: validation)
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # outlines: Dirichlet on their edges (no waveform: validation)
         edges = ctx.boundary_edges(selection.objects) if selection.objects else None
         if edges is not None:
             outline = solver.add_edge_potential(edges, voltage)
         region = solver.add_held_region(FEMHeldRegion(feature_spec.name, float(voltage), tuple(selection.outer_faces),
                                                       edges=edges, stern_capacitance=stern))
-    elif ctx.domain.grid_kind == 'tetrahedra':   # interfaces: Dirichlet on their faces (no waveform / Stern)
+    elif ctx.domain.grid_kind == TETRAHEDRON_MESH:   # interfaces: Dirichlet on their faces (no waveform / Stern)
         surfaces = ctx.boundary_faces(selection.objects) if selection.objects else None
         if surfaces is not None:
             outline = solver.add_surface_potential(surfaces, voltage)
@@ -611,7 +616,7 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
         mask_window = None
         if selection.objects:
             held_mask = ctx.perimeter_mask(selection.objects)
-            hold = solver.add_fixed_potential(held_mask, voltage, waveform, **_held_outline(solver, selection.objects))
+            hold = solver.add_fixed_potential(held_mask, voltage, waveform, **held_outline(solver, selection.objects))
             mask_window = held_mask[solver.window].copy()
         region = solver.add_held_region(HeldRegion(feature_spec.name, float(voltage), tuple(selection.outer_faces),
                                                    mask_window, waveform, stern))
@@ -621,23 +626,17 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
     return region
 
 
-def _held_outline(solver, entities):
-    """{'inside': drawn outline test} with solver_defaults.conformal_boundaries (cut-cell held edges), else {}."""
-    locator = getattr(solver, 'conformal_locator', None)
-    return {} if locator is None else {'inside': locator.inside(entities)}
-
-
 def _apply_terminal(ctx, solver, feature_spec, values, selection):
     """Every selected cell held at the voltage (times the waveform when driven); returns the HeldRegion. A parameter
     voltage follows a reused sweep build (set_held_voltage on every grid kind)."""
     voltage = values['voltage']
     waveform = _terminal_waveform(values)
     held_mask = ctx.domain_mask(selection.entities)
-    hold = solver.add_fixed_potential(held_mask, voltage, waveform, **_held_outline(solver, selection.entities))
-    if ctx.domain.grid_kind == 'triangles':
+    hold = solver.add_fixed_potential(held_mask, voltage, waveform, **held_outline(solver, selection.entities))
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         region = solver.add_held_region(FEMHeldRegion(feature_spec.name, float(voltage), (),
                                                       elements=solver.element_mask(held_mask)))
-    elif ctx.domain.grid_kind == 'tetrahedra':
+    elif ctx.domain.grid_kind == TETRAHEDRON_MESH:
         region = solver.add_held_region(FEMHeldRegion3D(feature_spec.name, float(voltage), (),
                                                         elements=solver.element_mask(held_mask)))
     else:
@@ -721,7 +720,6 @@ def _has_anchor(vctx, physics_spec):
 def _material_issues(vctx, physics_spec, kind, path):
     """Material checks over the spec materials, reported once (by the first physics of the type): a non-zero xy
     component with xy^2 >= xx*yy (both kinds); currents: no DC conductivity anywhere."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     names = _KIND_NAMES[kind]
     if not reports_model_checks(vctx, physics_spec, names.type_name):
         return []
@@ -729,10 +727,8 @@ def _material_issues(vctx, physics_spec, kind, path):
     prefix = names.property_prefix
     issues, conducting = [], []
     selected_conductor = False
-    for material in vctx.spec.materials:
-        try:   # as the builder merges it
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:   # unknown library / malformed properties (reported at the material): may conduct
+    for material, properties, _ in merged_materials(vctx):   # as the builder merges them
+        if properties is None:   # unknown library / malformed properties (reported at the material): may conduct
             conducting.append(True)
             selected_conductor = selected_conductor or bool(material.selection)
             continue
@@ -856,12 +852,12 @@ def _three_d_issues(vctx, physics_spec, settings_values, names, path):
 def _make_create(kind):
     def create(ctx, physics_spec, values):
         linear_solver = ctx.solvers(physics_spec.name)['linear']
-        if ctx.domain.grid_kind == 'triangles':   # FEM: discretization order
+        if ctx.domain.grid_kind == TRIANGLE_MESH:   # FEM: discretization order
             physics = FEMPotentialPhysics(ctx.domain, kind, order=element_order(values),
                                           axisymmetric=is_axisymmetric(values), linear_solver=linear_solver)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
             return physics
-        if ctx.domain.grid_kind == 'tetrahedra':   # FEM 3D (fem.diffusion3d): discretization order, diagonal tensors
+        if ctx.domain.grid_kind == TETRAHEDRON_MESH:   # FEM 3D (fem.diffusion3d): element order, diagonal tensors
             physics = FEMPotentialPhysics3D(ctx.domain, kind, order=element_order(values), linear_solver=linear_solver)
             physics.set_mirror_faces(mirror_faces(ctx.spec))
             return physics
@@ -894,7 +890,7 @@ def _make_memory_estimate(kind):
         cudss = cudss_back_end(context.solvers)
         refactorizes = _operator_changes(context, spec)
         if mesh.kind in FREE_MESH_KINDS:   # FEMPotentialPhysics[3D]: the fields per element + FEM system
-            triangles = mesh.kind == 'triangles'
+            triangles = mesh.kind == TRIANGLE_MESH
             estimator = fem_diffusion_estimate if triangles else fem_diffusion_estimate_3d
             return estimator(mesh, element_order(settings_values), element_fields=n_fields + (0 if triangles else 2),
                              direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
@@ -959,21 +955,12 @@ def _operator_changes(context, spec) -> bool:
 def _active_fraction(context, mesh, kind) -> float:
     """Element share of the materials joining the FEM system: electric_currents those with sigma_dc > 0 (or an
     electrolyte: all), electrostatics all; fem.diffusion.painted_fraction (1 without material_elements)."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     if kind != 'currents' or any(feature.enabled and feature.type == _ELECTROLYTE_FEATURE
                                  for feature in context.physics_spec.features):
         return 1.0
     prefix = _KIND_NAMES[kind].property_prefix
-    names = []
-    for material in context.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, TypeError):   # reported by validate: may conduct
-            names.append(material.name)
-            continue
-        if conducts(properties, context.parameters, prefix):
-            names.append(material.name)
-    return painted_fraction(mesh, names)
+    return painted_fraction(mesh, possible_material_names(
+        context.spec, lambda properties: conducts(properties, context.parameters, prefix)))
 
 
 # where V is held, for the Jacobi-PCG condition estimate: voltages, terminals and the electrolyte's Debye screening
@@ -991,14 +978,17 @@ def _make_time_estimate(kind):
         operator_changes = _operator_changes(context, spec)
         if mesh.kind in FREE_MESH_KINDS:
             unknowns, entries = fem_time_system(mesh, element_order(settings_values))
-            return diffusion_time_estimate(context, unknowns, 3 if mesh.kind == 'tetrahedra' else 2,
+            return diffusion_time_estimate(context, unknowns, 3 if mesh.kind == TETRAHEDRON_MESH else 2,
                                            every_step=False, held=_HELD_POTENTIAL, operator_changes=operator_changes,
                                            entries_per_row=entries)
         if context.spec.is_3d:   # a 3D tensor mesh: refused by validate
             return te.TimeEstimate(not_estimated=('3D tensor mesh (not supported)',))
+        optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
         linear = diffusion_time_estimate(context, context.window_cells(),
                                          cross_term=context.material_sets(spec.coefficient_arrays[2]),
-                                         every_step=False, held=_HELD_POTENTIAL, operator_changes=operator_changes)
+                                         every_step=False, held=_HELD_POTENTIAL,
+                                         operator_changes=operator_changes or optimization is not None,
+                                         iterations=optimization)
         missing = []
         if spec.with_ions and _driven_waveform_count(context.physics_spec):
             missing.append('driven terminal basis solves (one per waveform after each operator change)')
@@ -1104,13 +1094,13 @@ def _make_mesh_method(kind):
     def mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
         order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
         three_d = spec.is_3d
-        text = {'triangles': f'Finite elements on triangles ({order} elements).',
-                'tetrahedra': f'Finite elements on tetrahedra ({order} elements, the material values given per axis '
-                              'x, y and z).'}.get(mesh_kind, 'Finite volumes on rectangular cells.')
+        text = {TRIANGLE_MESH: f'Finite elements on triangles ({order} elements).',
+                TETRAHEDRON_MESH: f'Finite elements on tetrahedra ({order} elements, the material values given per '
+                                  'axis x, y and z).'}.get(mesh_kind, 'Finite volumes on rectangular cells.')
         problems = []
-        if three_d and mesh_kind != 'tetrahedra':
+        if three_d and mesh_kind != TETRAHEDRON_MESH:
             problems.append(f'{names.label} in 3D needs a tetrahedron mesh: change the mesh kind to tetrahedra.')
-        if not (three_d or mesh_kind == 'triangles'):
+        if not (three_d or mesh_kind == TRIANGLE_MESH):
             return text, problems
         features = [feature for feature in physics_spec.features
                     if feature.enabled and isinstance(feature.params, dict)]
@@ -1127,6 +1117,24 @@ def _make_mesh_method(kind):
             problems.append('A Stern layer needs a 2D model.')
         return text, problems
     return mesh_method
+
+
+# ---- optimization study (core.fv_adjoint): design_region / adjoint_objective of each kind ----
+def _design_refusal(feature):
+    """Why an enabled feature leaves the linear steady solve the diffusion adjoint covers (None: it does not)."""
+    if _is_driven(feature):
+        return 'a driven waveform solves a superposition of bases'
+    if feature.type == _ELECTROLYTE_FEATURE and feature.params.get('model', 'linear') == 'nonlinear':
+        return 'a nonlinear electrolyte makes the solve nonlinear'
+    return None
+
+
+_DESIGN_FEATURES = {
+    'currents': diffusion_design_features('DC conductivity', 'S/m', 1e3, 1e7, 'potential', 'V',
+                                          refusal=_design_refusal),
+    'electrostatics': diffusion_design_features('DC relative permittivity', '1', 1.0, 10.0, 'potential', 'V',
+                                                refusal=_design_refusal),
+}
 
 
 # ---- type factory ----
@@ -1215,6 +1223,7 @@ def _potential_physics_type(kind):
                     description=_PROBE_DESCRIPTION,
                     apply=_apply_potential_probe, result=_potential_probe_result, validate=validate_points_inside,
                     grids=_FEM_GRIDS),
+        *_DESIGN_FEATURES[kind],
     )
     if spec.with_ions:
         features += (FeatureType(
@@ -1226,7 +1235,8 @@ def _potential_physics_type(kind):
             description=_ELECTROLYTE_DESCRIPTION, apply=_apply_electrolyte, validate=_validate_electrolyte,
             memory_estimate=_electrolyte_memory_estimate, grids=_BOTH_GRIDS),)
     field_infos = tuple(names.renderer_class.field_infos.values())
-    state_infos = tuple(info for info in field_infos if info.name not in ION_CONCENTRATION_FIELDS)   # not in state()
+    state_infos = tuple(info for info in field_infos   # computed on read, not in state()
+                        if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name)
     return PhysicsType(
         name=names.type_name,
         label=names.label,
@@ -1243,7 +1253,7 @@ def _potential_physics_type(kind):
         settings=_SETTINGS[kind],
         features=features,
         # triangles: FEMPotentialPhysics (solver_fem.py); tetrahedra: FEMPotentialPhysics3D (3D models)
-        grids=('tensor', 'triangles', 'tetrahedra'),
+        grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),
         mesh_method=_make_mesh_method(kind),
         material_properties=_MATERIAL_PROPERTIES[kind],
         material_schema=spec.schema,
@@ -1251,8 +1261,8 @@ def _potential_physics_type(kind):
         state_fields=state_infos,
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()),   # E_z, z flux, zz: 3D only
         source_slots={spec.slot: _SLOT_DOCS[kind]},
-        supported_studies=('stationary', 'time_dependent'),
-        default_study={'type': 'stationary'},
+        supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY),
+        default_study={'type': STATIONARY_STUDY},
         uses_dispersion=False,
         solver_roles={'linear': CG_DIFFUSION_LINEAR_ROLE},
         backends=('gpu', 'cpu'),   # numpy twins of the system / field kernels

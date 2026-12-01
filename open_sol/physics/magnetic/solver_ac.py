@@ -12,8 +12,10 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, FACES, MU0
 from ...core.fv_diffusion import edge_extension_views
 from ...core.gpu_memory import format_bytes
+from ...core.solver_base import quasi_static_step
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, factor_label
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver, size_issue
+from ...solvers.direct_estimates import size_issue
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .ac_operator import HostOperator, assemble_operator, face_fluxes_at_centres, face_power
 from .circuit import (COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance)
@@ -183,20 +185,18 @@ class MagneticACPhysics(MagneticPhysics):
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the operator, a material or a source changed (always at the first call); probes as
         MagneticPhysics."""
-        t = 0.0 if t is None else float(t)
-        re_solve = (self.system.operator_dirty or self._host_dirty or self._source_dirty
-                    or self._n_harmonic_solves == 0)
-        if re_solve:
-            if self.system.operator_dirty:
-                self._assemble()
-            if self._host_dirty:
-                self._build_host_system()
-            self._solve_harmonic()
-            self._update_fields()
-            self._source_dirty = False
-        if re_solve or dt is None or not math.isfinite(dt):
-            for probe in self.probes:
-                probe.record(self.fields, t, replace_same_time=t > 0.0)
+        quasi_static_step(t, dt, (self.system.operator_dirty or self._host_dirty or self._source_dirty
+                                  or self._n_harmonic_solves == 0), self._re_solve, self._record_probes)
+
+    def _re_solve(self):
+        """Assembly / host system when dirty, the harmonic solve and the fields."""
+        if self.system.operator_dirty:
+            self._assemble()
+        if self._host_dirty:
+            self._build_host_system()
+        self._solve_harmonic()
+        self._update_fields()
+        self._source_dirty = False
 
     def state(self) -> dict:
         materials = self.domain.materials

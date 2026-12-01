@@ -20,14 +20,15 @@ from ...model.definition_helpers import (DIRECT_LINEAR_ROLE, optimization_evalua
                                          selected_material_data)
 from ...model.expressions import is_identifier
 from ...model.geometry import bounding_box, expand_entities
-from ...model.schema import FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
+from ...model.schema import (NONLINEAR_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
+                             resolve_values)
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS
 from ..em.definition_common import (EM_FAMILY, em_material_params, make_validate_physics,
                                     quasi_static_domain_requirements, source_slot_docs, write_dispersive_materials)
 from ..em.definition_bloch import is_fdfd_port_feature
 from ..em.definition_conducting_sheet import sheet_conductivity_from_values
-from ..em.definition_design import OPTIMIZATION_STUDY, design_region_feature
+from ..em.definition_design import design_region_feature
 from ..em.definition_fdfd import EM_FDFD_EZ, EM_FDFD_HZ, direct_solver_issues, fdfd_assembly_ops
 from ..em.definition_feature_validation import bloch_period_line_issues, conducting_sheet_line_issues
 from ..em.materials import EM_MATERIAL_SCHEMAS
@@ -49,7 +50,6 @@ from .tensors import (CRYSTAL_CLASSES, CUT_ROTATIONS, chi2_from_voigt, chi3_cubi
                       euler_rotation, kleinman_asymmetry, n2_beta_from_chi3, rotate_tensor, voigt_matrix)
 
 TYPE_NAME = 'em_fdfd_nonlinear'
-NONLINEAR_STUDY = 'nonlinear_frequency_domain'   # = model.study_nonlinear.STUDY_NAME
 _CHANNEL_FEATURE = 'harmonic_channel'
 _CHI2_FEATURE = 'chi2_medium'
 _CHI3_FEATURE = 'chi3_medium'

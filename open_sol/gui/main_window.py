@@ -23,7 +23,7 @@ from ..model.templates import template_entries
 from .canvas import ModelCanvas
 from .document import COMPUTED_RESULTS_NODE, issue_node_path
 from .examples import EXAMPLE_SPACES, MULTIPHYSICS_FOLDER, MULTIPHYSICS_LABEL, ExampleCatalog
-from .forms import NO_VALUE, format_quantity, rich_tooltip
+from .forms import NO_VALUE, format_quantity, markdown_plain_text, rich_tooltip
 from .helpers import (USER_ERRORS, ask_run_directory, ask_save_path, format_duration, remember_directory,
                       run_user_operation, start_directory, study_summary_text)
 from .mesh_preview import ElementMeshStore
@@ -849,7 +849,7 @@ class MainWindow(QtWidgets.QMainWindow):
                  if kind == 'mode_shapes' and physics == field.physics]
         if len(modes) == 1:   # a mode of this physics: the animation shows it in motion
             return modes[0]
-        if field.component.startswith('dft_'):   # results._dft_field_data: a DFT intensity map, not a field
+        if field.component.startswith('dft_'):   # results_spectra._dft_field_data: a DFT intensity map, not a field
             return self.results_panel.shown_dft_key
         return f'{field.physics}.{field.component}'
 
@@ -1409,7 +1409,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 group = example.group
                 group_menu = self._add_example_submenu(menu, group)
             action = group_menu.addAction(example.title.replace('&', '&&'))
-            action.setToolTip(example.tooltip())
+            action.setToolTip(example.tooltip(markdown_plain_text))
             action.setStatusTip(f'Open the example {example.relative_path} as an untitled model')
             action.triggered.connect(lambda _checked=False, path=example.path: self._open_example(path))
 

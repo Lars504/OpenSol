@@ -5,6 +5,7 @@ acoustics / fluid cases can wrap theirs the same way); registered by definition.
 import math
 
 from ...model.schema import SelfTestCase
+from ...model.selftest_helpers import relative_difference, require_roles_on
 from .selftests import LINE_CURRENT_HANKEL_CASE
 from .selftests_bloch import oblique_fresnel_case
 from .selftests_hz import HZ_MIE_CYLINDER_CASE, fresnel_case, mie_drude_cylinder_case
@@ -21,20 +22,6 @@ _COARSE_DRUDE_CELL = 5e-9
 
 def _run_name(backend, case, run):
     return f'{backend}{_SEPARATOR}{case.name}{_SEPARATOR}{run}'
-
-
-def _stepper_backends(results):
-    """{physics: backend} of every 'stepper' role in the run summary's 'solvers' record."""
-    solvers = results.summary().get('solvers') or {}
-    return {physics: (record.get('roles') or {}).get('stepper', {}).get('backend')
-            for physics, record in solvers.items() if 'stepper' in (record.get('roles') or {})}
-
-
-def _relative_difference(value, reference):
-    value, reference = float(value), float(reference)
-    if not (math.isfinite(value) and math.isfinite(reference)):
-        return 0.0 if value == reference else math.inf
-    return abs(value - reference) / max(abs(reference), 1e-300)
 
 
 def backend_parity_case(name, label, wrapped_cases, heavy=False, max_wall_time=600.0,
@@ -67,10 +54,7 @@ def backend_parity_case(name, label, wrapped_cases, heavy=False, max_wall_time=6
                 if case_name == case.name:
                     runs[backend][run] = results
             for run, results in runs['cpu'].items():
-                steppers = _stepper_backends(results)
-                if not steppers or any(value != 'cpu' for value in steppers.values()):
-                    raise ValueError(f"case '{case.name}' run '{run}': expected cpu stepper roles, summary 'solvers' "
-                                     f'records {steppers!r}')
+                require_roles_on(results, 'cpu', f"case '{case.name}' run '{run}'", role='stepper')
             cpu = case.check(runs['cpu'])
             entry = {'cpu_measured': cpu['measured'], 'expected': cpu['expected'], 'cpu_error': cpu['error'],
                      'tolerance': cpu['tolerance']}
@@ -80,7 +64,7 @@ def backend_parity_case(name, label, wrapped_cases, heavy=False, max_wall_time=6
                 errors[f'{case.name}.cpu_check'] = float(cpu['error']) / float(cpu['tolerance'])
             if runs['gpu']:
                 gpu = case.check(runs['gpu'])
-                parity = _relative_difference(cpu['measured'], gpu['measured'])
+                parity = relative_difference(cpu['measured'], gpu['measured'])
                 errors[f'{case.name}.parity'] = parity / parity_tolerance
                 entry.update(gpu_measured=gpu['measured'], gpu_error=gpu['error'], relative_difference=parity)
             else:

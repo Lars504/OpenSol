@@ -12,10 +12,10 @@ SCOPES = ('module', 'registration', 'any')
 REGISTER_FUNCTION = 'register'   # definition modules' register(registry), run by get_registry
 # Module names below the package (relative, dotted, packages as '<package>.__init__'); fnmatch patterns ('*' crosses
 # dots). External targets are absolute module names ('scipy.sparse'); an external pattern also covers its submodules.
-PHYSICS_RUNTIME_LAYERS = ('gui.*', 'api', 'io.*', 'viz.*', 'simulation', 'mesh_study.*', 'model.meshing',
+PHYSICS_RUNTIME_LAYERS = ('gui.*', 'api', 'api.*', 'io.*', 'viz.*', 'simulation', 'mesh_study.*', 'model.meshing',
                           'model.builder', 'model.build_masks', 'model.study', 'model.study_*', 'model.session',
                           'model.field_access*',
-                          'model.validate', 'model.worker', 'model.templates', 'model.describe')
+                          'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe')
 SELFTEST_MODULES = ('*.selftests*',)   # selftests, selftests_x, selftests3d (not selftest_helpers / _cache)
 # (definition, selftests module) pairs imported in get_registry because the module holds templates (labels,
 # descriptions, factories); every other selftests module loads only on registry.selftests()
@@ -131,6 +131,7 @@ CONTRACTS = (
     Contract('core_imports_core', 'core imports nothing outside core but its listed exceptions',
              importers=tree('core'), only=tree('core'),
              allowed=(('core.fv_diffusion', 'solvers.pcg'), ('core.fv_diffusion', 'solvers.sparse_direct', 'function'),
+                      ('core.fv_diffusion', 'solvers.diffusion_direct', 'function'),
                       ('core.memory_estimate', 'solvers.pcg', 'function'),
                       ('core.memory_estimate', 'solvers.multigrid', 'function'),
                       ('core.memory_estimate', 'solvers.host_direct', 'function'),
@@ -151,7 +152,7 @@ CONTRACTS = (
     Contract('nvmath_inside_functions', 'nvmath-python (optional, cuDSS) is imported inside functions only, so open_sol '
              'imports without it', importers=('*',), scope='module', external_never=('nvmath',)),
     Contract('fem_below_model', 'fem never imports model, physics, coupling or the front ends', importers=tree('fem'),
-             never=tree('model', 'physics', 'coupling', 'gui', 'io', 'viz', 'mesh_study') + ('api', 'simulation'),
+             never=tree('model', 'physics', 'coupling', 'gui', 'io', 'viz', 'mesh_study', 'api') + ('simulation',),
              skip=SELFTEST_MODULES),
     Contract('fem_init_no_core', 'fem/__init__ never imports core', importers=('fem.__init__',), never=tree('core')),
     Contract('fem_squeeze_film_light', 'fem.squeeze_film imports only fem.mesh at module level (fem.harmonic inside '
@@ -164,7 +165,8 @@ CONTRACTS = (
     Contract('model_analytic', 'model.analytic imports only model.expressions at module level (GUI-thread safe)',
              importers=('model.analytic',), scope='module', only=('model.expressions',)),
     Contract('builder_session_no_study', 'model.study imports the builder: builder / session (and the field_access '
-             'modules) never import model.study', importers=('model.builder', 'model.session', 'model.field_access*'),
+             'modules, model.estimates) never import model.study',
+             importers=('model.builder', 'model.session', 'model.field_access*', 'model.estimates'),
              never=('model.study', 'model.study_*')),
     Contract('field_access_below_session', 'model.field_access* never import model.session (Session imports them; '
              'they reach it through FieldAccess.view)', importers=('model.field_access*', 'model.field_data'),
@@ -180,9 +182,11 @@ CONTRACTS = (
     Contract('coupling_definitions_below_runtime', 'coupling and solver definitions never import the model runtime',
              importers=('coupling.definitions', 'coupling.definitions_*', 'solvers.definition'),
              never=PHYSICS_RUNTIME_LAYERS),
-    Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance (imported by every '
-             'physics definition) never import the model runtime, and open_sol.materials only inside functions',
-             importers=('model.definition_helpers', 'model.definition_resonance'), never=PHYSICS_RUNTIME_LAYERS),
+    Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
+             'definition_diffusion_design (imported by physics definitions) never import the model runtime, and '
+             'open_sol.materials only inside functions',
+             importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design'),
+             never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance import '
              'open_sol.materials inside functions only (materials imports physics.em)', scope='module',
              importers=('model.definition_helpers', 'model.definition_resonance'), never=tree('materials')),
@@ -200,16 +204,16 @@ CONTRACTS = (
     Contract('fluid_acoustics_lazy', 'physics.fluid imports physics.acoustics inside functions only',
              importers=tree('physics.fluid'), scope='module', never=tree('physics.acoustics')),
     Contract('viz_below_model', 'viz never imports model (viz.scene_figure duck-types Scene3D) or the front ends',
-             importers=tree('viz'), never=tree('model', 'gui') + ('api',)),
+             importers=tree('viz'), never=tree('model', 'gui', 'api')),
     Contract('viz_physics_lazy', 'viz imports physics inside functions only', importers=tree('viz'), scope='module',
              never=tree('physics')),
     Contract('gui_on_top', 'gui is imported by nothing outside gui', importers=('*',), never=tree('gui'),
              skip=tree('gui')),
-    Contract('api_importers', 'api is imported only by the package root, __main__ and mesh_study (gui, '
-             'model.selftests_mesh and model.selftests_time inside functions)', importers=('*',), never=('api',),
-             skip=('__init__', '__main__', 'api') + tree('mesh_study'),
-             allowed=(('gui.*', 'api', 'function'), ('model.selftests_mesh', 'api', 'function'),
-                      ('model.selftests_time', 'api', 'function'))),
+    Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (gui, '
+             'model.selftests_mesh and model.selftests_time inside functions)', importers=('*',), never=tree('api'),
+             skip=('__init__', '__main__') + tree('api', 'mesh_study'),
+             allowed=(('gui.*', 'api.*', 'function'), ('model.selftests_mesh', 'api.*', 'function'),
+                      ('model.selftests_time', 'api.*', 'function'))),
     Contract('mesh_study_on_demand', "mesh_study is imported only inside __main__'s mesh-study handler",
              importers=('*',), never=tree('mesh_study'), skip=tree('mesh_study'),
              allowed=(('__main__', 'mesh_study.*', 'function'),)),
@@ -222,9 +226,11 @@ CONTRACTS = (
              'TEMPLATE_SOURCES that hold templates', importers=('*',), scope='registration', never=SELFTEST_MODULES,
              skip=SELFTEST_MODULES, allowed=TEMPLATE_SOURCES),
     Contract('selftest_helpers', 'model.selftest_helpers imports only model.spec (solvers.cudss_factor inside '
-             'skip_without_cudss, solvers.host_direct inside the host direct helpers)',
+             'skip_without_cudss, solvers.arpack_shift_invert inside cudss_eigen_comparison, solvers.host_direct '
+             'inside the host direct helpers)',
              importers=('model.selftest_helpers',), only=('model.spec',),
              allowed=(('model.selftest_helpers', 'solvers.cudss_factor', 'function'),
+                      ('model.selftest_helpers', 'solvers.arpack_shift_invert', 'function'),
                       ('model.selftest_helpers', 'solvers.host_direct', 'function'))),
     Contract('coupling_runtime', 'coupling runtime modules import only coupling, core.constants and core.backend (and '
              'the listed E13 helpers)', importers=tree('coupling'),

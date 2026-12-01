@@ -7,7 +7,7 @@ functions."""
 # full-mesh DofMap3D restricted to the dofs of their elements.
 import numpy as np
 
-from ...core.constants import FACES_3D
+from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...fem.assembly3d import (assemble_face_load_3d, assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d,
                                assemble_point_load_3d, face_areas_3d)
 from ...fem.dofs3d import lagrange_dofs_3d
@@ -25,7 +25,7 @@ class PressureAcousticsFEMPhysics3D(AcousticHarmonicBase):
     """pressure_acoustics on a fem.domain3d.TetrahedronDomain (module header): window elements (plus the PML shell
     when pml_faces), outer faces on their window faces (fem.mesh3d.window_faces)."""
 
-    grid_kind = 'tetrahedra'
+    grid_kind = TETRAHEDRON_MESH
     dimensions = 3
     faces = FACES_3D
 

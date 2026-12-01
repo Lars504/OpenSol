@@ -1,0 +1,501 @@
+"""Size, memory, fill and run-time rules of the sparse direct back ends: the host size limits and the cusolver_qr
+workspace (validation and solver refusals), DevicePencil and cuDSS pool / factor bytes, the box nested-dissection fill
+count and the sparse_direct run-time recipe. numpy only at module level."""
+# Apart from the runtimes they size (sparse_direct, cudss_factor) because core.time_profile hashes those two files: a
+# rule refitted here never outdates the stored machine profiles.
+import math
+
+import numpy as np
+
+from . import cudss_factor
+from .cudss_factor import GMRES_RESTART
+from .host_direct import HOST_DIRECT_BACK_ENDS, factor_label
+from .sparse_direct import (CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS, MIXED_BACK_ENDS, ND_LEAF_CELLS, expected_back_end,
+                            qr_band_order, scipy_available)
+
+# Size guards (validation errors and solver refusals alike). An overrun does not fail cleanly: the cusolver_qr workspace
+# bypasses the cupy pool budget, and overrunning the device freezes the display (Windows pages the desktop's GPU memory
+# out) and can crash the driver; oversized SuperLU factors swap the host. So these sizes are refused, never attempted.
+SPLU_WARN_UNKNOWNS = 1_000_000        # nx * ny incl. PML
+SPLU_LIMIT_UNKNOWNS = 2_000_000       # L + U of order 10 GB of host memory
+# Real 3D 7-point diffusion systems (DiffusionDirectSolver): fill ~ n^(4/3) (core.memory_estimate.host_real_lu_bytes),
+# so SuperLU stops paying off far earlier than in 2D; above these Jacobi-PCG / multigrid is the faster solver
+SPLU_3D_WARN_UNKNOWNS = 100_000
+SPLU_3D_LIMIT_UNKNOWNS = 400_000
+# Complex 3D curl-curl systems (em_fdfd_3d, E on the live Yee faces, 13 entries per row): no iterative alternative yet,
+# so the limits follow the factor memory only; first values, to lower from measured factors
+SPLU_VECTOR_3D_WARN_UNKNOWNS = 1_000_000
+SPLU_VECTOR_3D_LIMIT_UNKNOWNS = 4_000_000
+_TO_PCG = ("assign a pcg solver node as the physics' linear solver (preconditioner multigrid on graded or strongly "
+           "contrasting meshes), or coarsen the mesh")
+_SMALLER_3D_MODEL = ('coarsen the mesh, shrink the padding or the PML, or halve the model by mirror planes (each mirror '
+                     'face halves the unknowns)')
+QR_WARN_BYTES = 512 * 2 ** 20         # estimated QR workspace: solves take tens of seconds or more
+QR_LIMIT_BYTES = 2 * 2 ** 30          # QR time ~ nx ny band^2: ~2 min per solve here on an RTX 3050 (extrapolated)
+# Assumed fill of the sparse QR in index order (qr_band_order) per row and band column: R (2 b) + Householder vectors
+# (b), complex128 values + int32 indices. By it the 36,100-unknown Hankel self-test (~0.4 GB) solves in ~15 s on an RTX 3050, and the
+# 333k-unknown TFLN ring (~12 GB) froze that machine.
+_QR_BYTES_PER_BAND_ENTRY = 64
+_QR_DEVICE_FRACTION = 0.5             # largest share of the free device memory the QR workspace may claim
+_SMALLER_MODEL = ('coarsen the mesh or shrink the domain (large models: em_fdtd_ez / em_fdtd_hz in a time_dependent '
+                  'study, DFT-based monitors)')
+# run-time recipe of the host direct back ends: the SuperLU items (HostLU / HostSolve on the cpu profile) times these
+# (uncalibrated: the multicore speed-up of MUMPS / PARDISO over SuperLU is not measured; profile curves not yet), and
+# solves of a *_mixed factor x HOST_DIRECT_MIXED_FULL_SOLVES (low-precision solves + refinement, as
+# CUDSS_MIXED_FULL_SOLVES; uncalibrated)
+HOST_DIRECT_FACTOR_TIME = 1.0
+HOST_DIRECT_SOLVE_TIME = 1.0
+HOST_DIRECT_MIXED_FULL_SOLVES = 4.0
+# run-time recipe of the cuDSS back ends (2D: the profile's complex 5-point cudss curves; 3D: the arpack_shift_invert
+# fit of complex 3D curl-curl factors), scaled for real operators by these value-size / flop ratios (uncalibrated
+# guesses: scalar 7-point and FEM fills differ from the curl-curl one), and (3D only; the 2D mixed solve curve holds its
+# refinement) complex64 / float32 solves per full-accuracy cudss_mixed solve (~3 refinement steps from an unrefined
+# 1e-4 at ~3e3 per step; uncalibrated)
+CUDSS_REAL_BYTES = 0.5
+CUDSS_REAL_FLOPS = 0.25
+CUDSS_MIXED_FULL_SOLVES = 4.0
+# A plan that finds a kept ordering (cudss_factor "Ordering reuse": no host reordering, symbolic phase and upload only)
+# over a fresh plan: romero2019 E2a 0.26 / 4.79 s, hirsch2025 E5 (R1a, upload included) 1.05 / 4.5 s; the larger share
+# kept (uncalibrated: two cases)
+CUDSS_KEPT_ORDERING_PLAN_FRACTION = 0.25
+# DevicePencil pool bytes per stored entry of the full pattern beside its term values: the factor's device index maps
+# (refactorize_device_values: rows, columns, lower take, the lower triangle's rows / indices; a lower-stored pencil's
+# refactorize_device_lower: the lower triangle's rows / indices alone) and one frequency's transient (the combined
+# values in the stored layout, DevicePencil.combined: complex128, each term added in place by
+# sparse_direct._pencil_axpy_kernel)
+DEVICE_PENCIL_MAP_BYTES = 14
+DEVICE_PENCIL_TRANSIENT_BYTES = 16
+LOWER_STORED_FRACTION = 0.55   # lower triangle + diagonal / all entries of a symmetric FEM pattern (rounded up)
+DEVICE_PENCIL_LOWER_MAP_BYTES = 8 * LOWER_STORED_FRACTION
+
+
+def qr_workspace_bytes(nx, ny, periodic_x, periodic_y) -> int:
+    """Estimated cusolver_qr device workspace [bytes] of an nx * ny system: band fill of a QR in the qr_band_order
+    index order (cuSOLVER's device QR is believed not to reorder)."""
+    band, _column_major = qr_band_order(nx, ny, periodic_x, periodic_y)
+    return _QR_BYTES_PER_BAND_ENTRY * int(nx) * int(ny) * band
+
+
+def _format_bytes(n) -> str:
+    from ..core.gpu_memory import format_bytes   # core.gpu_memory imports cupy
+    return format_bytes(n)
+
+
+def size_issue(back_end, nx, ny, periodic_x, periodic_y, unknowns_per_cell=1, remedy=_SMALLER_MODEL):
+    """(level, text) for a system of unknowns_per_cell * nx * ny unknowns (PML included) that `back_end` refuses
+    ('error': validation and the solver alike) or that is close to its limit ('warning'); None otherwise (always for
+    the cuDSS back ends: guarded by cuDSS's own device estimate after planning). The host direct back ends (MUMPS /
+    PARDISO) keep the SuperLU limits (uncalibrated: LDL^T and nested dissection usually allow more), with
+    unknowns_per_cell allowed. CPU only."""
+    if back_end in CUDSS_BACK_ENDS:
+        return None
+    n_unknowns = int(unknowns_per_cell) * int(nx) * int(ny)
+    scalar = unknowns_per_cell == 1
+    components = '' if scalar else f' x {unknowns_per_cell} field components'
+    cells = f'{n_unknowns:,} unknowns ({nx} x {ny} cells{components}, PML included)'
+    if back_end in HOST_DIRECT_BACK_ENDS:
+        label = factor_label(back_end)
+        solver_text, factors, growth = (f"the sparse_direct back end '{back_end}' ({label})", f'its {label} factors',
+                                        f'host memory for the {label} factors')
+    else:
+        solver_text = "the sparse_direct back end 'scipy_splu'" if scalar else 'the host SuperLU solver'
+        factors, growth = 'its L + U factors', 'host memory for the SuperLU factors'
+    if back_end in HOST_FACTOR_BACK_ENDS:
+        if n_unknowns > SPLU_LIMIT_UNKNOWNS:
+            return 'error', (f'{cells} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of {solver_text}: {factors} '
+                             f'would fill the host memory and swap the machine to a halt; {remedy}')
+        if n_unknowns > SPLU_WARN_UNKNOWNS:
+            return 'warning', (f'{cells} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of {solver_text} '
+                               f'({growth} grows faster than the unknowns); {remedy}')
+        return None
+    if unknowns_per_cell != 1:
+        raise ValueError(f"size_issue: back end {back_end!r} sizes scalar (one unknown per cell) systems only")
+    workspace = qr_workspace_bytes(nx, ny, periodic_x, periodic_y)
+    if workspace <= QR_WARN_BYTES:
+        return None
+    estimate = (f"{cells} need an estimated {_format_bytes(workspace)} of GPU workspace with the sparse_direct back end "
+                f"'cusolver_qr'")
+    if workspace > QR_LIMIT_BYTES:
+        return 'error', (f'{estimate}, over its {_format_bytes(QR_LIMIT_BYTES)} limit: the workspace bypasses the GPU '
+                         f'memory budget, and overrunning the device freezes the display or crashes the driver; '
+                         f'{_to_superlu_text()}, or {_SMALLER_MODEL}')
+    return 'warning', (f'{estimate}, refactorised in every solve (tens of seconds or more per solve); '
+                       f'{_to_superlu_text()}, or {_SMALLER_MODEL}')
+
+
+def host_size_back_end(name) -> str:
+    """The sparse_direct back end whose size rule applies to a back end / eigen factorization name: 'superlu', 'auto'
+    and None -> 'scipy_splu' (host SuperLU), every other name itself (host direct names keep the SuperLU limits in
+    size_issue, cuDSS names have none)."""
+    return 'scipy_splu' if name in (None, 'auto', 'superlu') else name
+
+
+def diffusion_size_issue(n_unknowns, dimensions=2, back_end='scipy_splu', unknowns_label=None):
+    """(level, text) for a real SPD system of n_unknowns window cells (3D: voxels; unknowns_label names other unknowns,
+    e.g. the 2D solid's 'displacement unknowns') on host SuperLU (the sparse_direct 'linear' solver of heat / potential
+    / magnetostatics / solid_mechanics) near ('warning') or over ('error') its size rule; None otherwise. A host direct
+    back_end (MUMPS / PARDISO) has the same rule, its text naming the library. CPU only."""
+    n_unknowns = int(n_unknowns)
+    warn, limit = ((SPLU_3D_WARN_UNKNOWNS, SPLU_3D_LIMIT_UNKNOWNS) if dimensions == 3
+                   else (SPLU_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS))
+    unknowns_text = unknowns_label or f"window {'voxels' if dimensions == 3 else 'cells'}"
+    cells = f'{n_unknowns:,} {unknowns_text}'
+    if back_end in HOST_DIRECT_BACK_ENDS:
+        label = factor_label(back_end)
+        solver, factors, practical = (f"(host {label}, back_end '{back_end}')", f'its {label} factors',
+                                      f"(host {label}, back_end '{back_end}')")
+    else:
+        solver, factors, practical = ('(host SuperLU, the Automatic choice on the cpu backend)', 'its L + U factors',
+                                      '(host SuperLU)')
+    if n_unknowns > limit:
+        return 'error', (f'{cells} exceed the {limit:,} limit of the sparse_direct linear solver {solver}: {factors} '
+                         f'would fill the host memory; {_TO_PCG}')
+    if n_unknowns > warn:
+        return 'warning', (f'{cells} exceed ~{warn:,}, the practical size of the sparse_direct linear solver '
+                           f'{practical}: factor memory and time grow faster than the cells; {_TO_PCG}')
+    return None
+
+
+def vector_3d_size_issue(n_unknowns):
+    """(level, text) for a complex 3D curl-curl system of n_unknowns E unknowns on host SuperLU (em_fdfd_3d) near
+    ('warning') or over ('error') SPLU_VECTOR_3D_*; None otherwise. CPU only."""
+    n_unknowns = int(n_unknowns)
+    unknowns = f'{n_unknowns:,} E unknowns'
+    if n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+        return 'error', (f'{unknowns} exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host SuperLU '
+                         f'factor of the 3D curl-curl system: its L + U factors would fill the host memory; '
+                         f'{_SMALLER_3D_MODEL}')
+    if n_unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
+        return 'warning', (f'{unknowns} exceed ~{SPLU_VECTOR_3D_WARN_UNKNOWNS:,}: the host SuperLU factor of the 3D '
+                           f'curl-curl system grows ~ n^(4/3) (tens of GB and minutes here); {_SMALLER_3D_MODEL}')
+    return None
+
+
+def check_solver_size(back_end, nx, ny, periodic_x, periodic_y) -> None:
+    """ValueError for a system size_issue refuses, or (cusolver_qr) whose estimated workspace exceeds half the free
+    device memory; only above QR_WARN_BYTES, measured after freeing the cupy pool's cached blocks."""
+    issue = size_issue(back_end, nx, ny, periodic_x, periodic_y)
+    if issue is not None and issue[0] == 'error':
+        raise ValueError(issue[1])
+    if back_end != 'cusolver_qr':
+        return
+    workspace = qr_workspace_bytes(nx, ny, periodic_x, periodic_y)
+    if workspace <= QR_WARN_BYTES:
+        return
+    from ..core.gpu_memory import memory_status, release_cached_blocks
+    release_cached_blocks()   # e.g. the previous omega's dropped system, an earlier FDTD run
+    device_free = memory_status().device_free
+    if workspace > _QR_DEVICE_FRACTION * device_free:
+        raise ValueError(f"the sparse_direct back end 'cusolver_qr' needs an estimated {_format_bytes(workspace)} of "
+                         f'GPU workspace for {nx} x {ny} cells, over half the free device memory '
+                         f'({_format_bytes(device_free)}): refused before it could overrun the device and freeze the '
+                         f'display; {_to_superlu_text()}, or {_SMALLER_MODEL}')
+
+
+def _to_superlu_text():
+    """Remedy text pointing a cusolver_qr model to scipy_splu (installing scipy when it is missing)."""
+    if scipy_available():
+        return "use Automatic or a sparse_direct node with back_end 'auto' or 'scipy_splu' (host SuperLU, ~1e6 unknowns)"
+    return "pip install scipy so that back_end 'auto' uses 'scipy_splu' (host SuperLU, ~1e6 unknowns)"
+
+
+def device_pencil_bytes(entries, term_value_bytes, symmetric=False) -> int:
+    """Estimated pool bytes of a DevicePencil of `entries` stored entries whose terms take term_value_bytes (one value
+    size per term, e.g. (16, 8) for complex K and real M: ShiftPencil keeps real terms float64) plus its factor's maps
+    and per-frequency transient; a symmetric pencil keeps its terms on the lower triangle only (R4), its factor the
+    lower triangle's maps and combines the lower triangle's values."""
+    fraction = LOWER_STORED_FRACTION if symmetric else 1.0
+    term_bytes = sum(int(size) for size in term_value_bytes) * fraction
+    map_bytes = DEVICE_PENCIL_LOWER_MAP_BYTES if symmetric else DEVICE_PENCIL_MAP_BYTES
+    return int(math.ceil(int(entries) * (term_bytes + map_bytes + DEVICE_PENCIL_TRANSIENT_BYTES * fraction)))
+
+
+CUDSS_SOLVE_PHASE = 'cuDSS solve'   # transient phase of one solve or probe: solve_peak_bytes
+CUDSS_DOUBLE_SOLVE_VECTORS = 4      # rhs copy, equilibrated rhs, cuDSS's solution, the rescaled one returned
+CUDSS_MIXED_SOLVE_VECTORS = 2 * GMRES_RESTART + 10   # + the GMRES basis and directions, residual, product temporaries
+
+
+def operator_copy_bytes(n_unknowns, entries, value_bytes=16, symmetric=True, mixed=False) -> int:
+    """Pool bytes of the CSR copies a CudssFactorization keeps per plan (_plan: value dtype, the lower triangle +
+    diagonal when symmetric; mixed: + the half-size factor values on the same int32 index arrays) of `entries` stored
+    entries; the rhs buffer and row scale: solve_buffer_bytes, a solve's vectors: solve_peak_bytes."""
+    n_unknowns, entries = int(n_unknowns), int(entries)
+    stored = (entries + n_unknowns) // 2 if symmetric else entries
+    values = value_bytes + (value_bytes // 2 if mixed else 0)
+    diagonal = value_bytes * n_unknowns if symmetric else 0
+    return (values + 4) * stored + 4 * (n_unknowns + 1) + diagonal
+
+
+def solve_buffer_bytes(n_unknowns, value_bytes=16, mixed=False) -> int:
+    """Pool bytes a plan keeps beside its CSR copies: the factor-dtype rhs buffer cuDSS reads (with RAW_SOLVE also the
+    kept solution buffer it writes) and the float64 row scale."""
+    buffers = 2 if cudss_factor.RAW_SOLVE else 1
+    return (buffers * (int(value_bytes) // 2 if mixed else int(value_bytes)) + 8) * int(n_unknowns)
+
+
+def solve_peak_bytes(n_unknowns, value_bytes=16, mixed=False) -> int:
+    """Transient pool bytes of one solve or probe (CUDSS_SOLVE_PHASE): CUDSS_DOUBLE_SOLVE_VECTORS, mixed
+    CUDSS_MIXED_SOLVE_VECTORS (GMRES-IR) value-dtype vectors, the returned solution among them."""
+    vectors = CUDSS_MIXED_SOLVE_VECTORS if mixed else CUDSS_DOUBLE_SOLVE_VECTORS
+    return vectors * int(value_bytes) * int(n_unknowns)
+
+
+def index_map_bytes(n_unknowns, entries, symmetry_check=True, lower_only=False, symmetric=True) -> int:
+    """Pool bytes of the index maps a device refactorisation keeps per plan (rows, columns, lower take, its rows /
+    indices, diagonal slots; symmetry_check: the transpose map): a run item once the first refresh made them.
+    _DeviceIndexMaps uploads per key: lower_only (refactorize_device_lower, a lower-stored DevicePencil) = the lower
+    triangle's rows / indices / indptr, its diagonal slots and has_diagonal alone; symmetric False (a general LU) = no
+    lower-triangle arrays."""
+    n_unknowns, entries = int(n_unknowns), int(entries)
+    lower = (entries + n_unknowns) // 2
+    if lower_only:
+        return 8 * lower + 13 * n_unknowns + 4
+    transpose = 4 * entries if symmetry_check else 0
+    if not symmetric:
+        return 8 * entries + 13 * n_unknowns + 4 + transpose
+    return 8 * entries + 12 * lower + 29 * n_unknowns + transpose
+
+
+def refresh_peak_bytes(entries, value_bytes=16, symmetry_check=True, n_unknowns=0, mixed=False) -> int:
+    """Transient pool bytes of one refresh on the planned pattern (uploaded and equilibrated values, the float64
+    row-scale gathers; symmetry_check: the int64 keys of the transpose map), freed when it returns; n_unknowns: or the
+    uploaded and equilibrated values held through the factorisation's probe solve (solve_peak_bytes), if larger.
+    Without symmetry_check a refresh on the reused plan (K2, _fused_refresh) holds only the uploaded values: the count
+    is the first plan from device values (same item), which holds both."""
+    value_bytes, entries = int(value_bytes), int(entries)
+    refresh = (2 * value_bytes + 32 if symmetry_check else max(2 * value_bytes + 8, value_bytes + 24)) * entries
+    probe = 2 * value_bytes * entries + solve_peak_bytes(n_unknowns, value_bytes, mixed) if n_unknowns else 0
+    return max(refresh, probe)
+
+
+# cuDSS factor size rule (outside the cupy pool: permanent_device_memory of the plan), fitted on one RTX 3050 to the
+# selftest counters cudss_factor_device_bytes / eigen_factor_device_bytes (2026-11): 2D complex symmetric 5-point FDFD
+# (900 .. 115,600 unknowns) ~ 54 B x n log2 n, 3D em_fdfd_3d curl-curl (13 per row, 1,440 .. 73,167 unknowns) ~ 95 B x
+# n^(4/3), the 2D P2 heat triangles (~19 per row, real) within 10 % with the square-root row scaling; BOR (6.3 / 8.9
+# per row) +3 / -23 % (2026-11 profile). Open, to settle from cudss_lu_entries (summary.json solvers counters, the
+# vram profiler's plan table): the fit is in bytes, so it books real values at half the complex bytes although the
+# index part does not halve, and it lumps cuDSS's per-row part (~300 B / row in the BOR plans) into the fill constant
+# (BOR m = 0 predicts 1.7x its lu entries, m >= 1 within 3 %). Known double count: those counters are device_bytes =
+# permanent + the in-pool operator copies, rhs, scales and index maps, which the estimators also book as pool items
+# (cudss_permanent_bytes / device_bytes 0.77 .. 0.89 on the 2D FDFD runs); the rule is to be rebuilt as factor entries
+# x the bytes each entry stores (no rescaling to measured bytes: hides an extra copy instead of showing it). The growth
+# law is the other open point: n^(4/3) holds for a mesh that is thick in all three directions; a film of a few swept
+# prism layers has line separators (a 2D mesh of node columns) and fills far less (sin_square_membrane_modes_3d, 2
+# quadratic layers, 355,555 unknowns, 73 entries per row: 138.5e6 factor entries where the rule counts 369e6;
+# float64 LDL^T permanent bytes / factor entry 10.5).
+# CUDSS_FILL_3D reads the 3D tensor-grid factors 48 % (mixed) / 76 % (double) low (em3d_fdfd): a 3D tensor caller
+# passes FactorFill(box_dissection_entries(window shape, unknowns per cell)) instead (A5: the box
+# nested-dissection count, no refit to measured entries); the law stays for callers without a grid shape. The Yee
+# curl-curl passes yee_faces=True: cuDSS orders unknowns, not cells, and a plane's two tangential E components separate
+# the grid (the cell-wise count booked the 240 x 33 x 29 nanobeam eighth model 5.74 GiB, cuDSS held 3.72 GiB).
+CUDSS_FILL_2D = 3.4                   # factor values per n log2 n at CUDSS_REFERENCE_ROWS[2] stored entries per row
+CUDSS_FILL_3D = 6.0                   # factor values per n^(4/3) at CUDSS_REFERENCE_ROWS[3] entries per row
+CUDSS_REFERENCE_ROWS = {2: 5.0, 3: 13.0}
+CUDSS_FIXED_BYTES = 256 * 1024        # per factor, any size (workspace, plan data)
+CUDSS_PEAK_RATIO = 1.0                # peak_device_memory / permanent_device_memory: equal in every 2026-11 selftest run
+CUDSS_LU_OVER_LDLT = 2.0              # a general LU stores L and U: twice the entries of one triangle
+CUDSS_INDEX_BYTES = 8                 # per factor entry beyond its value (BOR plans: double - mixed = the value bytes alone)
+# Counted rule (a FactorFill in place of the growth law): permanent = factor entries x the factor's value bytes + the
+# matrix copy cuDSS keeps as given (lower triangle of a symmetric kind; factor value bytes + int32 column per stored
+# entry) + CUDSS_ROW_BYTES per row (index lists, permutations, solve workspace). The first two are what the plan
+# stores; the row part is what cudss_permanent_bytes leaves beyond them: 458 / 374 B on the 110^2 / 190^2 complex
+# 5-point FDFD grids, 560 B on the 355,555-unknown float64 film (hankel cudss - cudss_mixed = 8 B x (factor entries +
+# stored lower entries) exactly: values and matrix copy halve, nothing else does).
+CUDSS_ROW_BYTES = 450
+
+
+class FactorFill:
+    """Counted fill for factor_device_bytes, given in place of `dimensions`: entries of one triangle of the factor
+    (diagonal included) in unknowns, e.g. fem.dissection node pairs x (dofs per node)^2 on a built element mesh."""
+
+    def __init__(self, entries):
+        self.entries = float(entries)
+
+
+def factor_device_bytes(n_unknowns, entries, value_bytes=16, dimensions=2, mixed=False, symmetric=True) -> tuple:
+    """(permanent, peak extra) estimated device bytes of a cuDSS factor outside the cupy pool: n_unknowns rows,
+    `entries` stored operator entries (full pattern), value_bytes of the operator values (mixed: half-size values, the
+    CUDSS_INDEX_BYTES unchanged); dimensions 2 (n log2 n fill: tensor 2D, triangles, BOR) or 3 (n^(4/3): 3D grids,
+    tetrahedra), or a FactorFill: its counted entries x the factor value bytes + the kept matrix copy + CUDSS_ROW_BYTES
+    per row (no growth law, no fitted fill); symmetric False: a general LU (CUDSS_LU_OVER_LDLT). Fit: module notes."""
+    if isinstance(dimensions, FactorFill):
+        n_unknowns, entries = max(int(n_unknowns), 2), int(entries)
+        factor_value_bytes = int(value_bytes) // 2 if mixed else int(value_bytes)
+        stored = (entries + n_unknowns) // 2 if symmetric else entries
+        factor_entries = max(dimensions.entries * (1.0 if symmetric else CUDSS_LU_OVER_LDLT), float(stored))
+        permanent = int(CUDSS_FIXED_BYTES + factor_value_bytes * factor_entries
+                        + (factor_value_bytes + 4) * stored + CUDSS_ROW_BYTES * n_unknowns)
+        return permanent, int((CUDSS_PEAK_RATIO - 1.0) * permanent)
+    n_unknowns = max(int(n_unknowns), 2)
+    dimensions = 3 if dimensions == 3 else 2
+    rows = max(float(entries) / n_unknowns, 1.0)
+    growth = n_unknowns ** (4.0 / 3.0) if dimensions == 3 else n_unknowns * math.log2(n_unknowns)
+    fill = (CUDSS_FILL_3D if dimensions == 3 else CUDSS_FILL_2D) * math.sqrt(rows / CUDSS_REFERENCE_ROWS[dimensions])
+    stored_value_bytes = int(value_bytes) / 2 if mixed else int(value_bytes)
+    precision = (stored_value_bytes + CUDSS_INDEX_BYTES) / (int(value_bytes) + CUDSS_INDEX_BYTES)
+    scale = precision * (1.0 if symmetric else CUDSS_LU_OVER_LDLT)
+    permanent = int(CUDSS_FIXED_BYTES + fill * growth * int(value_bytes) * scale)
+    return permanent, int((CUDSS_PEAK_RATIO - 1.0) * permanent)
+
+
+def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELLS, yee_faces=False) -> float:
+    """Counted factor entries of one triangle (diagonal included, in unknowns) of a structured-grid operator of
+    +-1 cell coupling eliminated in grid_nested_dissection order (A5: FactorFill for 3D tensor cuDSS
+    factors in place of CUDSS_FILL_3D's growth law): a box's separator plane S (or a leaf box) holds a dense
+    triangle plus a full coupling to the ancestor-separator cells on the box's faces, s (s + 1) / 2 + s b with
+    s = |S| and b = those face cells, each cell unknowns_per_cell unknowns (e.g. live Yee unknowns / cells).
+    yee_faces (3D Yee curl-curl, a solver ordering the unknowns itself: cuDSS): a plane's separator is its two
+    tangential E components only (module note below), the normal one joins the hi half."""
+    # yee_faces: E_a of cell i (on its +a face) couples to the tangential components of planes i and i + 1 and to no
+    # E_a along a, so the tangential components of plane m alone separate the grid and E_a of plane m belongs to the
+    # hi half. A box of cells [start, stop) per axis therefore holds component c on [start_c - 1, stop_c) along c when
+    # its lo c-face is a separator (every 3 N component-cell is eliminated once); a plane normal to a holds, per
+    # tangential component c, (extent_c + lo_c) x extent_d sites (d the third axis). Sites carry unknowns_per_cell / 3.
+    shape = tuple(int(count) for count in shape)
+    if yee_faces and len(shape) != 3:
+        raise ValueError(f'box_dissection_entries: yee_faces needs a 3D grid shape, got {shape}')
+    per_cell = float(unknowns_per_cell) / 3.0 if yee_faces else float(unknowns_per_cell)
+    total = 0.0
+    boxes = [tuple((0, count) for count in shape)]   # (start, stop) per axis; same splits as grid_nested_dissection
+    while boxes:
+        box = boxes.pop()
+        extents = [stop - start for start, stop in box]
+        if yee_faces:
+            component_extents = [extent + (start > 0) for extent, (start, _stop) in zip(extents, box)]
+
+            def plane_sites(normal):   # tangential component sites of a plane normal to this axis, across the box
+                return sum(component_extents[component] * extents[3 - normal - component]
+                           for component in range(3) if component != normal)
+        else:
+            def plane_sites(normal):
+                return math.prod(extents[:normal] + extents[normal + 1:])
+        boundary = 0   # sites just outside the box's faces (ancestor separators; none on the grid boundary)
+        for axis, (start, stop) in enumerate(box):
+            boundary += plane_sites(axis) * ((start > 0) + (stop < shape[axis]))
+        axis = int(np.argmax(extents))
+        if math.prod(extents) <= leaf_cells or extents[axis] < 3:
+            eliminated = (sum(component_extents[component] * math.prod(extents) // extents[component]
+                              for component in range(3)) if yee_faces else math.prod(extents))
+        else:
+            eliminated = plane_sites(axis)   # the middle plane
+            start, stop = box[axis]
+            middle = start + extents[axis] // 2
+            for half in ((start, middle), (middle + 1, stop)):
+                boxes.append(box[:axis] + (half,) + box[axis + 1:])
+        unknowns = per_cell * eliminated
+        total += 0.5 * unknowns * (unknowns + 1.0) + unknowns * per_cell * boundary
+    return total
+
+
+def time_estimate(values, work):
+    """Run-time recipe of a sparse_direct role (core.time_estimate.SolverWork): host SuperLU factorisations (+ the
+    CSR transfer on the gpu) and triangular solves (+ rhs / solution transfers), the grid curves times
+    work.factor_scale / solve_scale; cuDSS by _cudss_time_items (2D: the profile's cudss curves, 3D: the fit); 'auto'
+    as the runtime decides it (expected_back_end with work.unknowns: PARDISO from AUTO_PARDISO_MIN_UNKNOWNS on the cpu);
+    PARDISO (double) on the profile's pardiso curves (one analysis per sweep of factorizations, the rest refactors; the
+    SuperLU curves when the profile has none); the other host direct back ends by the SuperLU items x
+    HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x HOST_DIRECT_MIXED_FULL_SOLVES; uncalibrated);
+    cusolver_qr is not estimated."""
+    from ..core import time_estimate as te
+    back_end = expected_back_end(values.get('back_end', 'auto'), work.backend, n_unknowns=work.unknowns)
+    if back_end in CUDSS_BACK_ENDS and work.dimensions in (2, 3):
+        return te.TimeEstimate(_cudss_time_items(back_end, work))
+    if back_end not in HOST_FACTOR_BACK_ENDS:
+        return te.TimeEstimate(not_estimated=(f"{work.role} solver (sparse_direct back_end '{back_end}', "
+                                              f"{work.dimensions}D)",))
+    host_direct = back_end in HOST_DIRECT_BACK_ENDS
+    pardiso_curves = back_end == 'pardiso'   # double PARDISO: its own profile curves
+    label = factor_label(back_end)   # 'SuperLU' for scipy_splu
+    factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct and not pardiso_curves else 1.0)
+    solve_scale = work.solve_scale * ((HOST_DIRECT_SOLVE_TIME * (HOST_DIRECT_MIXED_FULL_SOLVES
+                                                                 if back_end in MIXED_BACK_ENDS else 1.0))
+                                      if host_direct and not pardiso_curves else 1.0)
+    library = 'pardiso' if pardiso_curves else 'superlu'
+    gpu = work.backend == 'gpu'
+    solve = (te.HostSolve(work.unknowns, work.dimensions, work.complex, work.rhs, scale=solve_scale,
+                          library=library),) + (
+        (te.Transfer(2.0 * work.unknowns * work.value_bytes * work.rhs),) if gpu else ())
+    factor = te.HostLU(work.unknowns, work.dimensions, work.complex, scale=factor_scale, library=library,
+                       analysis_share=1.0 / max(float(work.factorizations), 1.0))
+    items = [te.TimeItem(f'{label} factorisations', 'factorisation', float(work.factorizations),
+                         work.factorizations_kind, (factor,),
+                         per_step=work.factor_per_step, counter=work.counter('factorizations'),
+                         seconds_counter=work.counter('factor_seconds')),   # timed around the factorisation only
+             te.TimeItem(f'{label} solves', 'solve', float(work.solves), work.solves_kind, solve,
+                         per_step=work.per_step)]
+    if gpu:
+        items.append(te.TimeItem(f'{label} operator transfers', 'factorisation', float(work.factorizations),
+                                 work.factorizations_kind, (te.Transfer(work.nnz * (work.value_bytes + 4)),),
+                                 per_step=work.factor_per_step))
+    return te.TimeEstimate(tuple(items))
+
+
+def cudss_plan_fraction(work) -> float:
+    """Share of a fresh plan the work's plan costs: CUDSS_KEPT_ORDERING_PLAN_FRACTION when the caller marks it as
+    finding a kept ordering (SolverWork.ordering_kept, R1c: a sweep's later runs on one mesh, an eigen role after a
+    driven role of the same pattern), else 1."""
+    return CUDSS_KEPT_ORDERING_PLAN_FRACTION if getattr(work, 'ordering_kept', False) else 1.0
+
+
+def cudss_2d_ops(mixed, work) -> tuple:
+    """(plan, factorisation, solve) ops of a 2D cuDSS factor on the profile's 5-point cudss curves (the device
+    refactorisation curve with work.device_values), scaled by work.factor_scale / solve_scale (FEM fill) and, for a real
+    operator, CUDSS_REAL_FLOPS / CUDSS_REAL_BYTES; the plan by cudss_plan_fraction too."""
+    from ..core import time_estimate as te
+    n_unknowns = float(work.unknowns)
+    real_flops, real_bytes = (1.0, 1.0) if work.complex else (CUDSS_REAL_FLOPS, CUDSS_REAL_BYTES)
+    return (te.DevicePlan(n_unknowns, 2, scale=work.factor_scale * cudss_plan_fraction(work)),
+            te.DeviceFactor(n_unknowns, 2, mixed, scale=work.factor_scale * real_flops,
+                            device_values=work.device_values),
+            te.DeviceSolve(n_unknowns, 2, mixed, scale=work.solve_scale * real_bytes))
+
+
+def _cudss_time_items(back_end, work):
+    """TimeItems of a cuDSS back end: one host plan (later factorisations reuse it while the pattern holds: previous=;
+    on a kept ordering: cudss_plan_fraction), device factorisations and solves (+ R3's deferred check of each refreshed
+    double factor from device values: one product and two norms); 2D on the profile curves (cudss_2d_ops: the
+    refactorisation curve holds the host route's preparation, or the device one with work.device_values; the mixed
+    solve curve its refinement), 3D on the arpack_shift_invert fit scaled by CUDSS_REAL_* for real operators and
+    CUDSS_MIXED_FULL_SOLVES (module constants), the values moved per refactorisation by its route."""
+    from ..core import time_estimate as te
+    from . import arpack_shift_invert as fit
+    n_unknowns = float(work.unknowns)
+    mixed = back_end == 'cudss_mixed'
+    factorizations = float(work.factorizations)
+    checks = ()
+    if work.device_values and not mixed and factorizations > 1.0:   # R3: a refreshed double factor's first solve
+        checks = (te.TimeItem('cuDSS deferred accuracy checks', 'factorisation', factorizations - 1.0,
+                              work.factorizations_kind, (te.Spmv(n_unknowns, work.nnz, work.value_bytes),
+                                                         (2.0, te.Reduction(n_unknowns, work.value_bytes, True))),
+                              per_step=work.factor_per_step),)
+    if work.dimensions == 2:
+        plan, factor, solve = cudss_2d_ops(mixed, work)
+        return (te.TimeItem('cuDSS plans', 'plan', 1.0 if factorizations else 0.0, 'guess', (plan,),
+                            counter=work.counter('cudss_plans'), seconds_counter=work.counter('factor_seconds')),
+                te.TimeItem('cuDSS factorisations', 'factorisation', factorizations, work.factorizations_kind,
+                            (factor,), per_step=work.factor_per_step, counter=work.counter('factorizations'),
+                            seconds_counter=work.counter('factor_seconds')),
+                te.TimeItem('cuDSS solves', 'solve', float(work.solves) * float(work.rhs), work.solves_kind,
+                            (solve,), per_step=work.per_step)) + checks
+    real_bytes, real_flops = (1.0, 1.0) if work.complex else (CUDSS_REAL_BYTES, CUDSS_REAL_FLOPS)
+    device_bytes = (fit.CUDSS_BYTES_PER_UNKNOWN * n_unknowns * (n_unknowns / fit.CUDSS_REFERENCE_UNKNOWNS)
+                    ** fit.CUDSS_BYTES_GROWTH * (1.0 if mixed else fit.CUDSS_DOUBLE_BYTES) * real_bytes)
+    flops = (fit.CUDSS_FACTOR_FLOPS * (n_unknowns / fit.CUDSS_REFERENCE_UNKNOWNS) ** fit.CUDSS_FACTOR_GROWTH
+             * (1.0 if mixed else fit.CUDSS_DOUBLE_FACTOR_TIME) * real_flops)
+    single_solve = te.Elementwise(fit.CUDSS_SOLVE_READS * device_bytes, work.value_bytes * n_unknowns)
+    solve = (((CUDSS_MIXED_FULL_SOLVES, single_solve),
+              (CUDSS_MIXED_FULL_SOLVES - 1.0, te.Spmv(n_unknowns, work.nnz, work.value_bytes))) if mixed
+             else (single_solve,))
+    # a refactorisation moves the values only: none from device values (DevicePencil, device CSR), one upload on the
+    # host route's planned pattern (H1); the plan's full upload is in the plan item
+    upload = () if work.device_values else (te.Transfer(work.nnz * work.value_bytes),)
+    return (te.TimeItem('cuDSS plans', 'plan', 1.0 if factorizations else 0.0, 'guess',
+                        (te.HostStream(fit.CUDSS_PLAN_HOST_BYTES * n_unknowns * cudss_plan_fraction(work)),
+                         te.Transfer(work.nnz * (work.value_bytes + 4))),
+                        counter=work.counter('cudss_plans'),
+                        seconds_counter=work.counter('factor_seconds')),   # factor_seconds includes the plans
+            te.TimeItem('cuDSS factorisations', 'factorisation', factorizations, work.factorizations_kind,
+                        (te.DenseFlops(flops), *upload), per_step=work.factor_per_step,
+                        counter=work.counter('factorizations'), seconds_counter=work.counter('factor_seconds')),
+            te.TimeItem('cuDSS solves', 'solve', float(work.solves) * float(work.rhs), work.solves_kind, solve,
+                        per_step=work.per_step)) + checks

@@ -4,7 +4,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TETRAHEDRON_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import scaled_worst_result, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -121,8 +122,8 @@ def _bar_spec():
                    MaterialSpec('stiff', properties=_elastic(_BAR_E_OUTSIDE, 0.0, rho=_BAR_DENSITY),
                                 selection=['outside'])],
         physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings=settings, features=features)],
-        meshes=[MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=_BAR_STEP, mesher='builtin')],
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _BAR_MODES}))
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_BAR_STEP, mesher='builtin')],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BAR_MODES}))
 
 
 def _check_bar(results):

@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ..model.schema import SelfTestCase
-from ..model.selftest_helpers import SubChecks
+from ..model.selftest_helpers import SubChecks, max_relative_error
 
 _RTOL = 1e-10              # exact identities in float64 (first estimates)
 _FAMILIES = (('lagrange', 1), ('lagrange', 2), ('hermite', 3))
@@ -115,7 +115,7 @@ def _check_identities(_):
         held[fixed] = (1.0 + 2.0j, -0.5j)
         expected = held.copy()
         expected[free] = np.linalg.solve(dense[np.ix_(free, free)], (rhs - dense @ held)[free])
-        add(f'band_solve_{tag}', np.abs(solution - expected).max() / np.abs(expected).max(), 1e-9)
+        add(f'band_solve_{tag}', max_relative_error(solution, expected), 1e-9)
         if family == 'lagrange':
             # string under a point force at an interior node: piecewise linear w = F x (L - a) / (T L), exact
             tension, force = 3.0, 2e-6

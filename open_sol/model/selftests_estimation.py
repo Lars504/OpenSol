@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .schema import SelfTestCase
+from .schema import STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import (DerivedValueSpec, DomainSpec, EstimatedParameterSpec, EstimationCurveSpec, EstimationSpec,
                    EstimationTargetSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec,
@@ -40,7 +40,7 @@ def _slab_spec(estimation=None):
             FeatureSpec('sink', 'temperature', ['x_hi'], {'temperature': _T_FACE})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary', estimation=estimation),
+        study=StudySpec(type=STATIONARY_STUDY, estimation=estimation),
         derived_values=[DerivedValueSpec('rise_max', 'T_rise', [], 'max'),
                         DerivedValueSpec('source_power', 'heat_Q_ext', [], 'integral')])
 

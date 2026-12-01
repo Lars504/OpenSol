@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                            PhysicsSpec, StudySpec, SweepSpec)
@@ -72,7 +72,7 @@ def _lattice_spec(bloch_k):
             FeatureSpec(_RESONANCE_FEATURE, 'resonance_monitor', ['probe_point'],
                         {'component': 'ez', 'wavelength_min': _BAND[0], 'wavelength_max': _BAND[1]})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
 
 
 def _discrete_band_frequency(bloch_k, order, dt):
@@ -125,7 +125,7 @@ def _array_spec(k_sign):
         geometry=[GeometrySpec('source_point', 'point', dict(zip('xyz', _ARRAY_SOURCE)))],
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _ARRAY_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _ARRAY_DURATION}))
 
 
 def _check_array(results_by_name):
@@ -262,7 +262,7 @@ def photonic_crystal_slab_bands_spec():
             FeatureSpec('bands', 'resonance_monitor', ['monitor_point'],
                         {'component': 'ex', 'wavelength_min': 1.1e-6, 'wavelength_max': 3.0e-6})])],
         mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': 1e-12},
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1e-12},
                         sweep=SweepSpec('k_fraction', list(_SLAB_K_FRACTIONS))))
 
 

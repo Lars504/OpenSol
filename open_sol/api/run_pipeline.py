@@ -1,0 +1,879 @@
+"""run (build + run a spec on the calling thread -> Results + run directory) and its pipeline: event collector, progress
+printer, study execution, final status, post-run summary (digests, curve errors), figures and fallback report. The
+GUI worker's save_session_run / export_session_html take the same post-run stage on a caller's live session."""
+import contextlib
+import math
+import sys
+import time
+import traceback
+import warnings
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from .. import __version__
+from ..core import gpu_memory, host_memory
+from ..core.backend import default_backend_name
+from ..core.renderer import primary_field_info
+from ..io.results_io import LOG_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest, write_json
+from ..model.analytic import (built_parameters, curve_error, feature_curve_samples, line_cell_curve_values,
+                              parameters_with, sweep_curve_values, sweep_simulated)
+from ..model.builder import build as build_model
+from ..model.expressions import error_message
+from ..model.schema import Issue, get_registry, node_label, solver_backend
+from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
+                           RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, field_meshes,
+                           release_session, run_study, tick_count_text)
+from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
+                     _host_field_record, _issue_record, _log_line, _model_file, apply_parameters, cells_text)
+from .results import _LIVE_RESULTS, Results
+
+_LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session'   # start of _live_results_warning
+# study summary keys copied into summary.json when the study set them (optimization, thermal_noise, mode_analysis,
+# eigenfrequency / optomechanics, nonlinear_frequency_domain, frequency_response, a reduced frequency_domain sweep;
+# convergence: StudySpec.adaptation,
+# also written as convergence.json; estimation: StudySpec.estimation)
+_STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resonances', 'n_channels', 'nonlinear_solve',
+                       'feedback', 'response_frequencies', 'frequency_sweep', 'convergence', 'estimation',
+                       'wavelength_sweep')
+
+
+class RunError(Exception):
+    """run() without out_dir: the study failed after building (message, traceback text)."""
+
+    def __init__(self, message, traceback_text):
+        super().__init__(message)
+        self.message = message
+        self.traceback = traceback_text
+
+
+# ---- run ----
+def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True,
+        parameters=None, backend=None, snapshots=True) -> 'Results':
+    """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results;
+    progress: callable(event) or True (ProgressPrinter to stdout); parameters {name: expression} and backend ('auto' |
+    'gpu' | 'cpu': solver_defaults.backend) override the model (kept in model.json); snapshots False stores only the
+    final state (StudyType.final_state_settings, not kept in model.json). With out_dir it always writes
+    summary.json + log.txt (a failed report write: status 'failed'); without, a failed build re-raises, a failed run raises RunError (no GPU budget: RuntimeError)."""
+    if progress is True:
+        progress = ProgressPrinter()
+    max_wall_time = None if max_wall_time is None else float(max_wall_time)
+    if max_wall_time is not None and not max_wall_time > 0.0:
+        raise ValueError(f'max_wall_time must be > 0 s (or None), got {max_wall_time!r}')
+    out_dir = None if out_dir is None else Path(out_dir)
+    wall_start = time.perf_counter()
+    collector = _Collector(progress, wall_start)
+    live_warning = _live_results_warning()
+    if live_warning is not None:
+        collector.add_line('warning', live_warning)
+        warnings.warn(live_warning, RuntimeWarning, stacklevel=2)
+    spec_issues, setup_failure = [], None   # setup_failure: message of a run that cannot start
+    try:
+        input_spec = _as_spec(spec)
+    except ValueError as exc:   # invalid model content: a model error in the report (OSError / TypeError propagate)
+        if out_dir is None:
+            raise
+        input_spec = None
+        spec_issues = [Issue('error', ('model',), error_message(exc))]
+        setup_failure = f'invalid model: {spec_issues[0].message}'
+        collector.add_line('error', setup_failure)
+    if input_spec is not None:
+        _apply_backend(input_spec, backend)   # a bad value is a validation error of the build
+        try:
+            apply_parameters(input_spec, parameters)
+        except KeyError as exc:   # unknown parameter name: a model error at ('parameters',)
+            if out_dir is None:
+                raise
+            input_spec = None
+            spec_issues = [Issue('error', ('parameters',), error_message(exc))]
+            setup_failure = f'invalid parameter override: {spec_issues[0].message}'
+            collector.add_line('error', setup_failure)
+    budget_error = _log_device(collector, solver_backend(input_spec) if input_spec is not None
+                               else default_backend_name())
+    if budget_error is not None and setup_failure is None:   # never run without a pool limit
+        if out_dir is None:
+            raise RuntimeError(budget_error)
+        spec_issues, setup_failure = [Issue('error', ('model',), budget_error)], budget_error
+    written_files = {}   # summary 'files' key -> name of each file save_results wrote in this run
+    recorder, tracker = _BuildRecorder(), _SessionTracker()
+    results, interrupted = None, None
+    try:
+        session = None
+        if setup_failure is None:
+            session, timed_out = _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall_start,
+                                                snapshots)
+            status, message, traceback_text = _final_status(collector, timed_out, max_wall_time)
+        else:
+            status, message, traceback_text = 'failed', setup_failure, ''
+        wall_time = time.perf_counter() - wall_start
+        if out_dir is None and status == 'failed':
+            _raise_failure(session, collector, recorder, message, traceback_text)
+        results = Results(status, input_spec, out_dir, session, collector.built_summary, collector.lines,
+                          log_start=wall_start)
+        final = collector.final_event
+        issues = spec_issues or ([] if collector.build_failure is None else list(collector.build_failure.issues))
+        outcome = _RunOutcome(status, message, traceback_text,
+                              final.summary if isinstance(final, StudyFinished) else None, issues,
+                              _model_file(spec), wall_time)
+        _post_run(results, outcome, collector, figures, save_arrays, written_files)
+    except KeyboardInterrupt as exc:
+        gpu_memory.drop_exception_frames(exc)
+        interrupted = exc
+    if interrupted is not None:
+        _after_interrupt(collector, tracker, results, out_dir, written_files)
+        raise interrupted
+    return results
+
+
+def _live_results_warning():
+    """Warning text when earlier api Results still hold GPU sessions (they stay allocated during this build), else
+    None."""
+    live_results = [results for results in list(_LIVE_RESULTS) if results.is_live]
+    if not live_results:
+        return None
+    known_bytes = [results.build_summary.session_gpu_bytes for results in live_results
+                   if results.build_summary is not None and results.build_summary.session_gpu_bytes is not None]
+    memory_text = f', {gpu_memory.format_bytes(sum(known_bytes))} on the GPU' if known_bytes else ''
+    return (f'{len(live_results)} earlier Results still hold a GPU session{memory_text}, which stays allocated '
+            f'while this run builds (r = run(...) in a loop frees the old r only after the new run); close() them '
+            f'first or use "with run(...) as r:"')
+
+
+@dataclass
+class _RunOutcome:
+    """What run_study left behind, before the post-run stage turns it into the report."""
+    status: str                 # 'completed' | 'partial' | 'timeout' | 'cancelled' | 'failed'
+    message: str
+    traceback: str
+    study_summary: dict | None  # StudyFinished.summary
+    issues: list                # Issue of the last failed build (or of the invalid spec)
+    model_file: str | None
+    wall_time: float
+
+
+class _Collector:
+    """emit target of run(): log.txt lines, warning / error texts, the last Built summary and BuildFailed and the final
+    StudyFinished / StudyFailed; every event except LiveFrame / LiveResults goes to progress (dropped if it raises)."""
+
+    def __init__(self, progress, start):
+        self.progress = progress
+        self.start = start                  # perf_counter of the run start (log elapsed times)
+        self.lines = []
+        self.warnings = []
+        self.errors = []
+        self.built_summary = None
+        self.build_failure = None
+        self.final_event = None
+
+    def add_line(self, level, message):
+        """One '[elapsed] [level] message' log line; warnings and errors are also kept as text."""
+        self.lines.append(_log_line(self.start, level, message))
+        if level == 'warning':
+            self.warnings.append(message)
+        elif level == 'error':
+            self.errors.append(message)
+
+    def add_detail(self, text):
+        """Multi-line detail (issues, traceback) indented under the previous line."""
+        self.lines.extend(f'    {line}' for line in text.rstrip('\n').split('\n'))
+
+    def emit(self, event):
+        if isinstance(event, LogEvent):
+            self.add_line(event.level, event.message)
+        elif isinstance(event, Built):
+            self.built_summary = event.summary
+            self.add_line('info', _built_text(event.summary))
+        elif isinstance(event, BuildFailed):
+            self.build_failure = event
+            self.add_line('error', f'build failed: {event.message}')
+            for issue in event.issues:
+                self.add_detail(f'[{issue.level}] {node_label(issue.path)}: {issue.message}')
+            if event.traceback:
+                self.add_detail(event.traceback)
+        elif isinstance(event, SweepStep):
+            self.add_line('info', _sweep_step_text(event))
+        elif isinstance(event, StudyStarted):
+            self.add_line('info', 'study started')
+        elif isinstance(event, StudyFinished):
+            self.final_event = event
+            summary = event.summary
+            t_end_text = (f"t_end {float(summary.get('t_end', math.nan)):.6g} s, "
+                          if summary.get('tick_unit', 'step') == 'step' else '')   # time-stepped studies only
+            self.add_line('info', f"study finished ({summary.get('status')}): {tick_count_text(summary)}, "
+                                  f"{t_end_text}wall {float(summary.get('wall_time', math.nan)):.2f} s")
+        elif isinstance(event, StudyFailed):
+            self.final_event = event
+            self.add_line('error', f'study failed: {event.message}')
+            if event.traceback and (self.build_failure is None
+                                    or event.traceback != self.build_failure.traceback):
+                self.add_detail(event.traceback)
+        if self.progress is not None and not isinstance(event, (LiveFrame, LiveResults)):
+            try:
+                self.progress(event)
+            except Exception as exc:   # e.g. a closed stdout pipe: must not end the run; text only (no exc kept)
+                self.progress = None
+                self.add_line('warning', f'progress callback failed: {_error_text(exc)}; progress disabled')
+
+
+class ProgressPrinter:
+    """run() progress callback (also the CLI's): build, log and sweep events at once, Progress lines at most every
+    period s of wall time, to stream (None: sys.stdout at each print)."""
+
+    def __init__(self, stream=None, period=2.0):
+        self.stream = stream
+        self.period = float(period)
+        self._last_progress = -math.inf
+
+    def __call__(self, event):
+        if isinstance(event, Progress):
+            now = time.perf_counter()
+            if now - self._last_progress < self.period:
+                return
+            self._last_progress = now
+            text = _progress_text(event)
+        elif isinstance(event, LogEvent):
+            text = f'[{event.level}] {event.message}'
+        elif isinstance(event, Built):
+            summary = event.summary
+            text = (f'built {cells_text(summary.nx, summary.ny, summary.nz, summary.n_cells)} in '
+                    f'{summary.build_seconds:.1f} s')
+        elif isinstance(event, BuildFailed):
+            text = f'[error] build failed: {event.message}'
+        elif isinstance(event, SweepStep):
+            text = _sweep_step_text(event)
+        else:
+            return
+        print(text, file=sys.stdout if self.stream is None else self.stream, flush=True)
+
+
+def _progress_text(event):
+    """'  42% t = ... / ... s, 1234 steps/s' (time-dependent) or '  42% <message>' (build, stationary); a run of
+    several stages adds '[stage 2/3 <name> 45%]' after the run percentage."""
+    percent = f'{100.0 * event.fraction:3.0f}%'
+    if len(event.stages) > 1 and 0 <= event.stage_index < len(event.stages):
+        stage_percent = 100.0 * (event.fraction if event.stage_fraction is None else event.stage_fraction)
+        percent += (f' [stage {event.stage_index + 1}/{len(event.stages)} {event.stages[event.stage_index]} '
+                    f'{stage_percent:.0f}%]')
+    if event.t_end > 0.0:
+        text = (f'{percent} t = {event.t:.4g} / {event.t_end:.4g} s, '
+                f'{event.ticks_per_second:.0f} {event.tick_unit}s/s')
+        return f'  {text}' + (f'  {event.message}' if event.message else '')
+    return f'  {percent} {event.message}'
+
+
+def _sweep_step_text(event):
+    """'sweep 1/3: P = 2' of a SweepStep (the GUI's wording)."""
+    return f'sweep {event.index + 1}/{event.count}: {event.parameter} = {event.value:g}'
+
+
+class _BuildRecorder:
+    """build callback of run_study: model.builder.build that keeps the last failure's exception with its frames
+    cleared (no GPU arrays) for run() to re-raise, then re-raises it."""
+
+    def __init__(self):
+        self.exception = None
+
+    def __call__(self, spec, registry=None, log=None, **options):
+        try:   # options: build keywords such as live_parameters (a reused sweep build)
+            return build_model(spec, registry=registry, log=log, **options)
+        except Exception as exc:
+            gpu_memory.drop_exception_frames(exc)
+            self.exception = exc
+            raise
+
+
+class _SessionTracker:
+    """on_session callback of run_study: remembers the newest session (never closes it)."""
+
+    def __init__(self):
+        self.session = None
+
+    def __call__(self, session):
+        self.session = session
+
+
+def _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall_start, snapshots=True):
+    """run_study on a copy with live output off (snapshots False: final state only) -> (session or None, timed_out);
+    its service cancels the study once max_wall_time has passed (checked at every study checkpoint, so not during a
+    build)."""
+    run_spec = input_spec.copy()
+    _disable_live_output(run_spec)
+    if not snapshots:
+        _final_state_only(run_spec)
+    # emit drops LiveResults headless: never build them; snapshot solutions are for the GUI's field browsing only
+    control = RunControl(live_results=False, keep_solutions=False)
+    timed_out = False
+
+    def stop_after_max_wall_time():
+        nonlocal timed_out
+        if not timed_out and time.perf_counter() - wall_start > max_wall_time:
+            timed_out = True
+            control.cancel()
+
+    session = run_study(run_spec, collector.emit, control, build=recorder,
+                        service=None if max_wall_time is None else stop_after_max_wall_time, on_session=tracker)
+    if timed_out:
+        collector.add_line('warning', _timeout_text(max_wall_time))
+    return session, timed_out
+
+
+def _disable_live_output(run_spec):
+    """study.LIVE_UPDATE_PARAM = 0 when the study type has that param (nobody watches live frames headless)."""
+    try:
+        study_type = get_registry().study_type(run_spec.study.type)
+    except KeyError:   # run_study reports the unknown study type
+        return
+    if (isinstance(run_spec.study.settings, dict)
+            and any(param.name == LIVE_UPDATE_PARAM.name for param in study_type.params)):
+        run_spec.study.settings[LIVE_UPDATE_PARAM.name] = 0.0
+
+
+def _final_state_only(run_spec, unset_only=False):
+    """Write the study type's final_state_settings (only the final state stored) into run_spec; unset_only: only
+    those the model leaves unset (the self-test default: a case asking for snapshots keeps them)."""
+    try:
+        study_type = get_registry().study_type(run_spec.study.type)
+    except KeyError:   # run_study reports the unknown study type
+        return
+    if not isinstance(run_spec.study.settings, dict):
+        return
+    for name, value in study_type.final_state_settings.items():
+        if not unset_only or name not in run_spec.study.settings:
+            run_spec.study.settings[name] = value
+
+
+def _final_status(collector, timed_out, max_wall_time):
+    """(status, message, traceback text) from the final study event and the time-out flag; a finished sweep with
+    failed values is 'partial'; an unconverged fixed point is noted in the message only."""
+    final = collector.final_event
+    if isinstance(final, StudyFinished):
+        if final.summary.get('status') != 'cancelled':
+            return (*_finished_status(final.summary), '')
+        if timed_out:
+            return 'timeout', _timeout_text(max_wall_time), ''
+        return 'cancelled', 'the study was cancelled', ''
+    if isinstance(final, StudyFailed):
+        if timed_out:
+            return 'timeout', f'{_timeout_text(max_wall_time)} ({final.message})', final.traceback
+        return 'failed', final.message, final.traceback
+    return 'failed', 'run_study ended without a final event', ''
+
+
+def _finished_status(study_summary):
+    """(status, message) of a study that finished uncancelled: 'partial' with failed sweep values, else 'completed';
+    an unconverged fixed point / refinement is noted in the message only."""
+    sweep = study_summary.get('sweep')
+    convergence_note = _unconverged_text(study_summary)
+    if sweep is not None and sweep['failed']:
+        return 'partial', '; '.join(filter(None, (_sweep_failure_text(sweep), convergence_note)))
+    return 'completed', convergence_note
+
+
+def _timeout_text(max_wall_time):
+    return f'stopped after max_wall_time = {max_wall_time:g} s; partial results'
+
+
+def _sweep_failure_text(sweep):
+    """'k/n sweep values failed' message of a partial sweep, naming the failed values and the first error."""
+    failed_values = sweep['failed']
+    value_text = ', '.join(f"{float(entry['value']):g}" for entry in failed_values)
+    return (f"{len(failed_values)}/{len(sweep['values'])} sweep values failed ({sweep['parameter']} = {value_text}; "
+            f"NaN / empty results); first error: {failed_values[0]['message']}")
+
+
+def _unconverged_text(study_summary):
+    """'fixed point did not converge ...' note of a finished study (sweep: the unconverged values) and the message of
+    unconverged mesh refinement levels (S7.7 'convergence'), else ''."""
+    sweep = study_summary.get('sweep')
+    if sweep is not None:
+        unconverged = [value for value, converged in zip(sweep['values'], sweep['converged']) if converged is False]
+        if not unconverged:
+            return ''
+        return (f"fixed point did not converge for {len(unconverged)}/{len(sweep['values'])} sweep values "
+                f"({sweep['parameter']} = {', '.join(f'{float(value):g}' for value in unconverged)}; sweep.converged)")
+    notes = []
+    fixed_point = study_summary.get('fixed_point')
+    if fixed_point is not None and not fixed_point['converged']:
+        notes.append(f"fixed point did not converge in {fixed_point['iterations']} iterations (relative change "
+                     f"{fixed_point['relative_change']:.2e} > tolerance {fixed_point['tolerance']:.2e}); results not "
+                     'converged')
+    convergence = study_summary.get('convergence')
+    if isinstance(convergence, dict) and not convergence.get('converged'):
+        notes.append(f"mesh refinement: {convergence.get('message')}")
+    return '; '.join(notes)
+
+
+def _raise_failure(session, collector, recorder, message, traceback_text):
+    """No out_dir and a failed run: close the session nobody will receive, then re-raise the failed build's own
+    exception (frames cleared) when no build succeeded, else raise RunError."""
+    release_session(None, session, emit=collector.emit)
+    if collector.built_summary is None and recorder.exception is not None:
+        build_exception = recorder.exception
+        gpu_memory.drop_exception_frames(build_exception)   # build_session's frame has finished since it was kept
+        raise build_exception
+    raise RunError(message, traceback_text)
+
+
+def _after_interrupt(collector, tracker, results, out_dir, written_files):
+    """KeyboardInterrupt in run(): close the newest session, then (out_dir) write the minimal report, status
+    'cancelled'."""
+    session, tracker.session = tracker.session, None
+    if results is not None:
+        results.session = None
+        _LIVE_RESULTS.discard(results)
+    release_session(None, session, emit=collector.emit)
+    collector.add_line('warning', 'interrupted by the user')
+    if out_dir is not None:
+        figure_files = [] if results is None else results._data.figure_files
+        _write_fallback_report(out_dir, 'cancelled', 'interrupted by the user', collector.errors, '',
+                               written_files, figure_files, collector.lines)
+
+
+def _log_device(collector, backend='gpu'):
+    """Recompute the GPU budget (other programs take and free memory between runs) and log the device line; returns
+    the budget failure text (logged as an error: the run must not start), else None. backend 'cpu': the host RAM
+    line only (no GPU budget, no driver query)."""
+    if backend == 'cpu':
+        collector.add_line('info', f'CPU backend: {gpu_memory.format_bytes(host_memory.available_bytes())} host '
+                                   'memory available')
+        return None
+    try:
+        gpu_memory.set_budget()
+    except Exception as exc:
+        budget_error = f'GPU memory budget not set: {_error_text(exc)}'
+        collector.add_line('error', budget_error)
+        return budget_error
+    try:
+        info = gpu_memory.budget_device_info()   # set_budget's memory numbers: one driver memory query per run
+    except Exception as exc:   # informational line; the build reports a real GPU problem itself
+        collector.add_line('warning', f'GPU query failed: {_error_text(exc)}')
+        return None
+    collector.add_line('info', f'GPU {info.name}: {gpu_memory.format_bytes(info.total_bytes)} total, '
+                               f'{gpu_memory.format_bytes(info.free_bytes)} free; memory budget '
+                               f'{gpu_memory.format_bytes(gpu_memory.budget_bytes())}')
+    return None
+
+
+# ---- post-run stage: summary, host cache, figures, save ----
+def _post_run(results, outcome, collector, figures, save_arrays, written_files):
+    """Summary + host cache, figures and save. With out_dir a failure here becomes a minimal summary.json + log.txt;
+    without, it propagates after the session was closed."""
+    out_dir = results.out_dir
+    stage_exception, failure_text, failure_traceback = None, None, ''
+    try:
+        # save() and, without out_dir, the caller's close() would stack them anyway: fetch every frequency once
+        stack_dft = save_arrays
+        results._data.summary = _run_summary(results, outcome, collector, stack_dft)
+        if figures:
+            _render_figures(results, collector)
+        if out_dir is not None:
+            results._save(out_dir, save_arrays, written_files)
+    except Exception as exc:
+        if out_dir is None:
+            gpu_memory.drop_exception_frames(exc)
+            stage_exception = exc
+        else:   # text only: the session stays usable for the returned Results
+            failure_text = f'post-run failure: {_error_text(exc)}'
+            failure_traceback = traceback.format_exc()
+    if stage_exception is not None:
+        results._close(copy_to_host=False)   # nobody receives this Results
+        raise stage_exception
+    if failure_text is not None:   # incomplete report: status failed (exit 1), the study's own status in message
+        collector.add_line('error', failure_text)
+        study_text = f'the study ended {outcome.status}' + (f' ({outcome.message})' if outcome.message else '')
+        results.status = 'failed'
+        results._data.summary = _write_fallback_report(out_dir, 'failed', f'{failure_text}; {study_text}',
+                                                       collector.errors, failure_traceback, written_files,
+                                                       results._data.figure_files, collector.lines)
+
+
+def save_session_run(directory, spec, session, build_summary, study_summary, log_entries, model_file=None,
+                     save_arrays=True) -> str:
+    """Write the run directory run(out_dir=) would (summary.json, log.txt, model.json, results.npz, meshes.npz) of a
+    live session its caller built and ran (the GUI worker, on its thread); the session stays open. log_entries =
+    [(clock text, level, message)]; returns the directory."""
+    with _session_results(spec, session, build_summary, study_summary, log_entries, model_file,
+                          save_arrays) as results:
+        results._save(Path(directory), save_arrays, {})
+    return str(directory)
+
+
+def export_session_html(path, what, spec, session, build_summary, study_summary, log_entries, model_file=None,
+                        physics=None, geometry=True, planes=None, figure=None, fields=None, max_bytes=None) -> str:
+    """Write the web page of Results.export_html(path, what, physics, geometry=, planes=, figure=, fields=,
+    max_bytes=) for a live session its caller built and ran (the GUI worker, on its thread); the session stays open.
+    Other arguments as save_session_run; returns the written path."""
+    with _session_results(spec, session, build_summary, study_summary, log_entries, model_file, False) as results:
+        return results.export_html(path, what, physics=physics, geometry=geometry, planes=planes, figure=figure,
+                                   fields=fields, max_bytes=max_bytes)
+
+
+@contextlib.contextmanager
+def _session_results(spec, session, build_summary, study_summary, log_entries, model_file, stack_dft):
+    """Results around a caller's live session with its summary (host cache: fields, results, sweep results,
+    snapshots) filled as a run's; the session is never closed here."""
+    if study_summary is None:
+        raise ValueError('no finished study: compute first (a build alone has no results)')
+    collector = _Collector(None, time.perf_counter())
+    for clock, level, message in log_entries:
+        collector.lines.append(f'{clock} [{level}] {message}')
+        if level in ('warning', 'error'):
+            (collector.warnings if level == 'warning' else collector.errors).append(message)
+    if study_summary.get('status') == 'cancelled':
+        status, message = 'cancelled', 'the study was cancelled'
+    else:
+        status, message = _finished_status(study_summary)
+    build_seconds = math.nan if build_summary is None else float(build_summary.build_seconds)
+    wall_time = build_seconds + float(study_summary.get('wall_time', math.nan))
+    results = Results(status, spec, None, session, build_summary, collector.lines)
+    try:
+        outcome = _RunOutcome(status, message, '', study_summary, [], model_file, wall_time)
+        results._data.summary = _run_summary(results, outcome, collector, stack_dft)
+        yield results
+    finally:
+        results.session = None   # the caller's session: never closed here
+        _LIVE_RESULTS.discard(results)
+
+
+def _run_summary(results, outcome, collector, stack_dft):
+    """summary.json content of a run; fills the host cache (fields, results, sweep results, snapshots) on the way
+    (stack_dft: the DFT 'intensity_all' too)."""
+    session, data, build_summary, spec = results.session, results._data, results.build_summary, results.spec
+    study_summary = outcome.study_summary
+    study = study_summary or {}   # its .get reads None / defaults without a study summary
+    if study_summary is not None:
+        stored_keys = list(study_summary.get('stored_fields', []))
+    elif session is not None:   # failed run with a live session: each physics' primary field
+        stored_keys = _primary_field_keys(session)
+    else:
+        stored_keys = []
+    field_digests = {} if session is None else _field_digests(session, stored_keys, data.fields, collector)
+    result_digests = ({} if session is None or build_summary is None
+                      else _result_digests(session, build_summary.feature_results, data.results, stack_dft,
+                                           collector))
+    sweep = study.get('sweep')
+    if sweep is not None:
+        data.sweep_results = list(sweep['results'])
+        data.sweep_snapshots = [list(snapshots) for snapshots in sweep.get('snapshots') or []]
+    sectors = study.get('parity_sectors')
+    if sectors is not None:
+        data.sector_results = list(sectors['results'])
+        data.sector_combined_results = dict(sectors.get('combined_results') or {})
+    data.snapshots = [] if session is None else list(session.snapshots)
+    data.meshes = {} if session is None else session.mesh_arrays()   # S7.2: meshes.npz
+    mesh_records = study.get('meshes')
+    stored_meshes = study.get('field_meshes')
+    if session is not None:
+        mesh_records = session.mesh_records() if mesh_records is None else mesh_records
+        stored_meshes = field_meshes(session, stored_keys) if stored_meshes is None else stored_meshes
+    no_curves = spec is None or study_summary is None
+    curve_errors, sweep_curve_errors = ({}, {}) if no_curves else _curve_errors(results, sweep, study_summary)
+    if study_summary is not None:
+        t_end = study_summary.get('t_end')
+    else:
+        t_end = None if session is None else session.time
+    # before the dict: their failed digests log warnings, which summary 'warnings' must hold
+    sweep_record = None if sweep is None else _sweep_record(sweep, sweep_curve_errors, collector)
+    sector_record = None if sectors is None else _sector_record(sectors, collector)
+    summary = {
+        'open_sol_version': __version__,
+        'status': outcome.status,
+        'message': outcome.message,
+        'model': {'title': None if spec is None else spec.title, 'file': outcome.model_file,
+                  'study_type': None if spec is None else spec.study.type},
+        'wall_time': outcome.wall_time,
+        'build': _build_record(build_summary),
+        'build_seconds_total': study.get('build_seconds_total'),
+        'study_seconds': study.get('study_seconds'),
+        'solvers': dict(study.get('solvers', {})),
+        'run_memory': study.get('run_memory'),
+        'external_memory': study.get('external_memory'),
+        'time_check': study.get('time_check'),
+        'parameters': None if study_summary is None else _recorded_parameters(study_summary),
+        'sweep_index': study.get('sweep_index'),
+        'ticks': study.get('ticks'),
+        'tick_unit': study.get('tick_unit'),
+        't_end': t_end,
+        'warnings': list(collector.warnings),
+        'errors': list(collector.errors),
+        'issues': [_issue_record(issue) for issue in outcome.issues],
+        'traceback': outcome.traceback,
+        'memory': _memory_record(build_summary),
+        'failed_build_memory': None if collector.build_failure is None else collector.build_failure.build_memory,
+        'derived': dict(study.get('derived', {})),
+        'derived_reference': dict(study.get('derived_reference', {})),
+        'derived_error': dict(study.get('derived_error', {})),
+        'curve_error': curve_errors,
+        'derived_curves': {} if no_curves else _derived_curve_records(results),
+        'fixed_point': study.get('fixed_point'),
+        'derived_series': study.get('derived_series'),
+        'sweep': sweep_record,
+        'parity_sectors': sector_record,
+        'stored_fields': stored_keys,
+        'meshes': mesh_records or [],
+        'field_meshes': dict(stored_meshes or {}),
+        'stored_cuts': list(study.get('stored_cuts') or []),
+        'fields': field_digests,
+        'results': result_digests,
+        'snapshot_times': [float(snapshot.time) for snapshot in data.snapshots],
+        'snapshot_labels': [snapshot.label for snapshot in data.snapshots],
+    }
+    if study.get('wavelengths') is not None:   # frequency_domain
+        summary['wavelengths'] = [float(wavelength) for wavelength in study_summary['wavelengths']]
+        summary['harmonic_pulse'] = study_summary.get('harmonic_pulse')   # harmonic FDTD pulse statistics or None
+        if study_summary.get('wavelength_fixed_points') is not None:   # coupled wavelength scan
+            summary['wavelength_fixed_points'] = list(study_summary['wavelength_fixed_points'])
+    for key in _STUDY_SUMMARY_KEYS:   # study-specific records (describe('results'))
+        if study.get(key) is not None:
+            summary[key] = json_safe(study[key])
+    summary['files'] = None   # set by results_io.save_results
+    return summary
+
+
+def _field_digests(session, keys, records, collector):
+    """'physics.component' -> field_digest (or {'error'}, logged as a warning; a GPU OOM raises) of each key; the
+    host FieldRecords go into records."""
+    digests = {}
+    for key in keys:
+        try:
+            physics, _, component = key.partition('.')
+            records[key] = _host_field_record(session, physics, component)
+            digests[key] = json_safe(field_digest(records[key]))
+        except Exception as exc:   # one failing field must not cost the rest of the report; text only
+            digests[key] = {'error': _digest_failure(collector, f'field {key}', exc)}
+    return digests
+
+
+def _digest_failure(collector, what, exc):
+    """Error text of a failed summary digest, logged as one warning line; a GPU OOM re-raises (the device state is
+    the run's problem, not one digest's)."""
+    if gpu_memory.is_out_of_memory(exc):
+        raise exc
+    text = _error_text(exc)
+    collector.add_line('warning', f'summary: {what} not digested ({text})')
+    return text
+
+
+def _result_digests(session, feature_results, results, stack_dft, collector):
+    """'physics.feature' -> result_digest (or {'kind', 'error'}, logged as a warning; a GPU OOM raises); the host
+    result dicts go into results. dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it, else
+    fetches them one frequency at a time."""
+    digests = {}
+    for physics, feature, kind in feature_results:
+        key = f'{physics}.{feature}'
+        try:
+            result = results[key] = session.feature_result(physics, feature)
+            max_intensity = None
+            if kind == 'dft_fields' and stack_dft:   # each frequency is fetched once (result_digest reads the stack)
+                result['intensity_all'] = _dft_intensity_stack(session, physics, feature, result)
+            elif kind == 'dft_fields':
+                max_intensity = _dft_max_intensity(session, physics, feature, len(result['frequency']))
+            digests[key] = json_safe(result_digest(result, max_intensity=max_intensity))
+        except Exception as exc:   # one failing result must not cost the rest of the report; text only
+            digests[key] = {'kind': kind, 'error': _digest_failure(collector, f'result {key}', exc)}
+    return digests
+
+
+def _recorded_parameters(study_summary):
+    """{name: float} of the study summary's session parameters, or None when it recorded none."""
+    recorded = study_summary.get('parameters')
+    return None if recorded is None else {name: float(value) for name, value in recorded.items()}
+
+
+def _curve_errors(results, sweep, study_summary):
+    """(curve_error {name: {max, rms, n_points}}, sweep curve_error {name: [record per sweep value]}) of the spec's
+    analytic curves: feature targets on the final results (and per sweep value), line targets on the field profile,
+    sweep targets over the swept values; a curve that cannot be compared: NaN, n_points 0 and a note."""
+    spec, data = results.spec, results._data
+    parameters = built_parameters(spec, study_summary)
+    final, per_value = {}, {}
+    for curve in spec.analytic_curves:
+        try:
+            if curve.target == 'sweep':
+                if sweep is None:
+                    raise ValueError('the study has no sweep')
+                final[curve.name] = curve_error(sweep_simulated(curve.series, sweep),
+                                                sweep_curve_values(curve.expression, spec, sweep['values']),
+                                                per_point=True)
+            elif curve.target == 'line':
+                profile = results._line_profile(curve, parameters)
+                final[curve.name] = curve_error(profile.samples, line_cell_curve_values(
+                    curve.expression, parameters, profile.start, profile.end, profile.centres, z=profile.height))
+            else:
+                if curve.target not in data.results:
+                    raise KeyError(f'no result {curve.target!r} in this run')
+                final[curve.name] = curve_error(*feature_curve_samples(curve, data.results[curve.target], parameters))
+        except Exception as exc:   # text only: one curve must not cost the summary
+            final[curve.name] = _uncompared_curve(exc)
+        if sweep is not None and curve.target not in ('sweep', 'line'):
+            per_value[curve.name] = [_value_curve_error(curve, value_results.get(curve.target),
+                                                        parameters_with(spec, sweep['parameter'], value))
+                                     for value, value_results in zip(sweep['values'], sweep['results'])]
+    return final, per_value
+
+
+def _derived_curve_records(results):
+    """summary.json 'derived_curves': {curve name: {plot, label, unit, x_label, x_unit, x, y (+ y_reference,
+    curve_error with a reference)} or {plot, error}} over the final results (a sweep: its last value)."""
+    records = {}
+    for plot, xy, errors in results.derived_curves():
+        for name, error in errors.items():
+            records[name] = {'plot': plot, 'error': error}
+        for name, series in ({} if xy is None else xy['curve_series']).items():
+            record = {'plot': plot, 'label': series, 'unit': xy['series_units'][series], 'x_label': xy['x_label'],
+                      'x_unit': xy['x_unit'], 'x': np.asarray(xy['x']).tolist(),
+                      'y': np.asarray(xy['series'][series]).tolist()}
+            if name in xy['curve_error']:   # analytic.derived_curve_plots: curves with a reference
+                record['curve_error'] = xy['curve_error'][name]
+                reference_series = xy['reference_series'].get(name)
+                if reference_series is not None:
+                    record['y_reference'] = np.asarray(xy['series'][reference_series]).tolist()
+            records[name] = json_safe(record)
+    return records
+
+
+def _value_curve_error(curve, result, parameters):
+    """curve_error record of a feature-target curve on one sweep value's result (None: the value failed)."""
+    try:
+        if result is None:
+            raise KeyError(f'no result {curve.target!r} for this sweep value')
+        return curve_error(*feature_curve_samples(curve, result, parameters))
+    except Exception as exc:   # text only
+        return _uncompared_curve(exc)
+
+
+def _uncompared_curve(exc):
+    return {'max': math.nan, 'rms': math.nan, 'n_points': 0, 'note': _error_text(exc)}
+
+
+def _result_digest_list(results_per_run, collector, what):
+    """[{key: result_digest or {kind, error}}] of a list of {'physics.feature': result dict} (sweep values, sectors;
+    what(index) names an entry in the warning a failed digest logs; a GPU OOM raises)."""
+    digests = []
+    for index, run_results in enumerate(results_per_run):
+        run_digests = {}
+        for key, result in run_results.items():
+            try:
+                run_digests[key] = json_safe(result_digest(result))
+            except Exception as exc:   # one failing digest must not cost the table; text only
+                run_digests[key] = {'kind': result.get('kind'),
+                                    'error': _digest_failure(collector, f'{what(index)} result {key}', exc)}
+        digests.append(run_digests)
+    return digests
+
+
+def _sweep_record(sweep, curve_errors, collector):
+    """summary.json 'sweep' block: parameter, values, derived (+ reference / error) columns, per-value curve errors and
+    result digests, failed values, per-value fixed-point convergence, derived series and the model build count (+
+    sector_derived of a parity-sector sweep, snapshot_times / snapshot_labels per value with keep_fields)."""
+    kept = sweep.get('snapshots')
+    kept_record = {} if kept is None else {
+        'snapshot_times': [[float(snapshot.time) for snapshot in snapshots] for snapshots in kept],
+        'snapshot_labels': [[snapshot.label for snapshot in snapshots] for snapshots in kept]}
+    return {'parameter': sweep['parameter'], 'values': [float(value) for value in sweep['values']],
+            'derived': {name: list(values) for name, values in sweep['derived'].items()},
+            'reference': {name: list(values) for name, values in sweep.get('reference', {}).items()},
+            'error': {name: list(values) for name, values in sweep.get('error', {}).items()},
+            'curve_error': curve_errors,
+            'results': _result_digest_list(sweep['results'], collector, lambda index: f'sweep value {index}'),
+            'failed': [{'index': entry['index'], 'value': float(entry['value']), 'message': entry['message']}
+                       for entry in sweep['failed']],
+            'converged': list(sweep['converged']),
+            'derived_series': list(sweep.get('derived_series') or []), **kept_record,
+            **({'builds': int(sweep['builds'])} if 'builds' in sweep else {}),
+            **({'sector_derived': [{name: list(values) for name, values in per_value.items()}
+                                   for per_value in sweep['sector_derived']]} if 'sector_derived' in sweep else {})}
+
+
+def _sector_record(sectors, collector):
+    """summary.json 'parity_sectors' block (model.study_sectors): mirror faces, sector labels / statuses, whether the
+    derived values were combined, per-sector derived values, result digests (per sector and of the combined results)
+    and the sector of every snapshot."""
+    return {'faces': list(sectors['faces']), 'labels': list(sectors['labels']), 'status': list(sectors['status']),
+            'combined': bool(sectors['combined']),
+            'derived': {name: list(values) for name, values in sectors['derived'].items()},
+            'results': _result_digest_list(sectors['results'], collector, lambda index: f'parity sector {index}'),
+            'combined_results': _result_digest_list([sectors.get('combined_results') or {}], collector,
+                                                    lambda index: 'combined parity sectors')[0],
+            'snapshot_sectors': list(sectors['snapshot_sectors'])}
+
+
+def _render_figures(results, collector):
+    """figures/<key>.png of every saved field and feature result, figures/derived_<plot>.png per derived curve plot,
+    derived_series.png, the sweep overlays (Results._sweep_figure_jobs) and a 3D run's scene_3d.png (needs out_dir);
+    failures are logged, not raised."""
+    data = results._data
+    if results.out_dir is None:
+        collector.add_line('warning', 'figures=True needs out_dir; no figures were written')
+    else:
+        for key, render in results._figure_jobs():
+            relative = f'figures/{key}.png'
+            try:
+                render(results.out_dir / relative)
+            except Exception as exc:   # a figure must not cost the report
+                collector.add_line('warning', f'{relative} not written: {_error_text(exc)}')
+            else:
+                data.figure_files.append(relative)
+    data.summary['warnings'] = list(collector.warnings)
+
+
+def _write_fallback_report(out_dir, status, message, errors, traceback_text, written_files, figure_files,
+                           log_lines):
+    """Minimal summary.json (plain values only) + log.txt after a post-run failure or an interrupt, returned; 'files'
+    lists only what save_results wrote in this run. Never raises: an unwritable out_dir is noted in errors, files None."""
+    files = {'summary': SUMMARY_FILE, 'log': LOG_FILE, 'arrays': written_files.get('arrays'),
+             'meshes': written_files.get('meshes'), 'model': written_files.get('model'), 'figures': list(figure_files)}
+    summary = {'open_sol_version': __version__, 'status': status, 'message': message, 'errors': list(errors),
+               'traceback': traceback_text, 'files': files}
+    try:   # log.txt first: summary.json names it
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / LOG_FILE).write_text(''.join(f'{line}\n' for line in log_lines), encoding='utf-8', newline='\n')
+        write_json(out_dir / SUMMARY_FILE, summary)
+    except Exception as exc:   # run() must still return its Results (or re-raise the interrupt), session intact
+        summary['errors'].append(f'report not written to {out_dir}: {_error_text(exc)}')
+        summary['files'] = None
+    return summary
+
+
+def _primary_field_keys(session):
+    """'physics.component' of each physics' primary output field (its first one when none is marked primary)."""
+    keys = []
+    for physics in session.physics:
+        info = primary_field_info(session.renderer(physics).field_infos.values())
+        if info is not None:
+            keys.append(f'{physics}.{info.name}')
+    return keys
+
+
+def _build_record(build_summary):
+    """summary.json 'build' block of a BuildSummary (None before any successful build)."""
+    if build_summary is None:
+        return None
+    return {'nx': build_summary.nx, 'ny': build_summary.ny, 'nz': build_summary.nz,
+            'n_cells': build_summary.n_cells, 'dt': build_summary.dt, 'dx_min': build_summary.dx_min, 'dx_max': build_summary.dx_max,
+            'npml_sides': dict(build_summary.npml_sides), 'build_seconds': build_summary.build_seconds,
+            'gpu_bytes': build_summary.gpu_bytes, 'session_gpu_bytes': build_summary.session_gpu_bytes,
+            'gpu_breakdown': [[owner, size] for owner, size in build_summary.gpu_breakdown],
+            'stage_seconds': [[owner, seconds] for owner, seconds in build_summary.stage_seconds],
+            'gpu_peak_bytes': build_summary.gpu_peak_bytes, 'gpu_budget': build_summary.gpu_budget,
+            'gpu_estimate': build_summary.gpu_estimate}
+
+
+def _memory_record(build_summary):
+    """MemoryStatus.as_dict() + the last build's GPU bytes, or None when the driver query fails."""
+    try:
+        record = gpu_memory.memory_status().as_dict()
+    except Exception:   # a report field: a failing query must not cost the summary
+        return None
+    record['build_gpu_bytes'] = None if build_summary is None else build_summary.gpu_bytes
+    record['session_gpu_bytes'] = None if build_summary is None else build_summary.session_gpu_bytes
+    return record
+
+
+def _built_text(summary):
+    """Log line of a Built event (session_gpu_bytes when known, else the process-wide pool use)."""
+    time_step = 'no time stepping' if summary.dt is None else f'dt {summary.dt:.4g} s'
+    gpu_bytes = summary.gpu_bytes if summary.session_gpu_bytes is None else summary.session_gpu_bytes
+    return (f'built {cells_text(summary.nx, summary.ny, summary.nz, summary.n_cells)}, {time_step}, '
+            f'{summary.build_seconds:.2f} s, GPU {gpu_memory.format_bytes(gpu_bytes)}')

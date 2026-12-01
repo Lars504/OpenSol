@@ -16,7 +16,7 @@ from dataclasses import dataclass, fields
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import DTYPE
+from ...core.constants import DTYPE, TENSOR_MESH
 from ...fem.assembly import congruence, restrict
 from ...fem.fixed_pattern import scatter_add
 from ...fem.harmonic import (HarmonicCondition, HarmonicEigenPencil, HarmonicSystemBase, dirichlet_values, is_zero,
@@ -179,7 +179,7 @@ class MembraneLinePhysics(MembraneBase):
     def __init__(self, domain, *, linear_solver=None, eigen_solver=None, target_frequency=0.0,
                  discretization='quadratic', axial_wavenumber=0.0):
         coordinates = getattr(domain, 'coordinates', None)
-        if getattr(domain, 'grid_kind', 'tensor') != 'tensor' or not getattr(coordinates, 'line', False):
+        if domain.grid_kind != TENSOR_MESH or not getattr(coordinates, 'line', False):
             raise ValueError('membrane: MembraneLinePhysics needs a 1D model (DomainSpec size_y null); a 2D model '
                              'runs on a triangle mesh (MembraneFEMPhysics)')
         if not np.isfinite(float(axial_wavenumber)):

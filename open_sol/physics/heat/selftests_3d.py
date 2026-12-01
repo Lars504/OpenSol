@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_NAME, with_exact_cg
 from ...model.spec import (AnalyticCurveSpec, CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec,
                            MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, StudySpec)
@@ -39,7 +39,7 @@ def _box_spec(title, features):
                                 selection=['all'])],
         physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, features=list(features))],
         mesh=MeshSpec(mode='uniform', dx=CELL_SIZE),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _cut_plane(results):
@@ -86,9 +86,7 @@ def _discrete_z_profile(conductivity, power_density, low_temperature, high_tempe
     interior = 2.0 * conductivity[:-1] * conductivity[1:] / (CELL_SIZE * (conductivity[:-1] + conductivity[1:]))
     low_face, high_face = 2.0 * conductivity[0] / CELL_SIZE, 2.0 * conductivity[-1] / CELL_SIZE
     lower = np.arange(count - 1)
-    matrix = np.zeros((count, count))
-    np.add.at(matrix, (lower, lower), interior)
-    np.add.at(matrix, (lower + 1, lower + 1), interior)
+    matrix = np.diag(np.bincount(lower, interior, minlength=count) + np.bincount(lower + 1, interior, minlength=count))
     matrix[lower, lower + 1] -= interior
     matrix[lower + 1, lower] -= interior
     matrix[0, 0] += low_face
@@ -526,5 +524,5 @@ def heated_chip_3d_spec():
             FeatureSpec('air', 'convection', ['z_hi'], {'h': 10.0, 'T_ext': 293.15}),
             FeatureSpec('chip_power', 'heat_source', ['chip'], {'Q': CHIP_POWER_DENSITY})])],
         mesh=MeshSpec(mode='uniform', dx=2.5e-5),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max')])

@@ -3,7 +3,7 @@ of a roller-guided column (a rigid piston on its top face) under three films aga
 vented-rectangle closed forms, and the resonance-table totals. definition3d registers it."""
 import math
 
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, scaled_worst_result
 from ...model.spec import FeatureSpec, MaterialSpec, StudySpec
 from .selftests import _elastic
@@ -54,7 +54,7 @@ def _column_spec():
                                      selection=['all'])],
                        [FeatureSpec('rollers', 'roller', ['x_lo', 'x_hi', 'y_lo', 'y_hi']),
                         FeatureSpec('clamp', 'fixed', ['z_lo']), FeatureSpec(_TABLE, 'resonance_table'), *films],
-                       cell=_CELL, study=StudySpec(type='eigenfrequency', settings={'n_resonances': 1}))
+                       cell=_CELL, study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
 
 
 def _stored_material():

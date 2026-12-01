@@ -8,7 +8,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
 from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import analytic_slab_index
+from ...model.selftest_helpers import analytic_slab_index, max_relative_error
 
 # Silicon slab in silica at 1.55 um: V = k0 d/2 sqrt(n1^2 - n2^2) = 2.56, two guided modes per polarisation
 _WAVELENGTH = 1.55e-6                             # m, vacuum
@@ -233,8 +233,7 @@ def _check_analytic(results_by_name):
                 key = f'{polarization}_{layout}_mode{number}'
                 profile = modes[number - 1].profile
                 compare(key, modes[number - 1], guided[number - 1])
-                parity_errors[key] = (float(np.max(np.abs(profile - parity_sign * profile[::-1])))
-                                      / float(np.max(np.abs(profile))))
+                parity_errors[key] = max_relative_error(parity_sign * profile[::-1], profile)
                 if parity_errors[key] > _PARITY_TOLERANCE:
                     violations.append(f"{key} is not {'even' if number == 1 else 'odd'}")
             if not modes[2].n_eff.real < _CLADDING_INDEX:
@@ -483,8 +482,7 @@ def _check_projections(results_by_name):
     errors['self_overlap'] = abs(slab_modes.mode_overlap(plate, plate_modes[0], plate_modes[0]) - 1.0)
     rotated = replace(plate_modes[0], profile=plate_modes[0].profile * np.exp(1j * _ROTATION))
     restored = slab_modes.align_phase(plate, rotated, plate_modes[0])
-    errors['align_restore'] = (float(np.max(np.abs(restored.profile - plate_modes[0].profile)))
-                               / float(np.max(np.abs(plate_modes[0].profile))))
+    errors['align_restore'] = max_relative_error(restored.profile, plate_modes[0].profile)
 
     def dispersive_line(omega_value):
         return _line(slab_modes, 'hz', np.full(_DISPERSIVE_CELLS, _PLATE_CELL),

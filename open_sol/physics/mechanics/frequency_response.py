@@ -23,6 +23,7 @@ import numpy as np
 
 from ...core.backend import array_module_of, to_host
 from ...fem.assembly import congruence, pattern_sum
+from ...solvers.cudss_factor import is_cudss_factor
 from .bvd import bvd_admittance, bvd_fit, external_coupling
 
 ADMITTANCE_SERIES = ('abs', 're', 'im', 'phase', 'bvd_abs')
@@ -341,7 +342,7 @@ class HarmonicSystem:
         """(x, A x) exact at the direct output rows, 0 elsewhere: the free solution stays where the factor solved it (a
         cuDSS factor: the device) and is kept; only its values at the row blocks' columns reach the host."""
         rows, columns, _ = self._direct_rows
-        on_device = getattr(self.factor, 'back_end', None) == 'cudss'   # a CudssFactorization (both precisions)
+        on_device = is_cudss_factor(self.factor)
         free_solution = self.factor.solve(free_rhs) if on_device else self.factor.solve_host(free_rhs)
         self._kept = (free_solution, fixed)
         if self._functionals is not None:   # from the kept free solution (on the device after a cuDSS solve)
@@ -445,7 +446,7 @@ class HarmonicSystem:
             raise ValueError(f'solve_columns: loads {loads.shape} must be ({rows.size}, {n_dofs}): one per row index')
         if rows.size and (rows.min() < 0 or rows.max() >= len(self._functionals)):
             raise ValueError(f'solve_columns: row indices outside 0..{len(self._functionals) - 1}')
-        on_device = getattr(self.factor, 'back_end', None) == 'cudss' and self.column_map is None
+        on_device = is_cudss_factor(self.factor) and self.column_map is None
         values = np.empty(rows.size, dtype=np.complex128)
         device_values = None
         for index, (load, row) in enumerate(zip(loads, rows)):

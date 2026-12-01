@@ -3,7 +3,7 @@ plus the template and selftests (fluid_heat_convection: coupling/definitions_flu
 (physics/fluid/__init__.py must not import it)."""
 import math
 
-from ...core.constants import FACES
+from ...core.constants import FACES, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, window_cell_count
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.monitors import probe_result
@@ -508,7 +508,7 @@ def _time_estimate(settings_values, mesh, context):
     one confirming check, at least 3 checks, below the resolved step limit. Counted by the physics' lattice_steps."""
     fluids = fluid_materials(context)
     kinematic = _kinematic_viscosities(context, fluids)
-    if mesh.kind != 'tensor' or not kinematic:
+    if mesh.kind != TENSOR_MESH or not kinematic:
         return TimeEstimate(not_estimated=('no fluid with numeric viscosity and density',))
     dx = _window_dx(mesh)
     offset = settings_values['relaxation_time'] - 0.5

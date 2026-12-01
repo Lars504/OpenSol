@@ -9,10 +9,10 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYT
 from ...model.definition_helpers import eigen_factorization, eigen_role, eigen_subspace_size
 from ...model.expressions import referenced_names
 from ...model.geometry import expand_entities
-from ...model.schema import (DomainRequirements, FeatureType, Issue, Param, PhysicsType, array_owner, feature_path,
-                             solver_backend)
+from ...model.schema import (STATIONARY_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
+                             array_owner, feature_path, solver_backend)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_bytes, arnoldi_basis_size
-from ...solvers.cudss_factor import factor_device_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import factor_device_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.sparse_direct import scipy_available
 from ..em.cross_section_modes import mode_eigen_count, size_issue_for
@@ -25,7 +25,7 @@ from ..em.materials import EM_MATERIAL_SCHEMAS
 from ..em.memory_estimates import host_factor_items
 from ..em3d.boundaries3d import BoundaryConfig3D
 from .definition import (COMPLEX_EPS_HELP, OBJECTIVE_FEATURE, PORTS_FEATURE, SCALAR_OUTPUTS_HELP,
-                         SECTION_TABLE_DESCRIPTION, SIGMA_M_HELP, STATIONARY_STUDY, TRUNCATED_BASIS_HELP,
+                         SECTION_TABLE_DESCRIPTION, SIGMA_M_HELP, TRUNCATED_BASIS_HELP,
                          adjoint_time_estimate, apply_ports, apply_section_table, bend_feature,
                          follow_wavelength_setting, length_sweep_feature, length_sweep_host_items, lossy_materials,
                          other_em_issues, periodic_feature, physics_counter, port_params, scalar_outputs,
@@ -190,11 +190,6 @@ _SHARED_VALIDATE = make_validate_physics(EME_PERMITTIVITY_SLOTS, time_domain=Fal
                                          solved_wavelengths=all_solved_wavelengths)
 
 
-def _window_slices(mesh):
-    """z slices of the window (the z cells without padding)."""
-    return int(mesh.nz) - mesh.npml_sides.get('z_lo', 0) - mesh.npml_sides.get('z_hi', 0)
-
-
 def _size_issues(vctx, physics_spec, settings_values, path):
     """scipy missing: error; the host SuperLU cross-section size rule (2 nx ny unknowns; none for a cudss eigen
     factorization: checked on the device at run time); info on the z slices."""
@@ -210,7 +205,7 @@ def _size_issues(vctx, physics_spec, settings_values, path):
     issue = None if on_device else size_issue_for(nx, ny)
     if issue is not None:
         issues.append(Issue(issue[0], path, f'cross-section: {issue[1]}'))
-    slices = _window_slices(mesh)
+    slices = mesh.window_axis_cells[2]   # z slices of the window
     issues.append(Issue('info', path, f'{slices} z slices (at most that many sections, one cross-section solve of '
                                       f'{2 * nx * ny:,} unknowns per distinct section)'))
     n_wanted = mode_eigen_count(settings_values['n_modes'])   # wide, uncapped (a lossless section may ask fewer)
@@ -284,7 +279,7 @@ def _memory_estimate(settings_values, mesh, context):
     """float32 q_abs on the device (the 3 complex64 E fields and the adjoint cache are host), per-mode-solve and q_abs
     block transients, one cuDSS factor at a time outside the pool (cudss eigen node); host items mostly (comments)."""
     nx, ny = int(mesh.nx), int(mesh.ny)
-    slices = _window_slices(mesh)
+    slices = mesh.window_axis_cells[2]   # z slices of the window
     points = nx * ny
     n_cells = int(mesh.n_cells)
     unknowns = 2 * points
@@ -370,7 +365,7 @@ def _time_estimate(settings_values, mesh, context):
     assembly and mode set plus one 'eigen' shift-invert (2 n_modes + 10 eigenpairs, a factorisation each); per solve
     one row download per z slice and the field reconstruction (3 Gauss rows per layer when a material is lossy)."""
     nx, ny = int(mesh.nx), int(mesh.ny)
-    slices = _window_slices(mesh)
+    slices = mesh.window_axis_cells[2]   # z slices of the window
     points = float(nx * ny)
     unknowns = 2.0 * points
     nnz = _CROSS_SECTION_ENTRIES * unknowns

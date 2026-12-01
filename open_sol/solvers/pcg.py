@@ -507,10 +507,10 @@ def resolve_max_iterations(max_iterations, domain) -> int:
     element_longest_axis)."""
     if max_iterations:
         return int(max_iterations)
-    from ..core.constants import FREE_MESH_KINDS
-    grid_kind = getattr(domain, 'grid_kind', 'tensor')
+    from ..core.constants import FREE_MESH_KINDS, TRIANGLE_MESH
+    grid_kind = domain.grid_kind
     if grid_kind in FREE_MESH_KINDS:
-        sides = ((domain.size_x, domain.size_y) if grid_kind == 'triangles'
+        sides = ((domain.size_x, domain.size_y) if grid_kind == TRIANGLE_MESH
                  else (domain.size_x, domain.size_y, domain.size_z))
         return auto_max_iterations(element_longest_axis(sides, domain.window_elements().sum()))
     return auto_max_iterations(max(len(range(*window.indices(count)))   # 3D: z included

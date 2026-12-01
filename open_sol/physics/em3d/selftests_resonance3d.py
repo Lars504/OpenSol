@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 
 _PHYSICS_NAME = 'em'
@@ -44,7 +44,7 @@ def _cavity_spec():
             FeatureSpec(_RESONANCE_FEATURE, 'resonance_monitor', ['probe_point'],
                         {'component': 'ez', 'wavelength_min': _BAND[0], 'wavelength_max': _BAND[1]})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
 
 
 def _discrete_box_frequency(mode, dt):

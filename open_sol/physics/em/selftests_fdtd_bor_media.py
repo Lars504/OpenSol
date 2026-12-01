@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_centre, float_list
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -71,6 +71,7 @@ _PLATE_SAME_GRID_TOLERANCE = 5e-3     # vs em_fdfd_bor on the same grid
 # axis, m = 1 (TE11), cpml z ends, a filling dielectric section eps 2.25 of 1 um; a gaussian TE11 mode source (1 W,
 # carrier 2.25 um, bandwidth 0.3) and mode monitors below / above the section. Exact: T = 1 / (1 + F sin^2(2 pi n2 L /
 # lambda)), F = (1 - eps)^2 / (4 n1^2 n2^2), n1,2 = sqrt(1 | eps - (lambda / lambda_c)^2), lambda_c = 2 pi a / x'11.
+# selftests_bor_backend reads the layout (_PIPE_CELL .. _PIPE_LINES) and _pipe_transmission from here.
 _PIPE_CELL = 25e-9
 _PIPE_RADIUS = 1.0e-6
 _PIPE_LENGTH = 3.0e-6
@@ -211,7 +212,7 @@ def _dispersive_model_specs():
                                 selection=['lorentz_band'], dispersion=[{'model': 'lorentz', **_LORENTZ}])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CAVITY_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _MODEL_DURATION}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _MODEL_DURATION}),
         solver_defaults=SolverDefaultsSpec(backend='cpu'))}
 
 
@@ -338,7 +339,7 @@ def _pipe_ports_specs():
         materials=[MaterialSpec('section_material', properties={'eps_r': _PIPE_EPS}, selection=['section'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_PIPE_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _PIPE_DURATION}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PIPE_DURATION}),
         solver_defaults=SolverDefaultsSpec(backend='cpu'))}
 
 

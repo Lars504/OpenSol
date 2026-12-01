@@ -41,7 +41,7 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, HBAR
+from ...core.constants import C0, EPS0, HBAR, TENSOR_MESH
 
 NORMALISATIONS = ('max', 'point')
 BOR_POLARIZATION = 'bor'   # = physics/em solvers.fdfd_bor.BOR_POLARIZATION: em_fdfd_bor optics (optomechanics_fem)
@@ -579,7 +579,7 @@ class OptomechanicalCoupling:
         quality_from (thermoelastic.ThermoelasticDamping in solid.thermoelastic_dampings), else quality_factor."""
         if not self.quality_from:
             return [self.quality_factor] * count
-        damping = getattr(solid, 'thermoelastic_dampings', {}).get(self.quality_from)
+        damping = solid.thermoelastic_dampings.get(self.quality_from)
         if damping is None:
             raise ValueError(f"optomechanical_coupling '{self.name}': quality_from '{self.quality_from}' is no built "
                              'thermoelastic_damping feature of the solid')
@@ -592,7 +592,7 @@ class OptomechanicalCoupling:
         self.table = self.integrands = None
         data = solid.modal_overlap_data()
         if (getattr(optical, 'polarization', None) == BOR_POLARIZATION
-                or data.get('kind', 'tensor') != 'tensor'):
+                or data.get('kind', TENSOR_MESH) != TENSOR_MESH):
             from .optomechanics_fem import axisymmetric_coupling_table
             self.table = axisymmetric_coupling_table(self, optical, solid, data)
             return self.table

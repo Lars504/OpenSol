@@ -5,8 +5,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import cell_edges, with_exact_cg
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
+from ...model.selftest_helpers import cell_edges, max_relative_error, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
 
@@ -45,7 +45,7 @@ def _sector_specs():
             FeatureSpec('inner', 'voltage', ['x_lo'], {'voltage': _VOLTAGE}),
             FeatureSpec('outer', 'voltage', ['x_hi'], {'voltage': 0.0})])],
         mesh=MeshSpec(mode='uniform', dx=_SECTOR_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('F_inner', f'{_CURRENTS}_current_inner', [], 'mean'),
                         DerivedValueSpec('P_joule', 'q_joule', [], 'integral')]), tolerance=_CG_TOLERANCE)}
 
@@ -134,7 +134,7 @@ def _wrap_specs():
             FeatureSpec('outer', 'voltage', ['x_hi'], {'voltage': 0.0}),
             FeatureSpec('drive', 'current_source', ['all'], {'density': f'{_WRAP_SOURCE!r} * y / hypot(x, y)**3'})])],
         mesh=MeshSpec(mode='uniform', dx=_WRAP_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('P_joule', 'q_joule', [], 'integral')]), tolerance=_CG_TOLERANCE)}
 
 
@@ -178,9 +178,8 @@ def _check_wrap(results_by_name):
     span_deviation = abs(float(angle_edges[-1] - angle_edges[0]) / (2.0 * math.pi) - 1.0)
     errors = {'profile': float(np.max(np.abs(potential - amplitude[:, None] * sine[None, :])))
               / float(np.max(np.abs(amplitude))),
-              'radial_density': float(np.max(np.abs(radial - expected_radial))) / float(np.max(np.abs(expected_radial))),
-              'angular_density': float(np.max(np.abs(angular - expected_angular)))
-              / float(np.max(np.abs(expected_angular))),
+              'radial_density': max_relative_error(radial, expected_radial),
+              'angular_density': max_relative_error(angular, expected_angular),
               'power': abs(power - expected_power) / expected_power,
               'span_excess': max(0.0, span_deviation - _WRAP_SPAN_TOLERANCE)}
     error = float(np.max(np.asarray(list(errors.values()), dtype=np.float64)))   # NaN propagates

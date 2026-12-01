@@ -3,6 +3,7 @@ sphere WGM moving-boundary rate of a uniform expansion and the symmetry zeros of
 microdisk's flapping and crown modes (B-E8); cpu-backend model runs."""
 import math
 
+from ...core.constants import TRIANGLE_MESH
 from ...model.schema import OPTOMECHANICS_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -83,7 +84,7 @@ def _sphere_specs():
         physics=[PhysicsSpec(_OPTICAL, _OPTICAL_TYPE, settings=_bor_settings(_SPHERE_ORDER, _SPHERE_WAVELENGTH, 'pec')),
                  PhysicsSpec(_SOLID, _SOLID_TYPE, settings={'geometry': 'axisymmetric', 'discretization': 'quadratic'},
                              features=[FeatureSpec('mirror', 'roller', ['y_lo']), coupling])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_SPHERE_COARSE,
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_SPHERE_COARSE,
                          refinements=[RefinementSpec('band', _SPHERE_FINE)])],
         study=StudySpec(type=_STUDY, settings={'n_mechanical_modes': 1, 'n_optical_resonances': 2}))
     spec.solver_defaults.backend = 'cpu'
@@ -129,7 +130,7 @@ def _disk_spec(title, solid_settings, n_modes):
         materials=[_silica(['disk'])],
         physics=[PhysicsSpec(_OPTICAL, _OPTICAL_TYPE, settings=_bor_settings(_DISK_ORDER, _DISK_WAVELENGTH, 'cpml')),
                  solid],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_DISK_COARSE, mirror_y=True,
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_DISK_COARSE, mirror_y=True,
                          refinements=[RefinementSpec('halo', _DISK_FINE)])],
         study=StudySpec(type=_STUDY, settings={'n_mechanical_modes': n_modes, 'n_optical_resonances': 2}))
     spec.solver_defaults.backend = 'cpu'

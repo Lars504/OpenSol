@@ -3,6 +3,7 @@ Every editor has value_committed(object), set_value(value) and refresh_check(); 
 import html
 import math
 import numbers
+import re
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -166,6 +167,98 @@ def rich_tooltip(*texts):
                 blocks.append('<ul style="margin-left: 12px; -qt-list-indent: 0;">'
                               + ''.join(f'<li>{item}</li>' for item in items) + '</ul>')
     return ''.join(blocks)
+
+
+_MARKDOWN_FEATURES = (QtGui.QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+                      | QtGui.QTextDocument.MarkdownFeature.MarkdownNoHTML)   # 'a <b' in physics text is no tag
+# one pass over the source: a code span (kept as is) | a lone '~' | a single newline inside a paragraph (not after a
+# table row's '|')
+_MARKDOWN_SOURCE_FIXES = re.compile(r'(`+).*?\1|(?<!~)~(?!~)|(?<=[^\n|])\n(?=[^\n])', re.DOTALL)
+_CODE_SHADE = QtGui.QColor(127, 127, 127, 45)   # translucent grey: readable on light and dark palettes
+_TABLE_GRID = QtGui.QColor(127, 127, 127, 110)
+
+
+def _markdown_source_fix(match):
+    if match.group(1):
+        return match.group(0)
+    return '\\~' if match.group(0) == '~' else '  \n'
+
+
+def set_markdown(document, text, styled=False):
+    """Render Markdown `text` into the QTextDocument: GitHub dialect, raw HTML shown as text, a lone '~' outside code
+    kept as 'about' (Qt strikes single tildes through too), single newlines kept as line breaks (+ _style_markdown)."""
+    document.setMarkdown(_MARKDOWN_SOURCE_FIXES.sub(_markdown_source_fix, text or ''), _MARKDOWN_FEATURES)
+    if styled:
+        _style_markdown(document)
+
+
+def _style_markdown(document):
+    """Reading layout of a rendered Markdown document: paragraph / heading / list spacing, a narrow list indent, shaded
+    code, light table grid with a shaded header row."""
+    document.setDocumentMargin(10)
+    document.setIndentWidth(18)
+    proportional = QtGui.QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+    shade = QtGui.QTextCharFormat()
+    shade.setBackground(_CODE_SHADE)
+    cursor, tables, code_ranges = QtGui.QTextCursor(document), {}, []
+    block, first = document.begin(), True
+    while block.isValid():
+        block_cursor = QtGui.QTextCursor(block)
+        table = block_cursor.currentTable()
+        if table is not None:
+            tables[table.firstPosition()] = table
+        else:
+            block_format = block.blockFormat()
+            if block_format.headingLevel():
+                block_format.setTopMargin(0 if first else 14)
+                block_format.setBottomMargin(4)
+            elif block.textList() is not None:
+                block_format.setTopMargin(1)
+                block_format.setBottomMargin(1)
+                block_format.setLineHeight(115, proportional)
+            else:
+                block_format.setTopMargin(0)
+                block_format.setBottomMargin(6)
+                block_format.setLineHeight(120, proportional)
+            block_cursor.setBlockFormat(block_format)
+        first = False
+        fragments = block.begin()
+        while not fragments.atEnd():
+            fragment = fragments.fragment()
+            char_format = fragment.charFormat()
+            if fragment.isValid() and (char_format.fontFixedPitch()
+                                       or QtGui.QFontInfo(char_format.font()).fixedPitch()):
+                code_ranges.append((fragment.position(), fragment.position() + fragment.length()))
+            fragments += 1
+        block = block.next()
+    for start, end in code_ranges:
+        cursor.setPosition(start)
+        cursor.setPosition(end, QtGui.QTextCursor.MoveMode.KeepAnchor)
+        cursor.mergeCharFormat(shade)
+    for table in tables.values():
+        table_format = table.format()
+        table_format.setBorder(1)
+        table_format.setBorderBrush(QtGui.QBrush(_TABLE_GRID))
+        table_format.setBorderStyle(QtGui.QTextFrameFormat.BorderStyle.BorderStyle_Solid)
+        table_format.setBorderCollapse(True)
+        table_format.setCellSpacing(0)
+        table_format.setCellPadding(5)
+        table_format.setTopMargin(4)
+        table_format.setBottomMargin(10)
+        table_format.setWidth(QtGui.QTextLength(QtGui.QTextLength.Type.PercentageLength, 100))
+        table.setFormat(table_format)
+        for column in range(table.columns()):
+            cell = table.cellAt(0, column)
+            cell_format = cell.format().toTableCellFormat()
+            cell_format.setBackground(_CODE_SHADE)
+            cell.setFormat(cell_format)
+
+
+def markdown_plain_text(text):
+    """Plain text of Markdown `text` as Qt renders it (emphasis, heading and link markers dropped)."""
+    document = QtGui.QTextDocument()
+    set_markdown(document, text)
+    return document.toPlainText()
 
 
 def table_number(value, digits=6):
@@ -511,8 +604,9 @@ class CommitLineEdit(QtWidgets.QLineEdit):
 
 class CommitTextEdit(QtWidgets.QPlainTextEdit):
     """Multi-line editor committing on focus out when its text changed (Tab moves the focus); a _parse problem blocks
-    the commit (subclasses show it in refresh_check)."""
+    the commit (subclasses show it in refresh_check); editing_finished follows every focus out but to a popup."""
     value_committed = QtCore.Signal(object)
+    editing_finished = QtCore.Signal()
 
     def __init__(self, text='', placeholder='', visible_lines=5, parent=None):
         super().__init__(parent)
@@ -544,6 +638,10 @@ class CommitTextEdit(QtWidgets.QPlainTextEdit):
         super().focusOutEvent(event)
         if event.reason() == QtCore.Qt.FocusReason.PopupFocusReason:   # own context menu / completer: still editing
             return
+        self._commit_text()
+        self.editing_finished.emit()
+
+    def _commit_text(self):
         text = self.toPlainText()
         if text == self._committed_text:
             return
@@ -552,6 +650,73 @@ class CommitTextEdit(QtWidgets.QPlainTextEdit):
         if problem is None:
             self._committed_text = text
             self.value_committed.emit(value)
+
+
+class _FittedTextBrowser(QtWidgets.QTextBrowser):
+    """QTextBrowser as tall as its document, between min_lines and max_lines text lines (scrolls beyond)."""
+
+    def __init__(self, min_lines=5, max_lines=45, parent=None):
+        super().__init__(parent)
+        line = self.fontMetrics().lineSpacing()
+        self._height_range = (line * min_lines, line * max_lines)
+        self.document().documentLayout().documentSizeChanged.connect(self._fit)
+        self._fit()
+
+    def _fit(self, *_):
+        content = math.ceil(self.document().size().height()) + 2 * self.frameWidth()
+        low, high = self._height_range
+        self.setMinimumHeight(min(max(content, low), high))
+        self.updateGeometry()
+
+    def sizeHint(self):
+        return QtCore.QSize(super().sizeHint().width(), self.minimumHeight())
+
+
+class MarkdownTextEdit(QtWidgets.QStackedWidget):
+    """Free text shown rendered as Markdown (GitHub dialect); double-click, F2 or Enter edits it as plain text and
+    focus out commits and renders it again. Same value_committed / set_value / refresh_check as CommitTextEdit."""
+    value_committed = QtCore.Signal(object)
+
+    def __init__(self, text='', placeholder='', visible_lines=5, parent=None):
+        super().__init__(parent)
+        self._editor = CommitTextEdit(text, placeholder, visible_lines)
+        self._editor.value_committed.connect(self.value_committed)
+        self._editor.editing_finished.connect(self._show_view)
+        self._view = _FittedTextBrowser(visible_lines)
+        self._view.setOpenLinks(False)              # relative links would replace the text; open every link outside
+        self._view.anchorClicked.connect(QtGui.QDesktopServices.openUrl)
+        self._view.setPlaceholderText(placeholder)
+        self._view.installEventFilter(self)
+        self._view.viewport().installEventFilter(self)
+        self.addWidget(self._view)
+        self.addWidget(self._editor)
+        self._show_view()
+
+    def set_value(self, value):
+        """Show `value` when it differs from the last committed text (an unfinished edit is kept otherwise)."""
+        self._editor.set_value(value)
+        if self.currentWidget() is self._view:
+            self._show_view()
+
+    def refresh_check(self):
+        """Free text: nothing to check."""
+
+    def start_editing(self):
+        self.setCurrentWidget(self._editor)
+        self._editor.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+
+    def _show_view(self):
+        set_markdown(self._view.document(), self._editor.toPlainText(), styled=True)
+        self.setCurrentWidget(self._view)
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind == QtCore.QEvent.Type.MouseButtonDblClick or (
+                kind == QtCore.QEvent.Type.KeyPress and watched is self._view
+                and event.key() in (QtCore.Qt.Key.Key_F2, QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter)):
+            self.start_editing()
+            return True
+        return super().eventFilter(watched, event)
 
 
 class CurveInputsEdit(CommitTextEdit):

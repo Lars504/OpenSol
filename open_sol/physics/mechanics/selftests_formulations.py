@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, max_relative_error, with_exact_cg, worst_error, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            RefinementSpec, StudySpec)
@@ -28,7 +28,7 @@ def _model(title, size, geometry, materials, settings, features, mesh=None, stud
     return with_exact_cg(ModelSpec(
         title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=geometry, materials=materials,
         physics=[PhysicsSpec(_SOLID, SOLID_TYPE_NAME, settings=dict(settings), features=features)],
-        mesh=mesh or MeshSpec(mode='uniform', dx=_CELL), study=study or StudySpec(type='stationary')))
+        mesh=mesh or MeshSpec(mode='uniform', dx=_CELL), study=study or StudySpec(type=STATIONARY_STUDY)))
 
 
 def _centres(edges):
@@ -336,7 +336,7 @@ def _operator_check(_results_by_name):
 
     closed = stiffness_stencil(longitudinal, lame_lambda, longitudinal, mu, dx, dy, np.float64)
     gauss = gauss_stiffness_stencil(longitudinal, lame_lambda, longitudinal, mu, dx, dy, np.float64)
-    errors['planar Gauss = closed form'] = float(np.max(np.abs(gauss - closed)) / np.max(np.abs(closed)))
+    errors['planar Gauss = closed form'] = max_relative_error(gauss, closed)
 
     def ring_operator(lambda_values, mu_values):
         longitudinal_values = lambda_values + 2.0 * mu_values
@@ -537,7 +537,7 @@ def _modes_specs():
                              [FeatureSpec('ends', 'roller', ['y_lo', 'y_hi']),
                               FeatureSpec(_MODES_TABLE, 'resonance_table')],
                              mesh=MeshSpec(mode='uniform', dx=_MODES_CELL),
-                             study=StudySpec(type='eigenfrequency', settings={'n_resonances': _MODES_COUNT}))}
+                             study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODES_COUNT}))}
 
 
 def _breathing_frequencies(count):

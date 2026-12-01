@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from ..core.constants import TETRAHEDRON_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
 from ..model.spec import (DomainSpec, GeometrySpec, MeshAxisSpec, MeshFaceSizeSpec, MeshSpec, ModelSpec,
@@ -125,7 +126,7 @@ def _periodic_checks(add):
 
 
 def _model_spec(**mesh_changes):
-    values = dict(name='swept', kind='tetrahedra', mode='nonuniform', dx=_H, mesher='builtin', sweep_axis='z',
+    values = dict(name='swept', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_H, mesher='builtin', sweep_axis='z',
                   refinements=[RefinementSpec('plate', _H, dx_z=_LAYER)])
     values.update(mesh_changes)
     spec = ModelSpec(title='Self-test: swept prism layers',

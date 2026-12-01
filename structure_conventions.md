@@ -21,8 +21,9 @@ folders you work in by its Contents line ranges). Folders:
 ```
 open_sol/
 ├── __init__.py      # public scripting API; imports without cupy (core.backend stand-ins; nothing allocates at import)
-├── api.py           # headless (no Qt) entry points: describe, template / load / save, check, scene_figure, run,
-│                    # selftest, Results, RunError
+├── api/             # headless (no Qt) entry points: describe, template / load / save, check, scene_figure, run,
+│                    # selftest, Results, RunError (__init__ re-exports them from check_report, run_pipeline,
+│                    # results, pages (export_html), selftest_runner and common)
 ├── __main__.py      # CLI over api: describe | template | check | run | show | selftest | mesh-study | profile;
 │                    # exit 0 ok / 1 model, run, selftest or doc-check failure / 2 usage
 ├── api_reference.md # describe() text for agents ('## Contents' of line ranges: read it in offset / limit slices);
@@ -30,14 +31,17 @@ open_sol/
 ├── simulation.py    # Simulation: Domain + named physics + one MultiphysicsRunner (scripting API)
 ├── core/            # constants (import, never redefine), grids and graded meshes, Domain / Domain3D, MaterialGrid,
 │                    # PhysicsSolver ABC, backend (cpu / gpu) and kernel twins, GPU / host memory, memory and run-time
-│                    # estimates, DiffusionSystem, metric, mirror planes, cut cells, grid transfers, resonance finder
+│                    # estimates, DiffusionSystem and its adjoint, design-density regions (EM and diffusion), metric,
+│                    # mirror planes, cut cells, grid transfers, resonance finder
 ├── materials/       # library Materials (one file each), REGISTRY, crystal tensors
 ├── physics/<pkg>/   # one package per physics family (solvers, renderers, definition*.py, selftests*.py): em (2D
 │                    # FDTD / FDFD, modes, BOR, conical, spherical), em3d, eme, nlfd, heat, potential (electric_currents,
 │                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
-│                    # sparse_direct, banded, arpack_shift_invert, block_eigen, cudss_factor, host_direct,
-│                    # explicit_kernels; device_matrices: device copies of host matrices for products)
+│                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
+│                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
+│                    # GMRES of the 3D Nedelec driven solves; device_matrices: device copies of host matrices for
+│                    # products); direct_estimates: the direct solvers' size / memory / time rules
 ├── coupling/        # CouplingTerm / CouplingGroup, DynamicMaterialUpdate, MultiphysicsRunner, SlotSum, the coupling
 │                    # type definitions per partner family (definitions_*.py) and their self-tests
 ├── model/           # spec, schema (registry), expressions, geometry, validate, meshing, builder (-> Session),
@@ -72,7 +76,10 @@ exception is an edit there, not here. The ones that shape everyday code:
   so `get_registry()` (GUI, check, describe) loads only the selftests modules that hold templates (`TEMPLATE_SOURCES`).
 - `get_registry()` imports model.study, solvers.definition, every `physics/<pkg>/definition.py`, then
   `coupling.definitions` (which discovers every `coupling/definitions_*.py`), calling each `register`: a new physics
-  package or coupling topic needs no central edit; calling `get_registry()` inside a `register` raises.
+  package or coupling topic needs no central edit; calling `get_registry()` inside a `register` raises. A physics
+  `register` sees only the packages before it in name order: whatever depends on another package's types (couplings,
+  templates) registers from a `coupling/definitions_*.py` (it gets every registered physics); a selftest loader reads
+  `registry.physics_types()` when it runs.
 - model.study imports model.builder at module level: nothing builder / session imports may import model.study. `api`
   is imported only by the package root, `__main__` and mesh_study (a few others inside functions); gui by nothing.
 - Cycles are broken by an import inside a function (e.g. coupling.definitions' `definitions_*`, model.meshing's
@@ -100,8 +107,15 @@ first bring the background physics (those without the study's hook) to a station
 ## 2. General gotchas
 
 - Shared names come from their constants, never string literals in code: study names `model.schema.*_STUDY`, mesh
-  kinds `schema.MESH_KINDS` / `core.constants.FREE_MESH_KINDS`, faces `FACES` / `FACES_3D`, mirror signs
-  `core.mirror.MIRROR_SIGNS` (physics / feature type names stay literals).
+  kinds `core.constants.TENSOR_MESH / TRIANGLE_MESH / TETRAHEDRON_MESH` (tuples `schema.MESH_KINDS` /
+  `core.constants.FREE_MESH_KINDS`), faces `FACES` / `FACES_3D`, mirror signs `core.mirror.MIRROR_SIGNS`. A mesh-kind
+  or study-name literal is never written out in code (comparisons, defaults, dict keys, `grids=` tuples, StudySpec
+  types, selftests too); only modules kept free of package imports (`solvers.roles`, `core.time_estimate`, the
+  solver profiler's `problems.py`) spell them. Text (messages, help, comments) and physics / feature type names stay
+  literals.
+- `ruff check --select F open_sol tools_profilers examples` stays clean. Its F821 false positives (a lambda / nested
+  def called before the enclosing scope `del`s the name; numba dispatchers published through `globals()`) carry a
+  `# noqa: F821 (reason)`; a package-level re-export carries `# noqa: F401 (re-exported)` or sits in `__all__`.
 
 ### Arrays, coordinates
 - Per-cell state: float32 (`DTYPE`) arrays of the run backend (`domain.xp`: cupy on 'gpu', numpy on 'cpu'; code
@@ -159,14 +173,14 @@ first bring the background physics (those without the study's hook) to a station
   feature-result callbacks) act on its own mesh (`Session` docstring): a result callback never assumes the first mesh.
   Per-kind behaviour lives in `session.access` (`model/field_access*.py`) and `ctx.masks` (`model/build_masks.py`): a
   new mesh kind or window map is a new subclass of each, never a `grid_kind` branch in Session or BuildContext.
-- Element meshes (`core.constants.FREE_MESH_KINDS`: 'triangles', 'tetrahedra' (3D Cartesian only); code testing "not
-  tensor" tests membership there, never == 'triangles'; model sub file "Triangle meshes" / "Tetrahedron meshes", fem
-  sub file): a `TriangleDomain` / `TetrahedronDomain` has a per-element MaterialGrid and no tensor accessors (3D code
-  branches on `domain.grid_kind` before physical_window / cell_centers / object_box_mask); boundary selections are
+- Element meshes (`core.constants.FREE_MESH_KINDS`: TRIANGLE_MESH, TETRAHEDRON_MESH (3D Cartesian only); code testing
+  "not tensor" tests membership there, never == TRIANGLE_MESH; model sub file "Triangle meshes" / "Tetrahedron meshes",
+  fem sub file): a `TriangleDomain` / `TetrahedronDomain` has a per-element MaterialGrid and no tensor accessors (3D
+  code branches on `domain.grid_kind` before physical_window / cell_centers / object_box_mask); boundary selections are
   faces (`ctx.boundary_faces`), points are located (`ctx.point_position`), never nodes. A physics there keeps every
-  state() array and source slot per element ((n_elements,): centroid values / element means), `field_dofs(name)`
-  their P0 DofMap, so state-dependent materials, same-mesh couplings and contributor buffers see per-element arrays;
-  its create branches on `ctx.domain.grid_kind` (the type keeps its name) and its renderer feeds the Session through
+  state() array and source slot per element ((n_elements,): centroid values / element means), `field_dofs(name)` their
+  P0 DofMap, so state-dependent materials, same-mesh couplings and contributor buffers see per-element arrays; its
+  create branches on `ctx.domain.grid_kind` (the type keeps its name) and its renderer feeds the Session through
   `fem_field(component)`.
 - MeshSpec.sweep_axis 'z' (swept prism layers, model sub file) is neither the Kuhn split nor gmsh 3D: code branching
   on `sizing.mesher` checks `sizing.sweep_axis` first.
@@ -187,6 +201,11 @@ first bring the background physics (those without the study's hook) to a station
 - z cells are graded like x / y: 3D code reads per-axis widths (`cell_widths()`, `grid.dz_arr`), never a scalar dz.
   Object shapes at a height only through `geometry` (prisms may be extruded along x / y or tapered: model sub file "3D
   prisms").
+- 3D-only kinds `cad_solid` (imported STEP / IGES / BREP: gmsh tetrahedra only) and `sheet` (zero-thickness plane:
+  tetrahedra, gmsh or builtin; model sub file "CAD solids and sheets"): a cad_solid's point tests see just its bounding
+  box, so object membership on tetrahedra always comes from `tetrahedral_meshing.element_membership`; a sheet has entity
+  kind 'sheet' (besides domain / point / line), so code dispatching on `GeometryKind.entity_kind` names the kinds it
+  handles.
 - `FACES` stays the 2D tuple (PML sides, BCs, templates); `FACES_3D` / `spec.OUTER_FACES_3D` add z_lo / z_hi, which
   are reserved names in every model but valid entities only in 3D (`spec.outer_faces(spec)`).
 - `PhysicsType.dimensions` (default (2,)) decides where a type may run (validate); a type whose vocabulary changes in
@@ -200,7 +219,8 @@ first bring the background physics (those without the study's hook) to a station
 ### Solver contract
 - Contract: `core.solver_base.PhysicsSolver` plus `renderer()` (not on the ABC, but called); `state()` keys are
   public, unknown slots raise. Quasi-static solvers (steady heat, potential, FDFD) have dt_limit inf, solve in
-  `step(t, inf)` and record probes with `replace_same_time=t > 0.0` (a re-solve at the same time replaces the sample).
+  `step(t, inf)` and record probes with `replace_same_time=t > 0.0` (a re-solve at the same time replaces the sample):
+  a new one writes its step as `core.solver_base.quasi_static_step` (magnetic, potential, mechanics do), never a copy.
 - Studies reach solvers only through the runtime-checkable Protocols of `model/solver_hooks.py` (`isinstance`, never
   `hasattr`). The builder raises right after create when a solver satisfies none of the `StudyType.solver_protocols`
   of a study its type lists, so a new solver variant of a type needs the hooks of every study the type lists (unless
@@ -306,8 +326,15 @@ first bring the background physics (those without the study's hook) to a station
   factors) kept across api runs hides code from the tracer: scope it to one `run_study`, as
   `meshing.element_meshes_kept`, `cudss_factor.cudss_orderings_kept` and `host_direct.host_analyses_kept`. A disk
   cache across processes is off inside the self-tests (`gmsh3d.default_disk_cache_off`).
-- Timing on a loaded shared machine: threaded OpenBLAS can slow host SuperLU factorisations 50-300x (seen 0.1 s ->
-  30 s), so time self-tests and examples with `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`.
+- Threaded BLAS (MKL or OpenBLAS) slows host SuperLU (BLAS-2 per supernode): 3x on an idle machine, 50-300x on a
+  loaded one. Every SuperLU factorisation therefore holds all BLAS pools at `sparse_direct.SUPERLU_BLAS_THREADS` (1,
+  threadpoolctl, a required package), so neither users nor self-test timings need thread variables; a new direct
+  `splu` call goes through `_host_superlu` or holds the same limit, a new solve on a SuperLU object through
+  `sparse_direct.superlu_solve` (large factors held per call), never a bare `.solve` (solvers sub file
+  "sparse_direct"). The limit is scoped, never process-wide: PARDISO, MUMPS and dense BLAS-3 need the threads.
+- A sparse_direct 'auto' on the cpu backend with pydiso installed runs PARDISO (at most 8 threads) for an operator of
+  1e5+ unknowns, SuperLU below, decided at the runtime's first sized call (`hint_unknowns`): code that branches on
+  `runtime.back_end` before factorising calls `hint_unknowns(n)` first (solvers sub file "'auto' -> PARDISO").
 - Solver roles: a physics' numerical jobs are `PhysicsType.solver_roles`; the build creates their runtimes in a stage
   of its own and the physics create takes them from `ctx.solvers(name)`, never building one itself (scripts still
   may). Solver knobs are never physics settings (a new type declares a role, a shared one from definition_helpers
@@ -326,7 +353,8 @@ first bring the background physics (those without the study's hook) to a station
 - Estimates mirror the solver: a setting where 0 = auto is resolved through the solver's own resolver (e.g.
   `fluid.solver.steady_march_steps`), never used raw. Every memory budget check judges
   `meshing.fitted_memory_estimate` through `meshing.backend_memory` at `schema.memory_check_level(spec)` (model sub
-  file "Memory estimate").
+  file "Memory estimate"); a reader of a spec's mesh / memory / time estimates takes one `estimates.estimate_model`
+  (failed stages kept as text: model sub file "Estimate sequence"), never its own guarded copy of the sequence.
   A new physics / allocating feature MUST add its memory estimator (`PhysicsType.memory_estimate` /
   `FeatureType.memory_estimate`), counted from its own allocations (not the MaterialGrid arrays): the big arrays the
   solver holds, summed where they are held together, sizes derived from the code (stencil entry counts, dtypes),
@@ -336,7 +364,7 @@ first bring the background physics (those without the study's hook) to a station
   anything allocated lazily after `finalize` is a run item, or a transient item of its phase when it is freed again
   (phases never overlap, the estimate takes the largest: split a solve into phases in the order the code allocates;
   build temporaries are the part's build_extra). Factors outside the pools: cuDSS an external item from
-  `cudss_factor.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
+  `direct_estimates.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
   MUMPS / PARDISO a host item from `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus
   `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring. Run, transient,
   external and host items a solver role's runtime holds while it solves (its factor and copies, a Krylov basis) are
@@ -413,8 +441,9 @@ first bring the background physics (those without the study's hook) to a station
   "pcg"). Below ~1e6 unknowns a cupyx SpMV costs more host time (~60 us: descriptors, workspace, output allocation)
   than device time.
 - Launch-bound steppers replay their fixed-argument launches as CUDA graphs (gpu only; one eager run per key, then
-  capture; a failed capture warns and stays eager): grep `_fixed_block`, `_run_fixed` (multi-step blocks behind the
-  runner hand-off `advance_ticks`: coupling sub file) and pcg `capture_blocks` (a multigrid V-cycle launches its
+  capture; a failed capture warns and stays eager): one `core.step_graphs.StepGraphCache` per engine (core sub file
+  "Step graphs"; grep `_fixed_block`, `_run_fixed`: multi-step blocks behind the runner hand-off `advance_ticks`,
+  coupling sub file) and pcg `capture_blocks` (a multigrid V-cycle launches its
   kernels into the CG block's capture, never a graph of its own inside it). A graph holds array pointers and scalar
   values of capture time: every array a block reads is rewritten in place, or its id is in the graph key and the
   entry keeps it alive; every scalar is fixed for the engine's life or in the key. Inside a block: no host sync, no
@@ -450,20 +479,21 @@ first bring the background physics (those without the study's hook) to a station
 
 ## 3. Sub files (`sub_structure_conventions.md`)
 
-- `open_sol/`: api.run (GPU thread, private copy, failures), Results lifetime, parameters of drawn results, one
-  `_figure_jobs`, describe entries of new api / CLI arguments.
+- `open_sol/`: api package layout (facade, submodule names, patching), api.run (GPU thread, private copy, failures),
+  Results lifetime, parameters of drawn results, one `_figure_jobs`, describe entries of new api / CLI arguments.
 - `open_sol/mesh_study/`: parts, records and labels, variants.
 - `open_sol/fem/`: layout and imports, mesh data, built-in mesher, gmsh, elements and geometry, dofs and assembly
   (FixedPatternCsr, block patterns, device tangents, Bloch), domain / sampling / transfers, scalar diffusion (2D and
-  tetrahedra), factor entry count, error indicators, tetrahedra, vector elasticity on tetrahedra, complex scalar
-  harmonic systems, mixed u-p, squeeze film, reduced sweeps, line elements, prestress, self-tests.
+  tetrahedra), factor entry count, error indicators, tetrahedra (gmsh solids, sheets, CAD imports), Nedelec surface
+  terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
+  sweeps, line elements, prestress, self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
   grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
-  (host parking), resonance finder, run-time estimate, damped iteration, DiffusionSystem (`fv_diffusion`; heat,
-  potential, magnetic).
+  (host parking), resonance finder, run-time estimate, step graphs, damped iteration, DiffusionSystem (`fv_diffusion`;
+  heat, potential, magnetic).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
-  arpack_shift_invert, block_eigen, tried and dropped, host_direct, explicit_kernels.
+  arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
 - `open_sol/coupling/`: runner and couplings (cadence, hand-off, flush, protocol, change check, slots, EM loss
   protocol, not a coupling: study-time drives, extension modules), registered coupling types, couplings across meshes,
   additive source slots (`slot_sum`).
@@ -477,8 +507,10 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/physics/nlfd/`: coupling to em_fdfd, channels (Bloch k, mirror parity), adding a nonlinear term,
   self-tests, cuDSS / host direct verdict, triangles (decision).
 - `open_sol/physics/em3d/`: engine (step graphs, materials, Bloch, mirrors, poles, backends, half_storage),
-  cylindrical sectors, subpixel smoothing, conformal PEC, em_fdfd_3d (tensor and tetrahedra), em_fdtd_3d on
-  tetrahedra (decision), sources / monitors / definition.
+  cylindrical sectors, subpixel smoothing, conformal PEC, em_fdfd_3d (tensor and tetrahedra), the driven solve on
+  tetrahedra (boundary-term contract for ports / impedances, add_boundary_term hook, S matrix), RF surface terms
+  (impedance walls, resistive sheets, lumped ports, Touchstone), em_fdtd_3d on tetrahedra (decision), sources /
+  monitors / definition.
 - `open_sol/physics/heat/`: solvers (shared names, values of t, direct back ends, outer grading), thermal noise (and
   its Brillouin counterpart), self-tests (+ the DiffusionSystem notes of core).
 - `open_sol/physics/potential/`: solvers (kinds, `_dc` vocabulary, probes), element meshes, self-tests and open items
@@ -500,13 +532,13 @@ first bring the background physics (those without the study's hook) to a station
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
-  examples / cache / subsets / backends / timing, schema, 3D prisms, polar / spherical / cylindrical domains, 1D
-  models, arrays, per-physics meshes / build / Session, triangle / tetrahedron / swept prism meshing, memory estimate,
-  build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks, Session reads, ring
-  angle of derived values, validation, worker, progress stages, run_study, reused sweep builds, studies, physics
-  drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter estimation,
-  run-time estimate rules, solve flow); registry / templates / describe; import contracts.
-- `open_sol/io/`: atomic writes, writer / reader pairs, non-finite floats.
+  examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
+  cylindrical domains, 1D models, arrays, per-physics meshes / build / Session, triangle / tetrahedron / swept prism
+  meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
+  Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
+  studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
+  estimation, run-time estimate rules, solve flow); registry / templates / describe; import contracts.
+- `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,

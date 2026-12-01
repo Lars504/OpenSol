@@ -9,9 +9,9 @@ from dataclasses import replace
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
-from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import (PERIODIC_Y, analytic_slab_index, normalized_result, probe_phasor,
-                                       random_complex as _random_complex, relative_error, worst_result)
+from ...model.schema import NONLINEAR_STUDY, SelfTestCase
+from ...model.selftest_helpers import (PERIODIC_Y, analytic_slab_index, max_relative_error, normalized_result,
+                                       probe_phasor, random_complex as _random_complex, relative_error, worst_result)
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
 
@@ -198,7 +198,7 @@ def _check_tensor_rotation(results):
         rotation_errors.append(float(np.max(np.abs(rotation @ rotation.T - np.eye(3)))))
         rotation_errors.append(abs(float(np.linalg.det(rotation)) - 1.0))
         back = rotate_tensor(rotate_tensor(ln, rotation), rotation.T)
-        rotation_errors.append(float(np.max(np.abs(back - ln))) / float(np.max(np.abs(ln))))
+        rotation_errors.append(max_relative_error(back, ln))
     permutation_rotations = {**CUT_ROTATIONS, 'euler(90, 0, 0)': euler_rotation(90.0, 0.0, 0.0),
                              'euler(0, 90, 0)': euler_rotation(0.0, 90.0, 0.0),
                              'euler(90, 90, 90)': euler_rotation(90.0, 90.0, 90.0)}
@@ -357,7 +357,7 @@ def _check_kerr_linearization(results):
         component = channel.components[0]
         expected = EPS0 * delta[component] * fields[target][component][medium.box]
         measured = density[component][medium.box]
-        errors[channel.name] = float(np.max(np.abs(measured - expected)) / np.max(np.abs(measured)))
+        errors[channel.name] = max_relative_error(expected, measured)
     worst = max(errors.values()) if errors else math.inf
     if worst > _ROUND_OFF_TOLERANCE:
         violations.append(f'P_kerr != eps0 M_aa E_a: {errors}')
@@ -862,7 +862,7 @@ def _strip_spec(title, medium, slab_cells, chi2_values, pump_polarization='ez', 
         geometry=geometry, materials=[medium],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=dict(PERIODIC_Y), features=features)],
         mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain'))
+        study=StudySpec(type=NONLINEAR_STUDY))
 
 
 def _cell_wavenumber(omega, eps):
@@ -1026,7 +1026,7 @@ def _mirror_strip_spec(half):
         title=f"Self-test: em_fdfd_nonlinear channel mirror parity ({'half, antisymmetric x_lo' if half else 'full'})",
         domain=DomainSpec(size_x=size_x, size_y=size_y), geometry=geometry, materials=[_uniform_medium()],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=settings, features=features)],
-        mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL), study=StudySpec(type='nonlinear_frequency_domain'))
+        mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL), study=StudySpec(type=NONLINEAR_STUDY))
     spec.solver_defaults.backend = 'cpu'
     return spec
 
@@ -1088,7 +1088,7 @@ def _channel_strip_spec(title, medium, slab_cells, nonlinear, channels, sources,
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings={**PERIODIC_Y, **(settings or {})},
                              features=features)],
         mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain'))
+        study=StudySpec(type=NONLINEAR_STUDY))
 
 
 def _pump_probes(channel, component, slab_cells):
@@ -1435,7 +1435,7 @@ def ppln_slab_shg_spec():
             FeatureSpec('pump_out', 'mode_monitor', ['monitor_line'], {'channel': 'p', 'mode_number': 1}),
             FeatureSpec('sh_out', 'mode_monitor', ['monitor_line'], {'channel': 'sh', 'mode_number': 1})])],
         mesh=MeshSpec(mode='uniform', dx=_PPLN_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain', sweep=SweepSpec(
+        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec(
             'Lambda', [round(period * (1.0 + fraction) * 1e9) * 1e-9 for fraction in _PPLN_SWEEP_FRACTIONS])),
         derived_values=[DerivedValueSpec('P_sh', 'power_positive', [], 'max', source='nl.sh_out'),
                         DerivedValueSpec('P_generated', 'nl_power_exchange_sh', [], 'mean')],
@@ -1493,7 +1493,7 @@ def gaas_disk_shg_spec():
             FeatureSpec('pump', 'plane_wave_tfsf', ['tfsf_box'], {'channel': 'p', 'amplitude': 'E0', 'phase': 0.0}),
             FeatureSpec('sh_far_field', 'far_field', ['far_field_box'], {'channel': 'sh', 'n_angles': 360})])],
         mesh=MeshSpec(mode='uniform', dx=10e-9),
-        study=StudySpec(type='nonlinear_frequency_domain', sweep=SweepSpec('theta_c', list(_GAAS_ANGLES))),
+        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec('theta_c', list(_GAAS_ANGLES))),
         derived_values=[DerivedValueSpec('P_sh', 'nl_power_exchange_sh', [], 'mean')])
 
 
@@ -1567,7 +1567,7 @@ def silicon_thg_waveguide_spec():
             FeatureSpec('th_forward', 'flux_monitor', ['out_line'], {'channel': 'th'}),
             FeatureSpec('th_backward', 'flux_monitor', ['back_line'], {'channel': 'th'})])],
         mesh=MeshSpec(mode='uniform', dx=_SI_THG_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain', sweep=SweepSpec('lambda_p', list(_SI_THG_WAVELENGTHS))),
+        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec('lambda_p', list(_SI_THG_WAVELENGTHS))),
         derived_values=[DerivedValueSpec('P_th_forward', 'power', [], 'mean', source='nl.th_forward'),
                         DerivedValueSpec('P_th_backward', '-power', [], 'mean', source='nl.th_backward'),
                         DerivedValueSpec('P_th_generated', 'nl_power_exchange_th', [], 'mean')])
@@ -1611,7 +1611,7 @@ def shg_saturation_tanh_spec():
                     ParameterSpec('kappa_ratio', math.sqrt(kappa_sh / kappa_pump),
                                   'SH / pump amplitude ratio at full conversion'),
                     ParameterSpec('E0', 'gamma_L/G_coef', 'pump amplitude [V/m]')],
-        study=StudySpec(type='nonlinear_frequency_domain', sweep=SweepSpec('gamma_L', list(_SHG_SATURATION_GAMMA_L))),
+        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec('gamma_L', list(_SHG_SATURATION_GAMMA_L))),
         derived_values=[DerivedValueSpec('A_sh', 'abs', [], 'mean', source='nl.sh_forward'),
                         DerivedValueSpec('A_pump', 'abs', [], 'mean', source='nl.pump_forward')],
         analytic_curves=[AnalyticCurveSpec('cmt_tanh', 'sweep', 'E0*kappa_ratio*tanh(gamma_L)', series='A_sh'),
@@ -1679,7 +1679,7 @@ def silicon_fwm_waveguide_spec():
                 *(FeatureSpec(f'{channel}_out', 'mode_monitor', ['out_line'], {'channel': channel, 'mode_number': 1})
                   for channel in ('p', 's', 'i'))])],
         mesh=MeshSpec(mode='uniform', dx=_SI_FWM_CELL),
-        study=StudySpec(type='nonlinear_frequency_domain', sweep=SweepSpec('P_pump', list(_SI_FWM_POWERS))),
+        study=StudySpec(type=NONLINEAR_STUDY, sweep=SweepSpec('P_pump', list(_SI_FWM_POWERS))),
         derived_values=[DerivedValueSpec('eta_idler', 'power_positive/P_signal', [], 'max', source='nl.i_out'),
                         DerivedValueSpec('T_pump', 'power_positive/P_pump', [], 'max', source='nl.p_out'),
                         DerivedValueSpec('G_signal', 'power_positive/P_signal', [], 'max', source='nl.s_out'),

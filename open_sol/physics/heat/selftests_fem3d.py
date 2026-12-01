@@ -6,7 +6,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TETRAHEDRON_MESH
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests_fem import _decay_rate, _probe_rise   # same PHYSICS_NAME and REFERENCE_T
@@ -57,7 +58,7 @@ def _probe_features():
 
 
 def _tetrahedra_mesh(cell):
-    return [MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=cell, mesher='builtin')]
+    return [MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=cell, mesher='builtin')]
 
 
 # ---- heated slab ----
@@ -77,7 +78,7 @@ def slab_spec(discretization='quadratic', far_face='temperature', backend='cpu')
                                  *_probe_features()])],
         meshes=_tetrahedra_mesh(SLAB_CELL),
         solver_defaults=SolverDefaultsSpec(backend=backend),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _slab_expected(far_face):
@@ -126,7 +127,7 @@ def _interface_spec(discretization):
                                  *_probe_features()])],
         meshes=_tetrahedra_mesh(SLAB_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _check_interface(results_by_name):
@@ -158,7 +159,7 @@ def _transient_runs():
                                  FeatureSpec('centre', 'temperature_probe', ['probe_point'])])],
         meshes=_tetrahedra_mesh(TRANSIENT_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='time_dependent', settings={'duration': TRANSIENT_STEPS * TRANSIENT_STEP}))}
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': TRANSIENT_STEPS * TRANSIENT_STEP}))}
 
 
 def _check_transient(results_by_name):

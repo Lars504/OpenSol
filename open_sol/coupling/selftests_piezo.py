@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ..core.constants import EPS0
-from ..model.schema import SelfTestCase
+from ..model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ..model.selftest_helpers import cell_centre, vertical_line, with_exact_cg
 from ..model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec,
                           ModelSpec, ParameterSpec, PhysicsSpec, SolverSpec, StudySpec)
@@ -308,8 +308,8 @@ def _waveform_spec(run):
                   *(_point(f'{name}_point', x, y) for name, (x, y) in _WAVE_PROBES.items())],
         materials=materials, physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_WAVE_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _WAVE_DURATION}) if driven
-        else StudySpec(type='stationary')))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _WAVE_DURATION}) if driven
+        else StudySpec(type=STATIONARY_STUDY)))
 
 
 def _waveform_specs():
@@ -392,7 +392,7 @@ def _slab_launch_specs():
         couplings=[CouplingSpec('piezo', PIEZO_TYPE_NAME, _ELECTROSTATICS, _ACOUSTICS,
                                 params={'back_action': 'none'})],
         mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _SLAB_DURATION})))}
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _SLAB_DURATION})))}
 
 
 def _gaussian(times):
@@ -465,7 +465,7 @@ def _two_way_strip_spec(title, cells, acoustic_faces, piezo_range, features, geo
         couplings=[CouplingSpec('piezo', PIEZO_TYPE_NAME, _ELECTROSTATICS, _ACOUSTICS,
                                 params={'back_action': back_action})],
         mesh=MeshSpec(mode='uniform', dx=_TWO_WAY_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': duration})))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration})))
 
 
 def _sheet_line(name, x):
@@ -803,7 +803,7 @@ def yz_ln_saw_idt_spec():
                      FeatureSpec('idt_minus', 'terminal', fingers['minus'], {'voltage': -1.0, **drive})])],
         couplings=[CouplingSpec('piezo', PIEZO_TYPE_NAME, _ELECTROSTATICS, _ACOUSTICS)],
         mesh=MeshSpec(mode='uniform', dx=_SAW_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': 1.5e-7, 'output_interval': 2.5e-8}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1.5e-7, 'output_interval': 2.5e-8}))
 
 
 # tfln_acousto_optic_modulator (sagittal plane, not yet run or tuned): uniform 50 nm mesh, 40 x 9 um window (800 x 180
@@ -895,7 +895,7 @@ def tfln_acousto_optic_modulator_spec():
                    CouplingSpec('acousto_optic', _ACOUSTO_OPTIC_TYPE_NAME, _ACOUSTICS, _EM),
                    CouplingSpec('pockels', _POCKELS_TYPE_NAME, _ELECTROSTATICS, _EM)],
         mesh=MeshSpec(mode='uniform', dx=_AOM_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _AOM_DURATION, 'output_interval': 0.5e-9}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _AOM_DURATION, 'output_interval': 0.5e-9}),
         derived_values=[DerivedValueSpec('through_fraction', 'fraction_positive', operation='last',
                                          source=f'{_EM}.through'),
                         DerivedValueSpec('converted_fraction', 'fraction_positive', operation='last',

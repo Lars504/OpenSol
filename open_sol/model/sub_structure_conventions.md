@@ -31,9 +31,16 @@ templates, describe. Current state, no changelog.
   `built_parameters(spec, summary)` (also after a cancelled sweep), Sweep tab overlays over `parameters_with(spec,
   parameter, value)`. Snapshots hold the mid-height cut, so validate refuses a line curve's plane + snapshot; a 3D
   segment's profile is stored per snapshot (`Snapshot.segments`, results.npz 'snapshot/<i>/segment/<name>/'; parity
-  sectors keep half profiles and mean them for linear signed fields in the combined snapshot). `sweep_value_curve` /
-  `sweep_overlay_xy` are the one rule of GUI Sweep overlays and api sweep figures. Result keys 'physics.feature' follow
-  `rename_physics` / `ModelSpec.rename_result_key`; a deleted feature leaves a dangling key (validation error).
+  sectors keep half profiles and mean them for linear signed fields in the combined snapshot). Result keys
+  'physics.feature' follow `rename_physics` / `ModelSpec.rename_result_key`; a deleted feature leaves a dangling key
+  (validation error).
+- Result curves: `analytic.result_curves` is the one result-dict -> curves rule (GUI Probes / Spectra / Far field tabs,
+  io `read_curve_data`, `sweep_value_curve` selects from it; `FAR_FIELD_DB_FLOOR`, `FAR_FIELD_SERIES` and far-field
+  plot names by `core.wavelengths.wavelength_label` live there); its series names ('power', 'power_per_cw', the
+  component) are AnalyticCurveSpec.series keys: never rename them. `sweep_quantities` (what a sweep plots, in order)
+  and `sweep_overlay_xy` (one curve per value + series -> value index) are the one rule of the GUI Sweep tab and api
+  sweep figures (api draws no 'final' / 'table' entries). power_per_cw is labelled `FLUX_PER_CW_UNIT` 'W/m' although
+  em_fdtd_3d / BOR fluxes report W: results carry no per-cw unit yet (open).
 - Derived curves (`DerivedCurveSpec`, `analytic.derived_curve` / `derived_curve_plots`): expression names = parameters +
   input aliases (shadowing) + x; `rename_parameter` skips every name that shadows parameters
   (`ModelSpec._parameter_shadows`) and refuses a new name one of them would shadow; `rename_derived_curve` follows the
@@ -77,14 +84,15 @@ templates, describe. Current state, no changelog.
   selftest's. run_all_profilers loads the file alone (no open_sol import): no package import at its module level. The
   parsed-units store is keyed by the file's sha1, so an edit to the unit rules lives in this file or changes
   `_units_store_key`. `wall_times` feed the progress estimate: api.selftest / selftest_examples decide reuse for every
-  phase up front (`api._SelftestPlan`; --all plans the examples before the first case), so a new run path goes through
-  the plan's start / finish or the numbering and estimates drift.
+  phase up front (`api.selftest_runner._SelftestPlan`; --all plans the examples before the first case), so a new run
+  path goes through the plan's start / finish or the numbering and estimates drift.
 - Selftest subsets and reports: api `selftest(heavy=False | True | None)`; `--all` = both, then the examples once
   (each on its own backend; a 'gpu' one is `skipped_backend` without a usable GPU); named cases run whatever their
   flag; built-ins run in every unnamed subset, in a named run only when named. Files: `api.SELFTEST_REPORT_FILES`
   (`--all` writes light and heavy, split by case) and `selftest_report_analytic.json`; a run rewrites only its own,
-  through `api._write_report_keeping_timings` (the old status / wall_time per case go to `<stem>_prev.json`, one run
-  back), so run times compare across branches; a reused case keeps its old wall_time, so compare `--reset` runs.
+  through `selftest_runner._write_report_keeping_timings` (the old status / wall_time per case go to
+  `<stem>_prev.json`, one run back), so run times compare across branches; a reused case keeps its old wall_time, so
+  compare `--reset` runs.
 - CLI time split ('build / study / output / other'): 'other' = the whole check (its Session reads and any reference
   solve it computes itself, e.g. em3d_conformal_pec_cavity's host ARPACK operators) plus per-run plumbing
   (release_session's `gc.collect()`, validation, estimates, run directory). A large 'other' on few runs is the check:
@@ -94,7 +102,10 @@ templates, describe. Current state, no changelog.
   none left the variants still judge the case (record `variants_only`, report warning). A check({}) case using cupy
   declares ('gpu',); one comparing both backends itself declares ('cpu', 'gpu') and skips its gpu half by
   `gpu_available()`. A variant repeats only `SelfTestVariant.runs` when set (a cpu variant leaving out a 3D direct
-  solve): code repeating a variant's runs takes them from api `_variant_specs`, never `case.specs()` directly.
+  solve): code repeating a variant's runs takes them from `api.selftest_runner.variant_specs`, never `case.specs()`
+  directly. A cpu-vs-gpu case raises unless its cpu runs recorded every solver role on the cpu
+  (`selftest_helpers.require_roles_on`) and compares scalars by `relative_difference`; cuDSS vs SuperLU eigen solves
+  go through `cudss_eigen_comparison`.
 - Timing: a study of several runs (sweep values, refinement levels, parity sectors, estimation points) sums ticks /
   study_seconds and merges time_check through `study.summed_runs` (a new multi-run loop uses it too; `solvers` stays
   the last run's), and `run_study` sums builds into `build_seconds_total`, else the selftest split counts only the
@@ -115,6 +126,22 @@ templates, describe. Current state, no changelog.
   `vertical_section` / `section_mask` / `material_preview(cut=)`. A taper makes every z cell its own run
   (`cross_section_runs`). Mesh snap faces come only from `axis_parallel_faces`: curved and tilted walls stay
   staircased.
+- CAD solids and sheets (gmsh tetrahedra only; validate `_check_gmsh_only_object` is the twin of tetrahedralize's
+  refusal): a `cad_solid` is a domain object whose only geometry in open_sol is the gmsh bounding box of its volume(s)
+  (`_BOX_LIKE_KINDS`: previews, rasters, estimates and `contains_points_3d` see that box); its real membership exists
+  only on a gmsh mesh (`tetrahedral_meshing.element_membership` reads `TetrahedronMesh.cad_volumes`, also for the
+  region tags), so a new consumer of object membership on tetrahedra goes through element_membership, never a point
+  test, and a cad_solid is refused as a composite input. Resolving one runs a cached gmsh query (file path, size,
+  mtime), so models holding one need gmsh even to validate; its values carry 'path', 'n_volumes' and 'file_stamp'
+  (the element-mesh reuse key follows file edits through it). Relative paths start at `ModelSpec.source_folder`, a
+  class attribute, not a field (load_model and the GUI document set it; `dataclasses.replace` / `from_dict` drop it,
+  `copy()` keeps it): code rebuilding a spec that may hold a cad_solid carries it over. Sheets conform on gmsh and
+  on builtin tetrahedra (meshing `_sheet_snap_faces` makes their plane and vertex lines node planes, even in uniform
+  mode: rectilinear polygons only, sheets3d.sheet_faces refuses the rest at build). A `sheet` has entity kind
+  'sheet': no selection kind, material, region or raster; geometry handles it only in bounding_box / z_extent /
+  outline / vertical_section / surface_faces (drawing), the mesh in tetrahedral_meshing.model_sheets, its refinements
+  in meshing `_sheet_sized_faces` (SizedFaces on its bounding rectangle, popped from object_sizes: the object-size
+  rasters would test points in it); code walking objects by entity kind skips it unless it draws it.
 - Polar / spherical domains (`DomainSpec.coordinates`; core sub file "Coordinate metric"): `geometry.DomainMap`
   (`domain_map(spec, parameters)`; also on ValidationContext, MeshEstimate (None on Cartesian), BuildContext, Session)
   is the one map between the drawing plane and the logical cells. Masks test the mapped centres over the whole window
@@ -192,7 +219,9 @@ templates, describe. Current state, no changelog.
   each material paints, the builder's rule) lets a physics whose dofs live on part of the mesh scale its estimate
   (solid_mechanics_3d: stiff materials). Builder object masks and the mesh's `object_faces` both come from
   `element_membership`: a tag rule changes there only. A non-EM physics pads the mesh with any boundary_config
-  carrying npml_sides (`pml3d.PMLPadding`). Session reads: `field_access_tetrahedra` (its refusals raise).
+  carrying npml_sides (`pml3d.PMLPadding`). Session reads: `field_access_tetrahedra` (its refusals raise). Which
+  primitives gmsh conforms to is `tetrahedral_meshing._solids` alone (validate's `primitives_without_solids` warnings
+  read it): a new 3D kind or prism option adds its solid there and its twins in fem.gmsh3d.
 - Builtin tetrahedra: `TetrahedronSizing.axis_edges` (`builtin_axis_edges` = `graded_window_edges` + the PML shell)
   is the one grid of mesher and estimate (`sizing_axis_edges`), so the estimate is exact; its repr is
   `axis_edges_digest` (swept: `layer_edges_digest`), so the element-mesh key follows every grading input. Snap merge
@@ -201,9 +230,16 @@ templates, describe. Current state, no changelog.
 - Swept prism layers (MeshSpec.sweep_axis 'z'): `model/swept_meshing.py` (rules in its header, user rules in the
   sweep_axis help, refusals `swept_mesh_problem` / `swept_refinement_problem`), fem `prism_layers`. The footprint
   goes through `triangle_meshing._plain_parts(..., size_field=)`: a change to the 2D mesher path reaches swept meshes.
+- Estimate sequence: one `estimates.estimate_model` per spec (parameters and geometry once, used meshes, estimate_memory
+  with parts per mesh / physics, `fitted_memory_estimate` -> plain roles; the run-time stages on first call) feeds
+  validate (`estimates=`), build, api.check / `_specs_time_estimate` and the GUI (cached per revision and budget);
+  `with_meshes(built)` reruns the memory stages on built meshes. A stage that raised is kept as a `StageError`
+  (MESH_ESTIMATE_ERRORS: the message; anything else `internal`: `internal_error_text`, and the GUI's
+  `report_internal` gets the traceback): readers report it, never re-run the stage to find it, and a new consumer
+  takes a ModelEstimates instead of a try / except around its own estimate calls.
 - Memory estimate (`meshing.estimate_memory`; parts per mesh: `_mesh_memory`): MESH_ESTIMATE_ERRORS are model errors
-  reported at their node (check_memory then stays silent), any other exception an internal-error Issue at
-  ('meshes',). Three budget checks: validate `check_memory` (`memory_verdict`: issues at ('mesh', the largest part);
+  reported at their node (check_memory then stays silent), any other exception (in the estimate or its fit) an
+  internal-error Issue at ('meshes',). Three budget checks: validate `check_memory` (`memory_verdict`: issues at ('mesh', the largest part);
   80 % warnings, the 8 GiB host warning without a host budget), `_sweep_value_problem` (each sweep value, at
   ('study',)) and study_adaptation `_memory_problem` (each next level, stops the refinement). All judge
   `fitted_memory_estimate` (an over-budget study default resolves without its study: solvers sub file "Model path")
@@ -315,6 +351,12 @@ templates, describe. Current state, no changelog.
   a feature result a value cannot produce is left out with one warning per key (`_feature_results`), and a stationary
   loop that does not converge stays 'completed' (`fixed_point`, sweep table `converged`). Loops that stop on a cancel
   between items test `control.checkpoint_cancelled(service)`.
+- Study loops of several builds (sweep values, parity sectors, refinement levels, estimation points) build and run
+  each item through `study._build_and_run` (release, build, StudyStarted once, run; failures as `_RunFailure` text,
+  an OOM closes its session at once, a non-OOM failed run's stays live for the caller) inside one
+  `study._collect_baseline` per study (a full collect, then gc frozen: the per-item releases are COLLECT_WHEN_LIVE;
+  never nested); sweep tables (plain and sector sweeps) go through `study._SweepTable` (rows, `failed`, `builds`,
+  no-value StudyFailed, a failed last value's cleanup). A new loop or table column uses them, never a copy.
 - Stationary fixed point (`solve_stationary`, also the background step of frequency_domain / mode / eigen studies;
   rules in its docstring and the fixed-point param helps): with a loop-back coupling the loop never converges in
   sweep 1 (`_has_loop_back`: that sweep solved with slots from before the solve, so a stale fixed point showed a
@@ -345,6 +387,13 @@ templates, describe. Current state, no changelog.
   the FDFD estimator / resonance_table which FDFD physics is eigen-solved (one no optomechanical_coupling names runs as
   background, yet `_check_background_study` still refuses readers of it: its type lists the study); the solid field
   om_integrand exists in this study only.
+- Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
+  diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
+  material arrays the regions write (heat k_xx / k_yy, potential sigma_dc_* / eps_dc_*), whatever the property. A new
+  adjoint physics sets `objective_unit` (the log / label unit of J). Robust runs solve 3 scenarios per evaluation, the
+  nominal one last; time_counts 'scenarios' multiplies `definition_helpers.optimization_evaluations`, so recipes never
+  multiply it themselves. `material_cost` (DesignRegion.cost_terms) enters J and its gradient in the study, never in a
+  physics' eps_sensitivity.
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into
@@ -368,13 +417,17 @@ templates, describe. Current state, no changelog.
   its Protocol; the rest must have dt_limit inf) and `_background_stage`. frequency_domain: a time-stepped background
   physics must have `attach_harmonic` (em_fdtd_*: `_run_harmonic_pulse` steps only those, never `runner.advance`,
   which would step the background too).
+- frequency_domain sweep_method 'reduced': `_solve_wavelengths` starts every harmonic physics' reduced basis
+  (`ReducedWavelengthSolver`, PhysicsType.wavelength_sweep_methods; validate also refuses element meshes) before the
+  line-block plans and finishes it in the same finally (summary wavelength_sweep); the coupled wavelength scan refuses
+  it (materials change per wavelength).
 - Coupled wavelength scan (`StudyType.coupled_points`, frequency_domain only): `_run_coupled_wavelengths` is chosen when
   a runner coupling or DMU reads a harmonic / pulsed physics; validate turns the reader errors into one info only when
   every physics lists the background study (else the errors name the physics that cannot join: em_modes, FDTD).
   Nothing is reset between wavelengths (list order = scan direction); a harmonic solver needs a settable `omega`
   property (FDFD, BOR, EME).
 - Derived series (`_SnapshotRecorder(series_axis=)`: time_dependent, frequency_domain): summary `derived_series` lives
-  in summary.json, not results.npz; a sweep table keeps one per value. Every sweep loop (`_run_sweep`, study_sectors)
+  in summary.json, not results.npz; a sweep table keeps one per value. `_SweepTable.append` (every sweep loop)
   emits `SweepValueDone(..., sweep_table_copy(table))` after every value, also a failed one.
 - StudySpec.stored_fields [] (the default) stores every `session.available_fields()` entry in each snapshot
   (`_stored_field_keys`): a new renderer field must be readable after every study solve its `requires_study` allows,
@@ -417,7 +470,12 @@ templates, describe. Current state, no changelog.
   elements of element meshes (`_built_counts`: their estimate is a size integral). Indicators: the solver's
   `solver_hooks.ErrorIndicatorSolver` hook (grep `def error_indicator`; triangles: fem sub file "Error indicators"),
   else `core.error_indicators` on `PhysicsType.indicator_fields`. Known gap: an FDFD TFSF plane wave's outline jump
-  is flagged as error.
+  is flagged as error. 3D 'adaptive': gmsh tetrahedra only (`mesh_refinement.adaptive_mesh_problem`, the one rule of
+  validate and `_setup`), new size points per level (gmsh3d turns many into one background view); the indicator is the
+  solver hook (em_fdfd_3d: `fem_indicator3d`, every column of the last driven frequency). Stop rule: the target and /
+  or `AdaptationSpec.delta_s` (max |delta S| between levels of every `solver_hooks.ScatteringSolver`, frequencies
+  matched; ignored with a warning when level 0 has no S matrices); rows carry delta_s and indicator_total (raw eta^2
+  sum of the level, before the per-physics scaling).
 - Parameter estimation (`study_estimation.py`; run-free parts `estimation.py`): `resolve_estimation` is the one rule
   set; validate imports it inside `_check_estimation`, so only estimation models depend on it in the selftest cache.
   Each evaluation is a spec copy with the estimated parameters as numbers, built and run like a sweep value (parity

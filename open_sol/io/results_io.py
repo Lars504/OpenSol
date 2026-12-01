@@ -7,6 +7,7 @@ from pathlib import Path, PurePath
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import FieldInfo
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
 from ..model.spec import ModelSpec
@@ -26,8 +27,9 @@ _CONVERGENCE_FILE = 'convergence.json'
 _MESHES_FILE = 'meshes.npz'
 MESHES_FORMAT = 'open_sol.meshes'       # meshes.npz metadata 'format' (S7.2: the meshes the fields live on)
 MESHES_FORMAT_VERSION = 1
-_MESH_ARRAY_NAMES = {'tensor': ('x_edges', 'y_edges', 'z_edges'), 'triangles': ('points', 'triangles', 'pml_faces'),
-                     'tetrahedra': ('points', 'tets')}
+_MESH_ARRAY_NAMES = {TENSOR_MESH: ('x_edges', 'y_edges', 'z_edges'),
+                     TRIANGLE_MESH: ('points', 'triangles', 'pml_faces'),
+                     TETRAHEDRON_MESH: ('points', 'tets')}
 
 
 # ---- JSON ----
@@ -236,6 +238,7 @@ def save_results(directory, data, save_arrays=True, written_files=None):
     files = {'summary': SUMMARY_FILE, 'log': LOG_FILE, 'arrays': _ARRAYS_FILE if save_arrays else None,
              'meshes': _MESHES_FILE if save_arrays and data.meshes else None,
              'model': _MODEL_FILE if data.spec is not None else None, 'figures': list(data.figure_files)}
+    files['exports'] = _write_exports(directory, data.results)   # e.g. Touchstone .sNp of a touchstone feature
     if isinstance(data.summary.get('convergence'), dict):   # S7.7 mesh refinement report, also in summary.json
         write_json(directory / _CONVERGENCE_FILE, data.summary['convergence'], atomic=False)
         files['convergence'] = _CONVERGENCE_FILE
@@ -254,6 +257,26 @@ def save_results(directory, data, save_arrays=True, written_files=None):
         written_files['model'] = _MODEL_FILE
     write_json(directory / SUMMARY_FILE, data.summary)
     return files
+
+
+def _write_exports(directory, results) -> list:
+    """File names written into the run directory from feature results carrying 'export_file' (a plain file name) and
+    'export_text' (its text, e.g. a Touchstone .sNp); ValueError for a name with a path part or two results claiming
+    one name."""
+    written = []
+    for key in sorted(results):
+        result = results[key]
+        if not isinstance(result, dict) or not result.get('export_file'):
+            continue
+        name = str(result['export_file'])
+        if PurePath(name).name != name or name.startswith('.') or name in (SUMMARY_FILE, LOG_FILE, _ARRAYS_FILE,
+                                                                         _MODEL_FILE, _MESHES_FILE):
+            raise ValueError(f"result {key}: export_file {name!r} must be a plain new file name")
+        if name in written:
+            raise ValueError(f"result {key}: export_file {name!r} is written by another result too")
+        (directory / name).write_text(str(result['export_text']), encoding='utf-8', newline='\n')
+        written.append(name)
+    return written
 
 
 def load_summary(directory):

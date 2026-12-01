@@ -8,6 +8,7 @@ import numpy as np
 
 from ....core.backend import to_host
 from ....core.constants import C0, EPS0, MU0
+from ....solvers.cudss_factor import is_cudss_factor
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS, is_host_direct_factor
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..eigenfrequency import element_region_rows
@@ -21,6 +22,7 @@ from ..placement import PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, require_polarizat
 from ..renderer import FDFDRendererEz, FDFDRendererHz
 from .fem_em_base import TriangleEMPhysics
 from .harmonic_shell import COMPONENT_UNITS, HarmonicEMShell, harmonic_state_names
+from .kept_factor import KeptFactor
 
 # renderer fields served on triangles (the Yee renderer's names; adjoint / design / phase-change fields stay tensor)
 _TRIANGLE_FIELDS = {
@@ -110,7 +112,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         self.last_factor_seconds = None
         self._factorization = None
         # cuDSS / MUMPS / PARDISO factor of an older system, refactorised in place by the next one (plan / analysis)
-        self._cudss_previous = None
+        self._cudss_previous = KeptFactor()
         self._system_dirty = True
         self._solution_dirty = True
 
@@ -167,11 +169,9 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         current materials, one assembly), kept as eigen_solve."""
         self.eigen_solve = None
         system = self._refresh_system()
-        if self._cudss_previous is not None:   # no driven factorisation follows here: free the factor kept for a plan
-            self._cudss_previous.release()
-            self._cudss_previous = None
-        if getattr(self._factorization, 'back_end', None) == 'cudss':   # nor a current driven one beside the eigen
-            self._factorization.release()                               # solve's own (a later solve factorises again)
+        self._cudss_previous.release()   # no driven factorisation follows here: free the factor kept for a plan
+        if is_cudss_factor(self._factorization):   # nor a current driven one beside the eigen solve's own (a later
+            self._factorization.release()          # solve factorises again)
             self._factorization = None
         issue = self._size_issue(system.layout)
         if issue is not None and issue[0] == 'error':
@@ -248,7 +248,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
             # host SuperLU (cusolver_qr too), or the cuDSS / MUMPS / PARDISO LDL^T of the complex symmetric pencil with
             # its equilibration, refactorising the previous system's factor in place (plan / analysis reused; a factor
             # of another library is released by host_direct_factorization); SuperLU ignores these options
-            previous, self._cudss_previous = self._cudss_previous, None
+            previous = self._cudss_previous.take_previous()
             if not keeps_previous and previous is not None:   # an 'auto' runtime fell back to SuperLU (B1b): free it
                 previous.release()
                 previous = None
@@ -272,9 +272,8 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         """fem_fdfd.FEMFDFDSystem at omega, reassembled (and the driven factor dropped) when dirty."""
         if self._system_dirty or self.system is None:
             self.system = None
-            if (getattr(self._factorization, 'back_end', None) == 'cudss'
-                    or is_host_direct_factor(self._factorization)):   # kept for its plan / analysis (_solve)
-                self._cudss_previous = self._factorization
+            if is_cudss_factor(self._factorization) or is_host_direct_factor(self._factorization):
+                self._cudss_previous.keep(self._factorization)   # for its plan / analysis (_solve); older one released
             self._factorization = None
             self.system = assemble_fem_fdfd(self._current_layout(), self._materials(self._omega), self._omega)
             self._system_dirty = False

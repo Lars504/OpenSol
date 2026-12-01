@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import max_relative_error, probe_phasor, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -76,7 +76,7 @@ def _slab_spec(axis, rotated):
         materials=[MaterialSpec('crystal', properties=properties, selection=['slab'])],
         physics=[PhysicsSpec(_EM, _TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _slab_specs():
@@ -136,7 +136,7 @@ def _pair_spec(with_xy):
         materials=[MaterialSpec('crystal', properties=properties, selection=['block'])],
         physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_PAIR_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _pair_specs():

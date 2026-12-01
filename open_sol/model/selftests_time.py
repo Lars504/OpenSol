@@ -3,7 +3,8 @@ round trip; never saved) and the recipes on a synthetic profile (pricing, count 
 post-run time_check warnings, every template estimated without a failing recipe)."""
 import math
 
-from .schema import SelfTestCase
+from ..core.constants import TRIANGLE_MESH
+from .schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import DomainSpec, GeometrySpec, MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec, SweepSpec
 
@@ -62,7 +63,7 @@ def _cudss_2d_checks(add, te, profile):
     """A 2D cuDSS SolverWork (sparse_direct 'linear', arpack 'eigen') prices finite, fully, and grows with n; with
     device_values its factorisations take the device curve (the host one on a profile without it)."""
     from ..core.time_profile import MachineProfile
-    from ..solvers import arpack_shift_invert, sparse_direct
+    from ..solvers import arpack_shift_invert, direct_estimates, sparse_direct
 
     def priced(module, values, role, unknowns):
         work = te.SolverWork('p', role, unknowns=unknowns, nnz=12.0 * unknowns, value_bytes=16, dimensions=2,
@@ -70,7 +71,7 @@ def _cudss_2d_checks(add, te, profile):
         return module.time_estimate(values, work).priced(profile, 'gpu')
 
     for back_end in sparse_direct.CUDSS_BACK_ENDS:
-        for module, values, role in ((sparse_direct, {'back_end': back_end}, 'linear'),
+        for module, values, role in ((direct_estimates, {'back_end': back_end}, 'linear'),
                                      (arpack_shift_invert, {'factorization': back_end}, 'eigen')):
             small, large = priced(module, values, role, 1e4), priced(module, values, role, 1e5)
             add(f'cudss_2d_{role}_{back_end}', not small.not_estimated and not large.not_estimated
@@ -82,7 +83,7 @@ def _cudss_2d_checks(add, te, profile):
     def factor_seconds(back_end, device_values, priced_on):
         work = te.SolverWork('p', 'linear', unknowns=1e5, nnz=1.2e6, value_bytes=16, dimensions=2, solves=3.0,
                              factorizations=3.0, device_values=device_values)
-        estimate = sparse_direct.time_estimate({'back_end': back_end}, work).priced(priced_on, 'gpu')
+        estimate = direct_estimates.time_estimate({'back_end': back_end}, work).priced(priced_on, 'gpu')
         return next(item.seconds_per_unit for item in estimate.items if item.label == 'cuDSS factorisations')
     without_device = MachineProfile(profile.backend, profile.device, profile.date, profile.code_hash, profile.versions,
                                     {name: points for name, points in profile.curves.items() if '_device' not in name},
@@ -159,13 +160,34 @@ def _check_quick_profile(results_by_name):
     add('dict_round_trip', profile_from_dict(json.loads(json.dumps(profile.as_dict()))) == profile)
     add('profile_text', profile.key in profile_text(profile), profile_text(profile))
 
-    spec = _spec('heat', StudySpec(type='stationary'))
+    spec = _spec('heat', StudySpec(type=STATIONARY_STUDY))
     spec.solver_defaults.backend = 'cpu'
     estimate, message = estimate_time(spec, {}, get_registry(), profile=profile)
     add('heat_priced', estimate is not None and not estimate.not_estimated and _priced_well(estimate)
         and estimate.seconds_guess > 0.0,
         message or {'seconds_guess': estimate.seconds_guess, 'not_estimated': list(estimate.not_estimated)})
     return checks.result()
+
+
+def _pardiso_price_checks(add, te, profile, superlu_lu) -> None:
+    """PARDISO ops: SuperLU's curves on a profile without pardiso curves; with them (synthetic analysis 4x, refactor 1x,
+    solve 1x the unknowns rate) analysis_share x analysis + the rest x refactor, and the solve curve."""
+    from dataclasses import replace
+    no_curves = te.price(te.HostLU(1e4, library='pardiso', analysis_share=0.25), profile, 'cpu')
+    add('price_pardiso_without_curves_is_superlu', math.isclose(no_curves, superlu_lu, rel_tol=_PRICE_RTOL),
+        [no_curves, superlu_lu])
+    curves = dict(profile.curves)
+    for dimensions in (2, 3):
+        for kind, ratio in (('analysis', 4.0), ('refactor', 1.0), ('solve', 1.0)):
+            curves[f'pardiso_{kind}_{dimensions}d'] = ((1.0, ratio * _SECONDS_PER_UNKNOWN),
+                                                       (1e15, ratio * _SECONDS_PER_UNKNOWN * 1e15))
+    with_curves = replace(profile, curves=curves)
+    lu = te.price(te.HostLU(1e4, library='pardiso', analysis_share=0.25), with_curves, 'cpu')
+    expected = (0.25 * 4.0 + 0.75) * 1e4 * _SECONDS_PER_UNKNOWN
+    solve = te.price(te.HostSolve(1e4, complex=True, rhs=3, library='pardiso'), with_curves, 'cpu')
+    expected_solve = te.COMPLEX_LU_FACTOR * 3 * 1e4 * _SECONDS_PER_UNKNOWN   # no complex curve: the real one x 4
+    add('price_pardiso_curves', math.isclose(lu, expected, rel_tol=_PRICE_RTOL)
+        and math.isclose(solve, expected_solve, rel_tol=_PRICE_RTOL), [lu, expected, solve, expected_solve])
 
 
 def _check_recipes(results_by_name):
@@ -188,6 +210,7 @@ def _check_recipes(results_by_name):
     complex_lu = te.price(te.HostLU(1e4, complex=True), profile, 'gpu')
     add('price_complex_lu', math.isclose(complex_lu, te.COMPLEX_LU_FACTOR * real, rel_tol=_PRICE_RTOL),
         [real, complex_lu])
+    _pardiso_price_checks(add, te, profile, real)
     add('price_sync_cpu', te.price(te.Sync(3), profile, 'cpu') == 0.0
         and math.isclose(te.price(te.Sync(3), profile, 'gpu'), 3 * _SCALARS['sync'], rel_tol=_PRICE_RTOL))
     guess = te.TimeItem('g', 'iteration', 10.0, 'guess', limit=20.0).counts()
@@ -198,7 +221,7 @@ def _check_recipes(results_by_name):
     _time_check_checks(add, te)
     _cudss_2d_checks(add, te, profile)
 
-    heat = _spec('heat', StudySpec(type='stationary'))
+    heat = _spec('heat', StudySpec(type=STATIONARY_STUDY))
     estimate, message = estimate_time(heat, {}, registry, profile=profile)
     add('heat_stationary', estimate is not None and not estimate.not_estimated and _priced_well(estimate)
         and any(item.label.startswith("physics 'p'") for item in estimate.items),
@@ -234,7 +257,7 @@ def _check_recipes(results_by_name):
         and math.isclose(sweep_overheads['output'].seconds_guess, single['output'].seconds_guess, rel_tol=_PRICE_RTOL),
         {name: [te.item_text(item) for item in part.items] for name, part in single.items()})
 
-    fdtd = _spec('em_fdtd_ez', StudySpec(type='time_dependent', settings={'duration': _DURATION}))
+    fdtd = _spec('em_fdtd_ez', StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
     estimate, message = estimate_time(fdtd, {}, registry, profile=profile)
     steps = [item for item in (estimate.items if estimate is not None else ()) if item.unit == 'step']
     expected_steps = round(_DURATION / estimate.dt_limit) if estimate is not None else None
@@ -289,11 +312,11 @@ def _time_check_checks(add, te):
 
 def _triangle_spec(mirror=False, mesher='builtin'):
     """Stationary heat on a 4 x 4 um triangle mesh (h 0.5 um) with a rectangle 'core' of width w centred in x."""
-    spec = _spec('heat', StudySpec(type='stationary'))
+    spec = _spec('heat', StudySpec(type=STATIONARY_STUDY))
     spec.parameters = [ParameterSpec('w', 1e-6), ParameterSpec('power', 1.0)]
     spec.geometry = [GeometrySpec('core', 'rectangle', {'x0': '2e-6 - w/2', 'y0': 1e-6, 'x1': '2e-6 + w/2',
                                                         'y1': 3e-6})]
-    spec.meshes = [MeshSpec(kind='triangles', mode='uniform', dx=_TRIANGLE_H, mirror_x=mirror, mesher=mesher)]
+    spec.meshes = [MeshSpec(kind=TRIANGLE_MESH, mode='uniform', dx=_TRIANGLE_H, mirror_x=mirror, mesher=mesher)]
     return spec
 
 
@@ -356,7 +379,7 @@ def _check_build_estimate(results_by_name):
     _, shaped_mesher = build_items(shaped, 'triangle mesher')
     add('geometry_sweep_meshes_each', len(shaped_mesher) == 3, [item.label for item in shaped_mesher])
     key = meshing.element_mesh_key(meshing.estimate_mesh(base, parameters, registry).sizing,
-                                   meshing.element_window_size(base, parameters, 'triangles'),
+                                   meshing.element_window_size(base, parameters, TRIANGLE_MESH),
                                    resolve_geometry(base, parameters))
     _, kept_mesher = build_items(free, 'triangle mesher', per_run=True, kept_mesh_keys={mesh_name: key})
     _, stale_mesher = build_items(free, 'triangle mesher', per_run=True, kept_mesh_keys={mesh_name: 'another mesh'})

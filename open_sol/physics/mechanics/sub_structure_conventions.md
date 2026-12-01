@@ -7,10 +7,20 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   `solver3d.py`; element meshes: `FEMSolidCommon` under `solver_fem.py` / `solver_fem3d.py`. A tensor solver writes
   outputs only through `_show_outputs` (or `_extend_into_pml` after its own extra writes): a bare `_write_outputs`
   leaves the PML ring stale.
-- Definitions: `definition_common.py` (pieces both types share), `definition.py` (2D type, every solid coupling,
-  registers definition3d), `definition3d.py`. A solid that `StudySpec.solved_physics` leaves out is a stationary
-  background: validate / estimators rebind their context by `definition_common.background_context`, create reads
-  `solid_study`; a new study check goes through them, never `spec.study.type` of an unbound context.
+- Logic both FEM solids share is a `FEMSolidCommon` template method with small per-dimension hooks (relaxed Lame pair,
+  c_ij / moduli-route refusal, viscoelastic moduli and group terms, harmonic output moduli, the Newton static state,
+  frequency-response reset / plan / publish; hook list in the class), never a copy in each solver: a fix to one kind
+  goes there or into its hook. Both 2D solvers (tensor, triangles) check the c_ij set of their out-of-plane condition
+  through `stiffness.check_plane_stiffness`.
+- Definitions: `definition_common.py` (pieces both types share), `definition.py` (2D type, heat_solid_thermal_strain,
+  registers definition3d), `definition3d.py`, `definition_estimates.py` (estimate pieces both FEM estimators share:
+  section "Memory estimates"); the couplings with the EM types (solid_em_strain_optic,
+  em_solid_optical_force) and the optomechanics templates register from `coupling/definitions_mechanics.py`, which
+  sees every EM type whatever the package name order (a physics register sees only the packages before it). The 2D
+  selftest loader reads the registered EM types when it runs, never at register. A solid that
+  `StudySpec.solved_physics` leaves out is a stationary background: validate / estimators rebind their context by
+  `definition_common.background_context`, create reads `solid_study`; a new study check goes through them, never
+  `spec.study.type` of an unbound context.
 - Type catalogue: `solid_mechanics` (default 'solid'; shares alpha / alpha_xx / alpha_yy and their arrays with heat,
   adds alpha_zz; rho read only by the modal and frequency_response studies; youngs_modulus / poisson_ratio /
   photoelastic_p11 / _p12 are elastic_waves' Param objects, `material_params.py`; optional c_ij, piezoelectric,
@@ -236,7 +246,7 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 ## Optomechanical g0 (`optomechanics.py`, `optomechanics_fem.py`)
 - Conventions, face rule, overlaps (ez / hz / cross-section / backward / crystal), normalisation, m_eff, Brillouin gain
   and the subpixel staircase: the two module headers; the solid hands its data only through `modal_overlap_data()`.
-- om_integrand (`requires_study='optomechanics'`) is not in `state_fields` (`state()` has no such array): a new
+- om_integrand (`requires_study=OPTOMECHANICS_STUDY`) is not in `state_fields` (`state()` has no such array): a new
   study-only renderer field must stay out too. Tensor meshes only: `SolidFEMRenderer` drops it from its `field_infos`,
   since default snapshots store every listed field (`_stored_field_keys`) and a listed field the renderer cannot read
   fails the study.
@@ -368,7 +378,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   triangle solid through em_solid_optical_force's mesh_transfer).
 - cuDSS verdict: static K gains little (2D SuperLU is fast to ~1e6 dofs); eigen (indefinite above omega_1: LDL^T) runs
   on cuDSS double / mixed; frequency response is the best candidate (complex symmetric, one pattern, 100-600
-  frequencies: plan reuse), double (near a resonance a float32 factor needs many refinement steps).
+  frequencies: plan reuse). The triangle Automatic on the gpu is cudss_mixed (SOLID_LINEAR_ROLE comment): consumer
+  GPUs run float64 at 1/64 rate, so a double cuDSS factor lost 2x to 8-thread PARDISO at the same fill
+  (brillouin_water_2d), the mixed one won 3x with 2 refinement steps; a stalled mixed probe (thin film, high Q) falls
+  back to double for good. A self-test needing a double cuDSS factor pins a cudss node.
 - solid_fem_kirsch sets h_min: the default dx / 100 floored the hole sizes (1 % low stresses).
 - An x / y body force is one centroid value per element (`ctx.eval_field`), so it caps P2 convergence at O(h^2)
   (sphere_breathing_viscoelastic_frequency_response); no load is normal to a curved boundary (tractions in model axes).
@@ -455,20 +468,22 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 
 ## Couplings and optics hooks
 - heat_solid_thermal_strain, solid_em_strain_optic and em_solid_optical_force: formulas, writers and limits in their
-  CouplingType descriptions (definition.py).
+  CouplingType descriptions (definition.py, coupling/definitions_mechanics.py).
 - `material_params.py`: Params used verbatim by elastic_waves (edit the help there). `strain_optic_index_shift` is
   public (acousto-optic reuses it); `photoelastic_tensor_index_shift` / `photoelastic_shear_permittivity_shift` and
   their rows serve only acoustics: the solid coupling stays isotropic and writes no eps_xy.
 
-## Memory estimates (definition.py, definition3d.py; model sub file "Memory estimate parts")
-- Every FEM solid estimator books its factors through the shared helpers, never items of its own: definition.py
-  `linear_factor_items` (the 'linear' K_ff / tangent factor, kept or phase 'static state'), `eigen_basis_counts`,
-  `eigen_device_items` (the ModalPencil phases in the order arpack_shift_invert allocates), `harmonic_pencil_items`,
-  `factor_fill`; definition3d `host_factor_items` / `eigen_host_direct` (MUMPS / PARDISO). What each item holds and
-  why: their comments. definition imports definition3d at module level, so definition3d imports these inside its
-  estimators. Term dtypes follow the code: ShiftPencil keeps a real M float64 in a complex pencil (`mass_bytes`: 16
-  only with a PML stretch or a Bloch phase), its device M is `device_matrix_bytes`; a frequency-response pencil and
-  its factor are real or complex by the rule of section "Frequency response" ("Real stays real").
+## Memory estimates (definition.py, definition3d.py, definition_estimates.py; model sub file "Memory estimate parts")
+- Every FEM solid estimator books its factors through the shared helpers of `definition_estimates.py`, never items of
+  its own: `linear_factor_items` (the 'linear' K_ff / tangent factor, kept or phase 'static state'),
+  `eigen_basis_counts`, `eigen_device_items` (the ModalPencil phases in the order arpack_shift_invert allocates),
+  `harmonic_pencil_items`, `factor_fill`, `host_factor_items` / `eigen_host_direct` (MUMPS / PARDISO); the run-time
+  recipes take the host assembly price (`FEM_ASSEMBLY_BYTES_PER_COO` / `_CALLS`) and `pattern_sum_stream` from there.
+  What each item holds and why: their comments. Both definitions import it at module level (definition imports
+  definition3d, so a piece both need never lives in either definition). Term dtypes follow the code: ShiftPencil keeps
+  a real M float64 in a complex pencil (`mass_bytes`: 16 only with a PML stretch or a Bloch phase), its device M is
+  `device_matrix_bytes`; a frequency-response pencil and its factor are real or complex by the rule of section
+  "Frequency response" ("Real stays real").
 - Viscoelastic group terms and mixed u-p blocks: `definition_viscoelastic` (`viscoelastic_counts`,
   `viscoelastic_memory_items`, `viscoelastic_time_items`), shared by both estimators. The factorised pencil of mixed is
   the saddle point: every frequency-response item takes `ViscoelasticCounts.unknowns` / `entries`, the factor fill is
@@ -486,9 +501,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   elements from `context.selection_cells`, a tensor solid's optical cells from its own MeshEstimate (a triangle
   solid's context has no estimate of the optics' mesh: base-dx approximation). Their `*_GUESS` constants are
   uncalibrated.
-- Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, the solid
-  frequency-response HarmonicSystem (with its viscoelastic group terms and mixed u-p blocks), solid DevicePencils,
-  device Newton tangents, the brillouin_scattering items.
+- Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, solid DevicePencils,
+  device Newton tangents. Open lead (brillouin_water_2d gpu, mixed u-p frequency response with brillouin_scattering,
+  cudss double and cudss_mixed alike): the pool held 1.49 GiB against 1.14 estimated (+31 %, 'unaccounted'), the
+  cuDSS factors 13 % below their item.
 
 ## Self-tests (`selftests.py`)
 - Shared case helpers live in selftests.py, selftests_3d.py, selftests_fem3d.py, selftests_eigenfrequency.py,

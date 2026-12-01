@@ -3,7 +3,7 @@ its x_lo-mirrored half (flux box, unfolded z-cut fields, unfolded far field), an
 an x_lo / y_lo mirror plane against the full box (scattered flux box, a mid-pulse z-cut snapshot)."""
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import max_relative_error, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -69,7 +69,7 @@ def _mirror_spec(mirror, half):
         geometry=geometry,
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _PAIR_DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PAIR_DURATION}))
 
 
 def _mirror_specs():
@@ -154,8 +154,8 @@ def _tfsf_mirror_spec(axis):
         materials=[MaterialSpec('glass', properties={'eps_r': _TFSF_EPS}, selection=['scatterer'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE, settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _TFSF_DURATION,
-                                                         'output_interval': _TFSF_OUTPUT_INTERVAL},
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _TFSF_DURATION,
+                                                             'output_interval': _TFSF_OUTPUT_INTERVAL},
                         stored_fields=[f'{_PHYSICS_NAME}.{component}' for component in stored]))
 
 

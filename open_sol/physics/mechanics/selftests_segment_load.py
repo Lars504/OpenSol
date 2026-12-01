@@ -3,7 +3,7 @@ uniaxial blocks loaded over a whole face (planar plane strain and axisymmetric, 
 segments whose consistent loads the support reactions balance exactly."""
 import math
 
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, max_relative_error, with_exact_cg, worst_error
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -53,7 +53,7 @@ def _segment_load_specs():
             domain=DomainSpec(size_x=width, size_y=height), geometry=geometry,
             materials=[MaterialSpec('block', properties=_elastic(*_ELASTIC), selection=['all'])],
             physics=[PhysicsSpec(_SOLID, SOLID_TYPE_NAME, settings=dict(settings), features=supports + loads)],
-            mesh=MeshSpec(mode='uniform', dx=_CELL), study=StudySpec(type='stationary')))
+            mesh=MeshSpec(mode='uniform', dx=_CELL), study=StudySpec(type=STATIONARY_STUDY)))
     return specs
 
 

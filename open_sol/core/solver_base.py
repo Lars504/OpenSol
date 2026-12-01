@@ -1,5 +1,19 @@
-"""PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements."""
+"""PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements.
+quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf)."""
+import math
 from abc import ABC, abstractmethod
+
+
+def quasi_static_step(t, dt, re_solve: bool, solve, record_probes) -> None:
+    """step(t, dt) of a quasi-static solver (dt_limit inf; structure_conventions "Solver contract"): solve() when
+    re_solve, then record_probes(t, replace_same_time) after a re-solve and at every dt None / inf call (stationary
+    iteration, end-of-run flush), never on unchanged time steps; replace_same_time = t > 0 (a re-solve at the same
+    time replaces the sample, stationary iterations at t = 0 keep one each). t None = 0."""
+    t = 0.0 if t is None else float(t)
+    if re_solve:
+        solve()
+    if re_solve or dt is None or not math.isfinite(dt):
+        record_probes(t, t > 0.0)
 
 
 class PhysicsSolver(ABC):

@@ -1,7 +1,7 @@
 """Mesh refinement levels of one study (S7.7, StudySpec.adaptation): build and run the study per level, error
-indicator, stop rule, the next level's meshes ('adaptive' tensor bands / triangle size points, or the 'uniform'
-sequence) and the convergence report (summary 'convergence', convergence.json) with a Richardson estimate over the
-last three levels."""
+indicator, stop rule (target derived value and / or the HFSS-style max |delta S| of S-matrix solvers), the next level's
+meshes ('adaptive' tensor bands / triangle and gmsh tetrahedron size points, or the 'uniform' sequence) and the
+convergence report (summary 'convergence', convergence.json) with a Richardson estimate over the last three levels."""
 import math
 from dataclasses import dataclass, replace
 
@@ -9,18 +9,19 @@ import numpy as np
 
 from ..core import gpu_memory, host_memory
 from ..core.backend import to_host
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.error_indicators import interpolation_indicator, relative_field
 from ..core.renderer import primary_field_info
 from .expressions import evaluate_parameters
 from .geometry import resolve_geometry
-from .mesh_refinement import (adaptive_mesh_spec, frozen_mesh_spec, refined_axes, uniform_mesh_spec, window_cells,
-                              window_widths)
+from .mesh_refinement import (adaptive_mesh_problem, adaptive_mesh_spec, frozen_mesh_spec, refined_axes,
+                              uniform_mesh_spec, window_cells, window_widths)
 from .meshing import backend_memory, estimate_mesh, fitted_memory_estimate
 from .schema import memory_check_level, solver_backend
 from .session import live_snapshot_index, snapshot_solution_names
-from .solver_hooks import ErrorIndicatorSolver
-from .study import (LogEvent, StudyFailed, StudyStarted, _StageProgress, _failure_message, _fail_sweep_setup,
-                    _record_failure, _run_built, build_session, release_session, summed_runs)
+from .solver_hooks import ErrorIndicatorSolver, ScatteringSolver
+from .study import (LogEvent, _StageProgress, _build_and_run, _collect_baseline, _emit_study_failed,
+                    _failure_message, _fail_sweep_setup, _record_failure, release_session, summed_runs)
 
 # stop reasons of the convergence report ('converged' alone means converged)
 STOP_REASONS = ('converged', 'max_levels', 'max_cells', 'memory', 'no_refinement', 'not_finite', 'cancelled',
@@ -42,7 +43,8 @@ class _Setup:
 def run_adaptation(spec, registry, build, emit, control, service, on_session):
     """Build and run the study on the model's meshes, then on refined meshes until the target derived value converges
     (or max_levels / max_cells / the memory budget stops it) -> the last level's summary + 'convergence' (its session
-    stays live), or None after a failure of level 0 (StudyFailed emitted)."""
+    stays live), or None after a failure of level 0 (StudyFailed emitted as for a single run). One study._build_and_run
+    per level; the releases collect only objects made since the first (study._collect_baseline)."""
     try:
         setup = _setup(spec, registry)
     except Exception as exc:   # text only; reported through the build path with the node paths
@@ -51,65 +53,76 @@ def run_adaptation(spec, registry, build, emit, control, service, on_session):
     adaptation = setup.adaptation
     stages = _StageProgress(emit, [_stage_name(level) for level in range(adaptation.max_levels + 1)])
     level_spec, levels, kept_snapshots, estimates = spec, [], [], None
-    last_summary, last_spec, session, previous = None, spec, None, None
+    last_summary, last_spec, previous = None, spec, None   # previous: the last computed level's live session
     stop_reason, message, started = 'max_levels', '', False
+    previous_scattering, delta_s_tolerance = None, None   # S matrices of the last level; delta_s once level 0 has S
     level_runs = []   # [(label, summary)] of every computed level (summed_runs)
-    for level in range(adaptation.max_levels + 1):
-        if level > 0:
-            if control.checkpoint_cancelled(service):
-                stop_reason, message = 'cancelled', f'cancelled before level {level}'
+
+    def first_estimates(built):   # level 0, before its run: after the build, which validated the spec
+        nonlocal estimates
+        estimates = {mesh_spec.name: estimate_mesh(level_spec, setup.parameters, registry, mesh_spec.name)
+                     for mesh_spec in level_spec.used_meshes()}
+        emit(LogEvent('info', f'mesh refinement level 0: {_cells_text(estimates, setup.meshes)}'))
+
+    with _collect_baseline(on_session):
+        for level in range(adaptation.max_levels + 1):
+            if level > 0:
+                if control.checkpoint_cancelled(service):
+                    stop_reason, message = 'cancelled', f'cancelled before level {level}'
+                    break
+                emit(LogEvent('info', f'mesh refinement level {level}: {_cells_text(estimates, setup.meshes)}'))
+            outcome = _build_and_run(level_spec, registry, build, emit, control, service, on_session,
+                                     previous=previous, started=started,
+                                     prepare=first_estimates if level == 0 else None,
+                                     run_emit=stages.stage_emit(_stage_name(level)),
+                                     label=f'level {level}: ' if level > 0 else '')
+            started, session, previous = outcome.started, outcome.session, None
+            if outcome.failure is not None:
+                if level == 0:   # the user's spec: fails the study like a single run (a non-OOM run keeps its session)
+                    _emit_study_failed(emit, outcome.failure, session)
+                    return None
+                if session is not None:   # a half-run level must not pose as the results
+                    release_session(on_session, session, emit)
+                stop_reason, message = 'failed', outcome.failure.message
                 break
-            emit(LogEvent('info', f'mesh refinement level {level}: {_cells_text(estimates, setup.meshes)}'))
-        level_emit = stages.stage_emit(_stage_name(level))
-        release_session(on_session, previous, emit if previous is not None else None)
-        previous = None
-        session, failure = build_session(level_spec, level_emit, on_session, build=build, registry=registry)
-        if failure is not None:
-            if level == 0:
-                emit(StudyFailed(f'build failed: {failure.message}', failure.traceback,
-                                 out_of_memory=failure.out_of_memory,
-                                 build_memory=failure.build_memory if failure.out_of_memory else None))
-                return None
-            stop_reason, message = 'failed', f'level {level}: build failed: {failure.message}'
-            break
-        if not started:
-            emit(StudyStarted())
-            started = True
-        if level == 0:   # a failing first run fails the study like a single run (run_study reports it)
-            estimates = {mesh_spec.name: estimate_mesh(level_spec, setup.parameters, registry, mesh_spec.name)
-                         for mesh_spec in level_spec.used_meshes()}   # after the build: it validated the spec
-            emit(LogEvent('info', f'mesh refinement level 0: {_cells_text(estimates, setup.meshes)}'))
-            summary = _run_built(session, level_spec, registry, level_emit, control, service)
-        else:
-            run_failure = None
-            try:
-                summary = _run_built(session, level_spec, registry, level_emit, control, service)
-            except Exception as exc:   # text only: the traceback holds the run's arrays
-                run_failure = _record_failure(exc)
-            if run_failure is not None:
-                release_session(on_session, session, emit)   # a half-run level must not pose as the results
-                session = None
-                stop_reason, message = 'failed', f'level {level}: {run_failure[0]}'
+            summary = outcome.summary
+            level_runs.append((f'level {level}', summary))
+            levels.append(_level_record(level, estimates, setup.meshes, summary, adaptation.target, levels, session))
+            scattering = scattering_matrices(session)
+            levels[-1]['delta_s'] = None if previous_scattering is None else max_delta_s(previous_scattering,
+                                                                                         scattering)
+            previous_scattering = scattering
+            if level == 0 and adaptation.delta_s is not None:
+                if scattering:
+                    delta_s_tolerance = float(adaptation.delta_s)
+                else:
+                    emit(LogEvent('warning', 'mesh refinement: delta_s is set but no physics reports S matrices (no '
+                                             'port excitations); only the target stops the refinement'))
+            last_summary, last_spec, previous = summary, level_spec, session
+            if summary['status'] == 'cancelled':
+                stop_reason, message = 'cancelled', f'level {level} was cancelled'
                 break
-        level_runs.append((f'level {level}', summary))
-        levels.append(_level_record(level, estimates, setup.meshes, summary, adaptation.target, levels, session))
-        last_summary, last_spec, previous = summary, level_spec, session
-        if summary['status'] == 'cancelled':
-            stop_reason, message = 'cancelled', f'level {level} was cancelled'
-            break
-        stop_reason, message = level_stop([record['value'] for record in levels], adaptation.tolerance, level,
-                                          adaptation.max_levels)
-        if stop_reason is None:
-            next_spec, next_estimates, stop_reason, message = _next_level(session, level_spec, setup, estimates,
-                                                                          registry, emit)
-        if stop_reason is not None:
-            break
-        if adaptation.keep_levels:
-            kept_snapshots += [replace(snapshot, label=f'level {level}' + (f': {snapshot.label}' if snapshot.label
-                                                                            else ''), live=False, solutions={})
-                               for snapshot in session.snapshots]   # solutions belong to that level's solvers
-        level_spec, estimates = next_spec, next_estimates
-    summary = dict(last_summary)   # level 0 ran: its failures returned or raised above
+            if not adaptation.target and delta_s_tolerance is None:
+                stop_reason, message = 'not_finite', 'no target and no S matrices for delta_s: nothing to converge'
+                break
+            stop_reason, message = level_stop(
+                [record['value'] for record in levels] if adaptation.target else None, adaptation.tolerance, level,
+                adaptation.max_levels, delta_s_values=[record['delta_s'] for record in levels],
+                delta_s_tolerance=delta_s_tolerance)
+            if stop_reason is None:
+                indicator_totals = {}
+                next_spec, next_estimates, stop_reason, message = _next_level(session, level_spec, setup, estimates,
+                                                                              registry, emit, indicator_totals)
+                levels[-1]['indicator_total'] = (float(sum(indicator_totals.values())) if indicator_totals
+                                                 else None)
+            if stop_reason is not None:
+                break
+            if adaptation.keep_levels:
+                kept_snapshots += [replace(snapshot, label=f'level {level}' + (f': {snapshot.label}' if snapshot.label
+                                                                                else ''), live=False, solutions={})
+                                   for snapshot in session.snapshots]   # solutions belong to that level's solvers
+            level_spec, estimates = next_spec, next_estimates
+    summary = dict(last_summary)   # level 0 ran: its failures returned (or raised) above
     report = convergence_report(adaptation, setup, levels, stop_reason, message, last_spec)
     summary['convergence'] = report
     summary.update(summed_runs(level_runs))
@@ -135,7 +148,13 @@ def _setup(spec, registry):
     parameters = evaluate_parameters(spec.parameters)
     meshes = list(adaptation.meshes) or [mesh_spec.name for mesh_spec in spec.used_meshes()]
     if adaptation.method == 'adaptive':
-        refined_axes(spec, parameters)   # ValueError in 3D
+        if spec.dimensions == 3:   # gmsh tetrahedra only (mesh_refinement module header)
+            for name in meshes:
+                problem = adaptive_mesh_problem(spec, spec.mesh_by_name(name), parameters)
+                if problem:
+                    raise ValueError(problem)
+        else:
+            refined_axes(spec, parameters)
     return _Setup(adaptation, parameters, meshes, spec.dimensions)
 
 
@@ -145,7 +164,7 @@ def _stage_name(level):
 
 def _cells_text(estimates, meshes):
     """'mesh: 40,000 cells' per refined mesh (the others named 'fixed')."""
-    return ', '.join(f"{name}: {estimate.n_cells:,} {'elements' if estimate.kind != 'tensor' else 'cells'}"
+    return ', '.join(f"{name}: {estimate.n_cells:,} {'elements' if estimate.kind != TENSOR_MESH else 'cells'}"
                      f"{'' if name in meshes else ' (fixed)'}" for name, estimate in estimates.items())
 
 
@@ -162,12 +181,14 @@ def _level_record(level, estimates, meshes, summary, target, previous_levels, se
             'value': value, 'relative_change': None if previous is None else relative_change(previous, value),
             'derived': {name: float(item) for name, item in summary['derived'].items()},
             'study_seconds': float(summary.get('study_seconds') or 0.0),
-            'gpu_steady': estimate_record.get('gpu_steady'), 'status': summary['status']}
+            'gpu_steady': estimate_record.get('gpu_steady'), 'status': summary['status'],
+            'delta_s': None, 'indicator_total': None}   # set by run_adaptation (max |delta S|, raw eta^2 sum)
 
 
-def _next_level(session, level_spec, setup, estimates, registry, emit):
+def _next_level(session, level_spec, setup, estimates, registry, emit, indicator_totals=None):
     """(next level's spec, its {mesh: estimate}, None, '') or (None, None, stop reason, message): refined meshes, then
-    the growth, max_cells and memory-budget checks of that spec (CPU estimates)."""
+    the growth, max_cells and memory-budget checks of that spec (CPU estimates); indicator_totals (a dict) gets the
+    raw eta^2 sum per (mesh, physics) of the 'adaptive' indicators."""
     adaptation = setup.adaptation
     try:
         next_spec = level_spec.copy()
@@ -177,8 +198,9 @@ def _next_level(session, level_spec, setup, estimates, registry, emit):
             if adaptation.method == 'uniform':
                 refined = uniform_mesh_spec(frozen, adaptation.growth ** (-1.0 / setup.dimensions))
             else:
-                parts = mesh_indicator(session, level_spec, name, estimates[name], registry, emit)
-                triangle_mesh, order = _built_triangles(session, level_spec, name)
+                parts = mesh_indicator(session, level_spec, name, estimates[name], registry, emit,
+                                       totals=indicator_totals)
+                triangle_mesh, order = _built_elements(session, level_spec, name)
                 adapted = adaptive_mesh_spec(level_spec, frozen, estimates[name], parts, adaptation.growth,
                                              adaptation.anisotropic, setup.parameters, registry, shapes,
                                              triangle_mesh=triangle_mesh, element_order=order)
@@ -204,11 +226,11 @@ def _next_level(session, level_spec, setup, estimates, registry, emit):
     return (next_spec, next_estimates, None, '') if stop_reason is None else (None, None, stop_reason, message)
 
 
-def _built_triangles(session, spec, mesh_name) -> tuple:
-    """(fem TriangleMesh, smallest element order of its physics' solvers (default 2)) of a built triangle mesh; (None,
-    2) for a tensor mesh."""
+def _built_elements(session, spec, mesh_name) -> tuple:
+    """(fem TriangleMesh / TetrahedronMesh, smallest element order of its physics' solvers (default 2)) of a built
+    element mesh; (None, 2) for a tensor mesh."""
     domain = session.domains.get(mesh_name)
-    if domain is None or domain.grid_kind != 'triangles':
+    if domain is None or domain.grid_kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH):
         return None, 2
     orders = [int(getattr(session.physics[physics.name], 'order', 2)) for physics in spec.physics_on(mesh_name)
               if physics.name in session.physics]
@@ -221,7 +243,7 @@ def _built_counts(session, estimates) -> tuple:
     cells, window = {}, {}
     for name, estimate in estimates.items():
         domain = session.domains.get(name) if session is not None else None
-        if domain is not None and domain.grid_kind != 'tensor':
+        if domain is not None and domain.grid_kind != TENSOR_MESH:
             cells[name] = int(domain.mesh.n_elements)
             window[name] = int(np.count_nonzero(domain.window_elements()))
         else:
@@ -248,12 +270,13 @@ def _memory_problem(spec, memory):
 
 
 # ---- error indicator ----
-def mesh_indicator(session, spec, mesh_name, estimate, registry, emit):
-    """eta^2 of one mesh, tensor: parts (2, *window shape), triangles: per element (n_elements,) of the built mesh; per
-    physics on it its solver's error_indicator() (optional hook, same layout; the only source on triangles) or the
-    interpolation indicator of its PhysicsType.indicator_fields (() = the primary output field),
-    each physics scaled to a unit total; a physics that gives none is skipped (warning)."""
-    if estimate.kind == 'triangles':
+def mesh_indicator(session, spec, mesh_name, estimate, registry, emit, totals=None):
+    """eta^2 of one mesh, tensor: parts (2, *window shape), triangles / tetrahedra: per element (n_elements,) of the
+    built mesh; per physics on it its solver's error_indicator() (optional hook, same layout; the only source on element
+    meshes) or the interpolation indicator of its PhysicsType.indicator_fields (() = the primary output field),
+    each physics scaled to a unit total; a physics that gives none is skipped (warning). totals (a dict): the raw sum
+    per (mesh, physics) before the scaling (the convergence rows' indicator_total)."""
+    if estimate.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
         widths, shape = None, (session.domains[mesh_name].mesh.n_elements,)
     else:
         widths = window_widths(estimate)
@@ -272,6 +295,8 @@ def mesh_indicator(session, spec, mesh_name, estimate, registry, emit):
                                      f'({_failure_message(exc)}); it does not steer the refinement'))
             continue
         weight = float(own.sum())
+        if totals is not None:
+            totals[(mesh_name, physics_spec.name)] = weight
         if math.isfinite(weight) and weight > 0.0:
             parts += own / weight
     return parts
@@ -285,7 +310,7 @@ def _physics_indicator(session, solver, physics_spec, registry, estimate, widths
             raise ValueError(f'error_indicator() has shape {own.shape}, expected {shape}')
         return np.nan_to_num(own, nan=0.0, posinf=0.0, neginf=0.0)
     if widths is None:
-        raise ValueError('it has no error indicator on triangle meshes')
+        raise ValueError('it has no error indicator on element meshes')
     renderer = session.renderer(physics_spec.name)
     names = registry.physics_type(physics_spec.type).indicator_fields
     if not names:
@@ -309,6 +334,35 @@ def _physics_indicator(session, solver, physics_spec, registry, estimate, widths
     return own
 
 
+# ---- S matrices (StudySpec.adaptation delta_s) ----
+def scattering_matrices(session) -> dict:
+    """{(physics, frequency [Hz]): (labels, s (n, n) complex)} of every solver_hooks.ScatteringSolver of a level's
+    session ({} without S matrices)."""
+    matrices = {}
+    for name, solver in session.physics.items():
+        if isinstance(solver, ScatteringSolver):
+            for result in solver.scattering_results():
+                matrices[(name, float(result.frequency))] = (tuple(result.labels),
+                                                             np.asarray(result.s, dtype=np.complex128))
+    return matrices
+
+
+def max_delta_s(previous, current):
+    """Largest |S_ij(current) - S_ij(previous)| over the (physics, frequency) keys of both levels (frequencies matched
+    to 1e-9 relative); inf when the port labels differ, None without a common key."""
+    largest = None
+    for (name, frequency), (labels, s) in current.items():
+        match = next((value for (other_name, other_frequency), value in previous.items()
+                      if other_name == name and abs(other_frequency - frequency) <= 1e-9 * abs(frequency)), None)
+        if match is None:
+            continue
+        if match[0] != labels or match[1].shape != s.shape:
+            return math.inf
+        change = float(np.max(np.abs(s - match[1]))) if s.size else 0.0
+        largest = change if largest is None else max(largest, change)
+    return largest
+
+
 # ---- stop rule and report (pure) ----
 def relative_change(previous, current) -> float:
     """|current - previous| / |current| (0 when both are 0, inf when only current is 0; NaN propagates)."""
@@ -318,20 +372,34 @@ def relative_change(previous, current) -> float:
     return difference / abs(current)
 
 
-def level_stop(values, tolerance, level, max_levels):
-    """(stop reason or None, message) after `level` from the target values of every level so far: converged when
-    |v_k - v_k-1| <= tolerance |v_k|, not_finite, max_levels at the last level."""
-    value = values[-1]
-    if not math.isfinite(value):
-        return 'not_finite', f'the target value is {value} at level {level}; refinement stopped'
-    change = relative_change(values[-2], value) if len(values) > 1 else None
-    if change is not None and abs(value - values[-2]) <= tolerance * abs(value):
-        return 'converged', (f'converged at level {level}: relative change {change:.3g} <= tolerance '
-                             f'{tolerance:.3g}')
+def level_stop(values, tolerance, level, max_levels, delta_s_values=(), delta_s_tolerance=None):
+    """(stop reason or None, message) after `level` from the target values of every level so far (None: no target):
+    converged when |v_k - v_k-1| <= tolerance |v_k| and, with delta_s_tolerance, the last of delta_s_values (max |delta
+    S| to the level before, None at level 0) <= it (every given criterion); not_finite, max_levels at the last level."""
+    reached, texts = [], []
+    if values is not None:
+        value = values[-1]
+        if not math.isfinite(value):
+            return 'not_finite', f'the target value is {value} at level {level}; refinement stopped'
+        change = relative_change(values[-2], value) if len(values) > 1 else None
+        reached.append(change is not None and abs(value - values[-2]) <= tolerance * abs(value))
+        if change is not None:
+            texts.append(f'relative change {change:.3g} (tolerance {tolerance:.3g})')
+    if delta_s_tolerance is not None:
+        delta = delta_s_values[-1] if delta_s_values else None
+        if level > 0 and (delta is None or not math.isfinite(delta)):
+            return 'not_finite', (f'no S-matrix change at level {level} (frequencies or ports differ between levels); '
+                                  'refinement stopped')
+        reached.append(delta is not None and delta <= delta_s_tolerance)
+        if delta is not None:
+            texts.append(f'max |delta S| {delta:.3g} (delta_s {delta_s_tolerance:.3g})')
+    detail = ', '.join(texts)
+    if reached and all(reached):
+        return 'converged', f'converged at level {level}: {detail}'
     if level >= max_levels:
-        last = '' if change is None else f' (last relative change {change:.3g})'
+        last = f' (last: {detail})' if detail else ''
         return 'max_levels', (f'not converged after {max_levels} refinement level{"s" if max_levels != 1 else ""}'
-                              f'{last}; tolerance {tolerance:.3g}')
+                              f'{last}')
     return None, ''
 
 
@@ -422,6 +490,7 @@ def convergence_report(adaptation, setup, levels, stop_reason, message, last_spe
     return {'target': adaptation.target, 'method': adaptation.method, 'tolerance': float(adaptation.tolerance),
             'max_levels': int(adaptation.max_levels), 'growth': float(adaptation.growth),
             'max_cells': adaptation.max_cells, 'anisotropic': bool(adaptation.anisotropic), 'meshes': list(setup.meshes),
+            'delta_s': None if adaptation.delta_s is None else float(adaptation.delta_s),
             'levels': levels, 'richardson': fit, 'richardson_note': note,
             'converged': stop_reason == 'converged', 'stop_reason': stop_reason, 'message': message,
             'adapted_meshes': [mesh for mesh in mesh_dicts if mesh.get('name') in setup.meshes]}

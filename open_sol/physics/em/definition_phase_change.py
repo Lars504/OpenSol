@@ -4,7 +4,7 @@ cells, stepped by the heat temperature history through the coupling heat_em_phas
 and self-tests."""
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import study_duration
-from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
 from .definition_common import _source_values, auto_mesh_issues, resolved_solved_wavelengths
 from .phase_change import (FEATURE_NAME, GST_225, GST_225_REFERENCES, MIXING_RULES, Kinetics, Optics,
                            add_phase_change_medium)
@@ -178,7 +178,7 @@ def _validate(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('info', path, f'no enabled {PHASE_CHANGE_COUPLING} coupling (heat -> '
                                           f"'{physics_spec.name}'): the crystallinity stays at initial_crystallinity "
                                           f"({values['initial_crystallinity']:.3g})"))
-    duration = study_duration(vctx) if vctx.study_type == 'time_dependent' else None
+    duration = study_duration(vctx) if vctx.study_type == TIME_DEPENDENT_STUDY else None
     if (driven and time_stepped and isinstance(duration, (int, float))
             and duration < _SHORT_RUN_FRACTION * values['min_crystallization_time']):
         issues.append(Issue('warning', path, f'the run ({duration:.3g} s) is shorter than '

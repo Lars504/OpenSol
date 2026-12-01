@@ -235,11 +235,11 @@ class SolidMechanics3DPhysics(SolidMechanicsBase):
         if shown is not None and shown.unknown is self.system.unknown:
             shown.unknown = shown.unknown.copy()
 
-    def _record_probes(self, t) -> None:
+    def _record_probes(self, t, replace_same_time) -> None:
         """Probes by component (each output computed once per record)."""
         fields = _OutputFields(self)
         for probe in sorted(self.probes, key=lambda probe: probe.field_component):
-            probe.record(fields, t)
+            probe.record(fields, t, replace_same_time)
 
     # --- supports, loads, probes ----------------------------------------------
 

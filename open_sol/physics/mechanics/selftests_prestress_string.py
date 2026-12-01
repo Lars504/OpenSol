@@ -5,7 +5,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, last_value, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -59,7 +60,7 @@ def _string_spec(title, released, study, features, geometry=()):
         materials=[MaterialSpec('nitride', properties=_material(released), selection=['all'])],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings,
                              features=[FeatureSpec('clamps', 'fixed', ['x_lo', 'x_hi']), *features])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_ELEMENT)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_ELEMENT)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'), study=study)
 
 
@@ -70,11 +71,11 @@ def _specs():
     mid = GeometrySpec('mid', 'point', {'x': 0.5 * _LENGTH, 'y': 0.5 * _HEIGHT})
     return {
         'prescribed': _string_spec('Self-test: nanostring under a prescribed tension (hirsch E1 A)', False,
-                                   StudySpec(type='eigenfrequency', settings={'n_resonances': _MODES_A}), table),
+                                   StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODES_A}), table),
         'released': _string_spec('Self-test: nanostring released from an equibiaxial film stress (hirsch E1 B)', True,
-                                 StudySpec(type='eigenfrequency', settings={'n_resonances': _MODES_B}), table),
+                                 StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODES_B}), table),
         'released_static': _string_spec('Self-test: released nanostring, static stress (hirsch E1 B)', True,
-                                        StudySpec(type='stationary'), probes, geometry=[mid])}
+                                        StudySpec(type=STATIONARY_STUDY), probes, geometry=[mid])}
 
 
 def _beam_frequencies(stress, n_modes):

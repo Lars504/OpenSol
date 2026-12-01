@@ -61,7 +61,7 @@ from .boundaries import BCType, cpml_axis_profiles
 from .eigenfrequency import EigenSolve, Resonance, solve_resonances
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
 from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
-from ...solvers.sparse_direct import size_issue
+from ...solvers.direct_estimates import size_issue
 from .operators import pml_stretch
 
 BOR_SOURCE_COMPONENTS = ('r', 'phi', 'z')
@@ -148,7 +148,8 @@ class BORResonance(Resonance):
 
 
 def size_issue_for(nr, nz):
-    """(level, text) of the host SuperLU size rule for 3 nr nz unknowns (sparse_direct.size_issue), None when fine; CPU."""
+    """(level, text) of the host SuperLU size rule for 3 nr nz unknowns (direct_estimates.size_issue), None when fine;
+    CPU."""
     return size_issue('scipy_splu', nr, nz, False, False, unknowns_per_cell=3, remedy=_SIZE_REMEDY)
 
 

@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from ..core.constants import AXISYMMETRIC, AZIMUTHAL_ORDER_SETTING, FACES_3D, GEOMETRY_SETTING
+from ..core.constants import (AXISYMMETRIC, AZIMUTHAL_ORDER_SETTING, FACES_3D, GEOMETRY_SETTING, TENSOR_MESH,
+                              TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.fv_diffusion import BCSide
 from ..core.mirror import AXIS_UNFOLD_TYPES, MIRROR_SIGNS, mirror_faces
 from ..core.monitors import probe_result
@@ -19,8 +20,8 @@ from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, Expression, Expres
                           referenced_names)
 from .geometry import (bounding_box, domain_object_rasterizer, domain_size_z, expand_entities, perimeter_weights,
                        point_z, preview_pixel_centers)
-from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, Issue, Param, feature_path,
-                     known_physics, resolve_values, solver_backend, state_field_names)
+from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Issue,
+                     Param, feature_path, known_physics, resolve_values, solver_backend, state_field_names)
 
 
 def evaluates_to(value, parameters, predicate):
@@ -346,7 +347,7 @@ def cg_iteration_issues(vctx, solver_values, path, all_cell_sink=False):
     (skipped with a volumetric sink on every cell, which bounds the condition number)."""
     max_iterations = (solver_values or {}).get('max_iterations')
     mesh = vctx.mesh
-    if not max_iterations or mesh is None or all_cell_sink or mesh.kind != 'tensor':   # triangles: no cell axes
+    if not max_iterations or mesh is None or all_cell_sink or mesh.kind != TENSOR_MESH:   # triangles: no cell axes
         return []
     longest_window_axis = max(mesh.window_axis_cells)
     cold_start_iterations = CG_ITERATIONS_PER_AXIS_CELL * longest_window_axis
@@ -379,8 +380,8 @@ CG_ELASTIC_3D_LINEAR_ROLE = SolverRole('spd', 'pcg', precisions=('single', 'doub
                                                         'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                        mixed_preconditioners=('jacobi', 'multigrid'),
                                        backend_defaults={'gpu': ('pcg', {'precision': 'mixed'})},
-                                       grid_defaults={'tetrahedra': ('sparse_direct', {})},
-                                       auto_back_ends={'tetrahedra': 'cudss_mixed'})
+                                       grid_defaults={TETRAHEDRON_MESH: ('sparse_direct', {})},
+                                       auto_back_ends={TETRAHEDRON_MESH: 'cudss_mixed'})
 # ... of the DiffusionSystem types (heat, electric_currents, electrostatics, magnetostatics): an assembled scalar CSR,
 # so a pcg node may also run 'mixed' or the multigrid preconditioner (2D solid mechanics: block Jacobi only); Automatic
 # on the gpu backend: pcg with multigrid (with solver_defaults.precision 'mixed'
@@ -400,10 +401,11 @@ CG_DIFFUSION_LINEAR_ROLE = SolverRole('spd', 'pcg', default_settings={'precondit
                                       backend_defaults={'cpu': ('sparse_direct', {})},
                                       grid_defaults={'line': ('banded', {}),
                                                      'tensor_3d': ('pcg', {'preconditioner': 'multigrid'}),
-                                                     'triangles': ('sparse_direct', {}),
-                                                     'tetrahedra': ('sparse_direct', {})},
-                                      study_defaults={('time_dependent', 'tensor'): ('sparse_direct', {})},
-                                      auto_back_ends={'tensor': 'cudss', 'triangles': 'cudss', 'tetrahedra': 'cudss'})
+                                                     TRIANGLE_MESH: ('sparse_direct', {}),
+                                                     TETRAHEDRON_MESH: ('sparse_direct', {})},
+                                      study_defaults={(TIME_DEPENDENT_STUDY, TENSOR_MESH): ('sparse_direct', {})},
+                                      auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss',
+                                                      TETRAHEDRON_MESH: 'cudss'})
 
 
 def _linear_dtype_name(solvers) -> str:
@@ -431,7 +433,7 @@ def linear_solver_direct(context) -> str:
     """Back end name (truthy) when the physics' resolved 'linear' solver is sparse_direct with a host factor, else ''
     (the cpu Automatic of the diffusion types: 'scipy_splu', its estimator adds the host SuperLU factor; a host direct
     name, `host_direct_back_end`: the MUMPS / PARDISO factor; a cuDSS back end's device factor lies outside the cupy
-    pool: an external item, cudss_factor.factor_device_bytes). Callers use it as a bool or pass it on as direct=."""
+    pool: an external item, direct_estimates.factor_device_bytes). Callers use it as a bool or pass it on as direct=."""
     resolved = context.solvers.get('linear')
     if resolved is None or resolved.solver_type.name != 'sparse_direct' or linear_solver_cudss(context.solvers):
         return ''
@@ -472,10 +474,12 @@ def coupling_target(context) -> bool:
 
 
 def optimization_evaluations(context) -> tuple:
-    """(count, kind, limit) of the design evaluations of an optimization study (run-time recipes): about one per
-    L-BFGS-B iteration + the initial design ('guess'), at most the study's 'evaluations' count (maxfun per stage)."""
+    """(count, kind, limit) of the design solves of an optimization study (run-time recipes): about one evaluation per
+    L-BFGS-B iteration + the initial design ('guess'), at most the study's 'evaluations' count (maxfun per stage),
+    each solving its 'scenarios' designs (robust runs: 3)."""
     limit = float(context.count('evaluations', 1))
-    return min(float(context.count('iterations', 1)) + 1.0, limit), 'guess', limit
+    scenarios = float(context.count('scenarios', 1))
+    return min(float(context.count('iterations', 1)) + 1.0, limit) * scenarios, 'guess', limit * scenarios
 
 
 def dynamic_material_values(spec, registry, property_names=None):
@@ -572,9 +576,9 @@ def direct_unknowns(mesh, components=1) -> int:
 
 
 def _direct_diffusion_size_issues(vctx, path, back_end='scipy_splu', components=1):
-    """[] or the sparse_direct.diffusion_size_issue of direct_unknowns on the physics' mesh (3D: its voxels) for back_end
-    ('scipy_splu' or a host direct one: the same limits) as an Issue at path."""
-    from ..solvers.sparse_direct import diffusion_size_issue   # numpy only at module level
+    """[] or the direct_estimates.diffusion_size_issue of direct_unknowns on the physics' mesh (3D: its voxels) for
+    back_end ('scipy_splu' or a host direct one: the same limits) as an Issue at path."""
+    from ..solvers.direct_estimates import diffusion_size_issue   # numpy only at module level
     mesh = vctx.mesh
     if mesh is None:
         return []
@@ -595,7 +599,7 @@ def _direct_diffusion_size_issues(vctx, path, back_end='scipy_splu', components=
 MAGNETIC_AC_DIRECT_BACK_ENDS = ('auto', 'scipy_splu', 'cudss') + HOST_DIRECT_DOUBLE_BACK_ENDS
 MAGNETIC_AC_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                      setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
-                                     auto_back_ends={'triangles': 'cudss'})
+                                     auto_back_ends={TRIANGLE_MESH: 'cudss'})
 # ... of em_fdfd_ez / _hz: also a line_block node (Automatic stays sparse_direct) and the
 # opt-in cuDSS back ends (tensor: LDL^T of the symmetrised D A, plan reused across wavelengths and material changes;
 # triangles: LDL^T of the FEM pencil; physics/em sub file FDFD) and the host direct ones (the same LDL^T on the host);
@@ -604,14 +608,14 @@ MAGNETIC_AC_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('do
 FDFD_DIRECT_BACK_ENDS = ('auto', 'scipy_splu', 'cusolver_qr', 'cudss', 'cudss_mixed') + HOST_DIRECT_BACK_ENDS
 FDFD_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double', 'mixed'), opt_in_types=('line_block',),
                               setting_choices={'back_end': FDFD_DIRECT_BACK_ENDS},
-                              auto_back_ends={'tensor': 'cudss', 'triangles': 'cudss'})
+                              auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'})
 # ... of drift_diffusion, em_fdfd_bor and em_fdfd_conical: the same back ends, double only (cuDSS: drift_diffusion a
 # real LU of every Newton Jacobian, BOR an LDL^T of its complex symmetric operator, conical of D A; plan reused while
 # the pattern holds; physics/semiconductor and physics/em sub files); back_end 'auto' = cudss on the gpu backend (B1a;
 # BOR / conical drive on tensor meshes only, drift_diffusion also on triangles)
 CUDSS_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                setting_choices={'back_end': FDFD_DIRECT_BACK_ENDS},
-                               auto_back_ends={'tensor': 'cudss', 'triangles': 'cudss'})
+                               auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'})
 # ... of em_fdfd_nonlinear: the FDFD back ends, but no auto_back_ends: 'auto' stays host SuperLU (each channel keeps
 # its factor, recycled by GMRES across picard Kerr / carrier sweeps; ~1e4-unknown strips: a SuperLU solve ~0.2 ms beats
 # cuDSS's per-solve overhead and ~15 ms plan per channel). cudss / cudss_mixed are opt-in for large grids (a device
@@ -752,10 +756,10 @@ def reduced_sweep_memory_items(context, unknowns, csr_entries) -> list:
 def cudss_external(factors, one_at_a_time=False, phases=None) -> dict:
     """MemoryEstimate.from_items kwargs external_items / external_transient_items / external_extra of cuDSS factors
     outside the cupy pool, factors = ((label, n_unknowns, entries, value_bytes, dimensions, mixed[, symmetric]), ...)
-    by cudss_factor.factor_device_bytes; phases {label: run phase or tuple of phases}: a factor alive only in those
+    by direct_estimates.factor_device_bytes; phases {label: run phase or tuple of phases}: a factor alive only in those
     transient phases (paired with their pool items in device_peak); one_at_a_time: each of the others is released
     before the next is planned (largest booked)."""
-    from ..solvers.cudss_factor import factor_device_bytes
+    from ..solvers.direct_estimates import factor_device_bytes
     phases = phases or {}
     sized = [(factor[0], *factor_device_bytes(*factor[1:6], symmetric=factor[6] if len(factor) > 6 else True))
              for factor in factors]
@@ -1115,7 +1119,7 @@ def _apply_inward_flux_elements(ctx, solver, feature_spec, value, selection):
     """Triangle / tetrahedron-mesh inward flux: Neumann on the window faces, an edge / face source on the object
     outlines / interfaces (both re-set per step for a value of t)."""
     handle = []   # the outline condition, made at the first value
-    tetrahedra = ctx.domain.grid_kind == 'tetrahedra'
+    tetrahedra = ctx.domain.grid_kind == TETRAHEDRON_MESH
 
     def set_inward_flux(inward_flux):
         for face in selection.outer_faces:
@@ -1131,6 +1135,13 @@ def _apply_inward_flux_elements(ctx, solver, feature_spec, value, selection):
 
     ctx.follow_time(value, set_inward_flux, solver, f"feature '{feature_spec.name}' inward flux")
     return None
+
+
+def held_outline(solver, entities) -> dict:
+    """{'inside': drawn outline test of the entities} when solver_defaults.conformal_boundaries reached the solver (its
+    conformal_locator: cut-cell held edges), else {}: the keywords of a held-value add (heat, potential)."""
+    locator = getattr(solver, 'conformal_locator', None)
+    return {} if locator is None else {'inside': locator.inside(entities)}
 
 
 def outline_pieces_of(ctx, solver, objects):
@@ -1200,7 +1211,7 @@ def make_point_probe(quantity, unit):
             if len(selection.objects) != 1:
                 raise ValueError(f"{quantity} probe '{feature_spec.name}' needs exactly one point object, "
                                  f"got {len(selection.objects)}")
-            if ctx.domain.grid_kind == 'tetrahedra':
+            if ctx.domain.grid_kind == TETRAHEDRON_MESH:
                 return solver.add_probe_at(ctx.point_position(selection.objects[0]))
             return solver.add_probe_node(ctx.point_node(selection.objects[0]))
         cells = point_cells(ctx, feature_spec, selection)
@@ -1271,23 +1282,55 @@ def preview_selection_mask(vctx, selection, max_cells=None):
     return mask
 
 
-def selected_material_data(spec, unresolved=False) -> list:
-    """[(MaterialSpec, merged properties, poles)] of the spec materials with a selection, library / crystal data merged
-    as the builder does; a material whose data does not resolve (reported at the material) is left out, or listed with
-    properties and poles None when `unresolved`."""
+# ---- spec materials merged as the builder merges them ----
+# What materials.effective_material_data raises for a material the model got wrong: ValueError (unknown library, wrong
+# property / dispersion types, malformed crystal or nk_fit entry) and TypeError (an unhashable value of a hand-edited
+# file, e.g. a list as crystal name: model.validate's crystal check catches the same). model.validate reports both at
+# the material, so the helpers below list that material as unresolved; any other exception is a bug and raises.
+MATERIAL_MERGE_ERRORS = (ValueError, TypeError)
+
+
+def spec_merged_materials(spec) -> list:
+    """[(MaterialSpec, merged properties, poles)] of every spec material in spec order, merged as the builder does
+    (materials.effective_material_data: library, crystal entry, nk_fit); properties and poles None when the merge
+    refuses the material (MATERIAL_MERGE_ERRORS, reported at the material). Uncached (estimators: a frozen TimeContext
+    keeps nothing); validate callbacks take merged_materials."""
     from ..materials import effective_material_data   # lazy: materials imports physics.em
-    selected = []
+    merged = []
     for material in spec.materials:
-        if not material.selection:
-            continue
         try:
             properties, poles = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:
-            if unresolved:
-                selected.append((material, None, None))
-            continue
-        selected.append((material, properties, poles))
-    return selected
+        except MATERIAL_MERGE_ERRORS:
+            properties = poles = None
+        merged.append((material, properties, poles))
+    return merged
+
+
+def merged_materials(vctx) -> list:
+    """spec_merged_materials(vctx.spec) kept on the ValidationContext, so the validate callbacks of every type merge
+    once per validation (renewed when spec.materials is another list; the merge reads nothing else). The entries are
+    shared between callers: read-only."""
+    kept = getattr(vctx, '_merged_materials', None)
+    if kept is None or kept[0] is not vctx.spec.materials:
+        kept = (vctx.spec.materials, spec_merged_materials(vctx.spec))
+        vctx._merged_materials = kept   # a plain attribute of this context (not a dataclass field)
+    return kept[1]
+
+
+def possible_material_names(spec, predicate) -> list:
+    """Names of the spec materials whose merged properties satisfy predicate(properties), plus every material the merge
+    refuses (reported at the material: it may), e.g. the materials joining a FEM system for
+    fem.diffusion.painted_fraction."""
+    return [material.name for material, properties, _ in spec_merged_materials(spec)
+            if properties is None or predicate(properties)]
+
+
+def selected_material_data(spec, unresolved=False) -> list:
+    """[(MaterialSpec, merged properties, poles)] of the spec materials with a selection (spec_merged_materials); a
+    material whose data does not resolve (reported at the material) is left out, or listed with properties and poles
+    None when `unresolved`."""
+    return [entry for entry in spec_merged_materials(spec)
+            if entry[0].selection and (unresolved or entry[1] is not None)]
 
 
 def selected_material_sets(vctx, names) -> bool:
@@ -1402,12 +1445,12 @@ def mesh_kind_of(vctx, physics_spec):
 
 def on_triangles(vctx, physics_spec) -> bool:
     """True when the physics runs on a MeshSpec kind 'triangles' (False for an unknown mesh name)."""
-    return mesh_kind_of(vctx, physics_spec) == 'triangles'
+    return mesh_kind_of(vctx, physics_spec) == TRIANGLE_MESH
 
 
 def on_tetrahedra(vctx, physics_spec) -> bool:
     """True when the physics runs on a MeshSpec kind 'tetrahedra' (False for an unknown mesh name)."""
-    return mesh_kind_of(vctx, physics_spec) == 'tetrahedra'
+    return mesh_kind_of(vctx, physics_spec) == TETRAHEDRON_MESH
 
 
 # ---- 'azimuthal_order' setting of the axisymmetric DiffusionSystem types (symmetry 2.14; heat, potential) ----

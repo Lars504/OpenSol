@@ -6,7 +6,7 @@ from ...core.constants import FACES
 from ...core.renderer import FieldInfo
 from ...core.time_estimate import explicit_step_estimate
 from ...model.definition_helpers import STEPPER_ROLE, validate_points_inside
-from ...model.schema import FeatureType, Param, PhysicsType
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Param, PhysicsType
 from .definition_common import (BOX_CELLS, CPML_BC_HELP, EM_FAMILY, EZ_CURRENT_TIP, EZ_PROBE_COMPONENT_TIP, FACE_MEAN,
                                 EZ_GAUSSIAN_BEAM_DESCRIPTION, EZ_LINE_SOURCE_DESCRIPTION, PLANE_WAVE_SPAN,
                                 FLUX_PARAMS, FREQUENCY_DOMAIN_STUDY, HZ_PROBE_COMPONENT_TIP, MIRROR_BC_HELP,
@@ -450,8 +450,8 @@ def _fdtd_physics_type(polarization):
         state_fields=tuple(renderer_class.field_infos[name] for name in state_field_names) + extra_state_fields,
         output_fields=tuple(renderer_class.field_infos.values()),
         source_slots=source_slot_docs(slot_arrays, f'{polarization}_source'),
-        supported_studies=('time_dependent', FREQUENCY_DOMAIN_STUDY),
-        default_study={'type': 'time_dependent', 'settings': {'duration': 200e-15}},
+        supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY),
+        default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 200e-15}},
         uses_dispersion=True,
         # EMPhysics with dispersive poles (background permittivity written into the slot arrays), absorption tracking
         create=partial(create_em_physics, polarization=polarization, background_targets=tuple(slot_arrays.values())),

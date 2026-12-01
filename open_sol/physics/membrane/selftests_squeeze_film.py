@@ -2,7 +2,7 @@
 vented gas gap against the closed-form Reynolds pressure, full disc and a half model with a sealed symmetry face."""
 import math
 
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests import (_AREAL_DENSITY, _DRUM_H, _DRUM_RADIUS, _DRUM_ZEROS, _FILM, _MEMBRANE_TYPE, _PHYSICS, _TABLE,
@@ -42,7 +42,7 @@ def _drum_film_specs():
             FeatureSpec('rim', 'clamped', ['drum']), FeatureSpec(_TABLE, 'resonance_table'),
             *_film_features(_FILMS)])],
         meshes=[_triangles(_DRUM_H)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': 1}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
     half = ModelSpec(
         title='Self-test: squeeze film under a half clamped circular membrane (symmetry face sealed)',
         domain=DomainSpec(size_x=centre, size_y=side),
@@ -56,7 +56,7 @@ def _drum_film_specs():
             FeatureSpec(_TABLE, 'resonance_table'),
             *_film_features(('film_incompressible', 'film_compressible'))])],
         meshes=[_triangles(_DRUM_H)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': 1}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
     return {'full': full, 'half': half}
 
 

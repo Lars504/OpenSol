@@ -1,7 +1,17 @@
 # open_sol (package root: api, CLI) — conventions & gotchas
 
-Sub file of the root `structure_conventions.md` (read that first). Gotchas of api.py / __main__.py. Current state, no changelog.
+Sub file of the root `structure_conventions.md` (read that first). Gotchas of the api package / __main__.py. Current
+state, no changelog.
 
+- `api/__init__.py` is a facade: it re-exports the public names (`__all__`, EXAMPLES_DIR, SELFTEST_REPORT_FILES) of
+  common (shared helpers, template / load / save, scene_figure), check_report, run_pipeline, results, pages
+  (ResultsPages: export_html and its page builders, a base class of Results) and selftest_runner. No submodule shares
+  a name with a facade function (`api.run` / `api.check` / `api.selftest` stay the functions). Dependencies run one
+  way: common <- check_report; common <- pages <- results <- run_pipeline <- selftest_runner. A name used outside the
+  package is public in its submodule (`common.apply_parameters` / `cells_text`, `selftest_runner.variant_specs` /
+  `case_record` / `set_outcome` / `set_error` / `CHECK_KEYS`), imported from there, never added to the facade. Code
+  patching an internal (vram_profile: `_selftest_run`, `_registered_case`) patches the submodule whose globals look
+  it up; patching the facade attribute changes nothing.
 - `api.run` blocks and makes the calling thread the GPU thread: never mix it with a GUI BackendWorker in one process.
   It runs a private copy (live output off; `parameters=` / `backend=` set on it, so model.json records them;
   `snapshots=False` writes `StudyType.final_state_settings` into the copy only). Selftest examples pass
@@ -9,7 +19,9 @@ Sub file of the root `structure_conventions.md` (read that first). Gotchas of ap
   case leaves unset. With out_dir only argument errors (an unreadable model file's OSError included) and
   KeyboardInterrupt escape (every other failure is status 'failed' with summary.json + log.txt); without, a failed
   build re-raises its exception (model errors: ModelError with `.issues`), a failed run raises RunError, and
-  'timeout' (max_wall_time, checked at study checkpoints only) returns partial results.
+  'timeout' (max_wall_time, checked at study checkpoints only) returns partial results. A summary digest (field,
+  result, sweep / sector result) that fails is an {'error'} entry plus one warning line, the status unchanged; a GPU
+  OOM there re-raises (a post-run failure), never an error entry.
 - A live Results holds its session (GPU memory) until `close()` / `with`. `r = run(...)` in a loop builds next to the
   old session: `run` warns (log + RuntimeWarning) while earlier Results are live, and a close skips its leak check
   while a later-built Results is live.
@@ -20,5 +32,5 @@ Sub file of the root `structure_conventions.md` (read that first). Gotchas of ap
   a failing curve is a NaN record with a 'note', never a run failure.
 - Every figure of a run comes from ONE `Results._figure_jobs` (run figures=True and CLI `show <run dir> --figures`):
   a new figure kind goes there.
-- A new argument in `api.py` / `__main__.py` is added to `model/describe.py` by hand (`api_reference_current` only
+- A new argument in `api/` / `__main__.py` is added to `model/describe.py` by hand (`api_reference_current` only
   compares the .md with describe's text), then `describe --update-reference`.

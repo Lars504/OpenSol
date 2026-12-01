@@ -14,7 +14,7 @@ from ...core.monitors import FieldProbe
 from ...solvers.explicit_kernels import SPECTRUM_PRECISIONS
 from ..em.monitors import (_IMAG_BLOCK_KERNELS, _IMAG_KERNELS, _IMAG_LINE_KERNELS, _REAL_BLOCK_KERNELS, _REAL_KERNELS,
                            _REAL_LINE_KERNELS, _centre_pairs, _check_frequencies, _dft_phase, _field_sets)
-from ..em.results import _per_cw, _shared_waveform_spectrum
+from ..em.results import _per_cw, shared_waveform_spectrum
 from .boundaries3d import AXES
 
 DFT_PLANE_QUANTITY = 'abs(E_x)^2 + abs(E_y)^2 + abs(E_z)^2'
@@ -397,7 +397,7 @@ def flux_result(monitor, physics) -> dict:
     factor = mirror_factor(monitor, physics)
     result = {'kind': 'flux_spectrum', 'frequency': frequency, 'wavelength': C0 / frequency,
               'power': factor * monitor.flux(), 'unit': 'a.u.', 'mirror_factor': factor}
-    shared = _shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
+    shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
     if shared is not None:
         result['power_per_cw'] = _per_cw(result['power'], *shared, factor=2.0)
     return result
@@ -416,7 +416,7 @@ def dft_plane_result(monitor, domain, freq_index=None, physics=None) -> dict:
                          float(y_edges[ys.stop])),
               'shape': tuple(int(count) for count in monitor.shape), 'quantity': DFT_PLANE_QUANTITY,
               'z': float(z_centers[monitor.k_grid])}
-    shared = _shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
+    shared = shared_waveform_spectrum(physics, frequency, monitor.sample_interval)
     if shared is not None:
         result['intensity_per_cw_factor'] = _per_cw(np.ones_like(frequency), *shared)
     if freq_index is not None:

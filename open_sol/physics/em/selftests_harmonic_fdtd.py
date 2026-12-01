@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, normalized_result, vertical_line
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                            PhysicsSpec, StudySpec)
@@ -88,8 +88,8 @@ def _harmonic_spec(run):
         physics=[PhysicsSpec(_PHYSICS_NAME, physics_type, settings={'bc_y_lo': 'periodic', 'bc_y_hi': 'periodic'},
                              features=[FeatureSpec('source', 'line_source', ['source_line'], source_values)])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='frequency_domain', settings={'wavelengths': [_WAVELENGTH],
-                                                            'auto_shutoff': _AUTO_SHUTOFF}))
+        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelengths': [_WAVELENGTH],
+                                                               'auto_shutoff': _AUTO_SHUTOFF}))
 
 
 def _harmonic_specs():
@@ -114,8 +114,8 @@ def cylinder_harmonic_fdtd_spec():
                         {'waveform': 'gaussian', 'wavelength': _WAVELENGTH, 'bandwidth': _BANDWIDTH,
                          'amplitude': _AMPLITUDE})])],
         mesh=MeshSpec(mode='uniform', dx=_TEMPLATE_CELL),
-        study=StudySpec(type='frequency_domain', settings={'wavelength_start': 0.85e-6, 'wavelength_stop': 1.2e-6,
-                                                            'n_wavelengths': 8}))
+        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={'wavelength_start': 0.85e-6, 'wavelength_stop': 1.2e-6,
+                                                               'n_wavelengths': 8}))
 
 
 def _complex_ez(results, run):
@@ -163,7 +163,7 @@ def _slab_spec(run):
                                                    {'waveform': 'gaussian', 'wavelength': _WAVELENGTH,
                                                     'bandwidth': _SLAB_BANDWIDTH, 'amplitude': _AMPLITUDE})])],
         mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
-        study=StudySpec(type='frequency_domain',
+        study=StudySpec(type=FREQUENCY_DOMAIN_STUDY,
                         settings={'wavelengths': list(_SLAB_WAVELENGTHS), 'auto_shutoff': _AUTO_SHUTOFF},
                         stored_fields=[f'{_PHYSICS_NAME}.{name}' for name in _READ_FIELDS.values()]))
 

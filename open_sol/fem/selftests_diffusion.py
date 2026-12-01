@@ -3,7 +3,7 @@ identities on the curved disc mesh (selftests_mesher.disc_mesh), error = number 
 import numpy as np
 
 from ..model.schema import SelfTestCase
-from ..model.selftest_helpers import SubChecks, checks_result
+from ..model.selftest_helpers import SubChecks, checks_result, max_relative_error
 from .selftests_elements import _PATCH_H
 from .selftests_mesher import disc_mesh
 
@@ -31,7 +31,7 @@ def _tensor(mesh):
 def _nodal_error(system, exact):
     points = system.full.dof_points()
     expected = exact(points[:, 0], points[:, 1])
-    return float(np.abs(system.values - expected).max() / np.abs(expected).max())
+    return max_relative_error(system.values, expected)
 
 
 def _check_diffusion(results_by_name):

@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from ...core.constants import TRIANGLE_MESH
 from ...model.schema import SelfTestCase
 from ...model.spec import DomainSpec, FeatureSpec, MeshSpec
 from .selftests_harmonic import (_AIR_DENSITY, _AIR_SPEED, _DUCT_ELEMENT, _DUCT_LENGTH, _DUCT_PRESSURE, _DUCT_PROBE_X,
@@ -34,7 +35,7 @@ def _sweep_spec(drive, method):
              'snapshots': 'none', 'sweep_method': method}
     if method == 'adaptive':
         study['rom_tolerance'] = _SWEEP_ROM_TOLERANCE
-    mesh = MeshSpec(name='fluid', kind='triangles', mode='uniform', dx=_DUCT_ELEMENT)
+    mesh = MeshSpec(name='fluid', kind=TRIANGLE_MESH, mode='uniform', dx=_DUCT_ELEMENT)
     return _model(f'Self-test: plane-wave duct, {drive} drive, {method} frequency sweep',
                   DomainSpec(size_x=_DUCT_LENGTH, size_y=_DUCT_WIDTH), geometry, features + probes, mesh,
                   {'discretization': 'quadratic'}, study)

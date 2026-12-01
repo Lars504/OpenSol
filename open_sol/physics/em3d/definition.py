@@ -1,9 +1,10 @@
 """Model definition of the 3D FDTD physics type 'em_fdtd_3d' (B2): settings, material vocabulary, features (dipole,
 probe, resonance finder, flux plane / box, DFT layer, PEC), build / result / validation callbacks and the memory
 estimate (E8)."""
+import math
 from dataclasses import replace
 
-from ...core.constants import FACE_LABELS, FACES_3D
+from ...core.constants import FACE_LABELS, FACES_3D, TENSOR_MESH
 from ...core.domain import containing_cell
 from ...core.memory_estimate import COMPLEX64_BYTES, FLOAT32_BYTES, BOOL_BYTES, MemoryEstimate
 from ...core.kernels import numba_available
@@ -16,8 +17,8 @@ from ...model.definition_resonance import resonance_monitor_feature
 from ...model.expressions import ExpressionError, referenced_names
 from ...model.geometry import expand_entities
 from ...core.renderer import FieldInfo
-from ...model.schema import (FREQUENCY_DOMAIN_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
-                             array_owner, feature_path)
+from ...model.schema import (FREQUENCY_DOMAIN_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue,
+                             Param, PhysicsType, array_owner, feature_path)
 from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _monitor_wavelengths,
                                     _q_accum_referenced, background_permittivity, boundary_settings_params,
                                     em_material_params, make_pole,
@@ -279,7 +280,7 @@ def write_dispersive_regions_3d(ctx, physics):
     for region in ctx.material_regions:
         if not region.dispersion:
             continue
-        window, mask = (ctx.region_window_mask(region) if ctx.domain.grid_kind == 'tensor'
+        window, mask = (ctx.region_window_mask(region) if ctx.domain.grid_kind == TENSOR_MESH
                         else ((slice(0, materials.shape[0]),), region.mask))
         if not bool(mask.any()):
             continue
@@ -381,7 +382,7 @@ def _apply_pec(ctx, solver, feature_spec, values, selection):
         raise ValueError(f"pec_domain '{feature_spec.name}' selects 'all': select the conductor objects")
     locator = getattr(solver, 'conformal_locator', None)   # solver_defaults.conformal_boundaries (Dey-Mittra faces)
     for name in selection.objects:
-        window, mask = (ctx.object_box_mask(name) if ctx.domain.grid_kind == 'tensor'
+        window, mask = (ctx.object_box_mask(name) if ctx.domain.grid_kind == TENSOR_MESH
                         else ctx.object_window_mask(name))   # tetrahedra: (all elements,), element mask
         if locator is None:
             solver.add_pec(window, mask.copy())
@@ -777,7 +778,7 @@ def _memory_estimate(settings_values, mesh, context):
                                 (2 if transfers else 1) * FLOAT32_BYTES * n_cells))
     n_wavelengths = _harmonic_wavelength_count(context)
     if n_wavelengths:
-        window = plane_cells(mesh, 2, window=True) * (shape[2] - mesh.npml_sides.get('z_lo', 0) - mesh.npml_sides.get('z_hi', 0))
+        window = math.prod(mesh.window_axis_cells)
         run_items.append((f'harmonic accumulators (3 x {n_wavelengths} wavelengths x complex64)',
                           3 * n_wavelengths * COMPLEX64_BYTES * window))
     index_bytes_per_cell = (_INDEX_VARYING_BYTES_PER_CELL if _materials_vary(context, n_cells)
@@ -855,8 +856,8 @@ EM_FDTD_3D = PhysicsType(
                   _Q_ACCUM_INFO),
     output_fields=tuple(EMRenderer3D.field_infos.values()),
     source_slots=source_slot_docs(_SLOT_ARRAYS),
-    supported_studies=('time_dependent', FREQUENCY_DOMAIN_STUDY),
-    default_study={'type': 'time_dependent', 'settings': {'duration': 50e-15}},
+    supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY),
+    default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 50e-15}},
     uses_dispersion=True,
     create=_create,
     domain_requirements=_domain_requirements,
@@ -885,12 +886,21 @@ def _selftest_cases():
     from .selftests_cylindrical3d import CYLINDRICAL_3D_CASES
     from .selftests_fdfd3d import FDFD_3D_CASES
     from .selftests_fem3d import FEM_3D_CASES
+    from .selftests_fem_driven3d import FEM_DRIVEN_3D_CASES
+    from .selftests_curved_fem3d import CURVED_FEM_3D_CASES
+    from .selftests_fem_far_field3d import FEM_FAR_FIELD_3D_CASES
+    from .selftests_fem_krylov3d import FEM_KRYLOV_3D_CASES
+    from .selftests_fem_ports3d import FEM_PORT_3D_CASES
+    from .selftests_fem_surface3d import FEM_SURFACE_3D_CASES
     from .selftests_materials import MATERIAL_CASES
     from .selftests_mirror3d import MIRROR_3D_CASES
     from .selftests_resonance3d import RESONANCE_3D_CASES
+    from .selftests_sheets3d import SHEETS_3D_CASES
     from .selftests_sources3d import SOURCE_CASES
     return (*SELFTEST_CASES, *MATERIAL_CASES, *SOURCE_CASES, *RESONANCE_3D_CASES, *MIRROR_3D_CASES, *BLOCH_3D_CASES,
-            *EM3D_BACKEND_SELFTEST_CASES, *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES)
+            *EM3D_BACKEND_SELFTEST_CASES, *CONFORMAL_3D_CASES, *CYLINDRICAL_3D_CASES, *FDFD_3D_CASES, *FEM_3D_CASES,
+            *FEM_DRIVEN_3D_CASES, *FEM_PORT_3D_CASES, *SHEETS_3D_CASES, *FEM_SURFACE_3D_CASES, *FEM_FAR_FIELD_3D_CASES,
+            *CURVED_FEM_3D_CASES, *FEM_KRYLOV_3D_CASES)
 
 
 def register(registry):

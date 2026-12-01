@@ -3,7 +3,7 @@ confined column along z with z-dependent feature expressions; heat -> free and c
 rigid-mode rank check) and the 'heated_chip_stress_3d' template; definition3d registers them."""
 import numpy as np
 
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import (EXACT_CG_NAME, EXACT_CG_TOLERANCE, cell_edges, max_relative_error,
                                        solver_role, with_exact_cg, worst_error)
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
@@ -36,7 +36,7 @@ def _solid_spec(title, size, materials, features, geometry=(), mesh=None):
         materials=list(materials),
         physics=[PhysicsSpec(_SOLID, SOLID_3D_TYPE_NAME, features=list(features))],
         mesh=mesh or MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 # ---- checks' readers (CPU, on Results-like objects) ----
@@ -401,7 +401,7 @@ def _thermal_specs():
                          FeatureSpec(name, 'roller', list(_THERMAL_FACES[name])) for name in supports])],
             couplings=[CouplingSpec('expansion', THERMAL_STRAIN_COUPLING, _HEAT, _SOLID)],
             mesh=MeshSpec(mode='uniform', dx=_CELL),
-            study=StudySpec(type='stationary')))
+            study=StudySpec(type=STATIONARY_STUDY)))
     return specs
 
 
@@ -545,7 +545,7 @@ def heated_chip_stress_3d_spec():
                  PhysicsSpec(_SOLID, SOLID_3D_TYPE_NAME, features=[FeatureSpec('base', 'fixed', ['z_lo'])])],
         couplings=[CouplingSpec('thermal_strain', THERMAL_STRAIN_COUPLING, _HEAT, _SOLID)],
         mesh=MeshSpec(mode='uniform', dx=_CHIP_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T_max', 'T', [], 'max'),
                         DerivedValueSpec('von_mises_max', f'{_SOLID}_von_mises', [], 'max'),
                         DerivedValueSpec('u_z_max', f'{_SOLID}_u_z', [], 'max')])

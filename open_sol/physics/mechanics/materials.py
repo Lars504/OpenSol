@@ -1,7 +1,7 @@
 """Material vocabulary of the solid (2D plane strain and 3D): Young's modulus, Poisson ratio, the anisotropic c_ij
 (2D ten, 3D 21), the piezoelectric e and clamped permittivity (2D in-plane, 3D full), the thermal expansion arrays (the alpha_xx / alpha_yy arrays are shared with heat, whose thermo-optic coupling reads them too), the relaxed shear / bulk moduli and the frequency-dependent (viscoelastic) arrays of the FEM solids. Imports only solvers.pcg (numpy, no cupy)."""
 # Solve dtype name (estimators, script constructors) -> solvers.pcg.PCGSolver precision name.
-from ...solvers.pcg import DTYPE_PRECISIONS as SOLVER_PRECISIONS
+from ...solvers.pcg import DTYPE_PRECISIONS as SOLVER_PRECISIONS   # noqa: F401 (re-exported)
 
 # youngs_modulus = 0 by default: a cell without stiffness is void (air, cladding left out of the solid).
 MECHANICAL_SCHEMA = {

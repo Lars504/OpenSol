@@ -2,7 +2,7 @@
 coordinate rules per axis (physical origin at the window's lower corner, float64 read-only widths / edges / centres)."""
 import numpy as np
 
-from .constants import FACES_3D
+from .constants import FACES_3D, TENSOR_MESH
 from .domain import TensorDomainBase
 from .grid3d import Grid3D
 from .material_grid import MaterialGrid
@@ -17,7 +17,7 @@ class Domain3D(TensorDomainBase):
 
     dimensions = 3
     _AXES = ('x', 'y', 'z')
-    grid_kind = 'tensor'   # as core.domain.Domain
+    grid_kind = TENSOR_MESH   # as core.domain.Domain
     mesh_name = ''         # S7.2: the model mesh it was built from (model.builder sets it)
 
     def __init__(self, grid: Grid3D, materials: MaterialGrid, boundary_config=None, *, npml_sides: dict,

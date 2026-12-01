@@ -9,7 +9,7 @@ import math
 import os
 import platform
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 PROFILE_DIR_VARIABLE = 'OPEN_SOL_PROFILE_DIR'   # overrides the folder (default <repository>/time_profiles)
 PROFILE_FOLDER = 'time_profiles'                # next to the open_sol package (git-ignored: machine-specific)
@@ -22,6 +22,14 @@ BLOCK_INVERSE_SIZES = (32, 64, 128)
 MATRIX_INVERSE_SIZES = (128, 256, 512)
 CUDSS_AXES = (64, 128, 256, 512)   # cells per axis of the 2D 5-point cuDSS benchmarks (quick: the first three; larger
                                    # sizes extrapolate along the 256 -> 512 slope, at least linear)
+# host direct curves (SuperLU, PARDISO): host work, the same under either backend, so measured by the cpu profile only;
+# the gpu profile takes them from the stored cpu file when loaded (with_host_curves)
+HOST_DIRECT_CURVE_PREFIXES = ('host_lu_', 'host_solve_', 'pardiso_')
+# (dimensions, cells per axis, dtype, curve suffix) of the host PARDISO curves (pydiso installed; quick: all but the
+# last size): the SuperLU grids, complex 2D up to 512^2 (the 'auto' PARDISO threshold, 1e5 unknowns, is above 256^2)
+# and 3D up to 40^3
+PARDISO_GRIDS = ((2, (64, 128, 256, 512), 'float64', ''), (2, (64, 128, 256, 512), 'complex128', '_complex'),
+                 (3, (10, 15, 22, 30, 40), 'float64', ''))
 
 
 @dataclass(frozen=True)
@@ -94,8 +102,10 @@ def profile_path(backend) -> str:
 
 
 # the code the curves time beside this module: the cuDSS curves run solvers.sparse_direct / cudss_factor, so a change
-# there (host / device routes, refresh kernels, probes) outdates them too (any edit of those files does)
-_TIMED_SOURCES = (os.path.join('..', 'solvers', 'sparse_direct.py'), os.path.join('..', 'solvers', 'cudss_factor.py'))
+# there (host / device routes, refresh kernels, probes) outdates them too (any edit of those files does); the rules
+# that are no benchmark (size, memory, fill, time: solvers.direct_estimates; solvers.diffusion_direct) live elsewhere
+_TIMED_SOURCES = (os.path.join('..', 'solvers', 'sparse_direct.py'), os.path.join('..', 'solvers', 'cudss_factor.py'),
+                  os.path.join('..', 'solvers', 'host_direct.py'))   # host_direct: the pardiso_* curves
 
 
 _CODE_HASHES = {}        # {((path, mtime_ns, size) of every hashed source): hash}: one stat per call, not a re-read
@@ -142,8 +152,19 @@ def library_versions(backend) -> dict:
             versions[name] = None
     if backend == 'gpu':
         versions['cudss'] = _cudss_wheel_version()
+    else:
+        versions['pydiso'] = _distribution_version('pydiso')   # the pardiso_* curves (None: SuperLU pricing)
     _LIBRARY_VERSIONS[backend] = dict(versions)
     return versions
+
+
+def _distribution_version(name):
+    """Version of an installed distribution (package metadata only, nothing imported), None without it."""
+    from importlib import metadata
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
 
 
 def _cudss_wheel_version():
@@ -178,9 +199,30 @@ def load_profile(backend):
             changed = ', '.join(f'{name} {stored.get(name)} -> {installed.get(name)}'
                                 for name in sorted(set(stored) | set(installed)) if stored.get(name) != installed.get(name))
             return None, f'the {backend} machine profile is out of date (measured with other library versions: {changed})'
-        return profile_from_dict(data), ''
+        return with_host_curves(profile_from_dict(data)), ''
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return None, f'the machine profile {path} is unreadable ({exc})'
+
+
+def with_host_curves(profile):
+    """A gpu profile with the host direct curves (HOST_DIRECT_CURVE_PREFIXES) of the stored cpu profile file added
+    (measured there only; read whatever its code / versions, the cpu profile's own check judges them); a cpu profile,
+    None, or no readable cpu file: unchanged (host SuperLU / PARDISO items then not estimated)."""
+    if profile is None or profile.backend != 'gpu':
+        return profile
+    path = profile_path('cpu')
+    try:
+        key = _file_key(path)
+        kept_key, data = _PROFILE_DATA.get(path, (None, None))
+        if kept_key != key:
+            with open(path, encoding='utf-8') as handle:
+                data = json.load(handle)
+            _PROFILE_DATA[path] = (key, data)
+        host = {name: tuple(tuple(point) for point in points) for name, points in (data.get('curves') or {}).items()
+                if name.startswith(HOST_DIRECT_CURVE_PREFIXES)}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return profile
+    return replace(profile, curves={**profile.curves, **host}) if host else profile
 
 
 def profile_from_dict(data) -> MachineProfile:
@@ -321,7 +363,8 @@ def _laplacian(n_per_axis, dimensions, dtype):
 
 
 def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfile:
-    """Measure the profile of the backend ('cpu' / 'gpu'; ~30 s, + ~10 s of cuDSS curves with nvmath; quick ~5 s) and
+    """Measure the profile of the backend ('cpu' / 'gpu'; ~30 s, + ~10 s of cuDSS curves with nvmath, + ~10 s of PARDISO
+    curves with pydiso; quick ~5 s; the host SuperLU / PARDISO curves on the cpu only: with_host_curves) and
     save it (save False: a self-test keeps the stored one); progress(text) per finished task with its wall seconds and
     those of the stored profile, then the totals."""
     import numpy as np
@@ -365,7 +408,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
         points = []
         for elements in _sizes(1e3, largest):
             arrays = [xp.full(elements, 1.0 + index, dtype=np.float32) for index in range(5)]
-            points.append((5.0 * 4 * elements, _best_seconds(lambda: kernel(*arrays), synchronize)))
+            points.append((5.0 * 4 * elements, _best_seconds(lambda: kernel(*arrays), synchronize)))   # noqa: F821 (called before the del)
             del arrays
         return tuple(points)
 
@@ -387,7 +430,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
                 a, b = xp.full(elements, 0.25, dtype=dtype), xp.full(elements, 0.25, dtype=dtype)
                 out = xp.empty(elements, dtype=dtype)
                 points.append((4.0 * ARITHMETIC_STEPS * elements,
-                               _best_seconds(lambda: arithmetic(a, b, out), synchronize)))
+                               _best_seconds(lambda: arithmetic(a, b, out), synchronize)))   # noqa: F821 (called before the del)
                 del a, b, out
             curves[f'arith_float{bits}'] = tuple(points)
 
@@ -401,7 +444,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
     points = []
     for elements in _sizes(1e3, largest):
         a, b = xp.ones(elements, dtype=np.float64), xp.ones(elements, dtype=np.float64)
-        points.append((2.0 * 8 * elements, _best_seconds(lambda: dot(a, b), synchronize)))
+        points.append((2.0 * 8 * elements, _best_seconds(lambda: dot(a, b), synchronize)))   # noqa: F821 (called before the del)
         del a, b
     curves['dot'] = tuple(points)
 
@@ -416,7 +459,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
         rows, nnz = host.shape[0], host.nnz
         # gpu: the solvers' own CSR RawKernel (pcg / multigrid products), not cupyx's per-call descriptor setup
         product = _device_csr_product(matrix) if backend == 'gpu' else matrix.dot
-        points.append((nnz * 12.0 + rows * 20.0, _best_seconds(lambda: product(vector), synchronize)))
+        points.append((nnz * 12.0 + rows * 20.0, _best_seconds(lambda: product(vector), synchronize)))   # noqa: F821 (called before the del)
         del matrix, vector, host, product
     curves['spmv'] = tuple(points)
 
@@ -436,7 +479,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
         points = []
         for batch in (1, 8, 64, 512) if not quick else (1, 16, 128):
             blocks = module.ones((batch, 64, 64), dtype=np.float64)
-            points.append((2.0 * batch * 64 ** 3, _best_seconds(lambda: module.matmul(blocks, blocks), sync)))
+            points.append((2.0 * batch * 64 ** 3, _best_seconds(lambda: module.matmul(blocks, blocks), sync)))   # noqa: F821 (called before the del)
             del blocks
         return tuple(points)
 
@@ -447,7 +490,7 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
     points = []
     for batch in (1, 8, 64, 512) if not quick else (1, 16, 128):
         blocks = xp.ones((batch, 64, 64), dtype=np.complex64)
-        points.append((8.0 * batch * 64 ** 3, _best_seconds(lambda: xp.matmul(blocks, blocks), synchronize)))
+        points.append((8.0 * batch * 64 ** 3, _best_seconds(lambda: xp.matmul(blocks, blocks), synchronize)))   # noqa: F821 (called before the del)
         del blocks
     curves['gemm_single'] = tuple(points)
 
@@ -461,13 +504,13 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
             points = []
             for batch in (1, 8, 64) if not quick else (1, 16):
                 blocks = dominant_blocks((batch, block, block), dtype)
-                points.append((float(batch), _best_seconds(lambda: xp.linalg.inv(blocks), synchronize)))
+                points.append((float(batch), _best_seconds(lambda: xp.linalg.inv(blocks), synchronize)))   # noqa: F821 (called before the del)
                 del blocks
             curves[f'block_inverse{suffix}_{block}'] = tuple(points)
         points = []
         for block in MATRIX_INVERSE_SIZES[:2] if quick else MATRIX_INVERSE_SIZES:   # one matrix per call, per block size
             matrix = dominant_blocks((block, block), dtype)
-            points.append((float(block), _best_seconds(lambda: xp.linalg.inv(matrix), synchronize)))
+            points.append((float(block), _best_seconds(lambda: xp.linalg.inv(matrix), synchronize)))   # noqa: F821 (called before the del)
             del matrix
         curves[f'matrix_inverse{suffix}'] = tuple(points)
 
@@ -475,31 +518,13 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
     points = []
     for elements in _sizes(1e3, int(2e7 * scale)):
         source, target = np.ones(elements), np.empty(elements)
-        points.append((16.0 * elements, _best_seconds(lambda: np.copyto(target, source), lambda: None)))
+        points.append((16.0 * elements, _best_seconds(lambda: np.copyto(target, source), lambda: None)))   # noqa: F821 (called before the del)
         del source, target
     curves['host_stream'] = tuple(points)
 
-    from ..solvers.sparse_direct import _host_superlu   # the FDFD / diffusion SuperLU options
-    for dimensions, axes, dtype, suffix in ((2, (64, 128, 256, 512), np.float64, ''),
-                                            (2, (64, 128, 256), np.complex128, '_complex'),
-                                            (3, (10, 15, 22, 30), np.float64, '')):
-        report(f'host SuperLU {dimensions}D{suffix.replace("_", " ")}')
-        lu_points, solve_points = [], []
-        for n_per_axis in axes[:-1] if quick else axes:
-            csc = _laplacian(n_per_axis, dimensions, dtype).tocsc()
-            unknowns = csc.shape[0]
-            kept = {}
-
-            def factorize():
-                kept['factor'] = _host_superlu(csc)
-            # a warm-up call (first-call imports / allocations), then the best of 2
-            lu_points.append((float(unknowns), _best_seconds(factorize, lambda: None, repeats=2, minimum_seconds=0.0)))
-            factor = kept['factor']
-            rhs = np.ones(unknowns, dtype=dtype)
-            solve_points.append((float(unknowns), _best_seconds(lambda: factor.solve(rhs), lambda: None, repeats=3)))
-            del factor, csc
-        curves[f'host_lu_{dimensions}d{suffix}'] = tuple(lu_points)
-        curves[f'host_solve_{dimensions}d{suffix}'] = tuple(solve_points)
+    if backend == 'cpu':   # host direct curves: the gpu profile borrows them (with_host_curves)
+        curves.update(_superlu_curves(quick, report))
+        curves.update(_pardiso_curves(quick, report))
 
     if backend == 'gpu' and importlib.util.find_spec('nvmath') is not None:   # = cudss_factor.cudss_available()
         curves.update(_cudss_curves(quick, report))
@@ -513,6 +538,83 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
     if save:
         save_profile(profile)
     return profile
+
+
+def _superlu_curves(quick, report) -> dict:
+    """Host SuperLU curves (`sparse_direct._host_superlu`, the FDFD / diffusion options; solves by `superlu_solve`, its
+    BLAS rule) on the shifted Laplacians: 'host_lu_<d>d[_complex]' and 'host_solve_...'."""
+    import numpy as np
+    from ..solvers.sparse_direct import _host_superlu, superlu_solve
+    curves = {}
+    for dimensions, axes, dtype, suffix in ((2, (64, 128, 256, 512), np.float64, ''),
+                                            (2, (64, 128, 256), np.complex128, '_complex'),
+                                            (3, (10, 15, 22, 30), np.float64, '')):
+        report(f'host SuperLU {dimensions}D{suffix.replace("_", " ")}')
+        lu_points, solve_points = [], []
+        for n_per_axis in axes[:-1] if quick else axes:
+            csc = _laplacian(n_per_axis, dimensions, dtype).tocsc()
+            unknowns = csc.shape[0]
+            kept = {}
+
+            def factorize():
+                kept['factor'] = _host_superlu(csc)   # noqa: F821 (called before the del)
+            # a warm-up call (first-call imports / allocations), then the best of 2
+            lu_points.append((float(unknowns), _best_seconds(factorize, lambda: None, repeats=2, minimum_seconds=0.0)))
+            factor = kept['factor']
+            rhs = np.ones(unknowns, dtype=dtype)
+            solve_points.append((float(unknowns), _best_seconds(lambda: superlu_solve(factor, rhs), lambda: None,   # noqa: F821 (called before the del)
+                                                                repeats=3)))
+            del factor, csc
+        curves[f'host_lu_{dimensions}d{suffix}'] = tuple(lu_points)
+        curves[f'host_solve_{dimensions}d{suffix}'] = tuple(solve_points)
+    return curves
+
+
+def _pardiso_curves(quick, report) -> dict:
+    """MKL PARDISO curves on the shifted Laplacians, called as the engines do (host_direct_factorization symmetric: its
+    thread cap, probe and thread rule included): 'pardiso_analysis_<d>d[_complex]' (a new factor: analysis, factor,
+    probe), 'pardiso_refactor_...' (new values on the kept analysis: a sweep's), 'pardiso_solve_...'; {} without pydiso
+    or on failure (pricing then keeps the SuperLU curves)."""
+    import numpy as np
+    from ..solvers.host_direct import host_direct_available, host_direct_factorization
+    if not host_direct_available('pardiso'):
+        return {}
+    curves = {}
+    try:
+        for dimensions, axes, dtype, suffix in PARDISO_GRIDS:
+            report(f'host PARDISO {dimensions}D{suffix.replace("_", " ")}')
+            real = np.dtype(dtype).kind != 'c'
+            analysis_points, refactor_points, solve_points = [], [], []
+            for n_per_axis in axes[:-1] if quick else axes:
+                csr = _laplacian(n_per_axis, dimensions, dtype)
+                csr.sum_duplicates()
+                shifted = csr * 1.001   # same pattern, new values
+                unknowns = float(csr.shape[0])
+                kept = {'factor': None, 'turn': 0}
+
+                def analyse():
+                    if kept['factor'] is not None:
+                        kept['factor'].release()
+                    kept['factor'] = host_direct_factorization(csr, 'pardiso', real=real, symmetric=True)   # noqa: F821 (called before the del)
+                analysis_points.append((unknowns, _best_seconds(analyse, lambda: None, repeats=3, minimum_seconds=0.05)))
+
+                def refactor():   # the warm-up call re-analyses once (thread rule), the timed ones reuse the analysis
+                    kept['turn'] += 1
+                    kept['factor'] = host_direct_factorization(shifted if kept['turn'] % 2 else csr, 'pardiso',   # noqa: F821
+                                                               previous=kept['factor'], real=real, symmetric=True)
+                refactor_points.append((unknowns, _best_seconds(refactor, lambda: None, repeats=3,
+                                                                minimum_seconds=0.05)))
+                factor = kept['factor']
+                rhs = np.ones(csr.shape[0], dtype=dtype)
+                solve_points.append((unknowns, _best_seconds(lambda: factor.solve_host(rhs), lambda: None, repeats=3)))   # noqa: F821 (called before the del)
+                factor.release()
+                del factor, csr, shifted, kept
+            curves[f'pardiso_analysis_{dimensions}d{suffix}'] = tuple(analysis_points)
+            curves[f'pardiso_refactor_{dimensions}d{suffix}'] = tuple(refactor_points)
+            curves[f'pardiso_solve_{dimensions}d{suffix}'] = tuple(solve_points)
+    except Exception:   # a failing library: no PARDISO curves (SuperLU pricing), as the cuDSS curves
+        return {}
+    return curves
 
 
 def _cudss_curves(quick, report) -> dict:
@@ -551,7 +653,7 @@ def _cudss_curves(quick, report) -> dict:
                 pencil = DevicePencil(host.indptr, host.indices, [host.data.real, identity], symmetric=True)
 
                 def refactorize_device():
-                    kept['factor'] = pencil_solver.factorize_pencil(pencil, (1.0, 0.1j), previous=kept['factor'])
+                    kept['factor'] = pencil_solver.factorize_pencil(pencil, (1.0, 0.1j), previous=kept['factor'])   # noqa: F821 (called before the del)
                 device_points.append((unknowns, _best_seconds(refactorize_device, lambda: None, repeats=2,
                                                               minimum_seconds=0.0)))
                 del pencil

@@ -13,6 +13,7 @@ from ...core.constants import DTYPE, FACES_3D, MU0
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.fv_diffusion import host_copies, write_host_copies
 from ...core.monitors import FieldProbe
+from ...core.solver_base import quasi_static_step
 from ...fem.assembly3d import assemble_lagrange_gradient_load_3d, rule_values_3d
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
 from ...fem.dofs3d import nedelec_dofs_3d
@@ -25,7 +26,7 @@ from .fields import (MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETI
 from .materials import MAGNETIC_3D_SCHEMA, PERMEABILITY_3D_ARRAYS, REMANENCE_3D_ARRAYS, SATURATION_ARRAY
 from .mirror_totals import MirrorTotals, element_touched_faces
 from .renderer import MAGNETIC_3D_FIELD_INFOS
-from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, refuse_curve_conflicts,
+from .saturation import (ANDERSON_DEPTH, TENSOR_NONLINEAR_METHODS, bh_curve, nonlinear_set, run_saturation_loop,
                          saturation_permeability, tabulated_reluctivity)
 from .solver3d import REMEDY_TEXT_3D
 
@@ -87,6 +88,8 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         self._anchor_dof = None
         self._bh_curves = []            # (element mask, saturation.BHCurve), later wins
         self._nonlinear = None          # int64 saturating elements (J_s > 0 or a curve); None: no loop
+        self._nonlinear_mask = None     # their bool element mask (the set comparison of the next refresh)
+        self._compact_curves = []       # (bool mask over the saturating elements, BHCurve) per add_bh_curve
         self._saturation = None         # float64 J_s of the saturating elements
         self._log_permeability_state = None   # float64 ln mu_r per saturating element (warm start); None = mu_dc
         self._saturation_stale = True
@@ -132,21 +135,21 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Re-solve only when the operator or a drive changed (always at the first call; a saturation loop when an
         element saturates); probes sample after a re-solve and at every dt = inf call."""
-        t = 0.0 if t is None else float(t)
         system = self.system
-        re_solve = system.operator_dirty or self._source_dirty or system.n_solves == 0
-        if re_solve:
-            if self._saturation_stale:
-                self._refresh_saturation()
-            if self._nonlinear is not None:
-                self._solve_saturated()
-            else:
-                if system.operator_dirty:
-                    self._assemble()
-                self._solve_once()
-            self._source_dirty = False
-        if re_solve or dt is None or not math.isfinite(dt):
-            self._record_probes(t, replace_same_time=t > 0.0)
+        quasi_static_step(t, dt, system.operator_dirty or self._source_dirty or system.n_solves == 0, self._re_solve,
+                          self._record_probes)
+
+    def _re_solve(self):
+        """The saturation loop when an element saturates, else assembly (when dirty) and one direct solve."""
+        if self._saturation_stale:
+            self._refresh_saturation()
+        if self._nonlinear is not None:
+            self._solve_saturated()
+        else:
+            if self.system.operator_dirty:
+                self._assemble()
+            self._solve_once()
+        self._source_dirty = False
 
     def dt_limit(self) -> float:
         return math.inf
@@ -388,72 +391,67 @@ class MagneticFEMPhysics3D(MirrorTotals, FEMDiffusionPhysicsBase3D):
         return np.stack([np.zeros(count) if component is None else component for component in components], axis=1)
 
     def _refresh_saturation(self):
-        """The saturating window elements (J_s > 0 or a B-H curve; None: no loop) and their J_s; a J_s element with mu_dc
-        differing between axes, a curve element with J_s > 0 or a saturating element with a remanence raises; the
-        compact loop state is dropped when the saturating set changes or vanishes."""
+        """The saturating window elements (J_s > 0 or a B-H curve: saturation.nonlinear_set, which refuses curve / J_s
+        and remanence conflicts; None: no loop), their J_s and compact curve masks; a J_s element with mu_dc
+        differing between axes raises; the compact loop state is dropped when the saturating set changes or vanishes."""
         self._saturation_stale = False
-        previous_elements = self._nonlinear
+        previous = None if self._nonlinear is None else (self._nonlinear_mask, self._nonlinear)
         self._nonlinear = None
         self._saturation = None
         window = self.system.window_elements
         saturation = self._host_material(SATURATION_ARRAY)
-        saturating = np.zeros_like(window) if saturation is None else (saturation > 0.0) & window
-        if saturating.any():
+        saturating = None if saturation is None else (saturation > 0.0) & window
+        if saturating is not None and saturating.any():
             permeability = np.stack([np.asarray(to_host(getattr(self.domain.materials, name)), dtype=np.float64)
                                      for name in _PERMEABILITY_NAMES], axis=1)[saturating]
             if ((permeability[:, 1] != permeability[:, 0]) | (permeability[:, 2] != permeability[:, 0])).any():
                 raise ValueError(f"{self.type_label} '{self.name}': an element with saturation_polarization > 0 has "
                                  'different mu_dc_xx / mu_dc_yy / mu_dc_zz (the saturating curve is isotropic: give '
                                  'one mu_dc)')
-        tabulated = np.zeros_like(window)
-        for element_mask, _ in self._bh_curves:
-            tabulated |= element_mask
-        refuse_curve_conflicts(f"{self.type_label} '{self.name}'", 'element',
-                               curve_and_polarization=bool((tabulated & saturating).any()))
-        nonlinear = saturating | tabulated
-        if not nonlinear.any():
-            self._log_permeability_state = None   # back to the linear mu_dc (_assemble reads the state alone)
-            return
-        remanence = self._remanence()
-        refuse_curve_conflicts(f"{self.type_label} '{self.name}'", 'element', saturating_remanence=(
-            remanence is not None and bool((nonlinear & (remanence != 0.0).any(axis=1)).any())))
-        self._nonlinear = np.flatnonzero(nonlinear)
-        if previous_elements is None or not np.array_equal(self._nonlinear, previous_elements):
+        else:
+            saturating = None
+
+        def remanent():
+            remanence = self._remanence()
+            return None if remanence is None else (remanence != 0.0).any(axis=1)
+
+        mask, elements, reset, compact_masks = nonlinear_set(
+            np, saturating, [element_mask for element_mask, _ in self._bh_curves], remanent,
+            f"{self.type_label} '{self.name}'", 'element', previous)
+        if reset:
             self._log_permeability_state = None   # the compact state indexes the old set: restart at H = 0
-        self._saturation = (np.zeros(self._nonlinear.size) if saturation is None
-                            else np.where(saturating, saturation, 0.0)[self._nonlinear])
+        if mask is None:
+            return
+        self._nonlinear_mask, self._nonlinear = mask, elements
+        self._saturation = (np.zeros(elements.size) if saturating is None
+                            else np.where(saturating, saturation, 0.0)[elements])
+        self._compact_curves = [(compact, curve) for compact, (_, curve) in zip(compact_masks, self._bh_curves)]
         if MAGNETIC_3D_PERMEABILITY_NAME not in self._state:
             self._state[MAGNETIC_3D_PERMEABILITY_NAME] = self.xp.zeros(self.domain.mesh.n_elements, dtype=DTYPE)
 
     def _solve_saturated(self):
-        """Fixed point on ln mu_r of the saturating elements (core.damped_iteration): each iteration assembles with mu
-        = exp(state) there (the first one fully), refactors, solves and proposes ln of the curves' secant mu_r at the
-        element |H| = B_rms / (mu0 mu_r), H-based for both curves; scale 1. The first state is the H = 0 limit."""
-        first = [True]
+        """Fixed point on ln mu_r of the saturating elements (saturation.run_saturation_loop): each iteration
+        assembles with mu = exp(state) there (the first one fully), refactors, solves and proposes ln of the curves'
+        secant mu_r at the element |H| = B_rms / (mu0 mu_r), H-based for both curves. The first state is the H = 0
+        limit."""
         if self._log_permeability_state is None:
             self._read_permeability()
             self._log_permeability_state = self._saturated_log_permeability(np.zeros(self._nonlinear.size))
-        state = self._log_permeability_state
 
-        def propose(log_permeability):   # the state itself, read by _assemble through the attribute
-            self._assemble(full=first[0])
-            first[0] = False
+        def propose(log_permeability, full):   # the state itself, read by _assemble through the attribute
+            self._assemble(full=full)
             self.system.solve(None, extra_load=self._drive_load())   # fields and linkages once, after the loop
             field_strength = self._saturating_flux_rms() / (MU0 * np.exp(log_permeability))
             return self._saturated_log_permeability(field_strength)
 
-        if not self.picard.run(state, propose, 1.0):
-            self.runtime_warnings.append(self.picard.last_warning)
-        self._update_fields()   # of the last iterate's solve
+        run_saturation_loop(self, self._log_permeability_state, propose)   # double direct solves: no stall watch
 
     def _saturated_log_permeability(self, field_strength):
         """ln of the secant mu_r of the saturating elements at |H| = field_strength (J_s curve with mu_dc_xx, each B-H
         table on its elements)."""
-        elements = self._nonlinear
-        secant = saturation_permeability(field_strength, self._permeability[elements, 0], self._saturation, np)
-        for element_mask, curve in self._bh_curves:
-            secant = np.where(element_mask[elements],
-                              1.0 / (MU0 * tabulated_reluctivity(field_strength, curve, np)), secant)
+        secant = saturation_permeability(field_strength, self._permeability[self._nonlinear, 0], self._saturation, np)
+        for compact, curve in self._compact_curves:
+            secant = np.where(compact, 1.0 / (MU0 * tabulated_reluctivity(field_strength, curve, np)), secant)
         return np.log(secant)
 
     def _coil_field(self, coil_dofs, chunk):

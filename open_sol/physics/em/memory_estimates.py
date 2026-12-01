@@ -4,18 +4,20 @@ traces, harmonic FDTD accumulators, the FDFD system and the host (eigen) factori
 import math
 from functools import lru_cache
 
+from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
                                      FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_lu_bytes,
                                      phase_before_items, solver_job_items, window_cell_count)
 from ...model.definition_helpers import (eigen_factorization, eigen_subspace_size, host_direct_back_end,
-                                         linear_solver_cudss, resolved_back_end, resolved_stepper_precision)
+                                         linear_solver_cudss, resolved_back_end, resolved_stepper_precision,
+                                         spec_merged_materials)
 from ...model.definition_resonance import point_trace_items
-from ...model.schema import resolve_values, solver_backend
+from ...model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, resolve_values, solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
                                             arnoldi_basis_size, device_arnoldi_fits)
-from ...solvers.cudss_factor import (CUDSS_SOLVE_PHASE, FactorFill, factor_device_bytes, index_map_bytes,
-                                     operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
 from ...solvers.device_matrices import device_matrix_bytes
+from ...solvers.direct_estimates import (CUDSS_SOLVE_PHASE, FactorFill, factor_device_bytes, index_map_bytes,
+                                         operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
 from ...solvers.host_direct import (HOST_DIRECT_FACTORIZATIONS, factor_label, host_direct_precision, solver_host_bytes,
                                     superlu_bytes_scale)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS
@@ -71,6 +73,7 @@ REFACTOR_PHASE = 'cuDSS refactorisation'    # refactorize on the planned pattern
 # these as numba): fields, update coefficients and the Bloch imaginary set (its bulk is fields)
 FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_BLOCH_ITEM = 'fields', 'update coefficients', 'Bloch imaginary field set'
 FDTD_NUMBA_STREAMED_ITEMS = (FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_BLOCH_ITEM)
+_REDUCED_PHASE = 'reduced solve'          # one reduced try of a reduced wavelength sweep: A V, Q, R
 ADJOINT_PHASE = 'adjoint solve'             # one eps_sensitivity: transposed-solve temporaries and the gradients
 FOCUSED_BEAM_RHS_PHASE = 'focused beam right-hand side'   # one TFSF rhs of a focused beam (FocusedBeamPhasor)
 BRILLOUIN_SCAN_PHASE = 'Brillouin scan solve'   # one scan position of brillouin_scattering: moved-beam solve + fields
@@ -175,15 +178,7 @@ def real_cross_section_operator(settings_values, context):
         return False
     if context.material_sets('sigma_e') or context.material_sets('sigma_m'):
         return False
-    from ...materials import effective_material_data   # lazy: materials imports physics.em
-    for material in context.spec.materials:
-        try:
-            _, dispersion = effective_material_data(material.library, material.properties, material.dispersion)
-        except (ValueError, KeyError, TypeError):   # reported by validate
-            continue
-        if dispersion:
-            return False
-    return True
+    return not any(poles for _, _, poles in spec_merged_materials(context.spec))   # None: reported by validate
 
 
 def resonance_search_items(backend, unknowns, n_wanted, n_basis, own_cudss, filter_entries, scaled_block=None,
@@ -283,8 +278,8 @@ def _resonance_search(context, n_resonances, unknowns, own_cudss, filter_entries
 
 
 def cudss_factor_items(label, n_unknowns, entries, dimensions=2, mixed=False, general=False, value_bytes=16):
-    """(external items, external extra) of one cuDSS factor (cudss_factor.factor_device_bytes on the full pattern;
-    general: an LU, cudss_factor.CUDSS_LU_OVER_LDLT x the symmetric fit)."""
+    """(external items, external extra) of one cuDSS factor (direct_estimates.factor_device_bytes on the full pattern;
+    general: an LU, direct_estimates.CUDSS_LU_OVER_LDLT x the symmetric fit)."""
     permanent, extra = factor_device_bytes(n_unknowns, entries, value_bytes, dimensions, mixed, symmetric=not general)
     kind = 'LU' if general else 'LDL^T'
     precision = 'mixed' if mixed else 'double'
@@ -292,8 +287,8 @@ def cudss_factor_items(label, n_unknowns, entries, dimensions=2, mixed=False, ge
 
 
 def cudss_kept_bytes(n_unknowns, entries, mixed=False, symmetric=True, value_bytes=COMPLEX128_BYTES) -> int:
-    """Pool bytes one complex cuDSS plan keeps: its CSR copies (cudss_factor.operator_copy_bytes), rhs buffer and row
-    scale (solve_buffer_bytes)."""
+    """Pool bytes one complex cuDSS plan keeps: its CSR copies (direct_estimates.operator_copy_bytes), rhs buffer and
+    row scale (solve_buffer_bytes)."""
     return (operator_copy_bytes(n_unknowns, entries, value_bytes, symmetric, mixed)
             + solve_buffer_bytes(n_unknowns, value_bytes, mixed))
 
@@ -372,7 +367,7 @@ def later_factorisations(context) -> bool:
         return True
     if study.type == FREQUENCY_DOMAIN_STUDY:
         return _harmonic_wavelength_count(context) > 1
-    return study.type in ('optimization', 'time_dependent')
+    return study.type in (OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY)
 
 
 def _off_diagonal_items(context, n_cells, sparse_row):
@@ -631,7 +626,7 @@ def fdfd_memory_estimate(polarization):
     is external (an adjoint solve on a Bloch-phase LU refactorises it into the transpose's, one LU; with eps_xy a
     second LU is booked). Triangles: _fdfd_fem_memory_estimate."""
     def estimate(settings_values, mesh, context):
-        if getattr(mesh, 'kind', 'tensor') == 'triangles':
+        if mesh.kind == TRIANGLE_MESH:
             return _fdfd_fem_memory_estimate(settings_values, mesh, context)
         n_cells = int(mesh.n_cells)
         sparse_row = INT32_BYTES   # CSR indptr entry per row
@@ -766,10 +761,27 @@ def fdfd_memory_estimate(polarization):
         transient_items.append((ASSEMBLY_PHASE, 'Helmholtz assembly (term plan build sort / term buffer)'
                                 + (' before the solution and factor exist' if single_solve else ''),
                                 phase_before_items(assembly_bytes, later_bytes if single_solve else 0)))
+        reduced = _reduced_sweep_bytes(context, n_cells)
+        if reduced is not None:   # solvers.reduced_basis: kept columns, and per tried wavelength A V, Q, R, vectors
+            run_items.append(('reduced wavelength sweep basis (complex128 columns)', reduced['basis']))
+            transient_items.append((_REDUCED_PHASE, 'reduced solve temporaries (A V, Q: complex128)',
+                                    reduced['solve']))
         return MemoryEstimate.from_items(items, host_items=host_items, run_items=run_items,
                                          transient_items=transient_items, external_items=external_items,
                                          external_extra=external_extra)
     return estimate
+
+
+def _reduced_sweep_bytes(context, n_cells):
+    """solvers.reduced_basis.reduced_basis_bytes of a frequency_domain study with sweep_method 'reduced' (None
+    otherwise or when the study values do not resolve)."""
+    if context.spec.study.type != FREQUENCY_DOMAIN_STUDY:
+        return None
+    values = _study_values(context)
+    if values.get('sweep_method') != 'reduced':
+        return None
+    from ...solvers.reduced_basis import reduced_basis_bytes
+    return reduced_basis_bytes(n_cells, int(values.get('rom_max_basis') or 20))
 
 
 def fdfd_general_lu(settings_values, context, polarization) -> bool:
@@ -882,7 +894,7 @@ def modes_memory_estimate(settings_values, mesh, context):
     """PhysicsType.memory_estimate of em_modes (solvers/modes_2d, cross_section_modes): 9 float32 mode fields (the
     two of state() on the device, the rendered seven host); host SuperLU, operators, Arnoldi basis, modes; a line_block
     batch or a per-solve cuDSS LU (external) instead of SuperLU."""
-    if getattr(mesh, 'kind', 'tensor') == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _modes_fem_memory_estimate(settings_values, mesh, context)
     n_cells = int(mesh.n_cells)
     unknowns = 2 * n_cells   # mirrors halve it: an upper figure
@@ -1145,7 +1157,7 @@ def conical_memory_estimate(settings_values, mesh, context):
     """PhysicsType.memory_estimate of em_fdfd_conical (solvers/fdfd_conical, conical): 2 float32 state fields on the
     device (the 14 rendered-only ones and a solve's material reads on the host); host SuperLU of 3 unknowns per cell (or
     a cuDSS LDL^T: external), operators, materials, eigen Arnoldi work; a triangles mesh: _conical_fem_memory_estimate."""
-    if getattr(mesh, 'kind', 'tensor') == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _conical_fem_memory_estimate(settings_values, mesh, context)
     from .solvers.fdfd_conical import CONICAL_DEVICE_FIELDS, CONICAL_STATE_NAMES
     n_rendered = len(CONICAL_STATE_NAMES) - len(CONICAL_DEVICE_FIELDS)
@@ -1277,7 +1289,7 @@ def bor_memory_estimate(settings_values, mesh, context):
     device (the 13 rendered-only ones and a solve's material reads on the host); host SuperLU of 3 unknowns per cell
     (or a cuDSS LDL^T: external, or line_block factors), operators, vectors, eigen Arnoldi work, order-sum terms; a
     triangles mesh: _bor_fem_memory_estimate."""
-    if getattr(mesh, 'kind', 'tensor') == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _bor_fem_memory_estimate(settings_values, mesh, context)
     from .solvers.fdfd_bor import BOR_DEVICE_FIELDS, BOR_STATE_NAMES
     n_cells = int(mesh.n_cells)

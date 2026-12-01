@@ -4,7 +4,7 @@ a curved PEC disk (em_fdfd_hz and em_fdfd_ez); no physics imports."""
 import math
 
 from ...core.constants import C0
-from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import checks_result, probe_phasor
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec,
                            StudySpec)
@@ -129,7 +129,7 @@ def _pair_spec(polarization, conformal):
         physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_PAIR_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu', conformal_boundaries=conformal),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _pair_specs():

@@ -10,7 +10,7 @@ from ..core.monitors import PROBE_INITIAL_ROWS, PROBE_PARK_ROWS
 from ..core.resonance import (AMPLITUDE_FLOOR, BAND_KINDS, MATCH_TOLERANCE, MAX_SAMPLES, ResonanceMonitor,
                               analysis_host_bytes)
 from .definition_helpers import study_duration, validate_points_inside
-from .schema import FeatureType, Issue, Param, feature_path, resolve_values, solver_backend
+from .schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values, solver_backend
 
 FEATURE_NAME = 'resonance_monitor'
 MAX_POINTS = 16                # probe points of one resonance_monitor (one joint pole fit)
@@ -126,7 +126,7 @@ def _make_validate(probe_declaration):
             issues.append(Issue('warning', path, f"cw source(s) {', '.join(cw_names)} keep driving the field, so the "
                                                  f'fit finds an undamped line at their {band} and the ring-down is '
                                                  'not free; use pulsed sources'))
-        duration = study_duration(vctx) if vctx.study_type == 'time_dependent' else None
+        duration = study_duration(vctx) if vctx.study_type == TIME_DEPENDENT_STUDY else None
         if not isinstance(duration, (int, float)):
             return issues
         start = values['start_time'] if values['start_time'] is not None else max(pulse_ends, default=0.0)

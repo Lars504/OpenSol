@@ -8,7 +8,8 @@ import numpy as np
 
 from ...core.constants import EPS0
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
-from ...model.selftest_helpers import float32_value, lithium_niobate_entry, scaled_worst_result, skip_without_cudss
+from ...model.selftest_helpers import (float32_value, lithium_niobate_entry, max_relative_error, scaled_worst_result,
+                                       skip_without_cudss)
 from ...model.spec import FeatureSpec, MaterialSpec, StudySpec
 from .selftests import _lame
 from .selftests_fem3d import _MODES_CELL, _MODES_DENSITY, _MODES_ELASTIC, _MODES_SIZE, _continuum_modes, _solid_spec
@@ -205,7 +206,7 @@ def _check_cudss(_):
                                 if hasattr(factor, name)}}
         if hasattr(factor, 'release'):
             factor.release()
-    errors = {f'x at {factor:g} f_1': float(np.max(np.abs(gpu - cpu)) / np.max(np.abs(cpu)))
+    errors = {f'x at {factor:g} f_1': max_relative_error(gpu, cpu)
               for factor, cpu, gpu in zip(_CUDSS_FACTORS, solutions['scipy_splu'], solutions['cudss'])}
     tolerances = dict.fromkeys(errors, _CUDSS_TOLERANCE)
     errors['cuDSS plans'], tolerances['cuDSS plans'] = abs(runtimes['cudss'].n_cudss_plans - 1), 0.5

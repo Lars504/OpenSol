@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from ..core.constants import TETRAHEDRON_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
 from ..model.spec import DomainSpec, GeometrySpec, MeshFaceSizeSpec, MeshSpec, ModelSpec, RefinementSpec
@@ -33,7 +34,7 @@ def _spec(mesh_spec):
 
 
 def _graded_mesh_spec(**changes):
-    values = dict(name='tets', kind='tetrahedra', mode='nonuniform', dx=_H_MAX, mesher='builtin',
+    values = dict(name='tets', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_H_MAX, mesher='builtin',
                   refinements=[RefinementSpec('bar', _H_MAX, dx_y=_FINE, dx_z=_FINE)],
                   face_sizes=[MeshFaceSizeSpec('x_lo', _END), MeshFaceSizeSpec('x_hi', _END)])
     values.update(changes)
@@ -84,7 +85,7 @@ def _graded_checks(add, registry):
         {'largest_dihedral_deg': largest, 'largest_brick_aspect': aspect, 'radius_ratio_min': mesh.quality.smallest})
     add('no_sliver_count', mesh.quality.n_poor == 0,   # orthoschemes never count as slivers (no obtuse dihedral)
         {'n_poor': mesh.quality.n_poor, 'radius_ratio_min': mesh.quality.smallest})
-    uniform = estimate_mesh(_spec(MeshSpec(name='tets', kind='tetrahedra', mode='uniform', dx=_FINE)), {}, registry,
+    uniform = estimate_mesh(_spec(MeshSpec(name='tets', kind=TETRAHEDRON_MESH, mode='uniform', dx=_FINE)), {}, registry,
                             'tets')
     add('graded_fewer_elements', _GRADED_GAIN * estimate.n_elements < uniform.n_elements,
         {'graded': estimate.n_elements, 'uniform_fine': uniform.n_elements})

@@ -30,7 +30,7 @@ from .piezo import (DISPLACEMENT_COMPONENTS, ELECTRODE_CONNECTIONS, PIEZO_COMPON
                     coupled_mass, coupled_operator, interleaved_layout, node_potential_dofs)
 from .renderer import SolidRenderer
 from .solver_common import SolidMechanicsBase
-from .stiffness import (check_positive_definite, element_stiffness, elastic_stress, operator_coefficients,
+from .stiffness import (check_plane_stiffness, element_stiffness, elastic_stress, operator_coefficients,
                         plane_stress_strain, thermal_coefficients)
 from .system import (FACE_NODES, ElasticPattern, ElasticSystem, axisymmetric_mass_stencil, gauss_stiffness_stencil,
                      mass_stencil, stiffness_stencil)
@@ -189,6 +189,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         self.modal_mass = None           # host scipy CSR consistent mass [kg/m] of that solve (all dofs)
         self.selected_resonance = None   # 1-based mode shown in the outputs, None = the static solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
+        self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
         # Bloch / Floquet axes (x, y) and wavenumbers [rad/m]: eigenfrequency modes on P^H K P (bloch2d)
         self.periodic = tuple(bool(value) for value in periodic)
         self.bloch_k = tuple(float(value) for value in bloch_k)
@@ -1033,16 +1034,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         block the formulation reads) and for c16 / c26 / c36 in an axisymmetric solid."""
         lame_lambda, mu, _ = self._element_lame()
         stiffness = element_stiffness(lame_lambda, mu, self._tensor_arrays(), self.system.dtype)
-        label = self.system.label
-        if self._axisymmetric:
-            if stiffness.monoclinic:
-                raise ValueError(f'{label()}: an axisymmetric solid takes orthotropic c_ij only (c16 = c26 = c36 = '
-                                 '0): the hoop terms have no shear coupling')
-            check_positive_definite(stiffness, '1236', label, 'axisymmetric: rr, zz, hoop and rz shear')
-        elif self.out_of_plane == PLANE_STRAIN:
-            check_positive_definite(stiffness, '126', label, 'plane strain: in-plane block')
-        else:
-            check_positive_definite(stiffness, '1236', label, f'{self.out_of_plane}: with the zz row')
+        check_plane_stiffness(stiffness, self.system.label, self._axisymmetric, self.out_of_plane == PLANE_STRAIN,
+                              self.out_of_plane)
         return stiffness
 
     def _assemble_piezo(self):

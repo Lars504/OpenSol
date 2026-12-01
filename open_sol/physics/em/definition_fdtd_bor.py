@@ -8,7 +8,7 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          axisymmetric_issues, parkable_material_arrays, validate_points_inside,
                                          wavelength_range_issues)
 from ...model.definition_resonance import resonance_monitor_feature as shared_resonance_feature
-from ...model.schema import FeatureType, Issue, Param, PhysicsType, feature_path
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from .body_of_revolution import BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS
 from .definition_bor import (_COMPONENT_NAMES, _MODE_MONITOR_PARAMS, _PORT_POWER_PARAMS, COMPONENT_HELPS,
                              GEOMETRY_HELP, _port_line, _validate_far_field, _validate_line_monitor, axis_wall_settings,
@@ -347,8 +347,8 @@ def _other_em_issues(vctx, path):
 
 def _source_issues(vctx, physics_spec, path):
     """Warning in a time_dependent study without an enabled point_source or mode_source (every field stays zero)."""
-    if vctx.study_type != 'time_dependent' or any(feature.enabled and feature.type in ('point_source', 'mode_source')
-                                                   for feature in physics_spec.features):
+    if vctx.study_type != TIME_DEPENDENT_STUDY or any(
+            feature.enabled and feature.type in ('point_source', 'mode_source') for feature in physics_spec.features):
         return []
     return [Issue('warning', path, f"'{physics_spec.name}' has no enabled point_source or mode_source: every field "
                                    'stays zero')]
@@ -426,8 +426,8 @@ EM_FDTD_BOR = PhysicsType(
                                                                        'sigma_e')),
     output_fields=tuple(BORFDTDRenderer.field_infos.values()),
     source_slots=source_slot_docs(BOR_PERMITTIVITY_SLOTS),
-    supported_studies=('time_dependent', FREQUENCY_DOMAIN_STUDY),
-    default_study={'type': 'time_dependent', 'settings': {'duration': 200e-15}},
+    supported_studies=(TIME_DEPENDENT_STUDY, FREQUENCY_DOMAIN_STUDY),
+    default_study={'type': TIME_DEPENDENT_STUDY, 'settings': {'duration': 200e-15}},
     create=_create,
     domain_requirements=_domain_requirements,
     steps_in_time=steps_in_time,

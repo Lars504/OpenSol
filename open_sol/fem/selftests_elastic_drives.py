@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ..model.schema import SelfTestCase
-from ..model.selftest_helpers import SubChecks, no_runs, random_complex
+from ..model.selftest_helpers import SubChecks, max_relative_error, no_runs, random_complex
 from .selftests_mesher import _DISC_SIZES, disc_mesh
 
 _UM = 1e-6
@@ -96,14 +96,13 @@ def _check_constant_loads(_):
             drive = assemble_stress_drive(dofs, points, per_element[points.elements].T)
             load = assemble_stress_load(dofs, per_element, axisymmetric=axisymmetric)
             checks.add_bound(f'stress_load_p{element_order}_{name}',
-                             float(np.max(np.abs(drive - load))) / float(np.max(np.abs(load))), _LOAD_RTOL)
+                             max_relative_error(drive, load), _LOAD_RTOL)
             edge_points = edge_drive_points(dofs, edges, axisymmetric=axisymmetric)
             values = np.broadcast_to(np.array(traction), edge_points.weights.shape + (2,))
             edge_drive = assemble_edge_drive(dofs, edge_points, values)
             edge_load = assemble_edge_traction(dofs, edges, traction[0], traction[1], axisymmetric=axisymmetric)
             checks.add_bound(f'edge_traction_p{element_order}_{name}',
-                             float(np.max(np.abs(edge_drive - edge_load))) / float(np.max(np.abs(edge_load))),
-                             _LOAD_RTOL)
+                             max_relative_error(edge_drive, edge_load), _LOAD_RTOL)
             unit = np.einsum('kqc,kqc->kq', edge_points.normals, edge_points.normals)
             checks.add_bound(f'edge_normals_unit_p{element_order}_{name}', float(np.max(np.abs(unit - 1.0))), 1e-12)
         checks.add_raises(f'other_map_raises_p{element_order}',
@@ -218,7 +217,7 @@ def _check_pressure_projection(_):
         plain = assemble_stress_drive(dofs, points, stress)
         projected = assemble_stress_drive(dofs, points, stress, projection=projection)
         checks.add_bound(f'p1_mean_identity_{name}',
-                         float(np.max(np.abs(projected - plain))) / float(np.max(np.abs(plain))), _PROJECTION_RTOL)
+                         max_relative_error(projected, plain), _PROJECTION_RTOL)
         # a rough mean stress: the drive is B^T pi with M_p pi = int N_p s dV, so it reads nothing of a u with B u = 0
         rough = np.zeros((points.rows, points.n_points), dtype=np.complex128)
         rough[:normal] = random_complex(rng, (points.n_points,), _STRESS_SCALE)

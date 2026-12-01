@@ -636,15 +636,15 @@ def _numba_step_helpers(numba):
             side_f, inward_f = np.float32(side), np.float32(inward)
             has_side, side_x, side_y = False, zero, zero
             if side != 0:
-                has_side, side_x, side_y = _numba_neighbour_velocity(
+                has_side, side_x, side_y = _numba_neighbour_velocity(   # noqa: F821 (global set by _numba_step_helpers)
                     g_in, fluid, force_x, force_y, face_kind, i + side * ti, j + side * tj, wx, wy, periodic_x,
                     periodic_y)
             has_plus, plus_x, plus_y = False, zero, zero
             has_minus, minus_x, minus_y = False, zero, zero
             if not has_side:
-                has_plus, plus_x, plus_y = _numba_neighbour_velocity(
+                has_plus, plus_x, plus_y = _numba_neighbour_velocity(   # noqa: F821 (global set by _numba_step_helpers)
                     g_in, fluid, force_x, force_y, face_kind, i + ti, j + tj, wx, wy, periodic_x, periodic_y)
-                has_minus, minus_x, minus_y = _numba_neighbour_velocity(
+                has_minus, minus_x, minus_y = _numba_neighbour_velocity(   # noqa: F821 (global set by _numba_step_helpers)
                     g_in, fluid, force_x, force_y, face_kind, i - ti, j - tj, wx, wy, periodic_x, periodic_y)
             tangential_x, tangential_y, normal_x, normal_y = zero, zero, zero, zero
             if has_side:
@@ -652,7 +652,7 @@ def _numba_step_helpers(numba):
             elif has_plus and has_minus:
                 tangential_x, tangential_y = half * (plus_x - minus_x), half * (plus_y - minus_y)
             elif has_plus:
-                ok, far_x, far_y = _numba_neighbour_velocity(g_in, fluid, force_x, force_y, face_kind, i + 2 * ti,
+                ok, far_x, far_y = _numba_neighbour_velocity(g_in, fluid, force_x, force_y, face_kind, i + 2 * ti,   # noqa: F821 (global set by _numba_step_helpers)
                                                              j + 2 * tj, wx, wy, periodic_x, periodic_y)
                 if ok:
                     tangential_x = half * (-three * u0x + four * plus_x - far_x)
@@ -660,19 +660,19 @@ def _numba_step_helpers(numba):
                 else:
                     tangential_x, tangential_y = plus_x - u0x, plus_y - u0y
             elif has_minus:
-                ok, far_x, far_y = _numba_neighbour_velocity(g_in, fluid, force_x, force_y, face_kind, i - 2 * ti,
+                ok, far_x, far_y = _numba_neighbour_velocity(g_in, fluid, force_x, force_y, face_kind, i - 2 * ti,   # noqa: F821 (global set by _numba_step_helpers)
                                                              j - 2 * tj, wx, wy, periodic_x, periodic_y)
                 if ok:
                     tangential_x = half * (three * u0x - four * minus_x + far_x)
                     tangential_y = half * (three * u0y - four * minus_y + far_y)
                 else:
                     tangential_x, tangential_y = u0x - minus_x, u0y - minus_y
-            ok, inward_x, inward_y = _numba_neighbour_velocity(g_in, fluid, force_x, force_y, face_kind, i + ni,
+            ok, inward_x, inward_y = _numba_neighbour_velocity(g_in, fluid, force_x, force_y, face_kind, i + ni,   # noqa: F821 (global set by _numba_step_helpers)
                                                                j + nj, wx, wy, periodic_x, periodic_y)
             if ok:
                 normal_x, normal_y = inward_f * (inward_x - u0x), inward_f * (inward_y - u0y)
                 if has_side:
-                    corner_ok, corner_x, corner_y = _numba_neighbour_velocity(
+                    corner_ok, corner_x, corner_y = _numba_neighbour_velocity(   # noqa: F821 (global set by _numba_step_helpers)
                         g_in, fluid, force_x, force_y, face_kind, i + ni + side * ti, j + nj + side * tj, wx, wy,
                         periodic_x, periodic_y)
                     if corner_ok:
@@ -771,7 +771,7 @@ def _step_numba(bouzidi):
                                 g[q] = g_in[opposite, i, j]   # halfway bounce-back
                         elif kind == FACE_PRESSURE:
                             side = -cy_int[q] if face < 2 else -cx_int[q]
-                            gradient_0, gradient_1, gradient_2, gradient_3 = _numba_face_velocity_gradient(
+                            gradient_0, gradient_1, gradient_2, gradient_3 = _numba_face_velocity_gradient(   # noqa: F821 (global set by _numba_step_helpers)
                                 g_in, fluid, force_x, force_y, face_kind, face, i, j, side, old_x, old_y, wx, wy,
                                 periodic_x, periodic_y)
                             cxq, cyq, weight = cx_real[q], cy_real[q], weight_table[q]

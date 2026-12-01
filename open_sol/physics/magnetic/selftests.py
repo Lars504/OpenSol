@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import MU0
-from ...model.schema import GLOBAL_DERIVED_OPERATION, SelfTestCase
+from ...model.schema import GLOBAL_DERIVED_OPERATION, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import (EXACT_CG_TOLERANCE, cell_edges, max_relative_error, relative_error, solver_role,
                                        with_direct_node, with_exact_cg, worst_error)
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
@@ -187,7 +187,7 @@ def _model(title, features, materials=(), geometry=(), derived_values=(), axisym
     spec = ModelSpec(
         title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=geometry, materials=list(materials),
         physics=[PhysicsSpec(_MAGNETIC, MAGNETOSTATICS_TYPE_NAME, settings=settings, features=list(features))],
-        mesh=mesh, study=StudySpec(type='stationary'), derived_values=list(derived_values))
+        mesh=mesh, study=StudySpec(type=STATIONARY_STUDY), derived_values=list(derived_values))
     if direct:   # the host SuperLU node _DIRECT_NAME as the magnetic 'linear' solver
         return with_direct_node(spec, 'scipy_splu', physics_names=(_MAGNETIC,), node_name=_DIRECT_NAME)
     return with_exact_cg(spec)
@@ -280,10 +280,12 @@ def _tabulated_sheet_specs():
         'iron_table', properties={'bh_curve': _table_rows()}, selection=['all']))
 
 
-def _coil_pair_specs():
-    """'run': coils go (+I) and back (-I), 10 turns each, between insulation x faces; derived W, L_go, L_back."""
-    return {_RUN: _model(
-        'Self-test: go / return coil pair (magnetostatics)',
+def _coil_pair_specs(build=None, title='Self-test: go / return coil pair (magnetostatics)'):
+    """'run': coils go (+I) and back (-I), 10 turns each, between insulation x faces; derived W, L_go, L_back; built
+    by build(title, features, geometry=, derived_values=) (None: _model, the tensor grid; selftests_fem its
+    triangles)."""
+    return {_RUN: (build or _model)(
+        title,
         [_mirror_y(),
          FeatureSpec('go', 'coil', ['go'], {'current': _COIL_CURRENT, 'turns': _COIL_TURNS}),
          FeatureSpec('back', 'coil', ['back'], {'current': -_COIL_CURRENT, 'turns': _COIL_TURNS})],
@@ -583,7 +585,7 @@ def needle_model(title, description, physics_type, settings, parameters, needle_
                       refinements=[RefinementSpec('needle_side', 5e-6, 2e-3),
                                    RefinementSpec('tip_zone', 5e-6, 1e-3),
                                    RefinementSpec('top_zone', 20e-6, 1e-3)]),
-        study=StudySpec(type='stationary', sweep=sweep),
+        study=StudySpec(type=STATIONARY_STUDY, sweep=sweep),
         derived_values=[DerivedValueSpec('B_sensor', 'B_abs', ['sensor'], 'mean'),
                         DerivedValueSpec('gain', 'B_abs / B_ext', ['sensor'], 'mean')])
 

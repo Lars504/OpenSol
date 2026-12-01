@@ -5,7 +5,7 @@ gyration_x shift of the same guide, both against the exact slab dispersion; no p
 import math
 
 from ...core.constants import C0
-from ...model.schema import SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import probe_phasor, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -94,7 +94,7 @@ def _pair_spec(gyration):
                                 selection=['block'])],
         physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_PAIR_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _pair_specs():
@@ -178,7 +178,7 @@ def _bloch_guide_spec(direction, cell):
         physics=[PhysicsSpec('em', _HZ, settings=settings, features=[FeatureSpec('table', 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=cell),
         solver_defaults=SolverDefaultsSpec(subpixel_smoothing=True),
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': 1}))
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
 
 
 def _bloch_guide_specs():
@@ -233,7 +233,7 @@ def _modes_guide_spec():
         physics=[PhysicsSpec('modes', _MODES_TYPE, settings=settings, features=[FeatureSpec('table', 'mode_table')])],
         mesh=MeshSpec(mode='uniform', dx=_MODES_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu', subpixel_smoothing=True),
-        study=StudySpec(type='mode_analysis'))
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
     return {'guide': spec}
 
 

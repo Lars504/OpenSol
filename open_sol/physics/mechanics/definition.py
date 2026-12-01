@@ -1,42 +1,41 @@
 """Model-layer definitions of the 'solid_mechanics' physics type (static plane strain: features, validation, memory
-estimate; settings and material vocabulary from definition_common), the solid couplings (heat_solid_thermal_strain also
-targets solid_mechanics_3d of definition3d, registered from here), plus the template and selftests. Loaded lazily by the
-registry (physics/mechanics/__init__.py must not import it)."""
+estimate; settings and material vocabulary from definition_common), the heat_solid_thermal_strain coupling (also
+targets solid_mechanics_3d of definition3d), plus the templates and selftests. Loaded lazily by the registry
+(physics/mechanics/__init__.py must not import it); the couplings with the EM types and the optomechanics templates
+register from coupling/definitions_mechanics.py, which sees every registered EM type."""
 from dataclasses import replace
 from functools import partial
 
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import FACES
+from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import feature_mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, combine,
                                      host_real_lu_bytes)
 from ...core.monitors import probe_result
 from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
-from ...coupling.coupling_term import CouplingGroup, CouplingTerm
-from ...coupling.index_terms import after_source_step, index_contributor, index_slots, target_type, writes_index_slots
-from ..em.index_reference import INDEX_SLOTS
+from ...coupling.coupling_term import CouplingTerm
+from ...coupling.index_terms import after_source_step
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, DIFFUSION_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
                                          cg_solver_issues, coupling_target, cudss_external, eigen_factorization,
                                          eigen_role,
-                                         eigen_search_counts, eigen_subspace_size,
+                                         eigen_search_counts,
                                          evaluates_to, frequency_sweep_counts, geometry_param, host_direct_back_end,
                                          is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_precision,
-                                         on_triangles, own_mirror_face_conflicts, point_cells,
+                                         merged_materials, on_triangles, own_mirror_face_conflicts, point_cells,
                                          reduced_sweep_memory_items,
                                          reduced_sweep_time_items, validate_points_inside)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
-                             Issue, Param, PhysicsType, SolverRole, feature_path, solver_backend)
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size
+                             Issue, Param, PhysicsType, SolverRole, feature_path)
+from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from . import definition3d
-from .definition3d import eigen_host_direct, host_factor_items
 from .coupling import make_temperature_rise_transform
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
@@ -57,6 +56,9 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 pml_crossing_issues, prestress_issues, register_support, resonance_table_feature,
                                 solid_linear_solver, solid_study, stiffness_follows_state, support_holders,
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
+from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
+                                   eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
+                                   harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream)
 from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, anisotropy_issues,
                                             frequency_response_host_items, frequency_response_issues)
 from .definition_viscoelastic import (scaled_fill, viscoelastic_counts, viscoelastic_issues, viscoelastic_memory_items,
@@ -71,9 +73,8 @@ from .materials import (DENSITY_SCHEMA, LOSS_ARRAYS, MECHANICAL_SCHEMA, OPTIONAL
 from .piezo import ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS
 from .pml2d import DEFAULT_PML_CELLS, DEFAULT_PML_REFLECTION, pml_padding
 from .definition_optomechanics import (OPTICAL_TYPES, OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICS_STUDY,
-                                       backward_scattering, optomechanics_cases, register_optomechanics_templates)
+                                       backward_scattering, optomechanics_cases)
 from .modal import EXTRA_EIGENVALUES
-from .optical_force import make_optical_force_transforms
 from .renderer import SolidRenderer
 from .selftests import HEATED_WAVEGUIDE_STRESS_DESCRIPTION, HEATED_WAVEGUIDE_STRESS_LABEL, heated_waveguide_stress_spec
 from .selftests_thermoelastic import SILICON_BEAM_TED_DESCRIPTION, SILICON_BEAM_TED_LABEL, silicon_beam_ted_spec
@@ -82,25 +83,23 @@ from .solver import (GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_ST
                      SolidMechanicsPhysics)
 from .solver_common import SupportRegion
 from .solver_fem import DISCRETIZATIONS, SolidMechanicsFEMPhysics
-from .strain_optic import make_strain_optic_transform
 
 SOLID_TYPE_NAME = 'solid_mechanics'                      # = selftests.SOLID_TYPE_NAME (selftests never import this)
 SOLID_3D_TYPE_NAME = 'solid_mechanics_3d'                # = selftests_3d.SOLID_3D_TYPE_NAME
 THERMAL_STRAIN_COUPLING = 'heat_solid_thermal_strain'    # = selftests.THERMAL_STRAIN_COUPLING
+# the couplings with the EM types (registered by coupling/definitions_mechanics.py)
 STRAIN_OPTIC_COUPLING = 'solid_em_strain_optic'          # = selftests.STRAIN_OPTIC_COUPLING
 OPTICAL_FORCE_COUPLING = 'em_solid_optical_force'        # = selftests.OPTICAL_FORCE_COUPLING
 HEAT_TYPE_NAME = 'heat'
-_FDFD_EZ_TYPE_NAME = 'em_fdfd_ez'        # source of the optical force (E_z phasor)
-_CROSS_SECTION_EM_TYPE = 'em_modes'      # the EM type whose xy plane is a cross-section like the solid's
+_EM_FAMILY = 'em'
 _COMPONENT_NAMES = ('x', 'y')
 _HELD_COMPONENT_NAMES = ('x', 'y', 'z')   # held components of the displacement features (z: U_phi, m >= 1)
-_TRIANGLES = 'triangles'
 # held value names (follow_held_values): u_z = U_phi of an azimuthal order (the displacement features' u_z)
 _HELD_DISPLACEMENTS = ('u_x', 'u_y', 'u_z')
 _AZIMUTHAL_LOAD_FEATURES = ('boundary_load', 'segment_load', 'body_force')   # refused in a frequency response at m >= 1
 _PLANE_TRACTIONS = ('t_x', 't_y')
 _PLANE_BODY_FORCES = ('f_x', 'f_y')
-_BOTH_GRIDS = ('tensor', _TRIANGLES)   # features the triangle solid (solver_fem) runs too
+_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # features the triangle solid (solver_fem) runs too
 _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   # studies of the solid on a triangle mesh
                 FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY)
 
@@ -109,8 +108,11 @@ _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   
 # float32 copies of the CSR and the 2 x 2 inverse blocks (system.ElasticSystem._bind_if_stale); Automatic on the
 # gpu backend = pcg mixed (float64 is slow on consumer GPUs; the CSR product is bound by bytes, so
 # ~1.5x here, not 3D's 17x; a pcg node setting no precision takes it too); triangle mesh = sparse_direct
-# on both backends (back_end 'auto' = cudss on the gpu backend with nvmath, B1a: double, thin-film K is badly
-# conditioned and its frequency response near resonance converges worst in float32). Stationary / time_dependent on a
+# on both backends (back_end 'auto' = cudss_mixed on the gpu backend with nvmath: float32 / complex64 LDL^T, every
+# solve GMRES-refined to double; brillouin_water_2d, 4.1e5 complex unknowns, RTX 3050, 2026-12-01: 21 factorisations
+# 6.3 s vs 38.0 s cudss double and 19.6 s PARDISO, results equal to 1e-12; a mixed factor whose probe stalls, e.g. a
+# badly conditioned thin-film K or a high-Q resonance, is refactorised in double for good: cudss_factor header;
+# unmeasured: transients and Newton loops, many solves per factor). Stationary / time_dependent on a
 # tensor mesh, gpu backend: sparse_direct, a double cuDSS Cholesky of A_solve kept per assembly (speed review 3.1: the
 # 384^2 Kirsch plate took 8000 mixed block-Jacobi iterations, 4.6 s); the cpu backend (or a gpu without nvmath) the
 # same, on host SuperLU (Kirsch @cpu: 18.7 s of pcg); the fit guard (meshing.fitted_memory_estimate) falls back to pcg
@@ -120,10 +122,11 @@ SOLID_LINEAR_ROLE = SolverRole('spd', 'pcg', precisions=('single', 'double', 'mi
                                setting_choices={'preconditioner': ('jacobi',), 'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                mixed_preconditioners=('jacobi',),
                                backend_defaults={'gpu': ('pcg', {'precision': 'mixed'})},
-                               grid_defaults={_TRIANGLES: ('sparse_direct', {})},
-                               study_defaults={(STATIONARY_STUDY, 'tensor'): ('sparse_direct', {}),
-                                               (TIME_DEPENDENT_STUDY, 'tensor'): ('sparse_direct', {})},
-                               auto_back_ends={'tensor': 'cudss', _TRIANGLES: 'cudss'}, direct_components=2)
+                               grid_defaults={TRIANGLE_MESH: ('sparse_direct', {})},
+                               study_defaults={(STATIONARY_STUDY, TENSOR_MESH): ('sparse_direct', {}),
+                                               (TIME_DEPENDENT_STUDY, TENSOR_MESH): ('sparse_direct', {})},
+                               auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss_mixed'},
+                               direct_components=2)
 
 _DISCRETIZATION_PARAM = Param(
     'discretization', 'choice', 'quadratic', label='Discretization', choices=tuple(DISCRETIZATIONS),
@@ -410,7 +413,7 @@ def _apply_boundary_load(ctx, solver, feature_spec, values, selection):
 def _apply_segment_load(ctx, solver, feature_spec, values, selection):
     """Traction on every selected (axis-parallel) line, on its nearest node line; a triangle mesh: on the line's mesh
     edges (any direction). Follows a reused sweep build."""
-    if ctx.domain.grid_kind == _TRIANGLES:
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         edges = ctx.boundary_edges(selection.objects)
 
         def add_traction(t_x, t_y):
@@ -465,7 +468,7 @@ def _node_line_offset(mesh, line, orientation):
 
 
 def _apply_probe(ctx, solver, feature_spec, values, selection):
-    if ctx.domain.grid_kind == _TRIANGLES:   # the mesher puts a node on every point object
+    if ctx.domain.grid_kind == TRIANGLE_MESH:   # the mesher puts a node on every point object
         if len(selection.objects) != 1:
             raise ValueError(f"solid probe '{feature_spec.name}' needs exactly one point object, got "
                              f'{len(selection.objects)}')
@@ -752,7 +755,7 @@ def _piezo_issues(vctx, physics_spec, settings_values, path):
                                            'reference and the coupled system is singular'))
     issues.extend(piezo_material_issues(vctx, physics_spec, path, PIEZO_ARRAYS,
                                         "(no stiffness, no coupling): set youngs_modulus / poisson_ratio, the c_ij or "
-                                        "a {'model': 'crystal'} entry", ValueError))
+                                        "a {'model': 'crystal'} entry"))
     return issues
 
 
@@ -796,7 +799,8 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     planar optomechanics study, a strain-optic coupling from it and a 'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of
     its back_end choices); the host SuperLU size rule of its dofs (skipped with a cuDSS eigen factor in a modal study
     or a cuDSS 'linear' back_end in the other studies)."""
-    from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS   # numpy only
+    from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+    from ...solvers.sparse_direct import CUDSS_BACK_ENDS   # numpy only
     issues = []
     refused = 'is not available on a triangle mesh yet (use a tensor mesh for it)'
     if settings_values.get('piezoelectric'):
@@ -826,7 +830,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
         cudss_factor = eigen_factorization(solvers) in CUDSS_FACTORIZATIONS   # cuDSS guards its device memory
     else:
         cudss_factor = resolved is not None and resolved.values.get('back_end') in CUDSS_BACK_ENDS
-    if mesh is not None and getattr(mesh, 'kind', '') == _TRIANGLES and not cudss_factor:
+    if mesh is not None and mesh.kind == TRIANGLE_MESH and not cudss_factor:
         library = factor_label(host_direct_back_end(solvers, role='eigen' if vctx.study_type in MODAL_STUDIES
                                                     else 'linear'))
         per_component = mesh.n_nodes + (mesh.n_edges if settings_values.get('discretization') == 'quadratic' else 0)
@@ -1103,7 +1107,7 @@ def _create_solid(ctx, physics_spec, values):
     optomechanics study with backward scattering: guided, k_z set by the study). A triangle mesh:
     SolidMechanicsFEMPhysics with the 'linear' sparse_direct runtime, the azimuthal order, the elastic
     PML faces and the geometric nonlinearity settings."""
-    if ctx.domain.grid_kind == _TRIANGLES:
+    if ctx.domain.grid_kind == TRIANGLE_MESH:
         runtimes = ctx.solvers(physics_spec.name)
         return SolidMechanicsFEMPhysics(ctx.domain, linear_solver=runtimes.get('linear'),
                                         eigen_solver=runtimes.get('eigen'), target_frequency=values['target_frequency'],
@@ -1183,61 +1187,6 @@ def _prestress_solved(settings_values, context, with_loads) -> bool:
     """Whether solve_static_state factorises K (or a Newton tangent) on the 'linear' role before the pencils."""
     prestressed = bool(settings_values.get('stress_stiffening') or settings_values.get('geometric_nonlinearity'))
     return _static_state_solved(dict(settings_values, stress_stiffening=prestressed), context, with_loads)
-
-
-LINEAR_STATIC_STATE_PHASE = 'static state'   # the 'linear' factor solve_static_state releases before the pencils
-
-
-def factor_fill(mesh, order, unknowns, components, dimensions):
-    """The fill argument of cudss_factor.factor_device_bytes for a Lagrange operator of `unknowns` dofs (components per
-    node) on an element mesh: a FactorFill counted on the built mesh (MeshEstimate.dissection: nested-dissection node
-    pairs at this element order x components^2, scaled by the factored share of the mesh's dofs), else `dimensions`
-    (the growth law: size-based counts have no mesh to count on; also used by definition3d)."""
-    dissection = getattr(mesh, 'dissection', None)
-    if dissection is None:
-        return dimensions
-    from ...solvers.cudss_factor import FactorFill
-    share = min(float(unknowns) / max(components * dissection.n_nodes(order), 1), 1.0)
-    return FactorFill(components ** 2 * dissection.node_pairs(order) * share)
-
-
-def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, refreshed=False) -> tuple:
-    """(run items, transient items, cuDSS factors) of system_fem.DirectElasticSystem's 'linear' K_ff / tangent factor;
-    kept False: solve_static_state releases it before the pencils (phase 'static state'); refreshed: host Newton
-    tangents refactorise it on its pattern (the device value refresh; also used by definition3d)."""
-    if not on_gpu:
-        return [], [], []
-    from ...solvers.cudss_factor import (CUDSS_SOLVE_PHASE, index_map_bytes, operator_copy_bytes, refresh_peak_bytes,
-                                         solve_buffer_bytes, solve_peak_bytes)
-    from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-    phase = 'static factorisation' if kept else LINEAR_STATIC_STATE_PHASE
-    solution = ('linear free-dof solution vector (float64)', FLOAT64_BYTES * dofs)
-    if back_end not in CUDSS_BACK_ENDS:   # host SuperLU of a downloaded copy: _solve_free uploads the reduced K_ff CSR
-        csr = ('reduced K_ff CSR uploaded for the factor (float64)',   # for the factorize call only
-               FLOAT64_BYTES * entries + INT32_BYTES * (entries + dofs + 1))
-        return ([solution], [(phase, *csr)], []) if kept else ([], [(phase, *csr), (phase, *solution)], [])
-    # CudssFactorization kept by the DiffusionDirectSolver until the next assembly, planned from the host K_ff
-    # (_solve_free -> factorize_host_operator(symmetric_known=True): equilibration and lower-triangle take on the
-    # host), so the pool holds its equilibrated lower-triangle CSR and diagonal (mixed: + the float32 factor copy), the
-    # rhs buffer and row scale, and a solve's vectors: no device CSR of K_ff, index maps or symmetry check.
-    # refreshed (CudssFactorization.refactorize on the planned pattern = the device value refresh): its index maps
-    # stay, its uploaded and equilibrated values are a phase. A re-assembled K_ff on an unchanged free set refreshes
-    # the same way (not booked: no setting tells it; the run ledger shows it as unaccounted).
-    mixed = back_end == 'cudss_mixed'
-    values = ('linear cuDSS equilibrated lower-triangle CSR, diagonal, rhs buffer and row scale',
-              operator_copy_bytes(dofs, entries, FLOAT64_BYTES, symmetric=True, mixed=mixed)
-              + solve_buffer_bytes(dofs, FLOAT64_BYTES, mixed))
-    solving = ('linear cuDSS solve vectors (mixed: the GMRES basis)', solve_peak_bytes(dofs, FLOAT64_BYTES, mixed))
-    maps = ('linear cuDSS index maps of the refreshed pattern', index_map_bytes(dofs, entries, symmetry_check=False))
-    refresh = ('linear cuDSS refactorisation (uploaded and equilibrated values)',
-               refresh_peak_bytes(entries, FLOAT64_BYTES, symmetry_check=False, n_unknowns=dofs, mixed=mixed))
-    factors = [('linear cuDSS factor of K_ff', dofs, entries, FLOAT64_BYTES, dimensions, mixed)]
-    if kept:   # a solve's vectors (and a refresh's values) are phases of their own
-        held = [solution, values] + ([maps] if refreshed else [])
-        return held, [(CUDSS_SOLVE_PHASE, *solving)] + ([(phase, *refresh)] if refreshed else []), factors
-    # released before the pencils: its whole life is one phase
-    group = [values, solving, solution] + ([maps, refresh] if refreshed else [])
-    return [], [(phase, label, size) for label, size in group], factors
 
 
 def _fem_memory_estimate(settings_values, mesh, context):
@@ -1418,7 +1367,7 @@ def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields2D plus the window ElasticSystem counted from its allocations, per-solve temporaries by phase (a
     triangle mesh: _fem_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
     context = background_context(context, context.physics_spec)
-    if getattr(mesh, 'kind', 'tensor') == _TRIANGLES:
+    if mesh.kind == TRIANGLE_MESH:
         return _fem_memory_estimate(settings_values, mesh, context)
     precision = linear_solver_precision(context)
     mixed = linear_solver_mixed(context)   # float64 system, float32 inner CG (system.ElasticSystem._bind_if_stale)
@@ -1574,14 +1523,6 @@ def _piezo_host_items(context, nodes, modal):
     return tuple(items)
 
 
-def eigen_basis_counts(context, dofs, rigid_motions=0, pml=False) -> tuple:
-    """(n_wanted, n_basis) of one modal.ModalPencil shift solve: n_resonances + EXTRA_EIGENVALUES + rigid motions (+
-    n_resonances again with an elastic PML shell, ModalPencil._n_wanted) and the eigs / eigsh basis (also definition3d)."""
-    n_resonances = modal_resonance_count(context)
-    n_wanted = max(min(n_resonances * (2 if pml else 1) + EXTRA_EIGENVALUES + int(rigid_motions), dofs - 1), 1)
-    return n_wanted, arnoldi_basis_size(n_wanted, dofs, eigen_subspace_size(context.solvers))
-
-
 def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False):
     """Host items of modal.solve_modes: K, M, K - sigma M copies, the SuperLU factor (cuDSS: eigen_device_items), the
     Arnoldi / Lanczos basis (the 'eigen' solver's ncv; basis_on_device: the device Krylov-Schur holds it, booked by
@@ -1599,120 +1540,6 @@ def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_
                (n_basis + n_wanted) * FLOAT64_BYTES * dofs),))
     return (('eigen host K, M and shifted copies (float64 CSR)', 5 * csr_entry_bytes * entries), *factor, *basis,
             (f'mode shapes ({n_resonances} x float64)', n_resonances * FLOAT64_BYTES * dofs))
-
-
-# DevicePencil set-up transients per stored entry beside the term uploads and the int64 lower take
-# (sparse_direct.DevicePencil.__init__): the device symmetry check (int64 rows, columns, keys and argsort permutation)
-_SYMMETRY_CHECK_BYTES = 32
-
-
-# Transient phases of a modal pencil (ModalPencil.release() after each solve / search), in the order the code runs
-# them (arpack_shift_invert eigsh_shifted / eigs_shifted): the DevicePencil upload before the factor is planned; eigs
-# only: the factorisation, before ShiftPencil.device_mass and the Arnoldi basis exist (eigsh uploads M before it); the
-# Arnoldi solve with the factor, the mass product and (eigs) the device Krylov-Schur basis
-EIGEN_SETUP_PHASE = 'eigen pencil set-up'
-EIGEN_FACTOR_PHASE = 'eigen factorisation'
-EIGEN_PHASE = 'eigen solve'
-
-
-def eigen_device_items(context, dofs, entries, value_bytes, terms=2, term_bytes=None, symmetric=True, checked=False,
-                       dimensions=2, complex_eigs=False, n_basis=0, mass_entries=None, mass_bytes=None) -> tuple:
-    """(transient items by phase, host items, cuDSS factors, {factor label: its phases}, basis_on_device) of the eigen
-    ShiftPencil (modal.ModalPencil) on a cuDSS factorization; ((), (), (), {}, False) on SuperLU. complex_eigs: the
-    eigs_shifted path (a complex pencil: PML, loss, loaded electrodes; else eigsh_shifted), whose device matvec runs the
-    device Krylov-Schur on n_basis vectors when device_arnoldi_fits; mass_entries: stored entries of M itself (None:
-    the pencil's, an upper bound; a vector Lagrange mass: entries / components; also used by definition3d);
-    term_bytes: value bytes of each stiffness term (None: value_bytes), mass_bytes: of the M term (None: term_bytes;
-    ShiftPencil keeps a real M float64 in a complex pencil, a loss-only pencil: 8)."""
-    from ...solvers.arpack_shift_invert import (DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
-                                                SINGLE_BASIS_MIN_TOLERANCE, arnoldi_basis_bytes)
-    from ...solvers.cudss_factor import index_map_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
-    from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
-    factorization = eigen_factorization(context.solvers)
-    if factorization not in CUDSS_FACTORIZATIONS:
-        return (), (), (), {}, False
-    term_bytes = value_bytes if term_bytes is None else term_bytes
-    mass_bytes = term_bytes if mass_bytes is None else mass_bytes
-    term_total = (terms - 1) * term_bytes + mass_bytes   # value bytes of every stored term together
-    # S5c (ArpackShiftInvertSolver.factorization_for): a small cudss_mixed pencil factors in double on the host route
-    switched = factorization == 'cudss_mixed' and dofs < MIXED_EIGEN_MIN_UNKNOWNS
-    mixed = factorization == 'cudss_mixed' and not switched
-    buffers = ('eigen cuDSS rhs buffer and row scale', solve_buffer_bytes(dofs, value_bytes, mixed))
-    solve_vectors = ('eigen cuDSS one solve\'s vectors', solve_peak_bytes(dofs, value_bytes, mixed))
-    factor_label = 'eigen cuDSS factor of K - sigma M'
-    factors = ((factor_label, dofs, entries, value_bytes, dimensions, mixed),)
-    host_items = (('eigen shift pencil term values and diagonals', term_total * (entries + dofs)),)
-    if not (entries >= DEVICE_PENCIL_MIN_ENTRIES and not switched):
-        # a factor of the host K - sigma M: its lower-triangle (LU: full) CSR copies in the pool; host ARPACK
-        copies = ('eigen cuDSS lower-triangle CSR copies',
-                  operator_copy_bytes(dofs, entries, value_bytes, symmetric=symmetric, mixed=mixed))
-        items = tuple((EIGEN_PHASE, label, size) for label, size in (buffers, solve_vectors, copies))
-        return items, host_items, factors, {factor_label: EIGEN_PHASE}, False
-    # DevicePencil (terms of term_bytes, R4: a symmetric one keeps the lower triangle with its diagonal, (entries +
-    # dofs) / 2 values per term), counted array by array; DevicePencil.__init__ takes the lower triangle of a vouched
-    # symmetric pencil on the host (nothing beyond the stored terms), else it holds the full terms, the int64 lower
-    # take and the new lower terms together
-    lower = (entries + dofs) // 2 if symmetric else entries
-    stored = ('eigen DevicePencil stored terms', term_total * lower)
-    upload = ('eigen DevicePencil upload transients (full terms, lower take, symmetry check)',
-              0 if symmetric and not checked else
-              term_total * entries + (8 * lower if symmetric else 0)
-              + (int((_SYMMETRY_CHECK_BYTES + 2 * term_bytes) * entries) if checked else 0))
-    # the CudssFactorization planned from the pencil's device values (refactorize_device_lower: the lower triangle's
-    # index maps alone; refactorize_device_values of a full-pattern pencil: rows, columns and diagonal slots; the
-    # planned CSR shares their index arrays: no CSR copies on top), the equilibrated values (symmetric: lower triangle
-    # + diagonal; mixed: + the half-size factor copy)
-    maps = ('eigen cuDSS index maps of the pencil pattern',
-            index_map_bytes(dofs, entries, symmetry_check=False, lower_only=symmetric, symmetric=symmetric))
-    values = ('eigen cuDSS equilibrated values (symmetric: lower triangle and diagonal)',
-              (value_bytes + (value_bytes // 2 if mixed else 0)) * lower + (value_bytes * dofs if symmetric else 0))
-    # factorize_pencil keeps the combined pencil values until the new factor is probed (a full-pattern pencil: or the
-    # float64 row-scale gathers and their product of its equilibration, if larger)
-    combined = ('eigen combined pencil values of one factorisation',
-                value_bytes * lower if symmetric else max(value_bytes, 3 * FLOAT64_BYTES) * entries)
-    # ShiftPencil.device_mass: the host M uploaded on its own pattern by device_matrices.device_matrix (float64 when
-    # real, also in a complex pencil; on a symmetric DevicePencil its strict lower triangle + diagonal); the product's
-    # vectors (eigs: complex operands; eigsh: the pencil dtype) and the solve input
-    mass_entries = entries if mass_entries is None else int(mass_entries)
-    real_mass = mass_bytes == FLOAT64_BYTES
-    mass = ('eigen device mass product (M on its own pattern, device_matrix; product vectors)',
-            device_matrix_bytes(dofs, mass_entries, symmetric, real_mass)
-            + device_product_bytes(dofs, symmetric=symmetric, real=real_mass,
-                                   complex_operand=complex_eigs or value_bytes > FLOAT64_BYTES)
-            + value_bytes * dofs)
-    # modal.ModalPencil._shift_solve: a complex64 basis on a node tolerance >= SINGLE_BASIS_MIN_TOLERANCE and a
-    # symmetric pencil (eigs_shifted refuses it on a general one: no stationary float64 polish there)
-    eigen = (context.solvers or {}).get('eigen')
-    tolerance = float(eigen.values.get('tolerance', 0.0)) if eigen is not None else 0.0
-    single_basis = tolerance >= SINGLE_BASIS_MIN_TOLERANCE and bool(symmetric)
-    basis_on_device, basis_bytes = (arnoldi_basis_bytes(dofs, n_basis, solver_backend(context.spec),
-                                                        device_matvec=True, single_basis=single_basis)
-                                    if complex_eigs else (False, 0))
-    basis = (f"eigen device Krylov-Schur basis ({n_basis} + 3 x {'complex64' if single_basis else 'complex128'})",
-             basis_bytes if basis_on_device else 0)
-    phases = {EIGEN_SETUP_PHASE: [stored, upload],
-              EIGEN_PHASE: [stored, maps, values, buffers, solve_vectors, mass, basis]}
-    factor_phases = [EIGEN_PHASE]
-    if complex_eigs:   # eigs: the factor is planned and probed before device_mass() and the Arnoldi basis exist
-        phases[EIGEN_FACTOR_PHASE] = [stored, maps, values, buffers, solve_vectors, combined]
-        factor_phases.append(EIGEN_FACTOR_PHASE)
-    else:   # eigsh: the factorisation runs with the mass product already uploaded
-        phases[EIGEN_PHASE].append(combined)
-    items = tuple((phase, label, size) for phase, group in phases.items() for label, size in group)
-    return items, host_items, factors, {factor_label: tuple(factor_phases)}, basis_on_device
-
-
-def harmonic_pencil_items(dofs, entries, back_end, term_value_bytes) -> list:
-    """Pool run items of the kept frequency_response.HarmonicSystem on a cuDSS 'linear' runtime (DevicePencil, solve
-    vectors, kept solution; no CSR copies: see eigen_device_items; also used by definition3d)."""
-    from ...solvers.cudss_factor import solve_buffer_bytes, solve_peak_bytes
-    from ...solvers.sparse_direct import device_pencil_bytes
-    mixed = back_end == 'cudss_mixed'
-    return [('frequency response cuDSS rhs buffer, row scale and one solve\'s vectors (complex)',
-             solve_buffer_bytes(dofs, 16, mixed) + solve_peak_bytes(dofs, 16, mixed)),
-            ('frequency response DevicePencil terms, index maps and per-frequency transients',
-             device_pencil_bytes(entries, term_value_bytes, symmetric=True)),
-            ('frequency response kept device solution (complex)', 16 * dofs)]
 
 
 def _harmonic_complexity(settings_values, context, viscoelastic) -> tuple:
@@ -1869,19 +1696,15 @@ def _static_counts(settings_values, context):
 
 
 # triangle-mesh run-time recipe (solver_fem, host float64; uncalibrated: compare with the time split of the solid_fem_*
-# selftests): host bytes per COO entry of one assembly (element B^T C B by quadrature, COO -> CSR, dof maps, the
-# rigid-mode graph), host bytes per element and local dof of one solve's loads and outputs (stress / body / traction
-# loads, strains at the local dof points and centroids, nodal averages, device copies), SuperLU time and solve scales
-# over the 2D 5-point curves at the vector unknowns (= the memory fill heuristic _FEM_FILL_FACTOR)
-_FEM_ASSEMBLY_BYTES_PER_COO = 300
-_FEM_ASSEMBLY_CALLS = 200
+# selftests; the assembly price: definition_estimates.FEM_ASSEMBLY_BYTES_PER_COO / FEM_ASSEMBLY_CALLS): host bytes per
+# element and local dof of one solve's loads and outputs (stress / body / traction loads, strains at the local dof
+# points and centroids, nodal averages, device copies), SuperLU time and solve scales over the 2D 5-point curves at the
+# vector unknowns (= the memory fill heuristic _FEM_FILL_FACTOR)
 _FEM_SOLVE_BYTES_PER_LOCAL = 1500
 _FEM_SOLVE_CALLS = 150
 # host CSR passes (read + write of the entry bytes each), counted from the code: scipy A[free][:, free] = the row take,
-# the column map and the column take; fem.assembly.pattern_sum / pattern_combination = tocoo of each part, the
-# concatenation, the COO -> CSR counting sort, its index sort and the duplicate sum
+# the column map and the column take (pattern_sum: definition_estimates.CSR_REBUILD_PASSES)
 _RESTRICT_PASSES = 3
-_CSR_REBUILD_PASSES = 5
 # geometric nonlinearity: Newton iterations per load step (a priori: a linear predictor and quadratic convergence to the
 # default 1e-8 take ~4-6) and the host numpy bytes per COO entry of one tangent + internal-force assembly (the
 # total-Lagrangian rule: P1 degree 2, P2 degree 4, axisymmetric degree 6; operator, stress and K_sigma passes);
@@ -1922,7 +1745,7 @@ def _fem_time_estimate(settings_values, mesh, context):
     unknowns = float(components * (int(mesh.n_nodes) + (int(mesh.n_edges) if discretization == 'quadratic' else 0)))
     coo_entries = float(elements * (components * local) ** 2)
     entries = coo_entries / _FEM_COO_PER_CSR_ENTRY
-    assembly_ops = (te.HostStream(_FEM_ASSEMBLY_BYTES_PER_COO * coo_entries), te.PythonCalls(_FEM_ASSEMBLY_CALLS))
+    assembly_ops = (te.HostStream(FEM_ASSEMBLY_BYTES_PER_COO * coo_entries), te.PythonCalls(FEM_ASSEMBLY_CALLS))
     io_ops = (te.HostStream(_FEM_SOLVE_BYTES_PER_LOCAL * local * elements), te.PythonCalls(_FEM_SOLVE_CALLS))
     scales = dict(factor_scale=_FEM_FILL_FACTOR, solve_scale=_FEM_FILL_FACTOR)
     study = context.study.type
@@ -1984,7 +1807,7 @@ def _fem_time_estimate(settings_values, mesh, context):
                              assembly_ops),
                  te.TimeItem('mass and loss assembly', 'assembly', extra_operators, 'exact', assembly_ops),
                  te.TimeItem('harmonic pencil terms on one pattern (once)', 'assembly', 1.0, 'exact',
-                             (_pattern_sum_stream(int(extra_operators) + 1, 2 * FLOAT64_BYTES, pencil_entries),)),
+                             (pattern_sum_stream(int(extra_operators) + 1, 2 * FLOAT64_BYTES, pencil_entries),)),
                  te.TimeItem('harmonic rhs of the held values', 'factorisation', sweep['factorizations'],
                              sweep['factorizations_kind'], host_rhs),
                  te.TimeItem('outputs (full solution products)', 'frequency', sweep['field_points'], 'exact',
@@ -1993,8 +1816,8 @@ def _fem_time_estimate(settings_values, mesh, context):
                      viscoelastic, local=local, factorizations=sweep['factorizations'],
                      kind=sweep['factorizations_kind'], field_points=sweep['field_points'],
                      back_end=None if linear is None else linear.values.get('back_end'),
-                     assembly_bytes_per_coo=_FEM_ASSEMBLY_BYTES_PER_COO, assembly_calls=_FEM_ASSEMBLY_CALLS,
-                     pattern_sum_stream=_pattern_sum_stream, output_ops=io_ops,
+                     assembly_bytes_per_coo=FEM_ASSEMBLY_BYTES_PER_COO, assembly_calls=FEM_ASSEMBLY_CALLS,
+                     pattern_sum_stream=pattern_sum_stream, output_ops=io_ops,
                      loss=bool(context.material_sets(LOSS_ARRAYS[0]))),
                  *reduced_sweep_time_items(sweep, pencil_unknowns))
         unknowns, entries = pencil_unknowns, pencil_entries   # the factorised saddle point (mixed)
@@ -2041,17 +1864,11 @@ def _fem_pencil_items(entries, assembly_ops, loss, complex_pencil) -> tuple:
         items += [te.TimeItem('loss stiffness assembly', 'assembly', 1.0, 'exact', assembly_ops),
                   te.TimeItem('complex K (1 + j eta) pattern sum', 'assembly', 1.0, 'exact',
                               (te.HostStream(2 * 3 * FLOAT64_BYTES * entries),
-                               _pattern_sum_stream(2, value_bytes, entries)))]
+                               pattern_sum_stream(2, value_bytes, entries)))]
     passes = _RESTRICT_PASSES + (0 if complex_pencil else 1)
     items.append(te.TimeItem('pencil free-dof restriction (K, M)', 'matrix', 2.0, 'exact',
                              (te.HostStream(2 * passes * (value_bytes + INT32_BYTES) * entries), te.PythonCalls(20))))
     return tuple(items)
-
-
-def _pattern_sum_stream(parts, value_bytes, entries):
-    """HostStream of a pattern_sum / pattern_combination of `parts` CSR operators of `entries` each (COO int32 rows and
-    columns, _CSR_REBUILD_PASSES read + write passes)."""
-    return te.HostStream(2 * _CSR_REBUILD_PASSES * parts * (value_bytes + 2 * INT32_BYTES) * entries)
 
 
 def _static_state_solved(settings_values, context, with_loads) -> bool:
@@ -2083,7 +1900,7 @@ def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_op
     estimates = [te.TimeEstimate((
         te.TimeItem('geometric stiffness K_sigma assembly', 'assembly', 1.0, 'exact', assembly_ops + io_ops),
         te.TimeItem('K + K_sigma pattern sum', 'assembly', 1.0, 'exact',
-                    (_pattern_sum_stream(2, value_bytes, entries),))))]
+                    (pattern_sum_stream(2, value_bytes, entries),))))]
     if solved:   # the unstretched real K: scipy K[free][:, free], then its CSR to the run backend (system_fem._solve_free)
         csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
         static_items = [te.TimeItem('static state: free-dof restriction and upload', 'solve', 1.0, 'exact',
@@ -2110,7 +1927,7 @@ def _fem_newton_time(settings_values, context, unknowns, entries, coo_entries, s
     count_kind = 'guess' if kind == 'exact' else kind
     assembly = te.TimeItem('tangent and internal force assembly', 'iteration', iterations, count_kind,
                            (te.HostStream(_FEM_TANGENT_BYTES_PER_COO[discretization] * coo_entries),
-                            te.PythonCalls(_FEM_ASSEMBLY_CALLS)), per_step=per_step)
+                            te.PythonCalls(FEM_ASSEMBLY_CALLS)), per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
         'linear', unknowns=unknowns, nnz=entries, value_bytes=FLOAT64_BYTES, dimensions=2, solves=iterations,
         solves_kind=count_kind, factorizations=iterations, factorizations_kind=count_kind, per_step=per_step,
@@ -2125,7 +1942,7 @@ def _time_estimate(settings_values, mesh, context):
     Triangle meshes: _fem_time_estimate; piezoelectric solids are not estimated. A background solid of
     StudySpec.solved_physics is priced as in a stationary study."""
     context = background_context(context, context.physics_spec)
-    if mesh.kind == _TRIANGLES:
+    if mesh.kind == TRIANGLE_MESH:
         return _fem_time_estimate(settings_values, mesh, context)
     if settings_values.get('piezoelectric'):
         return te.TimeEstimate(not_estimated=('piezoelectric coupled host solves',))
@@ -2195,7 +2012,7 @@ _ELECTRODE_TEXT = (
     'Piezoelectric only (else ignored, validation warning): one equipotential, connection voltage or floating. Two '
     'electrodes must not share a node (adjacent faces share a corner: build error; select both in one feature). Its '
     'nodes keep their supports and loads (a thin film without stiffness).')
-_FREQUENCY_PROBE_BASE = frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y'), (_TRIANGLES,))
+_FREQUENCY_PROBE_BASE = frequency_probe_feature(_apply_frequency_probe, ('u_x', 'u_y'), (TRIANGLE_MESH,))
 _FREQUENCY_PROBE_2D = replace(_FREQUENCY_PROBE_BASE, description=_FREQUENCY_PROBE_BASE.description
                               + ' azimuthal_order m >= 1: also u_z (the U_phi amplitude), same series.')
 
@@ -2276,7 +2093,7 @@ _FEATURES = (
                             'values only (it refuses a swept parameter in an x, y value). A later support on the same '
                             f'component sets its value. {_SUPPORT_RESULT_REF}',
                 apply=_apply_prescribed_displacement_domain, result=_support_result, validate=_validate_displacement,
-                grids=(_TRIANGLES,)),
+                grids=(TRIANGLE_MESH,)),
     FeatureType('boundary_load', 'Boundary load', 'boundary_condition', 'boundary', allow_interior=False,
                 params=following((Param('t_x', 'float', 0.0, label='Traction x', unit='Pa',
                               help='Along +x (a pressure p pushing into x_hi: t_x = -p).',
@@ -2460,7 +2277,7 @@ SOLID_MECHANICS = PhysicsType(
     default_study={'type': STATIONARY_STUDY},
     # eigen: the real symmetric eigsh_shifted pencil (piezo: indefinite), cudss_mixed refined to full accuracy per solve
     solver_roles={'linear': SOLID_LINEAR_ROLE, 'eigen': eigen_role(MODAL_STUDIES, mixed_factorization=True,
-                                                                auto_factorizations={'triangles': 'cudss'})},
+                                                                auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),   # frequency_response.HarmonicSystem.plan_reduced
     backends=('gpu', 'cpu'),   # cpu: scipy CSR + numpy block-Jacobi twin; modal, guided, piezo solves are host anyway
     create=_create_solid,
@@ -2489,14 +2306,11 @@ def _create_thermal_strain(ctx, coupling_spec, values, every):
 
 def _validate_thermal_strain(vctx, coupling_spec, values):
     """Info when no selected material sets a thermal expansion (the writer rule is model.validate's)."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     path = ('coupling', coupling_spec.name)
     issues = []
     expands = False
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None:   # reported at the material: may expand
             expands = True
             continue
         if material.selection and any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)
@@ -2528,128 +2342,12 @@ HEAT_SOLID_THERMAL_STRAIN = CouplingType(
     mesh_transfer='value', value_kind='interpolate')
 
 
-# ---- coupling: solid -> EM strain-optic index (E13 'index' contributor) ----
-def _create_strain_optic(ctx, coupling_spec, values, every):
-    """One 'index' contributor per index slot of the target type, a CouplingGroup when several."""
-    return index_contributor(ctx, coupling_spec, every, 'strain_xx',
-                             lambda slot: make_strain_optic_transform(slot, values['deformation']))
 
 
-def _validate_strain_optic(vctx, coupling_spec, values):
-    """Error without an index slot on the target; info for an in-plane (top-view) EM target and when nothing changes."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
-    path = ('coupling', coupling_spec.name)
-    physics_type = target_type(vctx, coupling_spec)
-    if physics_type is None:
-        return []
-    if not index_slots(physics_type):
-        return [Issue('error', path, f"target physics '{coupling_spec.target}' ({physics_type.name}) has no "
-                                     f"permittivity slot ({', '.join(INDEX_SLOTS)})")]
-    issues = []
-    source = next((physics for physics in vctx.spec.physics if physics.name == coupling_spec.source), None)
-    source_values = (vctx.values(SOLID_MECHANICS.settings, source.settings) if source is not None else None) or {}
-    if is_axisymmetric(source_values):
-        issues.append(Issue('info', path,
-                            f"'{coupling_spec.source}' is axisymmetric: the hoop strain is the zz strain of the index "
-                            'change (eps_phiphi of an (r, z) EM target), while the deformation term sqrt(1 + strain_xx '
-                            '+ strain_yy) leaves the hoop stretch out'))
-    elif physics_type.name != _CROSS_SECTION_EM_TYPE and source_values.get('out_of_plane') != PLANE_STRESS:
-        issues.append(Issue('info', path,
-                            f"'{coupling_spec.target}' is an in-plane EM physics: the solid's plane strain (eps_zz = 0) "
-                            'describes a structure long along z; a top view of a thin film is closer to plane stress '
-                            "(the solid's out_of_plane setting), else the out-of-plane strain and its index change are "
-                            'approximate there'))
-    photoelastic = False
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:
-            photoelastic = True
-            continue
-        if material.selection and any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value != 0.0)
-                                      for name in ('photoelastic_p11', 'photoelastic_p12')):
-            photoelastic = True
-    if values['deformation']:
-        issues.append(Issue('info', path, 'deformation on: the stretch image n sqrt(1 + strain_xx + strain_yy) is exact '
-                                          'for isotropic in-plane strain only; under uniaxial strain (e_xx != e_yy) '
-                                          'the anisotropic part of the transformation-optics image (mu or eps_xx / '
-                                          'eps_yy) is left out, a first-order phase error along the stretched axis'))
-    if not photoelastic and not values['deformation']:
-        issues.append(Issue('warning', path, 'no selected material sets photoelastic_p11 / photoelastic_p12 and '
-                                             'deformation is off: the coupling changes no index'))
-    return issues
-
-
-def _strain_optic_coupling_type(em_types):
-    """solid_em_strain_optic from solid_mechanics to every registered family-'em' type (sorted names em_types)."""
-    return CouplingType(
-        STRAIN_OPTIC_COUPLING, 'Strain-optic effect (solid mechanics -> electromagnetic waves)', SOLID_TYPE_NAME,
-        em_types,
-        params=(Param('deformation', 'bool', True, label='Include deformation',
-                      help='Also map the deformation onto the fixed grid: n x sqrt(1 + strain_xx + strain_yy) (total '
-                           'strain; the phase-index convention of heat_em_thermo_optic, which then drops its (1 + alpha '
-                           'dT) factor on the same EM physics). Off: the photoelastic part only. Exact for isotropic '
-                           'in-plane strain only: a stretch e_xx != e_yy has an anisotropic image (E_z: mu_xx, mu_yy x '
-                           '(1 -/+ (e_xx - e_yy)); H_z: eps_xx, eps_yy alike) no index slot holds, so the phase along a '
-                           "stretched axis (a strip under uniaxial tension, a ring's hoop strain) is off to first order "
-                           'in e_xx - e_yy.',
-                      tip='Also account for the structure growing or shrinking, not only for the stress-induced '
-                          'index change.'),),
-        summary='Changes the refractive index of a wave physics from the strain of the solid mechanics: stress-induced '
-                'birefringence and the stretching of the structure.',
-        description='Strain-optic effect: each transfer writes, per permittivity component ii of the EM type (E_z '
-                    'types: zz; H_z types: xx, yy; em_modes: all three), dn_ii = (n0_ii + dn_pe) sqrt(1 + w (strain_xx '
-                    '+ strain_yy)) - n0_ii, dn_pe = -1/2 n0_ii^3 (photoelastic_p11 e_ii + photoelastic_p12 (e_jj + '
-                    'e_kk)) of the elastic strain e = elastic_strain_* (strain - alpha dT, e_zz = -alpha_zz dT: a '
-                    'measured dn/dT already contains the free thermal expansion), w = 1 with deformation (void cells: '
-                    '0). Isotropic or cubic (axes along x, y, z) p11 / p12; the shear term p44 strain_xy is not '
-                    'modelled. An E13 index contributor: with heat_em_thermo_optic / electrostatics_em_pockels on the '
-                    'same physics the slot gets eps = (n0 + sum of dn)^2, all with one every. Plane strain is exact for '
-                    'a cross-section (em_modes); an in-plane EM target gets a validation info. Stationary: after the '
-                    'solid solve; frequency_domain / mode_analysis: once after the background solve. Source '
-                    f'solid_mechanics only ({SOLID_3D_TYPE_NAME}: not modelled).',
-        create=_create_strain_optic,
-        validate=_validate_strain_optic,
-        writes=writes_index_slots)
-
-
-# ---- coupling: em_fdfd_ez -> solid optical force ----
-def _writes_optical_force(vctx, coupling_spec):
-    return {'body_force_x': 'sum', 'body_force_y': 'sum'}
-
-
-def _create_optical_force(ctx, coupling_spec, values, every):
-    """CouplingGroup of the two E13 'sum' body-force terms sharing one OpticalForceDensity."""
-    force_x, force_y = make_optical_force_transforms(ctx.domain)
-    terms = [CouplingTerm(coupling_spec.source, 'ez_re', coupling_spec.target, slot, transform, every=1,
-                          name=f'{coupling_spec.name}.{slot}', contribution='sum')
-             for slot, transform in (('body_force_x', force_x), ('body_force_y', force_y))]
-    return CouplingGroup(terms, every=every, name=coupling_spec.name,
-                         after_source_step=after_source_step(ctx, coupling_spec, every))
-
-
-OPTICAL_FORCE_TYPE = CouplingType(
-    OPTICAL_FORCE_COUPLING, 'Optical force (electromagnetic waves -> solid mechanics)', _FDFD_EZ_TYPE_NAME,
-    SOLID_TYPE_NAME,
-    summary='Applies the force light exerts on material boundaries (radiation pressure, gradient force) to the solid '
-            'mechanics. Needs a frequency-domain wave physics with the electric field out of the plane.',
-    description='Optical (Maxwell-stress) force density f = -(eps0 / 4) |E_z|^2 grad eps_r, time-averaged (peak '
-                'phasor E_z of the last em_fdfd_ez solve; non-magnetic; electrostriction, the absorption force and the '
-                'sigma_e / pole part of eps ignored), as a face jump: each cell face carries -(eps0 / 4) |E_z|^2 (eps_r '
-                'jump) x its length, split between its solid cells (c11 > 0, else youngs_modulus > 0) per area, so a '
-                "dielectric boundary's force lands in full in the solid beside it (|E_z|^2 is continuous there). Adds "
-                'into body_force_x / _y (sums with magnetic_solid_lorentz_force, one every; no field_transfer into '
-                "those slots). em_fdfd_ez only (em_fdfd_hz's in-plane E has a discontinuous normal part). Use a "
-                'stationary study (frequency_domain does not feed harmonic solutions back).',
-    create=_create_optical_force,
-    writes=_writes_optical_force,
-    # across meshes: computed on the EM mesh (the solid's stiffness painted there too), N/m^3 moved conservatively
-    mesh_transfer='value', partner_materials=True)
-
-
-def _selftest_cases(em_types):
+def _selftest_cases(registry):
     """The 2D solid SelfTestCases (optomechanics and CPU-vs-GPU included; the em_fdfd_ez strain-optic / optical-force
-    chains only inside solid_optics_cpu_gpu; imported on the first registry.selftests(), not by get_registry)."""
+    chains only inside solid_optics_cpu_gpu; imported on the first registry.selftests(), not by get_registry); the EM
+    cases follow the family-'em' types registered by then (every physics package, whatever its name order)."""
     from .selftests import SELFTEST_CASES
     from .selftests_anisotropy import ANISOTROPY_CASES
     from .selftests_backend import backend_cases
@@ -2673,6 +2371,8 @@ def _selftest_cases(em_types):
     from .selftests_brillouin_drive import BRILLOUIN_DRIVE_CASES
     from .selftests_brillouin_spectrum import BRILLOUIN_SPECTRUM_CASES
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
+    em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
+                            if physics_type.family == _EM_FAMILY))
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
             + GUIDED_MODES_CASES + PIEZO_CASES + ANISOTROPY_CASES + FREQUENCY_RESPONSE_CASES + FEM_CASES + PRESTRESS_CASES
             + PRESTRESS_STRING_CASES + PML_2D_CASES + AZIMUTHAL_CASES + NONLINEAR_CASES + REDUCED_SWEEP_CASES
@@ -2683,19 +2383,13 @@ def _selftest_cases(em_types):
 
 def register(registry):
     """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), the
-    heat_solid_thermal_strain coupling (both targets), solid_em_strain_optic (with family-'em' types) and
-    em_solid_optical_force (with em_fdfd_ez), the 'heated_waveguide_stress', 'silicon_beam_thermoelastic_damping',
-    'solid_bloch_band_diagram' and the optomechanics templates
-    (definition_optomechanics), then the 2D selftest loader (bound to the registered em types)."""
+    heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress',
+    'silicon_beam_thermoelastic_damping' and 'solid_bloch_band_diagram' templates, then the 2D selftest loader (it
+    reads the registered EM types when it runs). The couplings with the EM types and the optomechanics templates:
+    coupling/definitions_mechanics.py (registered after every physics package)."""
     registry.register_physics(SOLID_MECHANICS)
     definition3d.register(registry)
     registry.register_coupling(HEAT_SOLID_THERMAL_STRAIN)
-    physics_types = registry.physics_types()
-    em_types = tuple(sorted(physics_type.name for physics_type in physics_types if physics_type.family == 'em'))
-    if em_types:
-        registry.register_coupling(_strain_optic_coupling_type(em_types))
-    if any(physics_type.name == _FDFD_EZ_TYPE_NAME for physics_type in physics_types):
-        registry.register_coupling(OPTICAL_FORCE_TYPE)
     registry.register_template(
         'heated_waveguide_stress', HEATED_WAVEGUIDE_STRESS_LABEL, HEATED_WAVEGUIDE_STRESS_DESCRIPTION,
         heated_waveguide_stress_spec,
@@ -2710,5 +2404,4 @@ def register(registry):
         BAND_TEMPLATE_2D, BAND_DIAGRAM_LABEL, BAND_DIAGRAM_DESCRIPTION, solid_bloch_band_diagram_spec,
         summary='Band diagram of a 2D phononic crystal: one cell of a square lattice of holes in silicon, its in-plane '
                 'vibration frequencies for each wave number along x.')
-    register_optomechanics_templates(registry, em_types)
-    registry.register_selftests(partial(_selftest_cases, em_types))
+    registry.register_selftests(partial(_selftest_cases, registry))

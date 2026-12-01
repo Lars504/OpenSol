@@ -9,7 +9,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0, HBAR
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, relative_error, vertical_line
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -144,7 +144,7 @@ def _strip_spec(polarization, title, case, with_medium, early=False):
         title=title, domain=DomainSpec(size_x=size_x, size_y=size_y), geometry=geometry, materials=materials,
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPES[polarization], settings=settings, features=features)],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': duration}),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': duration}),
         derived_values=derived_values)
 
 
@@ -382,7 +382,7 @@ def nonlinear_silicon_slab_spec():
                         {'wavelength_start': 1.45e-6, 'wavelength_stop': 1.65e-6, 'n_wavelengths': 41}),
             FeatureSpec(_PROBE_FEATURE, 'field_probe', ['probe_point'], {'component': 'ez'})])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type='time_dependent', settings={'duration': 400e-15}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 400e-15}))
 
 
 # (case, polarisation) pairs not registered on their own: selftests_backend em_fdtd_cpu_gpu runs them with their own

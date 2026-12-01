@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ..model.schema import SelfTestCase
-from ..model.selftest_helpers import SubChecks, checks_result, relative_error
+from ..model.selftest_helpers import SubChecks, checks_result, max_relative_error, relative_error
 from .selftests_mesher import _DISC, _DISC_SIZES, disc_mesh, disc_region_mesh
 
 _UM = 1e-6
@@ -73,7 +73,7 @@ def _patch_solve(mesh, order, geometry_order, quadratic, neumann=False):
     else:
         fixed = dofs.edge_dofs(dofs.boundary_edges())
     solution = _solve(eliminate_dirichlet(stiffness, load, fixed, exact[fixed]))
-    return float(np.abs(solution - exact).max() / np.abs(exact).max()), dofs, solution
+    return max_relative_error(solution, exact), dofs, solution
 
 
 def _check_patch(results_by_name):
@@ -105,8 +105,8 @@ def _check_patch(results_by_name):
         sampled, sampled_gradient = evaluate(dofs, solution, points, gradient=True)
         exact = value(points[:, 0], points[:, 1])
         exact_gradient = np.column_stack(gradient(points[:, 0], points[:, 1]))
-        value_error = float(np.abs(sampled - exact).max() / np.abs(exact).max())
-        gradient_error = float(np.abs(sampled_gradient - exact_gradient).max() / np.abs(exact_gradient).max())
+        value_error = max_relative_error(sampled, exact)
+        gradient_error = max_relative_error(sampled_gradient, exact_gradient)
         add(name, max(value_error, gradient_error) <= _EVALUATION_RTOL,
             {'value': value_error, 'gradient': gradient_error})
 

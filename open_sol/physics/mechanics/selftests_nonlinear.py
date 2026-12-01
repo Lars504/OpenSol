@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, last_value, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -71,8 +72,8 @@ def _uniform_spec(run, hold_u_x=0.0, **extra_settings):
         geometry=[GeometrySpec('p', 'point', {'x': _UNIFORM_POINT[0], 'y': _UNIFORM_POINT[1]})],
         materials=[MaterialSpec('block', properties=material, selection=['all'])],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings, features=features + probes)],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_UNIFORM_CELL)],
-        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type='stationary'))
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_UNIFORM_CELL)],
+        solver_defaults=SolverDefaultsSpec(backend='cpu'), study=StudySpec(type=STATIONARY_STUDY))
 
 
 def _uniform_specs():
@@ -412,9 +413,9 @@ def _check_tangent_update(_):
 def _released_specs():
     specs = {}
     for run, study, features, geometry in (
-            ('modes', StudySpec(type='eigenfrequency', settings={'n_resonances': _MODES_B}),
+            ('modes', StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODES_B}),
              [FeatureSpec(_TABLE, 'resonance_table')], ()),
-            ('static', StudySpec(type='stationary'),
+            ('static', StudySpec(type=STATIONARY_STUDY),
              [FeatureSpec(f'{name}_mid', 'solid_probe', ['mid'], {'component': name})
               for name in ('stress_xx', 'stress_yy')],
              [GeometrySpec('mid', 'point', {'x': 50e-6, 'y': 50e-9})])):

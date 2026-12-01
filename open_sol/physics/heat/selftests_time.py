@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import EXACT_CG_TOLERANCE, with_exact_cg
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -53,7 +53,7 @@ def _box_spec(title, properties, source, steps):
             FeatureSpec('source', 'heat_source', ['all'], {'Q': source}),
             FeatureSpec('centre', 'temperature_probe', ['probe_point'])])],
         mesh=MeshSpec(mode='uniform', dx=BOX_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': steps * SOURCE_STEP})))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': steps * SOURCE_STEP})))
 
 
 def _time_value_runs():
@@ -74,7 +74,7 @@ def _time_value_runs():
             FeatureSpec('ramp_flux', 'heat_flux', ['x_hi'], {'flux': f'{FLUX_RATE!r} * t'}),
             FeatureSpec('probe', 'temperature_probe', ['probe_point'])])],
         mesh=MeshSpec(mode='uniform', dx=CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': SLAB_STEPS * SLAB_STEP})))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': SLAB_STEPS * SLAB_STEP})))
     return runs
 
 

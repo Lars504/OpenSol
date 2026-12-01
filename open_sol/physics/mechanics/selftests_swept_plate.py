@@ -3,7 +3,8 @@ square plate meshed with 3 P2 layers across its thickness against the Kirchhoff 
 registers it."""
 import math
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TETRAHEDRON_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float32_value, scaled_worst_result
 from ...model.spec import FeatureSpec, MaterialSpec, MeshAxisSpec, MeshSpec, StudySpec
 from .selftests import _elastic
@@ -29,8 +30,8 @@ def _plate_spec():
                                      selection=['all'])],
                        [FeatureSpec('clamp', 'fixed', ['x_lo', 'x_hi', 'y_lo', 'y_hi']),
                         FeatureSpec(_TABLE, 'resonance_table')],
-                       study=StudySpec(type='eigenfrequency', settings={'n_resonances': 1}))
-    spec.meshes = [MeshSpec(name='tetrahedra', kind='tetrahedra', mode='nonuniform', dx=_IN_PLANE, mesher='builtin',
+                       study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
+    spec.meshes = [MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='nonuniform', dx=_IN_PLANE, mesher='builtin',
                             sweep_axis='z',
                             axes=[MeshAxisSpec('z', edges=[_THICKNESS / 3.0, 2.0 * _THICKNESS / 3.0])])]
     return spec

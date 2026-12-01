@@ -6,8 +6,8 @@ import math
 import numpy as np
 
 from ..core.constants import EPS0
-from .schema import SelfTestCase, SelfTestVariant
-from .selftest_helpers import cell_edges, solver_role, worst_error
+from .schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
+from .selftest_helpers import cell_edges, max_relative_error, solver_role, worst_error
 from .spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                    PhysicsSpec, StudySpec)
 
@@ -55,7 +55,7 @@ def _specs(kind):
             FeatureSpec('source', 'heat_source', ['all'], {'Q': _POWER_DENSITY}),
             FeatureSpec('sink', 'temperature', ['x_hi'], {'temperature': _T_FACE})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('source_power', 'heat_Q_ext', [], 'integral'),
                         DerivedValueSpec('core_volume', '1', ['core'], 'integral')])
     radius_min = 0.0 if kind == 'cartesian' else _SHELL_INNER
@@ -69,7 +69,7 @@ def _specs(kind):
             FeatureSpec('inner', 'voltage', ['x_lo'], {'voltage': _VOLTAGE}),
             FeatureSpec('outer', 'voltage', ['x_hi'], {'voltage': 0.0})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
     return {_HEAT: heat, _CAPACITOR: capacitor}
 
 
@@ -222,7 +222,7 @@ def _check_banded(_results_by_name):
         solution = np.zeros(n)
         solver.solve(rhs, solution)
         expected = np.linalg.solve(dense, rhs)
-        errors[name] = float(np.max(np.abs(solution - expected))) / float(np.max(np.abs(expected)))
+        errors[name] = max_relative_error(solution, expected)
         details[f'{name}_bandwidth'] = solver.bandwidth
     errors['bandwidths'] = 0.0 if (details['tridiagonal_bandwidth'], details['pentadiagonal_bandwidth']) == (1, 2) \
         else 1.0

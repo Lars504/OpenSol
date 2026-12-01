@@ -5,8 +5,8 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, MU0
-from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
+from ...core.constants import C0, EPS0, MU0, TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, skip_without_cudss
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_bor import _match
@@ -206,7 +206,7 @@ def _disk_specs():
                       GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['disk']})],
             physics=[PhysicsSpec(_PHYSICS, f'em_fdfd_{polarization}', settings=settings, features=[
                 FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
-            meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_DISK_RADIUS / 16.0)],
+            meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_DISK_RADIUS / 16.0)],
             study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': _DISK_RESONANCES}))
         spec.solver_defaults.backend = 'cpu'
         specs[polarization] = spec
@@ -257,8 +257,8 @@ def _driven_specs():
             FeatureSpec('source', 'point_source', ['source_point'], params={'current': _CURRENT}),
             FeatureSpec('probe_ez', 'field_probe', ['probe_point'], params={'component': 'ez'}),
             FeatureSpec('probe_hy', 'field_probe', ['probe_point'], params={'component': 'hy'})])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_FREE_H)],
-        study=StudySpec(type='stationary'))
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_FREE_H)],
+        study=StudySpec(type=STATIONARY_STUDY))
     spec.solver_defaults.backend = 'cpu'
     return {'driven': spec}
 

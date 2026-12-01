@@ -8,9 +8,10 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.time_estimate import (HostStream, PythonCalls, SolverWork, TimeEstimate, TimeItem, Transfer, combine,
                                   format_seconds)
-from ..core.time_profile import load_profile, profile_from_dict, profile_path
+from ..core.time_profile import load_profile, profile_from_dict, profile_path, with_host_curves
 from . import meshing
 from .geometry import (bounding_box, domain_entities, domain_extent, domain_size_z, expand_entities, resolve_geometry,
                        z_extent)
@@ -181,7 +182,7 @@ class TimeContext:
     def window_cells(self) -> int:
         """Physical-window cells of the physics' mesh (3D: voxels; triangles / tetrahedra: elements)."""
         mesh = self.mesh
-        if mesh.kind != 'tensor':
+        if mesh.kind != TENSOR_MESH:
             return int(mesh.n_cells)
         return math.prod(mesh.window_axis_cells)
 
@@ -189,7 +190,7 @@ class TimeContext:
         """Window cells along the longest axis (3D: z included; triangles / tetrahedra: solvers.pcg.element_longest_axis,
         as its resolve_max_iterations)."""
         mesh = self.mesh
-        if mesh.kind != 'tensor':
+        if mesh.kind != TENSOR_MESH:
             from ..solvers.pcg import element_longest_axis
             sides = [high - low for low, high in zip(mesh.extent[0::2], mesh.extent[1::2])]
             return element_longest_axis(sides, mesh.n_cells)
@@ -218,7 +219,7 @@ def _window_axes(spec, parameters, mesh):
     if (spec.domain.coordinates or 'cartesian') != 'cartesian':
         return None
     dimensions = spec.dimensions
-    if mesh.kind == 'tensor':
+    if mesh.kind == TENSOR_MESH:
         sides = mesh.npml_sides
         axes = []
         for axis, widths in zip('xyz'[:dimensions], (mesh.dx_cells, mesh.dy_cells, mesh.dz_cells)):
@@ -376,8 +377,8 @@ def stored_profile(backend):
     profile, reason = load_profile(backend)
     if profile is None:
         try:
-            with open(profile_path(backend), encoding='utf-8') as handle:
-                return replace(profile_from_dict(json.load(handle)), outdated=True), reason
+            with open(profile_path(backend), encoding='utf-8') as handle:   # gpu: + the cpu file's host curves
+                return replace(with_host_curves(profile_from_dict(json.load(handle))), outdated=True), reason
         except (OSError, ValueError, KeyError, TypeError):   # missing / unreadable: no estimate
             pass
     return profile, reason
@@ -471,7 +472,7 @@ def _mesh_signature(spec, parameters, meshes):
     signature, shapes = [], None
     try:
         for name, mesh in sorted(meshes.items()):
-            kind = getattr(mesh, 'kind', 'tensor')
+            kind = mesh.kind
             if kind in FREE_MESH_KINDS:
                 shapes = resolve_geometry(spec, parameters, errors={}) if shapes is None else shapes
                 key = meshing.element_mesh_key(mesh.sizing, meshing.element_window_size(spec, parameters, kind), shapes)
@@ -542,7 +543,7 @@ def snapshot_read_items(spec, meshes, study) -> tuple:
     fields = {}
     for stored in spec.study.stored_fields:
         name = mesh_of.get(str(stored).partition('.')[0])
-        if name is not None and getattr(meshes[name], 'kind', 'tensor') == 'triangles':
+        if name is not None and meshes[name].kind == TRIANGLE_MESH:
             fields[name] = fields.get(name, 0) + 1
     items = []
     for name, count in fields.items():
@@ -647,13 +648,13 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
     geometry (None = resolved here when needed)."""
     items = []
     for name, mesh in meshes.items():
-        kind = getattr(mesh, 'kind', 'tensor')
-        if kind == 'tensor':   # make_domain: _plan and the graded axes; the MaterialGrid arrays are the materials'
+        kind = mesh.kind
+        if kind == TENSOR_MESH:   # make_domain: _plan and the graded axes; the MaterialGrid arrays are the materials'
             items.append(TimeItem(f"{prefix}mesh '{name}': tensor grid set-up", 'setup', 1.0, 'guess',
                                   (PythonCalls(BUILD_CALLS_PER_STAGE_GUESS),)))
             continue
-        swept = kind == 'tetrahedra' and bool(getattr(mesh.sizing, 'sweep_axis', ''))
-        if kind != 'triangles' and not swept:
+        swept = kind == TETRAHEDRON_MESH and bool(getattr(mesh.sizing, 'sweep_axis', ''))
+        if kind != TRIANGLE_MESH and not swept:
             continue
         label = f"{prefix}mesh '{name}': "
         n_elements = float(mesh.n_elements)

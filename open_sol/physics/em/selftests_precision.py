@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ...core.constants import DTYPE, EPS0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cell_centre, solver_role
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverSpec, StudySpec)
@@ -51,7 +51,7 @@ def _cavity_spec():
                                        FeatureSpec(_PROBE_FEATURE, 'field_probe', ['probe_point'],
                                                    {'component': 'ez'})])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='time_dependent', settings={'duration': _DURATION}))
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _DURATION}))
     spec.solvers = [SolverSpec(_STEPPER_NODE, 'explicit_kernels', {'precision': 'double'})]
     spec.physics[0].solvers = {'stepper': _STEPPER_NODE}
     return spec

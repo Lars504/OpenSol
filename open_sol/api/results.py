@@ -1,0 +1,785 @@
+"""Results: the outcome of run() (live: holds the GPU session until close()) or Results.load (a saved run directory):
+fields, snapshots, feature / sweep / sector results, figures (one _figure_jobs), save and close. Web pages come from
+its base ResultsPages (api.pages)."""
+import copy
+import itertools
+import math
+import shutil
+import time
+import weakref
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import numpy as np
+
+from ..core.mirror import mirror_faces, unfold_faces, unfold_field
+from ..core.wavelengths import wavelength_label
+from ..io.model_io import export_volume
+from ..io.results_io import ResultsData, load_results, save_results
+from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots,
+                              feature_curve, field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
+                              snapshot_index, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities,
+                              sweep_richardson, sweep_table_xy, table_xy)
+from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
+from ..model.scene_3d import build_scene, object_cut_targets
+from ..model.schema import get_registry
+from ..model.session import VOLUME_MAX_BYTES
+from ..model.study import LogEvent, release_session
+from ..model.study_sectors import ordered_sector_specs
+from ..viz.common import line_profile
+from ..viz.result_plots import far_field_wavelengths, save_field_figure, save_line_profile_figure, save_result_figure
+from .common import (_dft_intensity_stack, _dft_max_intensity, _error_text, _host_field_record, _log_line,
+                     _save_scene_figure)
+from .pages import ResultsPages
+
+_BUILD_SEQUENCE = itertools.count(1)   # build order of live Results (leak check on close)
+_LIVE_RESULTS = weakref.WeakSet()      # Results whose GPU session is still open
+_FLUX_FIGURE_SERIES = ('', 'power')    # flux_spectrum curve series drawn on its figure's power panel (as the GUI)
+_DERIVED_SERIES_QUANTITY = 'derived_series:'   # Results.sweep_figure quantity prefix of a derived-series overlay
+
+
+def _scene_figure_jobs(results):
+    """[('scene_3d', render(key, path))] of a 3D run: Results.scene_figure of the first saved field (objects only
+    without one); [] in 2D."""
+    if results.spec is None or results.spec.domain.size_z is None:
+        return []
+    field = next(iter(results._data.fields), None)
+    return [('scene_3d', lambda key, path: results.scene_figure(path, field=field))]
+
+
+def _stored_cut_index(snapshot, plane):
+    """Index into snapshot.cuts of plane: an int (that stored cut) or (axis, position [m]) = the stored cut on that
+    axis with the nearest cell-centre position; ValueError when the snapshot holds none there."""
+    planes = [next(iter(fields.values())).plane if fields else None for fields in snapshot.cuts]
+    stored_text = ', '.join(f'{plane_entry[0]} = {plane_entry[1]:.6g} m' for plane_entry in planes if plane_entry)
+    if isinstance(plane, (int, np.integer)) and not isinstance(plane, bool):
+        if not -len(planes) <= plane < len(planes):
+            raise ValueError(f'stored cut {plane} out of range for {len(planes)} stored cuts ({stored_text or "none"})')
+        return int(plane) % len(planes)
+    if not (isinstance(plane, (tuple, list)) and len(plane) == 2 and plane[0] in ('x', 'y', 'z')):
+        raise ValueError(f"plane must be (axis 'x' | 'y' | 'z', position in m) or a stored cut index, got {plane!r}")
+    on_axis = [index for index, plane_entry in enumerate(planes) if plane_entry and plane_entry[0] == plane[0]]
+    if not on_axis:
+        raise ValueError(f"this snapshot stores no cut normal to {plane[0]!r} (study stored_cuts: "
+                         f"{stored_text or 'none'}; the default cut is plane=None)")
+    return min(on_axis, key=lambda index: abs(planes[index][1] - float(plane[1])))
+
+
+@dataclass
+class _CurveProfile:
+    """Field profile along a line curve: containing-cell samples at distance [m] from start, the sampled cell centres
+    (x, y; a 3D segment also z), FieldInfo, height = the z of a 2D line's 3D cut (None otherwise), figure title."""
+    start: tuple
+    end: tuple
+    distance: np.ndarray
+    samples: np.ndarray
+    centres: tuple
+    info: object
+    height: float | None
+    title: str
+
+
+class Results(ResultsPages):
+    """Outcome of run() (live: holds the GPU session until close()) or Results.load (CPU only): status, summary(),
+    fields, feature results, figures, web pages (export_html: ResultsPages) and save. Live calls use the GPU on the
+    calling thread."""
+
+    def __init__(self, status, spec, out_dir, session, build_summary, log, data=None, log_start=None):
+        self.status = status
+        self.spec = spec                    # the user's coerced spec (model.json), None when it was invalid
+        self.out_dir = out_dir
+        self.session = session
+        self.build_summary = build_summary
+        self.log = log                      # log.txt lines; close-time warnings are appended
+        self._data = data if data is not None else ResultsData(
+            summary={}, fields={}, results={}, sweep_results=[], snapshots=[], log_lines=[], spec=spec,
+            figure_files=[])                # host cache: what save() writes and a closed Results serves
+        self._log_start = time.perf_counter() if log_start is None else log_start
+        self.build_sequence = None
+        if session is not None:
+            self.build_sequence = next(_BUILD_SEQUENCE)
+            _LIVE_RESULTS.add(self)
+
+    @staticmethod
+    def load(path) -> 'Results':
+        """CPU-only Results of a saved run directory (FileNotFoundError without summary.json)."""
+        directory = Path(path)
+        data = load_results(directory)
+        return Results(data.summary.get('status', 'unknown'), data.spec, directory, None, None,
+                       list(data.log_lines), data=data)
+
+    @property
+    def is_live(self) -> bool:
+        """True while the GPU session is open."""
+        return self.session is not None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, exc_traceback):
+        self.close()
+        return False
+
+    def summary(self) -> dict:
+        """Deep copy of the summary.json content (JSON-able after results_io.json_safe)."""
+        return copy.deepcopy(self._data.summary)
+
+    def field_names(self) -> list:
+        """'physics.component' keys: every output field while live, else the saved ones."""
+        if self.is_live:
+            return [f'{physics}.{info.name}' for physics, info in self.session.available_fields()]
+        return list(self._data.fields)
+
+    def result_names(self) -> list:
+        """'physics.feature' keys: every built result feature while live, else the saved ones."""
+        if self.is_live and self.build_summary is not None:
+            return [f'{physics}.{feature}' for physics, feature, _kind in self.build_summary.feature_results]
+        return list(self._data.results)
+
+    def field(self, name, physics=None, plane=None, unfold=False, native=False):
+        """FieldData on the native window cells (values float32 (nx, ny), x_centers / y_centers float64); name is
+        'physics.component' or a component unique among field_names() (or narrowed by physics). 3D models: plane
+        (axis 'x' | 'y' | 'z', position [m]) picks the cut (live Results only; saved fields are the mid-height z
+        cut). unfold: the field mirrored
+        over the model's x / y mirror faces and the rotation axis of an axisymmetric field (core.mirror.unfold_faces /
+        unfold_field; ValueError for a field without a parity; a parity-sector run: the last sector's signs, whose
+        state this is). Polar / spherical domains: a containing-cell
+        image over the sector's box, or with native (live only) the (r, angle) window cells (axes ('r', 'phi' |
+        'theta'), y_centers in rad, mapped_centres the drawing-plane x / y)."""
+        matches = self._field_matches(name, physics)
+        if len(matches) != 1:
+            raise self._field_lookup_error(name, physics, matches)
+        key = matches[0]
+        field_physics, _, component = key.partition('.')
+        if self.is_live:
+            field_data = self.session.field(component, physics=field_physics, plane=plane, native=native)
+        elif plane is not None:
+            raise ValueError('plane= needs live Results (saved fields are the mid-height z cut; the study '
+                             "stored_cuts planes are in the snapshots: snapshot_field(-1, name, plane=...))")
+        elif native and self.spec is not None and self.spec.domain.coordinates != 'cartesian' \
+                and self.spec.dimensions != 1:   # 1D fields are their cells either way
+            raise ValueError('native=True needs live Results: saved polar / spherical fields are images over the '
+                             "sector's box")
+        else:
+            field_data = self._data.fields[key].field_data()
+        if not unfold:
+            return field_data
+        if self.spec is None:
+            raise ValueError('unfold=True needs the model spec of the run (missing from this run directory)')
+        return unfold_field(field_data, unfold_faces(self._state_spec(), field_physics))
+
+    def _state_spec(self):
+        """The spec whose mirror signs the live / saved state has: a parity-sector run's last sector, else self.spec."""
+        sectors = self._data.summary.get('parity_sectors')
+        if not sectors or not sectors.get('labels'):
+            return self.spec
+        return dict(ordered_sector_specs(self.spec))[sectors['labels'][-1]]
+
+    def result(self, physics, feature=None, **options) -> dict:
+        """Feature result dict of (physics, feature) or one 'physics.feature' key. Live: Session.feature_result(
+        **options); otherwise the saved dict, where only freq_index (dft_fields) is accepted (adds freq_index +
+        intensity like the live call)."""
+        physics, feature = _result_key_parts(physics, feature)
+        if self.is_live:
+            return self.session.feature_result(physics, feature, **options)
+        key = f'{physics}.{feature}'
+        stored = self._data.results.get(key)
+        if stored is None:
+            raise KeyError(f"no saved result {key!r}; saved: {', '.join(self._data.results) or 'none'}")
+        freq_index = options.pop('freq_index', None)
+        if options:
+            raise ValueError(f'result options {sorted(options)} need a live session; a closed or loaded Results '
+                             f'only takes freq_index (dft_fields)')
+        result = {name: copy.deepcopy(value) for name, value in stored.items() if name != 'intensity_all'}
+        if freq_index is None:
+            return result
+        if stored.get('kind') != 'dft_fields':
+            raise ValueError(f"freq_index applies to dft_fields results; {key!r} is a {stored.get('kind')} result")
+        intensity_all = stored.get('intensity_all')
+        if intensity_all is None:
+            raise ValueError(f'{key!r} has no saved DFT intensities (saved without arrays)')
+        if isinstance(freq_index, bool) or not isinstance(freq_index, (int, np.integer)):
+            raise TypeError(f'freq_index must be an int, got {freq_index!r}')
+        if not 0 <= int(freq_index) < intensity_all.shape[0]:
+            raise IndexError(f'freq_index {freq_index} out of range for {intensity_all.shape[0]} DFT frequencies')
+        result['freq_index'] = int(freq_index)
+        result['intensity'] = np.array(intensity_all[int(freq_index)], dtype=np.float64)
+        return result
+
+    def network(self, physics, feature=None) -> dict:
+        """S-parameter sweep of an em_fdfd_3d 'touchstone' feature (live or saved): {'frequency' (f,) [Hz], 's' (f, n,
+        n) complex (power waves at 'references'), 'z' [ohm] / 'y' [S] (f, n, n) complex, 'references' (n,) [ohm],
+        'labels' (n,)}; ValueError for a result without them. viz.network_figures draws it."""
+        result = self.result(physics, feature)
+        missing = [name for name in ('frequency', 's_re', 's_im', 'z_re', 'z_im', 'y_re', 'y_im', 'references')
+                   if name not in result]
+        if missing:
+            raise ValueError(f'{_result_key_parts(physics, feature)}: not a network result (no {", ".join(missing)}: '
+                             "use a touchstone feature of em_fdfd_3d)")
+        return {'frequency': np.asarray(result['frequency'], dtype=np.float64),
+                's': np.asarray(result['s_re']) + 1j * np.asarray(result['s_im']),
+                'z': np.asarray(result['z_re']) + 1j * np.asarray(result['z_im']),
+                'y': np.asarray(result['y_re']) + 1j * np.asarray(result['y_im']),
+                'references': np.asarray(result['references'], dtype=np.float64),
+                'labels': list(result.get('labels') or [])}
+
+    def snapshots(self) -> list:
+        """[(time [s], label, ['physics.component' keys])] of the stored snapshots, live, closed or loaded alike
+        (frequency_domain: one per wavelength, label 'lambda = <nm> nm'; time snapshots: label None); 3D stored cut
+        planes: summary()['stored_cuts']."""
+        return [(snapshot.time, snapshot.label, list(snapshot.fields)) for snapshot in self._stored_snapshots()]
+
+    def snapshot_field(self, index, name, physics=None, plane=None):
+        """FieldData of snapshot index (as in snapshots(); negative counts from the end), name as in field(): native
+        window cells with x_centers / y_centers up to 250,000 cells, else nearest-cell resampled (x_centers None).
+        3D: plane None = the mid-height z cut, (axis, position [m]) = the study stored_cuts plane on that axis nearest
+        position (FieldData.plane says where), an int = that stored cut."""
+        stored = self._stored_snapshots()
+        if not -len(stored) <= index < len(stored):
+            raise IndexError(f'snapshot index {index} out of range for {len(stored)} snapshots')
+        return self._snapshot_entry_field(stored[index], name, physics, plane)
+
+    def _snapshot_entry_field(self, snapshot, name, physics, plane):
+        """FieldData of name in one Snapshot (plane: as snapshot_field)."""
+        snapshot_fields = snapshot.fields if plane is None else snapshot.cuts[_stored_cut_index(snapshot, plane)]
+        matches = self._field_matches(name, physics, list(snapshot_fields))
+        if len(matches) != 1:
+            raise self._field_lookup_error(name, physics, matches, list(snapshot_fields))
+        return snapshot_fields[matches[0]]
+
+    def volume(self, name, physics=None, max_bytes=VOLUME_MAX_BYTES):
+        """session.VolumeData (values float32 (wx, wy, wz), x / y / z cell centres) of a 3D field on the window cells,
+        name as in field(); live Results only, ValueError above max_bytes of host values (default 1 GiB)."""
+        if not self.is_live:
+            raise ValueError('volume() needs live Results (run directories hold cut planes only)')
+        matches = self._field_matches(name, physics)
+        if len(matches) != 1:
+            raise self._field_lookup_error(name, physics, matches)
+        field_physics, _, component = matches[0].partition('.')
+        return self.session.volume(component, physics=field_physics, max_bytes=max_bytes)
+
+    def export_volume(self, name, path, physics=None, max_bytes=VOLUME_MAX_BYTES) -> Path:
+        """Write volume(name, physics, max_bytes) as .npz (io.export_volume: values, x / y / z centres, metadata);
+        returns the path."""
+        path = Path(path)
+        export_volume(self.volume(name, physics=physics, max_bytes=max_bytes), path)
+        return path
+
+    def sweep_result(self, physics, feature=None) -> list:
+        """Result dict of (physics, feature) or 'physics.feature' per sweep value (summary()['sweep']['values']
+        order; None for a failed value), live, closed or loaded alike."""
+        physics, feature = _result_key_parts(physics, feature)
+        key = f'{physics}.{feature}'
+        sweep_results = self._data.sweep_results
+        if not any(key in value_results for value_results in sweep_results):
+            saved = sorted({name for value_results in sweep_results for name in value_results})
+            raise KeyError(f"no sweep result {key!r}; sweep results: {', '.join(saved) or 'none (no sweep)'}")
+        return [copy.deepcopy(value_results[key]) if key in value_results else None
+                for value_results in sweep_results]
+
+    def sweep_xy(self, physics, feature=None, column='frequency', sort=True) -> dict:
+        """'xy' result of a per-sweep-value 'table' result vs the swept parameter (analytic.sweep_table_xy): series
+        '<column>_<k>' = the k-th smallest (sort) or k-th row value, e.g. the bands of a resonance_monitor k sweep."""
+        sweep = self._sweep_summary()
+        return sweep_table_xy(sweep['parameter'], sweep['values'], self.sweep_result(physics, feature), column, sort)
+
+    def sweep_richardson(self, name) -> dict:
+        """Richardson fit (analytic.richardson_fit: extrapolated, order, coefficient, error estimates) of derived value
+        name vs the swept parameter (a step size or cell count > 0)."""
+        sweep = self._sweep_summary()
+        return sweep_richardson(sweep['parameter'], sweep['values'], sweep['derived'] or {}, name)
+
+    def sweep(self) -> dict:
+        """Copy of the summary's sweep table: parameter, values, derived (+ reference / error), converged, failed and
+        derived_series per value; KeyError without a sweep."""
+        sweep = self._sweep_summary()
+        return copy.deepcopy({key: sweep.get(key) for key in ('parameter', 'values', 'derived', 'reference', 'error',
+                                                              'converged', 'failed', 'derived_series')})
+
+    def convergence(self) -> dict:
+        """Copy of the mesh refinement report of a StudySpec.adaptation run (convergence.json: target, levels, Richardson
+        estimate, converged, stop_reason, adapted meshes); KeyError without one."""
+        report = self._data.summary.get('convergence')
+        if not report:
+            raise KeyError('the run has no mesh refinement levels (StudySpec.adaptation)')
+        return copy.deepcopy(report)
+
+    def sweep_field(self, index, name, snapshot=-1, physics=None, plane=None):
+        """FieldData of a kept snapshot (SweepSpec.keep_fields) of sweep value index (summary()['sweep']['values']
+        order); snapshot, name, physics and plane as in snapshot_field; live, closed or loaded alike."""
+        kept = self._data.sweep_snapshots
+        if not kept:
+            raise KeyError('no kept sweep snapshots: run the sweep with keep_fields true')
+        if not -len(kept) <= index < len(kept):
+            raise IndexError(f'sweep value index {index} out of range for {len(kept)} sweep values')
+        snapshots = kept[index]
+        if not -len(snapshots) <= snapshot < len(snapshots):
+            raise IndexError(f'snapshot {snapshot} out of range for the {len(snapshots)} kept snapshots of sweep value '
+                             f'{index}')
+        return self._snapshot_entry_field(snapshots[snapshot], name, physics, plane)
+
+    def sweep_figure(self, quantity, path, series=None, title='') -> str:
+        """PNG of a sweep: quantity 'physics.feature' = that result per swept value, one curve each
+        (analytic.sweep_overlay_xy; series picks an xy / flux_spectrum series), 'derived' = every derived value vs the
+        swept parameter, 'derived_series:<name>' = that derived value along the study axis per swept value."""
+        sweep = self._sweep_summary()
+        parameter, values = sweep['parameter'], sweep['values']
+        if quantity == 'derived':
+            xy = (dict(sweep_derived_xy(parameter, values, sweep['derived']), y_label='Derived value')
+                  if sweep['derived'] else None)
+            heading = f'Derived values vs {parameter}'
+        elif quantity.startswith(_DERIVED_SERIES_QUANTITY):
+            name = quantity[len(_DERIVED_SERIES_QUANTITY):]
+            xy, _value_indices = sweep_overlay_xy(parameter, values, sweep.get('derived_series') or [], name)
+            heading = f'{name} along the study, per {parameter}'
+        else:
+            xy, _value_indices = sweep_overlay_xy(parameter, values, self.sweep_result(quantity), series or '')
+            heading = f"{quantity}{f' {series}' if series else ''} per {parameter}"
+        if xy is None:
+            raise ValueError(f"no sweep value has a curve of {quantity!r}{f' series {series!r}' if series else ''}")
+        return save_result_figure(xy, path, title=title or heading)
+
+    def _sweep_summary(self):
+        sweep = self._data.summary.get('sweep')
+        if not sweep:
+            raise KeyError('the run has no parameter sweep')
+        return sweep
+
+    def _figure_jobs(self, series=None):
+        """[(figure stem, render(path))] of every figure of a run (api.run figures=True, CLI show --figures): saved
+        fields and feature results, derived_series, the sweep overlays, derived_<plot> per derived curve plot,
+        <key>_vs_<x> per table curve, curve_<name> per line curve, a 3D run's scene_3d; series (CLI --series): only
+        that series of the xy results and sweep overlays that have it."""
+        data = self._data
+        curves = [] if self.spec is None else self.spec.analytic_curves
+        line_curves = [curve for curve in curves if curve.target == 'line'
+                       and (self.session is not None or curve.snapshot is not None)]
+        table_plots = list(dict.fromkeys(   # (result key, x column) of the curves on a table result, in curve order
+            (curve.target, curve.x_column) for curve in curves
+            if (data.results.get(curve.target) or {}).get('kind') == 'table'))
+        derived_plots = [(plot, xy) for plot, xy, _errors in self.derived_curves() if xy is not None]
+        derived_series = data.summary.get('derived_series')
+        xy_with_series = {key for key, result in data.results.items()
+                          if series and result.get('kind') == 'xy' and series in result.get('series', {})}
+        return ([(key, lambda path, key=key: self._field_figure(key, path)) for key in data.fields]
+                + [(key, lambda path, key=key: self._result_figure(
+                    key, path, series=series if key in xy_with_series else None)) for key in data.results]
+                + ([('derived_series', lambda path, xy=derived_series: save_result_figure(
+                    xy, path, title='Derived values along the study'))] if derived_series else [])
+                + [(stem, lambda path, quantity=quantity, sweep_series=sweep_series: self.sweep_figure(
+                    quantity, path, series=sweep_series))
+                   for stem, quantity, sweep_series in self._sweep_figure_jobs(series)]
+                + [(f'derived_{plot}', lambda path, plot=plot, xy=xy: save_result_figure(xy, path, title=plot))
+                   for plot, xy in derived_plots]
+                + [(f"{key}_vs_{x_column or 'row'}",
+                    lambda path, key=key, x_column=x_column: self._table_curve_figure(key, x_column, path))
+                   for key, x_column in table_plots]
+                + [(f'curve_{curve.name}', lambda path, curve=curve: self._line_curve_figure(curve, path))
+                   for curve in line_curves]
+                + [(stem, lambda path, stem=stem, render=render: render(stem, path))
+                   for stem, render in _scene_figure_jobs(self)])
+
+    def _sweep_figure_jobs(self, series=None):
+        """[(figure stem, sweep_figure quantity, its series)] of a sweep run from analytic.sweep_quantities (its
+        'final' and 'table' entries have no figure): sweep_derived, sweep_<key> per result with a curve (series: the
+        CLI --series where that result has it, else None), sweep_series_<name> per derived-series name; [] without a
+        sweep."""
+        sweep = self._data.summary.get('sweep')
+        if not sweep:
+            return []
+        quantities = sweep_quantities(sweep, self._data.sweep_results)
+        jobs = [('sweep_derived', 'derived', None)] if any(kind == 'derived' for kind, _, _ in quantities) else []
+        keys = dict.fromkeys(name for kind, name, _ in quantities if kind == 'result')
+        with_series = {name for kind, name, choice in quantities if kind == 'result' and series and choice == series}
+        return (jobs + [(f'sweep_{key}', key, series if key in with_series else None) for key in keys]
+                + [(f'sweep_series_{name}', f'{_DERIVED_SERIES_QUANTITY}{name}', None)
+                   for kind, name, _ in quantities if kind == 'series'])
+
+    def sector_result(self, physics, feature=None, combined=False):
+        """Result dict of (physics, feature) or 'physics.feature' per parity sector of a parity_sectors run
+        (summary()['parity_sectors']['labels'] order; None where a sector has none), live, closed or loaded alike;
+        combined=True: the one stored result of the drawn source alone (core.mirror.combine_sector_result: far fields
+        per angle, fluxes symmetric about every plane, membrane probes, ports and mode projections), KeyError where no
+        rule combined it."""
+        physics, feature = _result_key_parts(physics, feature)
+        key = f'{physics}.{feature}'
+        if combined:
+            combined_results = self._data.sector_combined_results
+            if key not in combined_results:
+                raise KeyError(f"no combined sector result {key!r}; combined: "
+                               f"{', '.join(sorted(combined_results)) or 'none'} (far_field, flux_spectrum on "
+                               'a line / plane / box reaching every mirror plane, membrane field_probe / port / '
+                               'mode_projection, of a run where every sector ran)')
+            return copy.deepcopy(combined_results[key])
+        sector_results = self._data.sector_results
+        if not any(key in results for results in sector_results):
+            saved = sorted({name for results in sector_results for name in results})
+            raise KeyError(f"no sector result {key!r}; sector results: "
+                           f"{', '.join(saved) or 'none (no parity sectors)'}")
+        return [copy.deepcopy(results[key]) if key in results else None for results in sector_results]
+
+    def derived_curves(self) -> list:
+        """[(plot, 'xy' result or None, {curve name: error text})] of the spec's derived curves
+        (analytic.derived_curve_plots) over the final feature results and the last build's parameters."""
+        if self.spec is None or not self.spec.derived_curves:
+            return []
+        return derived_curve_plots(self.spec.derived_curves, self._cached_result, self._built_parameters())
+
+    def figure(self, what, path, title='', freq_index=None, series=None) -> str:
+        """PNG (viz.result_plots) of a field ('physics.component' or a unique component; fields win) or a feature
+        result 'physics.feature' (freq_index: DFT frequency, default the brightest; series: only that series of an xy
+        result); returns the path. Sweep overlays: sweep_figure."""
+        matches = self._field_matches(what, None)
+        if len(matches) > 1:
+            raise self._field_lookup_error(what, None, matches)
+        if matches:
+            if freq_index is not None or series is not None:
+                raise ValueError(f'freq_index and series apply to feature results, not to the field {matches[0]!r}')
+            return self._field_figure(matches[0], path, title)
+        if what in self.result_names():
+            return self._result_figure(what, path, title, freq_index, series)
+        raise KeyError(f"no field or feature result {what!r}; fields: {', '.join(self.field_names()) or 'none'}; "
+                       f"results: {', '.join(self.result_names()) or 'none'}")
+
+    def scene_figure(self, path, field=None, physics=None, planes=None, z_stretch=1.0, view=None) -> str:
+        """3D models: api.scene_figure of the run's model (built parameters) with field (name as in field(); None =
+        objects only) on cut planes in one colour scale: live, planes [(axis, position [m])] (default an x, y and z cut
+        through the structure: _default_cut_planes); closed / loaded, the saved mid-height z cut plus the stored cuts
+        of a last snapshot at the same time."""
+        if self.spec is None:
+            raise ValueError('scene_figure needs the model spec of the run (missing from this run directory)')
+        if self.spec.domain.size_z is None:
+            raise ValueError('scene_figure needs a 3D model (domain size_z set)')
+        field_planes = [] if field is None else self._scene_planes(field, physics, planes)
+        return _save_scene_figure(self.spec, self._built_parameters(), path, field_planes=field_planes,
+                                  z_stretch=z_stretch, view=view)
+
+    def _default_cut_planes(self, name=None, physics=None):
+        """Live 3D default cuts, per axis: the window cell at a mirror plane of the field's physics (core.mirror
+        mirror_faces, Cartesian domains; the lo face when both), else the cell centre nearest the middle of the
+        material objects not spanning the window along it (scene_3d.object_cut_targets), else the window middle."""
+        targets, mirrored_hi = {}, {}
+        if self.spec is not None:
+            targets = object_cut_targets(build_scene(self.spec, self._built_parameters(), get_registry()))
+            matches = self._field_matches(name, physics) if name is not None else []
+            if len(matches) == 1 and self.spec.domain.coordinates == 'cartesian':
+                for face in mirror_faces(self._state_spec(), matches[0].partition('.')[0]):
+                    if face.endswith('_lo') or face[0] not in mirrored_hi:
+                        mirrored_hi[face[0]] = face.endswith('_hi')
+        planes = []
+        for axis in ('x', 'y', 'z'):
+            centres = list(self.session.cut_centers(axis))
+            if not centres:
+                continue
+            if axis in mirrored_hi:
+                position = centres[-1] if mirrored_hi[axis] else centres[0]
+            elif axis in targets:
+                position = min(centres, key=lambda centre: abs(centre - targets[axis]))
+            else:
+                position = centres[len(centres) // 2]
+            planes.append((axis, position))
+        return planes
+
+    def _scene_planes(self, name, physics, planes):
+        """FieldData cuts of scene_figure (see there); ValueError when none is available."""
+        if self.is_live:
+            if planes is None:
+                planes = self._default_cut_planes(name, physics)
+            return [self.field(name, physics, plane=tuple(plane)) for plane in planes]
+        if planes is not None:
+            raise ValueError('planes= needs live Results (saved fields are the mid-height z cut; the study '
+                             'stored_cuts planes come with the snapshots)')
+        field_planes = [self.field(name, physics)]
+        stored = self._stored_snapshots()
+        same_state = bool(stored) and stored[-1].time == field_planes[0].time   # never mix times in one picture
+        for cut in stored[-1].cuts if same_state else ():
+            matches = self._field_matches(name, physics, list(cut))
+            if len(matches) == 1:
+                field_planes.append(cut[matches[0]])
+        field_planes = [field_data for field_data in field_planes if field_data.plane is not None]
+        if not field_planes:
+            raise ValueError(f'no saved cut plane of field {name!r} (an older run directory without plane records)')
+        return field_planes
+
+    def save(self, path, save_arrays=True) -> Path:
+        """Write summary.json, log.txt, model.json and (save_arrays) results.npz into the directory path, copying the
+        figures/*.png of out_dir (missing ones are unlisted); a live Results first stacks every DFT frequency into
+        'intensity_all'. Returns the directory."""
+        return self._save(Path(path), save_arrays, {})
+
+    def _save(self, directory, save_arrays, written_files):
+        """save() body; written_files (dict) receives 'arrays' / 'model' -> file name as save_results writes them."""
+        if save_arrays and self.is_live:
+            for key in self._unstacked_dft_keys():
+                self._stack_dft(key)
+        self._data.log_lines = list(self.log)
+        data = self._data
+        if self.out_dir is not None and directory.resolve() != Path(self.out_dir).resolve():
+            # a summary copy: save_results sets its 'files', which must keep describing out_dir
+            data = replace(data, figure_files=self._copy_figures(directory), summary=dict(data.summary))
+        save_results(directory, data, save_arrays=save_arrays, written_files=written_files)
+        return directory
+
+    def close(self, copy_to_host=True):
+        """Copy the stored fields and feature results (DFT: every frequency) to host memory unless copy_to_host is
+        False, then close the GPU session (leak check); afterwards CPU-only. Idempotent."""
+        self._close(copy_to_host)
+
+    # ---- internal ----
+    def _close(self, copy_to_host):
+        if self.session is None:
+            return
+        problems = self._copy_to_host() if copy_to_host else []
+        lines = [_log_line(self._log_start, 'warning', f'before closing: {text}') for text in problems]
+        lines += self._release()
+        if lines:
+            self.log.extend(lines)
+            self._append_to_log_file(lines)
+
+    def _copy_to_host(self):
+        """Cache every stored field and built feature result still missing, then stack the DFT intensities; returns
+        the failures as text (the session is closed regardless)."""
+        session, data = self.session, self._data
+        problems = []
+        for key in data.summary.get('stored_fields') or []:
+            if key in data.fields:
+                continue
+            physics, _, component = key.partition('.')
+            try:
+                data.fields[key] = _host_field_record(session, physics, component)
+            except Exception as exc:   # recorded as text only (rule: no exception kept across the release)
+                problems.append(f'field {key}: {_error_text(exc)}')
+        for key in self.result_names():
+            if key in data.results:
+                continue
+            physics, _, feature = key.partition('.')
+            try:
+                data.results[key] = session.feature_result(physics, feature)
+            except Exception as exc:
+                problems.append(f'result {key}: {_error_text(exc)}')
+        for key in self._unstacked_dft_keys():
+            try:
+                self._stack_dft(key)
+            except Exception as exc:
+                problems.append(f'DFT intensities of {key}: {_error_text(exc)}')
+        return problems
+
+    def _release(self):
+        """study.release_session on the session -> its log lines (leak warnings). The leak check runs only when no
+        live api Results was built later (sessions built earlier sit inside this one's baseline)."""
+        session, self.session = self.session, None
+        _LIVE_RESULTS.discard(self)
+        built_later = any(other.build_sequence > self.build_sequence for other in list(_LIVE_RESULTS))
+        lines = []
+
+        def keep_log_line(event):
+            if isinstance(event, LogEvent):
+                lines.append(_log_line(self._log_start, event.level, event.message))
+
+        release_session(None, session, emit=None if built_later else keep_log_line)
+        return lines
+
+    def _copy_figures(self, directory):
+        """Copy the listed figures from out_dir into directory; returns the relative paths that existed and were
+        copied."""
+        copied = []
+        for relative in self._data.figure_files:
+            source = Path(self.out_dir) / relative
+            if not source.is_file():
+                continue
+            target = directory / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            copied.append(relative)
+        return copied
+
+    def _append_to_log_file(self, lines):
+        """Append close-time lines to <out_dir>/log.txt (a failure is noted in self.log only)."""
+        if self.out_dir is None:
+            return
+        log_path = self.out_dir / 'log.txt'
+        try:
+            with open(log_path, 'a', encoding='utf-8', newline='\n') as handle:   # LF, as results_io.save_results
+                handle.write(''.join(f'{line}\n' for line in lines))
+        except OSError as exc:
+            self.log.append(_log_line(self._log_start, 'warning', f'cannot append to {log_path}: {exc}'))
+
+    def _field_matches(self, name, physics, names=None):
+        """Entries of names (default field_names()) matching 'physics.component' or a bare component (and physics
+        when given)."""
+        names = self.field_names() if names is None else names
+        if '.' in name:
+            matches = [name] if name in names else []
+        else:
+            matches = [key for key in names if key.partition('.')[2] == name]
+        return [key for key in matches if physics is None or key.partition('.')[0] == physics]
+
+    def _field_lookup_error(self, name, physics, matches, names=None):
+        names = self.field_names() if names is None else names
+        owner = '' if physics is None else f' of physics {physics!r}'
+        problem = f'is ambiguous ({", ".join(matches)})' if matches else 'is not available'
+        return KeyError(f"field {name!r}{owner} {problem}; fields: {', '.join(names) or 'none'}")
+
+    def _stored_snapshots(self):
+        """Host Snapshots: the cache filled after the run (also closed / loaded), else the live session's list."""
+        if not self._data.snapshots and self.is_live:
+            return self.session.snapshots
+        return self._data.snapshots
+
+    def _field_figure(self, key, path, title=''):
+        """Field PNG from the host cache (else fetched live); default title the field label and time label, as the
+        GUI."""
+        record = self._data.fields.get(key)
+        if record is None:
+            physics, _, component = key.partition('.')
+            record = _host_field_record(self.session, physics, component)
+        several_meshes = self.spec is not None and len(self.spec.used_meshes()) > 1   # S7.2: name the field's mesh
+        return save_field_figure(record.field_data(), path, title=title, show_mesh=several_meshes)
+
+    def _built_parameters(self):
+        """Parameters of the session the results come from (summary 'parameters'; an older summary: from the spec)."""
+        return built_parameters(self.spec, self._data.summary)
+
+    def _cached_result(self, key):
+        """Host-cached result dict of 'physics.feature', else result(key) (fetched live; KeyError when not saved)."""
+        result = self._data.results.get(key)
+        return result if result is not None else self.result(key)
+
+    def _result_figure(self, key, path, title='', freq_index=None, series=None):
+        """Feature-result PNG from the host cache (else fetched live); a live DFT result without stacked intensities
+        is fetched at one frequency (the given one, else the brightest); series keeps one series of an xy result."""
+        physics, _, feature = key.partition('.')
+        result = self._data.results.get(key)
+        if result is None:
+            result = self.session.feature_result(physics, feature)
+        kind = result.get('kind')
+        if freq_index is not None and kind != 'dft_fields':
+            raise ValueError(f'freq_index applies to dft_fields results; {key!r} is a {kind} result')
+        if series is not None:
+            if kind != 'xy' or series not in result['series']:
+                available = ', '.join(result['series']) if kind == 'xy' else f'none (a {kind} result)'
+                raise ValueError(f'{key!r} has no xy series {series!r}; series: {available}')
+            result = {**result, 'series': {series: result['series'][series]},
+                      'series_units': {series: (result.get('series_units') or {}).get(series, '')}}
+        if self.is_live and kind == 'dft_fields' and 'intensity_all' not in result:
+            if freq_index is None:
+                freq_index = self._brightest_frequency(key, physics, feature, len(result['frequency']))
+            result = self.session.feature_result(physics, feature, freq_index=freq_index)
+            freq_index = None   # the result now holds the 2D 'intensity' of that frequency
+        return save_result_figure(result, path, title=title or key, freq_index=freq_index,
+                                  curves=self._analytic_overlays(key, result))
+
+    def _analytic_overlays(self, key, result):
+        """[(name, abscissa, values, series)] of the analytic curves targeting result key (far field: per curve one at
+        each drawn wavelength, labelled with it; ratio-plot and FFT curves have no figure, table curves their own, flux
+        spectra only series '' / 'power': the figure's one panel), over the last build's parameters."""
+        kind = result.get('kind')
+        curves = [] if self.spec is None else [curve for curve in self.spec.analytic_curves
+                                               if curve.target == key and curve.series not in (RATIO_SERIES, FFT_SERIES)
+                                               and (kind != 'flux_spectrum' or curve.series in _FLUX_FIGURE_SERIES)]
+        if not curves or kind not in CURVE_RESULT_KINDS or kind == 'table':
+            return []
+        parameters = self._built_parameters()
+        if kind == 'far_field':   # save_result_figure colours curve k like far_field_wavelengths(result)[k % n]
+            drawn = [float(wavelength) for wavelength in far_field_wavelengths(result)]
+            return [(curve.name if len(drawn) == 1 else f'{curve.name}, {wavelength_label(wavelength)}',
+                     *feature_curve(curve, result, parameters, wavelength=wavelength), curve.series)
+                    for curve in curves for wavelength in drawn]
+        return [(curve.name, *feature_curve(curve, result, parameters), curve.series) for curve in curves]
+
+    def _table_curve_figure(self, key, x_column, path):
+        """PNG of a table result's numeric columns vs x_column ('' = row) with its curves of that x_column dashed."""
+        result = self._data.results[key]
+        parameters = self._built_parameters()
+        curves = [(curve.name, *feature_curve(curve, result, parameters), curve.series)
+                  for curve in self.spec.analytic_curves if curve.target == key and curve.x_column == x_column]
+        return save_result_figure(table_xy(result, x_column), path, title=f"{key} vs {x_column or 'row'}",
+                                  curves=curves)
+
+    def _line_curve_figure(self, curve, path):
+        """PNG of the field profile along an analytic curve's line (final state, its plane or its snapshot) with the
+        curve dashed."""
+        parameters = self._built_parameters()
+        profile = self._line_profile(curve, parameters)
+        curve_distance, curve_values = line_curve(curve.expression, parameters, profile.start, profile.end,
+                                                  z=profile.height)
+        return save_line_profile_figure(profile.distance, profile.samples, profile.info.label, profile.info.unit,
+                                        path, title=profile.title, curves=[(curve.name, curve_distance, curve_values)])
+
+    def _line_profile(self, curve, parameters):
+        """_CurveProfile of the field along a line curve: final state (its plane; a 3D segment: live Results only) or
+        its snapshot; the figure and curve_error share it."""
+        start, end = line_endpoints(curve.line, parameters)
+        title = f'{curve.field} along {curve.name}'
+        if curve.snapshot is not None:
+            stored = self._stored_snapshots()
+            index = snapshot_index(curve.snapshot, [snapshot.label for snapshot in stored])
+            title += f" ({stored[index].label or f't = {stored[index].time:.6g} s'})"
+        if is_segment_3d(curve.line):
+            if curve.snapshot is not None:   # the profile each snapshot stored (also in a saved run)
+                profile = stored[index].segments.get(curve.name)
+                if profile is None:
+                    raise ValueError(f"snapshot {index} holds no profile of line curve '{curve.name}' (snapshots "
+                                     'store the 3D segment line curves of the model they ran)')
+            elif not self.is_live:
+                raise ValueError('a 3D-segment line curve of the final state needs live Results (the run directory '
+                                 'holds cut planes and the snapshot profiles only: give the curve a snapshot)')
+            else:
+                physics, component = split_key(curve.field, 'physics.component')
+                profile = self.session.segment_profile(component, start, end, physics=physics,
+                                                       sampling=curve.sampling)
+            return _CurveProfile(start, end, profile.distance, profile.values, profile.centres, profile.info, None,
+                                 title)
+        keys = line_curve_field_keys(curve)   # projected: the y component too
+        if curve.snapshot is None:
+            # polar / spherical interface curves read the (r, angle) cells themselves when live, else the image
+            native = bool(curve.interface) and self.is_live and self.spec.domain.coordinates != 'cartesian'
+            plane = line_plane(curve, parameters)
+            fields = [self.field(key, plane=plane, native=native) for key in keys]
+        else:
+            fields = [self.snapshot_field(index, key) for key in keys]
+        field_data, info = fields[0], fields[0].info
+        if curve.interface:   # one-sided samples at the line points themselves (igor 1.8)
+            distance, samples, (centre_x, centre_y) = interface_line_profile(
+                self.spec, parameters, curve.interface, field_data, start, end,
+                partner_data=fields[-1] if curve.projection else None, projection=curve.projection)
+            title += f' ({curve.interface} side)'
+            if curve.projection:
+                info = projected_info(info, curve.projection)
+                title += f', {curve.projection} part'
+        else:
+            distance, samples, centre_x, centre_y = line_profile(field_data.values, field_data.extent, start, end,
+                                                                 field_data.x_centers, field_data.y_centers)
+        return _CurveProfile(start, end, distance, samples, (centre_x, centre_y), info,
+                             field_plane_height(field_data), title)
+
+    def _brightest_frequency(self, key, physics, feature, n_frequencies):
+        """Index of the largest max DFT intensity of the monitor quantity (from the summary digest, else fetched per
+        frequency); 0 if none is finite."""
+        maxima = (self._data.summary.get('results') or {}).get(key, {}).get('intensity_max')
+        if not isinstance(maxima, list) or len(maxima) != n_frequencies:
+            maxima = _dft_max_intensity(self.session, physics, feature, n_frequencies)
+        values = np.array([math.nan if value is None else float(value) for value in maxima], dtype=np.float64)
+        finite = np.isfinite(values)
+        return int(np.argmax(np.where(finite, values, -np.inf))) if finite.any() else 0
+
+    def _unstacked_dft_keys(self):
+        return [key for key, result in self._data.results.items()
+                if result.get('kind') == 'dft_fields' and 'intensity_all' not in result]
+
+    def _stack_dft(self, key):
+        """Host float64 (n_f, mx, my) DFT intensity of the monitor quantity at every frequency into the cached
+        result's 'intensity_all'."""
+        result = self._data.results[key]
+        physics, _, feature = key.partition('.')
+        result['intensity_all'] = _dft_intensity_stack(self.session, physics, feature, result)
+
+
+def _result_key_parts(physics, feature):
+    """(physics, feature) of result(physics, feature) or result('physics.feature')."""
+    if feature is not None:
+        return physics, feature
+    physics_name, dot, feature_name = str(physics).partition('.')
+    if not dot or not physics_name or not feature_name:
+        raise KeyError(f"result key {physics!r} is not 'physics.feature'; pass (physics, feature) or such a key")
+    return physics_name, feature_name

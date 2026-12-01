@@ -547,7 +547,7 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
                     length *= 0.5
                     del trial, trial_update
                 previous_norm, norm = norm, trial_norm
-                x, update = trial, trial_update
+                x, update = trial, trial_update   # noqa: F821 (the accepted attempt breaks before the del)
                 # the accepted evaluation's norms are the next step's residual (values holds G_J(trial))
                 norms, update_norms = trial_norms, trial_update_norms
                 residual = _relative_change(norms, update_norms)

@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from ..model.schema import SelfTestCase
+from ..model.schema import STATIONARY_STUDY, SelfTestCase
 from ..model.selftest_helpers import with_exact_cg
 from ..model.spec import CouplingSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, \
     StudySpec
@@ -56,7 +56,7 @@ def _index_sum_spec():
         couplings=[CouplingSpec('thermo_optic', 'heat_em_thermo_optic', _HEAT, _EM),
                    CouplingSpec('pockels', POCKELS_TYPE_NAME, _ELECTROSTATICS, _EM, params={'field_component': 'y'})],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
-        study=StudySpec(type='stationary')))
+        study=StudySpec(type=STATIONARY_STUDY)))
 
 
 def _pockels_index_sum_specs():

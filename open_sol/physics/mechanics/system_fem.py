@@ -1,9 +1,9 @@
-"""ElasticFEMSystem: the host float64 vector P1 / P2 elasticity of a solid on a triangle mesh:
-dofs on the solid window elements, holds kept on the full-mesh dof ids (nodes, P2 edge nodes), assembly by
-fem.elasticity, rigid-mode check per solid region, one factorisation of K_ff per assembly by the 'linear' sparse_direct
-runtime (through sparse_direct.DiffusionDirectSolver, lazily at the first solve), solves, Newton tangent solves
-(geometric nonlinearity), reactions and the consistent mass; an elastic PML ring (stretched pencil operators) and the azimuthal order m >= 1 form (three
-components, K7). numpy at module level, scipy inside functions."""
+"""ElasticFEMSystem: the host float64 vector P1 / P2 elasticity of a solid on a triangle mesh: dofs on the solid window
+elements, holds kept on the full-mesh dof ids (nodes, P2 edge nodes), assembly by fem.elasticity, rigid-mode check per
+solid region, one factorisation of K_ff per assembly by the 'linear' sparse_direct runtime (through
+diffusion_direct.DiffusionDirectSolver, lazily at the first solve), solves, Newton tangent solves (geometric
+nonlinearity), reactions and the consistent mass; an elastic PML ring (stretched pencil operators) and the azimuthal
+order m >= 1 form (three components, K7). numpy at module level, scipy inside functions."""
 import numpy as np
 
 from ...core.backend import array_module, sparse_module, to_host
@@ -83,6 +83,7 @@ class DirectElasticSystem:
             free = np.flatnonzero(self.free)
             # canonical, by the restriction loop; kept, so the modal pencil's K (+ K_sigma) of this pattern takes it (R3)
             reduced = free_restriction(self.operator, self.free)
+            self.runtime.hint_unknowns(reduced.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO before the branch
             if self.runtime.back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS:
                 # K_ff is symmetric by construction: planned from the host CSR, only its equilibrated lower triangle
                 # goes to the device (no device CSR, index maps or symmetry check: ~60 B per entry of pool); a later
@@ -188,7 +189,8 @@ class ElasticFEMSystem(DirectElasticSystem):
     the solid map) and the rigid-mode check periodic."""
 
     def __init__(self, mesh, order, axisymmetric, label, linear_solver=None, backend='cpu', azimuthal_order=0):
-        from ...solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+        from ...solvers.diffusion_direct import DiffusionDirectSolver
+        from ...solvers.sparse_direct import SparseDirectSolver
         if order not in (1, 2):
             raise ValueError(f'ElasticFEMSystem: order must be 1 or 2, got {order!r}')
         azimuthal_order = int(azimuthal_order)

@@ -6,8 +6,10 @@ of eigsh_shifted with its shift on an eigenvalue. The MUMPS / PARDISO host direc
 against scipy (skipped without their wrappers)."""
 import numpy as np
 
-from ..model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
-from ..model.selftest_helpers import SubChecks, norm_relative_error, skip_without_cudss
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..model.schema import (EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                            SelfTestCase)
+from ..model.selftest_helpers import SubChecks, max_relative_error, norm_relative_error, skip_without_cudss
 
 _GRID = (30, 20)                  # nx, ny of the synthetic operators (i * ny + j unknown order)
 _SEED = 20261017
@@ -175,7 +177,34 @@ def _check_sparse_direct(results_by_name):
         failed.append('cpu_auto_resolves_scipy_splu')
     _refused(failed, 'cpu_refuses_cusolver_qr',
              lambda: SparseDirectSolver(back_end='cusolver_qr', backend='cpu').back_end, ValueError)
+    _check_auto_pardiso_rule(failed, back_ends)
     return _outcome(errors, failed, {'back_ends': back_ends, 'backends': list(backends)})
+
+
+def _check_auto_pardiso_rule(failed, back_ends) -> None:
+    """cpu 'auto' with pydiso: a 1e5-unknown hint decides PARDISO (with the SuperLU fallback, which a refusal takes), a
+    smaller one SuperLU; without pydiso both stay SuperLU (no factorisation run)."""
+    import warnings
+    from .host_direct import HostDirectAccuracyError
+    from .sparse_direct import AUTO_PARDISO_MIN_UNKNOWNS, SparseDirectSolver, _auto_pardiso_available
+    small, large = SparseDirectSolver(backend='cpu'), SparseDirectSolver(backend='cpu')
+    small.hint_unknowns(AUTO_PARDISO_MIN_UNKNOWNS - 1)
+    large.hint_unknowns(AUTO_PARDISO_MIN_UNKNOWNS)
+    back_ends.update(cpu_auto_small_hint=small.back_end, cpu_auto_large_hint=large.back_end)
+    if small.back_end != 'scipy_splu':
+        failed.append('cpu_auto_small_hint_resolves_scipy_splu')
+    if not _auto_pardiso_available():
+        if large.back_end != 'scipy_splu':
+            failed.append('cpu_auto_without_pydiso_resolves_scipy_splu')
+        return
+    if large.back_end != 'pardiso' or large.fallback_back_end != 'scipy_splu':
+        failed.append('cpu_auto_large_hint_resolves_pardiso')
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        switched = large.fall_back(HostDirectAccuracyError('self-test refusal'), AUTO_PARDISO_MIN_UNKNOWNS)
+    if not switched or large.back_end != 'scipy_splu' or large.work_counters().get('auto_fallbacks') != 1:
+        failed.append('cpu_auto_pardiso_refusal_falls_back_to_scipy_splu')
 
 
 # --- line_block ---------------------------------------------------------------------------------------------------
@@ -349,8 +378,8 @@ def _check_arpack_cudss(results_by_name):
     import scipy.sparse.linalg
     from .arpack_shift_invert import (SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver, backend_misfit,
                                       device_arnoldi_fits, device_factor_matvec)
-    from .cudss_factor import (ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, MIXED_MAX_REFINEMENTS, CudssFactorization,
-                               operator_copy_bytes, solve_buffer_bytes)
+    from .cudss_factor import ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, MIXED_MAX_REFINEMENTS, CudssFactorization
+    from .direct_estimates import operator_copy_bytes, solve_buffer_bytes
     skipped = skip_without_cudss()
     if skipped is not None:
         return skipped
@@ -572,7 +601,8 @@ def _cudss_role_checks(failed):
     cudss_mixed: opt_in_settings), misfit the cpu backend only and have no host size rule."""
     from ..model.schema import get_registry
     from .roles import solver_misfit
-    from .sparse_direct import CUDSS_BACK_ENDS, backend_misfit, size_issue
+    from .direct_estimates import size_issue
+    from .sparse_direct import CUDSS_BACK_ENDS, backend_misfit
     registry = get_registry()
     sparse_type = registry.solver_type('sparse_direct')
     every = tuple(CUDSS_BACK_ENDS)
@@ -582,8 +612,8 @@ def _cudss_role_checks(failed):
         physics_type = registry.physics_type(physics_name)
         for back_end in CUDSS_BACK_ENDS:
             offered = back_end in offered_back_ends
-            misfit = solver_misfit(sparse_type, {'back_end': back_end}, physics_type, 'linear', 'stationary', 'gpu',
-                                   'tensor')
+            misfit = solver_misfit(sparse_type, {'back_end': back_end}, physics_type, 'linear', STATIONARY_STUDY, 'gpu',
+                                   TENSOR_MESH)
             if bool(misfit) == offered:
                 failed.append(f'{physics_name}_{back_end}_offered_{offered}')
     for back_end in CUDSS_BACK_ENDS:
@@ -601,7 +631,7 @@ def _cudss_recipe_checks(failed):
     values (factorisations - 1; none mixed or from the host route) and, in 3D, uploads no values from device values."""
     from dataclasses import dataclass
     from ..core import time_estimate as te
-    from .sparse_direct import CUDSS_KEPT_ORDERING_PLAN_FRACTION, _cudss_time_items
+    from .direct_estimates import CUDSS_KEPT_ORDERING_PLAN_FRACTION, _cudss_time_items
 
     @dataclass(frozen=True)
     class _KeptOrderingWork(te.SolverWork):
@@ -636,9 +666,10 @@ def _auto_back_end_checks(failed, registry):
     from .sparse_direct import AUTO_BACK_END_KEY
     pressure_role = registry.physics_type('pressure_acoustics').solver_roles['linear']
     expected = 'cudss_mixed' if cudss_available() else 'auto'
-    for backend, grid, given, wanted in (('gpu', 'triangles', 'auto', expected), ('gpu', 'tetrahedra', 'auto', expected),
-                                         ('cpu', 'triangles', 'auto', 'auto'), ('gpu', 'tensor', 'auto', 'auto'),
-                                         ('gpu', 'triangles', 'scipy_splu', 'scipy_splu')):
+    for backend, grid, given, wanted in (('gpu', TRIANGLE_MESH, 'auto', expected),
+                                         ('gpu', TETRAHEDRON_MESH, 'auto', expected),
+                                         ('cpu', TRIANGLE_MESH, 'auto', 'auto'), ('gpu', TENSOR_MESH, 'auto', 'auto'),
+                                         ('gpu', TRIANGLE_MESH, 'scipy_splu', 'scipy_splu')):
         values = auto_back_end_values({'back_end': given}, pressure_role, backend, grid)
         resolved = values['back_end']
         if resolved != wanted:
@@ -646,7 +677,7 @@ def _auto_back_end_checks(failed, registry):
         if bool(values.get(AUTO_BACK_END_KEY)) != (resolved != given):   # B1b: marked exactly when replaced
             failed.append(f'auto_back_end_marked_{backend}_{grid}_{given}')
     _refused(failed, 'auto_back_end_unoffered_accepted',   # no setting_choices back_end
-             lambda: SolverRole('general', 'sparse_direct', auto_back_ends={'triangles': 'cudss'}), ValueError)
+             lambda: SolverRole('general', 'sparse_direct', auto_back_ends={TRIANGLE_MESH: 'cudss'}), ValueError)
 
 
 def _check_sparse_direct_cudss(results_by_name):
@@ -657,7 +688,8 @@ def _check_sparse_direct_cudss(results_by_name):
     import scipy.sparse.linalg
     from ..core.backend import to_host
     from .cudss_factor import cudss_available
-    from .sparse_direct import CUDSS_BACK_ENDS, DiffusionDirectSolver, SparseDirectSolver
+    from .diffusion_direct import DiffusionDirectSolver
+    from .sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
     failed, errors, details = [], {}, {}
     _cudss_role_checks(failed)
     if not cudss_available():
@@ -814,7 +846,8 @@ def _auto_fallback_checks(spd, rhs, failed, errors, details):
     import warnings
     import scipy.sparse.linalg
     from .cudss_factor import CudssAccuracyError, CudssFactorization
-    from .sparse_direct import DevicePencil, DiffusionDirectSolver, Factorization, SparseDirectSolver
+    from .diffusion_direct import DiffusionDirectSolver
+    from .sparse_direct import DevicePencil, Factorization, SparseDirectSolver
     reference = scipy.sparse.linalg.spsolve(spd.tocsc(), rhs)
     canonical = spd.tocsr(copy=True)
     canonical.sum_duplicates()
@@ -994,7 +1027,7 @@ def _lower_pencil_checks(runtime, pencil, full_terms, operator, failed, errors):
     if not pencil.lower_stored or pencil.device_bytes >= sum(int(np.asarray(term).nbytes) for term in full_terms):
         failed.append('lower_stored_pencil')
     errors['lower_pencil_full_term'] = max(
-        float(np.max(np.abs(cp.asnumpy(pencil.full_term(index)) - term))) / float(np.max(np.abs(term)))
+        max_relative_error(cp.asnumpy(pencil.full_term(index)), term)
         for index, term in enumerate(full_terms))
     omega = _PENCIL_OMEGAS[0]
     coefficients = [1.0, 1j * omega, -omega * omega]
@@ -1234,52 +1267,54 @@ def _ordering_reuse_checks(failed, errors, details):
 # (check name, physics type, role, study, default precision, node (type, settings) or None, backend,
 #  expected (resolved type, resolved precision, listed by default_precision_ignored))
 _PRECISION_CASES = (
-    ('heat_auto', 'heat', 'linear', 'stationary', 'auto', None, 'gpu', ('pcg', 'double', False)),
-    ('heat_single', 'heat', 'linear', 'stationary', 'single', None, 'gpu', ('pcg', 'single', False)),
-    ('heat_mixed', 'heat', 'linear', 'stationary', 'mixed', None, 'gpu', ('pcg', 'mixed', False)),
-    ('heat_node_filled', 'heat', 'linear', 'stationary', 'single', ('pcg', {'tolerance': 1e-6}), 'gpu',
+    ('heat_auto', 'heat', 'linear', STATIONARY_STUDY, 'auto', None, 'gpu', ('pcg', 'double', False)),
+    ('heat_single', 'heat', 'linear', STATIONARY_STUDY, 'single', None, 'gpu', ('pcg', 'single', False)),
+    ('heat_mixed', 'heat', 'linear', STATIONARY_STUDY, 'mixed', None, 'gpu', ('pcg', 'mixed', False)),
+    ('heat_node_filled', 'heat', 'linear', STATIONARY_STUDY, 'single', ('pcg', {'tolerance': 1e-6}), 'gpu',
      ('pcg', 'single', False)),
-    ('heat_node_own_precision', 'heat', 'linear', 'stationary', 'single', ('pcg', {'precision': 'double'}), 'gpu',
+    ('heat_node_own_precision', 'heat', 'linear', STATIONARY_STUDY, 'single', ('pcg', {'precision': 'double'}), 'gpu',
      ('pcg', 'double', True)),
-    ('heat_node_same_precision', 'heat', 'linear', 'stationary', 'single', ('pcg', {'precision': 'single'}), 'gpu',
+    ('heat_node_same_precision', 'heat', 'linear', STATIONARY_STUDY, 'single', ('pcg', {'precision': 'single'}), 'gpu',
      ('pcg', 'single', False)),
-    ('heat_cpu_direct', 'heat', 'linear', 'stationary', 'single', None, 'cpu', ('sparse_direct', 'double', True)),
+    ('heat_cpu_direct', 'heat', 'linear', STATIONARY_STUDY, 'single', None, 'cpu', ('sparse_direct', 'double', True)),
     # solid_mechanics (tensor): stationary on the gpu backend = the sparse_direct study default (double only, so single /
     # mixed are listed as ignored); its pcg role accepts mixed, Automatic outside the study defaults on the gpu backend is
     # pcg mixed (as the 3D type), and a pcg node setting no precision takes that one in a stationary study too
-    ('solid_single', 'solid_mechanics', 'linear', 'stationary', 'single', None, 'gpu', ('sparse_direct', 'double', True)),
-    ('solid_mixed', 'solid_mechanics', 'linear', 'stationary', 'mixed', None, 'gpu', ('sparse_direct', 'double', True)),
-    ('solid_auto_gpu_direct', 'solid_mechanics', 'linear', 'stationary', 'auto', None, 'gpu',
+    ('solid_single', 'solid_mechanics', 'linear', STATIONARY_STUDY, 'single', None, 'gpu',
+     ('sparse_direct', 'double', True)),
+    ('solid_mixed', 'solid_mechanics', 'linear', STATIONARY_STUDY, 'mixed', None, 'gpu',
+     ('sparse_direct', 'double', True)),
+    ('solid_auto_gpu_direct', 'solid_mechanics', 'linear', STATIONARY_STUDY, 'auto', None, 'gpu',
      ('sparse_direct', 'double', False)),
-    ('solid_modal_auto_gpu_mixed', 'solid_mechanics', 'linear', 'eigenfrequency', 'auto', None, 'gpu',
+    ('solid_modal_auto_gpu_mixed', 'solid_mechanics', 'linear', EIGENFREQUENCY_STUDY, 'auto', None, 'gpu',
      ('pcg', 'mixed', False)),
-    ('solid_modal_single', 'solid_mechanics', 'linear', 'eigenfrequency', 'single', None, 'gpu',
+    ('solid_modal_single', 'solid_mechanics', 'linear', EIGENFREQUENCY_STUDY, 'single', None, 'gpu',
      ('pcg', 'single', False)),
-    ('solid_node_takes_automatic_mixed', 'solid_mechanics', 'linear', 'stationary', 'auto',
+    ('solid_node_takes_automatic_mixed', 'solid_mechanics', 'linear', STATIONARY_STUDY, 'auto',
      ('pcg', {'tolerance': 1e-10}), 'gpu', ('pcg', 'mixed', False)),
-    ('solid_auto_cpu_direct', 'solid_mechanics', 'linear', 'stationary', 'auto', None, 'cpu',
+    ('solid_auto_cpu_direct', 'solid_mechanics', 'linear', STATIONARY_STUDY, 'auto', None, 'cpu',
      ('sparse_direct', 'double', False)),
-    ('solid_default_double_wins', 'solid_mechanics', 'linear', 'eigenfrequency', 'double', None, 'gpu',
+    ('solid_default_double_wins', 'solid_mechanics', 'linear', EIGENFREQUENCY_STUDY, 'double', None, 'gpu',
      ('pcg', 'double', False)),
-    ('solid_3d_mixed', 'solid_mechanics_3d', 'linear', 'stationary', 'mixed', None, 'gpu', ('pcg', 'mixed', False)),
-    ('solid_3d_auto_gpu_mixed', 'solid_mechanics_3d', 'linear', 'stationary', 'auto', None, 'gpu',
+    ('solid_3d_mixed', 'solid_mechanics_3d', 'linear', STATIONARY_STUDY, 'mixed', None, 'gpu', ('pcg', 'mixed', False)),
+    ('solid_3d_auto_gpu_mixed', 'solid_mechanics_3d', 'linear', STATIONARY_STUDY, 'auto', None, 'gpu',
      ('pcg', 'mixed', False)),
-    ('solid_3d_auto_cpu_double', 'solid_mechanics_3d', 'linear', 'stationary', 'auto', None, 'cpu',
+    ('solid_3d_auto_cpu_double', 'solid_mechanics_3d', 'linear', STATIONARY_STUDY, 'auto', None, 'cpu',
      ('pcg', 'double', False)),
-    ('solid_3d_default_double_wins', 'solid_mechanics_3d', 'linear', 'stationary', 'double', None, 'gpu',
+    ('solid_3d_default_double_wins', 'solid_mechanics_3d', 'linear', STATIONARY_STUDY, 'double', None, 'gpu',
      ('pcg', 'double', False)),
     # a node of the Automatic type that sets no precision takes the Automatic one (schema.with_node_precision)
-    ('solid_3d_node_takes_automatic_mixed', 'solid_mechanics_3d', 'linear', 'stationary', 'auto',
+    ('solid_3d_node_takes_automatic_mixed', 'solid_mechanics_3d', 'linear', STATIONARY_STUDY, 'auto',
      ('pcg', {'tolerance': 1e-10}), 'gpu', ('pcg', 'mixed', False)),
-    ('solid_3d_node_cpu_double', 'solid_mechanics_3d', 'linear', 'stationary', 'auto',
+    ('solid_3d_node_cpu_double', 'solid_mechanics_3d', 'linear', STATIONARY_STUDY, 'auto',
      ('pcg', {'tolerance': 1e-10}), 'cpu', ('pcg', 'double', False)),
-    ('solid_3d_node_default_double_wins', 'solid_mechanics_3d', 'linear', 'stationary', 'double',
+    ('solid_3d_node_default_double_wins', 'solid_mechanics_3d', 'linear', STATIONARY_STUDY, 'double',
      ('pcg', {'tolerance': 1e-10}), 'gpu', ('pcg', 'double', False)),
-    ('solid_3d_node_own_double', 'solid_mechanics_3d', 'linear', 'stationary', 'auto',
+    ('solid_3d_node_own_double', 'solid_mechanics_3d', 'linear', STATIONARY_STUDY, 'auto',
      ('pcg', {'precision': 'double'}), 'gpu', ('pcg', 'double', False)),
-    ('fdtd_double', 'em_fdtd_ez', 'stepper', 'time_dependent', 'double', None, 'gpu',
+    ('fdtd_double', 'em_fdtd_ez', 'stepper', TIME_DEPENDENT_STUDY, 'double', None, 'gpu',
      ('explicit_kernels', 'double', False)),
-    ('fdtd_half_storage_refused_by_role', 'em_fdtd_ez', 'stepper', 'time_dependent', 'half_storage', None, 'gpu',
+    ('fdtd_half_storage_refused_by_role', 'em_fdtd_ez', 'stepper', TIME_DEPENDENT_STUDY, 'half_storage', None, 'gpu',
      ('explicit_kernels', 'single', True)),
 )
 # the 'eigen' role in an eigenfrequency study: solid_mechanics_3d (3D tensor model) offers the opt-in block_eigen
@@ -1339,7 +1374,7 @@ def _check_default_precision(results_by_name):
     pcg_type = registry.solver_type('pcg')
     # a pcg role of the default precisions (single / double): no registered pcg role refuses mixed any more
     refusing_role = SolverRole('spd', 'pcg')
-    mixed_spec = _precision_spec('solid_mechanics', 'linear', 'stationary', 'mixed', None, 'gpu')
+    mixed_spec = _precision_spec('solid_mechanics', 'linear', STATIONARY_STUDY, 'mixed', None, 'gpu')
     direct = {'no_role_fills': (with_default_precision(mixed_spec, pcg_type, {}), {'precision': 'mixed'}),
               'role_refuses': (with_default_precision(mixed_spec, pcg_type, {}, refusing_role), {}),
               'explicit_wins': (with_default_precision(mixed_spec, pcg_type, {'precision': 'double'}),
@@ -1364,7 +1399,7 @@ def _check_study_default_fit(results_by_name):
     from ..model.validate import validate
     from .cudss_factor import cudss_available
     registry = get_registry()
-    spec = _precision_spec('heat', 'linear', 'time_dependent', 'auto', None, 'gpu')
+    spec = _precision_spec('heat', 'linear', TIME_DEPENDENT_STUDY, 'auto', None, 'gpu')
     meshes = estimate_meshes(spec, {}, registry)
     expected_roles = frozenset({('p', 'linear')}) if cudss_available() else frozenset()
     switched = bool(expected_roles)
@@ -1373,10 +1408,10 @@ def _check_study_default_fit(results_by_name):
     tight_budget = factor_estimate.device_peak - 1
     _, tight_roles = fitted_memory_estimate(spec, {}, registry, meshes, tight_budget)
     _, roomy_roles = fitted_memory_estimate(spec, {}, registry, meshes, 2 * factor_estimate.device_peak)
-    resolved = resolved_solvers(spec, registry, spec.physics[0], 'time_dependent', {}, tight_roles)['linear']
+    resolved = resolved_solvers(spec, registry, spec.physics[0], TIME_DEPENDENT_STUDY, {}, tight_roles)['linear']
     infos = [issue.message for issue in validate(spec, registry, mesh_estimate=meshes, memory_budget=tight_budget)
              if issue.level == 'info' and issue.path == ('physics', 'p') and 'kept direct factor' in issue.message]
-    node_spec = _precision_spec('heat', 'linear', 'time_dependent', 'auto', ('sparse_direct', {}), 'gpu')
+    node_spec = _precision_spec('heat', 'linear', TIME_DEPENDENT_STUDY, 'auto', ('sparse_direct', {}), 'gpu')
     checks = {
         'candidates': study_default_roles(spec, registry, {}) == expected_roles,
         'factor_dominates': not switched or plain_estimate.device_peak < factor_estimate.device_peak,
@@ -1387,12 +1422,12 @@ def _check_study_default_fit(results_by_name):
         'node_never_candidate': study_default_roles(node_spec, registry, {}) == frozenset(),
     }
     # the 2D solid's stationary gpu default (cuDSS factor of A_solve): over the budget it resolves pcg mixed again
-    solid_spec = _precision_spec('solid_mechanics', 'linear', 'stationary', 'auto', None, 'gpu')
+    solid_spec = _precision_spec('solid_mechanics', 'linear', STATIONARY_STUDY, 'auto', None, 'gpu')
     solid_meshes = estimate_meshes(solid_spec, {}, registry)
     solid_factor = estimate_memory(solid_spec, {}, registry, solid_meshes)
     solid_plain = estimate_memory(solid_spec, {}, registry, solid_meshes, plain_roles=expected_roles)
     _, solid_tight = fitted_memory_estimate(solid_spec, {}, registry, solid_meshes, solid_factor.device_peak - 1)
-    solid_resolved = resolved_solvers(solid_spec, registry, solid_spec.physics[0], 'stationary', {},
+    solid_resolved = resolved_solvers(solid_spec, registry, solid_spec.physics[0], STATIONARY_STUDY, {},
                                       solid_tight)['linear']
     checks.update({
         'solid_candidates': study_default_roles(solid_spec, registry, {}) == expected_roles,
@@ -1423,25 +1458,25 @@ def _host_fit_checks(registry, checks):
     from ..model.spec import MeshSpec
     from ..model.validate import validate
     roles = frozenset({('p', 'linear')})
-    spec = _precision_spec('solid_mechanics', 'linear', 'stationary', 'auto', None, 'cpu')
+    spec = _precision_spec('solid_mechanics', 'linear', STATIONARY_STUDY, 'auto', None, 'cpu')
     meshes = estimate_meshes(spec, {}, registry)
     factor_host = backend_memory(spec, estimate_memory(spec, {}, registry, meshes)).host
     plain_host = backend_memory(spec, estimate_memory(spec, {}, registry, meshes, plain_roles=roles)).host
     _, tight = fitted_memory_estimate(spec, {}, registry, meshes, None, host_budget=factor_host - 1)
     _, roomy = fitted_memory_estimate(spec, {}, registry, meshes, None, host_budget=2 * factor_host)
-    resolved = resolved_solvers(spec, registry, spec.physics[0], 'stationary', {}, tight)['linear']
-    untight = resolved_solvers(spec, registry, spec.physics[0], 'stationary', {})['linear']
+    resolved = resolved_solvers(spec, registry, spec.physics[0], STATIONARY_STUDY, {}, tight)['linear']
+    untight = resolved_solvers(spec, registry, spec.physics[0], STATIONARY_STUDY, {})['linear']
     infos = [issue.message for issue in validate(spec, registry, mesh_estimate=meshes, host_budget=factor_host - 1)
              if issue.level == 'info' and issue.path == ('physics', 'p') and 'kept direct factor' in issue.message]
-    large_spec = _precision_spec('solid_mechanics', 'linear', 'stationary', 'auto', None, 'cpu')
+    large_spec = _precision_spec('solid_mechanics', 'linear', STATIONARY_STUDY, 'auto', None, 'cpu')
     large_spec.meshes = [MeshSpec(mode='uniform', dx=float(large_spec.domain.size_x) / _HOST_FIT_CELLS)]
     large_meshes = estimate_meshes(large_spec, {}, registry)
     _, oversize = fitted_memory_estimate(large_spec, {}, registry, large_meshes, None, host_budget=1 << 62)
-    node_spec = _precision_spec('solid_mechanics', 'linear', 'stationary', 'auto', ('sparse_direct', {}), 'cpu')
+    node_spec = _precision_spec('solid_mechanics', 'linear', STATIONARY_STUDY, 'auto', ('sparse_direct', {}), 'cpu')
     node_spec.meshes = large_spec.meshes
     size_errors = [issue.message for issue in validate(node_spec, registry, host_budget=1 << 62)
                    if issue.level == 'error' and issue.path == ('physics', 'p') and 'per node' in issue.message]
-    heat_spec = _precision_spec('heat', 'linear', 'time_dependent', 'auto', None, 'cpu')
+    heat_spec = _precision_spec('heat', 'linear', TIME_DEPENDENT_STUDY, 'auto', None, 'cpu')
     checks.update({
         'host_default_direct': untight.solver_type.name == 'sparse_direct',
         'host_candidates': study_default_roles(spec, registry, {}, host=True) == roles,
@@ -1500,8 +1535,8 @@ def _multigrid_resolution_checks(registry, mismatches, outcomes):
             + [row + (_MULTIGRID_3D_SIZE_Z,) for row in _MULTIGRID_3D_CASES])
     for row_name, physics_type, precision, node, backend, expected, size_z in rows:
         name = f'multigrid_{row_name}'
-        spec = _precision_spec(physics_type, 'linear', 'stationary', precision, node, backend, size_z)
-        resolved = resolved_solvers(spec, registry, spec.physics[0], 'stationary', {})['linear']
+        spec = _precision_spec(physics_type, 'linear', STATIONARY_STUDY, precision, node, backend, size_z)
+        resolved = resolved_solvers(spec, registry, spec.physics[0], STATIONARY_STUDY, {})['linear']
         solver_type, values = resolved.solver_type, resolved.values
         got = (solver_type.name, resolved_precision(solver_type, values), values.get('preconditioner'))
         issues = ([] if solver_type.validate is None
@@ -1717,18 +1752,19 @@ def _host_direct_role_checks(failed):
     from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_DOUBLE_BACK_ENDS, host_direct_available,
                               missing_text)
     from .roles import solver_misfit
-    from .sparse_direct import LINEAR_SOLVER_CHOICES, backend_misfit, resolve_back_end, size_issue
+    from .direct_estimates import size_issue
+    from .sparse_direct import LINEAR_SOLVER_CHOICES, backend_misfit, resolve_back_end
     registry = get_registry()
     sparse_type, eigen_type = registry.solver_type('sparse_direct'), registry.solver_type('arpack_shift_invert')
     every, double = tuple(HOST_DIRECT_BACK_ENDS), tuple(HOST_DIRECT_DOUBLE_BACK_ENDS)
     for solver_type, setting, physics_name, role, study, grid, offered in (
-            (sparse_type, 'back_end', 'heat', 'linear', 'stationary', 'tensor', every),
-            (sparse_type, 'back_end', 'em_fdfd_ez', 'linear', 'stationary', 'tensor', every),
-            (sparse_type, 'back_end', 'em_fdfd_nonlinear', 'linear', 'stationary', 'tensor', every),
-            (sparse_type, 'back_end', 'magnetic_fields_ac', 'linear', 'stationary', 'tensor', double),
-            (sparse_type, 'back_end', 'em_modes', 'shifted', 'mode_analysis', 'tensor', ()),
-            (eigen_type, 'factorization', 'em_fdfd_ez', 'eigen', 'eigenfrequency', 'tensor', every),
-            (eigen_type, 'factorization', 'membrane', 'eigen', 'eigenfrequency', 'triangles', double)):
+            (sparse_type, 'back_end', 'heat', 'linear', STATIONARY_STUDY, TENSOR_MESH, every),
+            (sparse_type, 'back_end', 'em_fdfd_ez', 'linear', STATIONARY_STUDY, TENSOR_MESH, every),
+            (sparse_type, 'back_end', 'em_fdfd_nonlinear', 'linear', STATIONARY_STUDY, TENSOR_MESH, every),
+            (sparse_type, 'back_end', 'magnetic_fields_ac', 'linear', STATIONARY_STUDY, TENSOR_MESH, double),
+            (sparse_type, 'back_end', 'em_modes', 'shifted', MODE_ANALYSIS_STUDY, TENSOR_MESH, ()),
+            (eigen_type, 'factorization', 'em_fdfd_ez', 'eigen', EIGENFREQUENCY_STUDY, TENSOR_MESH, every),
+            (eigen_type, 'factorization', 'membrane', 'eigen', EIGENFREQUENCY_STUDY, TRIANGLE_MESH, double)):
         physics_type = registry.physics_type(physics_name)
         for name in HOST_DIRECT_BACK_ENDS:   # gpu: every listed physics runs there (the cpu: backend_misfit below)
             misfit = solver_misfit(solver_type, {setting: name}, physics_type, role, study, 'gpu', grid)
@@ -1794,7 +1830,8 @@ def _host_direct_spd_checks(back_end, spd, changed, rhs, failed, errors, details
     value-only changes on the kept analysis (one analysis; two after a one-thread PARDISO solve: the thread rule),
     inertia (n, 0), solves against spsolve, release."""
     import scipy.sparse.linalg
-    from .sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+    from .diffusion_direct import DiffusionDirectSolver
+    from .sparse_direct import SparseDirectSolver
     runtime = SparseDirectSolver(back_end=back_end, backend='cpu')
     direct = DiffusionDirectSolver(runtime)
     serial_first = False
@@ -2081,7 +2118,8 @@ def _host_direct_gpu_checks(back_end, general, spd, complex_rhs, real_rhs, faile
     DiffusionDirectSolver on a cupyx SPD operator, against spsolve."""
     import scipy.sparse.linalg
     from ..core.backend import to_host
-    from .sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+    from .diffusion_direct import DiffusionDirectSolver
+    from .sparse_direct import SparseDirectSolver
     nx, ny = _GRID
     runtime = SparseDirectSolver(back_end=back_end, backend='gpu')
     factor = runtime.factorize(_device_matrix('gpu', general), nx, ny, False, False)
@@ -2591,7 +2629,9 @@ SOLVER_SELFTEST_CASES = (
                     'numpy solutions), GPU scipy_splu and GPU cusolver_qr; solve, transposed solve and (SuperLU) '
                     'GMRES on the factor of a 1e-3-perturbed operator, each against scipy spsolve (relative error <= '
                     f'{_PARITY_TOLERANCE:g}; the recycled solve stops at a 1e-10 residual); the CPU backend refuses '
-                    'cusolver_qr.',
+                    'cusolver_qr; a CPU auto hinted below AUTO_PARDISO_MIN_UNKNOWNS resolves scipy_splu, one hinted '
+                    'at it pardiso with pydiso installed (else scipy_splu) and a PARDISO refusal falls back to '
+                    'scipy_splu (counted).',
         specs=lambda: {}, check=_check_sparse_direct, max_wall_time=120.0, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='solver_line_block_cpu_gpu',

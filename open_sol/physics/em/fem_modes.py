@@ -9,6 +9,10 @@ omega t - j beta z), lossy Im n_eff < 0. Host numpy (scipy inside functions)."""
 #   G = int (nu_t grad phi_j) . N_i, K_nu = int (nu_t grad phi_j) . grad phi_i, M_zz = int eps_zz phi_i phi_j,
 #   nu_t = diag(1 / mu_yy, 1 / mu_xx) (the transverse curl turned by 90 deg), nu_zz = 1 / mu_zz. Spurious-free: grad P_p
 #   lies in N_p. Uniform eps, mu: beta^2 = k0^2 eps mu - (a discrete cutoff independent of eps) for TE and TM alike.
+# Null space: A's zero E_z block makes every [0; psi] an eigenvector at beta^2 = 0 (one per free Lagrange dof; rounding
+# leaves beta^2 ~ 1e-12 shift). That cluster lies nearer a real shift than any evanescent mode, so it fills Arnoldi
+# slots and would rank right after the propagating modes: solve_fem_modes drops |beta^2| <= NULL_SPACE_RTOL |shift|
+# (E_t of those vectors is rounding noise: wave-port tracking read it as a mode mixing with TE10).
 # PML ring (mesh.pml_faces): s = kappa + sigma / (alpha + j omega eps0) of the tensor CPML grading
 # (boundaries._grading_values at depth = distance beyond the window / ring width, sigma_max at pml_dx = width /
 # cpml_npml), folded into eps and mu as Lambda = diag(s_y / s_x, s_x / s_y, s_x s_y) at the quadrature points.
@@ -49,9 +53,9 @@ from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_
 from ...fem.mesh import FACE_BITS
 from ...fem.quadrature import triangle_rule
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, device_factor_matvec
-from ...solvers.cudss_factor import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
-from ...solvers.sparse_direct import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from .boundaries import MIRROR_TYPES, BCType, _grading_values, cpml_sigma_max
 from .cross_section_modes import (_PML_MODE_FRACTION, _POWER_FLOOR, _RANK_DECIMALS, _SHIFT_RELATIVE_OFFSET,
                                   _START_VECTOR_SEED, _THETA_FLOOR, CrossSectionSolve)
@@ -68,6 +72,9 @@ _LOCAL_NODES = {1: np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
 # uncalibrated first figure; the summary 'solvers' factor_host_bytes calibrates it
 FEM_LU_FILL_FACTOR = 4.0
 FEM_ENTRIES_PER_ROW = {1: 12, 2: 30}   # nonzeros per row of the assembled blocks (estimate)
+# |beta^2| / |shift| at or below which an eigenvector is the spurious A null space (module header); a real mode this
+# close to cutoff (|n_eff| < 1e-3 |n_guess|) is dropped with it
+NULL_SPACE_RTOL = 1e-6
 _NATURAL_WALLS = frozenset({BCType.PMC, BCType.SYMMETRIC})
 PERIODIC_TEXT = ('periodic faces need matching nodes on opposite window sides, which triangle meshes do not have '
                  'yet; use a tensor mesh, or pec / pmc / mirror / cpml faces')
@@ -532,7 +539,8 @@ def _start_vector(start_vector, layout):
 def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_vector=None, eigen_solver=None,
                     drop_pml_modes=True) -> CrossSectionSolve:
     """CrossSectionSolve of up to n_modes FEMModes found by shift-invert near (k0 n_eff_guess)^2 (default max Re sqrt(eps
-    mu)), ranked by descending Re beta^2 (ties by Im), modes with > 1/2 of int |H_t|^2 in the PML ring dropped;
+    mu)), ranked by descending Re beta^2 (ties by Im), the beta^2 = 0 null space and modes with > 1/2 of int |H_t|^2
+    in the PML ring dropped;
     eigen_solver: solvers.arpack_shift_invert runtime (None = default settings; cudss_mixed / mumps_mixed /
     pardiso_mixed: Rayleigh-polished)."""
     if isinstance(n_modes, bool) or not isinstance(n_modes, (int, np.integer)) or n_modes < 1:
@@ -581,10 +589,10 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
     if polish:
         beta_squared, rayleigh_change = _rayleigh_beta_squared(problem, vectors, beta_squared)
     beta = _transverse_wavenumber(beta_squared)
+    null_space = np.abs(beta_squared) <= NULL_SPACE_RTOL * abs(problem.shift)   # spurious [0; psi] (module header)
+    n_null_dropped = int(np.count_nonzero(null_space))
     candidates, n_pml_dropped = [], 0
-    for column in range(beta.size):
-        if beta[column] == 0:
-            continue
+    for column in np.flatnonzero(~null_space):
         raw = np.zeros(layout.n_stacked, dtype=np.complex128)
         raw[layout.free] = vectors[:, column]
         mode = _build_mode(layout, raw, beta[column], problem.omega, problem.k0, problem.permeability)
@@ -592,6 +600,10 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
             n_pml_dropped += 1
             continue
         candidates.append((beta_squared[column], mode))
+    if n_null_dropped and len(candidates) < n_modes:
+        warnings.append(f'{n_null_dropped} spurious beta^2 = 0 vectors took Arnoldi slots and {len(candidates)} of '
+                        f'{n_modes} modes remain: that cluster lies nearer a real shift than any evanescent mode, so '
+                        'target evanescent modes with an imaginary n_eff guess (e.g. -0.5j)')
     values = np.array([candidate[0] for candidate in candidates], dtype=np.complex128)
     order = np.lexsort((-values.imag, -np.round(values.real / problem.k0 ** 2, _RANK_DECIMALS)))[:int(n_modes)]
     finished = time.perf_counter()
@@ -600,7 +612,7 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
             'factor_seconds': factorized - started, 'eigen_seconds': eigen_done - factorized,
             'seconds': problem.assembly_seconds + finished - started, 'operator_applications': applications,
             'eigenvalues_requested': n_wanted, 'eigenvalues_converged': int(theta.size),
-            'pml_modes_dropped': n_pml_dropped, 'shift_index': problem.guess,
+            'pml_modes_dropped': n_pml_dropped, 'null_space_dropped': n_null_dropped, 'shift_index': problem.guess,
             'factor_kind': getattr(factorization, 'description', 'SuperLU'),
             'factor_device_bytes': int(getattr(factorization, 'device_bytes', 0)),
             'arnoldi': eigen_solver.last_arnoldi, 'warnings': warnings}

@@ -2,11 +2,24 @@
 
 Sub file of the root `structure_conventions.md`. GUI gotchas.
 
+- Panel modules: SettingsPanel, ResultsPanel and ModelCanvas are each one QWidget composed of plain mixins, one module
+  per form / tab / layer: SettingsPanel = estimation_form, mesh_form, material_form, result_settings_form (the
+  `_build_node` dispatch, model / parameter / geometry / selection / physics / coupling / solver / study forms and the
+  shared editors stay in settings_panel); ResultsPanel = results_field (Field: planes, snapshots, kept sweep values,
+  replay), results_spectra (Probes, Spectra, Far field, DFT), results_sweep, results_profile (Line profile),
+  results_convergence (bridge / document signals, Curves & tables, Derived values / curves, Parity sectors, the
+  analytic curve helpers and public API stay in results; Estimation is its own widget, estimation_results);
+  ModelCanvas = canvas_sweep (sweep sliders), canvas_field_image (field image, colour levels, detail image),
+  canvas_interaction (ROI, clicks / hit tests, draw tools, profile ROI). Mixins define no `__init__` (their widgets
+  and state are made in the composite's `__init__`), no Qt signals and no name of another mixin or of the composite
+  (no overrides: the MRO only collects), and never import the composite's module: module-level names they share
+  with it live in settings_widgets / results_common / canvas_common (the composite imports them from there).
 - Thread rule: the GUI thread calls only model.spec / schema / expressions, geometry with numpy, validate,
-  `meshing.estimate_mesh`, `time_estimate.estimate_time`, templates, io, the registry and `gpu_memory.format_bytes`; GPU
-  work goes through `WorkerBridge.call(fn)` (worker side: model sub file "Worker"; cupy in the returned value fails the
-  task). Its callbacks are dropped once the document is replaced (`advance_generation`, called by ResultsPanel on
-  `replaced`) unless `keep_if_replaced` (Save run, View in browser: they act on the run they captured).
+  `model.estimates` (mesh, memory and time estimates: `document.model_estimates()`), templates, io, the registry and
+  `gpu_memory.format_bytes`; GPU work goes through `WorkerBridge.call(fn)` (worker side: model sub file "Worker"; cupy
+  in the returned value fails the task). Its callbacks are dropped once the document is replaced
+  (`advance_generation`, called by ResultsPanel on `replaced`) unless `keep_if_replaced` (Save run, View in browser:
+  they act on the run they captured).
 - Bridge state (`WorkerBridge.results_spec`, `last_build_summary`, `last_study_summary`; when each is cleared: its
   handler) says whether a session / finished run exists: File > Save run, View in browser and the results panel read
   it (a sweep whose last value failed leaves no session: the banner names the cause, session fetches are skipped).
@@ -24,7 +37,9 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `plot_view.ResultPlotView`s made by `ResultsPanel._plot_view` (contract: the class docstring). Owners call
   `request_redraw(live=)` on every data change and never draw themselves (a hidden view redraws when shown). Series
   colour = position in the whole xy (not its unit group): overlays take the colour `DrawnPlot.drawn` hands them or
-  one off `SERIES_COLORS`.
+  one off `SERIES_COLORS`. A tab plotting a result dict takes its curves from `analytic.result_curves`, the Sweep tab
+  its plots from `analytic.sweep_quantities` / `sweep_overlay_xy` (model sub file "Result curves"), never its own
+  conversion; plot names (Spectra quantities, Sweep labels) key the overlays.
 - `plot_controls.PlotPanel` ends every redraw (`apply(context)`); axis limits, tick steps and per-curve settings
   belong to that view / context and are not saved (a redraw keeps a mouse zoom). The `viz.curve_figure.PlotStyle` is
   ONE object per QSettings key shared by every panel (`_SharedPlotStyle`), so a style value must suit every plot:
@@ -34,6 +49,10 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Canvas display grid (`canvas._display_grid`): non-uniform cells (graded, native snapshots) keep `_NativeCells`, edges
   from `viz.common.edges_from_centers` (never midpoints of centres: wrong on graded cells) and the `containing_cells`
   rule of line_profile for image, detail, hover and drawn profiles.
+- Model descriptions are Markdown (`forms.MarkdownTextEdit`: QTextBrowser view / CommitTextEdit editor), always rendered
+  through `forms.set_markdown` (never a bare `setMarkdown`: Qt's GitHub dialect strikes single '~' through, and
+  descriptions write '~0.3 %' for "about"); a plain-text reader of one (tooltips) flattens it through
+  `forms.markdown_plain_text`, never shows the raw markers.
 - Examples menu (`gui/examples.py`, `MainWindow._populate_examples_menu`): menu path and title convention are written
   up in examples/README.md "Naming": change both together. The catalog reads raw JSON only, never load_model /
   validate (why: `ExampleCatalog.scan`). Menus are rebuilt on every aboutToShow and old submenus deleteLater'd
@@ -69,10 +88,11 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   available in this model' with the reason as tooltip. Only the physics present restrict it: `add_physics` switches
   2D <-> 3D in the same edit when the picked space needs it.
 - Memory budget: `solver_defaults.memory_check` is edited only by the mesh form's 'Override memory warning' tick box
-  (`settings_panel._MEMORY_OVERRIDE`), shown on the mesh the budget issue is reported at (`document.memory_verdict()`)
+  (`mesh_form._MEMORY_OVERRIDE`), shown on the mesh the budget issue is reported at (`document.memory_verdict()`)
   while over a budget or overridden. Built element counts (previews, built meshes, the meshes a failed build kept)
-  reach the estimates through `document.set_element_counts` (mesh_preview); its `issues_invalidated` (also a > 5 %
-  budget change) is what SettingsPanel refreshes on. Compute stays refused on an over-budget error until the override
+  reach the estimates through `document.set_element_counts` (mesh_preview); it and a > 5 % budget change drop the
+  cached `model_estimates` (memory, plain roles and every time estimate with it) and emit `issues_invalidated`, which
+  SettingsPanel refreshes on. Compute stays refused on an over-budget error until the override
   is ticked or the built counts fit.
 - Meshes (it must always be clear which mesh a physics uses): `MESHES_NODE` between Couplings and Solvers, one
   ('mesh', name) child per ModelSpec.meshes entry (rename / delete / move are 'all' edits; meshes[0] is the default, so
@@ -88,7 +108,11 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   (`_refinement_level` counts them).
 - Switch-on blockers (`settings_panel._adaptation_blocker`, `estimation_form.estimation_blocker`) repeat validation's
   rules (`validate._check_adaptation` / `_check_estimation`): a new refusal there goes into the blocker too. The
-  off-state groups re-check them in a refresher (a sweep or parity-sector edit only refreshes).
+  off-state groups re-check them in a refresher (a sweep or parity-sector edit only refreshes). AdaptationSpec.delta_s
+  (scattering-parameter stop): a check box + number row; switching it changes the target choices (a 'None' target
+  exists only with it), so it rebuilds, and switching it off with no target picks the first derived value; a model
+  without derived values switches refinement on with delta_s alone. The Convergence tab shows the target columns only
+  with a target and a delta S column / curve with delta_s.
 - Parameter estimation: `ESTIMATION_NODE` exists only while the study has one (no rename / move; Delete switches it
   off, a 'study' edit). Validation reports its issues on ('study',) with messages starting 'estimation': match issues
   to nodes only through `document.issue_node_path`, which moves them to the node.
@@ -120,7 +144,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   (`drawn_ticks`), never a second formatter. With the scale bar (default on) all axes are hidden, so nothing may rely
   on an axis being painted (its drawn_ticks are stale). The bar sits on the view box's `childrenBounds`: content items
   count for the bounds, overlays are added with ignoreBounds (as for the auto range).
-- Canvas interaction: every new ScatterPlotItem overlay is a `_PassiveScatter` (clicks pass through). An ROI commit
+- Canvas interaction: every new ScatterPlotItem overlay is a `canvas_common._PassiveScatter` (clicks pass through). An ROI commit
   keeps every param within half a pixel of its stored value (a drag never re-rounds what it did not move); new
   coordinates round via `_to_si`.
 - Object multi-selection: `ModelDocument.geometry_group` (`toggle_geometry_group` / `select_geometry`, cleared by every
@@ -131,7 +155,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   polar: containing-cell images over the sector's box, NaN outside), so 'Export field data' refetches
   `Session.field(native=True)` while it still can (`_session_state_field`, worker idle); snapshots and live frames
   export resampled.
-- Snapshots: every session snapshot read goes through `results._session_snapshot_field` (worker; kept solutions: model
+- Snapshots: every session snapshot read goes through `results_common._session_snapshot_field` (worker; kept solutions: model
   sub file "Snapshot solutions"), never `session.snapshots[i].fields`. Kept sweep values (SweepSpec.keep_fields: the
   Field tab's 'Sweep value' combo, `_kept_snapshots`) are host Snapshots read on the GUI thread, never through
   `bridge.call`, and keep no solutions. With SweepSpec.reuse_build a sweep emits one Built only: views must not
@@ -156,10 +180,12 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   coordinates (u, v) = (x, z) / (y, z) (`_EvaluatedModel.scene_axes`); outlines, hits and preview belong to one view
   (re-evaluated on a view or cut change); side views select and highlight only (no draw tools or ROIs). In the field
   view the shown field's plane rules (`canvas._field_view`): its View combo / cut spin ask ResultsPanel
-  (`field_cut_requested`) and keep the shown cut until the fetched field arrives.
+  (`field_cut_requested`) and keep the shown cut until the fetched field arrives. Sheets (entity kind 'sheet') draw
+  as outlines only (no fill, no material): a horizontal one in the Top-view layer holding its plane
+  (`_absent_from_layer`), vertical ones as their cut segments; a cad_solid draws its gmsh bounding box.
 - 3D preview (`preview_3d`): field cut planes come only through `ResultsPanel.fetch_cut_planes` from its own redraw,
   refetched on `ResultsPanel.field_view_changed` (every way the shown session field changes emits it).
-- Mesh form: its rows depend on kind, mesher, sweep_axis (`_tensor_graded`) and mode (`_set_mesh_mode` rewrites the
+- Mesh form (`mesh_form.MeshFormMixin`): its rows depend on kind, mesher, sweep_axis (`_tensor_graded`) and mode (`_set_mesh_mode` rewrites the
   sizes), so those edits rebuild; axis options are addressed by (index, axis), bands / segments by index
   (`_mesh_axis_at` / `_mesh_axis_item`: KeyError -> rebuild).
 - Solve flow window (`solve_flow_view.py`): GUI thread, nothing run: it draws `model.solve_flow` from the document's

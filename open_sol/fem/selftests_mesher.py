@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from ..core.constants import TRIANGLE_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
 from ..model.spec import DomainSpec, GeometrySpec, MeshSpec, ModelSpec, RefinementSpec
@@ -48,7 +49,7 @@ def mesher_spec() -> ModelSpec:
         GeometrySpec('cut', 'line', {'x0': 0.2 * um, 'y0': 1.6 * um, 'x1': 2.8 * um, 'y1': 1.6 * um}),
         GeometrySpec('probe', 'point', {'x': 0.7 * um, 'y': 0.7 * um}),
     ]
-    spec.meshes = [MeshSpec(name='triangles', kind='triangles', mode='nonuniform', dx=_H_MAX, max_ratio=_GROWTH,
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_H_MAX, max_ratio=_GROWTH,
                             refinements=[RefinementSpec('rect', _RECT_SIZE)])]
     return spec
 
@@ -58,7 +59,7 @@ def disc_spec(h_max) -> ModelSpec:
     cx, cy, r = _DISC
     spec = ModelSpec(title='Self-test: triangle disc', domain=DomainSpec(size_x=2.0 * _UM, size_y=2.0 * _UM))
     spec.geometry = [GeometrySpec('disc', 'circle', {'cx': cx, 'cy': cy, 'r': r})]
-    spec.meshes = [MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=h_max)]
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=h_max)]
     return spec
 
 

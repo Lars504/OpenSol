@@ -8,7 +8,8 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
-from ...core.constants import FACE_LABELS, FACES, FACES_3D
+from ...core.constants import (FACES, FACES_3D, FACE_LABELS, FREE_MESH_KINDS, TETRAHEDRON_MESH,
+                               TRIANGLE_MESH)
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT32_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes)
@@ -32,7 +33,8 @@ from ...model.geometry import expand_entities, point_z
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, device_pencil_bytes, scipy_available
+from ...solvers.direct_estimates import device_pencil_bytes
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
 from .selftests_harmonic import RIGID_DISK_DESCRIPTION, RIGID_DISK_LABEL, RIGID_DISK_SUMMARY, rigid_disk_spec
@@ -41,7 +43,6 @@ from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FI
 
 TYPE_NAME = 'pressure_acoustics'       # = selftests_harmonic.TYPE_NAME (selftests never import this)
 INSTANCE_NAME = 'pressure_acoustics'
-_TETRAHEDRA = 'tetrahedra'
 _BOUNDARY_FEATURES = ('sound_hard', 'sound_soft', 'prescribed_pressure', 'impedance', 'vibrating_boundary')
 # core.mirror.MIRROR_FEATURES['pressure_acoustics'] (symmetry +1, antisymmetry -1): their outer faces are model mirror
 # planes; symmetry = the sound-hard face (p even), antisymmetry = sound soft (p odd)
@@ -64,7 +65,7 @@ _MOTION_POWERS = {'acceleration': 0, 'velocity': 1, 'displacement': 2}   # (j om
 # silently run SuperLU)
 PRESSURE_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                   setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
-                                  auto_back_ends={'triangles': 'cudss_mixed', 'tetrahedra': 'cudss_mixed'})
+                                  auto_back_ends={TRIANGLE_MESH: 'cudss_mixed', TETRAHEDRON_MESH: 'cudss_mixed'})
 # one Param object per shared material property name: the elastic_waves rho / sound_speed (registered first)
 _ELASTIC_PROPERTIES = {param.name: param for param in ELASTIC_WAVES.material_properties}
 _MATERIAL_PROPERTIES = (_ELASTIC_PROPERTIES['rho'], _ELASTIC_PROPERTIES['sound_speed'])
@@ -290,7 +291,7 @@ def _direction_vector(values, dimensions):
 
 # ---- apply / result callbacks (worker thread) ----
 def _three_d(ctx):
-    return ctx.domain.grid_kind == _TETRAHEDRA
+    return ctx.domain.grid_kind == TETRAHEDRON_MESH
 
 
 def _boundary_entities(ctx, selection):
@@ -729,7 +730,7 @@ def _validate_surface(vctx, physics_spec, feature_spec, values):
 def _counts(settings_values, mesh) -> tuple:
     """(order, three_d, scalar dofs of the full-mesh map, stored CSR entries of the operator) of a mesh estimate."""
     order = element_order(settings_values)
-    three_d = mesh.kind == _TETRAHEDRA
+    three_d = mesh.kind == TETRAHEDRON_MESH
     dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
     return order, three_d, dofs, entries
@@ -760,7 +761,7 @@ def _memory_estimate(settings_values, mesh, context):
     """Per-element state; host SuperLU factor (none on cuDSS), pencil copies, vectors and assembly COO (uncalibrated);
     on cuDSS the kept DevicePencil, solution and publish maps (run items), p_b of a publish (transient) and the factor
     outside the pool; pencil terms and cuDSS / MUMPS / PARDISO factors real without PML and impedance (_pencil_terms)."""
-    if getattr(mesh, 'kind', 'tensor') not in _GRIDS:   # refused by validation
+    if mesh.kind not in _GRIDS:   # refused by validation
         return MemoryEstimate()
     order, three_d, dofs, entries = _counts(settings_values, mesh)
     elements = int(mesh.n_elements)
@@ -916,7 +917,7 @@ def _time_estimate(settings_values, mesh, context):
     sweep's back substitutions and basis items; the host work on triangles (_triangle_host_items: build, DevicePencil,
     per-frequency loads, fields, records) and tetrahedra (_tetrahedron_host_items: build, DevicePencil; background
     terms and post-processing not estimated); a modal basis' shift-invert is not estimated."""
-    if getattr(mesh, 'kind', 'tensor') not in _GRIDS:   # refused by validation
+    if mesh.kind not in _GRIDS:   # refused by validation
         return te.TimeEstimate(not_estimated=('pressure_acoustics on a rectangular-cell mesh',))
     order, three_d, dofs, entries = _counts(settings_values, mesh)
     sweep = frequency_sweep_counts(context)
@@ -945,14 +946,14 @@ def _time_estimate(settings_values, mesh, context):
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind (validation covers the rest)."""
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
-    if mesh_kind in ('triangles', _TETRAHEDRA):
+    if mesh_kind in FREE_MESH_KINDS:
         return (f'Finite elements ({order}) for the complex sound pressure, one direct factorisation per frequency. '
                 'Absorbing layers grow outside the drawn region; rigid obstacles are left out of the mesh solve.', [])
     return ('Needs a triangle mesh (2D) or a tetrahedron mesh (3D).', ['rectangular-cell meshes are not supported'])
 
 
 # ---- type ----
-_GRIDS = ('triangles', _TETRAHEDRA)
+_GRIDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 _FEATURES = (
     FeatureType('background_pressure_field', 'Background pressure field', 'domain_condition', None,
                 params=_BACKGROUND_PARAMS, validate=_validate_background, apply=_apply_background, grids=_GRIDS,

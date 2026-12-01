@@ -1,10 +1,10 @@
 """Model-layer pieces of the 2D solid_mechanics frequency response and anisotropic stiffness: the
 admittance feature, their validation rules and the host memory items; imported by definition.py."""
 from ...core.memory_estimate import FLOAT64_BYTES, INT32_BYTES, host_lu_bytes
-from ...model.definition_helpers import evaluates_to, is_axisymmetric, on_tetrahedra, on_triangles
+from ...model.definition_helpers import evaluates_to, is_axisymmetric, merged_materials, on_tetrahedra, on_triangles
 from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
 from .bvd import FIT_KEYS
-from .definition_common import merged_materials, mixed_formulation, modal_study_issues
+from .definition_common import mixed_formulation, modal_study_issues
 from .frequency_response import ADMITTANCE_SERIES, AdmittanceMonitor, admittance_result, driven_electrode
 from .materials import LOSS_ARRAYS, SHEAR_COUPLING_ARRAYS, STIFFNESS_TENSOR_ARRAYS
 
@@ -71,7 +71,7 @@ ADMITTANCE_FEATURE = FeatureType(
 def _selected_properties(vctx):
     """[(material name, merged properties)] of the selected spec materials that merge (others are reported at the
     material)."""
-    return [(material.name, properties) for material, properties in merged_materials(vctx)
+    return [(material.name, properties) for material, properties, _ in merged_materials(vctx)
             if material.selection and properties is not None]
 
 

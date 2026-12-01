@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from ...core.constants import TETRAHEDRON_MESH
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import lithium_niobate_entry, worst_result
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec
@@ -86,7 +87,7 @@ def _edge_spec(edge_size, piezoelectric=True, mesher='gmsh'):
                   _box('pad', _EDGE_PAD[:3], _EDGE_PAD[3:])],
         materials=[MaterialSpec('ln', dispersion=[lithium_niobate_entry((0.0, 0.0, 0.0))], selection=['film'])],
         physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings=settings, features=features)],
-        meshes=[MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=_EDGE_H_MAX, mesher=mesher)])
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_EDGE_H_MAX, mesher=mesher)])
 
 
 def _check_edge_setting(_):
@@ -122,7 +123,7 @@ def _mirror_spec():
         domain=DomainSpec(size_x=1.0 * UM, size_y=1.0 * UM, size_z=0.3 * UM),
         materials=[MaterialSpec('ln', dispersion=[lithium_niobate_entry((0.0, 0.0, 0.0))], selection=['all'])],
         physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings={}, features=features)],
-        meshes=[MeshSpec(name='tetrahedra', kind='tetrahedra', mode='uniform', dx=0.25 * UM, mesher='builtin')])
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=0.25 * UM, mesher='builtin')])
 
 
 def _check_mirror(_):

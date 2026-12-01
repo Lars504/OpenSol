@@ -3,6 +3,7 @@ Lorentz poles, PEC masks and J.E loss accounting."""
 import numpy as np
 
 from ....core.constants import EPS0
+from ..placement import PERMITTIVITY_ARRAYS
 from . import fdtd_ez_2d_kernels as _kernels
 from ..materials import LazyState, material_state
 from .fdtd_2d_base import _YeeEngine2DBase, _box_overlap, _bounding_box, _union_box, material_row_blocks
@@ -13,7 +14,7 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
     """2D Ez-polarisation Yee engine (Ez, Hx, Hy) with fused kernels, CPML/BCs, Drude/Lorentz poles, PEC masks and J·E loss accounting."""
 
     polarization = 'ez'
-    _E_COEFFICIENT_MATERIALS = frozenset({'eps_r', 'sigma_e'})
+    _E_COEFFICIENT_MATERIALS = frozenset({*PERMITTIVITY_ARRAYS['ez'], 'sigma_e'})
     _E_COMPONENTS = frozenset({'ez'})
     _CA_NAMES = ('ca',)
     subpixel_smoothing = None   # physics/em/subpixel_smoothing.SubpixelSmoothing (EMPhysics.set_subpixel_smoothing)
@@ -157,7 +158,8 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             self._grow_drude_box(box)
 
         if set_background:
-            self.materials.assign('eps_r', mask, drude_pole.eps_inf)
+            for array in PERMITTIVITY_ARRAYS['ez']:
+                self.materials.assign(array, mask, drude_pole.eps_inf)
             self._rebuild_e_coefficients()
 
     def add_lorentz(self, lorentz_pole, mask=None, weight=None):

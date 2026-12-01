@@ -6,14 +6,17 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, MemoryEstimate, window_cell_count
 from ...core.renderer import FieldInfo
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (FDFD_LINEAR_ROLE, eigen_factorization, eigen_role, evaluates_to,
-                                         host_direct_back_end, linear_solver_cudss, optimization_evaluations,
-                                         resolved_back_end, selected_material_sets, validate_points_inside)
-from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, coupling_writes, feature_path,
-                             known_physics, solver_backend)
+                                         host_direct_back_end, linear_solver_cudss, merged_materials,
+                                         optimization_evaluations, resolved_back_end, selected_material_sets,
+                                         validate_points_inside)
+from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
+                             FeatureType, Issue, Param, PhysicsType, coupling_writes, feature_path, known_physics,
+                             solver_backend)
 from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY,
                                 EZ_GAUSSIAN_BEAM_DESCRIPTION, EZ_LINE_SOURCE_DESCRIPTION, PLANE_WAVE_SPAN,
                                 EM_FAMILY, EZ_CURRENT_TIP, EZ_PROBE_COMPONENT_TIP, FACE_MEAN, FOCUSED_BEAM_APERTURE_TEXT,
@@ -43,14 +46,15 @@ from .definition_adjoint import adjoint_objective_feature
 from .definition_conducting_sheet import conducting_sheet_feature
 from .definition_bloch import (bloch_active_axes, fdfd_bloch_issues, fdfd_bloch_params, fdfd_domain_requirements,
                                is_fdfd_port_feature)
-from .definition_design import OPTIMIZATION_STUDY, design_region_feature
+from .definition_design import design_region_feature
 from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
                              resonance_table_result)
 from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
 from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, FEM_FDFD_LU_FILL, fem_fdfd_size_issue, scalar_unknowns
 from .fem_modes import DISCRETIZATION_ORDERS, PERIODIC_TEXT
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, expected_back_end, scipy_available, size_issue
+from ...solvers.direct_estimates import size_issue
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, expected_back_end, scipy_available
 from .fdfd_monitors import harmonic_far_field_result, harmonic_flux_result, harmonic_probe_result
 from .fdfd_ports import harmonic_mode_monitor_result, harmonic_mode_source_result
 from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
@@ -565,7 +569,7 @@ def _make_create(polarization, background_targets):
     mesh: FEMFDFDPhysics (walls from the settings: the TriangleDomain carries no boundary config)."""
     def create(ctx, physics_spec, settings_values):
         solvers = ctx.solvers(physics_spec.name)
-        if getattr(ctx.domain, 'grid_kind', 'tensor') == 'triangles':
+        if ctx.domain.grid_kind == TRIANGLE_MESH:
             solver = FEMFDFDPhysics(ctx.domain, polarization, fdfd_domain_requirements(settings_values).boundary_config,
                                     wavelength=first_solved_wavelength(ctx, settings_values),
                                     linear_solver=solvers['linear'], eigen_solver=solvers.get('eigen'),
@@ -646,7 +650,7 @@ def resonance_region_memory_estimate(values, n_selected_cells, mesh):
 def _per_mesh_kind(tensor_validate, triangle_validate):
     """Feature validate running triangle_validate on a triangles mesh, else tensor_validate (Yee cell / wall rows)."""
     def validate(vctx, physics_spec, feature_spec, values):
-        chosen = triangle_validate if mesh_kind(vctx) == 'triangles' else tensor_validate
+        chosen = triangle_validate if mesh_kind(vctx) == TRIANGLE_MESH else tensor_validate
         return chosen(vctx, physics_spec, feature_spec, values)
     return validate
 
@@ -660,12 +664,12 @@ def _validate_triangle_hz_point_source(vctx, physics_spec, feature_spec, values)
 def _validate_field_probe(vctx, physics_spec, feature_spec, values):
     """Point inside the domain; warning for a face component read across a TFSF / mode-source interface (tensor)."""
     issues = validate_points_inside(vctx, physics_spec, feature_spec, values)
-    if mesh_kind(vctx) == 'triangles':
+    if mesh_kind(vctx) == TRIANGLE_MESH:
         return issues
     return issues + harmonic_probe_interface_issues(vctx, physics_spec, feature_spec, values)
 
 
-_TRIANGLE_REFUSED_STUDIES = (OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, 'thermal_noise')
+_TRIANGLE_REFUSED_STUDIES = (OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, THERMAL_NOISE_STUDY)
 
 
 def _triangle_issues(vctx, physics_spec, settings_values, path):
@@ -673,7 +677,7 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
     fields or need the adjoint) and periodic / Bloch faces (no periodic mesh); info for a cusolver_qr linear node (host
     SuperLU here); the FEM size rule of the host factor on the estimated unknowns (none for a cudss eigen-solve or a
     cudss linear back end; MUMPS / PARDISO keep SuperLU's). The Yee-only features are refused by their grids."""
-    if mesh_kind(vctx) != 'triangles':
+    if mesh_kind(vctx) != TRIANGLE_MESH:
         return []
     issues = []
     type_name = physics_spec.type
@@ -707,7 +711,7 @@ def _validate_flux_monitor(vctx, physics_spec, feature_spec, values):
 
 def direct_solver_issues(vctx, physics_spec, settings_values, path):
     """The resolved 'linear' sparse_direct solver: on Automatic its scipy rule (a node reports it itself); the back
-    end's size limit (solvers.sparse_direct.size_issue, which the solver enforces too): error beyond, warning near."""
+    end's size limit (direct_estimates.size_issue, which the solver enforces too): error beyond, warning near."""
     solvers = vctx.solvers(physics_spec)
     resolved = (solvers or {}).get('linear')
     if resolved is None or resolved.solver_type.name != 'sparse_direct':
@@ -725,7 +729,7 @@ def direct_solver_issues(vctx, physics_spec, settings_values, path):
                                               "~1e5 unknowns); pip install scipy for 'scipy_splu' (host SuperLU, "
                                               'factorisation reused, ~1e6 unknowns)'))
     mesh = vctx.mesh
-    if mesh is None or getattr(mesh, 'kind', 'tensor') != 'tensor':   # triangles: _triangle_issues' FEM size rule
+    if mesh is None or mesh.kind != TENSOR_MESH:   # triangles: _triangle_issues' FEM size rule
         return issues
     back_end = (expected_back_end(resolved.values['back_end'], backend) if 'back_end' in resolved.values
                 else resolved_back_end(solvers))
@@ -783,16 +787,11 @@ def _off_diagonal_issues(vctx, physics_spec, path):
     eps_xy_update): the design writes eps_xx / eps_yy and the gradient holds eps_xy fixed."""
     if vctx.study_type != OPTIMIZATION_STUDY:
         return []
-    from ...materials import effective_material_data   # lazy: materials imports physics.em
     sources = [f"coupling '{coupling.name}'" for coupling in vctx.spec.couplings
                if coupling.enabled and coupling.target == physics_spec.name
                and OFF_DIAGONAL_SLOT in coupling_writes(vctx, coupling)]
-    for material in vctx.spec.materials:
-        if not material.selection:
-            continue
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:   # reported at the material
+    for material, properties, _ in merged_materials(vctx):
+        if not material.selection or properties is None:   # None: reported at the material
             continue
         if evaluates_to(properties.get(OFF_DIAGONAL_ARRAY), vctx.parameters, lambda value: value != 0.0):
             sources.append(f"material '{material.name}'")
@@ -817,7 +816,7 @@ def _gyration_issues(vctx, physics_spec, path):
                                            'mirror image of a magnetisation along z is the reversed magnetisation, so '
                                            'the mirrored model (and its parity sectors) is not the drawn one; model '
                                            'the whole structure with cpml / periodic / wall faces'))
-    if mesh_kind(vctx) == 'triangles':
+    if mesh_kind(vctx) == TRIANGLE_MESH:
         issues.append(Issue('error', path, 'gyration_z (a non-reciprocal magneto-optic medium) runs on tensor meshes '
                                            'only: the triangles-mesh pencil is solved as complex symmetric; use a '
                                            'tensor mesh'))
@@ -848,7 +847,7 @@ def _make_validate_physics(slot_arrays):
         issues.extend(fdfd_bloch_issues(vctx, physics_spec, settings_values))
         issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
         bloch_axes = bloch_active_axes(settings_values)
-        if bloch_axes and mesh_kind(vctx) != 'triangles':   # port lines spanning a Bloch period (fdfd_ports refuses them)
+        if bloch_axes and mesh_kind(vctx) != TRIANGLE_MESH:   # port lines spanning a Bloch period (fdfd_ports refuses)
             for feature in physics_spec.features:
                 if feature.enabled and is_fdfd_port_feature(feature):
                     issues.extend(bloch_period_line_issues(vctx, physics_spec, feature, bloch_axes))
@@ -969,9 +968,11 @@ def _fdfd_physics_type(polarization):
         output_fields=tuple(renderer_class.field_infos.values()),
         source_slots=source_slots,
         # time_dependent: stroboscopic re-solves beside a time-stepped physics (acoustics)
-        supported_studies=('stationary', FREQUENCY_DOMAIN_STUDY, EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY,
+        supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY,
                            TIME_DEPENDENT_STUDY, OPTOMECHANICS_STUDY),
-        default_study={'type': 'stationary'},
+        default_study={'type': STATIONARY_STUDY},
+        # frequency_domain sweep_method 'reduced': solvers/fdfd_2d start_reduced_wavelengths (tensor meshes only)
+        wavelength_sweep_methods=('direct', 'reduced'),
         uses_dispersion=True,
         create=_make_create(polarization, tuple(slot_arrays.values())),
         domain_requirements=fdfd_domain_requirements,
@@ -1028,7 +1029,7 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     factorisations: memory_estimates.fdfd_general_lu); time_dependent: a re-solve
     per step of its stride; brillouin_scattering scans: one more solve per extra position and the drive-field reads
     (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
-    if getattr(mesh, 'kind', 'tensor') == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = float(mesh.n_cells)
     nnz = 5.0 * unknowns
@@ -1066,7 +1067,11 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     # brillouin_scattering scan positions: one more solve each on the kept factor (solve_moved_beam), once after the
     # background stage (never per step or per point)
     scan_solves = 0.0 if per_step else float(brillouin_scan_solves(context.spec, context.name))
-    return te.combine((te.TimeEstimate((assembly,)),
+    # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
+    reduced = (context.study.type == FREQUENCY_DOMAIN_STUDY and context.study.values.get('sweep_method') == 'reduced')
+    return te.combine((te.TimeEstimate((assembly,), not_estimated=(
+                           ('reduced wavelength sweep: priced as one factorisation per wavelength (an upper bound); '
+                            'the reduced tries, O(cells x basis^2) each, are not priced',) if reduced else ())),
                        brillouin_drive_time_items(context, unknowns, nnz, window_cell_count(mesh),
                                                   1 if polarization == 'ez' else 2),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16,

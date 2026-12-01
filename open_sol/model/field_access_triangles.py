@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ..core.backend import to_host
-from ..core.constants import DTYPE, FACES_3D
+from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
 from ..core.mirror import mirror_faces, touch_factor
 from .field_access import ElementAccess, mode_volume_ratio
 from .field_data import FieldData
@@ -46,7 +46,7 @@ class TriangleAccess(ElementAccess):
     def mesh_arrays(self):
         """{kind, points, triangles, pml_faces}."""
         mesh = self.domain.mesh
-        return {'kind': 'triangles', 'points': np.array(mesh.points, dtype=np.float64),
+        return {'kind': TRIANGLE_MESH, 'points': np.array(mesh.points, dtype=np.float64),
                 'triangles': np.array(mesh.triangles, dtype=np.int32),
                 'pml_faces': np.array(mesh.pml_faces, dtype=np.uint8)}
 

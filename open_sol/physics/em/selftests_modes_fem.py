@@ -6,9 +6,9 @@ import math
 
 import numpy as np
 
-from ...core.constants import C0, FACES
-from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import normalized_result, skip_result, skip_without_cudss
+from ...core.constants import C0, FACES, TENSOR_MESH, TRIANGLE_MESH
+from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
+from ...model.selftest_helpers import cudss_eigen_comparison, normalized_result, skip_result, skip_without_cudss
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, SolverSpec, StudySpec)
 
@@ -267,7 +267,6 @@ def _check_leaky(results_by_name):
 # ---- em_modes_fem_cudss: the leaky-slab pencil (complex symmetric, PML ring) factorised by cuDSS vs host SuperLU.
 # Only the leaky core mode is compared: the other modes of the list lie far from the shift at the edge of the wanted set
 # (one with n_eff ~1e-7, whose relative error is meaningless), so which ones ARPACK keeps depends on the factor rounding.
-_CUDSS_FACTORIZATIONS = ('cudss', 'cudss_mixed')
 _CUDSS_TOLERANCE = 1e-9   # relative n_eff difference of the leaky mode to the SuperLU solve (first estimate)
 
 
@@ -275,7 +274,6 @@ def _check_fem_cudss(results_by_name):
     """The SuperLU mode nearest the exact leaky n_eff matched by the nearest cudss / cudss_mixed mode (relative); both
     factors must be the LDL^T; every mode found, refinement steps and device bytes recorded."""
     from ...model.triangle_meshing import triangulate
-    from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
     skipped = skip_without_cudss()
     if skipped is not None:
         return skipped
@@ -293,27 +291,12 @@ def _check_fem_cudss(results_by_name):
         raise ValueError('the SuperLU solve found no mode near the leaky mode')
     exact = _leaky_index()
     reference = min(superlu_modes, key=lambda value: abs(value - exact))
-    normalized, details = {}, {'n_eff_superlu': [[value.real, value.imag] for value in superlu_modes],
-                               'leaky_superlu': [reference.real, reference.imag]}
-    for factorization in _CUDSS_FACTORIZATIONS:
-        eigen_solver = ArpackShiftInvertSolver(factorization=factorization)
-        result = solve(eigen_solver)
-        found = [complex(mode.n_eff) for mode in result.modes]
-        error = min(abs(value - reference) for value in found) / abs(reference) if found else math.inf
-        normalized[f'{factorization} n_eff'] = error / _CUDSS_TOLERANCE
-        normalized[f'{factorization} LDL^T'] = 0.0 if eigen_solver.symmetric_factor else math.inf
-        details[factorization] = {'relative_error': error, 'symmetric_factor': bool(eigen_solver.symmetric_factor),
-                                  'refinement_steps': int(eigen_solver.refinement_steps),
-                                  'device_bytes': int(eigen_solver.device_bytes),
-                                  'n_eff_found': [[value.real, value.imag] for value in found],
-                                  'single_residual': result.info.get('single_residual'),
-                                  'rayleigh_change': result.info.get('rayleigh_change'),
-                                  # cudss_mixed: polished, so a complex64 device basis (fem_modes single_basis)
-                                  'arnoldi': result.info.get('arnoldi'),
-                                  'operator_applications': result.info['operator_applications'],
-                                  'factor_seconds': result.info['factor_seconds'],
-                                  'eigen_seconds': result.info['eigen_seconds']}
-    normalized['cudss_mixed polished'] = 0.0 if details['cudss_mixed']['rayleigh_change'] is not None else math.inf
+    normalized, details = cudss_eigen_comparison(
+        solve, lambda result: [mode.n_eff for mode in result.modes], [reference], _CUDSS_TOLERANCE, 'n_eff',
+        # cudss_mixed: polished, so a complex64 device basis (fem_modes single_basis): its 'arnoldi' record
+        info_keys=('single_residual', 'operator_applications', 'arnoldi'))
+    details.update(n_eff_superlu=[[value.real, value.imag] for value in superlu_modes],
+                   leaky_superlu=[reference.real, reference.imag])
     return _report(normalized, details)
 
 
@@ -340,8 +323,8 @@ def _pipe_spec():
                   GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['pipe']})],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[
             FeatureSpec(_TABLE, 'mode_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_PIPE_RADIUS / 16.0)],
-        study=StudySpec(type='mode_analysis'))
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_PIPE_RADIUS / 16.0)],
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
     spec.solver_defaults.backend = 'cpu'
     return spec
 
@@ -406,9 +389,9 @@ def _rib_spec(size):
                    MaterialSpec('lithium_niobate_x_cut', properties={'eps_xx': n_e ** 2, 'eps_yy': n_o ** 2,
                                                                      'eps_zz': n_o ** 2}, selection=['slab', 'rib'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[FeatureSpec(_TABLE, 'mode_table')])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='nonuniform', dx=_RIB_H_MAX,
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='nonuniform', dx=_RIB_H_MAX,
                          refinements=[RefinementSpec('rib', size), RefinementSpec('slab', size)])],
-        study=StudySpec(type='mode_analysis'),
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
         derived_values=[DerivedValueSpec('n_eff_1', f'{_PHYSICS}_n_eff_1')])
     spec.solver_defaults.backend = 'cpu'
     return spec
@@ -467,9 +450,9 @@ def _heated_strip_spec(rise):
                  PhysicsSpec(_PHYSICS, _TYPE, settings=settings, mesh='optics',
                              features=[FeatureSpec(_TABLE, 'mode_table')])],
         couplings=[CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', _PHYSICS)],
-        meshes=[MeshSpec(name='optics', kind='triangles', mode='uniform', dx=_STRIP_H),
-                MeshSpec(name='thermal', kind='tensor', mode='uniform', dx=_STRIP_H)],
-        study=StudySpec(type='mode_analysis'),
+        meshes=[MeshSpec(name='optics', kind=TRIANGLE_MESH, mode='uniform', dx=_STRIP_H),
+                MeshSpec(name='thermal', kind=TENSOR_MESH, mode='uniform', dx=_STRIP_H)],
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
         derived_values=[DerivedValueSpec('n_eff_1', f'{_PHYSICS}_n_eff_1'),
                         DerivedValueSpec('T_mean', 'T', ['all'], 'mean')])
     spec.solver_defaults.backend = 'cpu'
@@ -511,8 +494,8 @@ def _cudss_box_spec(factorization):
         domain=DomainSpec(size_x=_BOX_SIZE[0], size_y=_BOX_SIZE[1]),
         materials=[MaterialSpec('filling', properties={'eps_r': _BOX_INDEX ** 2}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[FeatureSpec(_TABLE, 'mode_table')])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=_BOX_H)],
-        study=StudySpec(type='mode_analysis'))
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BOX_H)],
+        study=StudySpec(type=MODE_ANALYSIS_STUDY))
     if factorization == 'superlu':
         spec.solver_defaults.backend = 'cpu'
     else:

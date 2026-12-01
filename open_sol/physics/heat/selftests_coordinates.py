@@ -125,42 +125,40 @@ def _check_geometry(_results):
     origin_faces = np.concatenate(([0.0], np.cumsum(dr)))   # (r, z) and the r_min = 0 polar case: r from 0
     errors = {}
 
-    def relative(measured, expected):
-        return float(np.max(np.abs(np.asarray(measured) - expected))) / float(np.max(np.abs(expected)))
-
     planar = window_metric(dr, dz)
-    errors['xy_volume'] = relative(planar.volume.full().sum(), length * height)
-    errors['xy_faces'] = relative(planar.x_face_area.full(), np.broadcast_to(dz, (dr.size + 1, dz.size)))
+    errors['xy_volume'] = max_relative_error(planar.volume.full().sum(), length * height)
+    errors['xy_faces'] = max_relative_error(planar.x_face_area.full(), np.broadcast_to(dz, (dr.size + 1, dz.size)))
 
     cylinder = window_metric(dr, dz, axisymmetric=True)
-    errors['rz_volume'] = relative(cylinder.volume.full().sum(), math.pi * origin_faces[-1] ** 2 * height)
+    errors['rz_volume'] = max_relative_error(cylinder.volume.full().sum(), math.pi * origin_faces[-1] ** 2 * height)
     # div(r e_r) = 2 per ring: r_hi A_hi - r_lo A_lo = 2 V on every cell
     flux = origin_faces[:, None] * cylinder.x_face_area.full()
-    errors['rz_divergence'] = relative(flux[1:] - flux[:-1], 2.0 * cylinder.volume.full())
+    errors['rz_divergence'] = max_relative_error(flux[1:] - flux[:-1], 2.0 * cylinder.volume.full())
     errors['rz_axis_face'] = float(np.max(np.abs(cylinder.x_face_area.full()[0])))
 
     sector = window_metric(dr, d_angle, Coordinates('polar', radius_min=r_min, angle_min=theta_min))
-    errors['polar_volume'] = relative(sector.volume.full().sum(), 0.5 * (r_faces[-1] ** 2 - r_min ** 2) * theta_span)
+    errors['polar_volume'] = max_relative_error(sector.volume.full().sum(),
+                                                0.5 * (r_faces[-1] ** 2 - r_min ** 2) * theta_span)
     flux = r_faces[:, None] * sector.x_face_area.full()
-    errors['polar_divergence'] = relative(flux[1:] - flux[:-1], 2.0 * sector.volume.full())
-    errors['polar_angle_faces'] = relative(sector.y_face_area.full()[:, 3].sum(), length)
-    errors['polar_arc'] = relative(sector.x_face_area.full()[-1].sum(), r_faces[-1] * theta_span)
+    errors['polar_divergence'] = max_relative_error(flux[1:] - flux[:-1], 2.0 * sector.volume.full())
+    errors['polar_angle_faces'] = max_relative_error(sector.y_face_area.full()[:, 3].sum(), length)
+    errors['polar_arc'] = max_relative_error(sector.x_face_area.full()[-1].sum(), r_faces[-1] * theta_span)
     disk = window_metric(dr, d_angle, Coordinates('polar'))
     errors['polar_origin_face'] = float(np.max(np.abs(disk.x_face_area.full()[0])))
 
     sphere = window_metric(dr, d_angle, Coordinates('polar', radius_min=r_min, angle_min=theta_min), axisymmetric=True)
     cosine_span = math.cos(angle_faces[0]) - math.cos(angle_faces[-1])
-    errors['spherical_volume'] = relative(sphere.volume.full().sum(),
-                                          2.0 * math.pi / 3.0 * (r_faces[-1] ** 3 - r_min ** 3) * cosine_span)
+    errors['spherical_volume'] = max_relative_error(
+        sphere.volume.full().sum(), 2.0 * math.pi / 3.0 * (r_faces[-1] ** 3 - r_min ** 3) * cosine_span)
     flux = r_faces[:, None] * sphere.x_face_area.full()   # div(r e_r) = 3
-    errors['spherical_divergence'] = relative(flux[1:] - flux[:-1], 3.0 * sphere.volume.full())
-    errors['spherical_sphere_face'] = relative(sphere.x_face_area.full()[-1].sum(),
-                                               2.0 * math.pi * r_faces[-1] ** 2 * cosine_span)
-    errors['spherical_cone_faces'] = relative(sphere.y_face_area.full()[:, 4].sum(),
-                                              math.pi * (r_faces[-1] ** 2 - r_min ** 2) * math.sin(angle_faces[4]))
+    errors['spherical_divergence'] = max_relative_error(flux[1:] - flux[:-1], 3.0 * sphere.volume.full())
+    errors['spherical_sphere_face'] = max_relative_error(sphere.x_face_area.full()[-1].sum(),
+                                                         2.0 * math.pi * r_faces[-1] ** 2 * cosine_span)
+    errors['spherical_cone_faces'] = max_relative_error(
+        sphere.y_face_area.full()[:, 4].sum(), math.pi * (r_faces[-1] ** 2 - r_min ** 2) * math.sin(angle_faces[4]))
     full_meridian = window_metric(dr, np.full(6, math.pi / 6.0), Coordinates('polar'), axisymmetric=True)
     errors['spherical_axis_faces'] = float(np.max(np.abs(full_meridian.y_face_area.full()[:, [0, -1]])))
-    errors['spherical_full_band'] = relative(full_meridian.volume.along_y.sum(), 2.0)
+    errors['spherical_full_band'] = max_relative_error(full_meridian.volume.along_y.sum(), 2.0)
 
     errors['refusals'] = _missed_refusals((
         lambda: Coordinates('polar', radius_min=-1e-6), lambda: Coordinates('cartesian', radius_min=1e-6),

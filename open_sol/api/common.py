@@ -1,0 +1,162 @@
+"""Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log
+and error texts) and its model-file entry points: template / load / save, the 3D scene_figure."""
+import os
+import time
+import warnings
+from pathlib import Path
+
+import numpy as np
+
+from ..io.model_io import load_model, save_model
+from ..io.results_io import FieldRecord
+from ..model.describe import REFERENCE_FILE, TEMPLATES_FILE
+from ..model.expressions import error_message, evaluate_parameters
+from ..model.scene_3d import build_scene
+from ..model.schema import get_registry, node_label
+from ..model.spec import ModelSpec
+from ..model.templates import make_template
+from ..viz.scene_figure import DEFAULT_VIEW, scene_figure as new_scene_figure
+
+API_REFERENCE_PATH = Path(__file__).resolve().parents[1] / REFERENCE_FILE   # open_sol/api_reference.md
+API_TEMPLATES_PATH = API_REFERENCE_PATH.parent / TEMPLATES_FILE   # template JSON, written beside API_REFERENCE_PATH
+
+
+# ---- model files ----
+def template(key) -> ModelSpec:
+    """Fresh ModelSpec of a template (built-in or registered); KeyError listing the keys."""
+    return make_template(key)
+
+
+def load(path) -> ModelSpec:
+    """ModelSpec of a JSON model file; ValueError naming the file for invalid content, OSError when unreadable."""
+    return load_model(path)
+
+
+def save(spec, path) -> None:
+    """Write a spec (ModelSpec, dict or model file path) as a JSON model file."""
+    save_model(_as_spec(spec), path)
+
+
+# ---- 3D scene ----
+def scene_figure(spec, path, parameters=None, highlight=(), z_stretch=1.0, view=None) -> str:
+    """CPU-only perspective picture (.png / .pdf / .svg by suffix) of a 3D model's objects in their material colours,
+    as the GUI 3D preview; parameters {name: expression} override the model, highlight = entity names drawn in the
+    highlight colour, view (elevation, azimuth) [deg]. ValueError for a 2D model; returns str(path)."""
+    model_spec = _as_spec(spec)
+    apply_parameters(model_spec, parameters)
+    return _save_scene_figure(model_spec, evaluate_parameters(model_spec.parameters, errors={}), path,
+                              highlight=highlight, z_stretch=z_stretch, view=view)
+
+
+def _save_scene_figure(spec, parameter_values, path, field_planes=(), highlight=(), z_stretch=1.0, view=None):
+    """Save the scene_figure of spec's Scene3D (field_planes: FieldData cuts); objects that failed to resolve are a
+    RuntimeWarning. Creates the parent directory; returns str(path)."""
+    scene = build_scene(spec, parameter_values, get_registry(), highlight=highlight)
+    if scene.problems:
+        warnings.warn(f"3D scene: not drawn: {'; '.join(scene.problems)}", RuntimeWarning, stacklevel=3)
+    figure = new_scene_figure(scene, field_planes=field_planes, z_stretch=float(z_stretch),
+                              view=DEFAULT_VIEW if view is None else tuple(float(angle) for angle in view))
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(path, dpi=200)
+    return str(path)
+
+
+# ---- shared helpers ----
+def _as_spec(spec) -> ModelSpec:
+    """Fresh ModelSpec of a ModelSpec (copy), dict or JSON model file path; ValueError for invalid content, OSError
+    for an unreadable file, TypeError for anything else."""
+    if isinstance(spec, ModelSpec):
+        return spec.copy()
+    if isinstance(spec, dict):
+        return ModelSpec.from_dict(spec)
+    if isinstance(spec, (str, os.PathLike)):
+        return load_model(spec)
+    raise TypeError(f'spec must be a ModelSpec, a dict or a model file path, got {type(spec).__name__}')
+
+
+def _apply_backend(spec, backend):
+    """Set solver_defaults.backend unless backend is None (validation reports a value outside SOLVER_BACKENDS)."""
+    if backend is not None:
+        spec.solver_defaults.backend = backend
+
+
+def apply_parameters(spec, parameters):
+    """Set the expressions of {name: str | number} in spec (numbers as repr(float)); KeyError listing the known names
+    before anything changes, TypeError for another value type."""
+    if not parameters:
+        return
+    known_names = [parameter.name for parameter in spec.parameters]
+    unknown_names = [name for name in parameters if name not in known_names]
+    if unknown_names:
+        raise KeyError(f"no parameter named {', '.join(map(repr, unknown_names))}; known: "
+                       f"{', '.join(known_names) or 'none'}")
+    for name, expression in parameters.items():
+        if isinstance(expression, bool) or not isinstance(expression, (str, int, float)):
+            raise TypeError(f'parameter {name!r}: the override must be an expression string or a number, got '
+                            f'{expression!r}')
+        spec.parameter(name).expression = expression if isinstance(expression, str) else repr(float(expression))
+
+
+def _model_file(spec):
+    """The model file path text when spec was given as a path, else None."""
+    return os.fspath(spec) if isinstance(spec, (str, os.PathLike)) else None
+
+
+def _host_field_record(session, physics, component):
+    """Host FieldRecord of one output field on the native window cells of its physics' mesh, with the window cell
+    edges; polar / spherical: the containing-cell image with its uniform pixel edges over the sector's drawing-plane
+    box; a triangle mesh: its raster pixels over the window plus the triangulation (node tables in results.npz)."""
+    field_data = session.field(component, physics=physics)   # 3D: the mid-height z cut
+    if field_data.x_centers is None:   # mapped image / triangle raster: pixels uniform over extent
+        x_min, x_max, y_min, y_max = field_data.extent
+        n_u, n_v = field_data.values.shape
+        x_edges, y_edges = np.linspace(x_min, x_max, n_u + 1), np.linspace(y_min, y_max, n_v + 1)
+    else:
+        domain = session.domain_of(field_data.physics)
+        window_x, window_y = domain.physical_window()[:2]
+        all_x_edges, all_y_edges = domain.cell_edges()[:2]
+        x_edges = np.array(all_x_edges[window_x.start:window_x.stop + 1])
+        y_edges = np.array(all_y_edges[window_y.start:window_y.stop + 1])
+    return FieldRecord(physics=physics, component=component, values=field_data.values,
+                       x_edges=x_edges, y_edges=y_edges,
+                       info=field_data.info, time=field_data.time, time_label=field_data.time_label,
+                       plane=field_data.plane, mesh=field_data.mesh, triangulation=field_data.triangulation)
+
+
+def _dft_max_intensity(session, physics, feature, n_frequencies):
+    """Max DFT intensity of the monitor quantity per frequency, fetched one frequency at a time (no stacked copy; a
+    box has >= 1 cell)."""
+    return [float(session.feature_result(physics, feature, freq_index=index)['intensity'].max())
+            for index in range(n_frequencies)]
+
+
+def _dft_intensity_stack(session, physics, feature, result):
+    """Host float32 (n_f, mx, my) DFT intensity of the monitor quantity at every frequency of the dft_fields result
+    (the solver's own precision: float64 doubled results.npz)."""
+    n_x, n_y = result['shape']
+    stack = np.empty((len(result['frequency']), n_x, n_y), dtype=np.float32)
+    for index in range(stack.shape[0]):
+        stack[index] = session.feature_result(physics, feature, freq_index=index)['intensity']
+    return stack
+
+
+def _issue_record(issue):
+    """JSON record of an Issue: level, path (list of str), node label, message."""
+    return {'level': issue.level, 'path': [str(part) for part in issue.path], 'node': node_label(issue.path),
+            'message': issue.message}
+
+
+def cells_text(nx, ny, nz, n_cells):
+    """'nx x ny = n cells', 3D (nz > 1) 'nx x ny x nz = n cells' (also the CLI's)."""
+    counts = f'{nx} x {ny}' if nz is None or nz <= 1 else f'{nx} x {ny} x {nz}'
+    return f'{counts} = {n_cells:,} cells'
+
+
+def _log_line(start, level, message):
+    """log.txt line '[<elapsed s>] [<level>] <message>' (elapsed since start, a perf_counter value)."""
+    return f'[{time.perf_counter() - start:.2f}] [{level}] {message}'
+
+
+def _error_text(exc):
+    return f'{type(exc).__name__}: {error_message(exc)}'

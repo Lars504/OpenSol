@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, normalized_result, solver_role
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, RefinementSpec, SolverSpec, StudySpec,
@@ -39,7 +39,7 @@ def _pec_waveguide_spec(study):
     """em_modes in a vacuum PEC rectangle (2.1 x 1.0 um, 50 nm cells) with a mode table and a TE10 dispersion."""
     size_x, size_y = (cells * _PEC_CELL for cells in _PEC_CELLS)
     settings = {f'bc_{face}': 'pec' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}
-    settings.update(wavelength=_PEC_WAVELENGTH, n_modes=len(_PEC_MODES), group_index=study.type == 'mode_analysis')
+    settings.update(wavelength=_PEC_WAVELENGTH, n_modes=len(_PEC_MODES), group_index=study.type == MODE_ANALYSIS_STUDY)
     return ModelSpec(
         title=f'em_modes PEC waveguide ({study.type})',
         domain=DomainSpec(size_x=size_x, size_y=size_y),
@@ -49,12 +49,12 @@ def _pec_waveguide_spec(study):
         mesh=MeshSpec(mode='uniform', dx=_PEC_CELL),
         study=study,
         derived_values=[DerivedValueSpec(f'scalar_n_eff_{number}', f'{_PHYSICS}_n_eff_{number}')   # E5 scalars
-                        for number in range(1, len(_PEC_MODES) + 1)] if study.type == 'mode_analysis' else [])
+                        for number in range(1, len(_PEC_MODES) + 1)] if study.type == MODE_ANALYSIS_STUDY else [])
 
 
 def _pec_waveguide_specs():
-    return {'modes': _pec_waveguide_spec(StudySpec(type='mode_analysis')),
-            'dispersion': _pec_waveguide_spec(StudySpec(type='frequency_domain', settings={
+    return {'modes': _pec_waveguide_spec(StudySpec(type=MODE_ANALYSIS_STUDY)),
+            'dispersion': _pec_waveguide_spec(StudySpec(type=FREQUENCY_DOMAIN_STUDY, settings={
                 'wavelengths': list(_PEC_DISPERSION_WAVELENGTHS)}))}
 
 
@@ -129,7 +129,7 @@ def _bloch_plate_spec():
         domain=DomainSpec(size_x=size_x, size_y=size_y),
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=settings, features=[FeatureSpec(_TABLE, 'mode_table')])],
         mesh=MeshSpec(mode='uniform', dx=_BLOCH_CELL),
-        study=StudySpec(type='mode_analysis'),
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
         derived_values=[DerivedValueSpec('scalar_n_eff_1', f'{_PHYSICS}_n_eff_1')])
     spec.solver_defaults.backend = 'cpu'
     return spec
@@ -285,7 +285,7 @@ def strip_waveguide_modes_spec():
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings=dict(_STRIP_SETTINGS),
                              features=[FeatureSpec('mode_table', 'mode_table')])],
         mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL),
-        study=StudySpec(type='mode_analysis'),
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
         derived_values=[DerivedValueSpec('n_eff_1', 'n_eff', operation='at', source=f'{_PHYSICS}.mode_table', at=0),
                         DerivedValueSpec('te_fraction_1', 'te_fraction', operation='at',
                                          source=f'{_PHYSICS}.mode_table', at=0)])
@@ -333,6 +333,6 @@ def thermo_optic_phase_shifter_spec():
         couplings=[CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', _PHYSICS)],
         mesh=MeshSpec(mode='nonuniform', dx=_SHIFTER_MESH['dx'],
                       refinements=[RefinementSpec(name, *_SHIFTER_MESH[name]) for name in ('heater', 'core')]),
-        study=StudySpec(type='mode_analysis', sweep=SweepSpec('P_heater', list(_SHIFTER_POWERS))),
+        study=StudySpec(type=MODE_ANALYSIS_STUDY, sweep=SweepSpec('P_heater', list(_SHIFTER_POWERS))),
         derived_values=[DerivedValueSpec('n_eff_1', f'{_PHYSICS}_n_eff_1'),   # scalar output (E5)
                         DerivedValueSpec('T_core', 'T', ['core'], 'mean')])

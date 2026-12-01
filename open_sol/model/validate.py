@@ -2,12 +2,12 @@
 validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks."""
 import math
 import os
-import traceback
 from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
 from ..core.metric import ring_angle
 from ..materials import REGISTRY as MATERIAL_LIBRARY, crystal_entries
@@ -21,31 +21,30 @@ from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_N
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, holds_azimuthal_order,
                                  is_axisymmetric, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
-from .geometry import (DOMAIN_COORDINATES, GEOMETRY_KINDS, array_overlap, boundary_entities, bounding_box,
-                       box_window, composite_inputs,
+from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, SHEET_KIND, array_overlap, boundary_entities,
+                       bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, material_paint_order, paint_material_index, point_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
                        Z_PARAM_NAMES,
                        z_param_set)
+from .estimates import estimate_model, internal_error_text
 from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR,
-                      backend_memory, boundary_config_difference_text, estimate_memory, estimate_mesh, estimate_meshes,
+                      backend_memory, boundary_config_difference_text, estimate_meshes,
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
                       memory_by_owner, memory_owner_text, plain_roles_text, size_points_problem)
 from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
-                     GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, SOURCE_FREE_DERIVED_OPERATIONS,
-                     INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES, FREE_MESH_KINDS, MESH_KIND_DEFAULTS,
-                     MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS,
-                     GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES,
-                     PRECISIONS, SELECTION_KINDS, SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS,
-                     SOLVER_ROLES, Issue, ValidationContext, check_value,
-                     conformal_boundaries_physics, coupling_role_text, coupling_type_accepts, coupling_writes,
-                     default_precision_ignored, effective_coupling_every, with_default_precision, with_node_precision,
-                     feature_precision_misfit, fill_defaults, get_registry, memory_check_level,
-                     output_field_names, param_visible, restricted_feature_precisions, short_repr, solver_backend,
-                     solver_grid, solver_misfit,
-                     state_field_names,
-                     subpixel_smoothing_physics, valid_every)
+                     GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICS_STUDY,
+                     SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
+                     FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS,
+                     GYRATION_PROPERTY_NAMES, PERMITTIVITY_PROPERTY_NAMES, PRECISIONS, SELECTION_KINDS,
+                     SOURCE_DERIVED_OPERATIONS, SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES,
+                     THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
+                     coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
+                     effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
+                     fill_defaults, get_registry, memory_check_level, output_field_names, param_visible,
+                     restricted_feature_precisions, short_repr, solver_backend, solver_grid, solver_misfit,
+                     state_field_names, subpixel_smoothing_physics, valid_every)
 from .spec import OUTER_FACES_3D, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS, outer_faces
 from .symmetry_check import symmetry_issues
 from .triangle_meshing import mirror_mismatch
@@ -60,23 +59,26 @@ _ENTITY_KIND_TEXT = {'domain': "a domain object or 'all'", 'boundary': 'an outer
 _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'point': point_entities,
                     'line': line_entities, 'interface': interface_entities}   # selection kind -> entity listing
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
-_ONE_MESH_STUDIES = ('thermal_noise', 'optomechanics', 'nonlinear_frequency_domain')
+_ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY, NONLINEAR_STUDY)
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
 
 
-def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, memory_estimate=None,
-             host_budget=None, memory_parts=None, plain_roles=None):
+def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, host_budget=None,
+             estimates=None):
     """Issues of the model in GUI tree order (errors block building); CPU only, never raises for model errors.
-    mesh_estimate / mesh_error: cached meshing estimates {mesh name: estimate} / failure messages {mesh name: text}, or
-    one estimate / message of the default mesh; the missing used meshes are estimated here; memory_budget: GPU pool
-    budget [bytes] (None: no GPU memory check); memory_estimate: a cached meshing.estimate_memory result of those
-    meshes (else computed); host_budget: available host RAM [bytes] (core.host_memory.available_bytes; None: only the
-    fixed LARGE_HOST_BYTES warning); memory_parts: that estimate's by_mesh parts, naming the mesh a budget issue is
-    reported at (None: computed when one is reported); plain_roles: the caller's meshing.fitted_memory_estimate of
-    that estimate (None: fitted here against memory_budget)."""
+    memory_budget: GPU pool budget [bytes] (None: no GPU memory check); host_budget: available host RAM [bytes]
+    (core.host_memory.available_bytes; None: only the fixed LARGE_HOST_BYTES warning); estimates: the caller's
+    estimates.estimate_model of spec (its inputs, meshes, memory estimate, parts and plain roles; fitted to its own
+    budgets, which may differ from the two checked here), else estimate_model here against these budgets, on
+    mesh_estimate / mesh_error (cached estimates {mesh name: estimate} / failure texts {mesh name: text}, or one of the
+    default mesh; the missing used meshes are estimated)."""
     registry = get_registry() if registry is None else registry
-    return _Validator(spec, registry, mesh_estimate, mesh_error, memory_budget, memory_estimate, host_budget,
-                      memory_parts, plain_roles).run()
+    if estimates is None:
+        estimates = estimate_model(spec, registry, memory_budget, host_budget, meshes=mesh_estimate,
+                                   mesh_errors=mesh_error)
+    elif mesh_estimate is not None or mesh_error is not None:
+        raise TypeError('validate: pass mesh_estimate / mesh_error inside estimates, not beside them')
+    return _Validator(spec, registry, estimates, memory_budget, host_budget).run()
 
 
 @dataclass(frozen=True)
@@ -125,28 +127,24 @@ def refused_on_estimated_counts(spec, mesh_estimates, estimate, memory_budget=No
 class _Validator:
     """One validation pass: partial evaluation (parameters, geometry, mesh) in __init__, the checks in run()."""
 
-    def __init__(self, spec, registry, mesh_estimate, mesh_error, memory_budget=None, memory_estimate=None,
-                 host_budget=None, memory_parts=None, plain_roles=None):
+    def __init__(self, spec, registry, estimates, memory_budget=None, host_budget=None):
         self.spec = spec
         self.registry = registry
         self.memory_budget = memory_budget
         self.host_budget = host_budget
-        self.memory_estimate = memory_estimate
-        self.memory_parts = memory_parts
+        self.estimates = estimates
         self.issues = []
         self.n_errors = 0
-        parameter_errors, geometry_errors = {}, {}
-        parameters = evaluate_parameters(spec.parameters, errors=parameter_errors)
-        shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
-        meshes, mesh_errors = _mesh_estimates(spec, registry, parameters, mesh_estimate, mesh_error, shapes)
+        inputs = estimates.inputs
+        meshes, mesh_errors = dict(estimates.meshes), dict(estimates.mesh_errors)
         default_name = next(iter(meshes), '')
-        self.vctx = ValidationContext(spec=spec, registry=registry, parameters=parameters,
-                                      parameter_errors=parameter_errors, shapes=shapes,
-                                      geometry_errors=geometry_errors, mesh=meshes.get(default_name),
+        self.vctx = ValidationContext(spec=spec, registry=registry, parameters=inputs.parameters,
+                                      parameter_errors=inputs.parameter_errors, shapes=inputs.shapes,
+                                      geometry_errors=inputs.geometry_errors, mesh=meshes.get(default_name),
                                       mesh_error=mesh_errors.get(default_name), study_type=spec.study.type,
                                       state_names=state_field_names(spec, registry), meshes=meshes,
                                       mesh_errors=mesh_errors, mesh_name=default_name)
-        self.vctx.plain_roles = self._plain_roles(plain_roles)
+        self.vctx.plain_roles = estimates.plain_roles
         self.state_names = frozenset(self.vctx.state_names)
         self.output_names = output_field_names(spec, registry)   # {field name: (physics, field)}, read-only
         self.objects = _first_by_name(spec.geometry)
@@ -157,27 +155,6 @@ class _Validator:
         self.scalar_names = set()   # '<physics>_<scalar>' of valid scalar outputs (check_physics; derived values)
         self.mesh_inputs_ok = True  # False when physics settings / boundary providers (mesh estimate inputs) fail
         self.empty_object_messages = {}   # (mesh name, domain object) -> warning when it selects no cell, else None
-
-    def _plain_roles(self, given):
-        """given, else meshing.fitted_memory_estimate's roles against memory_budget / host_budget (the fitted estimate
-        replaces memory_estimate then); frozenset() when the meshes or the estimate fail (reported by their checks)."""
-        if given is not None:
-            return frozenset(given)
-        meshes = self.vctx.meshes
-        if not meshes or any(mesh is None for mesh in meshes.values()):
-            return frozenset()
-        parts = {} if self.memory_parts is not None else None
-        try:
-            estimate, roles = fitted_memory_estimate(self.spec, self.vctx.parameters, self.registry, meshes,
-                                                     self.memory_budget, estimate=self.memory_estimate, by_mesh=parts,
-                                                     shapes=self.vctx.shapes, host_budget=self.host_budget)
-        except Exception:   # check_memory estimates again and reports the failure
-            return frozenset()
-        if self.memory_estimate is None or roles:
-            self.memory_estimate = estimate
-        if roles:
-            self.memory_parts = parts
-        return roles
 
     def run(self):
         self.check_names()
@@ -384,6 +361,8 @@ class _Validator:
                 self.error(path, self.vctx.geometry_errors[obj.name])
             if kind is not None and isinstance(obj.params, dict):
                 self._check_object_dimensions(path, obj, kind)
+            if kind is not None and kind.name in (CAD_KIND, SHEET_KIND):
+                self._check_gmsh_only_object(path, kind)
             shape = self.vctx.shapes.get(obj.name)
             if shape is not None and shape.kind == 'array' and name_counts[obj.name] == 1:
                 overlap = array_overlap(obj.name, self.vctx.shapes)
@@ -411,11 +390,38 @@ class _Validator:
                                  f"clear {'it' if len(set_z) == 1 else 'them'} or set the domain size_z")
             return
         size_z = self.vctx.size_z
-        height, message = (self._scalar(obj.params['z']) if obj.params.get('z') is not None else (None, None))
+        height, message = (self._scalar(obj.params['z'])
+                           if obj.params.get('z') is not None and kind.entity_kind in ('point', 'line')
+                           else (None, None))
         if size_z is not None and message is None and height is not None:
             tolerance = 1e-9 * size_z
             if not -tolerance <= height <= size_z + tolerance:
                 self.error(path, f'z = {height:g} m lies outside the domain height 0 .. {size_z:g} m')
+
+    def _check_gmsh_only_object(self, path, kind):
+        """cad_solid objects: every used mesh 'tetrahedra' with mesher 'gmsh' and no sweep_axis; sheets: 'tetrahedra'
+        without sweep_axis (mesher builtin: a rectilinear polygon whose plane and vertex lines become node planes);
+        tetrahedral_meshing.tetrahedralize refuses the same."""
+        builtin_ok = kind.name == SHEET_KIND
+        unfit = [mesh.name for mesh in self.spec.used_meshes()
+                 if not (mesh.kind == TETRAHEDRON_MESH and mesh.sweep_axis != 'z'
+                         and (mesh.mesher == 'gmsh' or builtin_ok))]
+        if unfit:
+            meshes = ', '.join(repr(name) for name in unfit)
+            mesher = "mesher 'gmsh' or 'builtin'" if builtin_ok else "mesher 'gmsh'"
+            self.error(path, f"a {kind.name} needs tetrahedron meshes that conform to it: every mesh a physics uses "
+                             f"must have kind 'tetrahedra', {mesher} and sweep_axis 'none', not so: {meshes}")
+            return
+        shape = self.vctx.shapes.get(path[-1])
+        builtin = [mesh.name for mesh in self.spec.used_meshes() if mesh.mesher == 'builtin']
+        if builtin_ok and builtin and shape is not None:
+            polygon = np.asarray(shape.values['polygon'], dtype=np.float64)
+            edges = np.roll(polygon, -1, axis=0) - polygon
+            if not np.all((np.abs(edges[:, 0]) <= 1e-12 * np.abs(polygon).max())
+                          | (np.abs(edges[:, 1]) <= 1e-12 * np.abs(polygon).max())):
+                self.error(path, f"a sheet with slanted edges does not conform to the builtin Kuhn mesh (mesh "
+                                 f"{', '.join(repr(name) for name in builtin)}): give it edges along the axes or use "
+                                 "mesher 'gmsh'")
 
     def check_selections(self):
         for selection in self.spec.selections:
@@ -734,7 +740,7 @@ class _Validator:
         """The tensor estimate of vctx.mesh (the default mesh, or the current physics' inside on_mesh) the coverage
         checks rasterise on; None without one (failed estimate, a triangle mesh)."""
         mesh = self.vctx.mesh
-        return mesh if mesh is not None and mesh.kind == 'tensor' else None
+        return mesh if mesh is not None and mesh.kind == TENSOR_MESH else None
 
     def _check_object_cells(self, path, entities):
         """Warn at path for each selected domain object that contains no window cell centre of the mesh estimate."""
@@ -1139,11 +1145,11 @@ class _Validator:
         if mesh_spec.dx is None and mesh_spec.mode != 'auto':
             self.error(path, f"the cell size (dx) is required in mode {mesh_spec.mode} (empty only in auto mode, where "
                              'the automatic rule alone then sizes the cells)')
-        triangles = mesh_spec.kind == 'triangles'
+        triangles = mesh_spec.kind == TRIANGLE_MESH
         element_kind = mesh_spec.kind if mesh_spec.kind in FREE_MESH_KINDS else None
         # builtin tetrahedra are graded by the tensor planner (meshing.graded_window_edges): tensor refinement rules
         # (swept prism layers too, along z: meshing.swept_meshing refuses dx_x / dx_y unlike dx)
-        sized_kind = None if mesh_spec.kind == 'tetrahedra' and (mesh_spec.mesher == 'builtin'
+        sized_kind = None if mesh_spec.kind == TETRAHEDRON_MESH and (mesh_spec.mesher == 'builtin'
                                                                  or mesh_spec.sweep_axis == 'z') else element_kind
         if mesh_spec.refinements:
             if mesh_spec.mode == 'uniform':
@@ -1154,7 +1160,7 @@ class _Validator:
         if mesh_spec.axes and mesh_spec.mode == 'uniform' and sized_kind is None:   # meshing checks axis entries
             self.info(path, 'mesh axes options are ignored in uniform mode (used in nonuniform and auto modes)')
         if mesh_spec.size_points:
-            problem = size_points_problem(mesh_spec.size_points, 3 if mesh_spec.kind == 'tetrahedra' else 2)
+            problem = size_points_problem(mesh_spec.size_points, 3 if mesh_spec.kind == TETRAHEDRON_MESH else 2)
             if element_kind is None:
                 self.error(path, 'size_points apply to triangle ([x, y, h]) and tetrahedron ([x, y, z, h]) meshes '
                                  f'only (adaptive refinement writes them on triangles); remove them for kind '
@@ -1165,11 +1171,16 @@ class _Validator:
         if mirrors and not triangles:
             self.error(path, f"{' / '.join(mirrors)} apply to triangle meshes only; set them false for kind "
                              f'{mesh_spec.kind}')
-        if mesh_spec.sweep_axis not in ('none', None) and mesh_spec.kind != 'tetrahedra':
+        if mesh_spec.sweep_axis not in ('none', None) and mesh_spec.kind != TETRAHEDRON_MESH:
             self.error(path, f"sweep_axis applies to tetrahedron meshes only; set it to 'none' for kind "
                              f'{mesh_spec.kind}')
+        if mesh_spec.geometry_order not in (1, None) and not (mesh_spec.kind == TETRAHEDRON_MESH
+                                                              and mesh_spec.mesher == 'gmsh'
+                                                              and mesh_spec.sweep_axis != 'z'):
+            self.error(path, "geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
+                             "sweep_axis 'none'; set it to 1")
         if mesh_spec.face_sizes:
-            if mesh_spec.kind != 'tetrahedra':
+            if mesh_spec.kind != TETRAHEDRON_MESH:
                 self.error(path, f'face_sizes apply to tetrahedron meshes only; remove them for kind {mesh_spec.kind} '
                                  '(use refinements)')
             else:
@@ -1177,7 +1188,7 @@ class _Validator:
                     self._check_face_size(path, index, face_size)
         if triangles:
             self._check_triangle_mesh(path, mesh_spec)
-        elif mesh_spec.kind == 'tetrahedra':
+        elif mesh_spec.kind == TETRAHEDRON_MESH:
             self._check_tetrahedron_mesh(path, mesh_spec)
         if not used:
             self.warning(path, 'no physics uses this mesh, so it is not built: assign it to a physics (physics mesh) '
@@ -1193,7 +1204,7 @@ class _Validator:
         if mesh.note:   # meshing: why the grid differs from the requested mode
             self.info(path, mesh.note)
         self._check_element_floor(path, mesh_spec, mesh)
-        if (mesh.kind == 'tetrahedra' and mesh.sizing.mesher == 'builtin' and not mesh.sizing.sweep_axis
+        if (mesh.kind == TETRAHEDRON_MESH and mesh.sizing.mesher == 'builtin' and not mesh.sizing.sweep_axis
                 and mesh.sizing.edge_sizes):
             self.warning(path, f"mesher 'builtin' ignores the edge sizes the physics ask for along "
                                f"{', '.join(repr(name) for name in sorted(mesh.sizing.edge_sizes))} (e.g. electrode "
@@ -1201,7 +1212,7 @@ class _Validator:
         for axis in mesh.custom_axes:   # custom edges / segments are not graded by max_ratio
             axis_spec = next(entry for entry in mesh_spec.axes if entry.axis == axis)
             raw_limit = next(value for value in (axis_spec.max_ratio, mesh_spec.max_ratio,
-                                                 MESH_KIND_DEFAULTS['tensor']['max_ratio']) if value is not None)
+                                                 MESH_KIND_DEFAULTS[TENSOR_MESH]['max_ratio']) if value is not None)
             limit, _ = self._scalar(raw_limit)
             ratio = largest_adjacent_ratio(mesh, axis)
             if limit is not None and ratio > limit * (1.0 + 1e-6):
@@ -1223,7 +1234,7 @@ class _Validator:
         if mesh.kind not in FREE_MESH_KINDS:
             return
         sizing = mesh.sizing
-        if mesh.kind == 'tetrahedra' and sizing.mesher == 'builtin' and not sizing.sweep_axis:
+        if mesh.kind == TETRAHEDRON_MESH and sizing.mesher == 'builtin' and not sizing.sweep_axis:
             return
         sizes = dict(sizing.object_sizes)
         for name, size in sizing.surface_sizes.items():
@@ -1244,7 +1255,7 @@ class _Validator:
     def _check_triangle_mesh(self, path, mesh_spec):
         """Kind 'triangles': a 2D Cartesian model, no tensor-only options (axes error, outer grading warning), the
         gmsh program when chosen; subpixel smoothing / conformal boundaries do not apply (info)."""
-        self._check_element_mesh_space(path, 'triangles', 2)
+        self._check_element_mesh_space(path, TRIANGLE_MESH, 2)
         if mesh_spec.axes:
             self.error(path, 'mesh axes options apply to tensor meshes only; remove them for triangles')
         outer = [name for name in ('outer_dx', 'outer_ratio') if getattr(mesh_spec, name) is not None]
@@ -1252,7 +1263,7 @@ class _Validator:
             self.warning(path, f"{' / '.join(outer)} grade tensor meshes only and are ignored on triangles (the "
                                'element sizes grow by max_ratio up to dx)')
         self._check_gmsh_found(path, mesh_spec, '')
-        self._model_wide_flags_info(path, 'triangles', 'the elements follow material boundaries and curved walls')
+        self._model_wide_flags_info(path, TRIANGLE_MESH, 'the elements follow material boundaries and curved walls')
         sizes = self.vctx.domain_size
         if sizes is None or self.spec.dimensions != 2:
             return
@@ -1272,7 +1283,7 @@ class _Validator:
         """Kind 'tetrahedra': a 3D Cartesian model; gmsh: no tensor-only options (axes error, outer grading warning)
         and the gmsh program; builtin (tensor-graded bricks): no size_points, an info; subpixel smoothing / conformal
         boundaries do not apply (info)."""
-        self._check_element_mesh_space(path, 'tetrahedra', 3)
+        self._check_element_mesh_space(path, TETRAHEDRON_MESH, 3)
         swept = mesh_spec.sweep_axis == 'z'   # prism layers: meshing refuses their other rules
         builtin = mesh_spec.mesher == 'builtin' and not swept
         if swept:
@@ -1287,24 +1298,40 @@ class _Validator:
         if builtin and mesh_spec.size_points:
             self.error(path, "size_points need mesher 'gmsh' (builtin tetrahedra are graded along whole axes by "
                              'refinements, face_sizes and the per-axis options); remove them or use mesher gmsh')
+        if mesh_spec.mesher == 'gmsh' and not swept:
+            self._check_unconformed_primitives(path)
         if not self._check_gmsh_found(path, mesh_spec, ' (bricks split into tetrahedra)') and builtin:
             self.info(path, "mesher 'builtin': rectilinear bricks split into 6 tetrahedra each (no slivers at any "
                             'aspect ratio), graded like a tensor mesh along whole axes (refinements with per-axis '
                             'sizes, face_sizes, per-axis options; then flat object faces are element faces, else '
                             'equal cubes); curved objects are tagged per element (a staircase; h_min unused); mesher '
-                            "'gmsh' follows spheres and cylinders")
-        self._model_wide_flags_info(path, 'tetrahedra', 'gmsh elements follow spheres, boxes and cylinders')
+                            "'gmsh' follows curved and slanted walls, sheets and CAD solids")
+        self._model_wide_flags_info(path, TETRAHEDRON_MESH, 'gmsh elements follow the object surfaces')
+
+    def _check_unconformed_primitives(self, path):
+        """Warning naming the domain primitives a gmsh tetrahedron mesh gets no solid of (tagged per element centroid:
+        a staircase; tetrahedral_meshing._solids)."""
+        from .tetrahedral_meshing import primitives_without_solids
+        shapes = self.vctx.shapes
+        missing = sorted({primitive for name in interface_entities(self.spec) if name in shapes
+                          for primitive in primitives_without_solids(name, shapes)
+                          if shapes[primitive].kind != CAD_KIND and not is_array_copy(primitive)})
+        if missing:
+            self.warning(path, f"mesher 'gmsh' gets no solid of {', '.join(repr(name) for name in missing)} "
+                               '(self-crossing polygons; rounded rectangles whose taper closes the corner radius '
+                               'before the far end): their elements are tagged per element centroid (a staircase of '
+                               'element size); refine them, or draw a simple polygon / a smaller taper')
 
     def _check_element_mesh_space(self, path, kind, dimensions):
         """Error unless the model is a dimensions-D Cartesian one (kind 'triangles' 2D / 'tetrahedra' 3D), naming the
         kind that fits."""
         if self.spec.dimensions == dimensions and self.spec.domain.coordinates == 'cartesian':
             return
-        fitting = {2: 'triangles', 3: 'tetrahedra'}.get(self.spec.dimensions, 'tensor')
-        noun = 'triangle' if kind == 'triangles' else 'tetrahedron'
+        fitting = {2: TRIANGLE_MESH, 3: TETRAHEDRON_MESH}.get(self.spec.dimensions, TENSOR_MESH)
+        noun = 'triangle' if kind == TRIANGLE_MESH else 'tetrahedron'
         self.error(path, f'{noun} meshes need a {dimensions}D Cartesian domain (this model: {self.spec.dimensions}D, '
                          f"coordinates '{self.spec.domain.coordinates}'); use kind "
-                         f"{fitting if fitting != kind else 'tensor'}")
+                         f"{fitting if fitting != kind else TENSOR_MESH}")
 
     def _check_gmsh_found(self, path, mesh_spec, builtin_note) -> bool:
         """Error (True) when mesher 'gmsh' is chosen and the gmsh program is not found; builtin_note follows the
@@ -1363,27 +1390,23 @@ class _Validator:
                                    f"physics on one mesh (now: {', '.join(sorted(set(meshes.values())))})")
 
     def check_memory(self):
-        """meshing.estimate_memory of every used mesh against memory_budget and host_budget (above: an issue at
-        memory_check_level, error by default; warning above MEMORY_WARN_FRACTION; no GPU budget: no GPU check; no host
-        budget: LARGE_HOST_BYTES warning), at the ('mesh', name) of memory_verdict (the largest part); on the cpu
-        backend the device estimate counts against host_budget too. An error on size-based element counts says so:
-        build always meshes first and judges the built counts, api.check when refused_on_estimated_counts. Roles the
-        fit guard resolved without their study default get an info line at their physics."""
+        """The memory estimate of every used mesh (estimates.memory, fitted) against memory_budget and host_budget
+        (above: an issue at memory_check_level, error by default; warning above MEMORY_WARN_FRACTION; no GPU budget: no
+        GPU check; no host budget: LARGE_HOST_BYTES warning), at the ('mesh', name) of memory_verdict (the largest
+        part); on the cpu backend the device estimate counts against host_budget too. An error on size-based element
+        counts says so: build always meshes first and judges the built counts, api.check when
+        refused_on_estimated_counts. Roles the fit guard resolved without their study default get an info line at
+        their physics. An estimate or fit that crashed is an error at ('meshes',); a model error in them is reported at
+        its own node."""
         for physics_name in dict.fromkeys(physics for physics, _ in sorted(self.vctx.plain_roles)):
             self.info(('physics', physics_name), plain_roles_text(
                 [entry for entry in self.vctx.plain_roles if entry[0] == physics_name]))
-        if not self.vctx.meshes or any(mesh is None for mesh in self.vctx.meshes.values()):
-            return
-        whole_estimate = self.memory_estimate
+        for stage_error in (self.estimates.memory_error, self.estimates.fit_error):
+            if stage_error is not None and stage_error.internal:
+                self.error(('meshes',), str(stage_error))
+        whole_estimate = self.estimates.memory
         if whole_estimate is None:
-            try:
-                whole_estimate = estimate_memory(self.spec, self.vctx.parameters, self.registry, self.vctx.meshes,
-                                                 shapes=self.vctx.shapes, plain_roles=self.vctx.plain_roles)
-            except MESH_ESTIMATE_ERRORS:
-                return   # the failing input is reported at its own node
-            except Exception as exc:   # a crashing memory_estimate callback must not take down validation
-                self.error(('meshes',), internal_error_text('the memory estimate', exc))
-                return
+            return
         estimate = backend_memory(self.spec, whole_estimate)   # cpu: the device arrays live in RAM, one host budget
         budget = None if solver_backend(self.spec) == 'cpu' else self.memory_budget
         host_budget = self.host_budget
@@ -1393,7 +1416,7 @@ class _Validator:
         if not (gpu_close or host_close or host_large):
             return
         verdict = memory_verdict(self.spec, self.vctx.meshes, whole_estimate, self.memory_budget, host_budget,
-                                 self._memory_parts())
+                                 self.estimates.memory_parts)
         path = ('mesh', verdict.mesh)
         refuses = memory_check_level(self.spec) == 'error'
         over_issue = self.error if refuses else self.warning
@@ -1427,19 +1450,6 @@ class _Validator:
         elif host_large:
             self.warning(path, _host_memory_text(estimate, None))
 
-    def _memory_parts(self):
-        """{used mesh name: its part of the memory estimate} for memory_verdict: the caller's memory_parts, {} with
-        one mesh (the issue is its own), else estimated here ({} when that fails: the first used mesh)."""
-        if self.memory_parts is not None or len(self.vctx.meshes) < 2:
-            return self.memory_parts or {}
-        parts = {}
-        try:
-            estimate_memory(self.spec, self.vctx.parameters, self.registry, self.vctx.meshes, by_mesh=parts,
-                            shapes=self.vctx.shapes, plain_roles=self.vctx.plain_roles)
-        except Exception:   # check_memory already has the whole estimate: only the node of its issue is at stake
-            return {}
-        return parts
-
     def _check_refinement(self, path, index, refinement, element_kind=None):
         """One mesh refinement; element_kind 'triangles' / 'tetrahedra': a maximum element size (no per-axis sizes,
         margin unused)."""
@@ -1468,12 +1478,14 @@ class _Validator:
         """RefinementSpec.where 'edges' / 'surface': gmsh tetrahedra only (error); a warning when gmsh gets nothing to
         size (no domain object, primitives without a gmsh solid, spheres for 'edges')."""
         place = refinement.where
-        if element_kind != 'tetrahedra':   # _check_mesh passes None for tensor meshes and builtin tetrahedra
+        if element_kind != TETRAHEDRON_MESH:   # _check_mesh passes None for tensor meshes and builtin tetrahedra
             self.error(path, f"{label}: where '{place}' applies to tetrahedron meshes with mesher 'gmsh' only (a size "
                              "field along the object's edges / at its surface); use 'inside'")
             return
         shape = self.vctx.shapes.get(refinement.object) if isinstance(refinement.object, str) else None
         if shape is None:
+            return
+        if shape.kind == SHEET_KIND and place == 'surface':   # a sheet is its surface: sized like 'inside'
             return
         if GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
             self.warning(path, f"{label}: where '{place}' sizes the edges / surface of domain objects; "
@@ -1482,11 +1494,13 @@ class _Validator:
         from .tetrahedral_meshing import primitives_without_solids
         missing = primitives_without_solids(refinement.object, self.vctx.shapes, edges=place == 'edges')
         if missing:
-            kinds = 'spheres have no edges; ' if place == 'edges' else ''
+            kinds = ('spheres and prism lofts (polygons, ellipses, tapers) have no sized edges; ' if place == 'edges'
+                     else '')
             self.warning(path, f"{label}: where '{place}': gmsh sizes nothing along "
-                               f"{', '.join(repr(name) for name in missing)} ({kinds}ellipses, polygons, x / y "
-                               'circles and tapered prisms get no gmsh solid and are tagged per element); refine '
-                               "them with where 'inside' or face_sizes")
+                               f"{', '.join(repr(name) for name in missing)} ({kinds}self-crossing polygons and "
+                               'rounded rectangles whose taper closes the corners get no gmsh solid and are tagged per '
+                               "element; CAD solids are imported, not sized); refine them with where 'inside' or "
+                               'face_sizes')
 
     def _check_face_size(self, path, index, face_size):
         """One MeshFaceSizeSpec of a tetrahedron mesh: an outer face (face '') or a domain object (face '' or one of
@@ -1761,12 +1775,28 @@ class _Validator:
         if adaptation.method not in ADAPTATION_METHODS:
             self.error(path, f"adaptation method {short_repr(adaptation.method)} is not one of "
                              f"{', '.join(ADAPTATION_METHODS)}")
-        elif adaptation.method == 'adaptive' and self.spec.dimensions == 3:   # mesh_refinement.refined_axes
-            self.error(path, "adaptation: adaptive refinement of 3D meshes is not supported yet; use method 'uniform'")
+        elif adaptation.method == 'adaptive':   # mesh_refinement.adaptive_mesh_problem (also study_adaptation._setup)
+            from .mesh_refinement import adaptive_mesh_problem
+            names = adaptation.meshes if isinstance(adaptation.meshes, list) and adaptation.meshes else [
+                mesh_spec.name for mesh_spec in self.spec.used_meshes()]
+            for name in names:
+                try:
+                    problem = adaptive_mesh_problem(self.spec, self.spec.mesh_by_name(name), self.vctx.parameters)
+                except (KeyError, ValueError):   # unknown mesh / bad mesh values: reported at the meshes
+                    continue
+                if problem:
+                    self.error(path, f'adaptation: {problem}')
+        delta_s = adaptation.delta_s
+        if delta_s is not None and (isinstance(delta_s, bool) or not isinstance(delta_s, (int, float))
+                                    or not math.isfinite(delta_s) or delta_s <= 0.0):
+            self.error(path, f'adaptation delta_s must be null or a number > 0, got {short_repr(delta_s)}')
         derived_names = [derived.name for derived in self.spec.derived_values]
-        if adaptation.target not in derived_names:
+        if adaptation.target == '' and delta_s is not None:
+            pass   # delta_s alone stops the refinement
+        elif adaptation.target not in derived_names:
             self.error(path, f'adaptation target {short_repr(adaptation.target)} is not a derived value; derived '
-                             f'values: {_name_list(derived_names)} (the refinement stops when it converges)')
+                             f'values: {_name_list(derived_names)} (the refinement stops when it converges; \'\' only '
+                             'with delta_s)')
         for name, lower, inclusive, integer in (('tolerance', 0.0, False, False), ('max_levels', 1, True, True),
                                                 ('growth', 1.0, False, False)):
             value = getattr(adaptation, name)
@@ -2648,29 +2678,6 @@ class _Validator:
 
 
 # ---- module helpers ----
-def _mesh_estimates(spec, registry, parameters, mesh_estimate, mesh_error, shapes=None):
-    """({used mesh name: estimate | None}, {name: failure message | None}) in spec.used_meshes order: the given ones (a
-    dict, or one estimate / message of the default mesh; a given estimate wins over a message), the rest estimated
-    here on shapes (a crashing definition callback becomes an internal-error message)."""
-    names = [mesh_spec.name for mesh_spec in spec.used_meshes()]
-    default = names[0] if names else ''
-    given = (mesh_estimate if isinstance(mesh_estimate, dict) else {} if mesh_estimate is None
-             else {getattr(mesh_estimate, 'name', default): mesh_estimate})
-    given_errors = mesh_error if isinstance(mesh_error, dict) else {default: mesh_error} if mesh_error else {}
-    meshes, errors = {}, {}
-    for name in names:
-        estimate, message = given.get(name), given_errors.get(name) or None
-        if estimate is None and message is None:
-            try:
-                estimate = estimate_mesh(spec, parameters, registry, name, shapes)
-            except MESH_ESTIMATE_ERRORS as exc:
-                message = error_message(exc)
-            except Exception as exc:   # a crashing definition callback (domain_requirements) must not escape
-                message = internal_error_text('the mesh estimate', exc)
-        meshes[name], errors[name] = estimate, None if estimate is not None else message
-    return meshes, errors
-
-
 def _gmsh_found():
     """True when the gmsh program is available: OPEN_SOL_GMSH names an existing file, or gmsh is on the PATH."""
     import shutil
@@ -2779,10 +2786,3 @@ def _name_problem(name, category):
     if not is_identifier(name):
         return f'{name!r} is not a valid {category} name (letters, digits and _, not starting with a digit)'
     return None
-
-
-def internal_error_text(owner, exc):
-    """Issue text for an exception raised inside a definition callback: type, message and raising file:line."""
-    frames = traceback.extract_tb(exc.__traceback__)
-    location = f' ({os.path.basename(frames[-1].filename)}:{frames[-1].lineno})' if frames else ''
-    return f'internal error in {owner}: {type(exc).__name__}: {exc}{location}'

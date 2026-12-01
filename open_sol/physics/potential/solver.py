@@ -12,9 +12,11 @@ from ...core.constants import DTYPE, EPS0
 from ...core.cut_cells import locate_held_edges
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.mirror import touch_factor
-from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem, ScalarBoundaryConfig,
-                                  edge_extension_views, host_copies, write_host_copies)
+from ...core.fv_adjoint import DiffusionDesignMixin
+from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem, FieldSnapshots, ScalarBoundaryConfig,
+                                  edge_extension_views)
 from ...core.kernels import twin
+from ...core.solver_base import quasi_static_step
 from ...core.sources import ContinuousWave, GaussianPulse, RickerWavelet
 from .electrolyte import (ELECTROLYTE_MODELS, boltzmann_terms, number_densities, screening_coefficient,
                           species_concentration, thermal_voltage)
@@ -226,15 +228,17 @@ def faces_touch_mirror(mirror, faces) -> bool:
     return any(face != opposite for face in faces)
 
 
-class PotentialPhysics(DiffusionPhysicsBase):
+class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBase):
     """2D quasi-static potential V on the physical window (electric currents or electrostatics, `kind`; planar or
     axisymmetric (r, z); azimuthal_order m != 0: V is the amplitude of V cos(m phi)): one DiffusionSystem solve per
     change of operator or sources (a damped Newton loop of them with a nonlinear electrolyte); outputs edge-extended
-    into PML."""
+    into PML. Optimization study (2D, linear, no driven terminals): core.fv_adjoint.DiffusionDesignMixin designs the
+    xx / yy coefficient arrays."""
 
     name = "currents"
     _probe_field = 'V'
     _probe_label = 'potential probe'
+    objective_unit = 'V'   # adjoint objectives: mean V or the p-norm |V|
     conformal_locator = None   # model.boundary_locator.GeometryLocator of set_conformal_boundaries (cut-cell held edges)
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held fluxes join images
 
@@ -286,6 +290,7 @@ class PotentialPhysics(DiffusionPhysicsBase):
         self.newton = DampedIteration(
             DampingSettings(nonlinear_tolerance, nonlinear_max_iterations, nonlinear_relaxation, NEWTON_MAX_STEP),
             label=lambda: f"{self.spec.label} '{self.name}' nonlinear electrolyte")
+        self._init_design()
 
         self.prepare(domain)
 
@@ -327,27 +332,29 @@ class PotentialPhysics(DiffusionPhysicsBase):
         """Re-solve only when the operator or a source changed (always at the first call); probes sample after a
         re-solve and at every dt = inf call (stationary iteration, end-of-run flush), never on unchanged time steps.
         With driven terminals: the superposition at t + dt (t when dt is inf) every call (_step_driven)."""
-        t = 0.0 if t is None else float(t)
         if self.waveforms:
-            self._step_driven(t, dt)
+            self._step_driven(0.0 if t is None else float(t), dt)
             return
         system = self.system
-        re_solve = system.operator_dirty or self._source_dirty or system.n_solves == 0
-        if re_solve:
-            if self.nonlinear:
-                self._solve_nonlinear()
-            else:
-                # held values alone changed (set_held_voltage): re-eliminated on the last assembly, no factorisation
-                if system.operator_dirty and not system.refresh_held_values():
-                    self._assemble()
-                system.build_rhs(self._source_window, self._applied_source_window)
-                system.solve()
-            self.xp.copyto(self._V_window, system.unknown2d)
-            self._extend_into_pml()
-            self._update_derived_fields()
-            self._source_dirty = False
-        if re_solve or dt is None or not math.isfinite(dt):
-            self._record_probes(t)
+        quasi_static_step(t, dt, system.operator_dirty or self._source_dirty or system.n_solves == 0, self._re_solve,
+                          self._record_probes)
+
+    def _re_solve(self):
+        """The electrolyte Newton loop, else assembly (when dirty) and one solve; then V, its PML extension and the
+        derived fields."""
+        system = self.system
+        if self.nonlinear:
+            self._solve_nonlinear()
+        else:
+            # held values alone changed (set_held_voltage): re-eliminated on the last assembly, no factorisation
+            if system.operator_dirty and not system.refresh_held_values():
+                self._assemble()
+            system.build_rhs(self._source_window, self._applied_source_window)
+            system.solve()
+        self.xp.copyto(self._V_window, system.unknown2d)
+        self._extend_into_pml()
+        self._update_derived_fields()
+        self._source_dirty = False
 
     def solve_coupled_source(self, time: float) -> None:
         """Re-solve within a tick after a coupled source change (two-way piezoelectric coupling): the fields at `time`
@@ -387,6 +394,22 @@ class PotentialPhysics(DiffusionPhysicsBase):
 
     def renderer(self):
         return RENDERERS[self.kind](self)
+
+    # --- optimization study (core.fv_adjoint.DiffusionDesignMixin hooks) ---
+
+    def _design_arrays(self):
+        return self.spec.coefficient_arrays[:2]   # xx, yy; the xy array stays the material's
+
+    @property
+    def _design_coefficient_scale(self):
+        return self.spec.coefficient_scale   # electrostatics: c = eps0 eps_dc
+
+    def _design_refusal(self):
+        if self.nonlinear:
+            return 'a nonlinear electrolyte makes the solve nonlinear, which the adjoint does not cover'
+        if self.waveforms:
+            return 'driven terminals solve a superposition of bases, which the adjoint does not cover'
+        return None
 
     # --- potential-specific API (shared settings, set_face_bc, add_boundary_flux, probes: DiffusionPhysicsBase) ---
 
@@ -543,28 +566,15 @@ class PotentialPhysics(DiffusionPhysicsBase):
         self._source_dirty = True
         return ('V', self.spec.source_field)
 
-    # --- snapshot solutions (solver_hooks.SolutionStateSolver) ---
-    def solution_state(self, materials=False) -> dict:
-        """Host copies of the full-grid fields the renderer reads (V, E, flux, sources, q_joule / rho_ion; ion
-        concentrations follow V); materials: the rendered xx / yy coefficient arrays. The system is never read."""
-        state = {'fields': host_copies(self._solution_arrays())}
-        if materials:
-            state['materials'] = host_copies(self._rendered_materials())
-        return state
-
-    def restore_solution(self, state) -> None:
-        """Write a solution_state back in place (no solve or assembly state changes)."""
-        write_host_copies(self._solution_arrays(), state['fields'])
-        if 'materials' in state:
-            write_host_copies(self._rendered_materials(), state['materials'])
-
+    # --- snapshot solutions (FieldSnapshots): the full-grid fields the renderer reads (V, E, flux, sources, q_joule /
+    # rho_ion; ion concentrations follow V), materials: the rendered xx / yy coefficient arrays ---
     def _solution_arrays(self) -> dict:
         fields = self.fields
         arrays = {name: getattr(fields, name) for name in ('V', 'E_x', 'E_y', 'flux_x', 'flux_y', 'source',
                                                             'source_ext', 'q_joule', 'rho_ion')}
         return {name: array for name, array in arrays.items() if array is not None}
 
-    def _rendered_materials(self) -> dict:
+    def _material_arrays(self) -> dict:
         materials = self.domain.materials
         return {name: getattr(materials, name) for name in self.spec.coefficient_arrays[:2]}
 
@@ -720,13 +730,7 @@ class PotentialPhysics(DiffusionPhysicsBase):
         self._source_dirty = False
         time = t + dt if dt is not None and math.isfinite(dt) else t
         self._superpose(time)
-        self._record_probes(time)
-
-    def _record_probes(self, time):
-        """Sample every probe at `time`; at time > 0 a sample already at that time (a re-solve within the same tick,
-        the end-of-run flush) is replaced, not repeated (stationary iterations at t = 0 keep one sample each)."""
-        for probe in self.probes:
-            probe.record(self.fields, time, replace_same_time=time > 0.0)
+        self._record_probes(time, time > 0.0)   # as quasi_static_step: a sample at the same time > 0 is replaced
 
     def _solve_bases(self):
         """One solve per distinct waveform (its holds at their voltage, every other hold, BC value and source 0), then

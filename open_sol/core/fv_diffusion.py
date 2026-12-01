@@ -317,6 +317,24 @@ def write_host_copies(targets, copies) -> None:
         write_host_into(targets[name], values)
 
 
+class FieldSnapshots:
+    """Mixin: solution_state / restore_solution (solver_hooks.SolutionStateSolver) of a solver whose snapshot is the
+    host copies of the arrays its renderer reads, _solution_arrays() and with materials _material_arrays() ({name:
+    array} each, written back in place); its system and loop state are never read, so they stay the live ones."""
+
+    def solution_state(self, materials=False) -> dict:
+        state = {'fields': host_copies(self._solution_arrays())}
+        if materials:
+            state['materials'] = host_copies(self._material_arrays())
+        return state
+
+    def restore_solution(self, state) -> None:
+        """Write a solution_state back in place (an array allocated after the state was taken keeps its live values)."""
+        write_host_copies(self._solution_arrays(), state['fields'])
+        if 'materials' in state:
+            write_host_copies(self._material_arrays(), state['materials'])
+
+
 def _forwarded(owner_attribute, name, cast=None, check=None, doc=None):
     """Property reading `name` of self.<owner_attribute>; with cast also a setter (check(value) first, then the cast
     value written there)."""
@@ -349,7 +367,8 @@ class DiffusionSystem:
 
     def __init__(self, domain, precision, tol, max_iter, label, unknown_name, anchor_text, remedy_text,
                  compute_residual=False, axisymmetric=False, linear_solver=None, azimuthal_order=0):
-        from ..solvers.sparse_direct import DiffusionDirectSolver, SparseDirectSolver
+        from ..solvers.diffusion_direct import DiffusionDirectSolver
+        from ..solvers.sparse_direct import SparseDirectSolver
         if isinstance(linear_solver, SparseDirectSolver):   # a sparse_direct node / the 2D cpu Automatic: direct solves
             linear_solver = DiffusionDirectSolver(linear_solver)
         if linear_solver is not None:   # the build's 'linear' solver (ctx.solvers): its precision, tol and limit win
@@ -514,7 +533,7 @@ class DiffusionSystem:
             self._geometry = FaceGeometry(self.metric, dtype, xp)
         dtype = self.dtype
         window_shape = self.window_shape
-        from ..solvers.sparse_direct import DiffusionDirectSolver
+        from ..solvers.diffusion_direct import DiffusionDirectSolver
         if isinstance(self.linear_solver, DiffusionDirectSolver):   # unknowns = window cells in C order
             self.linear_solver.grid_shape = tuple(window_shape)
         self.rhs = xp.zeros(self.n_window, dtype=dtype)          # eliminated rhs (solved)
@@ -618,6 +637,16 @@ class DiffusionSystem:
     def geometry_3d(self):
         """FaceGeometry of a 3D window (device face-area factors and lengths; fv_diffusion_3d helpers), else None."""
         return self._geometry if self.dimensions == 3 else None
+
+    @property
+    def face_geometry(self):
+        """FaceGeometry of the window (2D or 3D; the assembly's face areas and lengths in the solve dtype)."""
+        return self._geometry
+
+    def held_mask(self):
+        """The held-cell mask the face formulas of the last assembly used (fixed_user), None while no cell was ever
+        held (the adjoint gradient of core.fv_adjoint)."""
+        return self._held_cells
 
     def window_mask(self, mask, label):
         """Window view (bool) of a full-grid mask; ValueError naming `label` for another shape."""
@@ -1664,6 +1693,11 @@ class DiffusionPhysicsBase(PhysicsSolver):
         position = self._physical_position(x, y, z)
         self.domain.validate_physical_pos(*position, self._probe_label.capitalize())
         return self.add_probe(*self.domain.pos_to_cell(*position))
+
+    def _record_probes(self, time, replace_same_time=False) -> None:
+        """Sample every probe at `time` (replace_same_time: overwrite a last sample at that time)."""
+        for probe in self.probes:
+            probe.record(self.fields, time, replace_same_time=replace_same_time)
 
     def error_indicator(self):
         """S7.7 mesh refinement hook: Kelly flux-jump eta^2 parts (2, *window), host float64, of the

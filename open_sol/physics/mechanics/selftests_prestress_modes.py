@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, last_value, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -31,7 +32,7 @@ def _triangle_model(title, size, h, physics, study, material, geometry=()):
     return ModelSpec(title=title, domain=DomainSpec(size_x=size[0], size_y=size[1]), geometry=list(geometry),
                      materials=[MaterialSpec('block', properties=material, selection=['all'])],
                      physics=list(physics),
-                     meshes=[MeshSpec(name=_TRIANGLE_MESH, kind='triangles', mode='uniform', dx=h)],
+                     meshes=[MeshSpec(name=_TRIANGLE_MESH, kind=TRIANGLE_MESH, mode='uniform', dx=h)],
                      solver_defaults=cpu_defaults(), study=study)
 
 
@@ -78,7 +79,7 @@ def _box_material(**extra):
 
 
 def _prestressed_box_specs():
-    modal = StudySpec(type='eigenfrequency', settings={'n_resonances': _N_MODES})
+    modal = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _N_MODES})
     features = [FeatureSpec('rollers', 'roller', list(_ROLLERS_2D)), FeatureSpec(_TABLE, 'resonance_table')]
     physics = [PhysicsSpec(_SOLID, _SOLID_TYPE, settings={'stress_stiffening': True}, features=features)]
     release_features = [FeatureSpec('left', 'roller', ['x_lo']), FeatureSpec('bottom', 'roller', ['y_lo']),
@@ -91,7 +92,7 @@ def _prestressed_box_specs():
                                  _box_material(mechanical_loss_factor=_LOSS_FACTOR)),
         'release': _triangle_model('Self-test: released initial stress on triangles', _BOX, _BOX_H,
                                    [PhysicsSpec(_SOLID, _SOLID_TYPE, features=release_features)],
-                                   StudySpec(type='stationary'), _box_material(),
+                                   StudySpec(type=STATIONARY_STUDY), _box_material(),
                                    geometry=[_point_2d('p', *_RELEASE_POINT_2D)])}
 
 
@@ -161,7 +162,7 @@ def _bar_specs():
     youngs_modulus, poisson_ratio, density = _BAR_MATERIAL
     material = {'youngs_modulus': youngs_modulus, 'poisson_ratio': poisson_ratio, 'rho': density,
                 'mechanical_loss_factor': _LOSS_FACTOR}
-    study = StudySpec(type='frequency_response', settings={'frequencies': list(_BAR_FREQUENCIES)})
+    study = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(_BAR_FREQUENCIES)})
     common = [FeatureSpec('sides', 'roller', ['y_lo', 'y_hi']),
               FeatureSpec('drive', 'boundary_load', ['x_hi'], {'t_x': _BAR_TRACTION, 't_y': 0.0}),
               FeatureSpec('tip', 'frequency_probe', ['p'])]
@@ -222,7 +223,7 @@ def _selection_spec():
     static = PhysicsSpec('static', _SOLID_TYPE, features=[
         FeatureSpec('left', 'roller', ['x_lo']), FeatureSpec('bottom', 'roller', ['y_lo']),
         FeatureSpec('pull', 'boundary_load', ['x_hi'], {'t_x': _SELECTION_TRACTION, 't_y': 0.0})])
-    study = StudySpec(type='eigenfrequency', settings={'n_resonances': _N_MODES}, solved_physics=['modal'])
+    study = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _N_MODES}, solved_physics=['modal'])
     return _triangle_model('Self-test: StudySpec.solved_physics (one eigen-solved solid, one background solid)', _BOX,
                            _BOX_H, [modal, static], study, material)
 
@@ -245,7 +246,7 @@ def _check_selection(results_by_name):
     errors['static reaction'], tolerances['static reaction'] = abs(force_x / reference - 1.0), 1e-6
     refused = {}
     for name, change in (('unknown', {'solved_physics': ['ghost']}),
-                         ('stationary', {'type': 'stationary', 'settings': {}, 'solved_physics': ['modal']})):
+                         ('stationary', {'type': STATIONARY_STUDY, 'settings': {}, 'solved_physics': ['modal']})):
         spec = _selection_spec()
         for key, value in change.items():
             setattr(spec.study, key, value)
@@ -336,7 +337,7 @@ def _prestressed_3d_specs():
                       selection=['all'])],
         [FeatureSpec('rollers', 'roller', ['x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi']),
          FeatureSpec(_TABLE, 'resonance_table')], cell=_MODES_CELL,
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _MODES_LOWEST}),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _MODES_LOWEST}),
         settings={'target_frequency': 0.0, 'stress_stiffening': True})
     release_youngs, release_nu = _RELEASE_ELASTIC
     release = _solid_spec(

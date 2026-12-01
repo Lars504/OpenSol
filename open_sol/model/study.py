@@ -4,13 +4,15 @@ import math
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 import numpy as np
 
 from ..core import gpu_memory
 from ..core.backend import array_module_of, cp, to_host
-from ..core.constants import C0
+from ..core.constants import C0, TENSOR_MESH
 from ..core.damped_iteration import AndersonHistory
 from ..core.kernels import axis_first_reduce, twin
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
@@ -27,13 +29,14 @@ from .builder import build as build_model, external_memory_record, run_memory_re
 from .meshing import element_meshes_kept
 from .definition_helpers import wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
-from .schema import (FREQUENCY_DOMAIN_STUDY, RESULT_KINDS, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry,
-                     known_physics, resolve_values)
+from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                     Issue, Param, StudyType, get_registry, known_physics, resolve_values)
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .solver_hooks import (HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
-                           SolutionStateSolver, WarmStartSolver, hook_names)
+                           ReducedWavelengthSolver, SolutionStateSolver, WarmStartSolver, hook_names)
+from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
     'Progress', 'LiveFrame', 'LiveResults', 'LogEvent', 'SweepStep', 'SweepValueDone', 'Built', 'BuildFailed',
@@ -274,7 +277,7 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
         if on_session is not None:
             on_session(session)
 
-    failure = None   # (message, traceback text, out_of_memory): the exception itself is not kept
+    failure = None   # _RunFailure (text): the exception itself is not kept
     try:
         registry = get_registry()
         # a cuDSS re-plan of a pattern planned in this study skips the reordering; a MUMPS / PARDISO factor of a
@@ -298,18 +301,16 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
     except Exception as exc:
         failure = _record_failure(exc)
     if failure is not None:
-        message, failure_traceback, out_of_memory = failure
-        build_memory = None
-        if out_of_memory:   # OOM is a normal failure: close the session that ran out and return its memory
+        if failure.out_of_memory:   # OOM is a normal failure: close the session that ran out and return its memory
             build_memory = getattr(latest_session, 'build_memory', None)
             if build_memory is not None:
                 emit(LogEvent('info', f'session that ran out: {gpu_memory.ledger_text(build_memory)}'))
+            failure = failure._replace(build_memory=build_memory)
             try:
                 release_session(track_session, latest_session, emit)   # resets latest_session to None
             except Exception as exc:   # logged, not raised: StudyFailed stays the run's final event
                 emit(LogEvent('error', f'freeing GPU memory after the failed run: {_failure_message(exc)}'))
-        emit(StudyFailed(message, failure_traceback, out_of_memory=out_of_memory,
-                         session_live=latest_session is not None, build_memory=build_memory))
+        _emit_study_failed(emit, failure, latest_session)
         return latest_session
     if summary is not None:
         summary['wall_time'] = time.perf_counter() - wall_start
@@ -436,18 +437,10 @@ def _parity_sectors_requested(spec, registry):
 
 
 def _run_sweep(spec, registry, build, emit, control, service, on_session):
-    """Run one spec copy per sweep value, closing the previous value's session first -> last run's summary + 'sweep'
-    table (NaN / {} for failed values, listed in 'failed'; no live session if the last failed), or None (StudyFailed)
-    if none ran. The gc baseline frozen after the first value's full collect is thawed at the end."""
-    try:
-        return _run_sweep_values(spec, registry, build, emit, control, service, on_session)
-    finally:
-        gpu_memory.thaw_collect_baseline()
-
-
-def _run_sweep_values(spec, registry, build, emit, control, service, on_session):
-    """_run_sweep's body: the per-value releases after the first collect only the objects made since
-    (gpu_memory.freeze_collect_baseline: ~25 ms -> ~1 ms each)."""
+    """Run one spec copy per sweep value (_build_and_run), closing the previous value's session first -> last run's
+    summary + 'sweep' table (_SweepTable: NaN / {} for failed values, listed in 'failed'; no live session if the last
+    failed), or None (StudyFailed) if none ran. The releases after the first collect only the objects made since
+    (_collect_baseline: ~25 ms -> ~1 ms each)."""
     parameter = spec.study.sweep.parameter
     setup_failure = None
     try:
@@ -470,143 +463,161 @@ def _run_sweep_values(spec, registry, build, emit, control, service, on_session)
     if setup_failure is not None:
         _fail_sweep_setup(spec, registry, build, emit, on_session, setup_failure)
         return None
-    derived_names = [derived.name for derived in spec.derived_values]
-    reference_names = [derived.name for derived in spec.derived_values if derived.reference is not None]
-    table = {'parameter': parameter, 'values': [], 'derived': {name: [] for name in derived_names},
-             'reference': {name: [] for name in reference_names},   # also for failed values (parameters only)
-             'error': {name: [] for name in reference_names},
-             'results': [], 'failed': [],   # failed: [{index, value, message}] of the values with NaN / {} entries
-             'converged': [],   # per value: fixed_point converged, None (failed value or no fixed point)
-             'derived_series': [],   # per value: the run's derived_series xy, or None
-             'builds': 0}   # model builds of the sweep (1 with reuse_build)
-    kept_fields = _KeptSweepFields(emit) if spec.study.sweep.keep_fields else None
-    if kept_fields is not None:
-        table['snapshots'] = []   # per value: its host Snapshots ([] for a failed value)
-    last_summary = None
-    last_index = None          # sweep value index of last_summary
-    value_runs = []            # [(label, summary)] of every value that ran (summed_runs)
+    sweep = _SweepTable(spec, parameter, len(sweep_values), emit)
     unavailable_results = set()   # result keys already reported as not available (warned once per sweep)
-    first_run_failure = None   # (message, traceback text, out_of_memory) of the first value whose run raised
-    session_closed_by_oom = False   # some value's session was closed after a GPU OOM (on_session got None)
-    started = False
-    summary_is_live = False    # last_summary describes the session that is still alive
-    status = 'completed'
-    previous_session = None    # the previous value's session (on_session holds it too), closed before the next build
-    warm_state = None          # host state of the last computed value (warm_start only), seeds the next build
-    reused_session = None      # reuse_build: the kept session that takes the next value (None: build it)
-    for index, value in enumerate(sweep_values):
-        if index > 0 and control.checkpoint_cancelled(service):
-            status = 'cancelled'
-            break
-        emit(SweepStep(index, len(sweep_values), parameter, value))
-        value_spec = sweep_value_spec(spec, parameter, value)
-        built_now = reused_session is None
-        if built_now:
-            if index == 0:
-                release_session(on_session)
-                gpu_memory.freeze_collect_baseline()   # after that full collect: only sweep-made objects scanned
-            else:   # the close frees by refcount; gc.collect only for a cycle that still holds device memory
-                release_session(on_session, previous_session, emit, collect_garbage=COLLECT_WHEN_LIVE)
-                previous_session = None
-            session, failure = build_session(value_spec, emit, on_session, build=build, registry=registry,
-                                             live_parameters=live_parameters)
-            table['builds'] += 1
-            if failure is None and reuse_build:
-                cannot_rerun = non_rerun_physics(session)
-                unfollowed = [] if cannot_rerun else unfollowed_values(session, registry, live_parameters)
-                if cannot_rerun:   # their solvers cannot rerun a kept build: one build per value, as without reuse
-                    reuse_build, live_parameters = False, frozenset()
-                    emit(LogEvent('info', f"sweep reuse_build: physics {', '.join(cannot_rerun)} cannot rerun a kept "
-                                          'build (no reset_records); every sweep value is built'))
-                elif unfollowed:   # a flagged value whose apply set no follower would keep its build value
-                    reuse_build, live_parameters = False, frozenset()
-                    emit(LogEvent('warning', f"sweep reuse_build: {'; '.join(unfollowed)} follows parameters but this "
-                                             'build re-sets nothing for it (its apply calls no follow_parameters here: '
-                                             'a definition gap); every sweep value is built'))
-                else:
-                    reused_session = session
-                    emit(LogEvent('info', f'sweep reuse_build: this build takes every value of {parameter} (the '
-                                          'following feature values are re-set per value)'))
-        else:   # a run failure drops reused_session, so this is a computed value's session
-            session, failure = reused_session, None
-        summary_is_live = False
-        derived, results, converged, derived_series, kept_snapshots = {}, {}, None, None, []
-        if failure is not None:
-            emit(LogEvent('error', f'sweep {parameter} = {value:g}: build failed; its results are NaN'))
-            table['failed'].append({'index': index, 'value': value, 'message': f'build failed: {failure.message}'})
+    started, status = False, 'completed'
+    session = None          # the previous value's session (on_session holds it too), closed before the next build
+    warm_state = None       # host state of the last computed value (warm_start only), seeds the next build
+    reused_session = None   # reuse_build: the kept session that takes the next value (None: build it)
+
+    def check_reuse(built):   # a reuse_build sweep's new build: kept for every later value, or one build per value
+        nonlocal reuse_build, live_parameters, reused_session
+        cannot_rerun = non_rerun_physics(built)
+        unfollowed = [] if cannot_rerun else unfollowed_values(built, registry, live_parameters)
+        if cannot_rerun:   # their solvers cannot rerun a kept build: one build per value, as without reuse
+            reuse_build, live_parameters = False, frozenset()
+            emit(LogEvent('info', f"sweep reuse_build: physics {', '.join(cannot_rerun)} cannot rerun a kept "
+                                  'build (no reset_records); every sweep value is built'))
+        elif unfollowed:   # a flagged value whose apply set no follower would keep its build value
+            reuse_build, live_parameters = False, frozenset()
+            emit(LogEvent('warning', f"sweep reuse_build: {'; '.join(unfollowed)} follows parameters but this "
+                                     'build re-sets nothing for it (its apply calls no follow_parameters here: '
+                                     'a definition gap); every sweep value is built'))
         else:
-            if not started:
-                emit(StudyStarted())
-                started = True
-            run_failure = None   # (message, traceback text, out_of_memory): the exception itself is not kept
-            try:
-                if not built_now:   # the kept build takes this value: loads re-set, run records dropped
-                    session.set_sweep_value(parameter, value)
-                    session.reset_run_records()
+            reused_session = built
+            emit(LogEvent('info', f'sweep reuse_build: this build takes every value of {parameter} (the '
+                                  'following feature values are re-set per value)'))
+
+    with _collect_baseline(on_session):
+        for index, value in enumerate(sweep_values):
+            if index > 0 and control.checkpoint_cancelled(service):
+                status = 'cancelled'
+                break
+            emit(SweepStep(index, len(sweep_values), parameter, value))
+            value_spec = sweep_value_spec(spec, parameter, value)
+            kept = reused_session   # a run failure drops reused_session, so this is a computed value's session
+
+            def prepare(run_session):   # called within this iteration (kept, value, warm_state of this value)
+                if kept is not None:   # the kept build takes this value: loads re-set, run records dropped
+                    run_session.set_sweep_value(parameter, value)
+                    run_session.reset_run_records()
                 if warm_state is not None:
-                    _seed_warm_start(session, warm_state, emit, value)
-                value_summary = _run_built(session, value_spec, registry, emit, control, service)
-                cancelled = value_summary['status'] == 'cancelled'
-                value_results = {} if cancelled else _feature_results(session, emit, unavailable_results)
-                if warm_start and not cancelled:
-                    warm_state = _warm_start_state(session, value, warm_state)
-            except Exception as exc:   # NaN like a failed build; the remaining values still run
-                run_failure = _record_failure(exc)
-            if run_failure is not None:
-                message, _, out_of_memory = run_failure
-                if first_run_failure is None:
-                    first_run_failure = run_failure
-                emit(LogEvent('error', f'sweep {parameter} = {value:g}: {message}; its results are NaN'))
-                table['failed'].append({'index': index, 'value': value, 'message': message})
+                    _seed_warm_start(run_session, warm_state, emit, value)
+
+            def finish(run_session, summary):   # -> (feature results, warm state for the next value)
+                if summary['status'] == 'cancelled':
+                    return {}, warm_state
+                results = _feature_results(run_session, emit, unavailable_results)
+                return results, _warm_start_state(run_session, value, warm_state) if warm_start else warm_state
+
+            outcome = _build_and_run(value_spec, registry, build, emit, control, service, on_session,
+                                     previous=session, started=started, kept=kept, live_parameters=live_parameters,
+                                     on_built=check_reuse if reuse_build else None, prepare=prepare, finish=finish)
+            started, session = outcome.started, outcome.session
+            sweep.table['builds'] += int(outcome.built)
+            if outcome.failure is not None:   # NaN; the remaining values still run
+                sweep.fail(index, value, outcome.failure, ran=outcome.ran)
                 reused_session = None   # a failed run's state is not rerun: the next value builds anew
-                if out_of_memory:   # close it now so the next value starts from a freed GPU
-                    release_session(on_session, session, emit)
-                    session = None
-                    session_closed_by_oom = True
-            else:
-                last_summary, summary_is_live, last_index = value_summary, True, index
-                value_runs.append((f'{parameter} = {value:g}', value_summary))
-                if cancelled:   # partial run: not a sweep point
-                    status = 'cancelled'
-                    break
-                derived, results = value_summary['derived'], value_results
-                derived_series = value_summary.get('derived_series')
-                if value_summary['fixed_point'] is not None:
-                    converged = value_summary['fixed_point']['converged']
-                if kept_fields is not None:
-                    kept_snapshots = kept_fields.take(session.snapshots)
-        previous_session, session = session, None
+                sweep.append(index, value, value_spec)
+                continue
+            if sweep.computed(index, value, outcome.summary):   # cancelled: a partial run, not a sweep point
+                status = 'cancelled'
+                break
+            results, warm_state = outcome.extra
+            sweep.append(index, value, value_spec, outcome.summary, results, session)
+        return sweep.finish(status, session, on_session)
+
+
+class _SweepTable:
+    """Sweep table of one parameter sweep (`_run_sweep`, study_sectors `_run_sector_sweep`) and the loop's outcome:
+    a row per computed or failed value (SweepValueDone after each), the computed summaries (summed_runs), the first
+    failures, and finish() -> the final summary or StudyFailed. Extra per-value columns: `columns` (lists)."""
+
+    def __init__(self, spec, parameter, count, emit, columns=()):
+        self.spec, self.parameter, self.count, self.emit = spec, parameter, count, emit
+        self.derived_names = [derived.name for derived in spec.derived_values]
+        self.reference_names = [derived.name for derived in spec.derived_values if derived.reference is not None]
+        self.table = {'parameter': parameter, 'values': [], 'derived': {name: [] for name in self.derived_names},
+                      'reference': {name: [] for name in self.reference_names},   # also failed values (parameters)
+                      'error': {name: [] for name in self.reference_names},
+                      'results': [], 'failed': [],   # failed: [{index, value, message}] of the values with NaN / {}
+                      'converged': [],   # per value: fixed_point converged, None (failed value or no fixed point)
+                      'derived_series': [],   # per value: the run's derived_series xy, or None
+                      'builds': 0,   # model builds of the sweep (1 with reuse_build; sectors: every sector build)
+                      **{name: [] for name in columns}}
+        self.kept_fields = _KeptSweepFields(emit) if spec.study.sweep.keep_fields else None
+        if self.kept_fields is not None:
+            self.table['snapshots'] = []   # per value: its host Snapshots ([] for a failed value)
+        self.last_summary = None    # summary of the last computed value
+        self.last_index = None      # its sweep value index
+        self.last_live = False      # the last processed value was computed (its session is the live one)
+        self.value_runs = []        # [(label, summary)] of every computed value (summed_runs)
+        self.first_run_failure = None     # _RunFailure of the first value that reached its run
+        self.first_build_failure = None   # ... of the first value whose build failed
+        self.out_of_memory = False        # some value's session was closed after a GPU OOM
+
+    def computed(self, index, value, summary) -> bool:
+        """Record a computed value's run summary (a cancelled one too) -> True when it was cancelled (no row)."""
+        self.last_summary, self.last_index, self.last_live = summary, index, True
+        self.value_runs.append((f'{self.parameter} = {value:g}', summary))
+        return summary['status'] == 'cancelled'
+
+    def fail(self, index, value, failure, ran=True):
+        """Record a failed value (_RunFailure; ran: it reached its run, else its build failed); its row follows."""
+        self.emit(LogEvent('error', f'sweep {self.parameter} = {value:g}: {failure.message}; its results are NaN'))
+        self.table['failed'].append({'index': index, 'value': value, 'message': failure.message})
+        self.last_live = False
+        self.out_of_memory = self.out_of_memory or failure.out_of_memory
+        if ran and self.first_run_failure is None:
+            self.first_run_failure = failure
+        elif not ran and self.first_build_failure is None:
+            self.first_build_failure = failure
+
+    def append(self, index, value, value_spec, summary=None, results=None, session=None, **columns):
+        """Append a value's row (summary None: a failed value, NaN / {} entries; session: the computed value's, whose
+        snapshots keep_fields takes; columns: the extra columns' entries), then emit SweepValueDone."""
+        table = self.table
+        fixed_point = None if summary is None else summary.get('fixed_point')
         table['values'].append(value)
-        table['converged'].append(converged)
-        _append_derived_row(table, derived_names, reference_names, spec, value_spec, derived)
-        table['results'].append(results)
-        table['derived_series'].append(derived_series)
-        if kept_fields is not None:
-            table['snapshots'].append(kept_snapshots)
-        emit(SweepValueDone(index, len(sweep_values), parameter, value, sweep_table_copy(table)))
-    if last_summary is None:   # previous_session: a non-OOM failed run's session, still open (on_session holds it)
-        if status == 'cancelled':
-            emit(StudyFailed('the sweep was cancelled before any value was computed', '',
-                             out_of_memory=session_closed_by_oom, session_live=previous_session is not None))
-        elif first_run_failure is not None:
-            message, failure_traceback, _ = first_run_failure   # an OOM there also set session_closed_by_oom
-            emit(StudyFailed(f"no value of the sweep over '{parameter}' could be computed; first error: {message}",
-                             failure_traceback, out_of_memory=session_closed_by_oom,
-                             session_live=previous_session is not None))
-        else:
-            emit(StudyFailed(f"no value of the sweep over '{parameter}' could be built", ''))
-        return None
-    if not summary_is_live:   # the last processed value failed: last_summary's snapshots went with its session
-        last_summary['snapshot_times'] = []
-        last_summary['snapshot_labels'] = []
-        last_summary['live_snapshot'] = None
-        last_summary['snapshot_solutions'] = []
-        if previous_session is not None:   # its half-run session (non-OOM run failure) must not pose as the results
-            release_session(on_session, previous_session, emit)   # resets run_study's latest_session
-    last_summary.update(summed_runs(value_runs))
-    last_summary['status'] = status
-    last_summary['sweep'], last_summary['sweep_index'] = table, last_index
-    return last_summary
+        table['converged'].append(None if fixed_point is None else fixed_point['converged'])
+        _append_derived_row(table, self.derived_names, self.reference_names, self.spec, value_spec,
+                            {} if summary is None else summary['derived'])
+        table['results'].append({} if results is None else results)
+        table['derived_series'].append(None if summary is None else summary.get('derived_series'))
+        for name, entry in columns.items():
+            table[name].append(entry)
+        if self.kept_fields is not None:
+            table['snapshots'].append([] if summary is None else self.kept_fields.take(session.snapshots))
+        self.emit(SweepValueDone(index, self.count, self.parameter, value, sweep_table_copy(table)))
+
+    def finish(self, status, session, on_session):
+        """-> the last computed value's summary + summed runs, status and 'sweep' / 'sweep_index'; when the last
+        processed value failed its snapshot lists are cleared and `session` (that value's still open session, a non-OOM
+        failed run's) is closed. None after StudyFailed when no value was computed."""
+        parameter, emit = self.parameter, self.emit
+        summary = self.last_summary
+        if summary is None:   # session: a non-OOM failed run's, still open (on_session holds it)
+            failure = self.first_run_failure or self.first_build_failure
+            if status == 'cancelled':
+                message, failure_traceback = 'the sweep was cancelled before any value was computed', ''
+            else:
+                verb = 'computed' if self.first_run_failure is not None else 'built'
+                message = f"no value of the sweep over '{parameter}' could be {verb}; first error: {failure.message}"
+                failure_traceback = failure.traceback
+            emit(StudyFailed(message, failure_traceback, out_of_memory=self.out_of_memory,
+                             session_live=session is not None))
+            return None
+        if not self.last_live:   # the last processed value failed: last_summary's snapshots went with its session
+            summary['snapshot_times'] = []
+            summary['snapshot_labels'] = []
+            summary['live_snapshot'] = None
+            summary['snapshot_solutions'] = []
+            if session is not None:   # its half-run session (non-OOM run failure) must not pose as the results
+                release_session(on_session, session, emit)   # resets run_study's latest_session
+        summary.update(summed_runs(self.value_runs))
+        summary['status'] = status
+        summary['sweep'], summary['sweep_index'] = self.table, self.last_index
+        return summary
 
 
 def _append_derived_row(table, derived_names, reference_names, spec, value_spec, derived):
@@ -705,8 +716,104 @@ def _fail_sweep_setup(spec, registry, build, emit, on_session, setup_failure, wh
         emit(StudyFailed(f'build failed: {failure.message}', failure.traceback, out_of_memory=failure.out_of_memory))
         return
     release_session(on_session, session, emit)   # a build callback that skips validation: drop the base build
-    message, failure_traceback, out_of_memory = setup_failure
-    emit(StudyFailed(f'{what} set-up failed: {message}', failure_traceback, out_of_memory=out_of_memory))
+    emit(StudyFailed(f'{what} set-up failed: {setup_failure.message}', setup_failure.traceback,
+                     out_of_memory=setup_failure.out_of_memory))
+
+
+class _RunFailure(NamedTuple):
+    """A failed build or run as text (the exception is not kept: its traceback holds the run's GPU arrays): message,
+    traceback text, out_of_memory (GPU OOM) and, after an OOM, the ledger + estimate of the build that ran out (or of
+    the session whose run did), else None."""
+    message: str
+    traceback: str
+    out_of_memory: bool
+    build_memory: dict | None = None
+
+
+@dataclass
+class _RunOutcome:
+    """One _build_and_run: session (live: the computed one, or a non-OOM failed run's; None after a failed build or a
+    GPU OOM), the run summary and what `finish` returned (None after a failure), the _RunFailure or None, whether
+    StudyStarted has been emitted, whether this call built (else it reran a kept build) and whether the run was
+    reached (False: the build failed)."""
+    session: object
+    summary: dict | None
+    extra: object
+    failure: _RunFailure | None
+    started: bool
+    built: bool
+    ran: bool
+
+
+@contextmanager
+def _collect_baseline(on_session):
+    """Around a study loop of several builds (sweep values, parity sectors, refinement levels, estimation points): one
+    full release first, then gpu_memory.freeze_collect_baseline, so the loop's releases (_build_and_run:
+    COLLECT_WHEN_LIVE) scan only the objects made since (~25 ms -> ~1 ms each); thawed on exit, before run_study's
+    failure handler. Never nested (a thaw ends the outer freeze)."""
+    release_session(on_session)
+    gpu_memory.freeze_collect_baseline()
+    try:
+        yield
+    finally:
+        gpu_memory.thaw_collect_baseline()
+
+
+def _build_and_run(spec, registry, build, emit, control, service, on_session, previous=None, started=False,
+                   kept=None, live_parameters=(), on_built=None, prepare=None, finish=None, run_emit=None, label=''):
+    """One item of a study loop -> _RunOutcome, in this order: release `previous` (the loop's earlier session or None;
+    COLLECT_WHEN_LIVE) and build_session(spec) (both skipped with `kept`, a reused build that takes this run; previous
+    is then ignored), on_built(session) after a new build (outside the try: its errors fail the study), StudyStarted
+    unless `started`, then prepare(session), _run_built and finish(session, summary) (its value: the outcome's extra)
+    in one try. A failure is kept as text only (_RunFailure, message prefixed by `label`; a build failure's is
+    'build failed: ...'); a GPU OOM of the run logs the session's ledger and closes it at once (the next item starts
+    from a freed GPU), a non-OOM failed run's session stays live (on_session holds it) for the caller to close or
+    keep. emit takes the release, StudyStarted and the OOM close; run_emit (default emit) the build and the run."""
+    run_emit = emit if run_emit is None else run_emit
+    session, built = kept, kept is None
+    if built:
+        release_session(on_session, previous, emit if previous is not None else None,
+                        collect_garbage=COLLECT_WHEN_LIVE)   # the close frees by refcount; gc only for a live cycle
+        session, build_failure = build_session(spec, run_emit, on_session, build=build, registry=registry,
+                                               live_parameters=live_parameters)
+        if build_failure is not None:   # build_session released the partial build
+            oom = build_failure.out_of_memory
+            return _RunOutcome(None, None, None, _RunFailure(f'{label}build failed: {build_failure.message}',
+                                                             build_failure.traceback, oom,
+                                                             build_failure.build_memory if oom else None),
+                               started, True, False)
+        if on_built is not None:
+            on_built(session)
+    if not started:
+        emit(StudyStarted())
+        started = True
+    summary = extra = failure = None
+    try:
+        if prepare is not None:
+            prepare(session)
+        summary = _run_built(session, spec, registry, run_emit, control, service)
+        if finish is not None:
+            extra = finish(session, summary)
+    except Exception as exc:   # text only: the traceback holds the run's arrays
+        failure = _record_failure(exc)
+    if failure is None:
+        return _RunOutcome(session, summary, extra, None, started, built, True)
+    failure = failure._replace(message=label + failure.message)
+    if failure.out_of_memory:   # as run_study: close the session that ran out and return its memory
+        build_memory = getattr(session, 'build_memory', None)
+        if build_memory is not None:
+            emit(LogEvent('info', f'session that ran out: {gpu_memory.ledger_text(build_memory)}'))
+        failure = failure._replace(build_memory=build_memory)
+        release_session(on_session, session, emit)
+        session = None
+    return _RunOutcome(session, None, None, failure, started, built, True)
+
+
+def _emit_study_failed(emit, failure, session=None, prefix=''):
+    """StudyFailed of a _RunFailure (message prefixed by `prefix`); session_live while `session` (a non-OOM failed
+    run's) is still open."""
+    emit(StudyFailed(prefix + failure.message, failure.traceback, out_of_memory=failure.out_of_memory,
+                     session_live=session is not None, build_memory=failure.build_memory))
 
 
 def _run_built(session, spec, registry, emit, control, service):
@@ -869,7 +976,7 @@ def _extrapolated_fields(latest, warm_state, name, value):
 
 def _mesh_key(session):
     """{mesh name: (cell widths per axis, window slices) or an element mesh's digest} of every built mesh."""
-    return {name: (domain.mesh.digest if domain.grid_kind != 'tensor'
+    return {name: (domain.mesh.digest if domain.grid_kind != TENSOR_MESH
                    else ([np.array(widths) for widths in domain.cell_widths()], domain.physical_window()))
             for name, domain in session.domains.items()}
 
@@ -1128,6 +1235,10 @@ def _run_frequency_domain(session, values, emit, control, service):
     harmonic, background = _solver_roles(runner.physics, HarmonicSolver, 'frequency-domain',
                                          'use a stationary study', stepped=pulsed, selected=selected)
     readers = [coupling.name for coupling in runner.couplings if _coupling_sources(coupling) & set(harmonic + pulsed)]
+    if readers and values['sweep_method'] != 'direct':
+        raise ValueError(f"sweep_method '{values['sweep_method']}' needs fixed materials over the sweep, but "
+                         f"{', '.join(readers)} read(s) the harmonic solution (the coupled wavelength scan): use "
+                         "sweep_method 'direct'")
     if readers:
         return _run_coupled_wavelengths(session, harmonic, background, pulsed, readers, wavelengths, values, emit,
                                         control, service)
@@ -1138,18 +1249,22 @@ def _run_frequency_domain(session, values, emit, control, service):
         [_PULSE_STAGE] * bool(pulsed) + [_WAVELENGTH_STAGE])
     stage.recorder.series_axis = 'wavelength'
     status, n_solved, pulse = stage.status, 0, None
+    sweep_records = {}
     if status == 'completed' and pulsed:
         status, pulse = _run_harmonic_pulse(session, pulsed, wavelengths, values, stage.live,
                                             stage.stages.stage_emit(_PULSE_STAGE), control, service)
     if status == 'completed':
         n_solved, status = _solve_wavelengths(session, harmonic, wavelengths, stage.recorder, stage.live,
                                               stage.stages.stage_emit(_WAVELENGTH_STAGE), control, service,
-                                              pulsed=pulsed)
+                                              pulsed=pulsed, sweep=values, sweep_records=sweep_records)
     stage.live.update(final=True)
     # Only the solved ones: one snapshot each, so a cancel / timeout never lists a wavelength without its snapshot.
-    return {'status': status, 'ticks': n_solved, 'tick_unit': 'wavelength', 't_end': runner.t,
-            'wavelengths': wavelengths[:n_solved], 'fixed_point': stage.fixed_point, 'harmonic_pulse': pulse,
-            'derived_series': stage.recorder.derived_series()}
+    record = {'status': status, 'ticks': n_solved, 'tick_unit': 'wavelength', 't_end': runner.t,
+              'wavelengths': wavelengths[:n_solved], 'fixed_point': stage.fixed_point, 'harmonic_pulse': pulse,
+              'derived_series': stage.recorder.derived_series()}
+    if sweep_records:
+        record['wavelength_sweep'] = sweep_records
+    return record
 
 
 def _run_coupled_wavelengths(session, harmonic, background, pulsed, readers, wavelengths, values, emit, control,
@@ -1397,18 +1512,42 @@ def _feedback_rounds(session, background, solved, feedback, values, solve, emit,
                     'history': history}
 
 
-def _solve_wavelengths(session, harmonic, wavelengths, recorder, live, emit, control, service, pulsed=()):
+def _solve_wavelengths(session, harmonic, wavelengths, recorder, live, emit, control, service, pulsed=(), sweep=None,
+                       sweep_records=None):
     """_solve_wavelength_list between plan_harmonic_frequencies(omegas) and (): physics with that hook (FDFD
-    line-block wavelength batches) learn the solve order first."""
+    line-block wavelength batches) learn the solve order first. sweep: the study values; sweep_method 'reduced' starts
+    every harmonic physics' reduced basis first (ValueError for one without ReducedWavelengthSolver) and finishes it
+    after the loop, its record into sweep_records[name] (logged)."""
+    method = 'direct' if sweep is None else sweep['sweep_method']
+    reduced = {}
+    if method == 'reduced':
+        for name in harmonic:
+            solver = session.runner.physics[name]
+            if not isinstance(solver, ReducedWavelengthSolver):
+                raise ValueError(f"physics '{name}' ({type(solver).__name__}) has no reduced wavelength sweep: use "
+                                 "sweep_method 'direct'")
+            reduced[name] = solver
     planners = [session.runner.physics[name] for name in harmonic
                 if isinstance(session.runner.physics[name], HarmonicFrequencyPlanner)]
-    for solver in planners:
-        solver.plan_harmonic_frequencies([2.0 * math.pi * C0 / wavelength for wavelength in wavelengths])
     try:
+        for solver in reduced.values():   # before the plans: a reduced sweep keeps no wavelength batches
+            solver.start_reduced_wavelengths(sweep['rom_tolerance'], sweep['rom_max_basis'])
+        for solver in planners:
+            solver.plan_harmonic_frequencies([2.0 * math.pi * C0 / wavelength for wavelength in wavelengths])
         return _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit, control, service, pulsed)
     finally:
         for solver in planners:
             solver.plan_harmonic_frequencies(())
+        for name, solver in reduced.items():
+            record = solver.finish_reduced_wavelengths()
+            if not record:   # never started (an earlier start raised)
+                continue
+            if sweep_records is not None:
+                sweep_records[name] = record
+            emit(LogEvent('info', f"{name}: reduced wavelength sweep: {record['reduced_solves']} reduced, "
+                                  f"{record['exact_solves']} exact solves ({record['rejected_tries']} rejected tries, "
+                                  f"{record['restarts']} basis restarts), worst accepted relative residual "
+                                  f"{record['worst_accepted_residual']:.2g} (tolerance {record['tolerance']:.2g})"))
 
 
 def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit, control, service, pulsed):
@@ -1635,13 +1774,37 @@ def _select_harmonic_frequency(solver, index):
     solver.select_harmonic_frequency(index)
 
 
+def _mesh_kind_of(spec, physics):
+    """Mesh kind of a physics' MeshSpec, None when it does not resolve (validate reports it elsewhere)."""
+    try:
+        return spec.mesh_of(physics).kind
+    except KeyError:
+        return None
+
+
 def _validate_frequency_domain(vctx, values):
     """Error for a wavelength range that does not increase (equal ends only with n_wavelengths = 1) unless an explicit
-    wavelength list replaces it."""
-    return [] if values['wavelengths'] else wavelength_range_issues(values, ('study',))
+    wavelength list replaces it; errors for a sweep_method a solved physics' type does not list in
+    wavelength_sweep_methods."""
+    issues = [] if values['wavelengths'] else wavelength_range_issues(values, ('study',))
+    method = values['sweep_method']
+    if method != 'direct':
+        for physics, physics_type in _study_solved_types(vctx, FREQUENCY_DOMAIN_STUDY):
+            if method not in physics_type.wavelength_sweep_methods:
+                issues.append(Issue('error', ('study',), f"sweep_method '{method}': physics '{physics.name}' "
+                                                         f"({physics_type.label}) supports "
+                                                         f"{', '.join(physics_type.wavelength_sweep_methods)} only; "
+                                                         "use sweep_method 'direct'"))
+            elif _mesh_kind_of(vctx.spec, physics) not in physics_type.wavelength_sweep_grids:
+                issues.append(Issue('error', ('study',), f"sweep_method '{method}': physics '{physics.name}' runs on "
+                                                         f"a {_mesh_kind_of(vctx.spec, physics)} mesh; its reduced "
+                                                         "sweep covers "
+                                                         f"{' / '.join(physics_type.wavelength_sweep_grids)} meshes "
+                                                         "only (use sweep_method 'direct')"))
+    return issues
 
 
-_LIVE_UPDATE_PARAM = Param(
+LIVE_UPDATE_PARAM = Param(
     'live_update_hz', 'float', 5.0, label='Live update rate', unit='Hz', min=0.0,
     help='Maximum rate of the GUI live field frames; 0 disables them. Never changes results (headless api.run sets 0).',
     tip='How often per second the field view refreshes while the study runs; 0 turns it off.\n\n'
@@ -1817,7 +1980,7 @@ def _fixed_point_params(scope, max_iterations_tip, tolerance_tip):
                    'far fewer accelerated. It can converge to fixed points Picard cannot reach (an unstable bistable '
                    'branch, an unphysical one past a runaway), so it is opt-in. Typically 3-5.'),
         _WARM_START_PARAM,
-        _LIVE_UPDATE_PARAM,
+        LIVE_UPDATE_PARAM,
     )
 
 
@@ -1840,7 +2003,7 @@ _TIME_DEPENDENT_PARAMS = (
           help='With output_interval 0: snapshots at t = 0, duration / (n_snapshots - 1), ..., the final state (1 = '
                'final only). Headless self-test runs store only the final state unless the model sets '
                'output_interval or n_snapshots (selftest examples: unless an analytic curve reads a snapshot).'),
-    _LIVE_UPDATE_PARAM,
+    LIVE_UPDATE_PARAM,
     _PARITY_SECTORS_PARAM,
 )
 def _background_fixed_point_params(gui_before):
@@ -1897,6 +2060,38 @@ _FREQUENCY_DOMAIN_PARAMS = (
               "not 'Pulse shutoff level', ends the run.",
           help='em_fdtd_* only: upper bound of the pulse time; ending before auto_shutoff logs a warning (high-Q '
                'resonances: raise it). Typical 1e-12 to 1e-11 s.'),
+    Param('sweep_method', 'choice', 'direct', label='Sweep method', choices=WAVELENGTH_SWEEP_METHODS,
+          choice_labels=(('direct', 'Direct (one solve per wavelength)'), ('reduced', 'Reduced basis')),
+          help="'direct': one assembly, factorisation and solve per wavelength and FDFD physics. 'reduced' "
+               '(em_fdfd_ez / em_fdfd_hz on tensor meshes, em_fdfd_3d on tetrahedra: there every right-hand side of a '
+               'wavelength, sources and port excitations, must pass; '
+               'solvers.reduced_basis): each wavelength is assembled (ports included), then '
+               'solved by the minimal residual over the span of earlier exact solutions, accepted only when its '
+               'relative residual ||b - A x|| / ||b|| is <= rom_tolerance, else solved exactly (one factorisation) '
+               'and added to the basis; so every stored field meets the tolerance (field error up to cond(A) times '
+               'it, near a resonance of quality Q about Q times). Pays where the factorisation dominates: large '
+               'grids and smooth spectra of many wavelengths; summary wavelength_sweep {physics: exact_solves, '
+               'reduced_solves, rejected_tries, restarts, worst_accepted_residual, ...}. Needs fixed materials over '
+               'the sweep (no coupling reading the harmonic solution); every source and port is rebuilt per '
+               'wavelength as in direct. Memory: (3 x rom_max_basis + 3) complex128 per grid cell on the run backend '
+               '(em_fdfd_3d: per Nedelec unknown on the host; rom_max_basis >= the right-hand sides per wavelength).',
+          tip='How the wavelengths are solved.\n\n'
+              '- Direct: a full solve at every wavelength.\n'
+              '- Reduced basis: wavelengths whose answer is already well described by earlier full solves are '
+              'computed from them, much faster on large models; the others get a full solve. The accuracy is '
+              'checked at every wavelength.'),
+    Param('rom_tolerance', 'float', 1e-7, label='Reduced residual tolerance', unit='1', min=0.0, min_exclusive=True,
+          max=0.1, visible_if=(('sweep_method', ('reduced',)),),
+          help='Largest relative residual ||b - A x|| / ||b|| a reduced solution may have; typical 1e-6 to 1e-9 '
+               '(cudss_mixed / *_mixed factors reach ~1e-10).',
+          tip='Accuracy a reduced wavelength must reach; otherwise it gets a full solve. Smaller is more accurate '
+              'but uses more full solves.'),
+    Param('rom_max_basis', 'int', 20, label='Reduced basis size', min=2, max=200,
+          visible_if=(('sweep_method', ('reduced',)),),
+          help='Largest number of exact solutions kept; a full basis restarts from the next exact solution (a '
+               'sequential sweep then follows the local band). Per tried wavelength O(cells x size^2) work.',
+          tip='How many full solutions are kept to build the others from. More helps wide sweeps but costs memory '
+              'and time per wavelength.'),
     *_background_fixed_point_params('the wavelengths'),
     _PARITY_SECTORS_PARAM,
 )
@@ -1930,6 +2125,7 @@ def _selftest_cases():
     from .selftests_conformal import CONFORMAL_SELFTEST_CASES
     from .selftests_conformal_cuts import CONFORMAL_CUT_SELFTEST_CASES
     from .selftests_conformal_polar import CONFORMAL_POLAR_SELFTEST_CASES
+    from .selftests_diffusion_adjoint import DIFFUSION_ADJOINT_SELFTEST_CASES   # core.fv_adjoint, diffusion design
     from .selftests_estimation import ESTIMATION_SELFTEST_CASES   # StudySpec.estimation (parameter estimation)
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
     from .selftests_geometry_array import GEOMETRY_ARRAY_SELFTEST_CASES
@@ -1948,7 +2144,7 @@ def _selftest_cases():
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,
             *INTERFACE_SELFTEST_CASES, *LINE_SELFTEST_CASES, *TIME_SELFTEST_CASES, *FEM_SELFTEST_CASES,
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
-            *SNAPSHOT_SOLUTION_SELFTEST_CASES)
+            *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES)
 
 
 def register(registry):
@@ -1968,7 +2164,7 @@ def register(registry):
         validate=_with_parity_sectors(), time_counts=_time_dependent_counts,
         final_state_settings={'output_interval': 0.0, 'n_snapshots': 1}))
     registry.register_study(StudyType(
-        'stationary', 'Stationary',
+        STATIONARY_STUDY, 'Stationary',
         summary='Solves the steady state of every physics, repeating coupled physics until they agree. Time-domain '
                 'wave physics cannot use it.',
         description='Steady solve of every physics at t = 0; coupled physics repeat until the primary fields reach '
@@ -1986,7 +2182,9 @@ def register(registry):
         description='Time-harmonic solves (exp(+j omega t), omega = 2 pi c / wavelength) of every harmonic physics '
                     'once per wavelength, in list order; the study wavelengths override the wavelength setting '
                     '(em_modes: n_modes modes per wavelength, its mode_number mode in the snapshot, mode_dispersion '
-                    'results versus wavelength; em_fdfd_conical at a fixed k_z). Time-domain types (em_fdtd_*: '
+                    'results versus wavelength; em_fdfd_conical at a fixed k_z; em_fdfd_3d on a tetrahedra mesh only: '
+                    'volume sources and port excitations on one factor per wavelength, S matrix in its s_parameters '
+                    'table). Time-domain types (em_fdtd_*: '
                     'harmonic FDTD) instead run one pulse after the background solve with a running DFT of the whole '
                     'window at every wavelength until the field energy falls below auto_shutoff of its peak (or '
                     'max_duration), divided by the spectrum of their shared source waveform (every source of one such '
@@ -2010,14 +2208,14 @@ def register(registry):
                     'last iterate. Default stored fields include <field>_re / _im (|field|^2 per wavelength). The last '
                     'wavelength stays the live state; feature results hold every wavelength (sorted by wavelength; '
                     'snapshot labels keep the solve order).',
-        params=_FREQUENCY_DOMAIN_PARAMS, background_study='stationary', run=_run_frequency_domain,
+        params=_FREQUENCY_DOMAIN_PARAMS, background_study=STATIONARY_STUDY, run=_run_frequency_domain,
         validate=_with_parity_sectors(_validate_frequency_domain), coupled_points=True, supports_adaptation=True,
         supports_solved_physics=True,
         feedback_alternative='use a stationary study for one wavelength, a parameter sweep over the wavelength for '
                              'several', time_counts=_frequency_domain_counts,
         solver_protocols=(HarmonicSolver, PulsedHarmonicSolver)))
     registry.register_study(StudyType(
-        'mode_analysis', 'Mode analysis',
+        MODE_ANALYSIS_STUDY, 'Mode analysis',
         summary='Computes the guided modes of a waveguide cross-section at one wavelength. Any heat or current physics '
                 'is first solved to a steady state, so the modes see, for example, a heated waveguide.',
         description='Every mode physics (em_modes) computes n_modes modes at its wavelength setting (xy = the '
@@ -2029,7 +2227,7 @@ def register(registry):
                     'faces add the parity ("mode k [x_lo symmetric]: ..."). Afterwards each em_modes physics shows its '
                     'mode_number mode; ticks = the mode snapshots. n_eff versus a parameter: a sweep with a derived '
                     'value of mode_table; versus wavelength: frequency_domain.',
-        params=_MODE_ANALYSIS_PARAMS, background_study='stationary', run=_run_mode_analysis,
+        params=_MODE_ANALYSIS_PARAMS, background_study=STATIONARY_STUDY, run=_run_mode_analysis,
         validate=_with_parity_sectors(), supports_adaptation=True, supports_solved_physics=True,
         time_counts=_fixed_point_counts, solver_protocols=(ModeSolver,)))
     from . import (study_eigenfrequency, study_frequency_response, study_nonlinear, study_optimization,
@@ -2756,8 +2954,9 @@ def _failure_message(exc):
 
 
 def _record_failure(exc):
-    """(message, traceback text, out_of_memory) of the exception being handled; a GPU OOM message names the budget
-    and the remedies. Call inside `except` and keep only this text (the traceback holds the run's GPU arrays)."""
+    """_RunFailure (message, traceback text, out_of_memory; build_memory None) of the exception being handled; a GPU OOM
+    message names the budget and the remedies. Call inside `except` and keep only this text (the traceback holds the
+    run's GPU arrays)."""
     out_of_memory = gpu_memory.is_out_of_memory(exc)
     message = gpu_memory.out_of_memory_message(exc) if out_of_memory else _failure_message(exc)
-    return message, traceback.format_exc(), out_of_memory
+    return _RunFailure(message, traceback.format_exc(), out_of_memory)

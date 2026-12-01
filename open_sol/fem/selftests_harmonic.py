@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ..model.schema import SelfTestCase
-from ..model.selftest_helpers import SubChecks
+from ..model.selftest_helpers import SubChecks, max_relative_error
 
 # manufactured problems: complex symmetric tensors, b, damping, mass at omega, Robin admittance / damping
 _TENSOR_2D = np.array([[2.0 + 0.3j, 0.4 - 0.1j], [0.4 - 0.1j, 1.2 + 0.2j]])
@@ -180,7 +180,7 @@ def _manufactured(system, field, tensor, n_elements, dirichlet_faces, neumann_fa
 def _nodal_error(system, field) -> float:
     """max |u_h - u| / max |u| at the full-mesh dof points."""
     exact = field(system.full.dof_points())[0]
-    return float(np.abs(system.values - exact).max() / np.abs(exact).max())
+    return max_relative_error(system.values, exact)
 
 
 def _check_harmonic_2d(_):
@@ -316,7 +316,7 @@ def _check_harmonic_axisymmetric(_):
     points = system.full.dof_points()
     inside = points[:, 0] <= outer * (1.0 + 1e-12)
     exact = hankel2(0, wavenumber * points[inside, 0])
-    add('axisymmetric_pml_hankel', np.abs(system.values[inside] - exact).max() / np.abs(exact).max(), 5e-3)
+    add('axisymmetric_pml_hankel', max_relative_error(system.values[inside], exact), 5e-3)
     return checks.result(relative_l2_errors={f'p{order}_{cells}': float(value)
                                              for (order, cells), value in errors.items()})
 
@@ -470,7 +470,7 @@ def _check_device_pencil(_):
                 / np.linalg.norm(expected), _PENCIL_RTOL)
         kept = system.device_values()   # R6: the last direct solve's full values on the device = the host values
         add(f'{back_end}_device_values', math.inf if kept is None else
-            float(np.max(np.abs(to_host(kept) - values)) / np.max(np.abs(values))), 1e-14)
+            max_relative_error(to_host(kept), values), 1e-14)
         device, _ = system._device_terms()
         add(f'{back_end}_device_pencil_used', float(device is None), 0.0)
         add(f'{back_end}_pencil_symmetric', float(device is None or not device.symmetric), 0.0)

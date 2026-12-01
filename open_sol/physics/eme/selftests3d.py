@@ -7,7 +7,7 @@ import functools
 import numpy as np
 
 from ...core.constants import EPS0
-from ...model.schema import SelfTestCase
+from ...model.schema import STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, SolverSpec, StudySpec)
@@ -274,7 +274,7 @@ def _film_model_spec():
         physics=[PhysicsSpec(_PHYSICS, _TYPE_3D, settings=settings, features=[
             FeatureSpec('ports', 'eme_ports'), FeatureSpec('sections', 'eme_section_table')])],
         mesh=MeshSpec(mode='uniform', dx=_MODEL_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=derived)
 
 
@@ -324,7 +324,7 @@ def _pec_step_spec():
             FeatureSpec('ports', 'eme_ports', params={'n_port_modes': _PEC_PORT_MODES}),
             FeatureSpec('pec', 'pec_domain', ['pec_lo', 'pec_hi'])])],
         mesh=MeshSpec(mode='uniform', dx=cell),
-        study=StudySpec(type='stationary'))
+        study=StudySpec(type=STATIONARY_STUDY))
 
 
 @functools.lru_cache(maxsize=1)
@@ -523,7 +523,7 @@ def thermo_optic_phase_shifter_eme_3d_spec():
                                FeatureSpec('sections', 'eme_section_table')])],
         couplings=[CouplingSpec('thermo_optic', 'heat_em_thermo_optic', 'heat', _PHYSICS)],
         mesh=MeshSpec(mode='uniform', dx=50e-9),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=[DerivedValueSpec('T1', f'{_PHYSICS}_transmission_1'),
                         DerivedValueSpec('T_core', 'T', ['core'], 'mean')])
 

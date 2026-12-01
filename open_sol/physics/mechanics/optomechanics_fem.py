@@ -41,7 +41,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, FREE_MESH_KINDS, HBAR
+from ...core.constants import C0, EPS0, FREE_MESH_KINDS, HBAR, TENSOR_MESH, TRIANGLE_MESH
 from ...fem.elements import element_geometry
 from ...fem.indicators import edge_sides
 from ...fem.quadrature import triangle_rule
@@ -565,12 +565,12 @@ def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
     if coupling.backward or data.get('axial_wavenumber') is not None:
         raise ValueError(f"optomechanical_coupling '{coupling.name}': em_fdfd_bor optics take forward scattering of "
                          'standing vibration modes only (no guided k_z)')
-    kind = data.get('kind', 'tensor')
+    kind = data.get('kind', TENSOR_MESH)
     if kind not in FREE_MESH_KINDS:
         raise ValueError(f"optomechanical_coupling '{coupling.name}': em_fdfd_bor optics need the solid on a triangles "
                          f'mesh (geometry axisymmetric) or a tetrahedra mesh, not a {kind} one')
     samples = bor_optical_samples(optical, coupling.optical_mode)
-    sampler = (_TriangleSolid(data, samples) if kind == 'triangles'
+    sampler = (_TriangleSolid(data, samples) if kind == TRIANGLE_MESH
                else _TetrahedronSolid(data, samples, coupling.axis_point))
     overlap = samples.overlap
     reference = None if coupling.reference_point is None else sampler.nearest_dof(coupling.reference_point)

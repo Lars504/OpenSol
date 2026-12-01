@@ -5,6 +5,7 @@ import math
 
 import numpy as np
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
 from ..model.spec import DomainSpec, GeometrySpec, MeshSpec, ModelSpec, RefinementSpec
@@ -153,7 +154,7 @@ def _sliver_count_checks(add):
         {'radius_ratio_min': graded.quality.smallest, 'n_poor': graded.quality.n_poor})
 
 
-def _pad_spec(where=None, mesher='gmsh', kind='tetrahedra', target='pad'):
+def _pad_spec(where=None, mesher='gmsh', kind=TETRAHEDRON_MESH, target='pad'):
     """1 x 1 x 0.5 um window with a pad box and a small ball, one mesh refined at `target` (where None: unrefined)."""
     um = _UM
     spec = ModelSpec(title='Self-test: refinement places', domain=DomainSpec(size_x=1.0 * um, size_y=1.0 * um,
@@ -201,7 +202,7 @@ def _refusal_checks(add):
 
     registry = get_registry()
     builtin = _pad_spec('edges', mesher='builtin')
-    tensor = _pad_spec('surface', mesher='builtin', kind='tensor')
+    tensor = _pad_spec('surface', mesher='builtin', kind=TENSOR_MESH)
     refused = {'builtin': _refusal_text(lambda: tetrahedron_sizing(builtin, builtin.meshes[0], {}, registry)),
                'tensor': _refusal_text(lambda: estimate_mesh(tensor, {}, registry, 'tets'))}
     add('sizing_refuses', all("where '" in text for text in refused.values()), refused)
@@ -213,7 +214,7 @@ def _refusal_checks(add):
     builtin_errors = where_issues(builtin, 'error')
     sphere_warnings = where_issues(_pad_spec('edges', target='ball'), 'warning')
     box_issues = where_issues(_pad_spec('surface'), 'error') + where_issues(_pad_spec('surface'), 'warning')
-    add('validate_where', bool(builtin_errors) and any('spheres have no edges' in text for text in sphere_warnings)
+    add('validate_where', bool(builtin_errors) and any('have no sized edges' in text for text in sphere_warnings)
         and not box_issues, {'builtin': builtin_errors, 'sphere': sphere_warnings, 'box': box_issues})
 
 

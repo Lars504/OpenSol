@@ -50,16 +50,16 @@ frequency_domain wavelengths). A coupled solve at one wavelength is the stationa
   values (evaluated at the end of the run) and every feature result (`_feature_results`, `study.py:428`; dft_fields
   as metadata only). `summary['sweep']` = {parameter, values, derived {name: [value per value]}, results [{'physics.
   feature': result} per value]}. Only the last value's session survives: earlier fields and snapshots are lost.
-- **GUI**: the 'Parameter sweep' group in the study settings (`gui/settings_panel.py:874`). The Sweep tab
-  (`gui/results.py:1142-1188`) offers two things:
+- **GUI**: the 'Parameter sweep' group in the study settings (`gui/settings_panel.py`). The Sweep tab
+  (`gui/results_sweep.py`, `_build_sweep_tab`) offers two things:
   - a derived value vs the parameter;
   - any 1D result overlaid as one curve per value, with a legend "P = v".
 
-  For xy results it plots only the FIRST series (`_sweep_curve`, `gui/results.py:225-241`).
-- **Headless**: `ResultsData.sweep_results` (`api.py:446-448`); results.npz stores each value's results under
-  `sweep/<index>/<key>/...` (`io/results_io.py:266`); summary.json keeps digests (`api.py:512`). `Results` has no
-  sweep accessor, `viz/result_plots.py` draws no sweep figure, and the CLI prints the derived values per value
-  (`__main__.py:327`).
+  For xy results it plots only the FIRST series (then `_sweep_curve`; now `gui/results_sweep.py`).
+- **Headless**: `ResultsData.sweep_results` (`api/run_pipeline.py` `_run_summary`); results.npz stores each value's
+  results under `sweep/<index>/<key>/...` (`io/results_io.py:266`); summary.json keeps digests (`_sweep_record`).
+  `Results` has no sweep accessor, `viz/result_plots.py` draws no sweep figure, and the CLI prints the derived values
+  per value (`__main__.py:327`).
 - **frequency_domain feedback**: frequency_domain refuses couplings and material properties that read the harmonic
   (FDFD) physics (`model/validate.py:611-641`, `model/study.py:574-580`). The background (heat) is solved once, and
   every wavelength sees the same temperature, so absorption cannot feed back.

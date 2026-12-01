@@ -6,19 +6,20 @@ import math
 from dataclasses import replace
 
 from ...core import time_estimate as te
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                      MemoryEstimate, combine, host_lu_bytes, phase_before_items, window_cell_count)
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, axisymmetric_issues,
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
                                          host_direct_back_end, is_axisymmetric, linear_solver_cudss,
-                                         material_follows_state, mirror_feature_issues, numpy_calls,
-                                         reports_model_checks, resolved_back_end)
+                                         material_follows_state, merged_materials, mirror_feature_issues,
+                                         numpy_calls, reports_model_checks, resolved_back_end)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                               resolve_values)
-from ...solvers.cudss_factor import (CUDSS_SOLVE_PHASE, factor_device_bytes, index_map_bytes, operator_copy_bytes,
-                                     refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
+from ...solvers.direct_estimates import (CUDSS_SOLVE_PHASE, factor_device_bytes, index_map_bytes, operator_copy_bytes,
+                                         refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from .drift_diffusion import COMPONENTS
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
@@ -30,7 +31,7 @@ from .solver_fem import FEMDriftDiffusionPhysics, fem_linear_size_issue
 DRIFT_DIFFUSION_TYPE_NAME = 'drift_diffusion'
 _HELD_FEATURES = frozenset({'ohmic_contact', 'gate'})
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['drift_diffusion']: its outer faces are mirror planes
-_BOTH_GRIDS = ('tensor', 'triangles')   # the type and every feature run on triangle meshes too (solver_fem.py)
+_BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # the type and every feature run on triangle meshes too (solver_fem.py)
 
 
 # ---- settings ----
@@ -208,14 +209,11 @@ _SCALAR_OUTPUTS_HELP = (
 def _material_issues(vctx, physics_spec, path):
     """Model-wide (first drift_diffusion physics): error when no material sets n_intrinsic > 0; warning per
     semiconductor material without any mobility."""
-    from ...materials import effective_material_data   # lazy: physics -> materials stays out of module import time
     if not reports_model_checks(vctx, physics_spec, DRIFT_DIFFUSION_TYPE_NAME):
         return []
     issues, any_semiconductor = [], False
-    for material in vctx.spec.materials:
-        try:
-            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
-        except ValueError:   # reported at the material
+    for material, properties, _ in merged_materials(vctx):
+        if properties is None:   # reported at the material
             any_semiconductor = True
             continue
         if not evaluates_to(properties.get('n_intrinsic'), vctx.parameters, lambda value: value > 0.0):
@@ -239,7 +237,7 @@ def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     mesh = vctx.mesh
     if mesh is None or back_end is None:
         return []
-    if mesh.kind == 'triangles':   # nodal box method: 3 unknowns per P1 node, no cusolver_qr
+    if mesh.kind == TRIANGLE_MESH:   # nodal box method: 3 unknowns per P1 node, no cusolver_qr
         issue = fem_linear_size_issue(back_end, mesh.n_nodes)
         return [] if issue is None else [Issue(issue[0], path, issue[1])]
     sides = mesh.npml_sides
@@ -271,7 +269,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
 
 # ---- factory callbacks ----
 def _create(ctx, physics_spec, values):
-    physics_class = FEMDriftDiffusionPhysics if ctx.domain.grid_kind == 'triangles' else DriftDiffusionPhysics
+    physics_class = FEMDriftDiffusionPhysics if ctx.domain.grid_kind == TRIANGLE_MESH else DriftDiffusionPhysics
     physics = physics_class(ctx.domain, temperature=values['temperature'],
                             linear_solver=ctx.solvers(physics_spec.name)['linear'],
                             tolerance=values['tolerance'], max_newton_iterations=values['max_iterations'],
@@ -375,7 +373,7 @@ def _memory_estimate(settings_values, mesh, context):
     """Device: the float32 full-grid fields (+ the cusolver_qr operator); host: the Newton COO arrays, the float64
     sparse matrix, the SuperLU factor of 3 unknowns per window cell (scipy_splu) and the float64 state arrays; cuDSS:
     _cudss_estimate instead of the SuperLU ones; triangle meshes: _triangle_memory_estimate."""
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return _triangle_memory_estimate(mesh, context)
     window_cells = window_cell_count(mesh)
     unknowns = COMPONENTS * window_cells
@@ -513,7 +511,7 @@ def _time_estimate(settings_values, mesh, context):
     the equilibrium Poisson Newton + the voltage ramp (continuation steps of max_bias_step); a re-solve (coupled
     generation, state-dependent material) = one warm continuation step, per step of a time_dependent study. Triangle
     meshes: not estimated yet."""
-    if mesh.kind == 'triangles':
+    if mesh.kind == TRIANGLE_MESH:
         return te.TimeEstimate(not_estimated=('drift_diffusion on a triangle mesh',))
     cells = float(context.window_cells())
     newton_limit = int(settings_values['max_iterations'])
@@ -554,7 +552,7 @@ def _time_estimate(settings_values, mesh, context):
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind (no extra problems: validation covers the linear solver)."""
-    if mesh_kind == 'triangles':
+    if mesh_kind == TRIANGLE_MESH:
         return ('Control volumes around the corners of the triangles, with exponentially fitted currents along every '
                 'triangle edge (linear elements; curved outlines become straight segments between nodes). Every '
                 'setting and feature works here; the linear solver must be the host direct solver or GPU cuDSS.', [])

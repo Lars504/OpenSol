@@ -8,15 +8,14 @@ import math
 import numpy as np
 
 from ...core.constants import C0, EPS0, K_B
-from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import float32_value, float_list, solver_role
+from ...model.schema import THERMAL_NOISE_STUDY, SelfTestCase
+from ...model.selftest_helpers import float32_value, float_list, max_relative_error, solver_role
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, SolverSpec, StudySpec)
 
 HEAT_TYPE_NAME = 'heat'            # = definition.PHYSICS_TYPE_NAME (definition imports this module)
 MODE_TYPE_NAME = 'em_modes'        # = physics.em.definition_modes type name
 NOISE_FEATURE_TYPE = 'thermorefractive_noise'
-NOISE_STUDY_TYPE = 'thermal_noise'
 PHYSICS_NAME = 'heat'
 MODE_PHYSICS_NAME = 'modes'
 NOISE_FEATURE_NAME = 'noise'
@@ -48,8 +47,8 @@ def _noise_feature(weight_expression, axial_wavenumber):
 
 def _noise_study(band):
     start, stop, count = band
-    return StudySpec(type=NOISE_STUDY_TYPE, settings={'frequency_start': start, 'frequency_stop': stop,
-                                                      'n_frequencies': count})
+    return StudySpec(type=THERMAL_NOISE_STUDY, settings={'frequency_start': start, 'frequency_stop': stop,
+                                                         'n_frequencies': count})
 
 
 def _noise_spectrum(results):
@@ -359,7 +358,7 @@ def _check_pec_box(results_by_name):
     if compared:
         _, _, gpu_psd = _noise_spectrum(results_by_name['full'])
         _, _, cpu_psd = _noise_spectrum(results_by_name[full_cpu])
-        errors['cpu_vs_gpu_psd'] = (float(np.max(np.abs(cpu_psd - gpu_psd))) / float(np.max(np.abs(gpu_psd)))
+        errors['cpu_vs_gpu_psd'] = (max_relative_error(cpu_psd, gpu_psd)
                                     if cpu_psd.shape == gpu_psd.shape else math.inf)
     error = float(np.max(np.asarray(list(errors.values()), dtype=np.float64)))   # NaN propagates
     return {'measured': measured,

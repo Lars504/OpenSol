@@ -9,7 +9,8 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
+from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, lithium_niobate_entry, scaled_worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, ParameterSpec,
                            PhysicsSpec, StudySpec, SweepSpec)
@@ -38,8 +39,8 @@ def _medium(selection=('all',)):
 
 
 def _mesh(kind, step):
-    if kind == 'triangles':
-        return MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=step)
+    if kind == TRIANGLE_MESH:
+        return MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=step)
     return MeshSpec(mode='uniform', dx=step)
 
 
@@ -49,7 +50,7 @@ def _cell_spec(title, size, kind, step, settings, features=(), count=4, material
                      physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=dict(settings),
                                           features=[*features, FeatureSpec(_TABLE, 'resonance_table')])],
                      meshes=[_mesh(kind, step)], solver_defaults=cpu_defaults(),   # host modal solves either way
-                     study=StudySpec(type='eigenfrequency', settings={'n_resonances': count}))
+                     study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': count}))
 
 
 def _table_frequencies(results):
@@ -75,9 +76,9 @@ _BULK_KZ = 0.4 * math.pi / _BULK_SIZE
 _BULK_BANDS = 6
 _GAMMA_BANDS = 4
 _BULK_RUNS = {   # run: (mesh kind, step, tolerance)
-    'tensor': ('tensor', _BULK_SIZE / 32.0, 4e-3), 'triangles': ('triangles', _BULK_SIZE / 8.0, 3e-4),
-    'shifted': ('tensor', _BULK_SIZE / 32.0, 1e-8), 'guided': ('tensor', _BULK_SIZE / 32.0, 4e-3),
-    'gamma_tensor': ('tensor', _BULK_SIZE / 32.0, 4e-3), 'gamma_triangles': ('triangles', _BULK_SIZE / 8.0, 3e-4)}
+    'tensor': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3), 'triangles': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4),
+    'shifted': (TENSOR_MESH, _BULK_SIZE / 32.0, 1e-8), 'guided': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3),
+    'gamma_tensor': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3), 'gamma_triangles': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4)}
 
 
 def _bulk_spec(run):
@@ -130,9 +131,9 @@ def _check_bulk(results_by_name):
 # (measured: tensor 8e-4, fixed triangles 1e-4, PML 2e-3).
 _SLAB_PERIOD = 1.0 * UM
 _SLAB_K = 0.5 * math.pi / _SLAB_PERIOD
-_SLAB_RUNS = {'tensor': ('tensor', _SLAB_PERIOD / 16.0, 8.0 * UM, False),
-              'triangles': ('triangles', _SLAB_PERIOD / 4.0, 8.0 * UM, False),
-              'pml': ('triangles', _SLAB_PERIOD / 4.0, 3.0 * UM, True)}
+_SLAB_RUNS = {'tensor': (TENSOR_MESH, _SLAB_PERIOD / 16.0, 8.0 * UM, False),
+              'triangles': (TRIANGLE_MESH, _SLAB_PERIOD / 4.0, 8.0 * UM, False),
+              'pml': (TRIANGLE_MESH, _SLAB_PERIOD / 4.0, 3.0 * UM, True)}
 _RAYLEIGH_TOLERANCE = 1e-2
 
 
@@ -177,8 +178,8 @@ def _check_rayleigh(results_by_name):
 # q^2 = omega^2 / c_T^2 - k^2, real for imaginary p, q) at k and k +- 2 pi / L: A0, S0 and the folded A0. Tolerances
 # (first estimates): triangles P2 h / 4 3e-4 (measured 1.8e-4), tensor Q1 h / 16 5e-3 (3e-3).
 _PLATE_THICKNESS = 0.5 * UM
-_PLATE_RUNS = {'triangles': ('triangles', _PLATE_THICKNESS / 4.0, 3e-4),
-               'tensor': ('tensor', _PLATE_THICKNESS / 16.0, 5e-3)}
+_PLATE_RUNS = {'triangles': (TRIANGLE_MESH, _PLATE_THICKNESS / 4.0, 3e-4),
+               'tensor': (TENSOR_MESH, _PLATE_THICKNESS / 16.0, 5e-3)}
 _PLATE_MODES = 3
 _LAMB_SCAN = 4000
 
@@ -269,7 +270,7 @@ def _saw_spec(run):
     material = MaterialSpec('yz_ln', dispersion=[lithium_niobate_entry(YZ_EULER, plane='sagittal')],
                             selection=['substrate'])
     wavenumber = math.pi / _SLAB_PERIOD if run == 'grating' else _SLAB_K
-    return _cell_spec(f'Self-test: 2D Bloch YZ lithium niobate SAW ({run})', (_SLAB_PERIOD, height), 'tensor',
+    return _cell_spec(f'Self-test: 2D Bloch YZ lithium niobate SAW ({run})', (_SLAB_PERIOD, height), TENSOR_MESH,
                       _SAW_STEP, {'periodic_x': True, 'bloch_kx': wavenumber, 'piezoelectric': True}, features,
                       count=2, materials=[material], geometry=geometry)
 
@@ -318,13 +319,13 @@ def _static_spec(run):
         features.append(FeatureSpec('press', 'boundary_load', ['y_hi'], {'t_x': 0.0, 't_y': -_STATIC_TRACTION}))
     else:
         features.append(FeatureSpec('heat', 'temperature_change', ['all'], {'delta_T': _STATIC_RISE}))
-    spec = _cell_spec(f'Self-test: 2D plain periodic cell, stationary ({run})', _STATIC_SIZE, 'triangles', 0.25 * UM,
+    spec = _cell_spec(f'Self-test: 2D plain periodic cell, stationary ({run})', _STATIC_SIZE, TRIANGLE_MESH, 0.25 * UM,
                       {'periodic_x': True}, features,
                       materials=[MaterialSpec('medium', properties=properties, selection=['all'])],
                       geometry=[GeometrySpec('disc', 'circle', {'cx': 0.3 * UM, 'cy': 1.0 * UM, 'r': 0.2 * UM}),
                                 GeometrySpec('probe_point', 'point', {'x': _STATIC_PROBE[0], 'y': _STATIC_PROBE[1]})])
     spec.physics[0].features = [feature for feature in spec.physics[0].features if feature.type != 'resonance_table']
-    spec.study = StudySpec(type='stationary')
+    spec.study = StudySpec(type=STATIONARY_STUDY)
     return spec
 
 
@@ -352,7 +353,7 @@ def _check_static(results_by_name):
 # error; errors for: the stationary study at k != 0 or on the tensor mesh, the frequency_response study, a support on
 # a periodic face, a PML on a periodic face, geometry axisymmetric, stress_stiffening, a free trivial-phase cell at
 # target 0; a warning for bloch_ky with periodic_y off.
-def _rules_base(kind='triangles', **settings):
+def _rules_base(kind=TRIANGLE_MESH, **settings):
     values = {'periodic_x': True, 'bloch_kx': _SLAB_K, **settings}
     return _cell_spec('Self-test: 2D Bloch validation', (_SLAB_PERIOD, 2.0 * UM), kind, _SLAB_PERIOD / 4.0, values,
                       [FeatureSpec('bottom', 'fixed', ['y_lo'])])
@@ -363,16 +364,16 @@ def _check_rules(_):
     cases = {}
     cases['valid'] = (_rules_base(), None, None)
     stationary = _rules_base()
-    stationary.study = StudySpec(type='stationary')
+    stationary.study = StudySpec(type=STATIONARY_STUDY)
     cases['stationary_bloch_k'] = (stationary, 'error', 'is not available: turn periodic_* off')
     plain = _rules_base(bloch_kx=0.0)
-    plain.study = StudySpec(type='stationary')
+    plain.study = StudySpec(type=STATIONARY_STUDY)
     cases['stationary_plain_triangles'] = (plain, None, None)
-    plain_tensor = _rules_base('tensor', bloch_kx=0.0)
-    plain_tensor.study = StudySpec(type='stationary')
+    plain_tensor = _rules_base(TENSOR_MESH, bloch_kx=0.0)
+    plain_tensor.study = StudySpec(type=STATIONARY_STUDY)
     cases['stationary_plain_tensor'] = (plain_tensor, 'error', 'is not available: turn periodic_* off')
     response = _rules_base(bloch_kx=0.0)
-    response.study = StudySpec(type='frequency_response', settings={'frequencies': [1e9]})
+    response.study = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [1e9]})
     cases['frequency_response'] = (response, 'error', 'is not available: turn periodic_* off')
     on_face = _rules_base()
     on_face.physics[0].features.append(FeatureSpec('side', 'roller', ['x_lo']))
@@ -380,7 +381,7 @@ def _check_rules(_):
     cases['pml_on_periodic_face'] = (_rules_base(pml_x_hi=True, target_frequency=1e9), 'error', 'pml on the periodic')
     cases['axisymmetric'] = (_rules_base(geometry='axisymmetric'), 'error', 'geometry axisymmetric')
     cases['stress_stiffening'] = (_rules_base(stress_stiffening=True), 'error', 'stress_stiffening')
-    free = _rules_base('tensor', bloch_kx=0.0)
+    free = _rules_base(TENSOR_MESH, bloch_kx=0.0)
     free.physics[0].features = [feature for feature in free.physics[0].features if feature.type != 'fixed']
     cases['free_trivial_phase'] = (free, 'error', 'can slide')
     cases['ignored_bloch_ky'] = (_rules_base(bloch_ky=1e6), 'warning', 'bloch_ky')
@@ -429,8 +430,8 @@ def solid_bloch_band_diagram_spec():
                    MaterialSpec('hole_void', properties={'youngs_modulus': 0.0}, selection=['hole'])],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings,
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],
-        meshes=[MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=0.1e-6)],
-        study=StudySpec(type='eigenfrequency', settings={'n_resonances': _TEMPLATE_BANDS},
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6)],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _TEMPLATE_BANDS},
                         sweep=SweepSpec('k_fraction', list(_TEMPLATE_K_FRACTIONS))))
 
 

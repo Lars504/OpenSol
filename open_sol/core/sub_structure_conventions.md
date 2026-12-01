@@ -28,12 +28,12 @@ coordinate rules stay in the root file.
   `free_all_blocks()`: it keeps the reserved high water that the run memory measurement (`pool_high_water_bytes`)
   reads. Between jobs: `release_all` (gc + cuFFT plan cache, cleared only when non-empty: cupy's `clear()` of an
   empty cache is a full `gc.collect`).
-- Outside the cupy pool: the cusolver_qr workspace (`sparse_direct.check_solver_size`), every cuDSS factor (its own
-  plan estimate in `cudss_factor`; estimated as MemoryEstimate gpu_external) and MUMPS / PARDISO factors (host memory
-  outside numpy, guarded against HOST_FRACTION of `host_memory.available_bytes()`, no guard when None): numpy-based
-  checks (`owned_bytes(backend='cpu')`, the cpu MemoryLedger's tracemalloc) do not see them. `Simulation.memory_report`
-  counts a shared array for its first owner and lists CPU factorisations (`host_factor_bytes`) separately; the model
-  path reports those only in the study log.
+- Outside the cupy pool: the cusolver_qr workspace (`direct_estimates.check_solver_size`), every cuDSS factor (its own
+  plan estimate `direct_estimates.factor_device_bytes`; estimated as MemoryEstimate gpu_external) and MUMPS / PARDISO
+  factors (host memory outside numpy, guarded against HOST_FRACTION of `host_memory.available_bytes()`, no guard when
+  None): numpy-based checks (`owned_bytes(backend='cpu')`, the cpu MemoryLedger's tracemalloc) do not see them.
+  `Simulation.memory_report` counts a shared array for its first owner and lists CPU factorisations
+  (`host_factor_bytes`) separately; the model path reports those only in the study log.
 - cpu backend: `MemoryLedger(backend='cpu')` traces numpy bytes with tracemalloc (the builder `stop()`s it in a
   finally) against the same gpu_steady / gpu_build_peak estimate; there is no run-memory record on the cpu (tracing
   would slow the run). `memory_estimate.diffusion_system_estimate` books the host factors of its `direct` options (all
@@ -47,11 +47,11 @@ coordinate rules stay in the root file.
   never registers the array escapes that rule: it checks `materials.parked` itself (heat's finalize re-records n0
   from eps after em finalize parked it: `record_reference_index` skips parked eps, `reference_index` refuses them;
   cupy reports a numpy value written into a device array as 'non-scalar numpy.ndarray cannot be used for fill').
-  The rule is shared:
-  `model.definition_helpers.parkable_material_arrays` (a new parking type calls it, never a copy).
-- `release_all`'s full `gc.collect` walks every tracked object (~25 ms): a sweep (`study._run_sweep`) freezes the gc
-  after its first value (`freeze_collect_baseline` / `thaw_collect_baseline`), never undoing a freeze of its caller
-  (selftest_cache freezes for the whole selftest).
+  The rule is shared: `model.definition_helpers.parkable_material_arrays` (a new parking type calls it, never a copy).
+- `release_all`'s full `gc.collect` walks every tracked object (~25 ms): a study loop of several builds
+  (`study._collect_baseline`: sweeps, parity sectors, refinement levels, estimation) freezes the gc after its first
+  release (`freeze_collect_baseline` / `thaw_collect_baseline`), never undoing a freeze of its caller (selftest_cache
+  freezes for the whole selftest).
 
 ## Accepted host syncs (the root rule: none per step in hot loops)
 A new accepted sync joins this list.
@@ -291,16 +291,37 @@ A new accepted sync joins this list.
   max-abs checks and harmonic FDTD energies reduce axis-first, ~1.5x that curve at 1e6 values; 'fused' = an
   ElementwiseKernel / numpy expression twins; cuDSS = `sparse_direct.cudss_factorization` as the engines call it): an
   engine switching to another primitive needs its own curve. Real operators and other fills are the caller's `scale`
-  (`sparse_direct.cudss_2d_ops`), never extra curves.
-- `code_hash` covers time_profile.py and `_TIMED_SOURCES` (solvers/sparse_direct.py, cudss_factor.py): any edit there
-  forces every user to re-profile, so code that is not a benchmark lives elsewhere (the outdated-profile fallback is
-  `model.time_estimate.stored_profile`). Progress texts key `task_seconds`: renaming one drops its previous time.
+  (`direct_estimates.cudss_2d_ops`), never extra curves.
+- Host direct curves (SuperLU 'host_lu_' / 'host_solve_', PARDISO 'pardiso_': HOST_DIRECT_CURVE_PREFIXES) are measured
+  by the cpu profile only; `with_host_curves` adds them to a gpu profile from the stored cpu file when it loads
+  (load_profile, model.time_estimate.stored_profile), so `profile --backend gpu` alone leaves host direct items not
+  estimated until the cpu profile exists.
+- PARDISO curves (`_pardiso_curves`, pydiso installed): 'pardiso_analysis' / 'pardiso_refactor' /
+  'pardiso_solve' _2d, _2d_complex, _3d on the shifted Laplacians through `host_direct_factorization` (thread cap and
+  thread rule included); HostLU / HostSolve with library 'pardiso' price on them (HostLU.analysis_share: the share of
+  factorisations that analyse), SuperLU's curves when the profile has none; the cpu `library_versions` carry pydiso, so
+  installing it outdates the stored profile.
+- `code_hash` covers time_profile.py and `_TIMED_SOURCES` (solvers/sparse_direct.py, cudss_factor.py, host_direct.py): any edit there
+  forces every user to re-profile, so code that is not a benchmark lives elsewhere (the direct solvers' size, memory
+  and time rules: `solvers.direct_estimates`; DiffusionDirectSolver: `solvers.diffusion_direct`; the outdated-profile
+  fallback is `model.time_estimate.stored_profile`). Progress texts key `task_seconds`: renaming one drops its
+  previous time.
 - Shared recipes: `explicit_step_estimate` (an engine giving another kernel a numba twin widens its `numba_items`
   predicate) and `diffusion_time_estimate` (a new DiffusionSystem type passes its `held` HeldValues; a
   refresh_diagonal / refresh_capacity factorises, so the role counter counts it as an assembly).
 - `time_check` groups items by `seconds_counter`; an item without one joins 'study' = study_seconds minus every counted
   group, so a role timer must not also sit inside another group's timer (mechanics 3D eigenfrequency clears its eigen
   items' seconds counter: the PCG timer already holds them).
+
+## Step graphs (`step_graphs`; capture rules: root "Performance")
+- The CUDA graph cache of every launch-bound stepper (em_fdtd_ez / _hz `_fixed_block`, em_fdtd_3d, laminar_flow,
+  elastic_waves `_run_fixed`): a new stepper builds a `StepGraphCache`, never its own capture loop. The engine owns
+  the keys and what `kept` holds; the cache owns the eager first run per key, the capture at the second use, the
+  clear at max_entries and the failed-capture rule (warn once, `enabled` False for good: engines expose it as
+  `use_step_graphs`, `n_captured` as `n_step_graphs`). Its warning stacklevel 5 assumes one engine method between
+  the caller and `run`; a label that can change after the cache is built is reassigned (laminar_flow: at finalize,
+  the runner names solvers after create). An engine freeing an array a graph may hold drops those entries first
+  (`drop_kept(predicate on kept)`: laminar_flow `_drop_cell_arrays`); a graph replayed on a freed pointer is silent.
 
 ## Damped iteration (`damped_iteration`)
 - The one loop driver of nonlinear DiffusionSystem physics (potential electrolyte Newton, magnetic B-H Picard /
@@ -386,11 +407,12 @@ A new accepted sync joins this list.
   `fv_diffusion_3d.face_conductances` / `face_lower_shares`, which assembly, flux and dissipation all pass: a new
   consumer of face conductances passes it too. A k = 0 / sigma_dc = 0 held cell still anchors its neighbours.
 - Cut cells (2D, solver_defaults.conformal_boundaries): held edges by `core.cut_cells.locate_held_edges` right after
-  `set_fixed` of a region with a drawn outline (heat add_fixed_temperature, potential add_fixed_potential `inside=`);
-  insulated walls located by the next assembly (`_set_insulated_wall_locator`) and again whenever its conducting cells
-  change (k(T) / sigma(T): walls follow drawn material outlines only, a material switching as a whole). Their volume
-  fractions scale `cell_area`: point sources added before the first assembly keep the geometric area;
-  `dissipation_density` divides by `geometric_cell_area`, `flux_at_centres` by the full face areas.
+  `set_fixed` of a region with a drawn outline (heat add_fixed_temperature, potential add_fixed_potential `inside=`,
+  from definition_helpers `held_outline`); insulated walls located by the next assembly (`_set_insulated_wall_locator`)
+  and again whenever its conducting cells change (k(T) / sigma(T): walls follow drawn material outlines only, a
+  material switching as a whole). Their volume fractions scale `cell_area`: point sources added before the first
+  assembly keep the geometric area; `dissipation_density` divides by `geometric_cell_area`, `flux_at_centres` by the
+  full face areas.
 - Cut-cell perimeter terms (same option; definition_helpers `outline_pieces_of`): flux features call
   `add_boundary_flux(weights, value, outline=True)` with weights = owner sums of piece length (x the piece's ring
   factor) / geometric volume, kept as totals when volume fractions change. Convection: `add_surface_loss` (totals
@@ -413,3 +435,18 @@ A new accepted sync joins this list.
 - 3D (`domain.dimensions`): `system.metric` stays None (`metric_3d`); `dissipation_density` / `flux_jump_indicator`
   are 2D only (potential runs 3D only on tetrahedra). Face drives (a cell vector w whose physical flux is -c (grad u -
   w): magnetostatics_3d remanence and coils) are the `face_drive_*_3d` helpers of `fv_diffusion_3d`.
+
+## Design regions and the diffusion adjoint (`design_density`, `fv_adjoint`)
+- `design_density` (host map + run-backend writes) is shared by the EM (FDFD, EME, NLFD: eps, penalty 1) and the
+  diffusion physics (conductivity / eps_dc, SIMP penalty): a change of the map or its chain rule reaches both, and
+  `DesignMap.density_gradient`, `eta_gradient`, `fill_gradient` stay the exact transposes (self-tests
+  em_fdfd_design_chain_rule, optimization_eta_gradient, diffusion_adjoint_gradient). Bounds keep the EM names
+  eps_min / eps_max inside the map; results name them by `DesignRegion.bound_names`.
+- `fv_adjoint.coefficient_gradients` differentiates the face conductances through `face_lower_shares` (dg/dc_l = g
+  s_l / c_l): every new c-dependent operator term (a diagonal in c, a new face formula, the azimuthal diagonal, 3D
+  faces) needs its partial there, or the owner refuses the adjoint for it (`_design_refusal`, `_require_design_window`).
+  It reads the last assembly (`face_conductances`, `face_terms`, `assembled_c_*`, `held_mask()`), so it raises while
+  the operator is dirty; a Robin / Dirichlet face's partial reads the current `bcs` (update_face_value keeps them).
+- The adjoint solves on the forward `linear_solver` (A_solve is symmetric) into kept buffers: pcg CUDA graphs key on the
+  solution pointer, so a fresh vector per call would capture a new graph each time. Adjoint solves count in the solver's
+  n_solves / last_* record.

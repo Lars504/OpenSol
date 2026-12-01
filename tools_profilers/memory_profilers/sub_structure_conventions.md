@@ -4,10 +4,11 @@ Usage, output and report layout: the `vram_profile.py` docstring, `--help` and t
 structure_conventions.md.
 
 ## vram_profile.py
-- It patches open_sol's private names at import (api's selftest run hooks, `model.study.build_session` /
-  `_run_built` in every loaded open_sol module holding them, nvmath `DirectSolver` phases, `CudssFactorization`
-  methods; their attributes are read at call time): a missing method raises at import, a renamed attribute inside
-  the run. After a study / api / cudss_factor refactor, run it once.
+- It patches open_sol's private names at import (the selftest run hooks `_selftest_run` / `_registered_case` on
+  `api.selftest_runner`, whose module globals call them: patching the api facade changes nothing;
+  `model.study.build_session` / `_run_built` in every loaded open_sol module holding them, nvmath `DirectSolver`
+  phases, `CudssFactorization` methods; their attributes are read at call time): a missing method raises at import, a
+  renamed attribute inside the run. After a study / api / cudss_factor refactor, run it once.
 - Pool bytes are the hook's used bytes; open_sol's run part is reserved-based (`gpu_memory.pool_high_water_bytes`),
   so the two differ by pool fragmentation.
 - Device bytes outside the pool come from memGetInfo, which on Windows / WDDM moves in 2 MiB steps and is device-wide

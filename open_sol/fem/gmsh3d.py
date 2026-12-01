@@ -1,7 +1,8 @@
-"""Optional gmsh tetrahedral mesher: primitive solids (box, sphere, z cylinder)
-fragmented with the meshed box (window + PML shell) so interfaces conform, only the fragments inside the box kept,
-written as an OpenCASCADE .geo in normalised coordinates, `gmsh -3` run as an external process (never imported,
-linked or vendored, as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh. Host numpy."""
+"""Optional gmsh tetrahedral mesher: primitive solids (box, sphere, cylinder along any axis, polygon / arc prisms
+along any axis, tapered included), imported STEP / IGES / BREP volumes and zero-thickness planar sheets fragmented with
+the meshed box (window + PML shell) so interfaces conform, only the fragments inside the box kept, written as an
+OpenCASCADE .geo in normalised coordinates, `gmsh -3` run as an external process (never imported, linked or vendored,
+as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh. Host numpy."""
 # Clipping: every volume is fragmented at once, gmsh meshes and saves them all (Mesh.SaveAll), and open_sol keeps the
 # volume entities whose tetrahedron centroids lie mostly inside the box (_inside_fragments); the kept volume must equal
 # the box volume. Never select inside gmsh: a per-solid BooleanIntersection with a box copy and a Volume In
@@ -33,10 +34,32 @@ linked or vendored, as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back int
 # field), inverted tree) = size + slope x |distance to the region's surface| (CSG min / max of the primitives' analytic
 # distances: exact for one primitive, a bound near inner faces of a composite); SizedRegion.surface_sizes is the twin.
 # gmsh's Cylinder field is VIn where |(X - centre) . axis| < |axis|^2: its axis vector is the half length (_size_field).
+# Size points: up to SIZE_VIEW_MIN_POINTS each is a Ball field of radius 0 (size + ramp, as a sized solid); more (the
+# adaptive refinement levels: one per node of the marked elements) become ONE background view instead, since gmsh
+# evaluates a Min of N fields at every size query (O(N) per query, minutes at ~1e4 points): the size function
+# min(h_max, min_i size_i + slope_i x distance_i) (the Balls' own ramp) sampled at the Delaunay tetrahedra (scipy, QJ)
+# of the points plus a lattice of spacing h_max over the box, written into the .geo as an inline 'View' of SS
+# elements and read by a PostView field (ViewIndex 0: the only view; linear inside its tetrahedra). The .geo text
+# stays the whole input (one file, the caches key on it); meshing.size_point_function stays the numpy twin.
 # Disk cache (D4): the raw `read_msh_tetrahedra` arrays (normalised coordinates, before clipping / snapping) are kept as
 # .npz per sha256 of (format, gmsh path / size / mtime, .geo text) in OPEN_SOL_MESH_CACHE ('' = off), unset = the
 # user's cache folder (default_mesh_cache_folder, at most MESH_CACHE_MAX_BYTES); off inside the self-tests
 # (default_disk_cache_off) and the profilers (they set OPEN_SOL_MESH_CACHE '').
+# Prisms: a Ruled ThruSections between the bottom and top loops (lines, quarter Circle / Ellipse arcs; points, curves
+# and loops on new tags: newp / newc / newcl, never fixed tags that a primitive's own sub-entities may hold), exact for
+# linear tapers (mitred polygon vertices, circle / ellipse semi-axes and rounded corners shrink linearly); sized over
+# their bounding box (Box field, the twins read Solid.bounds), no edge sizes. Cylinders along x / y are the z cylinder
+# in the FRAME_AXES frame (texts and twins permute the axes; axis z writes the same .geo as before).
+# Sheets (fem.sheets3d): a Plane Surface per sheet in the BooleanFragments tool list (Surface{sheets[]}), so the
+# volumes' faces conform to it; nodes near its plane are snapped onto it (_clipped_mesh) and sheets3d.sheet_faces
+# finds its faces and refuses (RuntimeError) a sheet the faces do not cover.
+# CAD imports (CadImport): ShapeFromFile, Dilate / Translate into the normalised frame, fragmented with the rest. gmsh
+# keeps no parent map in .geo, so each imported volume also gets an untouched Duplicata CAD_COPY_SHIFT x (k + 1) box
+# sides along +x (meshed in the same run, dropped as outside the box): _split_cad_copies splits them off and
+# _cad_membership classifies each kept fragment by locating its largest tetrahedra in the shifted copy's mesh (fragments
+# conform to every CAD surface, so a fragment is wholly inside or outside a volume) -> TetrahedronMesh.cad_volumes. The
+# .geo carries each file's size and mtime in a comment, so the caches key on the file too; cad_volume_bounds (one
+# `gmsh -0` run, kept per file stat) gives the volume count and boxes in file units.
 # The model geometry export is model.tetrahedral_meshing.
 import contextlib
 import hashlib
@@ -55,8 +78,12 @@ from .gmsh_io import (GMSH_ENVIRONMENT, GMSH_TIMEOUT, PINNED_OUTPUT_OPTIONS, fin
                       node_index, read_msh_blocks)
 from .mesh3d import (OUTER_FACES_3D, PLANE_TOLERANCE, build_tetrahedron_mesh, clamp_into_window_3d, entity_majority,
                      region_tags, span_adjugate)
+from .sheets3d import SHEET_PLANE_AXES, sheet_faces
 
-SOLID_KINDS = ('box', 'sphere', 'cylinder')
+SOLID_KINDS = ('box', 'sphere', 'cylinder', 'prism')
+FRAME_AXES = {2: (0, 1, 2), 0: (1, 2, 0), 1: (0, 2, 1)}   # axis -> model axes of (first, second, along): the in-plane
+                                                          # axes of model.geometry.plane_axes, then the axis
+PRISM_ARC_SAMPLES = 16    # points per quarter arc of the prism numpy twins (contains, bounds)
 CURVATURE_ELEMENTS = 16   # elements per 2 pi of surface curvature
 GMSH_CACHE_SIZE = 4       # gmsh results kept per (executable, .geo text): a rebuild of the same mesh skips gmsh
 _TETRAHEDRON_TYPE = 4     # msh element type of the 4-node tetrahedron
@@ -72,25 +99,51 @@ MESH_CACHE_ENVIRONMENT = 'OPEN_SOL_MESH_CACHE'   # folder of the on-disk gmsh ca
 MESH_CACHE_MAX_BYTES = 2 * 1024 ** 3              # oldest cache files (by mtime) removed above this total
 _MESH_CACHE_FORMAT = 1    # bump when the cached arrays change meaning
 _MESH_CACHE_PREFIX = 'gmsh3d_'
+SIZE_VIEW_MIN_POINTS = 64   # more active size points than this: one PostView background field instead of Balls
+CAD_EXTENSIONS = ('.step', '.stp', '.iges', '.igs', '.brep', '.brp')   # CadImport files gmsh's OpenCASCADE reads
+CAD_COPY_SHIFT = 100.0    # box sides (normalised x) between the classifier copies of the CAD volumes (_cad_rows)
+CAD_SAMPLES = 24          # largest tetrahedra per gmsh fragment tested against each CAD volume (_cad_membership)
+_CIRCLE_RTOL = 1e-12      # quarter-arc radii this close: a Circle, else an Ellipse (_prism_rows)
 
 
 @dataclass(frozen=True)
 class Solid:
     """Primitive of a gmsh tetrahedral mesh: 'box' values (x0, y0, z0, x1, y1, z1), 'sphere' (cx, cy, cz, r),
-    'cylinder' (cx, cy, z0, r, height) along +z; size = element size inside, edge_size = along its edges (box: 12
-    edges, cylinder: 2 rims, sphere: none) [m] (0: the mesh h_max)."""
+    'cylinder' (c_first, c_second, start, r, length) along axis (2: (cx, cy, z0, r, height) along +z; in-plane axes
+    FRAME_AXES), 'prism' (start, end) along axis with loops = (bottom, top) closed sections at start / end in the
+    in-plane axes, each ((vertex (u, v), centre (u, v) | None), ...): segment i runs from vertex i to vertex i + 1, a
+    line or (centre given) a quarter arc (circle or ellipse: vertex - centre perpendicular to next vertex - centre),
+    bottom and top segment for segment (a ruled loft, exact for linear tapers). size = element size inside (prism: over
+    its bounding box), edge_size = along its edges (box: 12 edges, cylinder: 2 rims, sphere / prism: none) [m] (0: the
+    mesh h_max)."""
     name: str
     kind: str
     values: tuple
     size: float = 0.0
     edge_size: float = 0.0
+    axis: int = 2
+    loops: tuple = ()
 
     def __post_init__(self):
-        expected = {'box': 6, 'sphere': 4, 'cylinder': 5}.get(self.kind)
+        expected = {'box': 6, 'sphere': 4, 'cylinder': 5, 'prism': 2}.get(self.kind)
         if expected is None:
             raise ValueError(f"Solid kind must be one of {', '.join(SOLID_KINDS)}, got {self.kind!r}")
         if len(self.values) != expected:
             raise ValueError(f'Solid {self.name!r} ({self.kind}) needs {expected} values, got {len(self.values)}')
+        if self.axis not in FRAME_AXES or (self.kind in ('box', 'sphere') and self.axis != 2):
+            raise ValueError(f'Solid {self.name!r} ({self.kind}): axis must be 0, 1 or 2 (box / sphere: 2), got '
+                             f'{self.axis!r}')
+        if (self.kind == 'prism') != bool(self.loops):
+            raise ValueError(f"Solid {self.name!r}: loops belong to kind 'prism' only")
+        if self.kind == 'prism':
+            _check_loops(self.name, self.loops)
+            if not self.values[1] > self.values[0]:
+                raise ValueError(f'Solid {self.name!r}: prism end {self.values[1]!r} must exceed its start '
+                                 f'{self.values[0]!r}')
+
+    def local(self, points) -> np.ndarray:
+        """Points (..., 3) [m] in this solid's frame (first, second, along its axis)."""
+        return np.asarray(points, dtype=np.float64)[..., list(FRAME_AXES[self.axis])]
 
     def contains(self, points) -> np.ndarray:
         """Bool per point (n, 3) [m] inside the solid (closed)."""
@@ -100,19 +153,24 @@ class Solid:
             return ((points >= low) & (points <= high)).all(axis=-1)
         if self.kind == 'sphere':
             return np.linalg.norm(points - np.array(self.values[:3]), axis=-1) <= self.values[3]
-        cx, cy, z0, radius, height = self.values
-        radial = np.hypot(points[..., 0] - cx, points[..., 1] - cy)
-        return (radial <= radius) & (points[..., 2] >= z0) & (points[..., 2] <= z0 + height)
+        local = self.local(points)
+        if self.kind == 'prism':
+            return _prism_contains(self, local)
+        c_first, c_second, start, radius, length = self.values
+        radial = np.hypot(local[..., 0] - c_first, local[..., 1] - c_second)
+        return (radial <= radius) & (local[..., 2] >= start) & (local[..., 2] <= start + length)
 
     def edge_distance(self, points) -> np.ndarray:
-        """Distance [m] of points (..., 3) to the nearest edge of the solid (inf for a sphere: no edges)."""
+        """Distance [m] of points (..., 3) to the nearest edge of the solid (inf for a sphere or prism: no gmsh
+        edge sizes)."""
         points = np.asarray(points, dtype=np.float64)
-        if self.kind == 'sphere':
+        if self.kind in ('sphere', 'prism'):
             return np.full(points.shape[:-1], np.inf)
         if self.kind == 'cylinder':
-            cx, cy, z0, radius, height = self.values
-            radial = np.hypot(points[..., 0] - cx, points[..., 1] - cy) - radius
-            return np.minimum(*(np.hypot(radial, points[..., 2] - rim) for rim in (z0, z0 + height)))
+            local = self.local(points)
+            c_first, c_second, start, radius, length = self.values
+            radial = np.hypot(local[..., 0] - c_first, local[..., 1] - c_second) - radius
+            return np.minimum(*(np.hypot(radial, local[..., 2] - rim) for rim in (start, start + length)))
         low, high = np.array(self.values[:3]), np.array(self.values[3:])
         distance = np.full(points.shape[:-1], np.inf)
         for along, first, second in _BOX_EDGE_AXES:
@@ -124,24 +182,36 @@ class Solid:
         return distance
 
     def bounds(self) -> tuple:
-        """(low (3,), high (3,)) [m] bounding box of the solid."""
+        """(low (3,), high (3,)) [m] bounding box of the solid (prism: of its sampled sections)."""
         if self.kind == 'box':
             return np.array(self.values[:3], dtype=np.float64), np.array(self.values[3:], dtype=np.float64)
         if self.kind == 'sphere':
             centre, radius = np.array(self.values[:3], dtype=np.float64), self.values[3]
             return centre - radius, centre + radius
-        cx, cy, z0, radius, height = self.values
-        return np.array([cx - radius, cy - radius, z0]), np.array([cx + radius, cy + radius, z0 + height])
+        if self.kind == 'prism':
+            samples = np.concatenate([loop_samples(loop) for loop in self.loops])
+            local_low = np.array([*samples.min(axis=0), self.values[0]])
+            local_high = np.array([*samples.max(axis=0), self.values[1]])
+        else:
+            c_first, c_second, start, radius, length = self.values
+            local_low = np.array([c_first - radius, c_second - radius, start])
+            local_high = np.array([c_first + radius, c_second + radius, start + length])
+        low, high = np.empty(3), np.empty(3)
+        low[list(FRAME_AXES[self.axis])], high[list(FRAME_AXES[self.axis])] = local_low, local_high
+        return low, high
 
     def faces(self) -> list:
         """(axis, side 0 low / 1 high, coordinate [m]) per depth term, None for the curved side (box 6 planes, cylinder
-        side + 2 ends, sphere its surface); the order of _depth_texts."""
+        side + 2 ends, sphere its surface, prism the 6 planes of its bounding box); the order of _depth_texts."""
         if self.kind == 'box':
             return [(axis, side, self.values[3 * side + axis]) for axis in range(3) for side in (0, 1)]
         if self.kind == 'sphere':
             return [None]
-        z0, height = self.values[2], self.values[4]
-        return [None, (2, 0, z0), (2, 1, z0 + height)]
+        if self.kind == 'prism':
+            low, high = self.bounds()
+            return [(axis, side, float((low, high)[side][axis])) for axis in range(3) for side in (0, 1)]
+        start, length = self.values[2], self.values[4]
+        return [None, (self.axis, 0, start), (self.axis, 1, start + length)]
 
     def depth(self, points, clip=None) -> np.ndarray:
         """Depth [m] of points (..., 3) below the nearest face (negative outside); clip (low, high) leaves out the faces
@@ -157,9 +227,77 @@ class Solid:
             elif self.kind == 'sphere':
                 term = self.values[3] - np.linalg.norm(points - np.array(self.values[:3]), axis=-1)
             else:
-                term = self.values[3] - np.hypot(points[..., 0] - self.values[0], points[..., 1] - self.values[1])
+                local = self.local(points)
+                term = self.values[3] - np.hypot(local[..., 0] - self.values[0], local[..., 1] - self.values[1])
             np.minimum(depth, term, out=depth)
         return depth
+
+
+def model_point(axis, first, second, along) -> tuple:
+    """(x, y, z) of a point given in the frame of extrusion axis 0 / 1 / 2 (FRAME_AXES: in-plane first, second, then
+    along the axis)."""
+    point = [0.0, 0.0, 0.0]
+    for model_axis, value in zip(FRAME_AXES[axis], (first, second, along)):
+        point[model_axis] = float(value)
+    return tuple(point)
+
+
+def _check_loops(name, loops):
+    """ValueError unless a prism's (bottom, top) loops have >= 3 matching segments (centre on the same ones) and each
+    arc is a quarter arc (vertex offsets from the centre perpendicular, both non-zero)."""
+    if len(loops) != 2 or len(loops[0]) != len(loops[1]) or len(loops[0]) < 3:
+        raise ValueError(f'Solid {name!r}: a prism needs (bottom, top) loops of equally many (>= 3) segments')
+    for loop in loops:
+        for index, (vertex, centre) in enumerate(loop):
+            if centre is None:
+                continue
+            following = loop[(index + 1) % len(loop)][0]
+            first = np.subtract(vertex, centre, dtype=np.float64)
+            second = np.subtract(following, centre, dtype=np.float64)
+            scale = max(np.hypot(*first), np.hypot(*second))
+            if not (np.hypot(*first) > 0.0 and np.hypot(*second) > 0.0) or abs(first @ second) > 1e-9 * scale ** 2:
+                raise ValueError(f'Solid {name!r}: segment {index} is no quarter arc (its ends are not perpendicular '
+                                 'radii of its centre)')
+    if [centre is None for _, centre in loops[0]] != [centre is None for _, centre in loops[1]]:
+        raise ValueError(f'Solid {name!r}: the bottom and top loops differ in which segments are arcs')
+
+
+def loop_samples(loop) -> np.ndarray:
+    """Float64 (k, 2) open polyline of a prism loop: each line's start vertex, each quarter arc at PRISM_ARC_SAMPLES
+    points c + a cos t + b sin t (t uniform in [0, pi / 2), a / b = the radii to its ends: the eccentric angle, as the
+    OpenCASCADE arc parameter, so bottom and top samples correspond on the ruled loft)."""
+    parts = []
+    angles = np.linspace(0.0, 0.5 * np.pi, PRISM_ARC_SAMPLES + 1)[:-1, None]
+    for index, (vertex, centre) in enumerate(loop):
+        vertex = np.asarray(vertex, dtype=np.float64)
+        if centre is None:
+            parts.append(vertex[None, :])
+            continue
+        centre = np.asarray(centre, dtype=np.float64)
+        following = np.asarray(loop[(index + 1) % len(loop)][0], dtype=np.float64)
+        parts.append(centre + (vertex - centre) * np.cos(angles) + (following - centre) * np.sin(angles))
+    return np.concatenate(parts)
+
+
+def _prism_contains(solid, local) -> np.ndarray:
+    """Bool per point (local frame (..., 3)) inside a prism: within [start, end] along the axis and inside (even-odd)
+    the section interpolated linearly between the bottom and top samples at its height (the ruled loft)."""
+    start, end = solid.values
+    bottom, top = (loop_samples(loop) for loop in solid.loops)
+    fraction = (local[..., 2] - start) / (end - start)
+    inside = (fraction >= 0.0) & (fraction <= 1.0)
+    crossings = np.zeros(local.shape[:-1], dtype=bool)
+    u, v = local[..., 0], local[..., 1]
+    for index in range(len(bottom)):
+        following = (index + 1) % len(bottom)
+        start_u = bottom[index, 0] + fraction * (top[index, 0] - bottom[index, 0])
+        start_v = bottom[index, 1] + fraction * (top[index, 1] - bottom[index, 1])
+        end_u = bottom[following, 0] + fraction * (top[following, 0] - bottom[following, 0])
+        end_v = bottom[following, 1] + fraction * (top[following, 1] - bottom[following, 1])
+        straddles = (v < start_v) != (v < end_v)
+        rise = np.where(straddles, end_v - start_v, 1.0)
+        crossings ^= straddles & (u < start_u + (v - start_v) * (end_u - start_u) / rise)
+    return inside & crossings
 
 
 def _kept_faces(solid, clip) -> list:
@@ -175,14 +313,15 @@ def _kept_faces(solid, clip) -> list:
 
 
 def _outside_distance(solid, points) -> np.ndarray:
-    """Distance [m] of points (..., 3) outside a solid to it (0 inside): the Box / Ball field ramp, the cylinder's
-    exact distance (_outside_distance_text)."""
+    """Distance [m] of points (..., 3) outside a solid to it (0 inside): the Box / Ball field ramp (prism: its bounding
+    box), the cylinder's exact distance (_outside_distance_text)."""
     if solid.kind == 'sphere':
         return np.maximum(np.linalg.norm(points - np.array(solid.values[:3]), axis=-1) - solid.values[3], 0.0)
     if solid.kind == 'cylinder':
-        cx, cy, z0, radius, height = solid.values
-        radial = np.maximum(np.hypot(points[..., 0] - cx, points[..., 1] - cy) - radius, 0.0)
-        return np.hypot(radial, np.maximum(np.maximum(z0 - points[..., 2], points[..., 2] - (z0 + height)), 0.0))
+        local = solid.local(points)
+        c_first, c_second, start, radius, length = solid.values
+        radial = np.maximum(np.hypot(local[..., 0] - c_first, local[..., 1] - c_second) - radius, 0.0)
+        return np.hypot(radial, np.maximum(np.maximum(start - local[..., 2], local[..., 2] - (start + length)), 0.0))
     low, high = solid.bounds()
     return np.linalg.norm(np.maximum(np.maximum(low - points, points - high), 0.0), axis=-1)
 
@@ -302,10 +441,35 @@ class SizedFace:
         return np.minimum(self.size + (float(growth) - 1.0) * beyond, h_max)
 
 
+@dataclass(frozen=True)
+class CadImport:
+    """A STEP / IGES / BREP file merged into a gmsh tetrahedral mesh (OpenCASCADE ShapeFromFile): absolute path, scale
+    [m per file unit] and translation (3,) [m]: model point = scale x file point + translation (file units as gmsh's
+    reader returns them: STEP / IGES in millimetres unless the file or a gmsh option says otherwise, BREP as stored).
+    Every volume of the file (cad_volume_bounds order) becomes fragments of its own (TetrahedronMesh.cad_volumes)."""
+    path: str
+    scale: float = 1e-3
+    translation: tuple = (0.0, 0.0, 0.0)
+
+    def __post_init__(self):
+        if os.path.splitext(self.path)[1].lower() not in CAD_EXTENSIONS:
+            raise ValueError(f"CadImport: {self.path!r} is no {' / '.join(CAD_EXTENSIONS)} file")
+        if not (np.isfinite(self.scale) and self.scale > 0.0) or len(self.translation) != 3:
+            raise ValueError(f'CadImport {self.path!r}: scale must be finite and > 0 and translation 3 values, got '
+                             f'{self.scale!r}, {self.translation!r}')
+
+    def model_bounds(self, executable=None, timeout=GMSH_TIMEOUT) -> np.ndarray:
+        """(n, 6) float64 bounding boxes (x0, y0, z0, x1, y1, z1) [m] of the file's volumes in model coordinates
+        (cad_volume_bounds scaled and moved)."""
+        file_bounds = cad_volume_bounds(self.path, executable, timeout)
+        shift = np.tile(np.asarray(self.translation, dtype=np.float64), 2)
+        return file_bounds * float(self.scale) + shift
+
+
 def mesh_solids_with_gmsh(window, solids, h_max, pml_widths=None, h_min=None, transition=None, executable=None,
                           timeout=GMSH_TIMEOUT, growth=None, curvature_factor=None, region_of=None, region_names=None,
                           periodic_axes=(), sized_faces=(), size_points=None, sized_regions=(), disk_cache=None,
-                          timings=None, sized_surfaces=()):
+                          timings=None, sized_surfaces=(), sheets=(), cad_imports=()):
     """TetrahedronMesh of the window (x0, y0, z0, x1, y1, z1) [m] plus a PML shell of pml_widths {face: width [m]}
     with the solids conforming inside; h_max / h_min [m] (h_min default h_max / 100); size ramp outside a sized solid
     over (h_max - size) / (growth - 1) with a growth, else transition (default 2 h_max); region_of(points (m, 3)) ->
@@ -314,7 +478,11 @@ def mesh_solids_with_gmsh(window, solids, h_max, pml_widths=None, h_min=None, tr
     growing like a sized solid) and sized_regions (SizedRegion: composites) refine near planes / points / inside
     composites, sized_surfaces (SizedRegion) near a region's surface only; disk_cache = cache folder ('' off, None:
     mesh_cache_folder's default); timings (a dict) gets the seconds of 'gmsh' ('source' gmsh / disk / memory), 'region_tags',
-    'mesh_tables'. RuntimeError when gmsh is missing or fails, ValueError for a shell on a periodic axis."""
+    'mesh_tables'; sheets (fem.sheets3d.Sheet) are embedded zero-thickness planes (TetrahedronMesh.sheets: their faces,
+    checked against the polygon area), cad_imports (CadImport) STEP / IGES / BREP volumes fragmented like the solids
+    (TetrahedronMesh.cad_volumes: per element and imported volume, majority per gmsh fragment; region_of decides the
+    region tags as before). RuntimeError when gmsh is missing or fails (a sheet the faces do not cover included),
+    ValueError for a shell on a periodic axis."""
     executable = executable or find_gmsh()
     if executable is None:
         raise RuntimeError(f'mesher gmsh: executable not found (set {GMSH_ENVIRONMENT} or put gmsh on PATH)')
@@ -329,10 +497,12 @@ def mesh_solids_with_gmsh(window, solids, h_max, pml_widths=None, h_min=None, tr
     transition = 2.0 * float(h_max) if transition is None else float(transition)
     curvature_elements = (CURVATURE_ELEMENTS if curvature_factor is None
                           else max(int(np.ceil(2.0 * np.pi / float(curvature_factor))), 1))
+    n_cad = sum(len(cad_volume_bounds(cad.path, executable, timeout)) for cad in cad_imports)
     geo = geo_text(bounds, window, solids, float(h_max), h_min, transition, growth, curvature_elements, periodic_axes,
-                   sized_faces, size_points, sized_regions, sized_surfaces)
+                   sized_faces, size_points, sized_regions, sized_surfaces, sheets, cad_imports)
     started = time.perf_counter()
-    points, tets, entities = _cached_gmsh_mesh(executable, geo, bounds, window, timeout, disk_cache, timings)
+    points, tets, entities, cad_volumes = _cached_gmsh_mesh(executable, geo, bounds, window, timeout, disk_cache,
+                                                            timings, n_cad, sheets)
     meshed = time.perf_counter()
     if region_of is None:
         region_names = tuple(solid.name for solid in solids)
@@ -345,9 +515,139 @@ def mesh_solids_with_gmsh(window, solids, h_max, pml_widths=None, h_min=None, tr
     tagged = time.perf_counter()
     built = build_tetrahedron_mesh(points, tets, window=window, region=region, region_names=tuple(region_names or ()),
                                    entities=entities)
+    found = None
+    if sheets:
+        try:
+            found = sheet_faces(built, sheets)
+        except ValueError as exc:
+            raise RuntimeError(f'mesher gmsh -3: {exc}') from None
+    built = replace(built, sheets=found, cad_volumes=cad_volumes)
     if timings is not None:
         timings.update(gmsh=meshed - started, region_tags=tagged - meshed, mesh_tables=time.perf_counter() - tagged)
     return built
+
+
+def cad_volume_bounds(path, executable=None, timeout=GMSH_TIMEOUT) -> np.ndarray:
+    """(n, 6) float64 bounding boxes (x0, y0, z0, x1, y1, z1) of the volumes of a STEP / IGES / BREP file in its own
+    units, in gmsh's ShapeFromFile order (OpenCASCADE boxes: up to its tolerance looser than the shape); kept per (gmsh
+    path, file path, size, mtime). RuntimeError when gmsh is missing or fails, the file holds no volume or shapes other
+    than volumes; OSError when the file cannot be read."""
+    executable = executable or find_gmsh()
+    if executable is None:
+        raise RuntimeError(f'mesher gmsh: executable not found (set {GMSH_ENVIRONMENT} or put gmsh on PATH)')
+    path = os.path.abspath(path)
+    status = os.stat(path)
+    key = (os.path.abspath(executable), path, status.st_size, status.st_mtime_ns)
+    with _GMSH_CACHE_LOCK:
+        cached = _CAD_BOUNDS.get(key)
+    if cached is not None:
+        return cached.copy()
+    geo = '\n'.join(['// open_sol CAD volume bounds (fem/gmsh3d.py)', 'SetFactory("OpenCASCADE");',
+                     'Geometry.OCCScaling = 1;', f'cad() = ShapeFromFile("{_geo_path(path)}");',
+                     'volumes() = Volume{:};',
+                     'Printf("volumes %g %g", #cad(), #volumes()) > "bounds.txt";',
+                     'If (#cad() == #volumes())', '  For i In {0 : #cad() - 1}',
+                     '    box() = BoundingBox Volume{cad(i)};',
+                     '    Printf("volume %.17g %.17g %.17g %.17g %.17g %.17g", box(0), box(1), box(2), box(3), box(4), '
+                     'box(5)) >> "bounds.txt";', '  EndFor', 'EndIf']) + '\n'
+    with tempfile.TemporaryDirectory(prefix='open_sol_gmsh_cad_') as folder:
+        with open(os.path.join(folder, 'bounds.geo'), 'w', encoding='ascii') as handle:
+            handle.write(geo)
+        completed = subprocess.run([executable, 'bounds.geo', '-0', '-v', '2'], cwd=folder, capture_output=True,
+                                   text=True, timeout=timeout)
+        output = os.path.join(folder, 'bounds.txt')
+        lines = []
+        if os.path.isfile(output):
+            with open(output, encoding='ascii', errors='replace') as handle:
+                lines = [line.split() for line in handle.read().splitlines() if line.strip()]
+    said = f'{completed.stdout}\n{completed.stderr}'.splitlines()
+    failed = (completed.returncode != 0 or not lines or lines[0][0] != 'volumes'
+              or any(line.lstrip().startswith('Error') for line in said))
+    if failed:
+        raise RuntimeError(f'gmsh could not import {path}: exit code {completed.returncode}; gmsh says: '
+                           f'{gmsh_errors(completed)}')
+    n_shapes, n_volumes = (int(float(value)) for value in lines[0][1:3])
+    if n_volumes == 0 or n_shapes != n_volumes:
+        raise RuntimeError(f'{path}: gmsh imports {n_shapes} shapes of which {n_volumes} are volumes; a CAD import '
+                           'needs solids only (export the parts as solids, not surfaces or wires)')
+    bounds = np.array([[float(value) for value in line[1:7]] for line in lines[1:] if line[0] == 'volume'],
+                      dtype=np.float64).reshape(-1, 6)
+    if len(bounds) != n_volumes or not np.isfinite(bounds).all():
+        raise RuntimeError(f'{path}: gmsh reported {len(bounds)} volume bounds for {n_volumes} volumes')
+    bounds.setflags(write=False)
+    with _GMSH_CACHE_LOCK:
+        _CAD_BOUNDS[key] = bounds
+    return bounds.copy()
+
+
+def _geo_path(path) -> str:
+    """Absolute path as a .geo string body (forward slashes); ValueError for a quote or a non-ASCII character (the .geo
+    is written in ASCII)."""
+    text = os.path.abspath(path).replace('\\', '/')
+    if '"' in text or not text.isascii():
+        raise ValueError(f'gmsh .geo paths must be ASCII without double quotes, got {text!r}')
+    return text
+
+
+def _split_cad_copies(unit_nodes, tets, entities, n_cad) -> tuple:
+    """([tets of the far copy of CAD volume k] per k, tets, entities of the rest) of raw gmsh arrays (normalised
+    coordinates): the copies are the volume entities whose mean centroid x lies beyond CAD_COPY_SHIFT / 2, copy k
+    around (k + 1) CAD_COPY_SHIFT (_cad_rows); RuntimeError when a copy is missing or extra, or reaches
+    CAD_COPY_SHIFT / 2 beyond its place (a CAD shape spanning that many box sides)."""
+    if not n_cad:
+        return [], tets, entities
+    _, entity_index, sizes = np.unique(entities, return_inverse=True, return_counts=True)
+    entity_index = entity_index.reshape(-1)
+    mean_x = np.bincount(entity_index, weights=unit_nodes[tets, 0].mean(axis=1), minlength=len(sizes)) / sizes
+    copy_of_entity = np.where(mean_x > 0.5 * CAD_COPY_SHIFT, np.rint(mean_x / CAD_COPY_SHIFT).astype(np.int64) - 1,
+                              -1)
+    found = np.unique(copy_of_entity[copy_of_entity >= 0])
+    if not np.array_equal(found, np.arange(n_cad)):
+        raise RuntimeError(f'mesher gmsh -3: expected the far copies of {n_cad} CAD volumes, found copies '
+                           f'{found.tolist()} (a CAD shape spans more than {0.5 * CAD_COPY_SHIFT:g} box sides, or '
+                           'gmsh imported another volume count than its bounds query)')
+    copy_of_tet = copy_of_entity[entity_index]
+    copies = []
+    for copy in range(n_cad):
+        copy_tets = tets[copy_of_tet == copy]
+        offsets = unit_nodes[np.unique(copy_tets)] - np.array([(copy + 1) * CAD_COPY_SHIFT, 0.0, 0.0])
+        if np.abs(offsets).max() >= 0.5 * CAD_COPY_SHIFT:
+            raise RuntimeError(f'mesher gmsh -3: CAD volume {copy} reaches {np.abs(offsets).max():.4g} box sides from '
+                               f'the box; CAD shapes must stay within {0.5 * CAD_COPY_SHIFT:g} box sides of it')
+        copies.append(copy_tets)
+    main = copy_of_tet < 0
+    return copies, tets[main], entities[main]
+
+
+def _cad_membership(unit_nodes, tets, entities, copies) -> np.ndarray:
+    """Bool (n_tets, n_copies): tetrahedron inside CAD volume k, decided per gmsh fragment (fragments conform to every
+    CAD surface, so each lies wholly inside or outside a volume) by the share > 1/2 of its CAD_SAMPLES largest
+    tetrahedra whose centroids, moved by the copy's shift, lie in the copy's own mesh (PointLocator3D; the faceting of
+    the two meshes differs only at curved walls)."""
+    from .sampling3d import PointLocator3D
+    _, entity_index, sizes = np.unique(entities, return_inverse=True, return_counts=True)
+    entity_index = entity_index.reshape(-1)
+    corners = unit_nodes[tets]
+    volumes = np.abs(span_adjugate(corners[:, 1:] - corners[:, :1])[0])
+    order = np.lexsort((-volumes, entity_index))                    # by fragment, the largest first
+    rank = np.arange(len(order)) - np.repeat(np.cumsum(sizes) - sizes, sizes)
+    samples = order[rank < CAD_SAMPLES]
+    sample_entities = entity_index[samples]
+    centroids = corners[samples].mean(axis=1)
+    counts = np.bincount(sample_entities, minlength=len(sizes))
+    member = np.zeros((len(sizes), len(copies)), dtype=bool)
+    for copy, copy_tets in enumerate(copies):
+        used, local_tets = np.unique(copy_tets, return_inverse=True)
+        copy_points = unit_nodes[used] - np.array([(copy + 1) * CAD_COPY_SHIFT, 0.0, 0.0])
+        low, high = copy_points.min(axis=0), copy_points.max(axis=0)
+        candidates = np.flatnonzero(((centroids >= low) & (centroids <= high)).all(axis=1))
+        if candidates.size == 0:
+            continue
+        copy_mesh = build_tetrahedron_mesh(copy_points, local_tets.reshape(-1, 4))
+        elements, _ = PointLocator3D(copy_mesh).locate(centroids[candidates])
+        inside = np.bincount(sample_entities[candidates[elements >= 0]], minlength=len(sizes))
+        member[:, copy] = inside > 0.5 * counts
+    return member[entity_index]
 
 
 def mesh_cache_folder(disk_cache=None):
@@ -398,10 +698,12 @@ def gmsh_run_count() -> int:
     return _GMSH_RUNS[0]
 
 
-def _cached_gmsh_mesh(executable, geo, bounds, window, timeout, disk_cache=None, timings=None) -> tuple:
-    """Copies of (points [m], tets, entities) of `gmsh -3` on the .geo text, clipped to the box and snapped to its
-    planes; the last GMSH_CACHE_SIZE results kept per (executable, .geo text, box) in memory, the raw gmsh arrays on
-    disk when a cache folder is set (mesh_cache_folder); timings['source'] says which."""
+def _cached_gmsh_mesh(executable, geo, bounds, window, timeout, disk_cache=None, timings=None, n_cad=0,
+                      sheets=()) -> tuple:
+    """Copies of (points [m], tets, entities, cad_volumes (None without CAD volumes)) of `gmsh -3` on the .geo text,
+    clipped to the box and snapped to its and the sheets' planes (n_cad far CAD copies split off and classified:
+    _kept_mesh); the last GMSH_CACHE_SIZE results kept per (executable, .geo text, box) in memory, the raw gmsh arrays
+    on disk when a cache folder is set (mesh_cache_folder); timings['source'] says which."""
     # the .geo is normalised: a uniformly scaled box gives the same text, so the clipped metres also key on the box
     key = (os.path.abspath(executable), geo, tuple(bounds), tuple(window))
     with _GMSH_CACHE_LOCK:
@@ -419,14 +721,14 @@ def _cached_gmsh_mesh(executable, geo, bounds, window, timeout, disk_cache=None,
             source = 'gmsh'
             if path is not None:
                 _write_disk_mesh(path, *raw)
-        cached = _clipped_mesh(*raw, bounds, window, completed)
+        cached = _clipped_mesh(*raw, bounds, window, completed, n_cad, sheets)
         with _GMSH_CACHE_LOCK:
             _GMSH_CACHE[key] = cached
             while len(_GMSH_CACHE) > GMSH_CACHE_SIZE:
                 _GMSH_CACHE.popitem(last=False)
     if timings is not None:
         timings['source'] = source
-    return tuple(array.copy() for array in cached)
+    return tuple(None if array is None else array.copy() for array in cached)
 
 
 def _disk_cache_path(folder, executable, geo):
@@ -531,12 +833,13 @@ def _run_gmsh(executable, geo, timeout) -> tuple:
     return unit_nodes, tets, entities, completed
 
 
-def _clipped_mesh(unit_nodes, tets, entities, bounds, window, completed=None) -> tuple:
-    """(points [m], tets, entities) of raw gmsh arrays: the fragments inside the box kept, nodes within the snap slack
-    of a box or window plane moved onto it; completed = the gmsh process (None: read from the disk cache)."""
+def _clipped_mesh(unit_nodes, tets, entities, bounds, window, completed=None, n_cad=0, sheets=()) -> tuple:
+    """(points [m], tets, entities, cad_volumes) of raw gmsh arrays: the fragments inside the box kept (_kept_mesh),
+    nodes within the snap slack of a box or window plane, or of a sheet's plane inside its polygon's box, moved onto
+    it; completed = the gmsh process (None: read from the disk cache)."""
     origin, scale = _frame(bounds)
     try:
-        points, tets, entities = _kept_mesh(unit_nodes, tets, entities, bounds, origin, scale)
+        points, tets, entities, cad_volumes = _kept_mesh(unit_nodes, tets, entities, bounds, origin, scale, n_cad)
     except RuntimeError as exc:   # say what gmsh wrote: its coordinates, volumes and messages
         said = 'nothing (read from the disk cache)' if completed is None else gmsh_errors(completed)
         raise RuntimeError(f'{exc}; {_layout_text(unit_nodes, tets, entities)}; gmsh says: {said}') from None
@@ -544,19 +847,31 @@ def _clipped_mesh(unit_nodes, tets, entities, bounds, window, completed=None) ->
     for axis in range(3):
         for value in (bounds[axis], bounds[3 + axis], window[axis], window[3 + axis]):
             points[np.abs(points[:, axis] - value) <= slack, axis] = value
-    return points, tets, entities
+    for sheet in sheets:
+        first, second = SHEET_PLANE_AXES[sheet.axis]
+        low, high = sheet.vertices.min(axis=0) - slack, sheet.vertices.max(axis=0) + slack
+        near = ((np.abs(points[:, sheet.axis] - sheet.coordinate) <= slack) & (points[:, first] >= low[0])
+                & (points[:, first] <= high[0]) & (points[:, second] >= low[1]) & (points[:, second] <= high[1]))
+        points[near, sheet.axis] = sheet.coordinate
+    return points, tets, entities, cad_volumes
 
 
 _GMSH_CACHE = OrderedDict()
 _GMSH_CACHE_LOCK = threading.Lock()   # the build worker and the GUI mesh preview may mesh at the same time
 _GMSH_RUNS = [0]                      # gmsh_run_count
 _DEFAULT_CACHE_OFF = [0]              # open default_disk_cache_off contexts (self-tests)
+_CAD_BOUNDS = {}                      # cad_volume_bounds per (gmsh, file path, size, mtime)
 
 
-def _kept_mesh(unit_nodes, tets, entities, bounds, origin, scale) -> tuple:
-    """(points [m], tets, entities) of the fragments inside the box, unused nodes dropped; RuntimeError when the kept
-    mesh reaches beyond the box or does not fill its volume."""
-    tets, entities = _inside_fragments(unit_nodes * scale + origin, tets, entities, bounds, scale)
+def _kept_mesh(unit_nodes, tets, entities, bounds, origin, scale, n_cad=0) -> tuple:
+    """(points [m], tets, entities, cad_volumes) of the fragments inside the box, unused nodes dropped, after the
+    far copies of n_cad CAD volumes are split off (_split_cad_copies) and the kept tetrahedra classified against them
+    (_cad_membership; cad_volumes None without CAD volumes); RuntimeError when the kept mesh reaches beyond the box or
+    does not fill its volume."""
+    copies, tets, entities = _split_cad_copies(unit_nodes, tets, entities, n_cad)
+    keep = _inside_fragments(unit_nodes * scale + origin, tets, entities, bounds, scale)
+    tets, entities = tets[keep], entities[keep]
+    cad_volumes = _cad_membership(unit_nodes, tets, entities, copies) if n_cad else None
     used, tets = np.unique(tets, return_inverse=True)
     tets = tets.reshape(-1, 4)
     points = unit_nodes[used] * scale + origin
@@ -569,7 +884,7 @@ def _kept_mesh(unit_nodes, tets, entities, bounds, origin, scale) -> tuple:
     if abs(volume - box_volume) > _VOLUME_RTOL * box_volume:
         raise RuntimeError(f'mesher gmsh -3: the kept tetrahedra fill {volume / box_volume:.8g} of the box volume '
                            '(fragments overlap or are missing)')
-    return points, tets, entities
+    return points, tets, entities, cad_volumes
 
 
 def _layout_text(unit_nodes, tets, entities) -> str:
@@ -587,8 +902,8 @@ def _layout_text(unit_nodes, tets, entities) -> str:
     return f'gmsh nodes (normalised) {extent(unit_nodes)}; ' + '; '.join(parts)
 
 
-def _inside_fragments(points, tets, entities, bounds, scale) -> tuple:
-    """(tets, entities) of the volume entities whose tetrahedron centroids lie mostly inside bounds; the solids'
+def _inside_fragments(points, tets, entities, bounds, scale) -> np.ndarray:
+    """Bool per tetrahedron of the volume entities whose tetrahedron centroids lie mostly inside bounds; the solids'
     fragments outside the box are dropped."""
     slack = _EXTENT_SLACK * scale
     centroids = points[tets].mean(axis=1)
@@ -596,8 +911,7 @@ def _inside_fragments(points, tets, entities, bounds, scale) -> tuple:
     kept = [entity for entity in np.unique(entities) if inside[entities == entity].mean() > 0.5]
     if not kept:
         raise RuntimeError(f'mesher gmsh -3: no meshed volume lies inside the box {bounds}')
-    keep = np.isin(entities, kept)
-    return tets[keep], entities[keep]
+    return np.isin(entities, kept)
 
 
 def _frame(bounds) -> tuple:
@@ -617,10 +931,11 @@ def _box_command(tag, low, high):
 
 def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
              curvature_elements=CURVATURE_ELEMENTS, periodic_axes=(), sized_faces=(), size_points=None,
-             sized_regions=(), sized_surfaces=()) -> str:
+             sized_regions=(), sized_surfaces=(), sheets=(), cad_imports=()) -> str:
     """OpenCASCADE .geo (module header) in coordinates normalised to the longest side of bounds; sized faces as a Max
     of two MathEval fields, size points ((n, 4) [x, y, z, h] [m]) as Ball fields of radius 0, sized regions as Min /
-    Max trees (_region_fields), sized surfaces as Max(ramped tree, inverted tree)."""
+    Max trees (_region_fields), sized surfaces as Max(ramped tree, inverted tree); sheets (fem.sheets3d.Sheet) as plane
+    surfaces and cad_imports (CadImport) as ShapeFromFile volumes plus their far copies, all fragmented with the box."""
     origin, scale = _frame(bounds)
 
     def unit(point):
@@ -647,10 +962,13 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
         elif solid.kind == 'sphere':
             centre = unit(solid.values[:3])
             rows.append(f'Sphere({tag}) = {{{_numbers(*centre, solid.values[3] / scale)}}};')
+        elif solid.kind == 'cylinder':
+            c_first, c_second, start, radius, length = solid.values
+            base = unit(model_point(solid.axis, c_first, c_second, start))
+            direction = np.array(model_point(solid.axis, 0.0, 0.0, length / scale))
+            rows.append(f'Cylinder({tag}) = {{{_numbers(*base, *direction, radius / scale)}}};')
         else:
-            cx, cy, z0, radius, height = solid.values
-            base = unit((cx, cy, z0))
-            rows.append(f'Cylinder({tag}) = {{{_numbers(*base, 0.0, 0.0, height / scale, radius / scale)}}};')
+            rows += _prism_rows(tag, solid, unit)
         rows.append(f'tools[] += {{{tag}}};')
         if 0.0 < solid.size < h_max:
             ramp = transition if growth is None else (h_max - solid.size) / (float(growth) - 1.0)
@@ -660,6 +978,14 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
             for distance in _edge_distance_texts(solid, unit, scale):
                 fields.append(_math_eval_rows(len(fields) + 1, f'{geo_number(solid.edge_size / scale)} + '
                                                                f'{geo_number(slope)} * {distance}'))
+    if sheets:
+        rows.append('sheets[] = {};')
+    for index, sheet in enumerate(sheets):
+        rows += _sheet_rows(index, sheet, unit)
+    if cad_imports:
+        rows += ['Geometry.OCCScaling = 1;', 'cad_copies = 0;']
+    for index, cad in enumerate(cad_imports):
+        rows += _cad_rows(index, cad, origin, scale)
     helpers = set()   # read by a Max field, never in the Min list; no MathEval reads another field (F<n>: gmsh hangs)
     for face in sized_faces:   # SizedFace.sizes is the numpy twin (meshing's estimate)
         if 0.0 < face.size < h_max:
@@ -670,16 +996,23 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
             fields.append([f'Field[{size_number + 2}] = Max;',
                            f'Field[{size_number + 2}].FieldsList = {{{size_number}, {size_number + 1}}};'])
             helpers.update((size_number, size_number + 1))
-    for x, y, z, size in np.asarray(size_points if size_points is not None else (), dtype=np.float64).reshape(-1, 4):
-        if 0.0 < size < h_max:   # h + (growth - 1) x distance up to h_max: Ball of radius 0 ramping over Thickness
-            ramp = transition if growth is None else (h_max - size) / (float(growth) - 1.0)
-            centre = unit((x, y, z))
-            number = len(fields) + 1
-            fields.append([f'Field[{number}] = Ball;', f'Field[{number}].Radius = 0;',
-                           f'Field[{number}].Thickness = {_numbers(ramp / scale)};',
-                           *(f'Field[{number}].{axis}Center = {_numbers(centre[k])};' for k, axis in enumerate('XYZ')),
-                           f'Field[{number}].VIn = {_numbers(size / scale)};',
-                           f'Field[{number}].VOut = {_numbers(h_max / scale)};'])
+    active_points = np.asarray(size_points if size_points is not None else (), dtype=np.float64).reshape(-1, 4)
+    active_points = active_points[(active_points[:, 3] > 0.0) & (active_points[:, 3] < h_max)]
+    if len(active_points) > SIZE_VIEW_MIN_POINTS:   # module header "Size points": one view, not N Balls
+        rows += _size_view_rows(active_points, bounds, unit, scale, h_max, growth, transition)
+        number = len(fields) + 1
+        fields.append([f'Field[{number}] = PostView;', f'Field[{number}].ViewIndex = 0;'])
+        active_points = active_points[:0]
+    for x, y, z, size in active_points:
+        # h + (growth - 1) x distance up to h_max: Ball of radius 0 ramping over Thickness
+        ramp = transition if growth is None else (h_max - size) / (float(growth) - 1.0)
+        centre = unit((x, y, z))
+        number = len(fields) + 1
+        fields.append([f'Field[{number}] = Ball;', f'Field[{number}].Radius = 0;',
+                       f'Field[{number}].Thickness = {_numbers(ramp / scale)};',
+                       *(f'Field[{number}].{axis}Center = {_numbers(centre[k])};' for k, axis in enumerate('XYZ')),
+                       f'Field[{number}].VIn = {_numbers(size / scale)};',
+                       f'Field[{number}].VOut = {_numbers(h_max / scale)};'])
     for sized_region in sized_regions:   # the root goes into the Min list, its inner fields are helpers
         if 0.0 < sized_region.size < h_max:
             slope = (h_max - sized_region.size) / transition if growth is None else float(growth) - 1.0
@@ -693,9 +1026,12 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
             inside = _region_fields(sized_surface, True, None, fields, helpers, unit, scale, h_max, slope, None,
                                     ramped=True)
             _combined_field([outside, inside], 'Max', fields, helpers)
-    if has_shell or solids:
-        # every fragment is meshed and saved; the solids' parts outside the box are dropped after reading
-        rows.append('BooleanFragments{ Volume{1}; Delete; }{ Volume{tools[]}; Delete; }')
+    if has_shell or solids or cad_imports or sheets:
+        # every fragment is meshed and saved; the solids' parts outside the box are dropped after reading; a sheet
+        # surface fragmented with the volumes becomes interior faces they conform to
+        tools = ('Volume{tools[]}; ' if has_shell or solids or cad_imports else '') + ('Surface{sheets[]}; ' if sheets
+                                                                                     else '')
+        rows.append(f'BooleanFragments{{ Volume{{1}}; Delete; }}{{ {tools}Delete; }}')
     for field_rows in fields:
         rows += field_rows
     if fields:
@@ -706,6 +1042,47 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
     for axis in periodic_axes:
         rows += _periodic_rows('xyz'.index(axis), outer_low, outer_high)
     return '\n'.join(rows) + '\n'
+
+
+def point_size_function(size_points, h_max, growth, transition):
+    """Element size [m] at points (..., 3) of size points (n, 4) [x, y, z, h] as the Ball fields give it: min(h_max,
+    min_i h_i + slope_i d_i), slope (growth - 1), else (h_max - h_i) / transition (one KD-tree per distinct size)."""
+    from scipy.spatial import cKDTree
+    size_points = np.asarray(size_points, dtype=np.float64).reshape(-1, 4)
+    groups = []
+    for size in np.unique(size_points[:, 3]):
+        slope = (float(growth) - 1.0) if growth is not None else (h_max - size) / transition
+        groups.append((float(size), slope, cKDTree(size_points[size_points[:, 3] == size, :3])))
+
+    def sizes(points):
+        points = np.asarray(points, dtype=np.float64)
+        flat = points.reshape(-1, 3)
+        result = np.full(len(flat), float(h_max))
+        for size, slope, tree in groups:
+            distance, _ = tree.query(flat)
+            np.minimum(result, size + slope * distance, out=result)
+        return result.reshape(points.shape[:-1])
+    return sizes
+
+
+def _size_view_rows(size_points, bounds, unit, scale, h_max, growth, transition) -> list:
+    """.geo rows of the inline background view of many size points (module header "Size points"): SS tetrahedra of
+    the Delaunay of the points and an h_max lattice over bounds, nodal values of point_size_function (normalised
+    coordinates and sizes)."""
+    from scipy.spatial import Delaunay
+    low, high = np.asarray(bounds[:3], dtype=np.float64), np.asarray(bounds[3:], dtype=np.float64)
+    axes = [np.linspace(low[k], high[k], max(int(np.ceil((high[k] - low[k]) / h_max)), 1) + 1) for k in range(3)]
+    lattice = np.stack(np.meshgrid(*axes, indexing='ij'), axis=-1).reshape(-1, 3)
+    nodes = np.concatenate([lattice, np.clip(size_points[:, :3], low, high)])
+    values = point_size_function(size_points, h_max, growth, transition)(nodes) / scale
+    tets = Delaunay(nodes, qhull_options='QJ').simplices
+    unit_nodes = unit(nodes)
+    rows = ['View "open_sol_sizes" {']
+    for tet in tets:
+        coordinates = _numbers(*unit_nodes[tet].ravel())
+        rows.append(f'SS({coordinates}){{{_numbers(*values[tet])}}};')
+    rows.append('};')
+    return rows
 
 
 def _periodic_rows(axis, low, high) -> list:
@@ -737,6 +1114,79 @@ def _periodic_rows(axis, low, high) -> list:
             'EndFor']
 
 
+def _point_row(name, point) -> str:
+    """.geo row creating Point `name` (a new tag) at a normalised point."""
+    return f'{name} = newp; Point({name}) = {{{_numbers(*point)}}};'
+
+
+def _prism_rows(tag, solid, unit) -> list:
+    """.geo rows of a prism Solid as volume `tag`: per loop its points, lines and quarter arcs (Circle when both radii
+    agree, else Ellipse with the end on the longer radius as major-axis point: OpenCASCADE refuses a major radius below
+    the minor one) and curve loop, then a Ruled ThruSections of the bottom and top loops (a linear taper exactly)."""
+    rows, wires = [f'// prism {solid.name}'], []
+    for level, (loop, along) in enumerate(zip(solid.loops, solid.values)):
+        prefix = f'{tag}_{level}'
+        count = len(loop)
+        for index, (vertex, centre) in enumerate(loop):
+            rows.append(_point_row(f'p{prefix}_{index}', unit(model_point(solid.axis, *vertex, along))))
+            if centre is not None:
+                rows.append(_point_row(f'q{prefix}_{index}', unit(model_point(solid.axis, *centre, along))))
+        curves = []
+        for index, (vertex, centre) in enumerate(loop):
+            start, end, curve = f'p{prefix}_{index}', f'p{prefix}_{(index + 1) % count}', f'c{prefix}_{index}'
+            if centre is None:
+                rows.append(f'{curve} = newc; Line({curve}) = {{{start}, {end}}};')
+            else:
+                first = float(np.hypot(vertex[0] - centre[0], vertex[1] - centre[1]))
+                following = loop[(index + 1) % count][0]
+                second = float(np.hypot(following[0] - centre[0], following[1] - centre[1]))
+                if abs(first - second) <= _CIRCLE_RTOL * max(first, second):
+                    rows.append(f'{curve} = newc; Circle({curve}) = {{{start}, q{prefix}_{index}, {end}}};')
+                else:
+                    major = start if first > second else end
+                    rows.append(f'{curve} = newc; Ellipse({curve}) = {{{start}, q{prefix}_{index}, {major}, {end}}};')
+            curves.append(curve)
+        rows.append(f"w{prefix} = newcl; Curve Loop(w{prefix}) = {{{', '.join(curves)}}};")
+        wires.append(f'w{prefix}')
+    rows.append(f"Ruled ThruSections({tag}) = {{{', '.join(wires)}}};")
+    return rows
+
+
+def _sheet_rows(index, sheet, unit) -> list:
+    """.geo rows of a fem.sheets3d.Sheet: its polygon as points, lines, a curve loop and a Plane Surface added to
+    sheets[] (fragmented with the volumes: their faces conform to it)."""
+    points = sheet.points_3d()
+    names = [f's{index}_p{k}' for k in range(len(points))]
+    curves = [f's{index}_c{k}' for k in range(len(points))]
+    rows = [f'// sheet {sheet.label} ({sheet.kind})', *(_point_row(name, unit(point)) for name, point in
+                                                        zip(names, points))]
+    rows += [f'{curve} = newc; Line({curve}) = {{{names[k]}, {names[(k + 1) % len(names)]}}};'
+             for k, curve in enumerate(curves)]
+    return rows + [f"s{index}_w = newcl; Curve Loop(s{index}_w) = {{{', '.join(curves)}}};",
+                   f's{index}_s = news; Plane Surface(s{index}_s) = {{s{index}_w}};', f'sheets[] += {{s{index}_s}};']
+
+
+def _cad_rows(index, cad, origin, scale) -> list:
+    """.geo rows of a CadImport: ShapeFromFile, Dilate by scale / box side about the origin and Translate into the
+    normalised frame, joined to the fragment tools, and a Duplicata of each volume moved CAD_COPY_SHIFT x (its number
+    + 1) box sides along +x (never fragmented: the classifier meshes of _cad_membership). The comment row keys the mesh
+    caches on the file's size and mtime."""
+    status = os.stat(cad.path)
+    factor = float(cad.scale) / scale
+    shift = (np.asarray(cad.translation, dtype=np.float64) - origin) / scale
+    name = f'cad_{index}'
+    return [f'// cad import {index}: {_geo_path(cad.path)} ({status.st_size} bytes, mtime {status.st_mtime_ns} ns)',
+            f'{name}() = ShapeFromFile("{_geo_path(cad.path)}");',
+            f'Dilate {{{{0, 0, 0}}, {geo_number(factor)}}} {{ Volume{{{name}()}}; }}',
+            f'Translate {{{_numbers(*shift)}}} {{ Volume{{{name}()}}; }}',
+            f'tools[] += {name}();',
+            f'For i In {{0 : #{name}() - 1}}',
+            f'  Translate {{{geo_number(CAD_COPY_SHIFT)} * (cad_copies + 1), 0, 0}} '
+            f'{{ Duplicata {{ Volume{{{name}(i)}}; }} }}',
+            '  cad_copies += 1;',
+            'EndFor']
+
+
 def _offset_text(axis, value) -> str:
     """MathEval text of the normalised coordinate along axis minus value."""
     return f'({"xyz"[axis]} - ({geo_number(value)}))'
@@ -749,17 +1199,19 @@ def _positive_squared(text) -> str:
 
 def _edge_distance_texts(solid, unit, scale) -> list:
     """MathEval expressions (normalised x, y, z; only arithmetic and Sqrt: gmsh >= 4.8) of the distance to each edge
-    of a box (12) or cylinder rim (2); max(a, 0) written (a + Sqrt(a * a)) / 2."""
+    of a box (12) or cylinder rim (2, any axis); none for spheres and prisms; max(a, 0) written
+    (a + Sqrt(a * a)) / 2."""
     def squared(text):
         return f'{text} * {text}'
 
     if solid.kind == 'cylinder':
-        cx, cy, z0, radius, height = solid.values
-        centre = unit((cx, cy, z0))
-        radial = (f'(Sqrt({squared(_offset_text(0, centre[0]))} + {squared(_offset_text(1, centre[1]))}) - '
-                  f'{geo_number(radius / scale)})')
-        return [f'Sqrt({squared(radial)} + {squared(_offset_text(2, rim))})'
-                for rim in (centre[2], centre[2] + height / scale)]
+        c_first, c_second, start, radius, length = solid.values
+        first, second, along = FRAME_AXES[solid.axis]
+        centre = unit(model_point(solid.axis, c_first, c_second, start))
+        radial = (f'(Sqrt({squared(_offset_text(first, centre[first]))} + '
+                  f'{squared(_offset_text(second, centre[second]))}) - {geo_number(radius / scale)})')
+        return [f'Sqrt({squared(radial)} + {squared(_offset_text(along, rim))})'
+                for rim in (centre[along], centre[along] + length / scale)]
     if solid.kind != 'box':
         return []
     low, high = unit(solid.values[:3]), unit(solid.values[3:])
@@ -824,8 +1276,9 @@ def _short_number(value) -> str:
 
 
 def _outside_distance_text(solid, unit, scale) -> str:
-    """MathEval expression (normalised x, y, z; arithmetic and Sqrt only) of the exact distance outside a solid, 0
-    inside (the twin _outside_distance); max(u, 0)^2 written (u * u + u * Sqrt(u * u)) / 2."""
+    """MathEval expression (normalised x, y, z; arithmetic and Sqrt only) of the exact distance outside a solid (a
+    prism: its bounding box), 0 inside (the twin _outside_distance); max(u, 0)^2 written
+    (u * u + u * Sqrt(u * u)) / 2."""
     def offset(axis, value):
         return f'({"xyz"[axis]} - {_short_number(value)})'
 
@@ -835,14 +1288,16 @@ def _outside_distance_text(solid, unit, scale) -> str:
         beyond = f'(Sqrt({radial}) - {_short_number(solid.values[3] / scale)})'
         return f'({beyond} + Sqrt({beyond} * {beyond})) / 2'
     if solid.kind == 'cylinder':
-        cx, cy, z0, radius, height = solid.values
-        base = unit((cx, cy, z0))
-        radial = ' + '.join(f'{offset(k, base[k])} * {offset(k, base[k])}' for k in range(2))
+        c_first, c_second, start, radius, length = solid.values
+        first, second, along = FRAME_AXES[solid.axis]
+        base = unit(model_point(solid.axis, c_first, c_second, start))
+        radial = ' + '.join(f'{offset(k, base[k])} * {offset(k, base[k])}' for k in (first, second))
+        name = 'xyz'[along]
         terms = [_positive_squared(f'Sqrt({radial}) - {_short_number(radius / scale)}'),
-                 _positive_squared(f'{_short_number(base[2])} - z'),
-                 _positive_squared(f'z - {_short_number(base[2] + height / scale)}')]
-    else:
-        low, high = unit(solid.values[:3]), unit(solid.values[3:])
+                 _positive_squared(f'{_short_number(base[along])} - {name}'),
+                 _positive_squared(f'{name} - {_short_number(base[along] + length / scale)}')]
+    else:   # a box; a prism by its bounding box
+        low, high = (unit(corner) for corner in solid.bounds())
         terms = [term for k, name in enumerate('xyz')
                  for term in (_positive_squared(f'{_short_number(low[k])} - {name}'),
                               _positive_squared(f'{name} - {_short_number(high[k])}'))]
@@ -859,8 +1314,11 @@ def _depth_texts(solid, unit, scale) -> list:
             value = unit(tuple(coordinate if k == axis else 0.0 for k in range(3)))[axis]
             texts.append(_offset_text(axis, value) if side == 0 else f'(({geo_number(value)}) - {"xyz"[axis]})')
             continue
-        centre = unit(solid.values[:3]) if solid.kind == 'sphere' else unit((solid.values[0], solid.values[1], 0.0))
-        axes = range(3) if solid.kind == 'sphere' else range(2)
+        if solid.kind == 'sphere':
+            centre, axes = unit(solid.values[:3]), range(3)
+        else:   # a cylinder's side about its axis
+            centre = unit(model_point(solid.axis, solid.values[0], solid.values[1], 0.0))
+            axes = FRAME_AXES[solid.axis][:2]
         radial = ' + '.join(f'{_offset_text(axis, centre[axis])} * {_offset_text(axis, centre[axis])}' for axis in axes)
         texts.append(f'({geo_number(solid.values[3] / scale)} - Sqrt({radial}))')
     return texts
@@ -905,16 +1363,17 @@ def _size_field(number, solid, unit, scale, h_max, transition) -> list:
         return [f'Field[{number}] = Ball;', setting('Radius', solid.values[3] / scale),
                 setting('Thickness', transition / scale),
                 *(setting(f'{axis}Center', centre[k]) for k, axis in enumerate('XYZ')), *common]
-    if solid.kind == 'box':
-        low, high = unit(solid.values[:3]), unit(solid.values[3:])
+    if solid.kind in ('box', 'prism'):   # a prism is sized over its bounding box
+        low, high = (unit(corner) for corner in solid.bounds())
         return [f'Field[{number}] = Box;', setting('Thickness', transition / scale),
                 *(setting(f'{axis}Min', low[k]) for k, axis in enumerate('XYZ')),
                 *(setting(f'{axis}Max', high[k]) for k, axis in enumerate('XYZ')), *common]
-    cx, cy, z0, radius, height = solid.values
-    centre = unit((cx, cy, z0 + 0.5 * height))
+    c_first, c_second, start, radius, length = solid.values
+    centre = unit(model_point(solid.axis, c_first, c_second, start + 0.5 * length))
     # gmsh's Cylinder field holds |(X - centre) . axis| < |axis|^2: the axis vector is the HALF length
-    return [f'Field[{number}] = Cylinder;', setting('Radius', radius / scale), setting('XAxis', 0.0),
-            setting('YAxis', 0.0), setting('ZAxis', 0.5 * height / scale),
+    half = model_point(solid.axis, 0.0, 0.0, 0.5 * length / scale)
+    return [f'Field[{number}] = Cylinder;', setting('Radius', radius / scale),
+            *(setting(f'{axis}Axis', half[k]) for k, axis in enumerate('XYZ')),
             *(setting(f'{axis}Center', centre[k]) for k, axis in enumerate('XYZ')), *common]
 
 

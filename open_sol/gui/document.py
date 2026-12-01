@@ -8,6 +8,7 @@ from dataclasses import fields
 
 from PySide6 import QtCore
 
+from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.renderer import primary_field_info
 from ..io.model_io import load_model, save_model
 from ..materials import REGISTRY as MATERIAL_LIBRARY
@@ -15,8 +16,9 @@ from ..model.analytic import CURVE_RESULT_KINDS
 from ..model.expressions import RESERVED_NAMES, error_message, evaluate_parameters, is_identifier
 from ..model.geometry import (GEOMETRY_KINDS, Z_PARAM_NAMES, domain_extent, domain_size_z, resolve_geometry,
                               z_param_set)
-from ..model.meshing import (MESH_ESTIMATE_ERRORS, element_mesh_key, element_window_size, estimate_mesh,
-                             fitted_memory_estimate, physics_settings, with_built_counts)
+from ..model.estimates import estimate_inputs, estimate_model, mesh_stage
+from ..model.meshing import (MESH_ESTIMATE_ERRORS, element_mesh_key, element_window_size, physics_settings,
+                             with_built_counts)
 from ..model.schema import (FREE_MESH_KINDS, GLOBAL_DERIVED_OPERATION, INTERFACE_SIDES, MESH_KINDS, SELECTION_KINDS,
                             SOLVER_ROLES, coupling_role_text,
                             coupling_type_accepts, fill_defaults, known_physics, new_physics_space, output_field_names,
@@ -27,8 +29,7 @@ from ..model.spec import (RESERVED_ENTITY_NAMES, AnalyticCurveSpec, CouplingSpec
                           ParameterSpec, PhysicsSpec, SelectionSpec, SolverSpec, StudySpec, SweepSpec)
 from ..model.study import sweep_value_spec
 from ..model.templates import make_template
-from ..model.time_estimate import estimate_overheads, estimate_time
-from ..model.validate import internal_error_text, memory_verdict, validate
+from ..model.validate import memory_verdict, validate
 from ..solvers.roles import BACKENDS
 
 SECTIONS = ('all', 'model', 'parameters', 'geometry', 'selections', 'materials', 'physics', 'couplings', 'mesh',
@@ -79,6 +80,17 @@ _STUDY_FIELDS = frozenset(study_field.name for study_field in fields(StudySpec))
 _STEPS_PER_SOLVE_BESIDE_COURANT_DT = 500
 
 
+class EstimateFailure(str):
+    """Message of an estimate that raised (a model error or a crashing callback), unlike a reason such as a missing
+    machine profile: views show it as an error."""
+
+
+def _report_internal(exc):
+    """estimates.stage_error hook: the traceback of a crashing estimator / definition callback to the log (Messages
+    tab); views get the stage's message."""
+    sys.excepthook(type(exc), exc, exc.__traceback__)
+
+
 class SpecEstimates:
     """Cached CPU checks of one spec (parameters, mesh / memory / time estimates, issues); the host class provides
     spec, registry, _cached, _element_counts, memory_budget and host_memory_budget."""
@@ -97,6 +109,10 @@ class SpecEstimates:
             values = evaluate_parameters(self.spec.parameters, errors)
             return values, errors
         return self._cached('parameters', evaluate)
+
+    def _estimate_inputs(self):
+        """estimates.EstimateInputs (the cached parameters, geometry resolved once) of every estimate, per revision."""
+        return self._cached('estimate_inputs', lambda: estimate_inputs(self.spec, self._evaluated_parameters()))
 
     def default_mesh_name(self):
         """Name of the default mesh (meshes[0], where physics without a mesh of their own run); None without meshes."""
@@ -120,13 +136,8 @@ class SpecEstimates:
         def estimate():
             if name is None:
                 return None, 'the model has no mesh'
-            try:
-                return estimate_mesh(self.spec, self.parameters(), self.registry, name), None
-            except MESH_ESTIMATE_ERRORS as exc:
-                return None, error_message(exc)
-            except Exception as exc:   # crashing definition callback: traceback to the log, views get a message
-                sys.excepthook(*sys.exc_info())
-                return None, internal_error_text('the mesh estimate', exc)
+            sized, error = mesh_stage(self.spec, self.registry, self._estimate_inputs(), name, _report_internal)
+            return sized, None if error is None else str(error)   # validation reports it
         return self._cached(('sized_mesh_estimate', name), estimate)
 
     def element_mesh_key(self, name) -> tuple:
@@ -138,10 +149,12 @@ class SpecEstimates:
                 return None, problem or 'no mesh estimate'
             if estimate.kind not in FREE_MESH_KINDS:
                 return None, 'it is not a triangle or tetrahedron mesh'
+            inputs = self._estimate_inputs()
             try:
-                parameters = self.parameters()
-                return element_mesh_key(estimate.sizing, element_window_size(self.spec, parameters, estimate.kind),
-                                        resolve_geometry(self.spec, parameters)), ''
+                shapes = (inputs.shapes if not inputs.geometry_errors   # strict: a failing object names its error
+                          else resolve_geometry(self.spec, inputs.parameters))
+                return element_mesh_key(estimate.sizing, element_window_size(self.spec, inputs.parameters,
+                                                                             estimate.kind), shapes), ''
             except _KEY_ERRORS as exc:
                 return None, error_message(exc)
         return self._cached(('element_mesh_key', name), key)
@@ -153,114 +166,81 @@ class SpecEstimates:
             estimates[mesh_spec.name], errors[mesh_spec.name] = self.mesh_estimate(mesh_spec.name)
         return estimates, errors
 
+    def model_estimates(self):
+        """estimates.estimate_model of the cached inputs and used-mesh estimates (built counts included) against the
+        last GPU budget and available host RAM (CPU only): memory estimate, parts, plain roles, stage errors, and the
+        run-time estimates on first use; cached per revision, budget and built counts."""
+        def estimate():
+            meshes, errors = self.used_mesh_estimates()
+            return estimate_model(self.spec, self.registry, self.memory_budget, self.host_memory_budget,
+                                  inputs=self._estimate_inputs(), meshes=meshes, mesh_errors=errors,
+                                  report_internal=_report_internal)
+        return self._cached('model_estimates', estimate)
+
     def memory_estimate(self):
         """meshing.fitted_memory_estimate of the cached used-mesh estimates (CPU only), None when a mesh or the estimate
         fails (validation reports why)."""
-        return self._memory_estimates()[0]
+        return self.model_estimates().memory
 
     def mesh_memory_estimate(self, name):
         """The part of memory_estimate() of one used mesh (its arrays, physics and features; transfers excluded);
         None for an unused mesh or when the estimate fails."""
-        return self._memory_estimates()[1].get(name)
-
-    def _memory_estimates(self):
-        """(MemoryEstimate or None, {used mesh name: its part}, plain_roles or None) of
-        meshing.fitted_memory_estimate against the last GPU budget, cached per revision and budget."""
-        def estimate():
-            estimates, _errors = self.used_mesh_estimates()
-            if not estimates or any(mesh is None for mesh in estimates.values()):
-                return None, {}, None
-            by_mesh = {}
-            try:
-                memory, plain_roles = fitted_memory_estimate(self.spec, self.parameters(), self.registry, estimates,
-                                                             self.memory_budget, by_mesh=by_mesh,
-                                                             host_budget=self.host_memory_budget)
-                return memory, by_mesh, plain_roles
-            except MESH_ESTIMATE_ERRORS:
-                return None, {}, None
-            except Exception:   # crashing estimator: traceback to the log, validation reports it
-                sys.excepthook(*sys.exc_info())
-                return None, {}, None
-        return self._cached('memory_estimate', estimate)
+        return self.model_estimates().memory_parts.get(name)
 
     def time_estimate(self):
         """(model.time_estimate TimeEstimate or None, message) of the whole study on the cached used-mesh estimates (a
         sweep: each value on its own mesh) and the stored machine profile (CPU), cached per revision; (None, '') when a
-        mesh estimate fails."""
-        def estimate():
-            estimates, _errors = self.used_mesh_estimates()
-            if not estimates or any(mesh is None for mesh in estimates.values()):
-                return None, ''
-            try:
-                return estimate_time(self.spec, self.parameters(), self.registry, estimates)
-            except MESH_ESTIMATE_ERRORS:
-                return None, ''
-            except Exception:   # crashing recipe: traceback to the log
-                sys.excepthook(*sys.exc_info())
-                return None, ''
-        return self._cached('time_estimate', estimate)
+        mesh estimate fails, (None, EstimateFailure) when the time estimate itself raises."""
+        estimates = self.model_estimates()
+        if not estimates.meshes_ok:
+            return None, ''
+        return _time_pair(estimates.study_time())
 
     def plain_roles(self):
         """plain_roles of the cached memory estimate (meshing.fitted_memory_estimate), frozenset() without one."""
-        return self._memory_estimates()[2] or frozenset()
+        return self.model_estimates().plain_roles
 
     def run_time_estimate(self):
         """(TimeEstimate or None, message) of one study run at the model's parameter values (estimate_time per_run:
         counters kept, so solver items name their role) on the cached used-mesh estimates and plain roles; the solve
-        flow chart's per-step items. Cached per revision; (None, '') when a mesh or the memory estimate fails."""
-        def estimate():
-            estimates, _errors = self.used_mesh_estimates()
-            memory = self.memory_estimate()
-            if not estimates or any(mesh is None for mesh in estimates.values()) or memory is None:
-                return None, ''
-            try:
-                return estimate_time(self.spec, self.parameters(), self.registry, estimates, per_run=True,
-                                     plain_roles=self.plain_roles())
-            except MESH_ESTIMATE_ERRORS:
-                return None, ''
-            except Exception:   # crashing recipe: traceback to the log
-                sys.excepthook(*sys.exc_info())
-                return None, ''
-        return self._cached('run_time_estimate', estimate)
+        flow chart's per-step items. Cached per revision; (None, '') when a mesh or the memory estimate fails, (None,
+        EstimateFailure) when the time estimate itself raises."""
+        estimates = self.model_estimates()
+        if estimates.memory is None:
+            return None, ''
+        return _time_pair(estimates.run_time())
 
     def time_overheads(self) -> dict:
-        """estimate_overheads(per_run=True) of one run ({'build', 'output'} TimeEstimates; {} without a machine profile
-        or estimate), cached per revision."""
-        def estimate():
-            estimates, _errors = self.used_mesh_estimates()
-            memory = self.memory_estimate()
-            if not estimates or any(mesh is None for mesh in estimates.values()) or memory is None:
-                return {}
-            try:
-                return estimate_overheads(self.spec, self.parameters(), self.registry, estimates, per_run=True,
-                                          memory=memory)
-            except MESH_ESTIMATE_ERRORS:
-                return {}
-            except Exception:   # crashing estimator: traceback to the log
-                sys.excepthook(*sys.exc_info())
-                return {}
-        return self._cached('time_overheads', estimate)
+        """ModelEstimates.run_overheads of one run ({'build', 'output'} TimeEstimates on the study's own solvers; {}
+        without a machine profile or estimate, or when it raises: its traceback is in the log), cached per
+        revision."""
+        estimates = self.model_estimates()
+        if estimates.memory is None:
+            return {}
+        return estimates.run_overheads()[0]
 
     def issues(self) -> list:
-        """validate(spec) findings (Issue list), reusing the cached mesh and memory estimates (or the mesh failure
-        message) and checking against the last known GPU budget and available host RAM."""
-        def check():
-            meshes, mesh_errors = self.used_mesh_estimates()
-            memory, memory_parts, plain_roles = self._memory_estimates()
-            return validate(self.spec, self.registry, mesh_estimate=meshes, mesh_error=mesh_errors,
-                            memory_budget=self.memory_budget, memory_estimate=memory,
-                            host_budget=self.host_memory_budget,
-                            memory_parts=None if memory is None else memory_parts, plain_roles=plain_roles)
-        return list(self._cached('issues', check))
+        """validate(spec) findings (Issue list) on the cached model estimates (mesh failures and memory estimate
+        included), checking against the last known GPU budget and available host RAM."""
+        return list(self._cached('issues', lambda: validate(
+            self.spec, self.registry, memory_budget=self.memory_budget, host_budget=self.host_memory_budget,
+            estimates=self.model_estimates())))
 
     def memory_verdict(self):
         """validate.memory_verdict of the cached estimates against the last budgets (the mesh a budget issue is
         reported at, over or not, element meshes still to build); None without a memory estimate."""
-        memory, memory_parts, _plain_roles = self._memory_estimates()
-        if memory is None:
+        estimates = self.model_estimates()
+        if estimates.memory is None:
             return None
-        return memory_verdict(self.spec, self.used_mesh_estimates()[0], memory, self.memory_budget,
-                              self.host_memory_budget, memory_parts)
+        return memory_verdict(self.spec, estimates.meshes, estimates.memory, self.memory_budget,
+                              self.host_memory_budget, estimates.memory_parts)
+
+
+def _time_pair(result):
+    """(TimeEstimate or None, message) of an estimates.TimeResult: its error as an EstimateFailure."""
+    if result.error is not None:
+        return None, EstimateFailure(result.error)
+    return result.estimate, result.message
 
 
 class SweepValueEstimates(SpecEstimates):
@@ -518,7 +498,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             del kept[next(iter(kept))]
         self.estimate_inputs_version += 1      # SweepValueEstimates recompute (their keys may be this one)
         if self.element_mesh_key(name)[0] == key:
-            for cached in (('mesh_estimate', name), 'memory_estimate', 'time_estimate', 'issues'):
+            for cached in (('mesh_estimate', name), 'model_estimates', 'issues'):
                 self._cache.pop(cached, None)
             self.issues_invalidated.emit()
 
@@ -535,7 +515,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             self.host_memory_budget = int(host_budget)
         self.estimate_inputs_version += 1
         self._cache.pop('issues', None)
-        self._cache.pop('memory_estimate', None)   # fitted against both budgets (meshing.fitted_memory_estimate)
+        self._cache.pop('model_estimates', None)   # fitted against both budgets (meshing.fitted_memory_estimate)
         self.issues_invalidated.emit()
         return True
 
@@ -795,7 +775,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
                 solvers[role] = solver_name
         self.mutate('physics', assign, label=f'Set {physics_name} {role} solver')
 
-    def add_mesh(self, kind='tensor', physics=None) -> str:
+    def add_mesh(self, kind=TENSOR_MESH, physics=None) -> str:
         """Add a mesh of MeshSpec kind `kind` in automatic mode (the industry-standard physics-controlled default;
         tetrahedra: mesher gmsh when it is installed) and select it; with `physics` it is named '<physics>_mesh' and
         that physics moves onto it in the same edit ('New mesh for this physics')."""
@@ -806,7 +786,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
         if physics is not None:
             self.spec.physics_by_name(physics)   # KeyError for an unknown physics
         name = self._new_mesh_name('mesh', preferred=f'{physics}_mesh' if physics is not None else None)
-        mesher = 'gmsh' if kind == 'tetrahedra' and find_gmsh() is not None else 'builtin'
+        mesher = 'gmsh' if kind == TETRAHEDRON_MESH and find_gmsh() is not None else 'builtin'
 
         def add(spec):
             spec.meshes.append(MeshSpec(name=name, kind=kind, mode='auto', dx=None, mesher=mesher))   # the rule alone
@@ -1067,7 +1047,9 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
                 fn(self.spec)
                 after = self.spec.to_dict()
             except BaseException:
+                folder = self.spec.source_folder
                 self.spec = ModelSpec.from_dict(before)
+                self.spec.source_folder = folder   # relative cad_solid files keep their folder
                 raise
             if after == before:
                 return False
@@ -1089,6 +1071,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             return
         label, snapshot = source_stack[-1]
         restored = ModelSpec.from_dict(snapshot)
+        restored.source_folder = self.spec.source_folder   # relative cad_solid files keep their folder
         source_stack.pop()
         target_stack.append((label, self._spec_dict))
         self._in_mutation = True
@@ -1144,6 +1127,8 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
 
     def _set_path(self, path):
         new_path = os.fspath(path) if path is not None else None
+        if new_path is not None:   # relative cad_solid files start at the model file's folder (ModelSpec.source_folder)
+            self.spec.source_folder = os.path.dirname(os.path.abspath(new_path))
         if new_path != self.path:
             self.path = new_path
             self.path_changed.emit(new_path or '')
@@ -1238,7 +1223,8 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             shapes.update({
                 'box': {**shapes['rectangle'], 'z0': center_z - half_height, 'z1': center_z + half_height},
                 'cylinder_z': {**shapes['circle'], 'z0': center_z - half_height, 'z1': center_z + half_height},
-                'sphere': {'cx': center_x, 'cy': center_y, 'cz': center_z, 'r': radius}})
+                'sphere': {'cx': center_x, 'cy': center_y, 'cz': center_z, 'r': radius},
+                'sheet': {**shapes['rectangle'], 'position': center_z}})   # a horizontal rectangle at mid-height
         return {name: _rounded(value) for name, value in shapes.get(kind, {}).items()}
 
     def _domain_size_z(self):

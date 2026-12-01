@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, MU0
-from ...model.schema import SelfTestCase
+from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import PERIODIC_Y, vertical_line, worst_item
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests_hz import (cw_duration, fresnel_case, fresnel_device_spec, mie_drude_cylinder_case, plane_wave_case,
@@ -89,7 +89,7 @@ def _hankel_specs():
                         {'wavelength_start': _HANKEL_WAVELENGTH, 'wavelength_stop': _HANKEL_WAVELENGTH,
                          'n_wavelengths': 1, 'n_angles': _FAR_FIELD_N_ANGLES})])],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
-        study=StudySpec(type='time_dependent',
+        study=StudySpec(type=TIME_DEPENDENT_STUDY,
                         settings={'duration': cw_duration(_HANKEL_WAVELENGTH, _HANKEL_PERIODS)}))
     return {'run': spec}
 
@@ -141,7 +141,8 @@ def _wall_specs():
     source_values = {'waveform': 'cw', 'wavelength': _WALL_WAVELENGTH, 'amplitude': _WALL_AMPLITUDE}
     specs = {}
     for wall in dict.fromkeys(wall for _, wall in _WALL_RUNS):
-        study = StudySpec(type='time_dependent', settings={'duration': cw_duration(_WALL_WAVELENGTH, _WALL_PERIODS)})
+        study = StudySpec(type=TIME_DEPENDENT_STUDY,
+                          settings={'duration': cw_duration(_WALL_WAVELENGTH, _WALL_PERIODS)})
         spec = wall_reflection_spec(_PHYSICS_TYPE, 'ez', wall, source_values, {}, study)
         hz_physics = wall_reflection_spec('em_fdtd_hz', 'hz', wall, source_values, {}, study).physics[0]
         if wall_layout('ez', wall)[2] != wall_layout('hz', wall)[2]:

@@ -1,8 +1,8 @@
 """Assembly on a TetrahedronMesh: the Nedelec curl-curl and vector mass matrices with
 diagonal-tensor coefficients at quadrature points (PML stretch tensors, diagonal anisotropy); Lagrange P1 / P2
 stiffness (full 3 x 3 tensors), mass, volume / point / gradient loads, face (Robin / Neumann) masses and loads, element
-integrals, field values at rule points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements. Host
-numpy, scipy inside functions."""
+integrals, field values at rule points; Dirichlet elimination (fem.assembly's, dimension-free). Affine elements; the
+Nedelec blocks also on curved (P2 isoparametric) elements. Host numpy, scipy inside functions."""
 # Coefficients: a number, per-element values over the WHOLE mesh ((n_elements,) isotropic, (n_elements, 3) diagonal,
 # Lagrange stiffness also (n_elements, 3, 3) full), or a callable f(points (m, q, 3), mesh elements (m,)) -> (m, q) /
 # (m, q, 3) / (m, q, 3, 3) at the quadrature points. Face coefficients: a number, per mesh face (n_faces,), or f(points
@@ -15,6 +15,11 @@ numpy, scipy inside functions."""
 # elements of a SplitCoefficient: the PML shell) are integrated point by point. A dof map's element set assembled
 # PATTERN_REUSE_CALLS times keeps its slot map (fixed_pattern.FixedPatternCsr): later terms and re-assemblies sum
 # blocks by bincount instead of COO -> CSR (same canonical pattern, explicit zeros kept).
+# Curved elements (TetrahedronMesh.curved_elements, fem.curved3d): nedelec_blocks_3d splits the element list once per
+# call into straight elements (the affine path, unchanged) and curved ones, integrated point by point with the P2 map
+# (per-point P = J / det J, J^-T; weights |det J| w; callables see the curved points) at the rule degree +
+# CURVED_EXTRA_DEGREE; a straight mesh (edge_midpoints None) never enters the curved path. The Lagrange assemblers stay
+# affine on every mesh (they ignore edge_midpoints).
 import functools
 import hashlib
 import math
@@ -31,6 +36,7 @@ from .fixed_pattern import scatter_add
 from .quadrature3d import TETRAHEDRON_MAX_DEGREE, tetrahedron_rule, triangle_face_rule
 
 CHUNK_ELEMENTS = 1000   # elements per vectorised block: (chunk, q <= 64, 20, 3) complex arrays stay <= ~60 MB
+CURVED_EXTRA_DEGREE = 2   # extra rule degree on curved elements (non-polynomial P2 Jacobian inverses)
 FACE_QUADRATURE_ENTRIES = 32      # face sets kept per DofMap3D (_face_entities), then the cache is cleared
 
 
@@ -93,6 +99,29 @@ def nedelec_blocks_3d(dofs, curl_coefficient=None, mass_coefficient=None, elemen
     mesh = dofs.mesh
     elements = _element_list(mesh, elements)
     rule_degree = 2 * dofs.order if degree is None else int(degree)
+    curved = mesh.curved_elements()[elements] if mesh.edge_midpoints is not None else None
+    if curved is not None and curved.any():   # module header: straight and curved parts, back in element order
+        straight_part = _affine_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements[~curved],
+                                               rule_degree)
+        curved_part = curved_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements[curved],
+                                            min(rule_degree + CURVED_EXTRA_DEGREE, TETRAHEDRON_MAX_DEGREE))
+        merged = []
+        for straight_blocks, curved_blocks in zip(straight_part, curved_part):
+            if straight_blocks is None:
+                merged.append(None)
+                continue
+            blocks = np.empty((len(elements),) + curved_blocks.shape[1:],
+                              dtype=np.result_type(straight_blocks, curved_blocks))
+            blocks[~curved], blocks[curved] = straight_blocks, curved_blocks
+            merged.append(blocks)
+        return elements, merged[0], merged[1]
+    curl_blocks, mass_blocks = _affine_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, rule_degree)
+    return elements, curl_blocks, mass_blocks
+
+
+def _affine_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, rule_degree) -> tuple:
+    """(K blocks, M blocks) (m, n, n) or None of straight elements (the affine form of nedelec_blocks_3d)."""
+    mesh = dofs.mesh
     rule = tetrahedron_rule(rule_degree)
     needs_points = callable(curl_coefficient) or callable(mass_coefficient)
     curl_blocks = mass_blocks = None   # (m, n, n) stacks filled chunk by chunk (no list + concatenated copy)
@@ -111,14 +140,54 @@ def nedelec_blocks_3d(dofs, curl_coefficient=None, mass_coefficient=None, elemen
             mass_blocks = _stored(mass_blocks, _mapped_blocks(mass_coefficient, mass_maps, 'mass', *context), start,
                                   len(elements))
         start += len(chunk)
-    n_local = dofs.n_local
+    return _stacked(curl_blocks, curl_coefficient, dofs.n_local), _stacked(mass_blocks, mass_coefficient, dofs.n_local)
 
-    def stacked(blocks, coefficient):
-        if coefficient is None:
-            return None
-        return np.zeros((0, n_local, n_local)) if blocks is None else blocks
 
-    return elements, stacked(curl_blocks, curl_coefficient), stacked(mass_blocks, mass_coefficient)
+def _stacked(blocks, coefficient, n_local):
+    """None without a coefficient, an empty (0, n, n) stack without elements, else the blocks."""
+    if coefficient is None:
+        return None
+    return np.zeros((0, n_local, n_local)) if blocks is None else blocks
+
+
+def curved_nedelec_blocks(dofs, curl_coefficient, mass_coefficient, elements, rule_degree) -> tuple:
+    """(K blocks, M blocks) (m, n, n) or None of mesh elements (int (m,)) through their P2 map (fem.curved3d; on an
+    element with straight midpoints exactly the affine blocks): per rule point P = J / det J (curls), J^-T (vectors),
+    weights |det J| w, the coefficient at the curved points (module header forms)."""
+    from .curved3d import p2_geometry
+    mesh = dofs.mesh
+    elements = np.asarray(elements, dtype=np.int64)
+    rule = tetrahedron_rule(rule_degree)
+    n_points = len(rule.weights)
+    curl_blocks = mass_blocks = None
+    for start in range(0, len(elements), CHUNK_ELEMENTS):
+        chunk = elements[start:start + CHUNK_ELEMENTS]
+        points, jacobian, determinant, inverse = p2_geometry(mesh, chunk, rule.points)
+        weights = np.abs(determinant) * rule.weights[None, :]                    # (m, q)
+        for kind, coefficient in (('curl', curl_coefficient), ('mass', mass_coefficient)):
+            if coefficient is None:
+                continue
+            maps = jacobian / determinant[..., None, None] if kind == 'curl' else inverse.swapaxes(-1, -2)
+            pair_maps = maps[..., :, _PAIR_FIRST] * maps[..., :, _PAIR_SECOND]   # (m, q, 3 c, 6)
+            values = coefficient_at(coefficient, points, chunk, mesh.n_elements, n_points) * weights[..., None]
+            tensor = np.einsum('mqc,mqck->mqk', values, pair_maps).reshape(len(chunk), -1)
+            blocks = _real_products(tensor, _nedelec_point_products(dofs.order, rule_degree, kind))
+            blocks = blocks.reshape(len(chunk), dofs.n_local, dofs.n_local)
+            if kind == 'curl':
+                curl_blocks = _stored(curl_blocks, blocks, start, len(elements))
+            else:
+                mass_blocks = _stored(mass_blocks, blocks, start, len(elements))
+    return _stacked(curl_blocks, curl_coefficient, dofs.n_local), _stacked(mass_blocks, mass_coefficient, dofs.n_local)
+
+
+def _real_products(tensor, products) -> np.ndarray:
+    """tensor @ products of a real products table: two real GEMMs for a complex tensor."""
+    if not np.iscomplexobj(tensor):
+        return tensor @ products
+    blocks = np.empty((len(tensor), products.shape[1]), dtype=np.complex128)
+    blocks.real = np.ascontiguousarray(tensor.real) @ products
+    blocks.imag = np.ascontiguousarray(tensor.imag) @ products
+    return blocks
 
 
 def _stored(stack, blocks, start, count) -> np.ndarray:

@@ -6,7 +6,8 @@ import math
 
 import numpy as np
 
-from .schema import SelfTestCase
+from ..core.constants import TRIANGLE_MESH
+from .schema import STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import (AdaptationSpec, AnalyticCurveSpec, CouplingSpec, DerivedValueSpec, DomainSpec, GeometrySpec, MeshAxisSpec,
                    MeshBandSpec, MeshSegmentSpec, MeshSpec, ModelSpec, PhysicsSpec, RefinementSpec, StudySpec)
@@ -190,30 +191,30 @@ def _check_per_physics_spec(results_by_name):
                                                          MeshSpec('spare', mode='uniform', dx=_MESH_COARSE_DX)])
     add('unused_mesh_warning', bool(_messages(validate(unused, registry), 'warning', ('mesh', 'spare'),
                                               'no physics uses')))
-    triangle_axes = _meshes_spec([], [MeshSpec(kind='triangles', mode='nonuniform', dx=_TRIANGLE_H,
+    triangle_axes = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                                                axes=[MeshAxisSpec('x', edges=[1e-6])])])
     add('axes_on_triangles_rejected', bool(_messages(validate(triangle_axes, registry), 'error', ('mesh', 'mesh'),
                                                      'tensor meshes only')))
-    on_triangles = _meshes_spec([PhysicsSpec('fluid', 'laminar_flow')], [MeshSpec(kind='triangles', dx=_TRIANGLE_H)])
+    on_triangles = _meshes_spec([PhysicsSpec('fluid', 'laminar_flow')], [MeshSpec(kind=TRIANGLE_MESH, dx=_TRIANGLE_H)])
     add('physics_grids_checked', bool(_messages(validate(on_triangles, registry), 'error', ('physics', 'fluid'),
                                                 'does not run on a triangles mesh'))
-        and solver_grid(on_triangles, on_triangles.physics[0]) == 'triangles')
+        and solver_grid(on_triangles, on_triangles.physics[0]) == TRIANGLE_MESH)
 
-    plain = _meshes_spec([], [MeshSpec(kind='triangles', dx=_TRIANGLE_H)])
+    plain = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, dx=_TRIANGLE_H)])
     estimate = estimate_mesh(plain, {}, registry)
     expected = TRIANGLE_FILL * 4.0 / math.sqrt(3.0) * _SIZE[0] * _SIZE[1] / _TRIANGLE_H ** 2
-    add('triangle_count_uniform', estimate.kind == 'triangles' and abs(estimate.n_elements / expected - 1.0) < 1e-3,
+    add('triangle_count_uniform', estimate.kind == TRIANGLE_MESH and abs(estimate.n_elements / expected - 1.0) < 1e-3,
         [estimate.n_elements, expected])
     sizing = triangle_sizing(plain, plain.meshes[0], {}, registry)
     add('triangle_h_min_default', math.isclose(sizing.h_min, _TRIANGLE_H / 100.0) and sizing.growth == 1.3,
         [sizing.h_min, sizing.growth])
     dot = GeometrySpec('dot', 'circle', {'cx': 5e-6, 'cy': 2e-6, 'r': 0.5e-6})
-    refined = _meshes_spec([], [MeshSpec(kind='triangles', mode='nonuniform', dx=_TRIANGLE_H,
+    refined = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                                          refinements=[RefinementSpec('dot', _TRIANGLE_H / 4)])], geometry=[dot])
     refined_count = estimate_mesh(refined, {}, registry).n_elements
     add('triangle_count_refined', refined_count > 1.2 * estimate.n_elements, [refined_count, estimate.n_elements])
     floored = _meshes_spec([PhysicsSpec('heat', 'heat')], [
-        MeshSpec(kind='triangles', mode='nonuniform', dx=_TRIANGLE_H,
+        MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                  refinements=[RefinementSpec('dot', _TRIANGLE_H / 200)])], geometry=[dot])
     floor_warnings = _messages(validate(floored, registry), 'warning', ('mesh', 'mesh'), 'below the minimum element')
     add('h_min_floor_warning', len(floor_warnings) == 1 and "'dot'" in floor_warnings[0], floor_warnings)
@@ -227,7 +228,7 @@ def _check_per_physics_spec(results_by_name):
         and report['transfers'] == [], report['meshes'])
 
     adapted = _meshes_spec([PhysicsSpec('heat', 'heat')], [MeshSpec(mode='uniform', dx=_MESH_FINE_DX)])
-    adapted.study = StudySpec(type='stationary', adaptation=AdaptationSpec('T_unknown', method='uniform'))
+    adapted.study = StudySpec(type=STATIONARY_STUDY, adaptation=AdaptationSpec('T_unknown', method='uniform'))
     adapted.derived_values = [DerivedValueSpec('T_max', 'T', [], 'max')]
     data = adapted.to_dict()
     add('adaptation_round_trip', ModelSpec.from_dict(data).to_dict() == data)
@@ -255,16 +256,16 @@ def _check_triangle_estimate(results_by_name):
     from .triangle_meshing import triangulate
 
     registry = get_registry()
-    plain = _meshes_spec([], [MeshSpec(kind='triangles', dx=_TRIANGLE_H)])
+    plain = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, dx=_TRIANGLE_H)])
     dot = GeometrySpec('dot', 'circle', {'cx': 5e-6, 'cy': 2e-6, 'r': 0.5e-6})
-    refined = _meshes_spec([], [MeshSpec(kind='triangles', mode='nonuniform', dx=_TRIANGLE_H,
+    refined = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                                          refinements=[RefinementSpec('dot', _TRIANGLE_H / 4)])], geometry=[dot])
     # a film thinner than a raster pixel (39 nm) between two pixel-centre rows, refined to its own thickness
     film = GeometrySpec('film', 'rectangle', {'x0': 0.0, 'y0': 2.005e-6, 'x1': _SIZE[0], 'y1': 2.015e-6})
-    thin_film = _meshes_spec([], [MeshSpec(kind='triangles', mode='nonuniform', dx=_TRIANGLE_H,
+    thin_film = _meshes_spec([], [MeshSpec(kind=TRIANGLE_MESH, mode='nonuniform', dx=_TRIANGLE_H,
                                            refinements=[RefinementSpec('film', 10e-9)])], geometry=[film])
     ringed = _rib_modes_spec(None)
-    ringed.meshes = [MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=100e-9)]
+    ringed.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=100e-9)]
     walled = ringed.copy()
     walled.physics[0].settings.update(bc_x_hi='pec', bc_y_lo='pec', bc_y_hi='pec')
     ratios, counts = {}, {}

@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from ...core.constants import EPS0
-from ...model.schema import SelfTestCase, SelfTestVariant
+from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
@@ -55,7 +55,7 @@ def _transverse_specs():
                    MaterialSpec('layer_hi', properties=layer_hi, selection=['upper'])],
         physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_TRANSVERSE_CELL),
-        study=StudySpec(type='stationary'),
+        study=StudySpec(type=STATIONARY_STUDY),
         derived_values=derived))}
 
 

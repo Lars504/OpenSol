@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from ..core.constants import C0
+from ..core.constants import C0, TRIANGLE_MESH
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, checks_result
 from ..model.spec import DomainSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec
@@ -54,7 +54,7 @@ def _spec(materials=None, mirror_x=False, mirror_y=False, h_max=_H) -> ModelSpec
                      domain=DomainSpec(size_x=_WINDOW[0], size_y=_WINDOW[1]))
     spec.geometry = _geometry()
     spec.materials = list(materials or [])
-    spec.meshes = [MeshSpec(name='triangles', kind='triangles', mode='uniform', dx=h_max, mirror_x=mirror_x,
+    spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=h_max, mirror_x=mirror_x,
                             mirror_y=mirror_y)]
     return spec
 

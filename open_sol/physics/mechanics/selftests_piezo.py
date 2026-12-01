@@ -7,7 +7,7 @@ import numpy as np
 
 from ...core.constants import EPS0
 from ...model.schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, SelfTestCase
-from ...model.selftest_helpers import float32_value, scaled_worst_result
+from ...model.selftest_helpers import float32_value, max_relative_error, scaled_worst_result
 from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, StudySpec
 from .selftests import _lame
 from .selftests_eigenfrequency import _add_rank_items
@@ -96,12 +96,8 @@ def _field(results, name):
     return values
 
 
-def _relative(measured, expected, scale):
-    return abs(float(measured) - float(expected)) / abs(float(scale))
-
-
 def _field_error(results, name, expected, scale):
-    return float(np.max(np.abs(_field(results, name) - expected))) / abs(float(scale))
+    return max_relative_error(_field(results, name), expected, scale)
 
 
 def _check_static(results_by_name):
@@ -128,29 +124,32 @@ def _check_static(results_by_name):
     add('free E_x', _field_error(free, 'electric_field_x', field_x, field_x), _FIELD_TOLERANCE)
     add('free E_y', _field_error(free, 'electric_field_y', 0.0, field_x), _FIELD_TOLERANCE)
     drive = free.result(_PHYSICS, 'drive')
-    add('free Q drive', _relative(drive['Q'], free_capacitance * _VOLTAGE, free_capacitance * _VOLTAGE),
+    add('free Q drive', max_relative_error(drive['Q'], free_capacitance * _VOLTAGE, free_capacitance * _VOLTAGE),
         _VALUE_TOLERANCE)
-    add('free Q ground', _relative(free.result(_PHYSICS, 'ground')['Q'], -free_capacitance * _VOLTAGE,
-                                   free_capacitance * _VOLTAGE), _VALUE_TOLERANCE)
-    add('free anchor F_x', _relative(free.result(_PHYSICS, 'anchor')['F_x'], 0.0, force_scale), _VALUE_TOLERANCE)
+    add('free Q ground', max_relative_error(free.result(_PHYSICS, 'ground')['Q'], -free_capacitance * _VOLTAGE,
+                                            free_capacitance * _VOLTAGE), _VALUE_TOLERANCE)
+    add('free anchor F_x', max_relative_error(free.result(_PHYSICS, 'anchor')['F_x'], 0.0, force_scale),
+        _VALUE_TOLERANCE)
 
     blocked = results_by_name['blocked']
     clamped_charge = eps * _WIDTH / _LENGTH * _VOLTAGE
     add('blocked strain_xx', _field_error(blocked, 'strain_xx', 0.0, free_strain), _FIELD_TOLERANCE)
     add('blocked stress_xx', _field_error(blocked, 'stress_xx', blocked_stress, blocked_stress), _FIELD_TOLERANCE)
-    add('blocked Q drive', _relative(blocked.result(_PHYSICS, 'drive')['Q'], clamped_charge, clamped_charge),
+    add('blocked Q drive', max_relative_error(blocked.result(_PHYSICS, 'drive')['Q'], clamped_charge, clamped_charge),
         _VALUE_TOLERANCE)
-    add('blocked clamp F_x', _relative(blocked.result(_PHYSICS, 'clamp')['F_x'], force_scale, force_scale),
+    add('blocked clamp F_x', max_relative_error(blocked.result(_PHYSICS, 'clamp')['F_x'], force_scale, force_scale),
         _VALUE_TOLERANCE)
-    add('blocked anchor F_x', _relative(blocked.result(_PHYSICS, 'anchor')['F_x'], -force_scale, force_scale),
+    add('blocked anchor F_x', max_relative_error(blocked.result(_PHYSICS, 'anchor')['F_x'], -force_scale, force_scale),
         _VALUE_TOLERANCE)
 
     floating = results_by_name['floating']
     floating_voltage = _CHARGE / free_capacitance
     floating_drive = floating.result(_PHYSICS, 'drive')
-    add('floating V drive', _relative(floating_drive['V'], floating_voltage, floating_voltage), _VALUE_TOLERANCE)
-    add('floating Q drive', _relative(floating_drive['Q'], _CHARGE, _CHARGE), _VALUE_TOLERANCE)
-    add('floating Q ground', _relative(floating.result(_PHYSICS, 'ground')['Q'], -_CHARGE, _CHARGE), _VALUE_TOLERANCE)
+    add('floating V drive', max_relative_error(floating_drive['V'], floating_voltage, floating_voltage),
+        _VALUE_TOLERANCE)
+    add('floating Q drive', max_relative_error(floating_drive['Q'], _CHARGE, _CHARGE), _VALUE_TOLERANCE)
+    add('floating Q ground', max_relative_error(floating.result(_PHYSICS, 'ground')['Q'], -_CHARGE, _CHARGE),
+        _VALUE_TOLERANCE)
     add('floating strain_xx', _field_error(floating, 'strain_xx', -piezo_e * floating_voltage / (_LENGTH * c11),
                                            free_strain), _FIELD_TOLERANCE)
     return scaled_worst_result(errors, tolerances, free_strain=free_strain, blocked_stress=blocked_stress,
@@ -218,8 +217,7 @@ def _check_modal(results_by_name):
         details[run] = {'frequency_expected': expected, 'frequency_measured': measured}
     open_run = results_by_name['open']
     potential = _field(open_run, 'electric_potential')
-    errors['open mode 1 potential'] = (float(np.max(np.abs(potential - piezo_e / eps * _field(open_run, 'u_x'))))
-                                       / float(np.max(np.abs(potential))))
+    errors['open mode 1 potential'] = max_relative_error(piezo_e / eps * _field(open_run, 'u_x'), potential)
     tolerances['open mode 1 potential'] = _FIELD_TOLERANCE
     # continuum context (not checked): k_eff^2 of mode 1 and the shorted root tan x = x / K_t^2
     short_1, open_1 = details['short']['frequency_measured'][0], details['open']['frequency_measured'][0]

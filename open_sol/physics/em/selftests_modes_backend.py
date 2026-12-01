@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ...model.schema import SelfTestCase
+from ...model.schema import MODE_ANALYSIS_STUDY, SelfTestCase
 from ...model.selftest_helpers import solver_role, with_exact_cg
 from ...model.spec import (CouplingSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, PhysicsSpec, StudySpec)
@@ -52,7 +52,7 @@ def _heated_strip_spec(backend):
                                        FeatureSpec('metal_block', 'pec_domain', ['metal'])])],
         couplings=[CouplingSpec('thermo_optic', 'heat_em_thermo_optic', _HEAT, _PHYSICS)],
         mesh=MeshSpec(mode='uniform', dx=_HEATED_CELL),
-        study=StudySpec(type='mode_analysis'),
+        study=StudySpec(type=MODE_ANALYSIS_STUDY),
         derived_values=[DerivedValueSpec('n_eff_1', f'{_PHYSICS}_n_eff_1'),
                         DerivedValueSpec('T_core', 'T', ['core'], 'mean')])
     return _on_backend(with_exact_cg(spec, [_HEAT]), backend)

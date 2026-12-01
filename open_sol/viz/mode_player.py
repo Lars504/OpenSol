@@ -9,12 +9,12 @@ or a live session.
 """
 
 import base64
-import json
 import math
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import numpy as np
+
+from .page_common import render_page, write_page
 
 TEMPLATE_FILE = 'mode_player.html'
 DATA_MARKER = '/*__MODE_DATA__*/null'
@@ -193,24 +193,13 @@ def player_data(positions, triangles, modes, bands=None, lattice_period=None, la
 
 
 def render_html(data):
-    """The page text with data embedded ('</' escaped so the JSON cannot close its script element)."""
-    template = (Path(__file__).resolve().parent / TEMPLATE_FILE).read_text(encoding='utf-8')
-    if DATA_MARKER not in template:
-        raise RuntimeError(f'{TEMPLATE_FILE} has no data marker')
-    text = json.dumps(data, separators=(',', ':'), allow_nan=False).replace('</', '<\\/')
-    return template.replace(DATA_MARKER, text, 1)
+    """The page text with data embedded (page_common.render_page)."""
+    return render_page(TEMPLATE_FILE, DATA_MARKER, data)
 
 
 def write_mode_player(path, positions, triangles, modes, **options) -> str:
     """Write the player page for plain arrays (arguments of `player_data`); returns the path."""
-    path = Path(path)
-    if path.suffix.lower() not in ('.html', '.htm'):
-        path = path.with_suffix('.html')
-    text = render_html(player_data(positions, triangles, modes, **options))
-    partial = path.with_name(path.name + '.partial')
-    partial.write_text(text, encoding='utf-8')
-    partial.replace(path)
-    return str(path)
+    return write_page(path, render_html(player_data(positions, triangles, modes, **options)))
 
 
 # ---- from open_sol results (duck-typed api.Results) ----
@@ -279,16 +268,6 @@ def _page_groups(entries, fields):
     if 'stress' in groups and all('potential_re' in entry for entry in entries):
         groups.append('potential')
     return groups
-
-
-def mode_page_sizes(results, key=None) -> dict:
-    """{'displacement' | group: approximate bytes} of the player page of a mode_shapes result with every stored group
-    (the GUI asks which to keep when the sum is large)."""
-    key = _mode_key(results, key)
-    entries = _mesh_entries(results, key)
-    first = entries[-1][1]
-    return page_bytes(first['nodes'].shape[0], _mode_count(entries),
-                      _page_groups([entry for _, entry in entries], None))
 
 
 def _mode_count(entries):

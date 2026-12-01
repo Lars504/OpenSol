@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from .schema import SelfTestCase
+from .schema import STATIONARY_STUDY, SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import (DerivedCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec,
                    ParameterSpec, PhysicsSpec, SolverDefaultsSpec, StudySpec, SweepSpec)
@@ -412,7 +412,7 @@ def _global_expression_specs():
             FeatureSpec('sink', 'temperature', ['x_hi'], {'temperature': 300.0})])],
         mesh=MeshSpec(mode='uniform', dx=_SLAB_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type='stationary', sweep=SweepSpec('Q_in', list(_SOURCE_DENSITIES))),
+        study=StudySpec(type=STATIONARY_STUDY, sweep=SweepSpec('Q_in', list(_SOURCE_DENSITIES))),
         derived_values=_global_derived_values())
     return {_GLOBAL_RUN: spec}
 
