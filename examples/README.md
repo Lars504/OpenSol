@@ -80,7 +80,10 @@ method / study in parentheses, analytic benchmarks ending it with 'analytic', e.
 'Leaky Fabry-Perot slab resonance and Q (FDFD eigenfrequency, analytic)'; models without a reference drop it.
 The tooltip ends with the relative file path, so hovering a title gives the stem.
 
-Descriptions. The model `description` is Markdown (GitHub dialect as Qt renders it: no raw HTML, a lone `~` stays
+Descriptions. Readers are physics and engineering undergraduates: a term they may not know (a method, a theory, a
+named effect: GMRES, perfectly matched layer, Purcell factor, Bloch) gets a few words of context the first time, an
+abbreviation is spelt out once, and an explanation replaces jargon rather than lengthening the text. The model
+`description` is Markdown (GitHub dialect as Qt renders it: no raw HTML, a lone `~` stays
 "about", a single newline is a line break). The model node shows it formatted; the menu tooltip shows only its summary
 as plain text, cut after two lines of 80 characters. Layout, as in `potential/polar_sector_angular_resistor.json`:
 - Summary: the first paragraph, one or two sentences of at most ~150 characters with no heading, list or table: what

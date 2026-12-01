@@ -275,8 +275,12 @@ first bring the background physics (those without the study's hook) to a station
   that depends on the space goes in `Param.space_units`. A gotcha a user can hit belongs in a help text or validation
   message, not only here.
 - GUI texts (`Param.tip`, `choice_labels`, every `summary`, `PhysicsType.mesh_method`; empty falls back to help /
-  description; describe ignores them) are for a first-time user: no abbreviations, formulas or snake_case keys, refer
-  to settings by their label. Labels appear in both.
+  description; describe ignores them) are for a first-time user, a physics or engineering undergraduate: no
+  abbreviations, formulas or snake_case keys, refer to settings by their label. Say what a setting does and when to
+  change it, not how the code does it (that is help; the description shows only under 'Technical details'). A
+  method's or theory's name (GMRES, perfectly matched layer, Bloch, Drude) stays only where the user meets it
+  elsewhere, with a few words on what it does ('GMRES, the iterative solver,'); else say what it does instead. Keep
+  them short: an explanation replaces jargon, it does not pile on top of it. Labels appear in both.
 - Shared names (industry-standard if any): magnitudes `<name>_abs` (u_abs, e_abs, heat_flux_abs); resonance tables
   resonance_number / frequency / frequency_imag [Hz, > 0 decays] / q_factor (+ region_energy_fraction last); mode
   results n_eff (real part) / n_eff_imag; 1-based mode choices `mode_number`; a body force feature `body_force`
