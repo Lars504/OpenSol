@@ -123,8 +123,8 @@ def acoustics_coupling_types(optical_types, absorbing_optical_types):
         ACOUSTO_OPTIC_TYPE_NAME, 'Acousto-optic effect (elastic waves -> electromagnetic waves)', ACOUSTICS_TYPE_NAME,
         optical_types,
         summary='Changes the refractive index of a frequency-domain wave physics from the strain of the elastic '
-                'waves, as in an acousto-optic modulator. The optics is solved again on the frozen strain every few '
-                'acoustic steps.',
+                'waves, as in an acousto-optic modulator. The optics is solved again on a snapshot of the strain '
+                'every few acoustic steps.',
         description='Each transfer writes, per permittivity component ii of the EM physics (E_z: zz via '
                     'eps_r_update; H_z: xx and yy), dn_ii = -1/2 n0_ii^3 (photoelastic_p11 e_ii + photoelastic_p12 '
                     '(e_jj + e_kk)) of the acoustic strain (elastic_strain_xx / _yy: the in-plane stiffness inverted '
@@ -148,7 +148,8 @@ def acoustics_coupling_types(optical_types, absorbing_optical_types):
         PHOTOACOUSTIC_TYPE_NAME, 'Photoacoustic heating (electromagnetic waves -> elastic waves)',
         absorbing_optical_types, ACOUSTICS_TYPE_NAME,
         summary='Turns the light absorbed in a frequency-domain wave physics into heating of the elastic waves, which '
-                "makes sound (photoacoustics). Set the elastic waves' coupled heating envelope to a gaussian pulse.",
+                "makes sound (photoacoustics). Set 'Coupled heating envelope' of the elastic waves to 'Gaussian "
+                "pulse'.",
         description='q_abs [W/m^3] of the last EM solve (time-averaged 1/2 omega eps0 (-Im eps) |E|^2, as '
                     'em_heat_joule) is added to the heating_power slot of elastic_waves, which multiplies it by its '
                     'heating_envelope (gaussian: a pulse of energy density q sqrt(pi) heating_pulse_width; '

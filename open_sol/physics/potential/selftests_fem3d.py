@@ -25,7 +25,7 @@ LAYER_PERMITTIVITIES = {'lower': {'eps_dc_xx': 3.0, 'eps_dc_yy': 5.0, 'eps_dc_zz
 PLATE_VOLTAGE = 2.0                 # V on <axis>_lo, 0 V on <axis>_hi
 PLATE_RUNS = {'z_quadratic': ('z', 'quadratic'), 'z_linear': ('z', 'linear'), 'x_quadratic': ('x', 'quadratic'),
               'y_linear': ('y', 'linear')}
-# piecewise linear V: in the P1 and P2 spaces, so C and the balance are exact up to the float64 solve (first estimate)
+# piecewise linear V: in the P1 and P2 spaces, so C and the balance are exact up to the float64 solve
 PLATE_TOLERANCE = 1e-9
 
 # ---- electrostatics_fem3d_coax: inner cylinder r = a at V0 (interface faces), outer shell r >= b a terminal at 0 V ----
@@ -37,7 +37,7 @@ COAX_EPS = 4.0
 COAX_VOLTAGE = 1.0
 COAX_ELEMENT = 0.3 * UM             # h_max
 COAX_CURVATURE = 0.15               # chords 0.15 r on both circles: equal facet ratios (their ln(b / a) error cancels)
-COAX_TOLERANCE = 2e-3               # relative C error: faceted cylinders, P2 (first estimate, not yet run)
+COAX_TOLERANCE = 2e-3               # relative C error: faceted cylinders, P2
 COAX_BALANCE = 1e-8                 # |Q_inner + Q_outer| / Q_inner (Gauss: exact up to the solve)
 
 # ---- currents_fem3d_resistor: anisotropic bar, voltage on <axis>_lo, 0 V on <axis>_hi ----
@@ -51,7 +51,7 @@ BAR_VOLTAGE = 0.1
 # tetrahedra Session touch factor)
 BAR_RUNS = {'x_quadratic': ('x', 'quadratic', ()), 'z_linear': ('z', 'linear', ()),
             'z_linear_mirror': ('z', 'linear', ('x_lo', 'y_lo'))}
-# current: exact (linear V, float64 reactions); joule: the float32 per-element q_joule (first estimates)
+# current: exact (linear V, float64 reactions); joule: the float32 per-element q_joule
 BAR_TOLERANCES = {'current': 1e-9, 'balance': 1e-9, 'scalar': 1e-9, 'joule': 1e-6}
 
 _AXES = 'xyz'
@@ -218,7 +218,7 @@ FEM_3D_SELFTEST_CASES = (
                      'layers in series, quadratic and linear; x quadratic and y linear: in parallel), the other faces '
                      'insulated. V is piecewise linear, so P1 and P2 hold it: C = Q_lo / V0 against eps0 A / sum(d / '
                      'eps_zz) and eps0 sum(eps_aa d) w / L, and Q_lo + Q_hi = 0 (Gauss). error = the largest relative '
-                     f'error over {PLATE_TOLERANCE:g}; tolerance 1 (first estimate, not yet run).'),
+                     f'error over {PLATE_TOLERANCE:g}; tolerance 1.'),
         specs=lambda: {run: plates_spec(*settings) for run, settings in PLATE_RUNS.items()}, check=_check_plates),
     SelfTestCase(
         name='electrostatics_fem3d_coax', label='Electrostatics on tetrahedra: coaxial capacitor on gmsh tetrahedra',
@@ -228,7 +228,7 @@ FEM_3D_SELFTEST_CASES = (
                      f'{COAX_SIDE / UM:g} x {COAX_SIDE / UM:g} x {COAX_HEIGHT / UM:g} um box with insulated z faces; '
                      f'quadratic elements on gmsh tetrahedra (h_max {COAX_ELEMENT / UM:g} um, curvature_factor '
                      f'{COAX_CURVATURE:g} on both circles, so their facet ratios match). C = Q_inner / V0 against 2 pi '
-                     f'eps0 eps H / ln(b / a) ({COAX_TOLERANCE:g}: faceted cylinders; first estimate, not yet run) and '
+                     f'eps0 eps H / ln(b / a) ({COAX_TOLERANCE:g}: faceted cylinders) and '
                      f'|Q_inner + Q_outer| / Q_inner ({COAX_BALANCE:g}). error = the largest relative error over its '
                      'tolerance; tolerance 1.'),
         specs=_coax_runs, check=_check_coax),
@@ -243,7 +243,7 @@ FEM_3D_SELFTEST_CASES = (
                      'linear V; '
                      f"{BAR_TOLERANCES['current']:g}), the current_left scalar output read by a derived value, and the "
                      f'derived integral of q_joule against V I_left (element dissipation densities, float32; '
-                     f"{BAR_TOLERANCES['joule']:g}). error = the largest relative error over its tolerance; tolerance "
-                     '1 (first estimates, not yet run).'),
+                     f"{BAR_TOLERANCES['joule']:g}). error = the largest relative error over its tolerance; "
+                     'tolerance 1.'),
         specs=lambda: {run: resistor_spec(*settings) for run, settings in BAR_RUNS.items()}, check=_check_resistor),
 )

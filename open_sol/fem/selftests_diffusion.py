@@ -123,7 +123,6 @@ DIFFUSION_SELFTEST_CASES = (
                      'with its per-radian reaction K_yy du/dz R^2 / 2; a point source between four held faces is '
                      'balanced by their face_flux reactions (a corner dof counted once); one implicit-Euler step of a uniform field with a volumetric loss '
                      'gives c / (c + a dt). error = number of failed sub-checks (relative tolerance 1e-10 each, values '
-                     'in details); tolerance 0. h 0.25 -> 0.2 um on 2026-10-20 (exactness checks: size-independent), '
-                     'not yet run at that size, nor with the topology anchors and pattern_sum assembly.'),
+                     'in details); tolerance 0.'),
         specs=lambda: {}, check=_check_diffusion, max_wall_time=300.0),
 )

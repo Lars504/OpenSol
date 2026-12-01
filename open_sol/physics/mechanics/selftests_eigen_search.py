@@ -269,7 +269,7 @@ def _operator_items():
 # LDL^T) against the same pencil on SuperLU
 _DAMPED_LOSS = 1e-3
 _DAMPED_TARGET_INDEX = 4          # sorted dense mode the damped solve targets
-_DAMPED_TOLERANCE = 1e-9          # relative complex frequency difference cuDSS vs SuperLU (first estimate)
+_DAMPED_TOLERANCE = 1e-9          # relative complex frequency difference cuDSS vs SuperLU
 
 
 def _complex_frequencies(solve):
@@ -401,7 +401,7 @@ EIGEN_SEARCH_CASES = (
                     f'every discrete mode of the band once (relative {_FREQUENCY_TOLERANCE:g}, frequency order: '
                     'degenerate pairs both kept, duplicates of two shifts dropped), its expected_count (Sylvester '
                     'inertia) equals their number and one snapshot is stored per mode. measured = error = the worst '
-                    'deviation in tolerance units, tolerance 1 (first estimates, not yet run).',
+                    'deviation in tolerance units, tolerance 1.',
         specs=_band_specs, check=_check_band),
     SelfTestCase(
         name='solid_eigenfrequency_band_host_direct',
@@ -413,8 +413,7 @@ EIGEN_SEARCH_CASES = (
                     'perturbed pivots: a counting SuperLU). Per run as that case: every discrete mode of the band '
                     f'once (relative {_FREQUENCY_TOLERANCE:g}, frequency order), expected_count equal to their number, '
                     'one snapshot per mode, and an eigen record with host direct analyses. measured = error = the '
-                    'worst deviation in tolerance units, tolerance 1; passes as skipped without python-mumps / pydiso. '
-                    'Not run yet.',
+                    'worst deviation in tolerance units, tolerance 1; passes as skipped without python-mumps / pydiso.',
         specs=_host_direct_band_specs, check=_check_band_host_direct),
     SelfTestCase(
         name='solid_eigenfrequency_targets',
@@ -424,8 +423,7 @@ EIGEN_SEARCH_CASES = (
                     "against two 'nearest' runs at the same targets: the table equals the union of their tables and "
                     f'of the closed-form nearest modes (relative {_FREQUENCY_TOLERANCE:g}, shared modes once, '
                     'frequency order), target_frequency is NaN and targets lists both, one snapshot per mode. '
-                    'measured = error = the worst deviation in tolerance units, tolerance 1 (first estimates, not yet '
-                    'run).',
+                    'measured = error = the worst deviation in tolerance units, tolerance 1.',
         specs=_targets_specs, check=_check_targets),
 )
 
@@ -440,8 +438,7 @@ EIGEN_SEARCH_3D_CASES = (
                     f"{_FREQUENCY_TOLERANCE:g}; the band's inertia count equals the dense count). Study: search 'band' "
                     f'between {_BAND_3D_FACTORS[0]:g} and {_BAND_3D_FACTORS[1]:g} x the Euler-Bernoulli first bending '
                     f"frequency equals the modes inside it of a 'nearest' run at 0 ({_LOWEST_3D} lowest) of the same "
-                    'model, with that count. measured = error = the worst deviation in tolerance units, tolerance 1 '
-                    '(first estimates, not yet run).',
+                    'model, with that count. measured = error = the worst deviation in tolerance units, tolerance 1.',
         specs=_dense_specs, check=_check_dense),
     SelfTestCase(
         name='solid_fem3d_eigen_band_cudss',
@@ -455,7 +452,7 @@ EIGEN_SEARCH_3D_CASES = (
                     f'{_DAMPED_LOSS:g}) (eigs_shifted, complex LDL^T) at the dense mode {_DAMPED_TARGET_INDEX + 1} '
                     f'gives the complex frequencies of the same pencil on SuperLU (relative {_DAMPED_TOLERANCE:g}) '
                     'and its ShiftPencil held a DevicePencil. measured = error = the worst deviation in tolerance '
-                    'units, tolerance 1 (first estimates, not yet run). GPU only; passes with a note without '
+                    'units, tolerance 1. GPU only; passes with a note without '
                     'nvmath-python.',
         specs=dict, check=_check_band_cudss, backends=('gpu',)),
 )

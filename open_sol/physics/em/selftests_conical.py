@@ -54,7 +54,7 @@ _MODEL_LATTICE_TOLERANCE = 1e-6                   # |k0^2 - exact| / shift (floa
 _CUDSS_WAVELENGTHS = (1.5e-6, 1.55e-6, 1.6e-6)
 _CUDSS_BACK_ENDS = ('cudss', 'cudss_mixed')
 _CUDSS_NODE = 'sparse_direct_cudss'
-_CUDSS_TOLERANCE = 1e-8                           # fluxes / probes relative to the largest SuperLU value (first estimate)
+_CUDSS_TOLERANCE = 1e-8                           # fluxes / probes relative to the largest SuperLU value
 
 
 def _lattice_exact(kx, ky, kz, cells=_LATTICE_CELLS, spacing=_LATTICE_SPACING, eps_mu=_LATTICE_EPS * _LATTICE_MU):

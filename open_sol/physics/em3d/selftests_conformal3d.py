@@ -200,9 +200,8 @@ CONFORMAL_3D_CASES = (
                     'leap-frog frequency asin(dt sqrt(lambda) / 2) / (pi dt) of the nearest TM101 eigenvalue of the '
                     f'same operators within {_RING_DOWN_TOLERANCE:g} (an engine check of the sparse correction kernel '
                     'and its numpy twin; without a GPU only the cpu run is checked). Errors against the closed form '
-                    'in the details. error = number of failed sub-checks and runs, tolerance 0. Not yet run at '
-                    f'{_DURATION * 1e12:g} ps (the grid splits the triplet; a split above ~2e-3 blended by the fit '
-                    'would show here).',
+                    'in the details. error = number of failed sub-checks and runs, tolerance 0. The grid splits the '
+                    'triplet; a split above ~2e-3 blended by the fit would show here.',
         specs=_cavity_specs,
         check=_check_cavity,
         heavy=True),

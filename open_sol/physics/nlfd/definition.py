@@ -684,7 +684,8 @@ def _d_param(name):
 CHI2_MEDIUM_PARAMS = (
     Param('crystal_class', 'choice', '3m', label='Crystal class', choices=tuple(CRYSTAL_CLASSES),
           choice_labels=(('3m', '3m (lithium niobate)'), ('-43m', '-43m (gallium arsenide)'),
-                         ('6mm', '6mm (aluminium or gallium nitride)'), ('mm2', 'mm2 (KTP)'), ('32', '32 (quartz)'),
+                         ('6mm', '6mm (aluminium or gallium nitride)'),
+                         ('mm2', 'mm2 (KTP, potassium titanyl phosphate)'), ('32', '32 (quartz)'),
                          ('general', 'General (every coefficient)')),
           help='Point group fixing the non-zero d_il (Kleinman symmetry, except general): 3m (LiNbO3, LiTaO3, BBO: '
                'd22, d31 = d15 = d24, d33, d16 = d21 = -d22; LN |d33| ~ 2.5e-11, |d31| ~ 4.6e-12, |d22| ~ 2.1e-12 m/V '
@@ -716,7 +717,8 @@ CHI2_MEDIUM_PARAMS = CHI2_MEDIUM_PARAMS + _ORIENTATION_PARAMS + (
                'x / Lambda)), Lambda = 2 pi / |k(2 omega) - 2 k(omega)| = lambda / (2 |n(2 omega) - n(omega)|) of the '
                'guided modes; chirped gratings likewise. 1 = unpoled.',
           tip='Sign of the crystal domain at each point: 1 keeps the crystal as is, -1 flips it. A formula such as '
-              'sign(sin(2*pi*x/period)) gives periodic poling for quasi phase matching.'),
+              'sign(sin(2*pi*x/period)) gives periodic poling, which keeps the harmonic in step with the pump '
+              '(quasi phase matching).'),
 )
 
 
@@ -767,7 +769,7 @@ CHI3_MEDIUM_PARAMS = (
     *(replace(param, visible_if=(('tensor', ('cubic',)),)) if param.name == 'orientation' else param
       for param in _ORIENTATION_PARAMS),
     Param('strength', 'choice', 'n2_beta', label='Strength given by', choices=('n2_beta', 'chi3'),
-          choice_labels=(('n2_beta', 'Kerr index and two-photon absorption'), ('chi3', 'chi3 directly')),
+          choice_labels=(('n2_beta', 'Kerr index and two-photon absorption'), ('chi3', 'Susceptibility chi3 directly')),
           help='n2_beta: chi_xxxx = (4 eps0 c n0^2 / 3) (n2 - j c tpa_beta / (2 omega_ref)) (as em_fdtd_* '
                'nonlinear_medium); chi3: chi_xxxx = chi3_real + j chi3_imag. One chi3 serves every process (real '
                'materials differ: thg_scale, fwm_scale, miller_scaling).',
@@ -885,7 +887,7 @@ _NONLINEAR_SETTINGS = (
           tip='Undepleted solves each wavelength once and ignores the reaction on the pump; pump depleted iterates '
               'until all wavelengths agree (strong conversion, Kerr effect, parametric gain).'),
     Param('iteration_method', 'choice', 'picard', label='Iteration method', choices=ITERATION_METHODS,
-          choice_labels=(('picard', 'Sweeps with Anderson acceleration'), ('newton', 'Newton-Krylov')),
+          choice_labels=(('picard', 'Sweeps with Anderson acceleration'), ('newton', "Newton's method")),
           visible_if=_PUMP_DEPLETED,
           help='picard: block Gauss-Seidel sweeps in rank order with relaxation and Anderson acceleration, the SPM / '
                'XPM / carrier diagonal lagged in the channel operator (reassembled, GMRES on the recycled factor each '

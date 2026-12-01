@@ -608,8 +608,7 @@ def mie_drude_cylinder_case(physics_type, polarization, cell=_DRUDE_CELL):
                     'accumulation window). error = max(err_sca / 0.10, err_abs / 0.15, err_energy / 0.04) with the '
                     'worst relative errors, tolerance 1; measured / expected = Q_abs at the wavelength closest to '
                     f"0.8 um. {text['budget']} {_BESSEL_TEXT}"
-                    + (' The budget assumes 2.5 nm cells.' if coarse else ' Small reference domain not yet confirmed '
-                       'by a run.'),
+                    + (' The budget assumes 2.5 nm cells.' if coarse else ''),
         specs=lambda: _drude_specs(physics_type, cell),
         check=lambda results_by_name: _check_drude_cylinder(results_by_name, e_along_axis))
 
@@ -631,7 +630,7 @@ def plane_wave_case(physics_type, polarization):
                     '~ 2e-3 / 3.5e-3, the source calibration includes the discrete launch '
                     'factor cos(k dx/2) (0.2% / 0.8% at 50 / 25 cells per wavelength), CPML reflection < 0.5% (its '
                     'vacuum-optimum grading is ~2x too strong at n = 2), peak sampling at ~70 steps per period '
-                    '~0.1%. 24 periods / 2-cell strip not yet confirmed by a run.',
+                    '~0.1%.',
         specs=lambda: {run_name: _plane_wave_spec(physics_type, polarization, run_name)
                        for run_name in _PLANE_WAVE_RUNS},
         check=_check_plane_wave)
@@ -649,7 +648,7 @@ def fresnel_case(physics_type, polarization, graded, heavy=False):
             label=f'{label} on a graded mesh',
             description=f'{name} (both runs) on a {graded_fresnel_text(_FDTD_GRADED_INTERFACE_CELL)}. T must still '
                         'equal 8/9; tolerance 0.015 as there (the finer interface cells only reduce the discrete '
-                        'error). 5 nm interface cell and 55 fs not yet confirmed by a run.',
+                        'error).',
             specs=lambda: {run_name: graded_interface_mesh(spec, 2.5e-6, _FDTD_GRADED_INTERFACE_CELL)
                            for run_name, spec in _fresnel_specs(physics_type, polarization).items()},
             check=lambda results_by_name: _check_fresnel(require_graded(results_by_name, 10e-9)),
@@ -664,7 +663,7 @@ def fresnel_case(physics_type, polarization, graded, heavy=False):
                     f"error = max |T - 8/9|. {text['interface_note']}Tolerance 0.015: discrete dispersion at >= 45 "
                     'cells per wavelength in the glass, the half-cell E / H offset of the discrete flux (~0.2%) and '
                     f'CPML reflection in the dielectric. Run length {_FRESNEL_DURATION * 1e15:g} fs (the pulse has '
-                    'passed the flux line by ~40 fs), not yet confirmed by a run.',
+                    'passed the flux line by ~40 fs).',
         specs=lambda: _fresnel_specs(physics_type, polarization),
         check=_check_fresnel,
         heavy=heavy)
@@ -683,8 +682,7 @@ HZ_MIE_CYLINDER_CASE = SelfTestCase(
                 f'must match the {_MIE_SERIES_TEXT}; error = max relative deviation. Tolerance 0.08: the '
                 'circle staircased at 20 cells per radius, arithmetic face averaging of eps where the E normal to '
                 'the surface needs the harmonic mean, discrete dispersion at >= 60 cells per wavelength in the '
-                f'cylinder, TFSF leakage and CPML reflection. {_BESSEL_TEXT} {_MIE_DURATION * 1e15:g} fs and the '
-                'small reference not yet confirmed by a run.',
+                f'cylinder, TFSF leakage and CPML reflection. {_BESSEL_TEXT}',
     specs=_mie_specs,
     check=_check_mie_cylinder,
     heavy=True)
@@ -706,7 +704,7 @@ HZ_SELFTEST_CASES = (
                     'incident line runs on the graded x widths and the side corrections use the local spacings '
                     '(a mismatch would leak incident light into the scattered-field box). Same '
                     f'check and tolerance; raises unless both builds reached dx_min <= {_GRADED_DX_MIN_FRACTION:g} x '
-                    'the base cell. Not yet confirmed by a run.',
+                    'the base cell.',
         specs=_graded_mie_specs,
         check=lambda results_by_name: _check_mie_cylinder(require_graded(results_by_name, _MIE_CELL))),
     mie_drude_cylinder_case(_PHYSICS_TYPE, 'hz'),

@@ -186,7 +186,7 @@ _PARAMS = (
           help='Both ends included, spaced as log_spacing selects (1 = the arithmetic or geometric mean). Each costs '
                'one complex factorisation per solved physics; resolve a resonance of quality factor Q at f0 with a '
                'step well below f0 / Q.',
-          tip='Number of frequencies between the start and stop frequency.\n\nEach costs one sparse solve. A sharp '
+          tip='Number of frequencies between the start and stop frequency.\n\nEach costs one full solve. A sharp '
               'resonance needs a fine step.'),
     Param('log_spacing', 'bool', False, label='Logarithmic spacing',
           help='false: evenly in f (a resonance sweep); true: evenly in log f (a spectrum over decades).',
@@ -227,12 +227,14 @@ _PARAMS = (
                'membrane (not with ports), solid_mechanics and solid_mechanics_3d (modal: not piezoelectric), '
                'pressure_acoustics (background_pressure_field or a damping boundary: adaptive only, one snapshot per '
                'expansion, no derivatives).',
-          tip='Direct: one full solve per frequency.\n\n'
+          tip='How the frequencies are solved.\n\n'
+              '- Direct: one full solve per frequency.\n'
               '- Adaptive reduced model: a few full solves build a small model that gives every frequency of the list '
               'quickly; best for a window holding a few to tens of resonances.\n'
-              '- Modal superposition: built from the resonances nearest the middle of the window.\n\n'
-              'Not with ports. With a reduced model, field plots are made only for the stored snapshots; probe '
-              'curves and tables are kept for every frequency.'),
+              '- Modal superposition: adds up the resonances nearest the middle of the window.\n\n'
+              'Membranes with ports need Direct; piezoelectric solids cannot use Modal. With a reduced model, '
+              'field plots are made only for the stored snapshots; probe curves and tables are kept for every '
+              'frequency.'),
     Param('rom_tolerance', 'float', 1e-6, label='Reduced model tolerance', min=0.0, min_exclusive=True,
           visible_if=_REDUCED_METHODS,
           help="Largest estimated relative residual ||b - A x|| / ||b|| over the list ('adaptive': training stops "
@@ -243,7 +245,7 @@ _PARAMS = (
           visible_if=(('sweep_method', ('adaptive',)),),
           help='Frequency derivatives per expansion frequency (back-solves on its factor): each factorisation adds '
                'rom_moments + 1 basis vectors.',
-          tip='How many extra directions each full solve adds; 4 is typical.'),
+          tip='How many frequency derivatives each full solve adds to the reduced model; 4 is typical.'),
     Param('rom_max_points', 'int', 40, label='Most expansion frequencies', min=1,
           visible_if=(('sweep_method', ('adaptive',)),),
           help='Expansion frequencies (factorisations, verification not counted) at most; reaching it without '
@@ -309,9 +311,9 @@ def register(registry):
     """Register the 'frequency_response' StudyType (background study 'stationary')."""
     registry.register_study(StudyType(
         STUDY_NAME, 'Frequency response',
-        summary='Solves the steady vibration of a structure or membrane driven at a list of frequencies, for example the '
-                'electrical admittance of a piezoelectric resonator. Any heat or current physics is first solved to a '
-                'steady state.',
+        summary='Solves the steady vibration of a structure, membrane or sound field driven at a list of frequencies, '
+                'for example the electrical admittance of a piezoelectric resonator. Any heat or current physics is '
+                'first solved to a steady state.',
         description=_DESCRIPTION, params=_PARAMS, background_study=STATIONARY_STUDY, run=_run_frequency_response,
         validate=_with_parity_sectors(_validate_frequency_response), supports_solved_physics=True,
         feedback_alternative='the frequency response study feeds no harmonic solution back into other physics',

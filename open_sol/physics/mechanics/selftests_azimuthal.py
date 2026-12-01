@@ -167,7 +167,7 @@ AZIMUTHAL_CASES = (
                      'translation one 0 for a uniform prescribed stress, the tilt strains vanish; at m = 2, 3 both '
                      'strain; K and K_sigma symmetric, the translation mass 2 pi rho int r dA; ElasticFEMSystem counts 2 '
                      'free rigid motions at m = 1, none at m = 2, and refuses an unsupported m = 1 block; within '
-                     f'{_OPERATOR_TOLERANCE:g} (first estimate, not yet run).'),
+                     f'{_OPERATOR_TOLERANCE:g}.'),
         specs=dict, check=_check_operator),
     SelfTestCase(
         name='solid_fem_azimuthal_annular_plate',
@@ -175,7 +175,7 @@ AZIMUTHAL_CASES = (
         description=('The silica annulus of the Basiri microdisk (a 148 um, b 82 um, t 1.8 um) as an axisymmetric (r, z) '
                      'section on 0.45 um P2 triangles: the lowest out-of-plane mode of each azimuthal_order 1 .. 4, '
                      'free-free (order 1 drops its 2 rigid motions) and clamped at r = b by a Fixed (domain) rim, '
-                     f'against the Kirchhoff plate table of the plan within {_PLATE_TOLERANCE:g} (8 runs; first '
-                     'estimate, not yet run). measured = error in tolerance units, tolerance 1.'),
+                     f'against the Kirchhoff plate table of the plan within {_PLATE_TOLERANCE:g} (8 runs). measured = '
+                     'error in tolerance units, tolerance 1.'),
         specs=_plate_specs, check=_check_plate),
 )

@@ -2172,10 +2172,9 @@ def register(registry):
         time_counts=_fixed_point_counts))
     registry.register_study(StudyType(
         FREQUENCY_DOMAIN_STUDY, 'Frequency domain',
-        summary='Solves the frequency-domain wave physics at a list of wavelengths. Any heat or current physics is '
-                'first solved to a steady state, which every wavelength then shares; when the absorbed light heats '
-                'the model back, each wavelength is solved together with the heat instead, continuing from the '
-                'previous wavelength.',
+        summary='Solves the frequency-domain wave physics at a list of wavelengths. Heat or current physics are first '
+                'solved to a steady state shared by every wavelength; when the absorbed light heats the model back, '
+                'each wavelength is solved together with the heat, continuing from the previous one.',
         description='Time-harmonic solves (exp(+j omega t), omega = 2 pi c / wavelength) of every harmonic physics '
                     'once per wavelength, in list order; the study wavelengths override the wavelength setting '
                     '(em_modes: n_modes modes per wavelength, its mode_number mode in the snapshot, mode_dispersion '

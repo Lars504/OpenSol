@@ -23,7 +23,7 @@ _CHAIN_RESISTIVE = (10, 3.0)       # (dof, b): + j b / omega on its diagonal
 _CHAIN_CHARGE = (20, 0.1)          # (dof, value) subtracted from the rhs
 _CHAIN_ROWS = (3, 10, 37, 50)
 _CHAIN_OMEGAS = (5.0, 60.0, 300)
-_CHAIN_TOLERANCE = 1e-8            # relative to |x| (residual 1e-12 x Q ~ 100; first estimate)
+_CHAIN_TOLERANCE = 1e-8            # relative to |x| (residual 1e-12 x Q ~ 100)
 _CHAIN_ROWS_TOLERANCE = 1e-11      # fields=False rows against the planned full solve (same coordinates)
 
 
@@ -79,8 +79,8 @@ def _check_reduced_rows(_):
 _SWEEP_HZ = (120e3, 280e3, 161)
 _SWEEP_ROM_TOLERANCE = 1e-10
 _SWEEP_MODAL_COUNT = 6
-_SWEEP_ADAPTIVE_TOLERANCE = 1e-6   # relative to the peak (first estimate)
-_SWEEP_MODAL_TOLERANCE = 1e-3      # truncated modes + static correction (first estimate)
+_SWEEP_ADAPTIVE_TOLERANCE = 1e-6   # relative to the peak
+_SWEEP_MODAL_TOLERANCE = 1e-3      # truncated modes + static correction
 _SWEEP_MAX_FACTORIZATIONS = 41     # rom_max_points + the verification
 _SWEEP_METHODS = ('direct', 'adaptive', 'modal')
 
@@ -156,7 +156,7 @@ REDUCED_SWEEP_CASES = (
                      'omega term and a floating-charge rhs: sweep_method adaptive (residual 1e-12) against direct '
                      f'solves within {_CHAIN_TOLERANCE:g} relative, and solve(fields=False) at the record rows (x and A '
                      f'x) against the full reduced solve within {_CHAIN_ROWS_TOLERANCE:g}. CPU; measured = error in '
-                     'tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'tolerance units, tolerance 1.'),
         specs=lambda: {}, check=_check_reduced_rows),
     SelfTestCase(
         name='solid_fem_reduced_sweep',
@@ -167,7 +167,6 @@ REDUCED_SWEEP_CASES = (
                      f'frequency) of sweep_method adaptive (rom_tolerance {_SWEEP_ROM_TOLERANCE:g}) against the direct '
                      f'sweep within {_SWEEP_ADAPTIVE_TOLERANCE:g} of the peak with at most {_SWEEP_MAX_FACTORIZATIONS} '
                      f'factorisations, and of modal ({_SWEEP_MODAL_COUNT} modes + static correction) within '
-                     f'{_SWEEP_MODAL_TOLERANCE:g}. measured = error in tolerance units, tolerance 1 (first estimates, '
-                     'not yet run).'),
+                     f'{_SWEEP_MODAL_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_sweep_specs, check=_check_sweep),
 )

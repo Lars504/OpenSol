@@ -375,8 +375,7 @@ SELFTEST_CASES = (
                      'cells of dx_i / eps_i, D_x = Q / w in every free cell and 0 in the plates, V as in (1) with '
                      'eps0 eps in place of sigma; error = max(|Q_hi - Q| / Q, |Q_lo + Q| / Q, D_x, V, the scalar '
                      'output), same tolerance. This pins the eps0-scaled operator, the terminal charge read-out and '
-                     'that an eps_dc 1 electrode adds no vacuum layer on graded cells. Not yet run as one twin model '
-                     'on the cpu backend.'),
+                     'that an eps_dc 1 electrode adds no vacuum layer on graded cells.'),
         specs=lambda: _terminal_divider_specs(graded=True, with_plates=True),
         check=lambda results_by_name: _check_divider_plates(results_by_name, True)),
 )

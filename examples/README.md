@@ -62,8 +62,7 @@ spectral range), runs the sweep with `api.run`, prints the dip shift and ring te
 overlays (`Results.sweep_figure`) and the T / |E_z| maps of the hottest wavelength.
 
 The GUI's Examples menu lists every model file (`*.json`) in a subfolder of this folder, grouped by its physics types
-and titled by the model's `title`. Its `description` is Markdown: the model node shows it formatted, the tooltip its
-first two lines as plain text (so open with a one-sentence summary). Files are not
+and titled by the model's `title` (descriptions: "Descriptions" below). Files are not
 validated for the menu, so an example this machine cannot run (e.g. a cuDSS solver without a GPU) is still listed and
 its problems show when it is opened. It opens an untitled copy, so saving never overwrites the example. Files that are
 not readable JSON are named in the Messages tab; selftest `examples_validate` fails on any example that does not
@@ -80,6 +79,32 @@ several types under the full 'label + label') -> title, sorted alphabetically. T
 method / study in parentheses, analytic benchmarks ending it with 'analytic', e.g. `analytic_fdfd_eigen_slab_q` =
 'Leaky Fabry-Perot slab resonance and Q (FDFD eigenfrequency, analytic)'; models without a reference drop it.
 The tooltip ends with the relative file path, so hovering a title gives the stem.
+
+Descriptions. Readers are physics and engineering undergraduates: a term they may not know (a method, a theory, a
+named effect: GMRES, perfectly matched layer, Purcell factor, Bloch) gets a few words of context the first time, an
+abbreviation is spelt out once, and an explanation replaces jargon rather than lengthening the text. The model
+`description` is Markdown (GitHub dialect as Qt renders it: no raw HTML, a lone `~` stays
+"about", a single newline is a line break). The model node shows it formatted; the menu tooltip shows only its summary
+as plain text, cut after two lines of 80 characters. Layout, as in `potential/polar_sector_angular_resistor.json`:
+- Summary: the first paragraph, one or two sentences of at most ~150 characters with no heading, list or table: what
+  the model shows, by which physics / study, and what it is checked against. It completes the title rather than
+  repeating it.
+- Then `###` sections (never `#` / `##`: the title is the heading), each only when there is something to say, in this
+  order: `### Model` (geometry, materials, drives, boundaries, mesh, solver: bullets), `### Analytic` (the reference
+  formulas; `### Reference` when the comparison is not closed form), then one section per results tab named after the
+  tab (`### Derived values tab`, `### Line profile tab`, `### Spectra tab`, `### Probes tab`, `### Field tab`,
+  `### Sweep tab`, ...: what to pick there and the expected agreement; derived values with references as a table
+  `| Value | Meaning | Expected agreement |`), `### Notes` last (run time, memory, solver choice, things to change).
+- Names the user finds in the model (parameters, features, selections, derived values, settings, faces) in backticks;
+  formulas in plain text (`V = V0 (1 - phi / Phi)`), in backticks when they hold `*` or `_` pairs Markdown would read
+  as emphasis.
+
+Parameter descriptions are plain text (a table cell), one line, ideally under ~100 characters: the physical meaning in
+words, then the unit in brackets (`[V]`, `[S/m]`, `[rad]`; none for a pure number), then a short note where it helps
+(`; swept`, `; derived: sigma ln(b/a) / Phi`). Name the thing, not the model's internals: "voltage of the electrode
+ray at angle_start [V]", not "voltage of the y_lo ray"; "electrical conductivity of the sector [S/m]", not "conductivity
+sigma_dc". An internal name may follow in parentheses when it tells the user where the value goes ("(domain
+radius_min)").
 
 ## Analytic benchmarks (GUI model files)
 

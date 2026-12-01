@@ -148,11 +148,13 @@ PCG_PARAMS = (
                'V(2,2) on the brick operator, each iteration ~6-8 block-Jacobi iterations, the hierarchy ~1/6 of '
                'the system arrays; a solve that stalls or needs far more iterations than expected (thin solids in '
                'void, strong stiffness contrast or grading) switches that solid to block Jacobi with a warning.',
-          tip='How the iterative solver is accelerated.\n\n'
-              '- Jacobi (diagonal): light per step; suits small or uniform meshes and time-stepped heat.\n'
-              '- Multigrid: far fewer steps on large or strongly graded meshes and with very different materials; '
-              'heat and electric or magnetic field models (not with mixed precision) and 3D solid mechanics on a '
-              'regular grid. The automatic solver of the field models uses it.'),
+          tip='How the iterative solver is sped up.\n\n'
+              '- Jacobi (diagonal): divides each equation by its diagonal term; light per step; suits small or '
+              'uniform meshes and time-stepped heat.\n'
+              '- Multigrid: also corrects the solution on coarser copies of the mesh, so far fewer steps on large or '
+              'strongly graded meshes and with very different materials; heat and electric or magnetic field models '
+              '(not with mixed precision) and 3D solid mechanics on a regular grid. The automatic solver of the field '
+              'models uses it.'),
 )
 
 
@@ -230,9 +232,9 @@ LINE_BLOCK = SolverType(
                 'shift-invert factor; at most one periodic axis (inside the blocks); adjoint solves of the '
                 "optimization study and rejected solves use the physics' host SuperLU. On the CPU backend each solve "
                 'is 7-15 x slower than the Automatic host SuperLU: there it only serves comparisons with GPU runs.',
-    summary='Fast GPU solver for frequency sweeps on elongated or mirror-reduced cross-sections, for round '
-            '(axisymmetric) wave models and for elongated 2D frequency-domain light models. On the CPU backend the '
-            'automatic solver is faster.',
+    summary='Fast graphics-card solver for 2D grids with few cells across one direction (long or mirror-halved '
+            'cross-sections): thermal-noise spectra, waveguide modes, round (axisymmetric) wave models and elongated '
+            '2D frequency-domain light models. On the processor the automatic solver is faster.',
     operators=('spd', 'complex_symmetric', 'general'), backends=('gpu', 'cpu'), precisions=('mixed', 'double'),
     grids=(TENSOR_MESH,), create=_create_line_block, memory_estimate=_empty_memory_estimate,
     time_estimate=line_block.time_estimate)
@@ -281,20 +283,18 @@ SPARSE_DIRECT_PARAMS = (
                'unless MKL_NUM_THREADS / MKL_DOMAIN_NUM_THREADS is set; set them to share the cores with numba or a '
                f'threaded BLAS. Install: {_HOST_DIRECT_INSTALL}.',
           tip='Where the equations are solved.\n\n'
-              '- Automatic: the processor solver when the SciPy package is installed, else the graphics card solver; '
-              'with nvmath-python installed, the GPU cuDSS solver takes the direct solves of sound pressure and '
-              'membrane sweeps and 3D solid mechanics (mixed precision), and of FDFD, BOR, conical, drift-diffusion, '
-              '2D solid mechanics and the heat / potential / magnetostatic types on finite element meshes (double), '
-              'and switches to the processor solver if the graphics card solver '
-              'refuses the model; on the processor with pydiso installed, Intel PARDISO takes models of 100 000 '
-              'unknowns or more (2 to 30 times faster there), the processor solver the smaller ones and every '
-              'eigen solver.\n'
+              '- Automatic: the processor solver (without the SciPy package: the graphics card solver). On the '
+              'graphics card with nvmath-python installed, GPU cuDSS takes sound and membrane sweeps and 3D solid '
+              'mechanics (mixed precision), 2D frequency-domain light, round (axisymmetric) wave and semiconductor '
+              'models, and 2D solid mechanics, heat, electric and magnetostatic models on finite element meshes; a '
+              'model it refuses goes back to the processor solver. On the processor with pydiso installed, Intel '
+              'PARDISO takes models of 100 000 unknowns or more (2 to 30 times faster there).\n'
               '- Direct solver on the processor: up to about a million unknowns, absorbing layers included.\n'
               '- Direct solver on the graphics card: small models only, about 100 000 unknowns; larger ones run out of '
               'graphics card memory.\n'
-              '- GPU cuDSS: a fast exact solver on the graphics card for large models, limited by graphics card memory; '
-              'needs nvmath-python; heat, electric, magnetic, solid, frequency-domain wave and semiconductor models '
-              'only.\n'
+              '- GPU cuDSS: a fast exact solver on the graphics card for large models, limited by graphics card '
+              'memory; needs nvmath-python; heat, electric, magnetic, solid, frequency-domain wave and semiconductor '
+              'models only.\n'
               '- GPU cuDSS, mixed precision: faster to set up and half the memory, with the same accuracy; may be '
               'refused for very high material contrasts.\n'
               f'- {_GUI_HOST_LIBRARIES} on the processor: fast exact solvers using every processor core, for large '
@@ -397,7 +397,7 @@ BANDED = SolverType(
     create=_create_banded, validate=_validate_banded, memory_estimate=_empty_memory_estimate,
     time_estimate=banded.time_estimate)
 
-_FACTORIZATION_LABELS = {'auto': 'Automatic', 'superlu': 'Host SuperLU', 'cudss': 'GPU cuDSS',
+_FACTORIZATION_LABELS = {'auto': 'Automatic', 'superlu': 'Direct solver on the processor', 'cudss': 'GPU cuDSS',
                          'cudss_mixed': 'GPU cuDSS, mixed precision',
                          **_host_direct_choice_labels(host_direct.HOST_DIRECT_FACTORIZATIONS)}
 _HOST_FACTORIZATION_MIXED_HELP = (
@@ -420,7 +420,7 @@ ARPACK_PARAMS = (
                'applications but holds that many complex128 vectors of the system size on the host.',
           tip='Working vectors of the eigenvalue search; 0 picks a suitable number. More vectors can be faster but '
               'need more memory.'),
-    Param('factorization', 'choice', 'auto', label='Shift-invert factorisation',
+    Param('factorization', 'choice', 'auto', label='Direct solver',
           choices=arpack_shift_invert.FACTORIZATIONS,
           choice_labels=tuple((name, _FACTORIZATION_LABELS[name]) for name in arpack_shift_invert.FACTORIZATIONS),
           help="LU of the shifted operator (the choices a role offers: its line under Roles by physics type). auto: "
@@ -443,11 +443,11 @@ ARPACK_PARAMS = (
                "(complex) symmetric, else LU; inertia counts of target / band searches from its LDL^T pivots (a "
                "counting SuperLU when pivots were perturbed or the pencil is Hermitian)."
                f"{_HOST_FACTORIZATION_MIXED_HELP} Ignored by solid_mechanics_3d on brick meshes (no factor).",
-          tip='Where the eigenvalue search factorises its matrix.\n\n'
-              '- Automatic: host SuperLU, except vibration modes on finite element meshes, which use the GPU cuDSS '
-              'solver when nvmath-python is installed (switching to host SuperLU if the graphics card solver refuses '
-              'the model).\n'
-              '- Host SuperLU: works everywhere, limited by computer memory.\n'
+          tip='Which direct solver the eigenvalue search uses for its repeated solves near the target.\n\n'
+              '- Automatic: the direct solver on the processor, except vibration modes on finite element meshes, '
+              'which use the GPU cuDSS solver when nvmath-python is installed (switching back to the processor if the '
+              'graphics card solver refuses the model).\n'
+              '- Direct solver on the processor (SuperLU): works everywhere, limited by computer memory.\n'
               '- GPU cuDSS: often much faster on large 3D models, limited by graphics card memory; needs '
               'nvmath-python.\n'
               '- GPU cuDSS, mixed precision (frequency-domain optics, mode solves on triangle meshes, vibration '
@@ -488,7 +488,7 @@ def _validate_arpack(vctx, values, path):
     return []
 
 ARPACK_SHIFT_INVERT = SolverType(
-    'arpack_shift_invert', 'Shift-invert eigensolver', roles=('eigen',), params=ARPACK_PARAMS,
+    'arpack_shift_invert', 'Eigensolver near a target', roles=('eigen',), params=ARPACK_PARAMS,
     description='Eigenpairs nearest a target: a factorisation of the operator shifted to the target (see '
                 'factorization) and ARPACK (scipy eigs) in double precision, the ARPACK basis on the host. Used by '
                 'em_modes (modes near the effective-index guess) and the frequency-domain EM types in an '
@@ -560,7 +560,8 @@ BLOCK_EIGEN = SolverType(
                 'finished in float64) or double. Opt-in where a physics offers it: solid_mechanics_3d on brick '
                 "(tensor) meshes, eigenfrequency study (the lowest modes; arpack_shift_invert's Lanczos there runs "
                 'one inner PCG solve per step). Both backends.',
-    summary='Finds the lowest vibration modes without a factorisation: fast and memory-light on large 3D meshes.',
+    summary='Finds the lowest vibration modes by an iterative search, without a direct solver: fast and '
+            'memory-light on large 3D meshes.',
     operators=('spd',), backends=('gpu', 'cpu'), precisions=block_eigen.PRECISIONS, grids=(TENSOR_MESH,),
     create=_create_block_eigen, memory_estimate=_empty_memory_estimate, time_estimate=block_eigen.time_estimate)
 
@@ -615,29 +616,32 @@ NEDELEC_KRYLOV_PARAMS = (
           tip='Iteration limit per right-hand side; the solve stops with an error above it.',
           help='GMRES iterations per column (all restarts together); above it the driven solve raises.'),
     Param('restart', 'int', 60, label='GMRES restart', unit='1', min=2,
-          tip='Krylov vectors kept before a restart: more converge faster but cost memory (two vectors each).',
+          tip='Search directions GMRES, the iterative solver, keeps before it starts over: more converge faster but '
+              'cost memory (two field-sized vectors each).',
           help='GMRES(m) basis size: 2 m + 1 complex vectors of the unknowns are held (memory estimate).'),
     Param('smoothing_steps', 'int', 2, label='Smoothing steps', unit='1', min=1,
-          tip='Jacobi smoothing sweeps before and after each coarse correction.',
+          tip='Smoothing passes before and after each correction on the coarse (linear-element) level.',
           help='Jacobi smoothing steps (absolute diagonal, each a minimal-residual step) before and after the '
                'degree-1 coarse correction per preconditioner application, plus one gradient-potential step on each '
                'side.'),
     Param('damping', 'float', 1.0, label='Smoother damping', unit='1', min=0.0, min_exclusive=True, max=2.0,
-          tip='Scale of the smoother step; lower it if the iteration count grows on distorted meshes.',
+          tip='Scale of each smoothing pass; lower it if the iteration count grows on distorted meshes.',
           help='Every smoother / coarse step is damping x the residual-minimising complex step (1 = the minimum; '
                'values in (0, 2) still never enlarge the residual).'),
     Param('shift', 'float', 0.0, label='Preconditioner damping shift', unit='1', min=0.0, max=2.0,
-          tip='Artificial loss given to the preconditioner only (the solved system stays exact); 0 (off) suits most '
-              'models; try 0.3 - 1 if GMRES stalls on an electrically large model.',
+          tip='Artificial loss added only to the helper system that speeds up the iterations (the solved system '
+              'stays exact); 0 (off) suits most models; try 0.3 to 1 if the solver stalls on a model many '
+              'wavelengths across.',
           help='Complex shift b of the shifted-Laplace preconditioner: the V-cycle (smoother, potential space, '
                'coarse factor) acts on A + j b k0^2 M while GMRES solves A. 0 = unshifted, the default: the coarse '
                'level is then the exact Galerkin operator (window linear elements, PML shell kept quadratic). A shift '
                'damps waves the linear-element window level misplaces; larger needs more iterations.'),
-    Param('coarse_back_end', 'choice', 'auto', label='Coarse factor back end', choices=nedelec_krylov.COARSE_BACK_ENDS,
+    Param('coarse_back_end', 'choice', 'auto', label='Coarse solver', choices=nedelec_krylov.COARSE_BACK_ENDS,
           choice_labels=(('auto', 'Automatic'), ('scipy_splu', 'Direct solver on the processor'),
                          ('cudss', 'GPU cuDSS'), ('cudss_mixed', 'GPU cuDSS, mixed precision'),
                          ('mumps', 'MUMPS on the processor'), ('pardiso', 'Intel PARDISO on the processor')),
-          tip='Where the small (linear-element) system of the preconditioner is factorised.',
+          tip='Which direct solver handles the small, coarse (linear-element) version of the problem that speeds up '
+              'the iterations.',
           help='sparse_direct back end of the degree-1 coarse factor: auto = cudss on the gpu backend with '
                'nvmath-python, else scipy_splu; the factor is refactorised in place per frequency where the back end '
                'keeps it (cuDSS, MUMPS / PARDISO).'),
@@ -677,7 +681,7 @@ def _nedelec_krylov_misfit(values, backend) -> str:
 
 
 NEDELEC_KRYLOV = SolverType(
-    'nedelec_krylov', 'Iterative Nedelec solver (p-multigrid GMRES)', roles=('linear',), opt_in_roles=('linear',),
+    'nedelec_krylov', 'Iterative 3D wave solver (GMRES)', roles=('linear',), opt_in_roles=('linear',),
     params=NEDELEC_KRYLOV_PARAMS,
     description='GMRES(restart) with right preconditioning by a two-level p-multigrid for the driven degree-2 '
                 '(quadratic) Nedelec systems of em_fdfd_3d on tetrahedra (opt-in linear role; Automatic stays '

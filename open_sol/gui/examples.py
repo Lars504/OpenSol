@@ -1,8 +1,10 @@
 """Examples menu catalog: one entry per <repo>/examples subfolder (a physics area, 2D / 3D / axisymmetric together);
 model files read only for title, description, domain and physics types (no load, no validation); GUI-thread safe.
 Each entry carries its space (EXAMPLE_SPACES) and its physics type group, the menu's two levels below the folder."""
+import html
 import json
 import os
+import re
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,8 +24,8 @@ EXAMPLE_SPACES = {'1D': 'One-dimensional models (a line along x).',
                   '3D': 'Three-dimensional models.',
                   AXISYMMETRIC_LABEL: 'Cylinder symmetry: the drawing is the (r, z) half-plane, rotated about its '
                                       'left edge.',
-                  SPHERICAL_LABEL: "Spherical grid: the drawing is the (r, theta) half disc (domain coordinates "
-                                   "'spherical'), rotated about the polar axis."}
+                  SPHERICAL_LABEL: "Spherical grid: the drawing is the (r, theta) half disc (Grid: Spherical in the domain "
+                                   "settings), rotated about the polar axis."}
 _FOLDER_LABELS = {'acoustics': 'Acoustics', 'em': 'Electromagnetics',
                   'fluid': 'Fluid flow', 'heat': 'Heat transfer', 'magnetic': 'Magnetic fields',
                   'mechanics': 'Solid mechanics', 'multiphysics': 'Multiphysics', 'potential': 'Electric potential',
@@ -61,16 +63,41 @@ class ExampleModel:
     description: str = ''     # the file's description (stripped)
 
     def tooltip(self, plain_text=str, width=80, max_lines=2):
-        """The description (through `plain_text`, e.g. Markdown -> plain) as at most max_lines lines of `width`
-        characters, cut with ' …', then the relative path."""
-        lines = textwrap.wrap(' '.join(plain_text(self.description).split()), width)
+        """Rich-text tooltip: the description's summary (_summary_paragraph, through `plain_text`, e.g. Markdown ->
+        plain) as at most max_lines lines of `width` characters (cut at a word with ' …'), then the relative path in
+        small grey type. The lines are broken here, not by Qt (its rich-text tooltips wrap at a width of their own)."""
+        lines = textwrap.wrap(' '.join(plain_text(_summary_paragraph(self.description)).split()), width)
         if len(lines) > max_lines:
             last = lines[max_lines - 1]
             if len(last) + 2 > width:
                 cut = last.rfind(' ', 0, width - 1)
                 last = last[:cut if cut > 0 else width - 2]
             lines = lines[:max_lines - 1] + [last + ' …']
-        return '\n\n'.join(part for part in ('\n'.join(lines), self.relative_path) if part)
+        blocks = []
+        if lines:
+            blocks.append('<p style="white-space: pre;">' + '<br>'.join(html.escape(line) for line in lines) + '</p>')
+        blocks.append(f'<p style="color: gray; font-size: small;">{html.escape(self.relative_path)}</p>')
+        return ''.join(blocks)
+
+
+# Markdown lines that start a block other than a paragraph: they end the summary (examples/README.md "Descriptions")
+_BLOCK_START = re.compile(r'\s*(#|[-*+] |\d+[.)] |\||>|```|~~~)')
+
+
+def _summary_paragraph(description):
+    """The first paragraph of a Markdown description that is plain text (leading headings, lists, tables and code
+    skipped): its lines up to a blank line or the start of another block; '' when there is none."""
+    for paragraph in re.split(r'\n\s*\n', description):
+        lines = []
+        for line in paragraph.splitlines():
+            if _BLOCK_START.match(line):
+                if lines:
+                    break
+                continue
+            lines.append(line)
+        if lines:
+            return '\n'.join(lines)
+    return ''
 
 
 class ExampleCatalog:

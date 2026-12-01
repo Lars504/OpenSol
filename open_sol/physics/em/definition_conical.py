@@ -57,9 +57,10 @@ _KZ_HELP = (
     'leaky / complex k_z).')
 _KZ_TIP = ('Wave number along the direction perpendicular to the drawing, in radians per metre: the fields vary as a '
            'wave of that wave number along that direction.\n\n'
-           '0 gives the ordinary 2D problem. For light arriving with a component along that direction use 2 pi n '
-           'sin(angle) / wavelength; for a waveguide whose cross-section is drawn it is the propagation constant, 2 pi '
-           'n_eff / wavelength. Swept in an eigenfrequency study it gives the frequency versus wave number.')
+           '0 gives the ordinary 2D problem. For light arriving tilted out of the drawing use 2 pi n sin(angle) / '
+           'wavelength; for a waveguide whose cross-section is drawn it is the propagation constant, 2 pi times the '
+           "effective index / wavelength. Swept in an 'Eigenfrequency' study it gives the frequency versus wave "
+           'number.')
 _BLOCH_HELP = (
     'Used only when both faces of this axis are periodic: Bloch wave F(x + L) = F(x) exp(-j k L) per meshed period L; '
     'k and k + 2 pi / L are the same state. Phased operator wrap entries (no extra cost). Point sources repeat in '
@@ -226,7 +227,7 @@ _FEATURES = (
                             'period with bloch_k along it and k_z it launches the conical plane waves of that wave '
                             'vector on both sides (see amplitude).',
                 summary='A sheet of current along a line: across a periodic domain it sends plane waves to both sides, '
-                        'tilted by the Bloch and out-of-plane wave numbers.',
+                        "tilted by the 'Bloch wave vector' and 'Out-of-plane wave number' settings.",
                 apply=_apply_line_source, validate=_validate_line_source),
     FeatureType('field_probe', 'Field probe', 'probe', 'point', params=_PROBE_PARAMS, object_kinds=('point',),
                 max_entities=1, result_kind='xy',
@@ -424,8 +425,9 @@ EM_FDFD_CONICAL = PhysicsType(
     default_instance_name='em',
     description=_DESCRIPTION,
     summary='Light in a structure that does not change along the direction perpendicular to the drawing, with a set '
-            'wave number along that direction: oblique and conical incidence, waveguides driven at a propagation '
-            'constant, and frequency versus wave number from resonances. All six field components.',
+            'wave number along that direction: light arriving tilted out of the drawing (on gratings, for example), '
+            'waveguides driven at a propagation constant, and frequency versus wave number from resonances. All six '
+            'field components.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

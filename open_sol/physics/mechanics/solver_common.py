@@ -656,7 +656,7 @@ class HarmonicOperators:
 # region is a null vector of the saddle point (a liquid enclosed by held displacements; round-off ~1e-15 there)
 _ENCLOSED_TOLERANCE = 1e-9
 # |1^T B u_held| of an enclosed incompressible region relative to sum |1^T B| |u_held| above which its held
-# displacements change its volume (HarmonicOperators.check_held_volumes); first estimate: the exact-quadrature row sums
+# displacements change its volume (HarmonicOperators.check_held_volumes): the exact-quadrature row sums
 # leave round-off ~1e-15 for a volume-preserving motion (a rigid bead in a closed box)
 HELD_VOLUME_TOLERANCE = 1e-9
 

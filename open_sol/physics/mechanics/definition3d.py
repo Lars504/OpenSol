@@ -197,8 +197,9 @@ def _pml_params():
               'frequency_imag) in the Resonance table, shapes shown as real part and |u|; modes with over half their '
               '|u|^2 in the shell are dropped. beta is frequency independent, so absorption weakens far below the '
               'target. Supports and loads stay off this face.'),
-        tip=(f'Absorbs vibrations leaving through {face}, as if the solid continued forever there.\n\nGives each '
-             'resonance a radiation quality factor. Only for an eigenfrequency study on a tetrahedron mesh.'))
+        tip=(f'Adds a perfectly matched layer (PML) on {face}: an absorbing layer, as if the solid continued '
+             'forever there.\n\nGives each resonance a radiation quality factor. Only for an eigenfrequency study '
+             'on a tetrahedron mesh.'))
         for face in FACES_3D)
     cells = Param('pml_cells', 'int', DEFAULT_PML_CELLS, label='PML element layers', min=1, max=100,
                   help='PML shell thickness in element layers of the mesh dx (h_max) on every pml_<face> face; the '
@@ -210,7 +211,8 @@ def _pml_params():
                        help='Round-trip reflection of the elastic PML for the fastest wave at the target frequency '
                             '(beta = 3 ln(1 / R) c / (2 omega_t w)); slower waves are absorbed more. Too small a value '
                             'steepens the profile, which the discretisation reflects: 1e-4 to 1e-8 typical.',
-                       tip='How strongly the absorbing layer damps a wave crossing it and back.\n\n1e-6 is typical.')
+                       tip='Fraction of a wave that returns after crossing the absorbing layer and back: smaller '
+                           'absorbs better, but too small a value reflects at the layer itself.\n\n1e-6 is typical.')
     return faces + (cells, reflection)
 
 
@@ -1760,14 +1762,14 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind (no extra problems: validation and the run cover the rest)."""
     if mesh_kind == TETRAHEDRON_MESH:
         order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
-        return (f'Finite elements on tetrahedra ({order} elements), one direct factorisation per assembly. Vibration '
-                'modes are searched near the eigenfrequency target. Supports, loads and electrodes may also act on the '
-                'faces of drawn objects. Piezoelectric solids solve the deformation and the electric potential '
-                'together, in static solves, vibration modes and frequency responses. Periodic faces make the model '
-                'one cell of a periodic structure for band diagrams. Squeeze-film damping of a thin gas gap under a '
-                'flat face is added to each vibration mode.', [])
-    return ('Bricks on the rectangular cells, iterative solver. Vibration modes: the lowest ones only (no target). '
-            'Supports and loads act on the outer faces only. No anisotropic or piezoelectric materials.', [])
+        return (f'Finite elements on tetrahedra ({order} elements), solved with a direct solver. Vibration modes '
+                'are searched near the eigenfrequency target. Supports, loads and electrodes may also act on the faces '
+                'of drawn objects. Piezoelectric solids solve the deformation and the electric potential together, in '
+                'static solves, vibration modes and frequency responses. Periodic faces make the model one cell of a '
+                'periodic structure for band diagrams. Squeeze-film damping of a thin gas gap under a flat face is '
+                'added to each vibration mode.', [])
+    return ('Brick elements on the rectangular cells, solved iteratively. Vibration modes: the lowest ones only (no '
+            'target). Supports and loads act on the outer faces only. No anisotropic or piezoelectric materials.', [])
 
 
 # ---- electrode features (piezoelectric on, tetrahedra) ----
@@ -1839,7 +1841,7 @@ _SQUEEZE_FILM_PARAMS = (
 SQUEEZE_FILM_FEATURE = FeatureType(
     _SQUEEZE_FILM, 'Squeeze-film damping', 'monitor', 'boundary', params=_SQUEEZE_FILM_PARAMS, result_kind='table',
     summary='Estimates how much a thin gas layer between a flat face of the solid and a fixed wall damps each vibration '
-            'mode, as in MEMS resonators.',
+            'mode, as in micromechanical resonators.',
     description=('Gas damping of a thin film (gap H) between one flat face of the solid and a fixed parallel wall, '
                  'per resonance after the modal solve (it does not change the modes). Selection: one outer face, or '
                  'domain objects with gap_side (curved or stepped: build error). On the footprint (P2 triangles of the '

@@ -129,7 +129,7 @@ PRECISION_SELFTEST_CASES = (
                     '~1e-7: float32 probe samples and weak higher-mode leakage); a float32 stepper drifts by its '
                     'coefficient rounding (~1e-8 to 1e-7 of the frequency, >= ~5e-5 rad over the ~4.2e4 steps between '
                     'the windows), so a silent single-precision fallback fails. Raises unless summary '
-                    "'solvers' records the stepper precision double. 5 ps run not yet confirmed by a run.",
+                    "'solvers' records the stepper precision double.",
         specs=_cavity_specs,
         check=_check_cavity_phase),
 )

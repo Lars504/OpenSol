@@ -4,7 +4,7 @@ estimate (E8)."""
 import math
 from dataclasses import replace
 
-from ...core.constants import FACE_LABELS, FACES_3D, TENSOR_MESH
+from ...core.constants import FACE_LABELS_3D, FACES_3D, TENSOR_MESH
 from ...core.domain import containing_cell
 from ...core.memory_estimate import COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, BOOL_BYTES, MemoryEstimate
 from ...core.kernels import numba_available
@@ -88,7 +88,7 @@ _PML_VISIBLE_3D = tuple((f'bc_{face}', ('cpml',)) for face in FACES_3D)
 def _settings():
     """bc_<face> for the six faces, the shared pml_* settings (visible with any cpml face), courant_factor and
     track_absorption."""
-    faces = tuple(Param(f'bc_{face}', 'choice', 'cpml', label=FACE_LABELS[face], choices=FACE_TYPES_3D,
+    faces = tuple(Param(f'bc_{face}', 'choice', 'cpml', label=FACE_LABELS_3D[face], choices=FACE_TYPES_3D,
                         help=_BC_HELP, tip=_BC_TIP, choice_labels=_BC_CHOICE_LABELS) for face in FACES_3D)
     pml = tuple(replace(param, visible_if=_PML_VISIBLE_3D) for param in boundary_settings_params(_BC_HELP)
                 if param.name.startswith('pml_'))
@@ -115,10 +115,11 @@ _BLOCH_HELP = (
     'expressions and couplings read the real set. Refused with k != 0: the TFSF plane wave (normal incidence only) '
     'and absorbed power (track_absorption, q_accum, em_heat_joule). Typical k = k0 sin(theta) (vacuum incidence '
     'angle) or pi / L (zone edge).')
-_BLOCH_TIP = ('Phase step of the wave from one period to the next along {axis}, in radians per metre, for periodic '
-              'faces.\n\n'
-              '0 means no phase step. Swept with a resonance finder it gives a band diagram. Any other value doubles '
-              'memory and time per step, and the absorbed power result is then not available.')
+_BLOCH_TIP = ('Phase change per metre along {axis}, for periodic faces: from one period to the next the phase of the '
+              'wave steps by this value times the period.\n\n'
+              '0 means no phase step; pi divided by the period is the largest distinct one. Swept with a resonance '
+              'finder it gives a band diagram. A value other than 0 doubles memory and time per step, and the '
+              'absorbed power result is then not available.')
 _BLOCH_PARAMS = tuple(Param(f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
                             visible_if=((f'bc_{axis}_lo', ('periodic',)),),
                             help=_BLOCH_HELP.format(axis=axis), tip=_BLOCH_TIP.format(axis=axis))

@@ -25,7 +25,7 @@ _BESSEL_ZERO = {'ez': 2.404825557695773,       # TM01: first zero of J0
 _MODE_NAMES = {'ez': 'TM01', 'hz': 'TE11'}
 _N_RESONANCES = 4                              # TE11 is a split pair on the grid
 _REFINEMENTS = {'coarse': 1, 'fine': 2}
-# conformal omega vs c j / R: the 5-point dispersion (~1e-3 at 15 cells) included; estimated, not measured
+# conformal omega vs c j / R: the 5-point dispersion (~1e-3 at 15 cells) included
 _COARSE_TOLERANCE = {'ez': 3e-3, 'hz': 5e-3}
 _FINE_FACTOR = 3.0                             # fine error <= coarse tolerance / this (second order: ~4)
 
@@ -167,7 +167,7 @@ FDFD_CONFORMAL_SELFTEST_CASES = (
                     'resonance nearest c j / R (TM01 j = 2.4048, TE11 j = 1.8412) within '
                     f'{_COARSE_TOLERANCE["ez"]:g} / {_COARSE_TOLERANCE["hz"]:g} relative on the coarse mesh and '
                     f'within that / {_FINE_FACTOR:g} on the fine one (convergence; observed orders and the coarse '
-                    'staircase errors in the details). Tolerances estimated, not measured. error = number of failed '
+                    'staircase errors in the details). error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=_disk_specs,
         check=_check_disk),
@@ -178,7 +178,7 @@ FDFD_CONFORMAL_SELFTEST_CASES = (
                     'radius 313.7 nm (centre off the cell centres) between two points A and B, '
                     'solver_defaults.conformal_boundaries on: physics from_a drives a magnetic line current (hz) / '
                     'electric line current (ez) at A and probes H_z / E_z at B, from_b the reverse; the staircase '
-                    'run solves from_a only. Not yet confirmed by a run with these settings. Lorentz reciprocity F(B; A) = F(A; B) holds '
+                    'run solves from_a only. Lorentz reciprocity F(B; A) = F(A; B) holds '
                     'discretely because the area-scaled conformal operator stays complex symmetric (one free fraction '
                     'per face, the free area as the k0^2 mu mass; E_z wall links change only the free diagonal). '
                     f'error = the worse |F(B; A) - F(A; B)| / |F(B; A)|, tolerance {_PAIR_TOLERANCE:g}; inf unless '

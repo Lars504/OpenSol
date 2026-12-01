@@ -8,7 +8,7 @@ from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, max_relative_error
 
 _LENGTH = 1e-6        # box side scale [m]
-_RTOL = 1e-10         # exact identities in float64 (first estimates)
+_RTOL = 1e-10         # exact identities in float64
 _DENSITY = 2300.0
 _FORCE = (3e9, -2e9, 5e9)       # N/m^3
 _TRACTION = (1e6, 2e6, -3e6)    # Pa
@@ -130,7 +130,7 @@ ELASTICITY_3D_SELFTEST_CASES = (
                     'consistent face tractions sigma n of its constant stress on all six outer faces; free thermal '
                     'expansion u = alpha dT x: K u = the stress load C alpha dT; element strains / values of the '
                     'linear field at random points and at the local dof points; nodal average of a constant; mass, '
-                    'body force and face traction totals rho V, f V, t A. All 1e-10 (first estimates, not yet run). '
+                    'body force and face traction totals rho V, f V, t A. All 1e-10. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_elasticity3d,

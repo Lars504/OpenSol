@@ -323,8 +323,8 @@ _PHYSICS_SUMMARIES = {
     'ez': ('Light in 2D, simulated step by step in time, so one short pulse gives a whole spectrum. The electric field '
            'points out of the plane: the simpler choice for dielectric waveguides, resonators and photonic crystals.'),
     'hz': ('Light in 2D, simulated step by step in time, so one short pulse gives a whole spectrum. The magnetic field '
-           'points out of the plane and the electric field lies in it: choose it for metals, plasmonics and light '
-           'polarised in the plane.'),
+           'points out of the plane and the electric field lies in it: choose it for metals, light bound to metal '
+           'surfaces (plasmonics) and light polarised in the plane.'),
 }
 _TIME_DOMAIN_TEXT = ('gaussian and cw sources use a sin carrier (ricker is a real wavelet), DFT-based monitors '
                      'accumulate exp(-i omega t) at the actual sample times, every wavelength is a vacuum wavelength; '

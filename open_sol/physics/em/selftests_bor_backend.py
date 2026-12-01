@@ -256,6 +256,6 @@ BOR_BACKEND_SELFTEST_CASES = (
                      'GPU the gpu runs are skipped and the cpu runs are checked against the closed forms of their own '
                      f'self-tests instead (ports: T within {_PORT_T_TOLERANCE:g}, R within '
                      f'{2.0 * _PORT_T_TOLERANCE:g}, launched power within {_PORT_LAUNCH_TOLERANCE:g}; focused '
-                     'beam: the em_bor_focused_beam_power check). Not yet run (no record).'),
+                     'beam: the em_bor_focused_beam_power check).'),
         specs=_backend_runs, check=_check_backends, heavy=True),
 )

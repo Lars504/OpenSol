@@ -29,7 +29,7 @@ _PROBE_X = (0.2e-3, 0.5e-3, 0.8e-3)   # m: left of, inside and right of the band
 _BAND_CENTRE = 0.5 * (_BAND[0] + _BAND[1])   # m: B_y of the current sheet is odd about it (band mean of B_y = 0)
 _FEM_NONLINEAR = {'nonlinear_tolerance': 1e-9, 'nonlinear_max_iterations': 50}
 _DEEP_CURRENT_DENSITY = 1e8        # A/m^2: H to 2e4 A/m, B ~ J_s + mu0 H, s = d ln B / d ln H ~ 0.03
-_SHEET_TOLERANCES = {'curve': 1e-4, 'table': 1e-3}   # relative A at the probes (first estimates, not run)
+_SHEET_TOLERANCES = {'curve': 1e-4, 'table': 1e-3}   # relative A at the probes
 # Newton steps from the B = 0 limit start (B ~3.5x the saturated value): seen sheet 10, deep 10, table 7, no backtracks
 _NEWTON_LIMITS = {'slab': 3, 'sheet': 12, 'deep': 15}
 _REFERENCE_INTERVALS = 4000        # Gauss-Legendre sub-intervals of the reference A = -int B_y dx
@@ -56,7 +56,7 @@ IRON_C_CORE_DESCRIPTION = (
     '%); Newton (nonlinear_method auto) solves the saturation.')
 _CORE_DOMAIN = (160e-3, 120e-3)    # m
 _CORE_CURRENTS = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0]   # A
-_VS_TENSOR_TOLERANCE = 1e-2        # relative B_gap triangles vs graded tensor (first estimate, not run)
+_VS_TENSOR_TOLERANCE = 1e-2        # relative B_gap triangles vs graded tensor
 
 
 # ---- exact continuous 1D solutions (numpy) ----
@@ -489,7 +489,7 @@ FEM_SELFTEST_CASES = (
                      f'solve (J = {_NEWTON_CURRENT_DENSITY:g} A/m^2 in the disc, A = 0 faces): converged in <= '
                      f'{_NEWTON_MAX_STEPS} steps, W never rising, the last residual ratio log r_(k+1) / log r_k >= '
                      f'{_QUADRATIC_ORDER:g}. error = the largest derivative error / 1e-6 + 1 per failed Newton check; '
-                     'tolerance 1. Not run yet.'),
+                     'tolerance 1.'),
         specs=lambda: {}, check=_check_tangent),
     SelfTestCase(
         name='magnet_fem_current_sheet', label='Magnetostatics on triangles: planar current sheet',
@@ -508,7 +508,7 @@ FEM_SELFTEST_CASES = (
                      '2 on the window-edge nodes), P1 and P2: A_phi = B r / 2 is linear, so B_z = B exactly in every '
                      'element including the axis ones (max / min samples, 1e-6) and B_r = 0; energy B^2 / (2 mu0) pi R^2 '
                      'Z (1e-9). Pins the A_phi formulation (decision 1). error = the largest error over its tolerance; '
-                     'tolerance 1. Not run yet.'),
+                     'tolerance 1.'),
         specs=_uniform_field_specs, check=_check_uniform_field),
     SelfTestCase(
         name='magnet_fem_coil_inductance', label='Magnetostatics on triangles: go / return coil pair',
@@ -516,7 +516,7 @@ FEM_SELFTEST_CASES = (
                      'faces, symmetry y faces: the continuous piecewise-quadratic A is in the P2 space, so the energy, '
                      'L_go and L_back equal the closed form (1e-9; all x 4: the y faces are model mirror planes and '
                      'both coils reach them, joining their images) and L_go + L_back = 2 W / I^2 (1e-9). error = the '
-                     'largest relative error over 1e-9; tolerance 1. Not run yet.'),
+                     'largest relative error over 1e-9; tolerance 1.'),
         specs=_coil_pair_specs, check=_check_coil_pair),
     SelfTestCase(
         name='magnet_fem_remanent_slab', label='Magnetostatics on triangles: remanent slab between insulating faces',
@@ -547,7 +547,7 @@ FEM_SELFTEST_CASES = (
                      '-(current right of x) by Ampere, A = -int B(H_y) dx by composite Gauss-Legendre; A at three '
                      f"probe nodes (relative to max |A|, {_SHEET_TOLERANCES['curve']:g}) and Newton converged in <= "
                      f"{_NEWTON_LIMITS['deep']} steps (the energy line search keeps W decreasing). error = the largest "
-                     'error over its tolerance; tolerance 1. Not run yet.'),
+                     'error over its tolerance; tolerance 1.'),
         specs=lambda: _sheet_specs(_DEEP_CURRENT_DENSITY, _iron(['all'])),
         check=_make_sheet_check(_DEEP_CURRENT_DENSITY, _curve_flux_density, _SHEET_TOLERANCES['curve'],
                                 _NEWTON_LIMITS['deep'])),
@@ -555,9 +555,9 @@ FEM_SELFTEST_CASES = (
         name='magnet_fem_tabulated_bh_sheet', label='Magnetostatics on triangles: current sheet in a tabulated B-H curve',
         description=(f'The {_SATURATING_CURRENT_DENSITY:g} A/m^2 sheet in the bh_curve table of the test iron (H past '
                      'the last row: the mu0 extension), B-indexed curve with kinks at the rows: A at the probes against '
-                     f"the forward table reference ({_SHEET_TOLERANCES['table']:g}: P2 across the kinks, a first "
-                     f"estimate) and Newton converged in <= {_NEWTON_LIMITS['sheet']} steps (backtracks in the "
-                     'details). error = the largest error over its tolerance; tolerance 1. Not run yet.'),
+                     f"the forward table reference ({_SHEET_TOLERANCES['table']:g}: P2 across the kinks) and Newton "
+                     f"converged in <= {_NEWTON_LIMITS['sheet']} steps (backtracks in the details). error = the "
+                     'largest error over its tolerance; tolerance 1.'),
         specs=lambda: _sheet_specs(_SATURATING_CURRENT_DENSITY, _table_iron()),
         check=_make_sheet_check(_SATURATING_CURRENT_DENSITY, _table_flux_density, _SHEET_TOLERANCES['table'],
                                 _NEWTON_LIMITS['sheet'])),
@@ -565,7 +565,7 @@ FEM_SELFTEST_CASES = (
         name='magnet_fem_vs_tensor', label='Magnetostatics: iron C-core on triangles vs rectangular cells',
         description=('The iron_c_core_saturation geometry with linear iron (mu_dc 4000) at I_coil = 1 A: B_gap (mean '
                      '|B| in the gap) on triangles (P2, 3 mm, 0.4 mm in the gap) against the graded tensor grid (1 mm, '
-                     f'0.25 mm in the gap), relative {_VS_TENSOR_TOLERANCE:g} (first estimate). error = the relative '
-                     'difference over its tolerance; tolerance 1. Not run yet.'),
+                     f'0.25 mm in the gap), relative {_VS_TENSOR_TOLERANCE:g}. error = the relative '
+                     'difference over its tolerance; tolerance 1.'),
         specs=_vs_tensor_specs, check=_check_vs_tensor),
 )

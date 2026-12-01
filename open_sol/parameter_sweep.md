@@ -1,7 +1,7 @@
 # Parameter sweeps: design proposal
 
 Planning note (not a convention file), indexed in `plans_overview.md` section 1; delete after implementation.
-Status 2026-10-18: implemented except Aitken; the example (4.7) is written, not run. Done: fixed-point relaxation as one study setting
+Status 2026-10-18: implemented except Aitken. Done: fixed-point relaxation as one study setting
 `relaxation` (decision 1); coupled frequency_domain (`StudyType.coupled_points`, `study._run_coupled_wavelengths`,
 validate info instead of the reader errors when every physics supports stationary); derived series (summary
 `derived_series`, an xy of lists in summary.json, decision 2; source-free derived values only); `SweepSpec.keep_fields`

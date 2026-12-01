@@ -1,32 +1,32 @@
 {
   "title": "Whispering-gallery modes and free spectral range of a silica microsphere (spherical multipoles, analytic)",
-  "description": "A silica microsphere (n = 1.45, radius 50 um) in vacuum: its fundamental (radial order 1) magnetic-family whispering-gallery modes at l = 300 and 301, from one eigenfrequency run of em_fdfd_sphere (multipole_orders 300, 301, multipole_family hr = TE-like: E tangential) on the (r, theta) half disc from the centre to 52 um (5 nm radial cells, 60 theta cells for the picture; ~10,400 radial unknowns per order: seconds on the cpu, where a 3D model of this sphere would be out of reach). The outer end is the exact outgoing condition; the radiation Q of these modes is far beyond double precision, so the table shows Q = inf.\nAnalytic (Lam, Leung and Young 1992, asymptotic in nu = l + 1/2; m = n): m k a = nu + 2^(-1/3) alpha_1 nu^(1/3) - m / sqrt(m^2 - 1) + (3 / 10) 2^(-2/3) alpha_1^2 nu^(-1/3) + O(nu^(-2/3)), alpha_1 = 2.338107 (first Airy zero; the coefficients 1.8557571 and 1.0331503 are those of the Bessel zero j_(nu,1)); the next term is ~2e-4 of the wavelength at nu ~ 300, the radial discretisation ~5e-5.\nDerived values tab: lambda_300, lambda_301 (rows 0 and 1 of em.resonances) vs the asymptotic formula, and the free spectral range FSR = lambda_300 - lambda_301 (~4.75 nm) vs its difference (the neglected term varies slowly with l, so the FSR is tighter than each wavelength).\nField tab: the mode lies within a few um of the surface (|E_t| peak), with an evanescent tail outside.",
+  "description": "Fundamental whispering-gallery modes l = 300 and 301 of a 50 um silica sphere in seconds by spherical multipoles, checked against the asymptotic formula.\n\n### Model\n- A silica microsphere (n = 1.45, radius 50 um) in vacuum: its fundamental (radial order 1) magnetic-family whispering-gallery modes at l = 300 and 301.\n- One eigenfrequency run of `em_fdfd_sphere` (`multipole_orders` 300, 301, `multipole_family` hr = TE-like: E tangential) on the (r, theta) half disc from the centre to 52 um.\n- 5 nm radial cells, 60 theta cells for the picture; ~10,400 radial unknowns per order.\n- The outer end is the exact outgoing condition; the radiation Q of these modes is far beyond double precision, so the table shows Q = inf.\n\n### Analytic\n- Lam, Leung and Young 1992, asymptotic in nu = l + 1/2; m = n.\n- m k a = nu + 2^(-1/3) alpha_1 nu^(1/3) - m / sqrt(m^2 - 1) + (3 / 10) 2^(-2/3) alpha_1^2 nu^(-1/3) + O(nu^(-2/3)), alpha_1 = 2.338107 (first Airy zero; the coefficients 1.8557571 and 1.0331503 are those of the Bessel zero j_(nu,1)).\n- The next term is ~2e-4 of the wavelength at nu ~ 300, the radial discretisation ~5e-5.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `lambda_300` | row 0 of `em.resonances`, against the asymptotic formula | ~2e-4 (neglected asymptotic term) |\n| `lambda_301` | row 1 of `em.resonances`, against the asymptotic formula | ~2e-4 (neglected asymptotic term) |\n| `FSR` | free spectral range `lambda_300 - lambda_301` (~4.75 nm), against the difference of the formulas | tighter than each wavelength |\n\nThe neglected term varies slowly with l, so the FSR is tighter than each wavelength.\n\n### Field tab\nThe mode lies within a few um of the surface (|E_t| peak), with an evanescent tail outside.\n\n### Notes\nSeconds on the cpu, where a 3D model of this sphere would be out of reach.",
   "version": 2,
   "parameters": [
     {
       "name": "a_s",
       "expression": "50*um",
-      "description": "sphere radius"
+      "description": "sphere radius [m]"
     },
     {
       "name": "n_s",
       "expression": 1.45,
-      "description": "silica refractive index"
+      "description": "refractive index of the silica sphere"
     },
     {
       "name": "m_s",
       "expression": "n_s",
-      "description": "relative index (vacuum outside)"
+      "description": "index of the sphere relative to the vacuum outside"
     },
     {
       "name": "pad",
       "expression": "2*um",
-      "description": "vacuum between the sphere and the outer end"
+      "description": "vacuum between the sphere and the outer end [m]"
     },
     {
       "name": "dx_cell",
       "expression": "5*nm",
-      "description": "uniform radial cell size"
+      "description": "uniform radial cell size [m]"
     },
     {
       "name": "nu_300",
@@ -41,7 +41,7 @@
     {
       "name": "mx_300",
       "expression": "(nu_300 + 1.8557571*nu_300**(1/3) - m_s/sqrt(m_s**2 - 1) + 1.0331503*nu_300**(-1/3))",
-      "description": "asymptotic m k a of l = 300, radial order 1, P = 1 (hr)"
+      "description": "asymptotic m k a of l = 300, radial order 1, magnetic family (hr)"
     },
     {
       "name": "mx_301",
@@ -51,17 +51,17 @@
     {
       "name": "lambda_300_ref",
       "expression": "2*pi*a_s*m_s/mx_300",
-      "description": "asymptotic wavelength of l = 300 (~1.4614 um) = target"
+      "description": "asymptotic vacuum wavelength of l = 300 [m] (~1.4614 um); also the search target"
     },
     {
       "name": "lambda_301_ref",
       "expression": "2*pi*a_s*m_s/mx_301",
-      "description": "asymptotic wavelength of l = 301"
+      "description": "asymptotic vacuum wavelength of l = 301 [m]"
     },
     {
       "name": "fsr_ref",
       "expression": "lambda_300_ref - lambda_301_ref",
-      "description": "asymptotic free spectral range (~4.75 nm)"
+      "description": "asymptotic free spectral range [m] (~4.75 nm)"
     }
   ],
   "domain": {

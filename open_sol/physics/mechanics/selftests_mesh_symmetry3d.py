@@ -25,7 +25,7 @@ def _box(name, low, high):
 # distances (exact to round-off); geo_text writes one MathEval per box edge (12) and cylinder rim (2), all in the Min
 # field. With gmsh: a 1 x 1 x 0.3 um window, h_max 0.1 um, with a 0.4 x 0.4 x 0.1 um pad box on top (edge_size 20 nm,
 # growth 1.3): every tetrahedron with a node within edge_size / 2 of a pad edge has edges <= _EDGE_RATIO x edge_size
-# (gmsh meets its target size within ~1.5; first estimate), and the mesh has more elements than without the edge size.
+# (gmsh meets its target size within ~1.5), and the mesh has more elements than without the edge size.
 _DISTANCE_TOLERANCE = 1e-12
 _EDGE_H_MAX = 0.1 * UM
 _EDGE_SIZE = 0.02 * UM
@@ -156,7 +156,7 @@ MESH_SYMMETRY_3D_CASES = (
                      'per edge, all in the Min background field; with gmsh (else skipped and noted) a 1 x 1 x 0.3 um '
                      'window with a 0.4 x 0.4 x 0.1 um pad box, h_max 0.1 um, edge_size 20 nm, growth 1.3: the '
                      f'tetrahedra touching the pad edges have edges <= {_EDGE_RATIO:g} x edge_size and the mesh has '
-                     'more elements than without (first estimates, not yet run).'),
+                     'more elements than without.'),
         specs=dict, check=_check_edge_sizes),
     SelfTestCase(
         name='solid_fem3d_electrode_edge_size', label='Solid mechanics 3D: electrode_edge_size through meshing',

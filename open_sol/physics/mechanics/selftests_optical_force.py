@@ -95,6 +95,6 @@ OPTICAL_FORCE_CASES = (
                      f'- F| / F, |F_y| / F); tolerance {_TOLERANCE:g}: the face form of -(eps0 / 4) |E_z|^2 grad eps '
                      'is not the discretely conserved one (O((n k0 dx)^2 / 2) per interface, ~5e-3 here). Pins the '
                      'sign, the face split into the solid cells, the 1 / cell area and the coupling into '
-                     'body_force_x / _y. Not yet run on the 2-cell strip (was 10 y cells).'),
+                     'body_force_x / _y.'),
         specs=_specs, check=_check),
 )

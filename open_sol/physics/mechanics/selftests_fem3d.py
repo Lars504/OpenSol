@@ -23,7 +23,7 @@ _SOLID = 'solid'
 _HEAT = 'heat'
 UM = 1e-6
 _ELASTIC = (100e9, 0.3)
-# float32 probe samples (~6e-8 relative) and exact solves: the exact fields lie in the element space (first estimates)
+# float32 probe samples (~6e-8 relative) and exact solves: the exact fields lie in the element space
 _EXACT_TOLERANCE = 1e-6
 
 
@@ -361,7 +361,7 @@ _MODES_DENSITY = 2200.0
 _MODES_LOWEST = 6
 _MODES_SHIFTED = 3
 _MODES_SHIFT = (3, 1.03)                            # target 3 % above the 4th lowest continuum mode
-_MODES_TOLERANCE = 1e-3                             # relative frequency (first estimate)
+_MODES_TOLERANCE = 1e-3                             # relative frequency
 _TABLE = 'modes'
 # orthotropic run: c_ij only (no youngs_modulus: solid by c11 > 0), the other twelve entries 0 by default
 _ORTHOTROPIC = {'c11': 200e9, 'c22': 160e9, 'c33': 120e9, 'c12': 60e9, 'c13': 50e9, 'c23': 40e9, 'c44': 45e9,
@@ -478,7 +478,7 @@ def _check_rigid_modes(_):
 
 
 # ---- solid_fem3d_modes_cudss: cuDSS LDL^T (double, mixed) against host SuperLU on the same pencil (GPU) ----
-_CUDSS_EIGEN_TOLERANCE = 1e-9   # relative eigenvalue difference (both refined to full accuracy; first estimate)
+_CUDSS_EIGEN_TOLERANCE = 1e-9   # relative eigenvalue difference (both refined to full accuracy)
 
 
 def _check_cudss(_):
@@ -535,7 +535,7 @@ FEM_3D_CASES = (
                      f'{_BLOCK_PULL:g} m on x_hi; quadratic and linear. Exact linear field: probes at an interior '
                      'point (u_i = eps_ii x_i, sigma_xx = E eps = von Mises, sigma_yy = sigma_xz = 0) and the four '
                      f'reactions (pull E eps H D [N], left -that, bottom / back 0). Tolerance {_EXACT_TOLERANCE:g} '
-                     '(float32 probes; first estimate, not yet run).'),
+                     '(float32 probes).'),
         specs=lambda: {order: _block_spec(order) for order in ('quadratic', 'linear')}, check=_check_block),
     SelfTestCase(
         name='solid_fem3d_confined_column', label='Solid mechanics 3D on tetrahedra: confined column',
@@ -545,8 +545,7 @@ FEM_3D_CASES = (
                      'N/m^3. P2 holds the quadratic u_z = (t z + f (H z - z^2 / 2)) / (lambda + 2 mu) exactly: probes '
                      'u_z, sigma_zz = t + f (H - z) and sigma_xx = lambda / (lambda + 2 mu) sigma_zz at three heights '
                      '(node-averaged stresses of an exact linear stress field), base reaction -(t + f H) W^2. Pins the '
-                     f'consistent face and body loads and the nodal recovery. Tolerance {_EXACT_TOLERANCE:g} (first '
-                     'estimate, not yet run).'),
+                     f'consistent face and body loads and the nodal recovery. Tolerance {_EXACT_TOLERANCE:g}.'),
         specs=lambda: {'run': _column_spec()}, check=_check_column),
     SelfTestCase(
         name='solid_fem3d_object_support', label='Solid mechanics 3D on tetrahedra: Fixed on object faces',
@@ -556,7 +555,7 @@ FEM_3D_CASES = (
                      f'the four sides, traction t_z = {_FOOT_TRACTION:g} Pa on top; quadratic and linear. Above the '
                      'foot u_z = t (z - h) / (lambda + 2 mu), sigma_zz = t, sigma_yy = lambda / (lambda + 2 mu) t '
                      '(probes) and the foot reaction F_z = -t W D. Tolerance '
-                     f'{_EXACT_TOLERANCE:g} (first estimate, not yet run).'),
+                     f'{_EXACT_TOLERANCE:g}.'),
         specs=lambda: {order: _foot_spec(order) for order in ('quadratic', 'linear')}, check=_check_foot),
     SelfTestCase(
         name='heat_solid_thermal_expansion_fem3d',
@@ -567,7 +566,7 @@ FEM_3D_CASES = (
                      f'exact uniform rise), {_THERMAL_STRAIN} per element. Run free (rollers on x_lo, y_lo, z_lo): u_i = '
                      'alpha_ii dT x_i and zero stress at a probe point; run confined (rollers on all six faces): u = 0, '
                      'sigma_ii = -beta_i dT, elastic_strain_zz = -alpha_zz dT and the high-face reactions -beta_i dT '
-                     f'A_i. Tolerance {_EXACT_TOLERANCE:g} (first estimate, not yet run). Pins the same-mesh coupling '
+                     f'A_i. Tolerance {_EXACT_TOLERANCE:g}. Pins the same-mesh coupling '
                      '(the transform copies the per-element rise of a heat without a window).'),
         specs=_thermal_specs, check=_check_thermal),
     SelfTestCase(
@@ -584,7 +583,7 @@ FEM_3D_CASES = (
                      f'/ c55 / c66 all different, rho {_ORTHOTROPIC_DENSITY:g}, no youngs_modulus) against the '
                      'orthotropic roller-box continuum (the 3 x 3 symbol per k with c11 k_x^2 + c66 k_y^2 + c55 k_z^2 '
                      '.., (c12 + c66) k_x k_y ..). Relative tolerance '
-                     f'{_MODES_TOLERANCE:g} (discretisation error estimate, orthotropic run not yet run). Pins the '
+                     f'{_MODES_TOLERANCE:g} (discretisation error estimate). Pins the '
                      'consistent mass, the target shift, the ranking and the 3D c_ij stiffness (c44 / c55 / c66 '
                      'separately) on tetrahedra.'),
         specs=_modes_specs, check=_check_modes, max_wall_time=450.0, heavy=True),
@@ -602,7 +601,7 @@ FEM_3D_CASES = (
                      'P1 and P2: probes u_i = S_ii x_i and the six stresses T (shear rows non-zero from the rotated '
                      'c / c14), thermal u_i = alpha_ii dT x_i and zero stress (needs the shear rows of beta = c alpha '
                      'in the load), and every roller reaction 0 (the full traction is applied on the held faces too). '
-                     f'Tolerance {_EXACT_TOLERANCE:g} (float32 probes; first estimate, not yet run).'),
+                     f'Tolerance {_EXACT_TOLERANCE:g} (float32 probes).'),
         specs=lambda: {run: _aniso_spec(run) for run in _ANISO_RUNS}, check=_check_aniso),
     SelfTestCase(
         name='solid_fem3d_rigid_mode_check', label='Solid mechanics 3D on tetrahedra: rigid-mode rank check',
@@ -617,7 +616,7 @@ FEM_3D_CASES = (
         description=('The solid_fem3d_roller_box_modes pencil (P2, built directly, no model run) by eigsh_shifted at 0 '
                      "with eigen factorization superlu, cudss (real LDL^T, double) and cudss_mixed (float32 LDL^T "
                      'refined to full accuracy): the six lowest eigenvalues of the cuDSS runs within relative '
-                     f'{_CUDSS_EIGEN_TOLERANCE:g} of SuperLU (first estimate, not yet run). details record the cuDSS '
+                     f'{_CUDSS_EIGEN_TOLERANCE:g} of SuperLU. details record the cuDSS '
                      'plan / factorise seconds, device bytes, single_residual and refinement_steps (the measurements of '
                      'agent_help section 6). GPU only; passes with a note without nvmath-python.'),
         specs=dict, check=_check_cudss, backends=('gpu',)),

@@ -37,7 +37,7 @@ _UNIFORM_POINT = (0.6 * UM, 0.3 * UM)
 _UNIFORM_COMPONENTS = ('u_x', 'u_y', 'strain_xx', 'strain_yy', 'stress_xx', 'stress_yy', 'strain_energy_density',
                        'kinetic_energy_density')
 _RING_COMPONENTS = ('elastic_strain_zz', 'stress_zz')   # the hoop components (axisymmetric)
-_UNIFORM_TOLERANCE = 1e-5          # float32 probe samples of exact fields (first estimate)
+_UNIFORM_TOLERANCE = 1e-5          # float32 probe samples of exact fields
 _REACTION_TOLERANCE = 1e-6
 _RUNS = ('stretch', 'release', 'domain_hold', 'ring_release')
 
@@ -507,7 +507,7 @@ NONLINEAR_CASES = (
                      'variant: P1-sized (3 nodes, 1 point) and P2-sized (6 nodes, 6 points), with and without S0, force '
                      'with the tangent and alone; measured = error = the worst max |numba - numpy| relative to the peak '
                      f'of each output, tolerance {_KERNEL_TOLERANCE:g}. Details: ms per call of both on '
-                     f'{_KERNEL_SPEED_ELEMENTS} P2 elements. Without numba nothing is compared (error 0). Not yet run.'),
+                     f'{_KERNEL_SPEED_ELEMENTS} P2 elements. Without numba nothing is compared (error 0).'),
         specs=dict, check=_check_tangent_kernel, backends=('cpu',), max_wall_time=300.0),
     SelfTestCase(
         name='solid_fem_nonlinear_uniform',
@@ -523,7 +523,7 @@ NONLINEAR_CASES = (
                      f'densities within {_UNIFORM_TOLERANCE:g} of their scales (exact in P1), the reaction within '
                      f'{_REACTION_TOLERANCE:g}; validation refuses an empty domain hold and the setting with '
                      'azimuthal_order 1, an elastic PML or piezoelectric. measured = error in tolerance units, '
-                     'tolerance 1 (first estimates, not yet run).'),
+                     'tolerance 1.'),
         specs=_uniform_specs, check=_check_uniform),
     SelfTestCase(
         name='solid_fem_duffing_string',
@@ -544,8 +544,7 @@ NONLINEAR_CASES = (
                      f'mesh solving {WARM_RATIOS[1]:g} (the sweep warm start path); its displacement equals a cold '
                      f'solve within {WARM_TOLERANCE:g} of max |u| with fewer Newton iterations (work_counters), the '
                      'start text names the sweep seed, a -5 u seed still matches and a non-finite seed falls back to '
-                     'the cold ramp and matches. measured = error in tolerance units, tolerance 1 (first estimate, not '
-                     'yet run).'),
+                     'the cold ramp and matches. measured = error in tolerance units, tolerance 1.'),
         specs=dict, check=_check_warm_start),
     SelfTestCase(
         name='solid_fem_tangent_update',
@@ -555,8 +554,7 @@ NONLINEAR_CASES = (
                      f'{TANGENT_RATIOS[1]:g} with tangent_update every_iteration and when_slow: the when_slow '
                      f'displacement equals full Newton within {WARM_TOLERANCE:g} of max |u| with fewer '
                      'tangent_factorizations and some tangent_reuses (work_counters); full Newton factorises once per '
-                     'iteration; both converge. measured = error in tolerance units, tolerance 1 (first estimate, not '
-                     'yet run).'),
+                     'iteration; both converge. measured = error in tolerance units, tolerance 1.'),
         specs=dict, check=_check_tangent_update),
     SelfTestCase(
         name='solid_fem_nonlinear_released_string',
@@ -567,6 +565,6 @@ NONLINEAR_CASES = (
                      f'f{_MODES_B} against the clamped tensioned-beam roots at sigma0 (1 - nu) within '
                      f'{_FREQUENCY_TOLERANCE:g}, the second Piola-Kirchhoff mid-span stress_xx = sigma0 (1 - nu) and '
                      f'stress_yy = 0 of a stationary run within {_STRESS_TOLERANCE:g}. measured = error in tolerance '
-                     'units, tolerance 1 (first estimates, not yet run).'),
+                     'units, tolerance 1.'),
         specs=_released_specs, check=_check_released),
 )

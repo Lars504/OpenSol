@@ -7,7 +7,7 @@ import numpy as np
 from ..model.schema import SelfTestCase
 from ..model.selftest_helpers import SubChecks, max_relative_error
 
-_RTOL = 1e-10              # exact identities in float64 (first estimates)
+_RTOL = 1e-10              # exact identities in float64
 _FAMILIES = (('lagrange', 1), ('lagrange', 2), ('hermite', 3))
 _LINE_START, _LINE_END = 1e-6, 3e-6      # offset line [m] of the identity checks
 _MANUFACTURED_LENGTH = 2e-6               # [m]
@@ -295,7 +295,7 @@ LINE_FEM_SELFTEST_CASES = (
                     'exact; NaN off the line; the band solve of a complex non-symmetric operator with complex held '
                     'ends against the dense solve; P1 / P2 string under a point force at a node (exact piecewise '
                     'linear); Hermite bending energy of x^2 and the clamped cantilever under a tip force / tip moment '
-                    '(exact cubic / quadratic). 1e-10, the band solve 1e-9 (first estimates, not yet run). error = '
+                    '(exact cubic / quadratic). 1e-10, the band solve 1e-9. error = '
                     'number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},
@@ -307,7 +307,7 @@ LINE_FEM_SELFTEST_CASES = (
         description='-(a u\')\' + b u = f on a graded line with complex a = a0 (1 + x / L) (callable coefficient), '
                     'complex b, u = exp(kappa x), kappa L = 2 + 3i, complex Dirichlet ends (Hermite: value dofs, '
                     'slopes natural): the observed L2 rate between two meshes must be >= p + 1 - 0.15 (P1 2, P2 3, '
-                    'Hermite 4; first estimates, not yet run). error = number of failed sub-checks, tolerance 0.',
+                    'Hermite 4). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_manufactured,
     ),

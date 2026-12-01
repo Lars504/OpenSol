@@ -248,7 +248,7 @@ def _modes_checks(registry, add, window_values, backend='auto'):
 
 
 # ---- 3D consistency (em_fdtd_3d builds): a silicon slab (full width, z faces off the cell edges) under a glass pillar ----
-_SIZE_3D = 1.0e-6                       # 40 interior cells per axis (was 1.2 um; not yet confirmed by a run)
+_SIZE_3D = 1.0e-6                       # 40 interior cells per axis
 _CELL_3D = 25e-9
 _PML_3D = 10
 _SLAB_Z = (0.1123e-6, 0.3047e-6)
@@ -458,7 +458,7 @@ def _check_cpu_gpu(results_by_name):
 _DISK_RADIUS = 1e-6
 _DISK_EPS_R = 12.11
 # 3.0 um box (0.5 um disk-to-CPML gap, the m ~ 10 WGM tail decays in ~80 nm) and 4 resonances (FSR ~0.1 um: the 4
-# nearest the target hold a cos / sin pair); 2026-10-20 runs used 3.6 um and 6: not yet confirmed by a run
+# nearest the target hold a cos / sin pair)
 _DISK_DOMAIN = 3.0e-6
 _DISK_CELL = 25e-9
 _DISK_TARGET = 1.55e-6
@@ -577,8 +577,7 @@ SUBPIXEL_SELFTEST_CASES = (
                     'same locations and representative / face-mean cells, fill, n_d^2 and '
                     f'face shares within {_GEOMETRY_TOLERANCE:g}, and the 2D averaged window eps (E_z cells, H_z '
                     f'faces) agree within {_RELATIVE_TOLERANCE:g} relative. Without a usable GPU only the cpu '
-                    'sub-checks run. error = number of failed sub-checks, tolerance 0. The 1.0 um 3D box not yet '
-                    'confirmed by a run.',
+                    'sub-checks run. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_cpu_gpu,
         max_wall_time=480.0, backends=('cpu', 'gpu')),
@@ -595,7 +594,7 @@ SUBPIXEL_SELFTEST_CASES = (
                     f'{_CLOSED_FORM_TOLERANCE:g} of the nearest closed-form resonance (roots of p J_m\'/J_m = '
                     'H2_m\'/H2_m, p = n or 1/n; the margin is the FDFD numerical dispersion). The pair splitting and '
                     'closed-form errors are in the details. measured = error = the worst item in tolerance units, '
-                    'tolerance 1. Needs scipy. Box size and resonance count not yet confirmed by a run.',
+                    'tolerance 1. Needs scipy.',
         specs=_disk_specs,
         check=_check_disk),
 )

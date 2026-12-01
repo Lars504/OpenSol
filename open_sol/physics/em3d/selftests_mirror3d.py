@@ -208,8 +208,7 @@ MIRROR_3D_CASES = (
                     'Results.field(unfold=True) equals the full one; the far-field patterns of the box (x-z and x-y '
                     'cuts, 72 angles: the half box currents plus their x images, its plane face dropped) equal the '
                     f'full box patterns. error = the largest relative deviation, tolerance {_TOLERANCE:g} (float32 '
-                    'round-off); a wrong ghost row or image sign shows up at O(1). Not yet run with this cube and '
-                    'duration.',
+                    'round-off); a wrong ghost row or image sign shows up at O(1).',
         specs=_mirror_specs,
         check=_check_mirror),
     SelfTestCase(
@@ -227,8 +226,7 @@ MIRROR_3D_CASES = (
                     'where float32 round-off is not negligible). One full run (storing E_x, E_y, E_z) serves both '
                     f'halves; {_TFSF_DURATION * 1e15:g} fs runs. error = the largest relative deviation, '
                     f'tolerance {_TOLERANCE:g} (float32 round-off); a missing or doubled box face on the plane shows '
-                    'up as the incident wave leaking into the scattered field, at O(1). Not yet run with the shared '
-                    'full run and this duration.',
+                    'up as the incident wave leaking into the scattered field, at O(1).',
         specs=_tfsf_mirror_specs,
         check=_check_tfsf_mirror),
 )

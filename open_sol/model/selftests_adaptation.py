@@ -624,8 +624,7 @@ ADAPTATION_SELFTEST_CASES = (
                     'dT_heater error: the adaptive window cells at 1e-3 of that extrapolation (log-log interpolated '
                     'between the bracketing adaptive levels) / those uniform cells must be <= 0.5 (S7.8 graded gain 19x '
                     'is the ceiling; the cap makes the effective bound ~0.27). measured = error = the worse item in its '
-                    'own tolerance units, tolerance 1. Tolerances are first estimates. Not yet confirmed by a run as '
-                    'one case with the 4e5 cap.',
+                    'own tolerance units, tolerance 1.',
         specs=lambda: {'uniform': _strip_heater_spec(_uniform_sequence(3)),
                        'adaptive': _strip_heater_spec(AdaptationSpec('dT_heater', method='adaptive', tolerance=1e-4,
                                                                      max_levels=8, growth=2.0,
@@ -653,7 +652,7 @@ ADAPTATION_SELFTEST_CASES = (
                     'level cannot pass) vs a uniform sequence of 3 levels (growth 4) whose Richardson fit gives the '
                     'uniform cells (~4.6e5) for a 1e-3 relative heater_mean_rise error. measured = adaptive cells at '
                     '1e-3 of the uniform extrapolation (log-log interpolated between the bracketing adaptive levels) '
-                    '/ those uniform cells; passes at <= 0.5 (S7.8 graded gain 6.8x). Tolerance is a first estimate.',
+                    '/ those uniform cells; passes at <= 0.5 (S7.8 graded gain 6.8x).',
         specs=lambda: {'uniform': _disc_heater_spec(_uniform_sequence(2, 'heater_mean_rise')),
                        'adaptive': _disc_heater_spec(AdaptationSpec('heater_mean_rise', method='adaptive',
                                                                     tolerance=1e-4, max_levels=8, growth=2.0,
@@ -670,7 +669,7 @@ ADAPTATION_SELFTEST_CASES = (
                     'log-log interpolated between the bracketing adaptive levels) / those uniform cells; passes at <= '
                     '0.5 (S7.8 graded gain 2.5x; last run ~0.32 by the recorded levels). Not a fixed 1e-5: the fit and '
                     "the adaptive levels' own extrapolation differ by ~1.8e-5 relative, so 1e-5 of the fit is never "
-                    'reached. Tolerances are first estimates.',
+                    'reached.',
         specs=lambda: {'uniform': _rib_modes_spec(_uniform_sequence(2, 'n_eff_1')),
                        'adaptive': _rib_modes_spec(AdaptationSpec('n_eff_1', method='adaptive', tolerance=1e-6,
                                                                   max_levels=8, growth=2.0,
@@ -690,7 +689,7 @@ ADAPTATION_SELFTEST_CASES = (
                     'rebuilt mesh has 1.3 to 2.4x the elements (growth 1.7), elements near the peak < 0.8x the old '
                     'size and far ones within 0.75 to 1.33x; size_points survive the JSON round trip, scale in a '
                     'uniform level and malformed entries are reported. error = number of failed sub-checks, '
-                    'tolerance 0. The em pair at 45 / 22.5 nm not yet confirmed by a run.',
+                    'tolerance 0.',
         specs=lambda: {},
         check=_check_triangle_parts),
     SelfTestCase(
@@ -704,7 +703,7 @@ ADAPTATION_SELFTEST_CASES = (
                     '1.28 for the current) gives the uniform elements (~5.5e3) for a 1e-4 relative I_top error. measured '
                     '= the adaptive window elements at 1e-4 of the uniform extrapolation (log-log interpolated '
                     'between the bracketing adaptive levels) / those uniform elements; passes at <= 0.25 '
-                    '(optimal P2 adaptation converges like N^-2). Tolerances are first estimates.',
+                    '(optimal P2 adaptation converges like N^-2).',
         specs=lambda: {'uniform': _lshape_spec(_uniform_sequence(3, 'I_top')),
                        'adaptive': _lshape_spec(AdaptationSpec('I_top', method='adaptive', tolerance=1e-8,
                                                                max_levels=10, growth=2.0,
@@ -722,8 +721,7 @@ ADAPTATION_SELFTEST_CASES = (
                     'element estimate of 10,000: a finer level cannot pass) vs a uniform sequence of 4 levels (growth '
                     '4, to 25 nm) whose Richardson fit over the finest three extrapolates n_eff_1. measured = adaptive '
                     'elements at the relative error of the 50 nm uniform level (~1.2e4 elements; log-log interpolated '
-                    'between the bracketing adaptive levels) / those uniform elements; passes at <= 0.5. Tolerances '
-                    'are first estimates.',
+                    'between the bracketing adaptive levels) / those uniform elements; passes at <= 0.5.',
         specs=lambda: {'uniform': _fem_rib_spec(_uniform_sequence(3, 'n_eff_1')),
                        'adaptive': _fem_rib_spec(AdaptationSpec('n_eff_1', method='adaptive', tolerance=1e-6,
                                                                 max_levels=8, growth=_FEM_RIB_ADAPTIVE_GROWTH,

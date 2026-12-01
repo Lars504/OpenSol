@@ -1,23 +1,23 @@
 {
   "title": "Effective index of symmetric slabs on the b-V curve (2.5D, analytic)",
-  "description": "Three effective_index features (em_fdfd_hz, stationary, no source: only the permittivity they write matters) collapse a symmetric silica / core / silica stack (n_clad = 1.444, n_core = 2.0, 1.55 um) to one index: TE0 (slab mode 1, E along the layers), TM0 (slab_polarization tm, mode 1) and TE1 (mode 2), each on its own third of the domain. The sweep runs the normalised index b over 0.1-0.9; each film thickness is chosen so that its mode lands exactly at that b, so all three must return the same n_eff.\nAnalytic (symmetric slab dispersion, V = k0 d NA, NA = sqrt(n_core^2 - n_clad^2)): V sqrt(1 - b) = m pi + 2 atan(p sqrt(b / (1 - b))), p = 1 (TE) or (n_core / n_clad)^2 (TM), so d = (m pi + 2 atan(p sqrt(b / (1 - b)))) / (k0 NA sqrt(1 - b)); then n_eff = sqrt(n_clad^2 + b NA^2).\nSweep tab: derived n_TE0, n_TM0, n_TE1 (mean sqrt(eps_xx) over each region) vs b with the dashed n_eff(b); the validation messages (info) list each feature's n_eff.\nExpected agreement: ~1e-3 absolute in n_eff (the feature's automatic slab cell of about wavelength / (100 n_core)); float32 permittivity adds ~1e-7.",
+  "description": "Effective-index features turn silica / film / silica slabs (TE0, TM0, TE1) into one index at a common normalised b, against the slab dispersion relation.\n\n### Model\n- Three effective_index features (each replaces a layered stack by the effective index of one slab mode) on em_fdfd_hz (single frequency, no source: only the permittivity they write matters), each on its own third of the domain (`te0_region`, `tm0_region`, `te1_region`), 20 nm cells.\n- Each collapses a symmetric silica / core / silica stack (n_clad = 1.444, n_core = 2.0, 1.55 um) to one index: `stack_te0` TE0 (slab mode 1, E along the layers), `stack_tm0` TM0 (`slab_polarization` tm, mode 1), `stack_te1` TE1 (mode 2).\n- The sweep runs the normalised index b (`b_norm`) over 0.1-0.9. Each film thickness is chosen so that its mode lands exactly at that b, so all three must return the same n_eff.\n\n### Analytic\nSymmetric slab dispersion, V = k0 d NA, NA = sqrt(n_core^2 - n_clad^2):\n- V sqrt(1 - b) = m pi + 2 atan(p sqrt(b / (1 - b))), p = 1 (TE) or (n_core / n_clad)^2 (TM)\n- so d = (m pi + 2 atan(p sqrt(b / (1 - b)))) / (k0 NA sqrt(1 - b))\n- then n_eff = sqrt(n_clad^2 + b NA^2)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `n_TE0` | mean sqrt(eps_xx) over `te0_region` | ~1e-3 absolute |\n| `n_TM0` | mean sqrt(eps_xx) over `tm0_region` | ~1e-3 absolute |\n| `n_TE1` | mean sqrt(eps_xx) over `te1_region` | ~1e-3 absolute |\n\n### Sweep tab\n`n_TE0`, `n_TM0`, `n_TE1` versus b with the dashed n_eff(b).\n\n### Notes\n- The ~1e-3 comes from the feature's automatic slab cell of about wavelength / (100 n_core); the single-precision permittivity adds ~1e-7.\n- The validation messages (info) list each feature's n_eff.",
   "version": 1,
   "parameters": [
-    {"name": "n_clad", "expression": 1.444, "description": "cladding index (silica), below and above the film"},
-    {"name": "n_core", "expression": 2.0, "description": "film index"},
-    {"name": "lambda_s", "expression": "1.55*um", "description": "wavelength of the slab solves and of the FDFD physics"},
-    {"name": "b_norm", "expression": 0.5, "description": "normalised index b = (n_eff^2 - n_clad^2) / (n_core^2 - n_clad^2) (swept)"},
+    {"name": "n_clad", "expression": 1.444, "description": "refractive index of the cladding (silica) below and above the film"},
+    {"name": "n_core", "expression": 2.0, "description": "refractive index of the film"},
+    {"name": "lambda_s", "expression": "1.55*um", "description": "wavelength of the slab solves and of the frequency-domain physics [m]"},
+    {"name": "b_norm", "expression": 0.5, "description": "normalised index b = (n_eff^2 - n_clad^2) / (n_core^2 - n_clad^2); swept"},
     {"name": "NA", "expression": "sqrt(n_core**2 - n_clad**2)", "description": "numerical aperture of the slab"},
     {"name": "k_vac", "expression": "2*pi/lambda_s", "description": "vacuum wavenumber k0 [rad/m]"},
     {"name": "d_te0", "expression": "2*atan(sqrt(b_norm/(1 - b_norm)))/(k_vac*NA*sqrt(1 - b_norm))",
-     "description": "film thickness putting TE0 at b"},
+     "description": "film thickness putting TE0 at b [m]"},
     {"name": "d_tm0", "expression": "2*atan((n_core/n_clad)**2*sqrt(b_norm/(1 - b_norm)))/(k_vac*NA*sqrt(1 - b_norm))",
-     "description": "film thickness putting TM0 at b"},
+     "description": "film thickness putting TM0 at b [m]"},
     {"name": "d_te1", "expression": "(pi + 2*atan(sqrt(b_norm/(1 - b_norm))))/(k_vac*NA*sqrt(1 - b_norm))",
-     "description": "film thickness putting TE1 at b"},
+     "description": "film thickness putting TE1 at b [m]"},
     {"name": "n_eff_b", "expression": "sqrt(n_clad**2 + b_norm*NA**2)", "description": "analytic effective index at b"},
-    {"name": "region_w", "expression": "0.5*um", "description": "width of each region (25 cells)"},
-    {"name": "Ly", "expression": "0.6*um", "description": "domain height"}
+    {"name": "region_w", "expression": "0.5*um", "description": "width of each region [m] (25 cells)"},
+    {"name": "Ly", "expression": "0.6*um", "description": "domain height [m]"}
   ],
   "domain": {"size_x": "3*region_w", "size_y": "Ly"},
   "geometry": [

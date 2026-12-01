@@ -15,7 +15,7 @@ _TARGET = 1.6                         # target k^2 / _UNIT, between the full box
 _RESONANCES = 3
 _HALF_TE101 = 2.0                     # halves L x L/2 x L: (pi / L)^2 (1 + 1), one per half (degenerate pair)
 _FULL_TE101 = 1.25                    # the box without the sheet: (pi / L)^2 (1 + 1/4)
-_K2_RTOL = 3e-2                       # degree 2 at k h ~ 1.1 (estimate: em3d_fem_pec_cube's coarse errors)
+_K2_RTOL = 3e-2                       # degree 2 at k h ~ 1.1 (as em3d_fem_pec_cube's coarse errors)
 _ABSENT_BELOW = 1.7                   # with the sheet no resonance below this k^2 / _UNIT (TE101 of the full box gone)
 
 
@@ -72,7 +72,7 @@ SHEETS_3D_CASES = (
             f'section, {_RESONANCES} resonances near k^2 = {_TARGET:g} (pi / L)^2: the two lowest are the half '
             f'cavities\' TE101, k^2 = {_HALF_TE101:g} (pi / L)^2, within {_K2_RTOL:g}, none below {_ABSENT_BELOW:g}; '
             f'without the sheet the full box\'s TE101 ({_FULL_TE101:g}) is found within {_K2_RTOL:g}, and the sheet '
-            'pins dofs. error = failed sub-checks, tolerance 0. Written, not run.'),
+            'pins dofs. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_sheet_cavity,
         max_wall_time=300.0),

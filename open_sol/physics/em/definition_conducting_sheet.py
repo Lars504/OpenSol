@@ -42,7 +42,7 @@ _PARAMS = (
                'n = (E_F / (hbar v_F))^2 / pi carriers per m^2 (v_F ~ 1e6 m/s). Interband absorption sets in at hbar '
                'omega = 2 |E_F| (wavelength 1.24e-6 / (2 |E_F| / eV) m).',
           tip='Fermi energy of the graphene, in electronvolts, set by doping or a gate: typically 0.1 to 0.6. Light '
-              'with photon energy below twice this value is not absorbed by interband transitions.'),
+              "with photon energy below twice this value is absorbed only by free carriers (see 'Scattering time')."),
     Param('scattering_time', 'float', 1e-13, label='Scattering time', unit='s', min=0.0, min_exclusive=True,
           visible_if=_GRAPHENE,
           help='Carrier relaxation time tau of the intraband (Drude) term: 1e-14 - 1e-12 s (CVD graphene ~1e-13 s; '
@@ -52,7 +52,7 @@ _PARAMS = (
     Param('temperature', 'float', 300.0, label='Temperature', unit='K', min=0.0, min_exclusive=True,
           visible_if=_GRAPHENE,
           help='Electron temperature of the Fermi functions (intraband weight, interband edge smeared over ~4 kT).',
-          tip='Temperature of the electrons, in kelvin. It smooths the onset of interband absorption.'),
+          tip="Temperature of the electrons, in kelvin. It smooths the absorption edge at twice the 'Fermi energy'."),
 )
 
 _DESCRIPTION = (

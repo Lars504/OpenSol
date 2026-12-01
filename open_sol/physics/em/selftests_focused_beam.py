@@ -30,7 +30,7 @@ _BEAM_POWER = 1.0                  # W/m
 _FOCUS_APERTURES = {'ez': None, 'hz': 1.2}   # hz also exercises the numerical-aperture cut (Gaussian 3.5e-6 there)
 _PROBE_OFFSETS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))   # cells from the focus cell; the first is the focus
 _POWER_TOLERANCE = 1e-6            # relative, downstream - upstream flux vs power (discrete-exact flux)
-_UPSTREAM_TOLERANCE = 1e-6         # of power: the upstream flux = PML reflection only (first estimate)
+_UPSTREAM_TOLERANCE = 1e-6         # of power: the upstream flux = PML reflection only
 _FOCUS_TOLERANCE = 1e-2            # relative |u| at the focus vs the continuum (discrete flux ~ (k h)^2 / 12 in |u|)
 
 # ---- em_fdfd_focused_beam_moved (scripted, cpu) ----
@@ -56,8 +56,8 @@ _BOR_POWER_BEAM = {'numerical_aperture': 0.8, 'fill_factor': 0.5}   # pupil edge
 # radius)
 _BOR_DEBYE_BEAM = {'numerical_aperture': 0.9, 'fill_factor': 0.5}
 _BOR_EZ_PROBE_CELL = 10            # r cell of the focal-row E_z probe (k rho sin(theta_max) ~ 1.8: near the J1 peak)
-_BOR_POWER_TOLERANCE = 2e-3        # relative standing-wave power vs power (first estimate: the radial O((k NA h)^2))
-_BOR_LEAKAGE_TOLERANCE = 2e-3      # upstream flux / launched flux (first estimate, the same origin)
+_BOR_POWER_TOLERANCE = 2e-3        # relative standing-wave power vs power (the radial O((k NA h)^2))
+_BOR_LEAKAGE_TOLERANCE = 2e-3      # upstream flux / launched flux (the same origin)
 _BOR_DEBYE_TOLERANCE = 1e-2        # relative focal amplitudes and component ratios vs the direct Debye integral
 _BOR_PROBES = (('er_axis', 'er', 0), ('ephi_axis', 'ephi', 0), ('ez_ring', 'ez', _BOR_EZ_PROBE_CELL))   # focal row
 
@@ -422,8 +422,8 @@ FOCUSED_BEAM_SELFTEST_CASES = (
                     f'(downstream - upstream) / power must be 1 ({_POWER_TOLERANCE:g}; discrete flux conservation of '
                     'the uniform lossless medium, the line ends at ~3e-7 of the beam); the upstream flux is only that '
                     f'reflection (the launch is discrete-exact): |upstream| / power below {_UPSTREAM_TOLERANCE:g} '
-                    '(first estimate: the CPML reflection of the beam spectrum). measured = error = the worst in '
-                    'tolerance units, tolerance 1. Not yet run.',
+                    '(the CPML reflection of the beam spectrum). measured = error = the worst in '
+                    'tolerance units, tolerance 1.',
         specs=lambda: cpu_specs(focused_beam_power_specs()), check=_check_power),
     SelfTestCase(
         name='em_fdfd_focused_beam_focus',
@@ -436,7 +436,7 @@ FOCUSED_BEAM_SELFTEST_CASES = (
                     'kappa / (2 omega m) dk (m = mu0 for E_z, eps0 eps for H_z), to '
                     f'{_FOCUS_TOLERANCE:g} relative: the waves meet in phase at the focus by construction, so only the '
                     'discrete flux (E at the centre, H on the face: sin(kappa h) / h, ~(k h)^2 / 12 = 5e-3 in |u|) '
-                    'and the discrete propagating cut remain. Not yet run.',
+                    'and the discrete propagating cut remain.',
         specs=lambda: cpu_specs(_focus_specs()), check=_check_focus),
     SelfTestCase(
         name='em_fdfd_focused_beam_moved',
@@ -466,8 +466,8 @@ FOCUSED_BEAM_SELFTEST_CASES = (
                     'brillouin_scattering normalisation divides by. The upstream flux is the '
                     'leakage of the launch plus the CPML reflection: |upstream| / (downstream - upstream) below '
                     f'{_BOR_LEAKAGE_TOLERANCE:g} (the z dependence is Yee-exact, the radial Bessel profiles are '
-                    'continuum: O((k NA h)^2)). Tolerances first estimates; measured = error = the worst in tolerance '
-                    'units, tolerance 1. Not yet run.',
+                    'continuum: O((k NA h)^2)). measured = error = the worst in tolerance '
+                    'units, tolerance 1.',
         specs=lambda: cpu_specs(bor_focused_beam_power_specs()), check=_check_bor_power),
     SelfTestCase(
         name='em_bor_focused_beam_debye',
@@ -483,7 +483,7 @@ FOCUSED_BEAM_SELFTEST_CASES = (
                     f'{_BOR_DEBYE_TOLERANCE:g}): |E_r| on the axis (the normalisation; the discrete interface flux '
                     'defines power, ~(k h)^2 / 8 off the continuum one), E_phi / E_r on the axis (E_phi = j A_phi, '
                     'A_phi -> -A_r) and E_z / E_r (the +2 j I01 sign of the axial field); the ratios cancel the '
-                    'propagation phase. Not yet run.',
+                    'propagation phase.',
         specs=lambda: cpu_specs({'bor': _bor_beam_spec(_BOR_DEBYE_BEAM, monitors=False, probes=_BOR_PROBES)}),
         check=_check_bor_debye),
     SelfTestCase(
@@ -500,6 +500,6 @@ FOCUSED_BEAM_SELFTEST_CASES = (
                     f'A_r on the axis edge + 1 must stay below {_BOR_AXIS_TOLERANCE:g} (round-off: it pins the '
                     'convention and the edge layout). Bookkeeping: the shown solution '
                     'and n_solves untouched, extra_solves 1, offset 0 returns the solution itself, a radial offset and '
-                    'a driven-order-sum term raise. Not yet run.',
+                    'a driven-order-sum term raise.',
         specs=no_runs, check=_check_bor_moved),
 )

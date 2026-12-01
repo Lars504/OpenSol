@@ -36,7 +36,7 @@ _CELL_SIDE = 0.25 * UM
 _CELL_MODES = 6
 _CELL_K = 0.3 * math.pi / _CELL_PERIOD
 _CELL_A = (100e9, 0.3, 2000.0)
-_HERMITIAN_TOLERANCE = 1e-12   # relative to the largest entry (round-off of P^H K P; first estimate)
+_HERMITIAN_TOLERANCE = 1e-12   # relative to the largest entry (round-off of P^H K P)
 _BAND_TOLERANCE = 1e-8         # relative frequency between equal discrete problems (ARPACK at machine tolerance)
 _CELL_HOLDS = [('y_lo', {'u_x': 0.0, 'u_y': 0.0, 'u_z': 0.0}), ('z_lo', {'u_z': 0.0}), ('z_hi', {'u_z': 0.0})]
 _ROLLER_HOLDS = [('y_lo', {'u_y': 0.0}), ('y_hi', {'u_y': 0.0}), ('z_lo', {'u_z': 0.0}), ('z_hi', {'u_z': 0.0})]
@@ -137,8 +137,7 @@ def _check_operator(_):
 # the Christoffel matrix Gamma_ik = c_i1k1 (Voigt columns xx, xy, xz) times k^2 (isotropic: c_T k twice, c_L k);
 # piezoelectric (no electrode: k != 0 excludes a constant phi): D_x = 0 stiffens it, Gamma + gamma gamma^T / (eps0
 # eps_xx) with gamma_i = e_1J(i) (piezo_e11, _e16, _e15). Run gamma (isotropic, k = 0, target half the first folded
-# band): the 4-fold transverse band c_T 2 pi / a, the three rigid translations dropped. P2 with k h <= 0.4 (first
-# estimates).
+# band): the 4-fold transverse band c_T 2 pi / a, the three rigid translations dropped. P2 with k h <= 0.4.
 _BULK_SIZE = (1.0 * UM, 0.25 * UM, 0.25 * UM)
 _BULK_CELL = 0.0625 * UM
 _BULK_K = 0.4 * math.pi / _BULK_SIZE[0]
@@ -462,7 +461,7 @@ BLOCH_FEM_3D_CASES = (
                      'cell at k = 0 and pi / a (zone folding) within '
                      f'{_BAND_TOLERANCE:g}; the periodic rigid-mode check (rollers on y / z only: the slide along x '
                      'refused at k = 0, counted as 1 motion when allowed, none at k != 0). measured = error = the worst '
-                     'deviation in tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'deviation in tolerance units, tolerance 1.'),
         specs=dict, check=_check_operator),
     SelfTestCase(
         name='solid_fem3d_bloch_bulk_bands', label='Solid mechanics 3D on tetrahedra: Bloch bulk bands (Christoffel)',
@@ -478,7 +477,7 @@ BLOCH_FEM_3D_CASES = (
                      f'{_BULK_TOLERANCE:g}. Pins the periodic identification over three axes (edges and corners), the '
                      'complex Hermitian eigen path, the rigid-mode drop and the coupled Bloch pencil (phi with the u '
                      'phase, massless phi rows; the former solid_fem3d_bloch_piezo). measured = error = the worst '
-                     'deviation in tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'deviation in tolerance units, tolerance 1.'),
         specs=lambda: {run: _bulk_spec(run) for run in _BULK_RUNS}, check=_check_bulk),
     SelfTestCase(
         name='fem_gmsh3d_periodic', label='fem gmsh3d: periodic surfaces of a holed cell',

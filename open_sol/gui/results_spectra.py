@@ -161,7 +161,7 @@ class SpectraTabsMixin:
         self._remove_mean_check.toggled.connect(lambda checked: self._fft_view.request_redraw())
         self._fft_view = self._plot_view(
             self._fft_plots, overlays=self._fft_overlays,
-            note=lambda name, xy: ('FFT of a decimated live series: available after the run'
+            note=lambda name, xy: ('Spectrum of the thinned-out live preview: available after the run'
                                    if self._probes_decimated() else ''),
             export_stem=lambda name: 'probe_spectra', leading_widgets=(self._remove_mean_check,), downsample=True)
         layout.addWidget(self._probe_list)
@@ -237,9 +237,10 @@ class SpectraTabsMixin:
         self._dft_intensity_keys = []   # result keys of the intensity combo entries
         self._dft_show_button = QtWidgets.QPushButton('Show on canvas')
         self._dft_show_button.clicked.connect(lambda checked=False: self._show_dft())
-        self._dft_note = wrapped_label('Field intensity over the box at the chosen wavelength: electric field '
-                                       'intensity, or for a magnetic field out of plane physics also the magnetic '
-                                       'field intensity. Export it from the Field tab.')
+        self._dft_note = wrapped_label('Field intensity over the monitor box at the chosen wavelength, from its '
+                                       'discrete Fourier transform (DFT): the electric field intensity, or for a '
+                                       'magnetic field out of plane physics also the magnetic one. Export it from the '
+                                       'Field tab.')
         self._dft_note.setToolTip(rich_tooltip('Electric field out of plane: |E_z|^2. Magnetic field out of plane: '
                                                '|E_x|^2 + |E_y|^2, or |H_z|^2. Fetched for one wavelength on demand.'))
         form.addRow('Monitor', self._dft_combo)

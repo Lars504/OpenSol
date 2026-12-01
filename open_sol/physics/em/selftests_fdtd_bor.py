@@ -290,7 +290,7 @@ FDTD_BOR_SELFTEST_CASES = (
             f'the same grid ({_FDFD_POWER_TOLERANCE:g}: the FDFD complex stretch vs the time-domain CPML). '
             'Normalised errors, the case passes at <= 1. Pins the source normalisation, the DFT timing (E at n dt, H '
             f'and sources at (n + 1/2) dt), the phasor convention and the CPML. Run {_DIPOLE_TIME * 1e15:g} fs (final / '
-            'peak field energy in the details), not yet confirmed by a run.'),
+            'peak field energy in the details).'),
         specs=lambda: {},
         check=_check_radiation,
         max_wall_time=300.0),

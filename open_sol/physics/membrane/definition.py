@@ -84,8 +84,8 @@ _AXIAL_WAVENUMBER_PARAM = Param(
          'rho_s) (sweep a parameter for the dispersion; below the cut-off n pi c / W, k_y is imaginary). With a '
          'bending_stiffness D it adds D (1 + j eta) (W\'\'\'\' - 2 k_y^2 W\'\' + k_y^4 W). 0 = uniform along y (a '
          'string or strip). A 2D model refuses a nonzero value (use periodic_y with bloch_ky).',
-    tip='Only in a 1D model: the wave number along the strip, for the dispersion of a membrane waveguide.\n\n'
-        '0 means a strip that does not vary along its length.')
+    tip='Only in a 1D model: the wave number of a wave running along the strip; sweep it for the frequency versus '
+        'wave number curve of a membrane waveguide.\n\n0 means a strip that does not vary along its length.')
 
 
 def _pml_params():
@@ -103,7 +103,8 @@ def _pml_params():
               'radiation Q; resonances with more than half their energy in the layer are dropped as PML modes. Waves '
               'far below omega_r are absorbed less. Keep clamps, line forces and probes off the face; every physics '
               'sharing the mesh must ring the same faces.'),
-        tip=(f'Absorbs waves leaving through {face}, as if the membrane continued forever there.\n\n'
+        tip=(f'Adds a perfectly matched layer (PML), an absorbing border, beyond {face}: waves leave as if the '
+             'membrane continued forever there.\n\n'
              'Gives each resonance a radiation quality factor. Only on a triangle mesh.'))
         for face in FACES)
     cells = Param('pml_cells', 'int', DEFAULT_PML_CELLS, label='PML thickness (elements)', unit='1', min=1, max=100,
@@ -116,7 +117,8 @@ def _pml_params():
                             'ring at omega_r: beta = 3 ln(1 / R) c / (2 omega_r w); oblique and slower waves are '
                             'absorbed more in depth, less at grazing incidence. A very small R makes the profile '
                             'steep, which the discretisation reflects instead: 1e-4 to 1e-8 typical.',
-                       tip='How strongly the absorbing layer damps a wave crossing it and back.\n\n1e-6 is typical.')
+                       tip='Share of a wave that comes back after crossing the absorbing layer and back; smaller '
+                           'absorbs more, but too small makes the layer itself reflect.\n\n1e-6 is typical.')
     frequency = Param('pml_frequency', 'float', None, label='PML reference frequency', unit='Hz', min=0.0,
                       min_exclusive=True, optional=True,
                       help='omega_r / (2 pi), fixed for the study (the resonance pencil stays linear in omega^2). '
@@ -140,8 +142,8 @@ def _periodic_params():
               'is a multiple of pi) are complex (w_re / w_im / w_abs). With bending the seam slope jump is penalised '
               'like any interior edge. Clamps, supports, line forces and ports stay off periodic faces; with every '
               'bloch_k 0 a cell without a clamp has a 0 Hz mode: set target_frequency > 0.'),
-        tip=(f'Makes the {axis} faces periodic: the model is one cell of an infinite periodic membrane (a phononic '
-             'crystal, a perforated film, a strip of an infinite guide).\n\nOnly for an eigenfrequency study on a '
+        tip=(f'Makes the {axis} faces periodic: the model is one cell of an infinite periodic membrane (a patterned '
+             'or perforated film, a strip of an infinite guide).\n\nOnly for an eigenfrequency study on a '
              'triangle mesh.')) for axis in _AXES)
     bloch = tuple(Param(
         f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
@@ -150,8 +152,9 @@ def _periodic_params():
               'state; 0 = plain periodic. Swept by a parameter, one eigenfrequency study per k gives the band diagram '
               '(a strip clamped on two faces and periodic along the third: the guide dispersion f_n(k)). Typical: pi / '
               'L at the zone edge.'),
-        tip=('Phase step of the vibration from one period to the next along this axis, in radians per metre.\n\n0 '
-             'means no phase step. Swept, it gives the bands of a periodic membrane.')) for axis in _AXES)
+        tip=('Wave number along this axis: each period vibrates with a phase lag of this value times the period '
+             'length.\n\n0: all periods vibrate alike. Swept up to pi over the period, it gives the frequency bands.'))
+        for axis in _AXES)
     return periodic + bloch
 
 
@@ -1344,12 +1347,12 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     if mesh_kind == TRIANGLE_MESH:
         return (f'Finite elements on triangles ({order} elements) for the complex out-of-plane displacement: one direct '
-                'factorisation per frequency on the host (or on the GPU with a cuDSS linear solver, for large '
-                'meshes), resonances by a shift-invert eigen solve. Curved outlines are '
-                'followed exactly with quadratic elements; an optional absorbing layer (PML) rings the chosen faces. '
-                'With a bending stiffness the plate term uses an interior penalty on the slope jumps between quadratic '
-                'elements (the absorbing layer and ports work for the plate too, ports with numerically computed '
-                'guide modes; no mode projection); periodic faces give Bloch cells.',
+                'sparse solve per frequency on the CPU (or on the GPU with a cuDSS linear solver, for large meshes); '
+                'resonances are found nearest the eigenfrequency target. Curved outlines are followed exactly with '
+                'quadratic elements; an optional absorbing layer (perfectly matched layer, PML) rings the chosen '
+                'faces. With a bending stiffness the plate term penalises slope jumps between quadratic elements (the '
+                'absorbing layer and ports work for the plate too, ports with numerically computed guide modes; no '
+                'mode projection); periodic faces model one cell of a periodic film.',
                 [])
     if spec.dimensions == 1:
         return (f'Line elements ({order}; cubic with value and slope when a material sets a bending stiffness) on the '
@@ -1464,7 +1467,7 @@ _PORT_PARAMS = (
           help='Set by the study setting parity_sectors on its sector copies (leave it off): an incident mode of a '
                'guide ending on a mirror face is driven at 2 A in the sector of its parity, not at all in the other '
                '(sector mean A).',
-          tip='Set automatically for the runs of the parity sectors study option; leave it off.'),
+          tip="Set automatically by the study setting 'Parity sectors'; leave it off."),
     Param('tension_tolerance', 'float', PORT_UNIFORM_RTOL, label='Tension tolerance', unit='1', min=0.0,
           min_exclusive=True, max=1.0,
           help='Largest accepted relative tension variation along the port cut (spread of T_nn and T_ss over the face '
@@ -1501,7 +1504,8 @@ _PROJECTION_PARAMS = (
                'cross_start) / W)).',
           tip='How many guide modes are extracted.'),
     Param('result_axis', 'choice', 'position', label='Result versus', choices=('position', 'frequency'),
-          choice_labels=(('position', 'Position along the guide'), ('frequency', 'Frequency (window-averaged power)')),
+          choice_labels=(('position', 'Position along the guide'),
+                         ('frequency', 'Frequency (mode power averaged along the guide)')),
           help="'position': a_n(p) of the shown solution vs position. 'frequency' (frequency_response only): the "
                'guide-averaged mode powers vs frequency (see the description).',
           tip='Show the mode amplitudes along the guide, or the guide-averaged mode power versus frequency.'),
@@ -1632,7 +1636,7 @@ _FEATURES = (
     FeatureType(_SQUEEZE_FILM, 'Squeeze-film damping', 'monitor', 'domain', params=_SQUEEZE_FILM_PARAMS,
                 result_kind='table',
                 summary='Estimates how much a thin gas layer between the membrane and a fixed wall under or over it '
-                        'damps each vibration mode, as in MEMS resonators.',
+                        'damps each vibration mode, as in micromechanical (MEMS) resonators.',
                 description=('Gas damping of a thin film (gap H) between the selected domains (the footprint) and a '
                              'fixed parallel wall, per resonance after the eigenfrequency solve (the modes are '
                              'unchanged, a frequency_response is not damped by it; c and k are quadratic in w, so the '

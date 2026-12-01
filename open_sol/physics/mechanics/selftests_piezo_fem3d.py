@@ -18,7 +18,7 @@ from .selftests_fem3d import UM, _box, _point, _probe, _probes, _reaction, _soli
 _SOLID = 'solid'
 _PIEZO = {'piezoelectric': True}
 _VALUE_TOLERANCE = 1e-9    # relative: electrode V / Q and reactions (float64 host solve, float32-exact constants)
-_FIELD_TOLERANCE = 1e-6    # relative to each probe's scale (float32 probe samples; first estimate)
+_FIELD_TOLERANCE = 1e-6    # relative to each probe's scale (float32 probe samples)
 
 
 def _electrode(name, face, connection='voltage', voltage=0.0, charge=0.0):
@@ -33,7 +33,7 @@ _OPERATOR_EULER = [31.0, 47.0, 73.0]
 _OPERATOR_EDGES = (np.linspace(0.0, 0.75 * UM, 4), np.linspace(0.0, 0.5 * UM, 3), np.linspace(0.0, 0.5 * UM, 3))
 _OPERATOR_GRADIENT = np.array([[1.0e-3, 0.3e-3, -0.2e-3], [0.5e-3, -0.4e-3, 0.6e-3], [-0.1e-3, 0.8e-3, 0.7e-3]])
 _OPERATOR_FIELD = np.array([0.6e6, -1.1e6, 0.9e6])   # V/m
-_OPERATOR_TOLERANCE = 1e-10                           # relative (round-off of the element sums; first estimate)
+_OPERATOR_TOLERANCE = 1e-10                           # relative (round-off of the element sums)
 
 
 def _voigt_strain(gradient):
@@ -199,7 +199,7 @@ def _check_bar(results_by_name):
 _THICKNESS_SIZE = (0.125 * UM, 0.125 * UM, 1.0 * UM)
 _THICKNESS_CELL = 0.0625 * UM
 _THICKNESS_MODES = 2
-_THICKNESS_TOLERANCE = 1e-4      # relative: frequencies and mode-1 electrode values (P2, k h <= 0.3; first estimate)
+_THICKNESS_TOLERANCE = 1e-4      # relative: frequencies and mode-1 electrode values (P2, k h <= 0.3)
 _THICKNESS_TABLE = 'modes'
 _THICKNESS_RUNS = ('short', 'open')
 
@@ -279,7 +279,7 @@ def _check_thickness(results_by_name):
 _LOADED_RUNS = ('matched', 'line')
 _LINE_RESISTANCE = 50.0                # Ohm
 _LOADED_FREQUENCY_TOLERANCE = 1e-4     # |f - f_ref| / |f_ref| of the complex mode-1 frequency (as the thickness case)
-_LOADED_DECAY_TOLERANCE = 1e-3         # relative: energy_decay_rate of the line run (first estimate)
+_LOADED_DECAY_TOLERANCE = 1e-3         # relative: energy_decay_rate of the line run
 _CONTINUATION_STEPS = 61
 _NEWTON_STEPS = 60
 
@@ -454,7 +454,7 @@ PIEZO_FEM_3D_CASES = (
                      'eps non-zero): for u = G x and phi = -E . x the forms u^T K_uu u = V S c S, u^T K_uphi phi = -V E '
                      '. e S and phi^T (-K_phiphi) phi = -V eps0 E . eps E (exact sums of element constants), A '
                      'symmetric, rigid u and constant phi in the null space. error = the largest relative deviation, '
-                     f'tolerance {_OPERATOR_TOLERANCE:g} (first estimate, not yet run). Pins the coupling block and its '
+                     f'tolerance {_OPERATOR_TOLERANCE:g}. Pins the coupling block and its '
                      'sign / transposition against the full tensors.'),
         specs=dict, check=_check_operator),
     SelfTestCase(
@@ -469,7 +469,7 @@ PIEZO_FEM_3D_CASES = (
                      f'with {_BAR_CHARGE:g} C): V = Q / C_free. Exact in P1 / P2: probes u_z, stress_xx / _zz, potential, '
                      f'E and D within {_FIELD_TOLERANCE:g} of their scale, electrode V / Q and every roller reaction '
                      f'within {_VALUE_TOLERANCE:g} (float32-exact constants). measured = error = the worst deviation in '
-                     'tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'tolerance units, tolerance 1.'),
         specs=lambda: {run: _bar_spec(run) for run in _BAR_RUNS}, check=_check_bar),
     SelfTestCase(
         name='solid_fem3d_piezo_thickness_modes',
@@ -483,7 +483,7 @@ PIEZO_FEM_3D_CASES = (
                      '(e33 / eps) x 1 m, Q_ground 0; short Q_drive = -e33 A / L x 1 m, Q_ground its negative). Pins the '
                      'coupled pencil (massless potential), the short / open electrode rules and the block-layout peak '
                      f'normalisation. Every item within {_THICKNESS_TOLERANCE:g} relative; measured = error = the worst '
-                     'deviation in tolerance units, tolerance 1 (first estimate, not yet run).'),
+                     'deviation in tolerance units, tolerance 1.'),
         specs=lambda: {run: _thickness_spec(run) for run in _THICKNESS_RUNS}, check=_check_thickness),
     SelfTestCase(
         name='solid_fem3d_piezo_loaded_modes',
@@ -497,7 +497,7 @@ PIEZO_FEM_3D_CASES = (
                      f'energy_decay_rate within {_LOADED_DECAY_TOLERANCE:g} of 4 pi Im f. Pins the load term (sign, s^2 '
                      '/ R scaling), the frozen complex symmetric shift-invert, the Newton step on the Rayleigh '
                      'functional and the damped table columns. measured = error = the worst deviation in tolerance '
-                     'units, tolerance 1 (first estimates, not yet run).'),
+                     'units, tolerance 1.'),
         specs=lambda: {run: _loaded_spec(run) for run in _LOADED_RUNS}, check=_check_loaded),
     SelfTestCase(
         name='solid_fem3d_capacitor', label='Solid mechanics 3D on tetrahedra: piezoelectric capacitor, void layer',
@@ -510,6 +510,6 @@ PIEZO_FEM_3D_CASES = (
                      'the divider, its Q 0, C of the shortened film); charged: the drive floating with '
                      f'{_CAPACITOR_CHARGE:g} C, V = Q / C. Exact in P1 / P2: probes within {_FIELD_TOLERANCE:g}, '
                      f'electrode values within {_VALUE_TOLERANCE:g}. measured = error = the worst deviation in '
-                     'tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'tolerance units, tolerance 1.'),
         specs=lambda: {run: _capacitor_spec(run) for run in _CAPACITOR_RUNS}, check=_check_capacitor),
 )

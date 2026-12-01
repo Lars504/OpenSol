@@ -1,22 +1,22 @@
 {
   "title": "Heated square plate on growing meshes: multigrid-preconditioned CG (2D Poisson series, analytic)",
-  "description": "A square plate (side a, conductivity k) with a uniform heat_source Q and all four faces held at T_wall: -k lap(T) = Q, a genuinely 2D problem. The linear solver is a pcg node with preconditioner 'multigrid' (smoothed-aggregation algebraic multigrid V-cycles). The sweep refines the mesh, N = a / dx in {101, 201, 401, 801} (odd, so the plate centre is a cell centre; up to 6.4e5 cells).\nWhat to look at: the CG iterations per solve stay roughly constant (typically 10-40) while N grows 8x; Jacobi-PCG would need ~10 per cell along the axis (~8000 at N = 801). The counts are in the run's summary.json, solvers -> heat -> roles -> linear -> counters (cg_iterations, multigrid_levels); set the 'mg' node's preconditioner to jacobi to compare.\nAnalytic: theta = T - T_wall = (Q / (2 k)) [x (a - x) - (8 a^2 / pi^3) sum_{n odd} sin(n pi x / a) cosh(n pi (y - a/2) / a) / (n^3 cosh(n pi / 2))] (n = 1..7 kept); theta_centre = 0.073671 Q a^2 / k; area mean theta = 0.035144 Q a^2 / k (series in tanh(n pi / 2) / n^5 with (31/32) zeta(5)).\nDerived values tab: theta_centre (probe at the plate centre) and theta_mean (mean of T - T_wall); second order in dx: expect ~1e-4 (centre) and ~3e-4 (mean) at N = 101, about 4x smaller per refinement.\nSweep tab: theta_centre vs N with the dashed analytic value.\nLine profile tab (N = 801): theta_mid_line (field T_rise) along y = a/2 against the series, ~1e-4 of the rise.",
+  "description": "The conjugate-gradient iteration count stays near constant while the mesh grows to 6.4e5 cells; centre and mean rise vs the double series.\n\n### Model\n- Square plate of side `a_plate`, conductivity `k_plate`, uniform heat source `Q_vol` (`source`); `walls`: all four edges held at `T_wall`. -k lap(T) = Q, a genuinely 2D problem.\n- Linear solver `mg`: a pcg node (preconditioned conjugate gradients, CG, an iterative solver) with preconditioner `multigrid` (algebraic multigrid: it corrects the error on ever coarser copies of the grid).\n- Sweep over N = a / dx (`N_cells` = 101, 201, 401, 801; odd, so the plate centre is a cell centre; up to 6.4e5 cells).\n- Probe `centre` at the plate centre.\n\n### Analytic\n- theta = T - T_wall = (Q / (2 k)) [x (a - x) - (8 a^2 / pi^3) sum_{n odd} sin(n pi x / a) cosh(n pi (y - a/2) / a) / (n^3 cosh(n pi / 2))], n = 1..7 kept\n- centre rise 0.073671 Q a^2 / k\n- area-mean rise 0.035144 Q a^2 / k (series in tanh(n pi / 2) / n^5 with (31/32) zeta(5))\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `theta_centre` | rise at the centre probe | second order in dx: ~1e-4 at N = 101, about 4x smaller per refinement |\n| `theta_mean` | area mean of T - T_wall | ~3e-4 at N = 101, about 4x smaller per refinement |\n\n### Sweep tab\n`theta_centre` versus `N_cells` with the dashed analytic value `theta_centre_vs_N`.\n\n### Line profile tab\n`theta_mid_line` at N = 801: the field `T_rise` along y = a/2 against the series, ~1e-4 of the rise.\n\n### Notes\n- What to look at: the CG iterations per solve stay roughly constant (typically 10-40) while N grows 8x; CG with the simple `jacobi` preconditioner (diagonal scaling) would need ~10 per cell along the axis (~8000 at N = 801).\n- The counts are in the run's `summary.json`, under `solvers -> heat -> roles -> linear -> counters` (`cg_iterations`, `multigrid_levels`).\n- Set the `mg` node's preconditioner to `jacobi` to compare.",
   "version": 2,
   "parameters": [
-    {"name": "Q_vol", "expression": 1e9, "description": "uniform volumetric heat source in W/m^3"},
-    {"name": "k_plate", "expression": 1.5, "description": "thermal conductivity in W/(m K)"},
-    {"name": "T_wall", "expression": 300.0, "description": "temperature of the four faces in K"},
-    {"name": "a_plate", "expression": "1*mm", "description": "plate side length"},
-    {"name": "N_cells", "expression": 801, "description": "cells per side (swept; odd so the centre is a cell centre)"},
-    {"name": "dx_mesh", "expression": "a_plate/N_cells", "description": "uniform cell size"},
-    {"name": "theta_half", "expression": "Q_vol/(2*k_plate)", "description": "rise scale Q / (2 k) in K/m^2"},
+    {"name": "Q_vol", "expression": 1e9, "description": "uniform volumetric heat source [W/m^3]"},
+    {"name": "k_plate", "expression": 1.5, "description": "plate thermal conductivity [W/(m K)]"},
+    {"name": "T_wall", "expression": 300.0, "description": "temperature of the four edges [K]"},
+    {"name": "a_plate", "expression": "1*mm", "description": "plate side length [m]"},
+    {"name": "N_cells", "expression": 801, "description": "cells per side; swept, odd so the centre is a cell centre"},
+    {"name": "dx_mesh", "expression": "a_plate/N_cells", "description": "cell size [m]"},
+    {"name": "theta_half", "expression": "Q_vol/(2*k_plate)", "description": "rise scale Q / (2 k) [K/m^2]"},
     {"name": "theta_centre_ref",
      "expression": "theta_half*(a_plate**2/4 - 8*a_plate**2/pi**3*(1/cosh(pi/2) - 1/(27*cosh(3*pi/2)) + 1/(125*cosh(5*pi/2)) - 1/(343*cosh(7*pi/2))))",
-     "description": "analytic centre rise (0.073671 Q a^2 / k) in K"},
+     "description": "analytic centre rise [K]; 0.073671 Q a^2 / k"},
     {"name": "tanh_sum", "expression": "1.0045237628 - (1 - tanh(pi/2)) - (1 - tanh(3*pi/2))/243 - (1 - tanh(5*pi/2))/3125",
      "description": "sum over odd n of tanh(n pi / 2) / n^5: (31/32) zeta(5) minus the first deficits"},
     {"name": "theta_mean_ref", "expression": "theta_half*a_plate**2*(1/6 - 32/pi**5*tanh_sum)",
-     "description": "analytic area-mean rise (0.035144 Q a^2 / k) in K"}
+     "description": "analytic area-mean rise [K]; 0.035144 Q a^2 / k"}
   ],
   "domain": {"size_x": "a_plate", "size_y": "a_plate"},
   "geometry": [

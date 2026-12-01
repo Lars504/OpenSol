@@ -657,7 +657,7 @@ MIRROR_UNFOLD_CASE = SelfTestCase(
                 "pattern; derived integrals of absorbed_power over the block (touching: x 2) and over a part off the "
                 'plane (x 1), and the mean of e_intensity, equal the full ones. error = the largest relative '
                 f'deviation, tolerance {_MIRROR_TOLERANCE:g} (solver round-off and float32 field storage). cpu '
-                'backend (not yet confirmed by a run there).',
+                'backend.',
     specs=_mirror_specs,
     check=_check_mirror)
 
@@ -666,7 +666,7 @@ RECIPROCITY_CASE = SelfTestCase(
     label='EM frequency domain: two-port reciprocity and unitarity',
     description='Symmetry 2.10: a single-mode parallel-plate guide (0.675 um between the walls: ez pec, hz pmc; CPML '
                 'along x, 25 nm mesh, cpu backend) with an asymmetric dielectric scatterer, solved at 0.95 and 1.05 '
-                'um (frequency_domain; the identities hold per wavelength; not yet confirmed by a run) by two '
+                'um (frequency_domain; the identities hold per wavelength) by two '
                 "em_fdfd physics sharing the materials: 'forward' launches mode 1 toward +x, 'backward' toward -x; mode "
                 'monitors at the ports A and B on both sides give (a_A+, a_B-) in and (a_A-, a_B+) out per run, so S = '
                 'OUT IN^-1 (CPML reflections and source leakage cancel). Lorentz reciprocity: S_AB = S_BA (complex), '
@@ -680,8 +680,7 @@ RECIPROCITY_CASE = SelfTestCase(
 PARITY_SECTORS_CASE = SelfTestCase(
     name='em_fdfd_parity_sectors',
     label='EM frequency domain: parity-sector decomposition, scripted and in one study',
-    description='Symmetry 2.6 (cpu backend; merged with the former em_fdfd_parity_sectors_study, whose full runs were '
-                'the same: not yet confirmed by a run as one case). Scripted part: the em_fdfd_mirror_unfold layout '
+    description='Symmetry 2.6 (cpu backend). Scripted part: the em_fdfd_mirror_unfold layout '
                 '(lossy eps_r 4 block symmetric about x = 1 um) driven '
                 'by one point source 0.2125 um off the plane (no image, so the field has no definite parity), solved '
                 'on the full domain and as the two parity sectors of the x_lo-mirrored half (core.mirror.sector_specs: '
@@ -717,14 +716,14 @@ PARITY_SECTORS_EIGEN_CASE = SelfTestCase(
                 f'target (relative complex omega {_EIGEN_OMEGA_TOLERANCE:g}), and each sector\'s first snapshot, '
                 'unfolded over the mirror, = sin(m pi s / L_x) sin(n pi j / 60) of the full cavity up to the sign '
                 f'(peak 1, {_EIGEN_FIELD_TOLERANCE:g}). error = the worst deviation in tolerance units, tolerance 1. '
-                'cpu backend (host ARPACK on both; not yet confirmed by a run there).',
+                'cpu backend (host ARPACK on both).',
     specs=lambda: cpu_specs({'sectors': _eigen_sector_spec()}),
     check=_check_parity_eigen)
 
 PARITY_SECTORS_SWEEP_CASE = SelfTestCase(
     name='em_fdfd_parity_sectors_sweep',
     label='EM frequency domain: parity sectors with a parameter sweep',
-    description='Symmetry 2.6 (cpu backend; not yet confirmed by a run there): the study pair of '
+    description='Symmetry 2.6 (cpu backend): the study pair of '
                 'em_fdfd_parity_sectors (one point source 0.2125 um off the plane of the lossy block symmetric about '
                 'x = 1 um) with the block eps_r a parameter swept over '
                 f'{_SWEEP_EPS} (lossy, sigma_e 5e3 S/m): the full model as a plain sweep, the x_lo-mirrored half with '
@@ -744,8 +743,7 @@ FDTD_PARITY_SECTORS_CASE = SelfTestCase(
     description='Symmetry 2.6, study setting parity_sectors in a time_dependent study: the em_fdfd_parity_sectors '
                 'layout (lossy block symmetric about x = 1 um, uniform 25 nm mesh, all CPML) in em_fdtd_ez / _hz with '
                 'one point source 0.2125 um off the plane (gaussian pulse at 1 um, bandwidth 0.5, 20 fs: the '
-                'identity holds at any duration, the pulse reaches the flux line by then; not yet confirmed by a run '
-                'at 20 fs), the full '
+                'identity holds at any duration, the pulse reaches the flux line by then), the full '
                 'model against the x_lo-mirrored half with parity_sectors on (both sectors in one run, the same time '
                 "step, snapshots every 15 fs). Expected: sectors [antisymmetric, symmetric], combined, the combined "
                 'snapshots first then both sectors\'; the combined 15 fs snapshot of E_z / H_z equals the full one '
@@ -767,7 +765,7 @@ TFSF_MIRROR_CASE = SelfTestCase(
                 'y_lo mirror of the wave\'s parity (ez symmetric, hz antisymmetric) whose TFSF box starts on the plane, '
                 'so the box opens there and its image completes it; em_fdfd_ez / _hz (stationary, cpu backend) and '
                 'em_fdtd_ez / _hz (time_dependent, gaussian pulse at 1 um for 20 fs: the scattered wave reaches the '
-                'flux line after ~5-8 fs; not yet confirmed by a run with these settings). Expected: the unfolded half fields (FDFD Re / Im '
+                'flux line after ~5-8 fs). Expected: the unfolded half fields (FDFD Re / Im '
                 'phasors, FDTD final E_z / H_z) equal the full ones and the forward flux of a line across the whole '
                 'height (mirror_factor 2) equals the full one. error = the largest relative deviation in tolerance '
                 f'units (FDFD {_MIRROR_TOLERANCE:g}: exact restriction; FDTD {_FDTD_TOLERANCE:g}: float32 stepping), '

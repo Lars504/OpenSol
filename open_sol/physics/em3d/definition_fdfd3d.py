@@ -10,7 +10,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
-from ...core.constants import C0, FACE_LABELS, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.constants import C0, FACE_LABELS_3D, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      INT32_BYTES, MemoryEstimate, host_counted_lu_bytes, host_lu_bytes)
 from ...fem.curved3d import curved_estimates
@@ -124,15 +124,16 @@ def _bloch_params():
         f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
         visible_if=((f'bc_{axis}_lo', ('periodic',)),),
         help=_BLOCH_HELP,   # axis-free: describe prints it once for the three axes
-        tip=('Phase step of the wave from one period to the next along this axis, in radians per metre, for periodic '
-             'faces.\n\n0 means no phase step. Swept, it gives the bands of a periodic structure.'))
+        tip=('Phase change per metre along this axis, for periodic faces: from one period to the next the phase of '
+             'the wave steps by this value times the period.\n\n0 means no phase step; pi divided by the period is '
+             'the largest distinct one. Swept, it gives the bands of a periodic structure.'))
         for axis in AXES)
 
 
 def _settings():
     """bc_<face> for the six faces, the shared pml_* settings (visible with any cpml face), wavelength (the target) and
     bloch_k<axis>."""
-    faces = tuple(Param(f'bc_{face}', 'choice', 'pec', label=FACE_LABELS[face], choices=FACE_TYPES_3D,
+    faces = tuple(Param(f'bc_{face}', 'choice', 'pec', label=FACE_LABELS_3D[face], choices=FACE_TYPES_3D,
                         help=_BC_HELP, tip=_BC_TIP, choice_labels=_BC_CHOICE_LABELS) for face in FACES_3D)
     pml = tuple(replace(param, visible_if=_PML_VISIBLE_3D) for param in boundary_settings_params(_BC_HELP)
                 if param.name.startswith('pml_'))
@@ -356,8 +357,8 @@ _DRIVEN_FEATURES = (
                 grids=_DRIVEN_GRIDS),
     FeatureType('s_parameters', 'S-parameter table', 'monitor', None, result_kind='table',
                 description=_S_TABLE_DESCRIPTION,
-                summary='Lists the scattering parameters between the ports at every wavelength of the frequency-domain '
-                        'study.',
+                summary='Lists the scattering parameters (the wave sent from each port into every port) at every '
+                        'wavelength of the frequency-domain study.',
                 apply=_apply_s_parameters, result=_s_parameter_result, validate=_validate_s_parameters,
                 grids=_DRIVEN_GRIDS),
 )
@@ -947,9 +948,9 @@ EM_FDFD_3D = PhysicsType(
     group='em',
     default_instance_name='em',
     description=_DESCRIPTION,
-    summary=('Resonances of a 3D optical cavity, solved directly near a chosen wavelength: resonance wavelength, '
-             'quality factor and the mode shape. Use it for photonic-crystal and nanobeam cavities, resonators and '
-             'Bloch bands of periodic structures.'),
+    summary=('Resonances of a 3D optical cavity, solved directly near a chosen wavelength: wavelength, quality factor '
+             'and mode shape, for example of photonic-crystal and nanobeam cavities or the bands of periodic '
+             'structures. On a tetrahedron mesh it also solves sources and ports at given wavelengths.'),
     settings=_settings(),
     features=_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

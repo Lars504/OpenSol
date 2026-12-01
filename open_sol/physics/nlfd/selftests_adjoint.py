@@ -303,7 +303,7 @@ def _check_extension_gradient(results_by_name):
 # centres). Air x < 2.3 um with the pump line source at 0.51 um, a 0.8 um design layer x 1.5..2.3 um (air to silicon
 # nitride), a 0.3 um z-cut LN film x 2.3..2.6 um (d33 25 pm/V, E_z along c), silica x > 2.6 um, the SH objective line at
 # x = 4.01 um. Non-dispersive (the film is far thinner than a coherence length); coefficients illustrative.
-SHG_METASURFACE_LABEL = 'Inverse-designed SHG metasurface'
+SHG_METASURFACE_LABEL = 'Inverse-designed second-harmonic metasurface'
 SHG_METASURFACE_DESCRIPTION = (
     'em_fdfd_nonlinear (E_z channels p at 1.55 um and sh = 2 p, undepleted cascade), optimization study: a y-periodic '
     '0.5 um cell with a 0.3 um z-cut lithium niobate film (d33 25 pm/V, eps 4.58) on silica, pumped at normal '
@@ -392,15 +392,14 @@ CASCADE_ADJOINT_SELFTESTS = (
                     'chi2 slab (eps 2.25 .. 4, initial density 0.5, no filter or projection) in an optimization study '
                     f'({_OPTIMIZATION_ITERATIONS} L-BFGS-B iterations, tolerance 0): every accepted iterate lowers -J, '
                     'so the run must accept at least one iteration and end with objective_final > objective_initial '
-                    '(1 + 1e-6). error = the number of failed checks, tolerance 0; measured = J_final / J_initial. '
-                    'Iterations 2 (was 3): not yet confirmed by a run.',
+                    '(1 + 1e-6). error = the number of failed checks, tolerance 0; measured = J_final / J_initial.',
         specs=_optimization_specs,
         check=_check_optimization),
     SelfTestCase(
         name='nlfd_depleted_adjoint_gradient',
         label='NLFD pump-depleted adjoint sensitivity vs finite difference',
         description='The strip of nlfd_cascade_adjoint_gradient (block, objective line and central difference alike) '
-                    'in coupling_mode pump_depleted (forward tolerance 1e-9; was 1e-11, not yet confirmed by a run): '
+                    'in coupling_mode pump_depleted (forward tolerance 1e-9): '
                     'depleted_shg = ez -> ez SHG with a '
                     'fictitious d33 = 10 nm/V (|E_2w| ~ 0.2 |E_w|: back-action and pump depletion matter), picard, J = '
                     'flux(sh) + 0.5 flux(p); depleted_kerr = one ez channel in a chi3 slab ((3/4) chi3 |E|^2 = 0.05: '
@@ -421,7 +420,7 @@ CASCADE_ADJOINT_SELFTESTS = (
                     'flux(p); carriers = one E_z channel in the chi3 slab of nlfd_depleted_adjoint_gradient with '
                     'two-photon absorption (chi3_imag = -0.2 chi3_real) and free carriers (lifetime '
                     f'{_CARRIER_LIFETIME:g} s), newton, J = flux(p); pump-depleted forward tolerance '
-                    f'{_DEPLETED_SETTINGS["tolerance"]:g} (not yet confirmed by a run). The gradient back-propagates '
+                    f'{_DEPLETED_SETTINGS["tolerance"]:g}. The gradient back-propagates '
                     'through the site transposes (sheets.sheet_cotangents) and the carrier transpose '
                     '(adjoint.carrier_cotangents). measured = error = max |adjoint / finite difference - 1| / 2e-3 '
                     '(inf when a forward solve did not converge), tolerance 1.',

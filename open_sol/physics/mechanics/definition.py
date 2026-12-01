@@ -280,9 +280,9 @@ def _pml_params():
               'target) at f). Shown fields in the ring are not physical. stress_stiffening treats the ring as an '
               'unstretched elastic continuation, clamped outside (its K_sigma stretched like K). Supports and loads '
               'stay off this face; not on x_lo of an axisymmetric solid (the axis).'),
-        tip=(f'Absorbs vibrations leaving through {face}, as if the solid continued forever there.\n\nGives each '
-             'resonance a radiation quality factor, or lets a driven vibration radiate away without echo. Only for '
-             'an eigenfrequency or frequency response study on a triangle mesh.'))
+        tip=(f'Adds a perfectly matched layer (PML) on {face}: an absorbing layer, as if the solid continued '
+             'forever there.\n\nGives each resonance a radiation quality factor, or lets a driven vibration radiate '
+             'away without echo. Only for an eigenfrequency or frequency response study on a triangle mesh.'))
         for face in FACES)
     cells = Param('pml_cells', 'int', DEFAULT_PML_CELLS, label='PML thickness (elements)', unit='1', min=1, max=100,
                   help='PML ring thickness in mesh dx (h_max) on every pml_<face> face (MeshSpec pml_layers sets the '
@@ -295,7 +295,8 @@ def _pml_params():
                        help='Round-trip reflection of the elastic PML for the fastest wave at the target frequency '
                             '(beta = 3 ln(1 / R) c / (2 omega_t w)); slower waves are absorbed more. Too small a value '
                             'steepens the profile, which the discretisation reflects: 1e-4 to 1e-8 typical.',
-                       tip='How strongly the absorbing layer damps a wave crossing it and back.\n\n1e-6 is typical.')
+                       tip='Fraction of a wave that returns after crossing the absorbing layer and back: smaller '
+                           'absorbs better, but too small a value reflects at the layer itself.\n\n1e-6 is typical.')
     return faces + (cells, reflection)
 
 

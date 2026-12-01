@@ -561,7 +561,7 @@ type's vocabulary and refusals are in its help texts and validation.
   approximate (`AXIS_NODE_SHRINK`).
 - Wanted next: driven solves (FEM flux / far-field / port equivalents) on a 'linear' cuDSS back end for wavelength
   sweeps.
-- Self-tests: selftests_bor_fem (not yet run; tolerances first estimates).
+- Self-tests: selftests_bor_fem.
 
 ## Body-of-revolution FDTD (em_fdtd_bor; fdtd_bor, fdtd_bor_ports, solvers/fdtd_bor, definition_fdtd_bor)
 - Yee only (`grids = (TENSOR_MESH,)`): the leap-frog has no linear solve; conforming answers belong in em_fdfd_bor on
@@ -605,8 +605,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - The 'linear' role is DIRECT_LINEAR_ROLE (cusolver_qr refused), the tridiagonal operator factorised per term and
   wavelength, nothing kept. Not yet: anisotropic eps, a banded complex solver, coherent plane wave + dipole, off-axis
   sources, the true angular pattern on the half disc, a template.
-- Self-tests: selftests_sphere (tolerances first estimates); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD
-  / FEM sphere examples, PEC cavity, whispering-gallery FSR, dipole normalisation).
+- Self-tests: selftests_sphere; examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC
+  cavity, whispering-gallery FSR, dipole normalisation).
 
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)
 - Switch, honouring types and the no-MaterialGrid rule: root "Physics definitions"; formula, locations and kinds:

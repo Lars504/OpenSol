@@ -94,7 +94,8 @@ def _general_param(name):
 
 SHEET_NONLINEARITY_PARAMS = (
     Param('sheet_model', 'choice', 'D3h', label='Nonlinearity', choices=SHEET_MODELS,
-          choice_labels=(('D3h', 'Second order, TMD monolayer (D3h)'), ('chi2_general', 'Second order, general'),
+          choice_labels=(('D3h', 'Second order, monolayer such as MoS2 (D3h)'),
+                         ('chi2_general', 'Second order, general'),
                          ('sigma3', 'Third order sheet conductivity (graphene)')),
           help='D3h: TMD monolayer chi_s(2) (MoS2, WS2, ...): chi_aaa = chi_s, chi_abb = chi_bab = chi_bba = -chi_s, '
                'armchair axis a at armchair_angle in the sheet plane (t, z); chi2_general: the six chi_s_<ijk> of (t, '

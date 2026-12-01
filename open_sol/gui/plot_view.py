@@ -363,7 +363,7 @@ class ResultPlotView(QtWidgets.QWidget):
             return
         metadata = self._metadata_hook() if self._metadata_hook is not None else ('', {})
         if metadata is None:
-            self.message.emit('The session of these results is gone: build or compute again to export them with '
+            self.message.emit('These results are no longer held: build or compute again to export them with '
                               'their parameters.', True)
             return
         title, parameters = metadata

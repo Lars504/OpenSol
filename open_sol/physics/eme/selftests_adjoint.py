@@ -426,9 +426,8 @@ EME_ADJOINT_SELFTEST_CASES = (
                     'cells 10-37 (cpml and ez wall variants) or every line cell (hz walls / periodic: the end faces) '
                     'must equal the central difference (step 1e-3) of per-slice cascades, and J of merged and '
                     'per-slice sections agree (equal slice rows share one mode solve per variant: unperturbed slices '
-                    'are not re-solved). error = the largest relative deviation; tolerance 1e-4 (a first guess: '
-                    'round-off / step and the O(step^2) term are ~1e-6). Not yet run with 2 directions and the shared '
-                    'mode solves.',
+                    'are not re-solved). error = the largest relative deviation; tolerance 1e-4 '
+                    '(round-off / step and the O(step^2) term are ~1e-6).',
         specs=lambda: {},
         check=_check_gradient,
         max_wall_time=300.0),
@@ -450,7 +449,7 @@ EME_ADJOINT_SELFTEST_CASES = (
                     'factors) along 2 random integer directions on every cross-section cell (PML and wall ghost cells '
                     'included) of the inner slices 2-8 (periodic variant 3-8) must equal the central difference (step '
                     '2^-9, float32-exact) of the solver J, and its EpsSensitivity J the objectives. error = the largest '
-                    'relative deviation; tolerance 1e-4 (a first guess, as eme_cascade_adjoint_gradient).',
+                    'relative deviation; tolerance 1e-4 (as eme_cascade_adjoint_gradient).',
         specs=lambda: {},
         check=_check_gradient_3d,
         max_wall_time=300.0),

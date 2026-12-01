@@ -17,7 +17,7 @@ _NODE_PREFIX = 'sparse_direct_'
 _FORWARD_BIAS = 0.4                 # V on the anode (p side): 4 continuation steps of the default max_bias_step 0.1
 _COMPARED_FIELDS = ('V', 'N', 'P')
 _CONTACTS = ('anode', 'cathode')
-# relative to max |SuperLU field| / |SuperLU current| (first estimate: Newton converges to 1e-8 in max |du|, |dn| / n)
+# relative to max |SuperLU field| / |SuperLU current| (Newton converges to 1e-8 in max |du|, |dn| / n)
 _TOLERANCE = 1e-6
 _EQUILIBRIUM_AND_COUPLED_PLANS = 2  # one cuDSS analysis for the Poisson cold start, one for every coupled Newton step
 
@@ -161,10 +161,10 @@ CUDSS_SELFTEST_CASES = (
                      'direct back ends keep their real LU per system size (equilibrium Poisson, coupled) and '
                      'refactorise it on the kept analysis (drift_diffusion KEPT_FACTOR_BACK_ENDS). Per back end max '
                      '|host direct - SuperLU| / max |SuperLU| of V, N, P and the relative contact-current deviations '
-                     f'must stay below {_TOLERANCE:g} (first estimate), and the linear record must show that back end '
+                     f'must stay below {_TOLERANCE:g}, and the linear record must show that back end '
                      'with >= 2 analyses, reused analyses and more factorisations than analyses. measured = error = '
                      'the worst item in tolerance units, tolerance 1; passes as skipped without python-mumps / '
-                     'pydiso. Not run yet.'),
+                     'pydiso.'),
         specs=_host_direct_specs, check=_check_host_direct),
     SelfTestCase(
         name='semiconductor_cudss',
@@ -178,10 +178,9 @@ CUDSS_SELFTEST_CASES = (
                      'cuDSS factorises the L1-equilibrated Newton Jacobian as a real LU and refactorises the last '
                      'factor of the same size in place (plan reused). Per model and back end max |cuDSS - SuperLU| '
                      '/ max |SuperLU| of V, N, P and the relative contact-current deviations must stay below '
-                     f'{_TOLERANCE:g} (first estimate), and the linear record must show that back end with 2 cuDSS '
+                     f'{_TOLERANCE:g}, and the linear record must show that back end with 2 cuDSS '
                      'plans (equilibrium Poisson + coupled; + 1 per cudss_mixed double fallback) and more '
                      'factorisations than plans. measured = error = the worst item in tolerance units, tolerance 1; '
-                     'passes as skipped without nvmath-python. Passed on an RTX 3050 (deviations not yet '
-                     'recorded here).'),
+                     'passes as skipped without nvmath-python. Passed on an RTX 3050.'),
         specs=_cudss_specs, check=_check_cudss),
 )

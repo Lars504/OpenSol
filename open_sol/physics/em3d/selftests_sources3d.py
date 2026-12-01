@@ -411,8 +411,7 @@ SOURCE_CASES = (
                     'tolerance 5e-3 (the carrier-matched 1D Mur ends leave < 1e-3; a TFSF sign, face or timing error, '
                     'a wrong aux calibration or periodic flux weights give >= 1e-2). Run minus_z: the same column '
                     'mirrored (z -> L - z, -z wave, one-sided box open onto z_lo), its fluxes negated, against the '
-                    f'same references (the -d aux offsets and patch indices). {_PW_DURATION * 1e15:g} fs runs. Not yet '
-                    'confirmed by a run.',
+                    f'same references (the -d aux offsets and patch indices). {_PW_DURATION * 1e15:g} fs runs.',
         specs=lambda: {'run': plane_wave_half_space_spec(), 'minus_z': plane_wave_half_space_spec('-z')},
         check=_check_fresnel),
     SelfTestCase(
@@ -426,7 +425,7 @@ SOURCE_CASES = (
                     'dt/2): exact for the discretisation; error = worst absolute deviation, tolerance 5e-3 (TFSF '
                     'leakage < 1e-3). The film spans the period, so every E_x face (also the periodic wrap face) '
                     'carries the full pole; half a pole on the wrap faces (a quarter of them) shifts R and T by a '
-                    f'few 1e-2 (hand estimate). Not yet run at {_PW_DURATION * 1e15:g} fs.',
+                    'few 1e-2 (hand estimate).',
         specs=lambda: {'run': drude_film_spec()},
         check=_check_drude_film),
     SelfTestCase(
@@ -441,8 +440,7 @@ SOURCE_CASES = (
                      'zero: error = max over 0.95-1.05 um of the flux through the planes before (0.2 um) and after '
                      '(1.8 um) the box over the flux inside it (0.6 um), tolerance 1e-6 (float32 rounding < 1e-9; an '
                      'incident line on one spacing or face spacings taken as cell widths leak far more, hand '
-                     'estimate). Raises unless the build has more z cells than the uniform column. Not yet confirmed '
-                     f'by a run (nor at {_GT_FINE_CELL * 1e9:g} nm / {_PW_DURATION * 1e15:g} fs).'),
+                     'estimate). Raises unless the build has more z cells than the uniform column.'),
         specs=lambda: {'run': graded_tfsf_box_spec()},
         check=_check_graded_tfsf_box),
     SelfTestCase(
@@ -457,7 +455,7 @@ SOURCE_CASES = (
                      'so the scattered field is exactly zero: error = max over runs and 0.95-1.05 um of |net flux out '
                      'of the flux box| over the incident power through the box cross-section, tolerance 1e-6 (float32 '
                      'rounding; a wrong side-patch sign, index, Levi-Civita sign or -d offset leaks >= 1e-3, hand '
-                     'estimate). Not yet confirmed by a run (nor with the thin CPML / tight window).'),
+                     'estimate).'),
         specs=lambda: {run: closed_tfsf_box_spec(direction, polarization)
                        for run, (direction, polarization) in _CB_RUNS.items()},
         check=_check_closed_tfsf_box),
@@ -472,8 +470,7 @@ SOURCE_CASES = (
                      f'fraction of a mode monitor in the scattered field at z = {_WG_UPSTREAM_Z * 1e6:.3g} um ~ 0; '
                      'error = the worst of the three deviations, tolerance 2e-2 (the cross-section mode is the '
                      'discrete 3D eigenmode up to the PML stretch, so the cell size enters only there; a wrong '
-                     'correction sign, half-step phase, flux factor or overlap formula shows at >= 5e-2). Not yet run '
-                     'with these cells, bandwidth and window.'),
+                     'correction sign, half-step phase, flux factor or overlap formula shows at >= 5e-2).'),
         specs=lambda: {'run': waveguide_mode_spec()},
         check=_check_waveguide),
     SelfTestCase(
@@ -493,8 +490,7 @@ SOURCE_CASES = (
                      f'{_HALF_STORAGE_TOLERANCE:g} (plus the fp16 storage noise); a wrong stored-unit scale on the '
                      'dipole, the curl factors or the flux readout is off by orders of magnitude, a broken fp16 '
                      "conversion gives NaN or zero power; raises unless summary 'solvers' records half_storage on "
-                     f'the variant node. Not yet run at {SELFTEST_DURATION * 1e15:g} fs, nor the far field on '
-                     'half_storage.'),
+                     'the variant node.'),
         specs=lambda: {'run': dipole_far_field_spec()},
         check=_check_far_field,
         variants=(SelfTestVariant(_HALF_STORAGE_VARIANT, tolerance=_HALF_STORAGE_TOLERANCE,

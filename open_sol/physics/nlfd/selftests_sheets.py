@@ -17,11 +17,11 @@ from .selftests import (_BACKWARD_CELL, _FORWARD_GAP, _PHYSICS, _PUMP_AMPLITUDE,
                         _normalized_result, _pair, _random_complex, _result, _strip_centre, _strip_point)
 
 _ROUND_OFF = 1e-12
-_LENGTH_TOLERANCE = 1e-2        # smoothed disk perimeter vs 2 pi R (estimate: O(h^1.5) end terms, R = 20.3 cells)
+_LENGTH_TOLERANCE = 1e-2        # smoothed disk perimeter vs 2 pi R (O(h^1.5) end terms, R = 20.3 cells)
 _NORMAL_TOLERANCE = 1e-9        # rad, smoothed normal vs the exact one (bisections to 2^-40, exact for a circle)
 _STAIRCASE_EXCESS = (1.2, 1.35)   # staircase perimeter / 2 pi R (the mean excess is 4 / pi)
 _EXACT_TOLERANCE = 1e-9         # relative: the dipole layer needs no propagation (solver round-off only)
-_LATTICE_TOLERANCE = 2e-3       # relative complex phasor, as the bulk strip cases (PML floor not measured yet)
+_LATTICE_TOLERANCE = 2e-3       # relative complex phasor, as the bulk strip cases
 _SURFACE_START = 200
 _SURFACE_SEGMENTS = {'inside': (200, 220), 'outside': (260, 280)}   # selvedge -> surface_chi2 strip cells [a, b)
 _SURFACE_CHI = {'chi_s_nnn': 3e-18, 'chi_s_ntt': 1e-18, 'chi_s_tnt': 2e-18}   # m^2/V (nnn / tnt need E_n: 0 here)
@@ -301,7 +301,7 @@ _JUMP_PROBE_X = 1.7525e-6
 _JUMP_MESHES = {'coarse': 10e-9, 'fine': 5e-9}
 _JUMP_CHI = 1e-18                   # m^2/V, chi_s_nnn
 _JUMP_AMPLITUDE = 1e8               # V/m
-_RICHARDSON_TOLERANCE = 2e-2        # relative, 2 r(h/2) - r(h) vs 1 (estimate: O(h^2) of the evanescent near field)
+_RICHARDSON_TOLERANCE = 2e-2        # relative, 2 r(h/2) - r(h) vs 1 (O(h^2) of the evanescent near field)
 _ORDER_RANGE = (0.6, 1.6)           # observed convergence order log2(e(h) / e(h/2)) of the first-order scheme
 # Below this |r(h) - 1| on both meshes the order is not judged: the probes sit symmetric about the deposit row and the
 # grazing SH is nearly phase matched (evanescent decay ~0), so the O(h) terms cancel; first run: 2.3e-5 / 1.6e-5
@@ -383,7 +383,7 @@ _DISK_TFSF = (0.25e-6, 0.95e-6)
 _DISK_CHI = {'chi_s_nnn': 1e-18, 'chi_s_ntt': 2e-19, 'chi_s_tnt': 3e-19}   # m^2/V
 _DISK_AMPLITUDE = 1e8               # V/m
 _DISK_RUNS = {'smoothed_coarse': ('smoothed', 10e-9), 'smoothed_fine': ('smoothed', 5e-9)}
-_DISK_TOLERANCE = 0.1               # relative SH power, smoothed runs (estimate: first order by the half-cell selvedge)
+_DISK_TOLERANCE = 0.1               # relative SH power, smoothed runs (first order by the half-cell selvedge)
 _DISK_POWER = 'P_sh'
 _DISK_QUADRATURE = (2048, 1024)     # (circle points, far-field angles)
 
@@ -575,7 +575,7 @@ SHEET_CPU_SELFTESTS = (
                     'or not) and line sheets along x and y; (3) on random fields the site work of every mixing-table '
                     'term (p and sh = 2 p both polarisations, a Kleinman surface ntt = tnt and a D3h line sheet) sums '
                     'to 0; (4) a disk of radius 20.3 cells: staircase perimeter / 2 pi R in '
-                    f'{_STAIRCASE_EXCESS} (mean 4 / pi), smoothed perimeter within {_LENGTH_TOLERANCE:g} (estimate) '
+                    f'{_STAIRCASE_EXCESS} (mean 4 / pi), smoothed perimeter within {_LENGTH_TOLERANCE:g} '
                     f'and normals within {_NORMAL_TOLERANCE:g} rad of the exact radius where each face line crosses '
                     'the circle (the crossing / chord bisections are exact for a circle); (5) the adjoint transpose '
                     'sheets.sheet_cotangents: Re(c . '
@@ -597,7 +597,7 @@ SHEET_GPU_SELFTESTS = (
                     f'chi_s_tnt {_SURFACE_CHI["chi_s_tnt"]:g} m^2/V), one run with two features: selvedge inside on '
                     f'the cells {list(_SURFACE_SEGMENTS["inside"])}, selvedge outside on '
                     f'{list(_SURFACE_SEGMENTS["outside"])} (the layers do not radiate, so the segments do not '
-                    'interact; merged run not yet confirmed by a run). At normal incidence only chi_s_ntt acts: P_s,n = (1/2) eps0 chi_s_ntt (E_z^2 + '
+                    'interact). At normal incidence only chi_s_ntt acts: P_s,n = (1/2) eps0 chi_s_ntt (E_z^2 + '
                     'E_t^2) with E_z the mean of the two cells at each interface face and E_t the face E_y (from the '
                     'two centre probes by the vacuum lattice recurrence), a one-cell dipole layer that does not radiate, so the '
                     'SH E_x in the selvedge cell must be exactly -n_x P_s,n / (eps0 h) at both ends of each segment '
@@ -619,7 +619,7 @@ SHEET_GPU_SELFTESTS = (
                     'r(h) to the closed form: at most first order in h (the probes sit symmetric about the deposit '
                     'row, so the O(h) terms nearly cancel). Checks: the Richardson value 2 r(h/2) - r(h) within '
                     f'{_RICHARDSON_TOLERANCE:g} of 1 and the observed order log2(|r(h) - 1| / |r(h/2) - 1|) in '
-                    f'{_ORDER_RANGE} unless both |r - 1| < {_ORDER_FLOOR:g} (all estimates). measured = error = the worst normalised item, tolerance 1. Pins '
+                    f'{_ORDER_RANGE} unless both |r - 1| < {_ORDER_FLOOR:g}. measured = error = the worst normalised item, tolerance 1. Pins '
                     'chi_s_nnn, the normal-field sample and the dipole-layer deposit.',
         specs=_jump_specs,
         check=_check_jump),
@@ -629,13 +629,13 @@ SHEET_GPU_SELFTESTS = (
         description='A vacuum disk (radius 200 nm, centre off the grid) with surface_chi2 (chi_s_nnn '
                     f'{_DISK_CHI["chi_s_nnn"]:g}, chi_s_ntt {_DISK_CHI["chi_s_ntt"]:g}, chi_s_tnt '
                     f'{_DISK_CHI["chi_s_tnt"]:g} m^2/V, selvedge inside) in a {_DISK_SIZE * 1e6:g} um all-CPML '
-                    f'vacuum box (disk edge 0.4 um from the box edge; was 1.6 um, not yet confirmed by a run), H_z '
+                    f'vacuum box (disk edge 0.4 um from the box edge), H_z '
                     f'plane wave (TFSF, {_DISK_AMPLITUDE:g} V/m) at 1550 nm. With eps 1 the pump is unperturbed, so the '
                     'reference is the continuum sheet on the circle radiating in vacuum: P_sh = int eta0 k2 w2^2 / (16 '
                     'pi) |a int (r_hat x P_s)_z e^{j k2 a cos(theta - phi)} dphi|^2 dtheta (quadrature, pump amplitude '
                     'from the probe at the centre). Measured: power_exchange_sh (= the radiated SH power) of interface '
                     "'smoothed' on uniform 10 and 5 nm meshes (R = 20 / 40 cells), each within "
-                    f'{_DISK_TOLERANCE:g} relative (estimate), the 5 nm one no worse than the 10 nm one (the staircase '
+                    f'{_DISK_TOLERANCE:g} relative, the 5 nm one no worse than the 10 nm one (the staircase '
                     'perimeter is pinned on the CPU by nlfd_sheet_sites). measured = error = the worst normalised item, '
                     'tolerance 1. Pins the smoothed normals and lengths in a radiating model run.',
         specs=_disk_specs,
@@ -650,12 +650,12 @@ SHEET_GPU_SELFTESTS = (
                     f'a graphene sheet in cell {_GRAPHENE_CELL} (sigma3 THG K_z = sigma3 E_z^3 / 4 entered as P = K / '
                     '(j 3 w), a Kerr sigma3 that must stay inactive undepleted, E_z TH; h2 and h3 both rank 1, so no '
                     'p + h2 -> h3 term acts and each harmonic has one source sheet), and tmd_hz (D3h in cell '
-                    f'{_SHEET_CELL}, armchair 90 deg: E_y pump -> P_z = -(1/2) eps0 chi_s E_t^2, E_z SH). Merged '
-                    'ez_pump run not yet confirmed by a run. Each harmonic is the single-site lattice '
+                    f'{_SHEET_CELL}, armchair 90 deg: E_y pump -> P_z = -(1/2) eps0 chi_s E_t^2, E_z SH). '
+                    'Each harmonic is the single-site lattice '
                     "Green's function source -(n w)^2 mu0 P_s / h from the probed pump (hz: on the face lattice, "
                     'probed as the mean of two faces): forward (cell 300) and backward (cell 50) phasors, '
-                    f'measured = error = worst relative deviation / {_LATTICE_TOLERANCE:g} (CPML floor not '
-                    'measured yet), tolerance 1. Pins the line sites (ez centres, hz hi faces), the sheet frame and '
+                    f'measured = error = worst relative deviation / {_LATTICE_TOLERANCE:g}, '
+                    'tolerance 1. Pins the line sites (ez centres, hz hi faces), the sheet frame and '
                     'armchair rotation, the current response and the sigma3 process split.',
         specs=_sheet_specs,
         check=_check_sheets),
@@ -668,7 +668,7 @@ SHEET_GPU_SELFTESTS = (
 # staircase sites are exact), surface_chi2 on the ridge with the normal field inside the metal; the H_z SH = 2 p
 # radiates from the corners and the y-normal faces (E_n = E_y there); sweep of the ridge width, generated SH power and
 # the SH far field. Coefficients illustrative.
-GOLD_RIDGE_LABEL = 'Gold ridge surface SHG'
+GOLD_RIDGE_LABEL = 'Gold ridge: second harmonic from the surface'
 GOLD_RIDGE_DESCRIPTION = ('Nonlinear FDFD (undepleted, surface chi2): an in-plane polarised 1550 nm plane wave on a '
                           'gold ridge generates second harmonic at the metal surface; sweep of the ridge width, SH '
                           'power and far field.')
@@ -723,7 +723,7 @@ def gold_ridge_surface_shg_spec():
 # (half the period, 150 nm high) on top, graphene across the period just above the teeth (conducting_sheet Kubo E_F
 # 0.4 eV for the linear response + sheet_nonlinearity sigma3 THG), an E_z line-source pump from the air side, uniform
 # 10 nm mesh; sweep of the pump wavelength across the guided-mode resonance of the slab, TH flux up / down.
-GRAPHENE_LABEL = 'Graphene on a nitride grating: THG'
+GRAPHENE_LABEL = 'Graphene on a nitride grating: third harmonic'
 GRAPHENE_DESCRIPTION = ('Nonlinear FDFD (undepleted, sigma3 sheet): third harmonic of graphene on a silicon nitride '
                         'grating; pump wavelength sweep across the guided-mode resonance, TH power up and down.')
 _GRAPHENE_PERIOD = 0.9e-6

@@ -192,7 +192,7 @@ def oblique_fresnel_case(physics_type, polarization):
                     'half-cell E / H offset of the discrete flux, CPML reflection of the oblique waves, and the '
                     f'truncated ({_OBLIQUE_DURATION * 1e15:g} fs) DFT of the reference, which rings at the 1.2 um '
                     'grazing cutoff (the narrow pulse keeps its spectrum there at 3e-3 of the peak; worst at 1.05 '
-                    f'um). {_OBLIQUE_DURATION * 1e15:g} fs not yet confirmed by a run.',
+                    'um).',
         specs=lambda: {run_name: _oblique_spec(physics_type, run_name, bloch_axis)
                        for run_name in ('reference', 'device')},
         check=lambda results_by_name: _check_oblique(results_by_name, polarization, _OBLIQUE_TOLERANCE),

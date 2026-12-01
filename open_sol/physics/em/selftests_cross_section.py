@@ -433,8 +433,7 @@ CROSS_SECTION_CPU_SELFTESTS = (
                     '4 leading modes of the symmetric and antisymmetric half domains together (the full operator '
                     'restricted to even / odd fields is the half operator with the ghost image rule, exactly, mu = 1 '
                     'and symmetric widths), once with the mirror on x_lo, once on y_lo. error = max |n_eff(full) - '
-                    'n_eff(halves)| + failed checks; tolerance 1e-9 (round-off of two eigen-solves). Not yet run with '
-                    '50 nm cells.',
+                    'n_eff(halves)| + failed checks; tolerance 1e-9 (round-off of two eigen-solves).',
         specs=lambda: {},
         check=_check_mirrors,
         max_wall_time=120.0),
@@ -453,8 +452,7 @@ CROSS_SECTION_CPU_SELFTESTS = (
                     'tolerance 5e-4: estimated errors are ~2e-5 (HE11) to ~1e-4 (TM01) from the arithmetic face mean '
                     'of the normal eps (first order, ~(eps1 - eps2)^2), up to ~1e-4 from the staircase beyond its '
                     'area, up to ~5e-5 (HE21) from the walls (> 3 decay lengths) and ~1e-5 second-order bulk '
-                    'dispersion; the details list the exact TE01 - TM01 splitting a scalar solver would miss. Not yet '
-                    'run with the 4.4 um walls.',
+                    'dispersion; the details list the exact TE01 - TM01 splitting a scalar solver would miss.',
         specs=lambda: {},
         check=_check_fibre,
         max_wall_time=120.0),

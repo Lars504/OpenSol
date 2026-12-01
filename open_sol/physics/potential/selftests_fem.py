@@ -29,7 +29,7 @@ COAX_RUNS = {'coarse': INNER_RADIUS / 3.0, 'fine': INNER_RADIUS / 6.0}   # eleme
 COAX_TOLERANCE = 1e-5              # relative C' error at a / h = 6 (extrapolated ~2e-7 from 4.5e-8 measured at a / h = 10)
 COAX_MIN_ORDER = 2.5               # observed 2.77 between a / h = 5 and 10 (relative errors 3.0e-7 / 4.5e-8): the two
 #                                    uniform meshes are not nested and the element count ratio is 3.8, so the two-level
-#                                    order estimate is noisy; P2 energy order ~4 asymptotically; a / h = 3 / 6 not run
+#                                    order estimate is noisy; P2 energy order ~4 asymptotically
 COAX_BALANCE = 1e-8                # |Q_inner + Q_outer| / Q_inner (Gauss: exact up to the solve)
 
 # ---- currents_heat_fem_joule: strip L x W, V on x_lo, 0 on x_hi; heat T0 on both x faces ----
@@ -55,7 +55,7 @@ SLIT_TEMPERATURE = 298.15          # K
 SLIT_SPECIES = ([1e-4, 1e-4], [1.0, -1.0])   # mol/L, valences
 SLIT_SCREENING = 2.0 * 1e-4 * 1e3 * N_A * ELEMENTARY_CHARGE ** 2 / (K_B * SLIT_TEMPERATURE)   # k [F/m^3]
 SLIT_DEBYE_LENGTH = math.sqrt(EPS0 * SLIT_EPS / SLIT_SCREENING)                                # 30.7 nm
-# first estimates (not run): continuum V / plate charge ~(h / lambda)^4 ~ 4e-5 x a small constant; Gauss / the
+# continuum V / plate charge ~(h / lambda)^4 ~ 4e-5 x a small constant; Gauss / the
 # concentration identities exact up to float32 element storage; scalars exact
 SLIT_TOLERANCES = {'continuum': 1e-4, 'identity': 1e-5, 'scalar': 1e-6}
 
@@ -250,7 +250,7 @@ FEM_SELFTEST_CASES = (
                      f'{COAX_MIN_ORDER:g}, + 1 when |Q_inner + Q_outer| / Q_inner exceeds {COAX_BALANCE:g}; tolerance 1. '
                      'Measured at a / h = 5 / 10: relative errors 3.0e-7 / 4.5e-8, observed order 2.77 (the two '
                      'uniform meshes are not nested: a noisy two-level estimate of the P2 energy order ~4); '
-                     'extrapolated to a / h = 3 / 6: ~1.3e-6 / ~2e-7. Not yet run at a / h = 3 and 6.'),
+                     'extrapolated to a / h = 3 / 6: ~1.3e-6 / ~2e-7.'),
         specs=_coax_runs, check=_check_coax),
     SelfTestCase(
         name='currents_heat_fem_joule', label='Electric currents + heat on triangles: Joule-heated strip',
@@ -274,7 +274,7 @@ FEM_SELFTEST_CASES = (
                      '+ int rho_ion = 0 and, on the field rasters, c_ion_1 + c_ion_2 = 2 c and e 1000 N_A (c_ion_1 - '
                      'c_ion_2) = rho_ion (exact up to float32 element storage, '
                      f"{SLIT_TOLERANCES['identity']:g}); the debye_length / ionic_strength scalars "
-                     f"({SLIT_TOLERANCES['scalar']:g}). error = largest relative error over its tolerance; tolerance 1. "
-                     'Tolerances are first estimates: not yet run.'),
+                     f"({SLIT_TOLERANCES['scalar']:g}). error = largest relative error over its tolerance; "
+                     'tolerance 1.'),
         specs=_electrolyte_runs, check=_check_electrolyte_slit),
 )

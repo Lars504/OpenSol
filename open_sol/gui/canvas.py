@@ -696,7 +696,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self.browser_button_tooltip = rich_tooltip(   # also on the Results Field tab's View in browser
             'Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut planes in '
             'place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab opens its '
-            'intensity at every monitored frequency; a field of a physics with a mode_shapes output opens the mode '
+            'intensity at every monitored frequency; a field of a physics that computes mode shapes opens the mode '
             'animation beside the band diagram. The page is self-contained; it is written to a temporary folder, so '
             'save a copy from the browser to keep it. Needs a finished run.')
         self._browser_button.setToolTip(self.browser_button_tooltip)

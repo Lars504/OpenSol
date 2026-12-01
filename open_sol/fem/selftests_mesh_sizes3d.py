@@ -546,7 +546,7 @@ MESH_SIZES_3D_SELFTEST_CASES = (
             'With gmsh (model path, refinement of a difference): the hole core keeps >= '
             f'{_HOLE_VOLUME_RATIO:g} of the unrefined mean element volume, ring elements <= {_RING_EDGE_FACTOR:g} x '
             f'the size, estimate / built within {_ESTIMATE_FACTOR:g}x (ratio recorded: TETRAHEDRON_FILL), one '
-            'timing info line; skipped without gmsh. error = failed sub-checks, tolerance 0. Written, not run.'),
+            'timing info line; skipped without gmsh. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_composite_sizes,
         max_wall_time=300.0),
@@ -558,7 +558,7 @@ MESH_SIZES_3D_SELFTEST_CASES = (
             "mesh_cache_folder('') is off. With gmsh and a temporary cache folder: the first mesh runs gmsh and "
             'writes one .npz, the second (memory cache cleared) is read from disk without a gmsh run and has the same '
             'digest, entities and regions, a third comes from memory, a corrupted file is re-meshed and rewritten; '
-            'skipped without gmsh. error = failed sub-checks, tolerance 0. Written, not run.'),
+            'skipped without gmsh. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_mesh_cache,
         max_wall_time=300.0),

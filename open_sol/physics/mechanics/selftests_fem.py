@@ -254,7 +254,7 @@ _HOLE_RADIUS = 1e-3
 _PLATE_SIDE = 100.0 * _HOLE_RADIUS
 _TENSION = 1e6
 _KIRSCH_CURVATURE = 0.02
-_KIRSCH_STRESS_TOLERANCE = 1e-3     # relative to sigma (first estimate: P2 node-averaged stress, h / a = 0.02)
+_KIRSCH_STRESS_TOLERANCE = 1e-3     # relative to sigma (P2 node-averaged stress, h / a = 0.02)
 _PROBE_TOLERANCE = 1e-6             # probe (float32 sample) = the derived nodal value
 _REACTION_TOLERANCE = 1e-9
 
@@ -318,7 +318,7 @@ _HEATING = 100.0                     # K
 _CYLINDER_H = _SHELL_RADIUS / 16.0
 _CYLINDER_CURVATURE = 0.05
 _DISPLACEMENT_TOLERANCE = 1e-4       # relative (P2 isoparametric: the shell's 1 / r field is not polynomial)
-_CYLINDER_STRESS_TOLERANCE = 2e-3    # relative to p (node-averaged stress, first estimate)
+_CYLINDER_STRESS_TOLERANCE = 2e-3    # relative to p (node-averaged stress)
 _REFERENCE_TEMPERATURE = 293.15      # heat T0 default
 _CONDUCTIVITY = 10.0
 
@@ -494,7 +494,7 @@ def _check_box(results_by_name):
 # stresses across it), probes at the loaded end; the transverse roller reaction F_y(top) = int sigma_yy dx.
 _GPS_H = 1e-6
 _GPS_POINTS = {'a_left': 4e-6, 'a_right': 12e-6, 'b_left': 24e-6, 'b_right': 36e-6, 'end': 40e-6}
-_GPS_FEM_TOLERANCE = 1e-6     # exact fields: SuperLU round-off and nodal averaging of exact values (first estimate)
+_GPS_FEM_TOLERANCE = 1e-6     # exact fields: SuperLU round-off and nodal averaging of exact values
 _GPS_FIELDS = ('stress_zz', 'stress_yy', 'elastic_strain_zz', 'u_x')
 
 
@@ -614,7 +614,7 @@ _BAR_LOSS = float32_value(2e-3)
 _BAR_TRACTION = 1e6
 _BAR_FACTORS = {'below': 0.5, 'above': 1.5}
 _BAR_POINTS = {'middle': 0.5, 'end': 1.0}   # x / L
-_BAR_TOLERANCE = 1e-4         # relative to |u(L)| (first estimate: P2 on h = L / 80)
+_BAR_TOLERANCE = 1e-4         # relative to |u(L)| (P2 on h = L / 80)
 
 
 def _bar_modulus():
@@ -679,7 +679,7 @@ def _check_bar(results_by_name):
 # superlu, cudss (real LDL^T, double) and cudss_mixed (float32 LDL^T refined to 1e-12), at 0 and at a target between the
 # 4th and 5th continuum modes (K - sigma M indefinite, default |diag|^-1/2 scaling); GPU, passes noted without nvmath.
 _CUDSS_BOX_H = 0.1e-3
-_CUDSS_EIGEN_TOLERANCE = 1e-9   # relative eigenvalue difference (both refined to full accuracy; first estimate)
+_CUDSS_EIGEN_TOLERANCE = 1e-9   # relative eigenvalue difference (both refined to full accuracy)
 
 
 def _check_modes_cudss(_):
@@ -757,12 +757,12 @@ FEM_CASES = (
                     f'{_TENSION:g} Pa on x_hi; triangles with h = {_KIRSCH_CURVATURE:g} a along the hole (curvature '
                     'factor and point sizes), growth 1.3 to L / 10, P2 isoparametric. Kirsch: the hoop stress is 3 '
                     'sigma at the top of the hole (stress_xx at (0, a)) and -sigma at its side (stress_yy at (a, 0)); the '
-                    f'finite plate shifts it by O((a / L)^2) ~ 1e-4; tolerance {_KIRSCH_STRESS_TOLERANCE:g} of sigma '
-                    '(first estimate). A solid_probe of stress_xx at the top matches the derived value '
+                    f'finite plate shifts it by O((a / L)^2) ~ 1e-4; tolerance {_KIRSCH_STRESS_TOLERANCE:g} of sigma. '
+                    'A solid_probe of stress_xx at the top matches the derived value '
                     f'({_PROBE_TOLERANCE:g}), and the roller reactions are exact by equilibrium (F_x of x_lo = -sigma L, '
                     f'F_y of y_lo = 0; {_REACTION_TOLERANCE:g}). cpu backend (the solve is a host SuperLU on either; '
                     'the last gpu run took 58 s, 29 s of it in the study; heavy flag to re-time). measured = error = the '
-                    'worst deviation in tolerance units. Not yet run on the cpu backend.',
+                    'worst deviation in tolerance units.',
         specs=_kirsch_specs,
         check=_check_kirsch),
     SelfTestCase(
@@ -777,11 +777,10 @@ FEM_CASES = (
                     'the same solution; dT by temperature_change); cpu backend, triangles h = b / 16. Closed form '
                     f'(Lame): interface pressure p, u(a), u(b) (tolerance {_DISPLACEMENT_TOLERANCE:g} relative), the '
                     'hoop stress at b = 2 p a^2 / (b^2 - a^2) and the core stress sigma_rr = -p (at (0.3 a, 0.3 a) / (a '
-                    f'/ 3, h / 2); tolerance {_CYLINDER_STRESS_TOLERANCE:g} of p: node-averaged stresses, first '
-                    'estimate). measured = error = the worst deviation in tolerance units. It holds the former '
+                    f'/ 3, h / 2); tolerance {_CYLINDER_STRESS_TOLERANCE:g} of p: node-averaged stresses). measured '
+                    '= error = the worst deviation in tolerance units. It holds the former '
                     'solid_fem_thermal_strain_two_mesh (its run two_meshes, same mesh, closed form and tolerances; '
-                    'the former planar temperature_change run solved the same quarter disc). Not yet run as this '
-                    'merged pair.',
+                    'the former planar temperature_change run solved the same quarter disc).',
         specs=_cylinder_specs,
         check=_check_cylinder),
     SelfTestCase(
@@ -809,9 +808,9 @@ FEM_CASES = (
                     'against the continuum (e0, e1) of the two conditions. Derived stress_zz, stress_yy, '
                     'elastic_strain_zz and u_x at x = 4, 12, 24, 36, 40 um (mid-height; away from the interface, where '
                     'nodal averaging smears stresses) and F_y of the top roller = int sigma_yy dx, within '
-                    f'{_GPS_FEM_TOLERANCE:g} of their scales (first estimate). Pins the unit-term loads, the condition '
+                    f'{_GPS_FEM_TOLERANCE:g} of their scales. Pins the unit-term loads, the condition '
                     'quadrature, the moment signs about the drawing origin and the eps_zz outputs. measured = error = '
-                    'the worst deviation in tolerance units. Not yet run.',
+                    'the worst deviation in tolerance units.',
         specs=_gps_fem_specs,
         check=_check_gps_fem),
     SelfTestCase(
@@ -823,8 +822,8 @@ FEM_CASES = (
                     f"{', '.join(f'{factor:g}' for factor in _BAR_FACTORS.values())} x f_1 = sqrt(c11 / rho) / (4 L) "
                     '(runs below / above): derived u_x (real part) and u_abs at x = L / 2 and L against the continuum '
                     'u = t sin(k x) / (c k cos(k L)), c = c11 (1 + j eta), k = omega sqrt(rho / c), within '
-                    f'{_BAR_TOLERANCE:g} of |u(L)| (P2 error ~ (k h)^3; first estimate). measured = error = the worst '
-                    'deviation in tolerance units. Not yet run.',
+                    f'{_BAR_TOLERANCE:g} of |u(L)| (P2 error ~ (k h)^3). measured = error = the worst '
+                    'deviation in tolerance units.',
         specs=_bar_specs,
         check=_check_bar),
     SelfTestCase(
@@ -835,8 +834,8 @@ FEM_CASES = (
                     f'for the {_N_MODES} eigenvalues nearest 0 and nearest a target between the 4th and 5th continuum '
                     'modes (K - sigma M indefinite) with factorization superlu, cudss (real LDL^T, double) and '
                     f'cudss_mixed (float32 LDL^T refined to 1e-12 per solve): within {_CUDSS_EIGEN_TOLERANCE:g} of '
-                    'SuperLU (first estimate). details record plan / factorise seconds, device bytes, single_residual '
+                    'SuperLU. details record plan / factorise seconds, device bytes, single_residual '
                     'and refinement steps (the triangle answer to the 1e-3 gate of the mixed factor). Passes noted '
-                    'without nvmath-python. Not yet run.',
+                    'without nvmath-python.',
         specs=dict, check=_check_modes_cudss, backends=('gpu',)),
 )

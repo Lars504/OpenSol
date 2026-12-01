@@ -77,5 +77,5 @@ def register(registry):
     registry.register_template(
         'disk_resonator', DISK_RESONATOR_LABEL, DISK_RESONATOR_DESCRIPTION, disk_resonator_spec,
         summary='A silicon disk in air rings after a short light pulse near 1550 nm. The resonance finder lists the '
-                'whispering-gallery resonances with their quality factors.')
+                'resonances of light circling along the rim (whispering-gallery modes) with their quality factors.')
     registry.register_selftests(_selftest_cases)

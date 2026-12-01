@@ -162,7 +162,7 @@ CONDUCTING_SHEET_SELFTEST_CASES = (
                     '2) = k0 (continuum 1 / (1 + eta0 sigma_s / 2)). Pins the ez operator diagonal, the hz face '
                     'weight, the sheet loss in q_abs and the graphene model path. error = the worst absolute '
                     'deviation of T and A; tolerance 1e-3 (CPML reflections between sheet and PML, ~1e-4). cpu '
-                    'backend (not yet confirmed by a run there).',
+                    'backend.',
         specs=_sheet_specs,
         check=_check_sheet),
 )

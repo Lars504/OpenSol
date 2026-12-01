@@ -179,7 +179,7 @@ MULTIGRID_SELFTEST_CASES = (
                      '3D 7-point one (100x block, C/dt-dominated rows), a float32 operator with positive couplings '
                      'and one-way pattern entries, and every level of a gpu MultigridPreconditioner setup of the 2D '
                      'one (float32 Galerkin operators). Passes when every aggregate index and count agrees (0 '
-                     'mismatches); skipped without a GPU. Not yet run.'),
+                     'mismatches); skipped without a GPU.'),
         specs=dict,
         check=_check_device_aggregation,
         backends=('gpu',)),
@@ -198,7 +198,7 @@ MULTIGRID_SELFTEST_CASES = (
                      'stop times the condition number of the graded operator and float32 T), the Jacobi run '
                      f'converged, the hierarchy has >= 2 levels and multigrid needs >= {MIN_ITERATION_RATIO:g}x '
                      'fewer CG iterations than Jacobi (to the looser Jacobi tolerance: a stricter test than at equal '
-                     'tolerances). Not yet run with the SuperLU reference and the 1e-8 Jacobi count run.'),
+                     'tolerances).'),
         specs=_heated_dot_runs,
         check=_check_heated_dot,
         backends=('gpu',),

@@ -570,8 +570,7 @@ OPERATOR_SELFTEST_CASES = (
                     '1e15 1/s (gamma dt 1e-2) from J = 0, 300 steps: J must follow J* (1 - c1^n) of the float64 '
                     'leap-frog c1 = (1 - gamma dt / 2) / (1 + gamma dt / 2). error = the worst relative J error, '
                     'tolerance 1e-5 (the velocity form J += damping J + drive E keeps ~1e-7; a float32 c1 J + c2 E '
-                    'drifts about linearly, ~3e-4 over 10000 steps, so ~1e-4 in hold). Not yet run at 4000 hold '
-                    'steps.',
+                    'drifts about linearly, ~3e-4 over 10000 steps, so ~1e-4 in hold).',
         specs=lambda: {},
         check=_check_drude_velocity_form,
         max_wall_time=60.0, backends=('cpu', 'gpu')),

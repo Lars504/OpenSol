@@ -14,7 +14,7 @@ _AMBIENT_PRESSURE = 101325.0    # Pa
 # incompressible gap 2 um; compressible 15 um: squeeze term 12 mu omega / (H^2 p_a) ~ 1.1 (j01 / R)^2 at f_01 = 435 kHz
 _FILMS = {'film_incompressible': (2e-6, 0.0, 'open_edges'), 'film_vented_all': (2e-6, 0.0, 'all'),
           'film_compressible': (15e-6, _AMBIENT_PRESSURE, 'open_edges')}
-_DRUM_TOLERANCE = 1e-3          # c, k, gamma, m_eff vs the closed form on P2 h = R / 20 (first estimate)
+_DRUM_TOLERANCE = 1e-3          # c, k, gamma, m_eff vs the closed form on P2 h = R / 20
 _SAME_TOLERANCE = 1e-10         # open_edges = all on the drum (its rim is a hole outline), table totals = film sums
 
 
@@ -123,6 +123,6 @@ MEMBRANE_SQUEEZE_FILM_CASES = (
         f'2 um: gamma = 12 mu R^2 / (rho_s H^3 j01^2), no gas spring; compressible 15 um at 1 atm), {_DRUM_TOLERANCE:g} '
         'relative; vents open_edges = all on the drum and the resonance table total = the sum of the films '
         f'({_SAME_TOLERANCE:g}); the half model x <= centre with a symmetry face (sealed) gives half c, k, m_eff and the '
-        f'same gamma ({_DRUM_TOLERANCE:g}; first estimates).',
+        f'same gamma ({_DRUM_TOLERANCE:g}).',
         _drum_film_specs, _check_drum_film),
 )

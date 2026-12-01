@@ -40,7 +40,7 @@ def _port_features(in_face, out_face, count):
 # port on x_lo (incident mode 1, A) and one on x_hi, L = W, h = W / 32. The guide is separable (sin(n pi y / W)), so mode
 # 1 crosses unchanged: reflected power (every in_port fraction) ~ 0, the outgoing powers sum to the incident one (exact
 # discrete balance) and the outgoing mode 1 at x_hi = A exp(-j beta L) with the analytic plate root (FE dispersion of
-# the C0 interior penalty ~ 1e-3 in beta at k h = 0.15; first-estimate tolerances).
+# the C0 interior penalty ~ 1e-3 in beta at k h = 0.15).
 _SUPPORTED_PORT_H = _GUIDE_WIDTH / 32.0
 _SUPPORTED_PORT_LENGTH = _GUIDE_WIDTH
 _SUPPORTED_REFLECTION_LIMIT = 1e-5
@@ -87,7 +87,7 @@ def _check_supported_port(results_by_name):
 # on x_hi at 4 W; 'pml': the same with a plate PML (24 h, 24 element layers: 8 gave R = 6.8) on x_hi instead of out_port
 # (mode 2 of the wide guide decays by
 # 3e-4 before it). Checks: the ports run's power balance (exact) and its transmission against 1 - the reflection of the
-# PML run (the PML's own reflection ~1e-2 in amplitude: first-estimate tolerance).
+# PML run (the PML's own reflection ~1e-2 in amplitude).
 _STEP_NARROW = 0.6
 _STEP_RIGIDITY = float32_value(0.25 * _TENSION * (_GUIDE_WIDTH / math.pi) ** 2)
 _STEP_H = _GUIDE_WIDTH / 32.0
@@ -181,21 +181,20 @@ MEMBRANE_PLATE_PORT_CASES = (
         '0.25) of length W between a port on x_lo (incident mode 1) and one on x_hi, quadratic triangles h = W / 32, at '
         f'Q+ = (1.5 pi / W)^2: the reflected power fraction below {_SUPPORTED_REFLECTION_LIMIT:g}, transmission + '
         f'reflection = 1 to {_PORT_BALANCE_TOLERANCE:g} and the outgoing mode 1 at x_hi against A exp(-j beta W) of the '
-        f'analytic plate root ({_SUPPORTED_PHASE_TOLERANCE:g} of A; first estimates).',
+        f'analytic plate root ({_SUPPORTED_PHASE_TOLERANCE:g} of A).',
         _supported_port_specs, _check_supported_port),
     SelfTestCase(
         'membrane_plate_port_step', 'Membrane: clamped plate step, plate ports against a plate PML',
         f'A clamped plate guide W narrowing to {_STEP_NARROW:g} W over its first W (a clamped hole), D = T (W / pi)^2 / 4, '
         'h = W / 32, one propagating mode on each side: with ports on both ends the power balance to '
         f'{_PORT_BALANCE_TOLERANCE:g}, and the transmission against 1 - the reflection of the same step ending in a '
-        f'plate PML ({_STEP_PML_CELLS} h) to {_STEP_TRANSMISSION_TOLERANCE:g} (first estimates).',
+        f'plate PML ({_STEP_PML_CELLS} h) to {_STEP_TRANSMISSION_TOLERANCE:g}.',
         lambda: {name: _step_spec(name) for name in ('ports', 'pml')}, _check_step),
     SelfTestCase(
         'membrane_plate_port_film_limit', 'Membrane: plate ports in the film limit (port tunnelling, D -> 0)',
         'The membrane_port_tunnelling t11 model (5.5 MHz, incident mode 1, 10 modes per port; mode projections dropped) '
         f'with bending_stiffness {_FILM_LIMIT_RIGIDITY:.0e} N m (clamped boundary layer sqrt(D / T) ~ 1 nm, so the '
         'walls stay put): T11 of the plate ports against the same model without bending to '
-        f'{_FILM_LIMIT_TOLERANCE:g} relative, and the plate run\'s power balance to {_PORT_BALANCE_TOLERANCE:g} (first '
-        'estimates).',
+        f'{_FILM_LIMIT_TOLERANCE:g} relative, and the plate run\'s power balance to {_PORT_BALANCE_TOLERANCE:g}.',
         _film_limit_specs, _check_film_limit),
 )

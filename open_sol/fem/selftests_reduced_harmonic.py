@@ -18,7 +18,7 @@ _BAND_HZ = (1.2, 4.3)        # modes 3 .. 8
 _FREQUENCIES = 2000
 _LOAD_POINTS = (0.3, 0.7)    # x [m] of the point loads (omega^0 and 10 / omega)
 _TRAIN_TOLERANCE = 1e-9      # a decade above DEFLATION_TOLERANCE 1e-10: the residual floors near 1.5e-10 here
-_ADAPTIVE_ERROR = 1e-7       # relative to the direct solution at every frequency (first estimate)
+_ADAPTIVE_ERROR = 1e-7       # relative to the direct solution at every frequency
 _MODAL_ERROR = 1e-9          # every mode in the basis
 _TRUNCATED_MODES = 6
 _RESIDUAL_MATCH = 1e-8       # exact sketch: estimate = true relative residual
@@ -165,7 +165,7 @@ REDUCED_HARMONIC_SELFTEST_CASES = (
                     f'({_ADAPTIVE_ERROR:g} relative at every frequency), converged within 40 expansions, its verified '
                     f'error equal to the direct one; on a {_LARGE_UNKNOWNS}-unknown string the sketched residual '
                     f'estimate of a partly trained model within a factor {_SKETCH_RATIO:g} of the true residual. '
-                    'error = number of failed sub-checks, tolerance 0 (first estimates).',
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_adaptive,
     ),
@@ -177,7 +177,7 @@ REDUCED_HARMONIC_SELFTEST_CASES = (
                     f'{_TRUNCATED_MODES} modes nearest the band centre the exact (identity sketch) residual estimate '
                     f'equals the true relative residual ({_RESIDUAL_MATCH:g}), the reported worst frequency is the true '
                     'one and its verified error equals the direct error there. error = number of failed sub-checks, '
-                    'tolerance 0 (first estimates).',
+                    'tolerance 0.',
         specs=lambda: {},
         check=_check_modal,
     ),

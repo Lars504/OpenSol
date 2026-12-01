@@ -9,7 +9,7 @@ from .schema import SelfTestCase
 from .selftest_helpers import SubChecks
 from .spec import DomainSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, RefinementSpec
 
-_CELL = 25e-9                        # m, uniform (was 20 nm; not yet confirmed by a run)
+_CELL = 25e-9                        # m, uniform
 _SIZE = (2e-6, 2e-6, 1e-6)           # m; 80 x 80 x 40 cells (change with _CELL)
 _CELLS = (80, 80, 40)
 _VOLUME_RTOL = 0.02                  # staircase of shapes >= 12 cells across (~0.5 % at 20 nm)
@@ -273,7 +273,7 @@ GEOMETRY_3D_SELFTEST_CASES = (
                     'vertical-cut material preview; on a nonuniform mesh the bar faces snapped along x, y, z and the '
                     'cone ends along z; collapsing (axis z and x), open x and self-crossing tapered prisms rejected, '
                     'a sidewall angle rejected in 2D while axis z / angle 0 pass. error = number of failed '
-                    'sub-checks, tolerance 0. 25 nm cells not yet confirmed by a run.',
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_geometry_3d,
         max_wall_time=60.0),

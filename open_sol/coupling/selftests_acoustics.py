@@ -236,7 +236,7 @@ ACOUSTICS_OPTICS_CASES = (
                      'of the tensor run| of both hz runs. Pins the strain inversion, the slot mapping of p11 / p12 and '
                      'of the tensor rows with their isotropic fallbacks, the p61 / p62 entries into the eps_xy sum '
                      'slot, the E13 index slot and em_fdfd in a time_dependent study (the shear-strain path: '
-                     f'acousto_optic_shear_strain). Not yet run at every {_OPTIC_EVERY}.'),
+                     'acousto_optic_shear_strain).'),
         specs=_optic_specs, check=_check_acousto_optic),
     SelfTestCase(
         name='acousto_optic_shear_strain', label='Acoustics -> EM: acousto-optic shear column and eps_xy of an S wave',
@@ -256,7 +256,6 @@ ACOUSTICS_OPTICS_CASES = (
                      'columns, the xy row with its isotropic fallback, the eps_xy sum slot and the eps_xy output are '
                      'all pinned. error = the largest deviation relative to the largest change of the run (strains '
                      f'relative to max |g|); tolerance {_SHEAR_TOLERANCE:g}. The normal-strain entries p61 / p62 '
-                     'multiply e_xx = e_yy = 0 here (checked by acousto_optic_uniform_strain). Not yet run at every '
-                     f'{_SHEAR_EVERY}.'),
+                     'multiply e_xx = e_yy = 0 here (checked by acousto_optic_uniform_strain).'),
         specs=_shear_specs, check=_check_shear_column),
 )

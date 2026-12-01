@@ -1,7 +1,7 @@
 """Self-tests of magnetic_fields_ac on triangle meshes (MagneticACFEMPhysics): the planar skin-depth slab and the
 axisymmetric skin annulus against their continuous closed forms (sinh / modified Bessel), the current-driven solid strip
 against a fine finite-volume reference plus the circuit-row and Poynting identities. cpu backend, Automatic host
-SuperLU; tolerances are first estimates (not run yet). Registered by definition_ac."""
+SuperLU. Registered by definition_ac."""
 import math
 
 import numpy as np
@@ -195,8 +195,8 @@ AC_FEM_SELFTEST_CASES = (
                      f'{_SKIN_FREQUENCY:g} Hz (skin depth {_skin_depth(_SKIN_FREQUENCY) * 1e6:.4g} um). Continuous: A '
                      '= A0 sinh(k (L - x)) / sinh(k (L - h)), k = (1 + j) / delta; |A| at three probe nodes, the '
                      'eddy_loss and energy scalars (closed-form integrals, x 4: the y mirror images), relative '
-                     f'{_FIELD_TOLERANCE:g} each (first estimate: P2 discretisation error). error = the largest error '
-                     'over its tolerance; tolerance 1. Not run yet.'),
+                     f'{_FIELD_TOLERANCE:g} each (P2 discretisation error). error = the largest error '
+                     'over its tolerance; tolerance 1.'),
         specs=_skin_slab_specs, check=_make_field_check('slab', _slab_solution)),
     SelfTestCase(
         name='magnet_ac_fem_skin_annulus', label='Magnetic fields AC on triangles: axisymmetric skin depth',
@@ -205,8 +205,8 @@ AC_FEM_SELFTEST_CASES = (
                      '(insulation), air core inside (uniform B_z = 2 psi / r_a^2). Continuous: A_phi = c1 I1(k r) + '
                      'c2 K1(k r) in the copper (scipy.special, complex argument); |A_phi| at three probe nodes, '
                      'eddy_loss and energy (whole rings, composite Gauss-Legendre, x 4: the y mirror images), relative '
-                     f'{_FIELD_TOLERANCE:g} each (first estimate). Pins the r weights of the mass, the A_phi form and '
-                     'the held psi / r. error = the largest error over its tolerance; tolerance 1. Not run yet.'),
+                     f'{_FIELD_TOLERANCE:g} each. Pins the r weights of the mass, the A_phi form and '
+                     'the held psi / r. error = the largest error over its tolerance; tolerance 1.'),
         specs=_skin_annulus_specs, check=_make_field_check('annulus', _annulus_solution)),
     SelfTestCase(
         name='magnet_ac_fem_solid_strip', label='Magnetic fields AC on triangles: current-driven solid strip',
@@ -219,6 +219,6 @@ AC_FEM_SELFTEST_CASES = (
                      'parallel (current x 4 at the same v: R and L / 4, the loss x 4); the circuit row (result '
                      'current = 4 I) and the Poynting identity '
                      f'(eddy_loss = Re(V I*) / 2, exact for the shared quadrature) to {_IDENTITY_TOLERANCE:g}. error = '
-                     'the largest error over its tolerance; tolerance 1. Not run yet.'),
+                     'the largest error over its tolerance; tolerance 1.'),
         specs=_solid_strip_specs, check=_check_solid_strip),
 )

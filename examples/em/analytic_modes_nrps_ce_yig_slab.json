@@ -1,27 +1,27 @@
 {
   "title": "Non-reciprocal phase shift of a Ce:YIG-clad silicon slab (em_modes, analytic)",
-  "description": "Cross-section modes (em_modes, mode_analysis at 1.55 um) of a silicon slab on silica under a Ce:YIG cladding (library ce_yig) magnetised along x, across the guide in the chip plane: material gyration_x = 0.009 (eps_yz = j g_x, |g| from the Faraday rotation ~ -4500 deg/cm). Periodic x (4 cells), CPML along y, uniform 5 nm cells, subpixel smoothing on. The sweep steps the silicon thickness d_si from 220 to 400 nm in 20 nm steps (the interfaces stay on cell edges: the gyration takes the cell-centre material, it is not smoothed).\nEach mode gets the first-order non-reciprocal phase shift delta_beta = beta_forward - beta_backward from its fields (mode_table column delta_beta, scalar output modes_delta_beta_<k>): only the quasi-TM mode (row 1, E along y, the one whose E_y and E_z overlap in the magnetised cladding) shifts; TE0 (row 0) gives 0.\nAnalytic: the TM0 dispersion of the asymmetric slab, kappa d = atan(p_s) + atan(p_c), solved by 8 Newton steps in the parameters; with the gyration the cladding boundary term gains -+ beta g in the two directions (the exact gyrotropic slab), so to first order delta_beta = -g_x 2 eps_si / (eps_yig^2 (1 + p_c^2) F'(kappa)) (Mizumoto / Shintaku form). L_pi = pi / |delta_beta|: ~0.44 mm at 220 nm, ~1.8 mm at 400 nm, the scale of integrated Ce:YIG isolators.\nSweep tab: delta_beta_TM0 and n_eff_TM0 vs d_si with the dashed closed forms (the Ce:YIG loss, ~40 dB/cm, is in the run but not in the closed form: negligible here). Derived values tab (last value, 400 nm): delta_beta and L_pi with reference and relative error; the TE0 shift (0).",
+  "description": "Forward / backward phase difference of the TM0 mode from the em_modes fields vs the magneto-optic slab formula, swept over the silicon thickness.\n\n### Model\n- Silicon slab (`core`, thickness `d_si`) on silica under a Ce:YIG cladding (`cladding`, library `ce_yig`) magnetised along x, across the guide in the chip plane: `gyration_x` = 0.009 (eps_yz = j g_x, |g| from the Faraday rotation ~ -4500 deg/cm).\n- Cross-section modes: `em_modes`, `mode_analysis` at 1.55 um, two modes.\n- Periodic x (4 cells), cpml (perfectly matched layer, an absorbing border) along y, uniform 5 nm cells, subpixel smoothing (averaged permittivity in cells cut by an interface) on.\n- Sweep: `d_si` from 220 to 400 nm in 20 nm steps (the interfaces stay on cell edges: the gyration takes the cell-centre material, it is not smoothed).\n- Each mode gets the first-order non-reciprocal phase shift delta_beta = beta_forward - beta_backward from its fields (`mode_table` column `delta_beta`, scalar output `modes_delta_beta_<k>`): only the quasi-TM mode (row 1, E along y, the one whose E_y and E_z overlap in the magnetised cladding) shifts; TE0 (row 0) gives 0.\n\n### Analytic\n- TM0 dispersion of the asymmetric slab: kappa d = atan(p_s) + atan(p_c), solved by 8 Newton steps in the parameters.\n- With the gyration the cladding boundary term gains -+ beta g in the two directions (the exact magneto-optic slab), so to first order delta_beta = -g_x 2 eps_si / (eps_yig^2 (1 + p_c^2) F'(kappa)) (Mizumoto / Shintaku form).\n- L_pi = pi / |delta_beta|: ~0.44 mm at 220 nm, ~1.8 mm at 400 nm, the scale of integrated Ce:YIG isolators.\n\n### Sweep tab\n`delta_beta_TM0` and `n_eff_TM0` vs `d_si` with the dashed closed forms (the Ce:YIG loss, ~40 dB/cm, is in the run but not in the closed form: negligible here).\n\n### Derived values tab\nLast sweep value, 400 nm, with reference and relative error.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `delta_beta_TM0` | non-reciprocal phase shift of TM0 (row 1) [rad/m] | tolerance 2e-3 |\n| `n_eff_TM0` | n_eff of TM0 vs the unmagnetised slab | tolerance 1e-4 |\n| `L_pi_TM0` | length of a pi non-reciprocal phase difference | tolerance 2e-3 |\n| `delta_beta_TE0` | shift of TE0 (row 0), no reference | 0 |",
   "version": 2,
   "parameters": [
     {
       "name": "lambda0",
       "expression": "1550*nm",
-      "description": "vacuum wavelength of the mode solve"
+      "description": "vacuum wavelength of the mode solve [m]"
     },
     {
       "name": "eps_si",
       "expression": 12.08,
-      "description": "silicon core permittivity (library silicon, n = 3.476)"
+      "description": "relative permittivity of the silicon core (n = 3.476, as library silicon)"
     },
     {
       "name": "eps_sio2",
       "expression": 2.085,
-      "description": "silica substrate permittivity (library silica, n = 1.444)"
+      "description": "relative permittivity of the silica substrate (n = 1.444, as library silica)"
     },
     {
       "name": "eps_yig",
       "expression": 4.93,
-      "description": "Ce:YIG cladding permittivity (library ce_yig, n = 2.22; its small loss is left out of the closed form)"
+      "description": "relative permittivity of the Ce:YIG cladding in the closed form (library ce_yig, n = 2.22; its small loss left out)"
     },
     {
       "name": "g_x",
@@ -31,42 +31,42 @@
     {
       "name": "dx_cell",
       "expression": "5*nm",
-      "description": "uniform cell size"
+      "description": "uniform cell size [m]"
     },
     {
       "name": "d_si",
       "expression": "300*nm",
-      "description": "silicon thickness (swept 220-400 nm in 20 nm steps: the interfaces stay on cell edges; below ~210 nm TM0 nears the Ce:YIG light line)"
+      "description": "silicon core thickness [m]; swept 220-400 nm in 20 nm steps (interfaces on cell edges; below ~210 nm TM0 nears the Ce:YIG light line)"
     },
     {
       "name": "Ly",
       "expression": "2*um",
-      "description": "domain height (CPML beyond)"
+      "description": "domain height, CPML beyond [m]"
     },
     {
       "name": "y_core",
       "expression": "Ly/2",
-      "description": "core centre line (a cell edge)"
+      "description": "y of the core centre line [m] (a cell edge)"
     },
     {
       "name": "kv",
       "expression": "2*pi/lambda0",
-      "description": "vacuum wavenumber"
+      "description": "vacuum wavenumber [rad/m]"
     },
     {
       "name": "Vs",
       "expression": "kv*sqrt(eps_si - eps_sio2)",
-      "description": "kappa^2 + gamma_s^2 (substrate side)"
+      "description": "sqrt(kappa^2 + gamma_s^2), substrate side [rad/m]"
     },
     {
       "name": "Vc",
       "expression": "kv*sqrt(eps_si - eps_yig)",
-      "description": "kappa^2 + gamma_c^2 (cladding side, the smaller)"
+      "description": "sqrt(kappa^2 + gamma_c^2), cladding side, the smaller [rad/m]"
     },
     {
       "name": "kap0",
       "expression": "0.99*Vc",
-      "description": "TM0 start value of the core wavenumber kappa (just below the cladding cutoff)"
+      "description": "TM0 start value of the core wavenumber kappa [rad/m] (just below the cladding cutoff)"
     },
     {
       "name": "kap1",
@@ -121,12 +121,12 @@
     {
       "name": "Fp8",
       "expression": "(d_si + eps_si/eps_sio2*Vs**2/((kap8**2 + (eps_si/eps_sio2)**2*(Vs**2 - kap8**2))*sqrt(Vs**2 - kap8**2)) + eps_si/eps_yig*Vc**2/((kap8**2 + (eps_si/eps_yig)**2*(Vc**2 - kap8**2))*sqrt(Vc**2 - kap8**2)))",
-      "description": "F'(kappa) at the root"
+      "description": "F'(kappa) at the root [m]"
     },
     {
       "name": "dbeta_ref",
       "expression": "-g_x*2*eps_si/(eps_yig**2*(1 + pc**2)*Fp8)",
-      "description": "first-order beta_forward - beta_backward of TM0 [rad/m]: the gyration enters the cladding boundary term of the dispersion as -+ beta g_z (g_z = -g_x, the in-plane frame), d beta / d g_z = 2 eps_si / (eps_yig^2 (1 + p_c^2) F'(kappa)) per direction"
+      "description": "analytic first-order beta_forward - beta_backward of TM0 [rad/m]; derived: the formula under Analytic in the description"
     },
     {
       "name": "Lpi_ref",

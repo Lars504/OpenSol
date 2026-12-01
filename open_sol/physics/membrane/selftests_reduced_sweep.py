@@ -22,7 +22,7 @@ _WINDOW_PROBE_POINT = (0.62, 0.41)
 _WINDOW_PROBE = 'window_probe'
 _WINDOW_MODAL_COUNT = 60          # every mode below about 3 MHz
 _WINDOW_ADAPTIVE_TOLERANCE = 1e-6   # of the peak |w|, against the direct sweep
-_WINDOW_MODAL_TOLERANCE = 5e-3      # truncated modes + static correction (first estimate)
+_WINDOW_MODAL_TOLERANCE = 5e-3      # truncated modes + static correction
 _WINDOW_MAX_FACTORIZATIONS = 41     # rom_max_points + the verification
 
 
@@ -110,6 +110,6 @@ MEMBRANE_REDUCED_SWEEP_CASES = (
         f'{_WINDOW_POINTS} frequencies over 0.42 - 1.30 MHz (eight modes): the probe phasor of sweep_method adaptive '
         f'(rom_tolerance {_ROM_TOLERANCE:g}) against the direct sweep to {_WINDOW_ADAPTIVE_TOLERANCE:g} of the peak with '
         f'at most {_WINDOW_MAX_FACTORIZATIONS} factorisations, and of modal ({_WINDOW_MODAL_COUNT} modes nearest the '
-        f'band centre + static correction) to {_WINDOW_MODAL_TOLERANCE:g} (first estimates).',
+        f'band centre + static correction) to {_WINDOW_MODAL_TOLERANCE:g}.',
         _window_specs, _check_window),
 )

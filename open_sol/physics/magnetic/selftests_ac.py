@@ -192,7 +192,7 @@ def _check_strip(results_by_name):
 # ---- template ----
 # busbar_proximity: two copper bars 10 x 2 mm, wide faces 2 mm apart, go (+I) and return (-I), in a 40 x 30 mm box of
 # magnetic insulation (>= 13 mm from the bars: the loop field decays as a dipole). Mesh: base 1 mm, the bars at
-# 0.1 mm (delta at 20 kHz ~ 0.47 mm). Not run yet: cell count, factor size and the R_ac / R_dc values unverified.
+# 0.1 mm (delta at 20 kHz ~ 0.47 mm).
 BUSBAR_LABEL = 'Busbar pair, proximity effect'
 BUSBAR_DESCRIPTION = (
     'Magnetic fields AC, planar, stationary sweep over the frequency f = 50 Hz .. 20 kHz: two copper bars 10 x 2 mm '
@@ -238,7 +238,7 @@ def busbar_proximity_spec():
 # flux_concentrator_needle_ac: the DC needle model (selftests.needle_model) as magnetic_fields_ac with the needle's
 # conductivity and magnetic loss, gap fixed, swept over f. Metglas 2714A-like: resistivity ~1.4 uOhm m (7e5 S/m), skin
 # depth sqrt(2 / (omega mu0 mu sigma)) at mu 1e5: 60 um at 1 kHz (~ the 31 um radius: the shielding knee), 11 um at
-# 30 kHz (~2 of the 5 um cells: the top of the resolved range). Not run yet: cell count, factor size and gains unverified.
+# 30 kHz (~2 of the 5 um cells: the top of the resolved range).
 NEEDLE_AC_LABEL = 'Flux-concentrator needle, AC'
 NEEDLE_AC_DESCRIPTION = (
     'Magnetic fields AC, axisymmetric, stationary sweep over the frequency f = 10 Hz .. 30 kHz: the flux_concentrator_'

@@ -138,7 +138,7 @@ _SETTINGS = (
               'lists the order of each resonance.\n'
               '- Stationary or frequency-domain study: a point source becomes a true point source beside the axis '
               '(not a ring); the field is summed over all listed orders, so list every order from 0 up to a few more '
-              'than 2 pi x source radius / wavelength.'),
+              'than the number of wavelengths that fit around the circle through the source.'),
     Param('discretization', 'choice', 'quadratic', label='Discretization', choices=tuple(DISCRETIZATION_ORDERS),
           choice_labels=(('quadratic', 'Quadratic'), ('linear', 'Linear')),
           help='Element order on a triangles mesh (tensor meshes use the Yee cell). Resonance studies only: mixed '
@@ -472,7 +472,8 @@ _FOCUSED_BEAM_DESCRIPTION = (
     f'covers {SPAN_CELLS}.')
 _FOCUSED_BEAM_SUMMARY = ('Sends a focused light beam along the rotation axis from a horizontal line, like light '
                          'focused by a microscope objective, with a set power and its focus at a chosen height. Nothing '
-                         'is sent backward. It is the illumination of axisymmetric Brillouin scattering spectra.')
+                         'is sent backward. It is the illumination of axisymmetric Brillouin scattering spectra (light '
+                         'scattered by sound waves).')
 _ANISOTROPY_PROPERTIES = ('eps_xx', 'eps_yy', 'eps_zz')   # components a focused beam's line medium may not set apart
 _LOSS_PROPERTIES = ('sigma_e', 'sigma_m')
 
@@ -1058,7 +1059,8 @@ EM_FDFD_BOR = PhysicsType(
     default_instance_name='em',
     description=_DESCRIPTION,
     summary='Light in round structures (disks, rings, pillars, lenses, spheres) from a cut through their axis: full '
-            '3D fields of one azimuthal order at the cost of a 2D model, resonances and quality factors included.',
+            '3D fields with a set number of oscillations around the axis (azimuthal order) at the cost of a 2D model, '
+            'resonances and quality factors included.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

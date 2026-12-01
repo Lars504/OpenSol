@@ -107,7 +107,9 @@ _SETTINGS = (
                "family, order by order (er before hr), resonance labels 'resonance k: l = <l> <family>, lambda = ...' "
                'and resonance_table columns multipole_order, family (a curve of lambda versus multipole_order gives '
                'the free spectral range of whispering-gallery modes). null or [] = multipole_order alone.',
-          tip='Several orders solved in one run, e.g. 1, 2, ..., 20 for the scattering of a plane wave.'),
+          tip='Several orders solved in one run, e.g. 1, 2, ..., 20 for the scattering of a plane wave.\n\nFor a '
+              'plane wave, list every order up to N + 4 N^(1/3) + 2, N being the number of outside wavelengths that '
+              "fit around the sphere's circumference."),
     Param('multipole_family', 'choice', 'both', label='Multipole family', choices=_FAMILY_CHOICES,
           choice_labels=(('both', 'Both'), ('er', 'Electric multipoles (radial E)'),
                          ('hr', 'Magnetic multipoles (radial H)')),
@@ -217,8 +219,8 @@ _FEATURES = (
                     'k^2 (I d)^2 / (12 pi) in the medium of its cell, purcell = their ratio (the decay-rate '
                     'enhancement of an emitter there); extras frequency, wavelength, radius, orientation, '
                     'multipole_orders, power_orders (n_wavelengths x n_orders). Not together with a plane_wave.'),
-                summary='A small emitter at a given radius: the power it emits and its enhancement over free space '
-                        '(Purcell factor) at each solved wavelength.',
+                summary='A small emitter at a given radius: the power it emits and how much that exceeds the same '
+                        'emitter in its surrounding material alone (the Purcell factor) at each solved wavelength.',
                 apply=_apply_dipole_source, result=object_result(sphere_dipole_result),
                 validate=validate_driven_point),
     FeatureType('field_probe', 'Field probe', 'probe', 'point', params=_PROBE_PARAMS, object_kinds=('point',),
@@ -523,8 +525,8 @@ EM_FDFD_SPHERE = PhysicsType(
     group='em',
     default_instance_name='em',
     description=_DESCRIPTION,
-    summary='Light and layered spheres from a single radial line: Mie scattering, emitters near spheres and '
-            'sphere resonances with their quality factors, as full 3D results at the cost of one radial line.',
+    summary='Light and layered spheres from a single radial line: scattering by spheres (Mie scattering), emitters '
+            'near spheres and sphere resonances with their quality factors, as full 3D results.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

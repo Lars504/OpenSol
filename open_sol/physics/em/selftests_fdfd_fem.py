@@ -1,6 +1,6 @@
 """Self-tests of em_fdfd_ez / em_fdfd_hz on triangle meshes (fem_fdfd: CPU closed forms of the eigen pencil and of the
 driven point sources in a PML ring, model runs on the builtin mesher, the cuDSS LDL^T on the GPU); physics imports
-inside the checks only. Written, not run: tolerances are first estimates."""
+inside the checks only."""
 import math
 
 import numpy as np
@@ -295,8 +295,7 @@ FDFD_FEM_SELFTESTS = (
             'eps_xx (m, n >= 0 not both 0: pec walls natural for H_z). The '
             f'{_BOX_CHECKED} exact k0 nearest the target each matched within {_BOX_QUADRATIC_TOLERANCE:g} (quadratic) '
             f'/ {_BOX_LINEAR_TOLERANCE:g} (linear), no unmatched computed one in that band (quadratic). Pins the '
-            'essential / natural walls per polarisation and the hz stiffness tensor eps_t / det eps_t. Tolerances '
-            'are first estimates; written, not run.'),
+            'essential / natural walls per polarisation and the hz stiffness tensor eps_t / det eps_t.'),
         specs=lambda: {},
         check=_check_box,
         max_wall_time=120.0),
@@ -310,9 +309,8 @@ FDFD_FEM_SELFTESTS = (
             'Expected (complex, relative, at r = 0.3 / 0.5 / 0.7 um and four angles): ez line current E_z = (omega mu0 '
             'I / 4) H0^(2)(k r) and on the +x ray H_y = j k I H1^(2)(k r) / 4; hz magnetic current H_z = (omega eps0 '
             'K_m / 4) H0^(2)(k r); hz x-directed electric dipole H_z = j k M H1^(2)(k r) sin(phi) / 4 (angles with '
-            f'|sin phi| > 0.2), each within {_FREE_TOLERANCE:g} (PML reflection, first estimate). Pins the source '
-            'signs and amplitudes (the Yee FDFD meanings), the in-plane recovery and the PML ring stretch. Written, '
-            'not run.'),
+            f'|sin phi| > 0.2), each within {_FREE_TOLERANCE:g} (PML reflection). Pins the source '
+            'signs and amplitudes (the Yee FDFD meanings), the in-plane recovery and the PML ring stretch.'),
         specs=lambda: {},
         check=_check_point_sources,
         max_wall_time=180.0),
@@ -324,10 +322,10 @@ FDFD_FEM_SELFTESTS = (
             f'radius {_DISK_RADIUS * 1e6:g} um as the circle inside a pec_domain (window box minus the circle), h = a / '
             f'16, quadratic, eigenfrequency study ({_DISK_RESONANCES} resonances near {_DISK_TARGET * 1e6:g} um). '
             'Expected: every resonance_table row matches k0 a = a zero of J_n (ez) or J_n\' (hz), n <= '
-            f'{_DISK_MAX_ORDER}, within {_DISK_TOLERANCE:g} relative (first estimate), at least '
+            f'{_DISK_MAX_ORDER}, within {_DISK_TOLERANCE:g} relative, at least '
             f'{_DISK_RESONANCES - 1} rows, one snapshot per row. Pins create on triangles, element PEC masks (E_z = 0 '
             'on the closure, natural H_z on the curved isoparametric outline), resonance table and fem_field '
-            'snapshots. Written, not run.'),
+            'snapshots.'),
         specs=_disk_specs,
         check=_check_disk),
     SelfTestCase(
@@ -339,8 +337,8 @@ FDFD_FEM_SELFTESTS = (
             f'layers, h = {_FREE_H * 1e9:g} nm, lambda = {_FREE_WAVELENGTH * 1e6:g} um; field probes ez and hy at '
             f'{_DRIVEN_PROBE_OFFSET * 1e6:g} um on the +x ray. Expected (abs and phase as one complex number): E_z = '
             '(omega mu0 I / 4) H0^(2)(k r), H_y = j k I H1^(2)(k r) / 4 within '
-            f'{_FREE_TOLERANCE:g} relative (first estimate). Pins create, the sparse_direct linear role on triangles, '
-            'point_source / field_probe applies and the probe result. Written, not run.'),
+            f'{_FREE_TOLERANCE:g} relative. Pins create, the sparse_direct linear role on triangles, '
+            'point_source / field_probe applies and the probe result.'),
         specs=_driven_specs,
         check=_check_driven),
     SelfTestCase(
@@ -349,9 +347,9 @@ FDFD_FEM_SELFTESTS = (
         description=(
             'GPU (fem_fdfd directly): the em_fdfd_fem_pec_box ez pencil with a lossy eps (-Im = '
             f'{_BOX_LOSS:g}, complex symmetric) solved with the eigen factorization superlu, cudss and cudss_mixed: '
-            'every SuperLU resonance matched to 1e-9 relative (first estimate), both cuDSS factors LDL^T (D = I), '
+            'every SuperLU resonance matched to 1e-9 relative, both cuDSS factors LDL^T (D = I), '
             'cudss_mixed Rayleigh-polished; refinement steps, device bytes and the factor text recorded. Skipped '
-            'without nvmath-python. Written, not run.'),
+            'without nvmath-python.'),
         specs=lambda: {},
         check=_check_box_cudss,
         backends=('gpu',)),

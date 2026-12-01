@@ -110,7 +110,8 @@ def _pml_params():
                        help='Theoretical round-trip normal-incidence reflection R at pml_frequency for the fastest '
                             'sound speed c of the layer: beta = 3 ln(1 / R) c / (2 omega w). A very small R makes the '
                             'profile steep, which the elements reflect instead: 1e-3 to 1e-8 typical.',
-                       tip='How strongly the absorbing layer damps a wave crossing it and back.\n\n1e-6 is typical.')
+                       tip='Share of a wave that survives crossing the absorbing layer and back.\n\n1e-6 is typical; '
+                           'much smaller values make the layer itself reflect.')
     frequency = Param('pml_frequency', 'float', None, label='Absorbing layer frequency', unit='Hz', min=0.0,
                       min_exclusive=True, optional=True,
                       help='Where pml_reflection holds (the stretch is frequency-independent: K and M are assembled '
@@ -241,7 +242,7 @@ _SURFACE_PARAMS = (
               'of a disk faces up.'),
     Param('weight', 'float', 1.0, label='Weight', unit='1', field_dependent=True,
           help='psi in int p psi dA (e.g. a mode shape expression); its unit multiplies p_weighted_*.',
-          tip='Weighting function of the second result, e.g. the shape of a vibration mode.'),
+          tip='Weight of the weighted pressure integral, e.g. a vibration mode shape.'),
 )
 
 
@@ -910,8 +911,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind (validation covers the rest)."""
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
     if mesh_kind in FREE_MESH_KINDS:
-        return (f'Finite elements ({order}) for the complex sound pressure, one direct factorisation per frequency. '
-                'Absorbing layers grow outside the drawn region; rigid obstacles are left out of the mesh solve.', [])
+        return (f'Finite elements ({order}) for the complex sound pressure, solved directly (no iteration) per '
+                'frequency. Absorbing layers grow outside the drawn region; rigid obstacles are left out of the mesh '
+                'solve.', [])
     return ('Needs a triangle mesh (2D) or a tetrahedron mesh (3D).', ['rectangular-cell meshes are not supported'])
 
 

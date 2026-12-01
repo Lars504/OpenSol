@@ -72,8 +72,8 @@ _NONLINEAR_SETTINGS = (   # loop of saturating materials (core.damped_iteration)
                "halving. Triangles: 'newton' minimises the convex magnetic energy (exact tangent, energy line search), "
                'globally convergent, quadratic near the solution (bh_curve tables: superlinear); one factorisation '
                'per step.',
-          tip='How the saturation iteration is driven.\n\nKeep Automatic: an accelerated fixed point on rectangular '
-              'cells, Newton on triangles.'),
+          tip="How the saturation iteration is driven.\n\nKeep Automatic: Newton's method on triangles, otherwise "
+              'repeated solves sped up by Anderson acceleration.'),
     Param('nonlinear_relaxation', 'float', 0.5, label='Saturation iteration damping', unit='1', min=1.0 / 64.0,
           max=1.0,
           help="Fraction of each proposed change of ln nu applied (tensor mesh only). 'picard': halves automatically "
@@ -558,9 +558,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
         text += ' No material saturates, so this is one linear solve and the saturation iteration settings are unused.'
     else:
         names = ', '.join(material.name for material, _ in saturating)
-        iteration = ("Newton's method with a line search on the magnetic energy" if triangles
-                     else 'a damped fixed-point iteration (Picard)' if method == 'picard'
-                     else 'an accelerated fixed-point iteration (Anderson)')
+        iteration = ("Newton's method, each step checked to lower the magnetic energy" if triangles
+                     else 'repeated solves with damped permeability updates (Picard)' if method == 'picard'
+                     else 'repeated solves with accelerated permeability updates (Anderson)')
         text += f' Saturation of {names} is solved by {iteration}.'
     problems = []
     misfit = _method_misfit(settings_values, triangles)

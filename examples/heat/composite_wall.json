@@ -1,20 +1,20 @@
 {
   "title": "Composite wall with convection on both sides (analytic)",
-  "description": "Steady 1D conduction through brick + insulation with convection on both faces.\nAnalytic: q_wall = (T_in - T_out) / (1/h_in + L1/k_brick + L2/k_ins + 1/h_out); T(x) is piecewise linear.\nDerived values tab: q_brick and q_insulation (mean heat_flux_abs per layer) and the mean rises per layer against their references; exact up to float precision (error < 1e-5).\nLine profile tab: T_profile (T along the wall vs the piecewise-linear exact profile; shows the last sweep value, the base k_ins).\nSweep tab: q_insulation vs k_ins with the analytic curve q_vs_k_ins.",
+  "description": "Steady 1D heat conduction through a brick and an insulation layer, checked against the series thermal-resistance formula.\n\n### Model\n- Brick 0 < x < `L1` (`k_brick`), insulation `L1` < x < `L1` + `L2` (`k_ins`), height `H_wall`; top and bottom are insulated, so the solution is 1D.\n- `inside_air`: convection on the inner face (`h_in`, `T_in`); `outside_air`: convection on the outer face (`h_out`, `T_out`).\n- Uniform cells of `dx_mesh`; the brick / insulation interface lies on a cell edge.\n- Sweep over `k_ins` (k_ins / 4 to 4 k_ins, the base value last).\n\n### Analytic\n- q_wall = (T_in - T_out) / (1/h_in + L1/k_brick + L2/k_ins + 1/h_out)\n- T(x) is piecewise linear, with slope -q_wall / k in each layer.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `q_brick` | mean `heat_flux_abs` over the brick | exact up to float precision (< 1e-5) |\n| `q_insulation` | mean `heat_flux_abs` over the insulation | < 1e-5 |\n| `rise_brick` | mean T - T_out over the brick | < 1e-5 |\n| `rise_insulation` | mean T - T_out over the insulation | < 1e-5 |\n\n### Line profile tab\n`T_profile`: T across the wall against the piecewise-linear exact profile; it shows the last sweep value, the base `k_ins`.\n\n### Sweep tab\n`q_insulation` versus `k_ins` with the dashed analytic curve `q_vs_k_ins`.",
   "version": 1,
   "parameters": [
-    {"name": "T_in", "expression": 293.15, "description": "inside air temperature in K"},
-    {"name": "T_out", "expression": 263.15, "description": "outside air temperature in K"},
-    {"name": "h_in", "expression": 8.0, "description": "inside heat transfer coefficient in W/(m^2 K)"},
-    {"name": "h_out", "expression": 25.0, "description": "outside heat transfer coefficient in W/(m^2 K)"},
-    {"name": "L1", "expression": 0.2, "description": "brick thickness in m (x from 0 to L1; must be a multiple of dx_mesh so the interface lies on a cell edge)"},
-    {"name": "L2", "expression": 0.1, "description": "insulation thickness in m (x from L1 to L1 + L2)"},
-    {"name": "k_brick", "expression": 0.72, "description": "brick thermal conductivity in W/(m K)"},
-    {"name": "k_ins", "expression": 0.04, "description": "insulation thermal conductivity in W/(m K); swept"},
-    {"name": "H_wall", "expression": 0.03, "description": "wall height in m (y faces insulated, so the solution is 1D)"},
-    {"name": "dx_mesh", "expression": "2*mm", "description": "uniform cell size"},
+    {"name": "T_in", "expression": 293.15, "description": "inside air temperature [K]"},
+    {"name": "T_out", "expression": 263.15, "description": "outside air temperature [K]"},
+    {"name": "h_in", "expression": 8.0, "description": "inside heat transfer coefficient [W/(m^2 K)]"},
+    {"name": "h_out", "expression": 25.0, "description": "outside heat transfer coefficient [W/(m^2 K)]"},
+    {"name": "L1", "expression": 0.2, "description": "brick thickness [m]; a multiple of dx_mesh so the interface lies on a cell edge"},
+    {"name": "L2", "expression": 0.1, "description": "insulation thickness [m]"},
+    {"name": "k_brick", "expression": 0.72, "description": "brick thermal conductivity [W/(m K)]"},
+    {"name": "k_ins", "expression": 0.04, "description": "insulation thermal conductivity [W/(m K)]; swept"},
+    {"name": "H_wall", "expression": 0.03, "description": "wall height [m]; top and bottom insulated, so the solution is 1D"},
+    {"name": "dx_mesh", "expression": "2*mm", "description": "cell size [m]"},
     {"name": "q_wall", "expression": "(T_in - T_out)/(1/h_in + L1/k_brick + L2/k_ins + 1/h_out)",
-     "description": "analytic heat flux through the wall in W/m^2 (about 10.19 at the base values)"}
+     "description": "analytic heat flux through the wall [W/m^2]; about 10.19 at the base values"}
   ],
   "domain": {"size_x": "L1 + L2", "size_y": "H_wall"},
   "geometry": [

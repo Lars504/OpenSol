@@ -42,7 +42,8 @@ def _params():
               choice_labels=(('lorentz_lorenz', 'Lorentz-Lorenz (effective medium)'),
                              ('linear', 'Linear in permittivity')),
               tip='How the permittivity of a partly crystalline cell is formed from the two phases.\n\n'
-                  '- Lorentz-Lorenz: the usual effective-medium choice for phase-change alloys.\n'
+                  '- Lorentz-Lorenz: treats the cell as a fine mix of both phases; the usual choice for phase-change '
+                  'alloys.\n'
                   '- Linear: the permittivity changes in proportion to the crystallinity.',
               help="Permittivity of crystallinity X: 'lorentz_lorenz' (eps - 1) / (eps + 2) = (1 - X) (eps_a - 1) / "
                    "(eps_a + 2) + X (eps_c - 1) / (eps_c + 2) (complex), or 'linear' eps = (1 - X) eps_a + X eps_c."),

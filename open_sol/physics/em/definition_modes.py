@@ -150,7 +150,7 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
     'Validation errors with shg_overlap (2 omega modes would need 2 k) and thermal_noise / optomechanics studies '
     '(overlaps assume k = 0). Typical: pi / L (first zone edge).',
     'Phase step of the mode from one period of the cross-section to the next along {axis}, in radians per metre, '
-    'for periodic edges.\n\n0 means no phase step. Use pi divided by the period for the edge of the first zone.')
+    'for periodic edges.\n\n0 means no phase step. pi divided by the period is the largest distinct step.')
 
 # ---- material vocabulary (definition_common.em_material_params; em_modes reads eps_xx, eps_yy and eps_zz) ----
 _COMPLEX_EPS = ('Solved with the complex value at the solve wavelength: this - j sigma_e / (omega eps0) + chi(omega) '
@@ -301,7 +301,8 @@ def _shg_params():
         *(Param(name, 'float', 0.0, label=name, unit='m/V',
                 help='Voigt d_il in model axes: i = polarisation component, l = field pair (1, 2, 3 = x, y, z; 4 yz, '
                      '5 xz, 6 xy); 1 pm/V = 1e-12 m/V.',
-                tip=f'Nonlinear coefficient {name} in metres per volt along the model axes: 1 pm/V is 1e-12.')
+                tip=f'Nonlinear coefficient {name} in metres per volt (x, y across the guide, z along it): 1 pm/V is '
+                    '1e-12.')
           for name in VOIGT_NAMES),
     )
 

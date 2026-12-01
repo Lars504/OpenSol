@@ -19,7 +19,7 @@ _N_COMPARED = 5                   # nonzero cube eigenvalues compared: the (1,1,
 # for the (1,1,1) pair (k h ~ 2.7): measured per-mode orders 4.1 / 3.8 / 3.4, max-error order 3.37 (degree 1: 1.85)
 _ORDER_MIN = {1: 1.6, 2: 3.2}
 _ORDER_CELLS = {1: (3, 6), 2: (2, 4)}
-_COARSE_ERROR = {1: 0.25, 2: 3e-2}   # relative error ceilings on the finer mesh (estimates)
+_COARSE_ERROR = {1: 0.25, 2: 3e-2}   # relative error ceilings on the finer mesh
 _MIRROR_RTOL = 5e-2               # half-cube spectra (degree 2, L / 4 cells) vs the parity-filtered cube modes
 _MIRROR_CELLS = (2, 4, 4)
 _SOLVER_EPS = 2.25
@@ -33,7 +33,7 @@ _PERIODIC_FACES = {face: 'periodic' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi',
 _BLOCH_K_FRACTION = 0.25          # bloch_kx in units of 2 pi / L
 _BLOCH_CELLS = 4                  # dense spectra
 _BLOCH_COMPARED = 12              # G = 0, G = -x and the four transverse G of the empty lattice, two polarisations each
-_BLOCH_RTOL = 5e-2                # degree 2, L / 4 cells vs the empty lattice (estimate: k h up to 1.6)
+_BLOCH_RTOL = 5e-2                # degree 2, L / 4 cells vs the empty lattice (k h up to 1.6)
 _BLOCH_SOLVER_CELLS = 3
 _BLOCH_PHASE_TOLERANCE = 1e-10    # tangential E on x = L vs e^{-j k L} x on x = 0
 
@@ -329,7 +329,7 @@ def _check_model_cube(results_by_name):
 
 # ---- em3d_fem_model_bloch (model layer: Bloch faces + field derived values on tetrahedra) ----
 _DERIVED_EXACT_RTOL = 1e-10       # integrals of the per-element eps_r over the window / a cell-aligned box
-_DERIVED_FIELD_RTOL = 5e-2        # |E|^2 of the discrete plane-wave pair: mean / max / point vs uniform (estimate)
+_DERIVED_FIELD_RTOL = 5e-2        # |E|^2 of the discrete plane-wave pair: mean / max / point vs uniform
 _INNER_FRACTION = 2.0 / 3.0       # x extent of the 'inner' box (cell aligned at dx = L / 3)
 
 
@@ -456,8 +456,8 @@ FEM_3D_CASES = (
                     'as static count (degree 1 and 2; at k = 0 two more: the harmonic constant fields), a Hermitian '
                     '(1e-12) complex operator, and degree 2 gives the 12 lowest empty-lattice bands |k + G|^2 within '
                     '5e-2; FEMPhysics3D (eps 2.25, L / 3, LU) finds the G = 0 pair at the dense-spectrum omegas (1e-8) '
-                    'and its tangential E on x = L equals e^{-j k L} x that on x = 0 (1e-10). Tolerances are '
-                    'estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'and its tangential E on x = L equals e^{-j k L} x that on x = 0 (1e-10). error = '
+                    'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_bloch_lattice,
         max_wall_time=600.0),
@@ -469,7 +469,7 @@ FEM_3D_CASES = (
                     'equal the dense Bloch spectrum of the same mesh (1e-8); field derived values at quadrature points '
                     '(TetrahedraAccess.evaluate): integral of eps_r over the window and over a cell-aligned box '
                     'exact (1e-10), and the plane-wave pair nearly uniform: e_intensity mean / max, value at a point / '
-                    'mean and mode_volume / L^3 within 5e-2 (estimates). error = number of failed sub-checks, '
+                    'mean and mode_volume / L^3 within 5e-2. error = number of failed sub-checks, '
                     'tolerance 0.',
         specs=_model_bloch_specs,
         check=_check_model_bloch,

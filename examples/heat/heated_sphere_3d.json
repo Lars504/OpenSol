@@ -1,21 +1,21 @@
 {
   "title": "Heated sphere in a large medium (3D, analytic)",
-  "description": "3D steady conduction: a bead of radius a (conductivity k_bead) with uniform heat source Q inside a medium (k_med) held at T_s beyond a sphere of radius R_out; 65^3 cubic cells, bead radius 8.18 cells.\nAnalytic: outside T = T_s + Q a^3 / (3 k_med) (1/r - 1/R_out); inside T = T(a) + Q (a^2 - r^2) / (6 k_bead); bead mean T(a) + Q a^2 / (15 k_bead).\nDerived values tab: theta_centre and theta_outside (probes at r = 0 and r = 16 cells), bead_mean_rise, P_total (integral of the applied source vs Q 4/3 pi a^3: the voxel bead holds 2301 cells against 2292.7, +0.36 %). Expect ~1 % (voxel bead and staircase outer sphere).\nLine profile tab (mid-height cut): T_x_axis through the centre and T_diagonal at 45 degrees (staircase surfaces, nearest-cell sampling).",
+  "description": "Steady 3D conduction: a bead with a uniform heat source in a large medium, checked against the 1/r profile outside and the parabola inside.\n\n### Model\n- Bead of radius `a_bead` (conductivity `k_bead`) with the uniform source `Q_vol` (`bead_power`) in a medium of conductivity `k_med`.\n- `far_field`: the medium is held at `T_s` beyond a sphere of radius `R_out`.\n- 65^3 cubic cells of `dx_mesh` (odd count: the centre is a cell centre); bead radius 8.18 cells.\n- Probes `centre` (r = 0) and `outside` (r = 16 cells along x).\n\n### Analytic\n- outside: T = T_s + Q a^3 / (3 k_med) (1/r - 1/R_out)\n- inside: T = T(a) + Q (a^2 - r^2) / (6 k_bead)\n- bead mean T(a) + Q a^2 / (15 k_bead)\n- source power Q 4/3 pi a^3\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `theta_centre` | T - T_s at the centre probe | ~1 % (voxel bead and staircase outer sphere) |\n| `theta_outside` | T - T_s at the outside probe | ~1 % |\n| `bead_mean_rise` | mean T - T_s over the bead | ~1 % |\n| `P_total` | integral of the applied source vs Q 4/3 pi a^3 | +0.36 %: the voxel bead holds 2301 cells against 2292.7 |\n\n### Line profile tab\nMid-height cut: `T_x_axis` through the centre and `T_diagonal` at 45 degrees (staircase surfaces, nearest-cell sampling).",
   "version": 2,
   "parameters": [
-    {"name": "Q_vol", "expression": 1e8, "description": "heat source in the bead in W/m^3 (0.23 W in total)"},
-    {"name": "k_med", "expression": 1.0, "description": "conductivity of the surrounding medium in W/(m K)"},
-    {"name": "k_bead", "expression": 2.0, "description": "conductivity of the bead in W/(m K)"},
-    {"name": "T_s", "expression": 293.15, "description": "temperature held beyond R_out in K"},
-    {"name": "dx_mesh", "expression": "0.1*mm", "description": "uniform cubic cell size"},
-    {"name": "L_box", "expression": "65*dx_mesh", "description": "cube side (odd cell count: the centre is a cell centre)"},
-    {"name": "xc", "expression": "L_box/2", "description": "centre coordinate (x, y and z)"},
+    {"name": "Q_vol", "expression": 1e8, "description": "heat source density in the bead [W/m^3]; 0.23 W in total"},
+    {"name": "k_med", "expression": 1.0, "description": "thermal conductivity of the surrounding medium [W/(m K)]"},
+    {"name": "k_bead", "expression": 2.0, "description": "thermal conductivity of the bead [W/(m K)]"},
+    {"name": "T_s", "expression": 293.15, "description": "temperature held beyond R_out [K]"},
+    {"name": "dx_mesh", "expression": "0.1*mm", "description": "cubic cell size [m]"},
+    {"name": "L_box", "expression": "65*dx_mesh", "description": "cube side [m]; odd cell count, so the centre is a cell centre"},
+    {"name": "xc", "expression": "L_box/2", "description": "centre coordinate in x, y and z [m]"},
     {"name": "a_bead", "expression": "8.18*dx_mesh",
-     "description": "bead radius; 8.18 cells keeps lattice points off the surface and the voxel volume within 0.4 %"},
-    {"name": "R_out", "expression": "30.5*dx_mesh", "description": "radius beyond which the medium is held at T_s"},
-    {"name": "r_probe", "expression": "16*dx_mesh", "description": "distance of the outside probe from the centre along x"},
+     "description": "bead radius [m]; 8.18 cells keeps lattice points off the surface, voxel volume within 0.4 %"},
+    {"name": "R_out", "expression": "30.5*dx_mesh", "description": "radius beyond which the medium is held at T_s [m]"},
+    {"name": "r_probe", "expression": "16*dx_mesh", "description": "distance of the outside probe from the centre along x [m]"},
     {"name": "rise_surface", "expression": "Q_vol*a_bead**2/(3*k_med)*(1 - a_bead/R_out)",
-     "description": "analytic T(a) - T_s in K"}
+     "description": "analytic surface rise T(a) - T_s [K]"}
   ],
   "domain": {"size_x": "L_box", "size_y": "L_box", "size_z": "L_box"},
   "geometry": [

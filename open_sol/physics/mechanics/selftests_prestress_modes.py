@@ -48,7 +48,7 @@ def _triangle_model(title, size, h, physics, study, material, geometry=()):
 _PRESTRESS_2D = 6e9            # Pa (float32-exact)
 _LOSS_FACTOR = 1e-2
 _FREQUENCY_TOLERANCE_2D = 1e-4   # relative frequency (P2 eigenvalues converge as h^4; the unstressed box passes at it)
-_Q_TOLERANCE = 1e-3              # relative Q (first estimate)
+_Q_TOLERANCE = 1e-3              # relative Q
 _RELEASE_POINT_2D = (0.6 * _BOX[0], 0.55 * _BOX[1])
 _EXACT_TOLERANCE = 1e-5          # float32 probe samples of exact fields
 
@@ -146,7 +146,7 @@ _BAR_MATERIAL = (100e9, 0.25, 2000.0)   # E [Pa], nu, rho [kg/m^3]
 _BAR_TRACTION = 1e6                     # Pa on x_hi
 _BAR_FREQUENCIES = [50e3, 150e3, 250e3]
 _BAR_POINT = (0.75 * _BAR[0], 0.5 * _BAR[1])
-_PROBE_TOLERANCE = 1e-5                 # relative to |u| (P2 at k h <= 0.05; first estimate)
+_PROBE_TOLERANCE = 1e-5                 # relative to |u| (P2 at k h <= 0.05)
 
 
 def _bar_wave():
@@ -270,8 +270,7 @@ PRESTRESS_CASES = (
                      f'Im omega) of rho omega^2 = mu_i (1 + j eta) + S kx^2 (dissipation dilution) within '
                      f'{_Q_TOLERANCE:g}. A stationary run releases the initial stress (rollers x_lo / y_lo): probes '
                      'u_x, u_y = C^-1 (-S, 0) . (x, y) and stress_xx = 0 (exact in P2) within '
-                     f'{_EXACT_TOLERANCE:g}. measured = error in tolerance units, tolerance 1 (first estimates, not '
-                     'yet run).'),
+                     f'{_EXACT_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_prestressed_box_specs, check=_check_prestressed_box),
     SelfTestCase(
         name='solid_fem_frequency_probe',
@@ -282,7 +281,7 @@ PRESTRESS_CASES = (
                      'u_x_re + j u_x_im at x = 0.75 L against the 1D lossy wave (fixed x_lo: T sin(k x) / (M* k cos(k '
                      'L)); free x_lo, a free body: -T cos(k x) / (M* k sin(k L))) and the fixed run\'s complex x_lo '
                      f'reaction table against -T H / cos(k L), within {_PROBE_TOLERANCE:g} relative. measured = error in '
-                     'tolerance units, tolerance 1 (first estimate, not yet run).'),
+                     'tolerance units, tolerance 1.'),
         specs=_bar_specs, check=_check_bar),
     SelfTestCase(
         name='solid_solved_physics_selection',
@@ -292,7 +291,7 @@ PRESTRESS_CASES = (
                      f'{_FREQUENCY_TOLERANCE_2D:g}) with {_N_MODES} snapshots, the other solid is solved statically as '
                      'a background physics (its x_lo reaction = -T H, 1e-6); validation errors for a solved_physics '
                      'naming no physics and for one in a stationary study. measured = error in tolerance units, '
-                     'tolerance 1 (first estimate, not yet run).'),
+                     'tolerance 1.'),
         specs=lambda: {'selection': _selection_spec()}, check=_check_selection),
 )
 
@@ -387,7 +386,6 @@ PRESTRESS_3D_CASES = (
                      f'symbol, within {_MODES_TOLERANCE:g}; a stationary 1 x 0.5 x 0.5 um block (P1) with rollers '
                      f'x_lo / y_lo / z_lo and initial_stress_xx = {_RELEASE_STRESS_3D:g} Pa relaxes to zero total '
                      'stress (probes u = (-S0 x, nu S0 y, nu S0 z) / E, stress_xx and von_mises 0) within '
-                     f'{_EXACT_TOLERANCE:g}. measured = error in tolerance units, tolerance 1 (first estimates, not yet '
-                     'run).'),
+                     f'{_EXACT_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_prestressed_3d_specs, check=_check_prestressed_3d, heavy=True),
 )

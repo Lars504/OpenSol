@@ -326,7 +326,7 @@ SELFTEST_CASES = (
                      'unequal-width elements, the Poisson contraction under plane strain, a material interface, the '
                      'roller / displacement supports, the natural traction-free faces, the cell-centre strains, '
                      'stresses and von Mises and the reaction read-out (the uniform-mesh run of the former '
-                     'solid_bilayer_tension is contained). Not yet run with the strain / von Mises items. '
+                     'solid_bilayer_tension is contained). '
                      f'{_MIXED_TEXT}'),
         specs=_bilayer_specs, check=_check_bilayer, variants=_MIXED_VARIANTS),
     SelfTestCase(
@@ -343,8 +343,7 @@ SELFTEST_CASES = (
                      f'(mu gamma), |F - F_exact| / (mu gamma extent_s)) over both runs; measured = F_x of moved in '
                      f'shear_x; {_BUDGET_TEXT}. This pins the shear (c66) terms of the stiffness in both cross '
                      'derivatives, stress_xy / strain_xy, the shear term of von Mises, partial (one-component) '
-                     'displacement supports and their reactions, which every other case leaves at gamma = 0. Not yet '
-                     'run with the von Mises item.'),
+                     'displacement supports and their reactions, which every other case leaves at gamma = 0.'),
         specs=_shear_specs, check=_check_shear),
 )
 

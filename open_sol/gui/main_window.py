@@ -153,8 +153,8 @@ class _WorkerWaitDialog(QtWidgets.QDialog):
         self.setWindowFlag(QtCore.Qt.WindowType.WindowCloseButtonHint, False)
         self._worker_stopped = worker_stopped
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel('Waiting for the running solve…\nThe worker (GPU kernel or CPU solve, '
-                                          'e.g. an eigen-solve) has to return before open_sol can exit cleanly.\n'
+        layout.addWidget(QtWidgets.QLabel('Waiting for the running solve…\nThe current calculation (on the graphics '
+                                          'card or the processor) has to finish before open_sol can exit cleanly.\n'
                                           'Force quit ends the process now; unsaved changes are lost.'))
         buttons = QtWidgets.QDialogButtonBox()
         force_button = buttons.addButton('Force quit', QtWidgets.QDialogButtonBox.ButtonRole.DestructiveRole)
@@ -446,8 +446,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                                  tip='Save the last computed run (summary.json, log, model, result '
                                                      'arrays) into a folder, as the command-line run does')
         self.quit_action = self._make_action('&Quit', self.close, 'Ctrl+Q', 'Close open_sol')
-        window_tip = ('; it has its own worker and graphics card memory budget, so computing in both windows at once '
-                      'shares the card')
+        window_tip = ('; it computes on its own, with its own graphics card memory budget, so computing in both '
+                      'windows at once shares the card')
         self.new_window_action = self._make_action('New &window', self._new_window, 'Ctrl+Shift+N',
                                                    f'Open another open_sol window on the default template{window_tip}')
         self.open_in_new_window_action = self._make_action(
@@ -604,7 +604,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.memory_bar.setTextVisible(True)
         self.memory_bar.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.memory_bar.setFormat(NO_VALUE)
-        self.memory_label = QtWidgets.QLabel('GPU: waiting for the worker')
+        self.memory_label = QtWidgets.QLabel('GPU: starting up…')
         self.cursor_label = QtWidgets.QLabel('')
         self.cursor_label.setMinimumWidth(280)
         status_bar = self.statusBar()
@@ -1065,7 +1065,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     f'(available {format_bytes(status.device_free)})')
         else:
             text = (f'GPU {format_bytes(status.pool_used)} / {format_bytes(limit)} '
-                    f'(device {format_bytes(status.device_total)}; other {format_bytes(status.other)})')
+                    f'(card {format_bytes(status.device_total)}; other {format_bytes(status.other)})')
         self.memory_label.setText(text)
         self._progress_fields['gpu'].setText(text)
         self._update_memory_tooltip(status)
@@ -1104,8 +1104,8 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.about(
             self, 'About open_sol',
             f'<b>open_sol {__version__}</b><p>GPU-accelerated 2D and 3D multiphysics (electromagnetics, heat '
-            'transfer, electric currents, mechanics, acoustics, fluid flow and more) built from a declarative model; '
-            'one worker thread owns every GPU call, and models also run on the processor.</p>'
+            'transfer, electric currents, mechanics, acoustics, fluid flow and more), set up as a model of settings '
+            'rather than code; models run on the graphics card or on the processor.</p>'
             '<p>Results are not saved with the model file.</p>')
 
     # ---- files ----

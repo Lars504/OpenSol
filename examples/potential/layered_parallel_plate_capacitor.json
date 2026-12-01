@@ -1,15 +1,15 @@
 {
   "title": "Layered parallel-plate capacitor (electrostatics, analytic)",
-  "description": "Parallel-plate capacitor with two dielectric layers: plate x_lo at V0, plate x_hi at 0 V, eps_1 over d1, eps_2 over d2, insulated y faces (no fringing).\nAnalytic: C' = eps0 w/(d1/eps_1 + d2/eps_2) per m of depth; D_x is the same in both layers while E_x jumps by eps_2/eps_1 (4 here) at the interface.\nDerived values tab: C_per_m (plate charge / voltage), Q_plate_lo (= -C' V0), D_mean, E_layer_1 and E_layer_2, all exact to ~1e-6.\nLine profile tab: V_profile (kink at x = d1), E_profile (step) and D_profile (flat) against the analytic curves.",
+  "description": "Electrostatics of a parallel-plate capacitor with two dielectric layers in series: C', the continuous D and the E jump, exact to ~1e-6.\n\n### Model\n- `plate_hi` holds the left plate (x = 0) at `V0`, `plate_lo` the right plate (x = d1 + d2) at 0 V.\n- Layer 1: `eps_1` over `d1`, next to the V0 plate; layer 2: `eps_2` over `d2`.\n- Plate width `w`; top and bottom insulated, so there is no fringing.\n- Cells of `dx_cell`, with the interface on a cell edge.\n\n### Analytic\n- C' = eps0 w / (d1/eps_1 + d2/eps_2) per metre of depth\n- D_x is the same in both layers, while E_x jumps by eps_2/eps_1 (4 here) at the interface\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `C_per_m` | plate charge / voltage | ~1e-6 |\n| `Q_plate_lo` | charge of the grounded plate = -C' V0 | ~1e-6 |\n| `D_mean` | mean D_x | ~1e-6 |\n| `E_layer_1` | mean E_x in layer 1 | ~1e-6 |\n| `E_layer_2` | mean E_x in layer 2 | ~1e-6 |\n\n### Line profile tab\n`V_profile` (kink at x = d1), `E_profile` (step) and `D_profile` (flat) against the analytic curves.",
   "version": 1,
   "parameters": [
-    {"name": "V0", "expression": 1.0, "description": "voltage of the x_lo plate [V] (x_hi plate at 0 V)"},
-    {"name": "d1", "expression": "0.4*mm", "description": "thickness of dielectric layer 1 (next to x_lo)"},
-    {"name": "d2", "expression": "0.6*mm", "description": "thickness of dielectric layer 2 (next to x_hi)"},
+    {"name": "V0", "expression": 1.0, "description": "voltage of the left plate [V]; the right plate is at 0 V"},
+    {"name": "d1", "expression": "0.4*mm", "description": "thickness of dielectric layer 1, next to the V0 plate [m]"},
+    {"name": "d2", "expression": "0.6*mm", "description": "thickness of dielectric layer 2, next to the grounded plate [m]"},
     {"name": "eps_1", "expression": 2.0, "description": "static relative permittivity of layer 1"},
     {"name": "eps_2", "expression": 8.0, "description": "static relative permittivity of layer 2"},
-    {"name": "w", "expression": "0.2*mm", "description": "plate width (y extent; insulated y faces, no fringing)"},
-    {"name": "dx_cell", "expression": "10*um", "description": "uniform cell size (the interface on a cell edge)"}
+    {"name": "w", "expression": "0.2*mm", "description": "plate width (y extent) [m]; insulated top and bottom, no fringing"},
+    {"name": "dx_cell", "expression": "10*um", "description": "cell size [m]; the interface lies on a cell edge"}
   ],
   "domain": {"size_x": "d1 + d2", "size_y": "w"},
   "geometry": [

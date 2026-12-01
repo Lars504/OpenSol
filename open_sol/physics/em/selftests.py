@@ -264,8 +264,7 @@ LINE_CURRENT_HANKEL_CASE = SelfTestCase(
                 'contour (cos(k dx/2), 0.2%), the trapezoid contour, lattice anisotropy of the discrete dispersion '
                 'and CPML corner reflections; a wrong sign or a missing equivalent current makes the pattern '
                 'strongly directional). error = max(Hankel error / 0.03, isotropy error / 0.05), tolerance 1; '
-                'measured / expected = the peak |E_z| and the Hankel field. |H0^(2)| comes from scipy.special. '
-                f'{_HANKEL_PERIODS} periods not yet confirmed by a run.',
+                'measured / expected = the peak |E_z| and the Hankel field. |H0^(2)| comes from scipy.special.',
     specs=_hankel_specs,
     check=_check_hankel_and_far_field)
 
@@ -281,8 +280,7 @@ SELFTEST_CASES = (
         description=f'{WALL_REFLECTION_TEXT} Five runs, bc_x_lo pec, pmc, symmetric, antisymmetric and a pec_domain '
                     'block, each one model with an em_fdtd_ez and an em_fdtd_hz physics (same wall, source column and '
                     f'probe point; the fields are independent); peak |E| over the last 3 of {_WALL_PERIODS} periods '
-                    '(ramp residual exp(-17/3) ~ 3.5e-3 at the window start after the ~2 period transit). Paired '
-                    f'models and {_WALL_PERIODS} periods not yet confirmed by a run.',
+                    '(ramp residual exp(-17/3) ~ 3.5e-3 at the window start after the ~2 period transit).',
         specs=_wall_specs,
         check=_check_wall_reflection),
     mie_drude_cylinder_case(_PHYSICS_TYPE, 'ez'),

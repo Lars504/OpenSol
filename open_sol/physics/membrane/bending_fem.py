@@ -35,7 +35,7 @@ from ...fem.indicators import edge_sides
 from ...fem.mesh import PERIODIC_TOLERANCE, edge_keys, periodic_node_partners
 from ...fem.quadrature import CURVED_DEGREE, TRIANGLE_DEGREES, triangle_rule
 
-PLATE_PENALTY = 16.0     # sigma_e x side height / D (> 6 on straight P2 elements; first estimate)
+PLATE_PENALTY = 16.0     # sigma_e x side height / D (> 6 on straight P2 elements)
 EDGE_DEGREE = 4          # Gauss degree along edges (+2 on curved geometry inside edge_sides)
 CHUNK_ITEMS = 16384      # elements / edges per evaluation block
 

@@ -236,7 +236,7 @@ FDTD_BOR_ORDER_SELFTEST_CASES = (
             f'({_POWER_TOLERANCE:g}) and the meridional patterns U_max sin^2 theta (E_theta) and U_max (E_phi) '
             f'({_PATTERN_TOLERANCE:g} of U_max). Pins the member currents and families, the travelling-term phases '
             '(the quarter-period j of the phi family), the phi = 0 weights and the lockstep time step. Run length '
-            f'{_DIPOLE_TIME * 1e15:g} fs, not yet confirmed by a run.'),
+            f'{_DIPOLE_TIME * 1e15:g} fs.'),
         specs=lambda: {},
         check=_check_order_sum,
         heavy=True,

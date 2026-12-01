@@ -147,7 +147,7 @@ BRILLOUIN_TENSOR_CASES = (
                      'complex nodal u, stresses (xx, yy, xy) per cell and normal face loads, w . u equals sum dA '
                      'sigma . (S_xx, S_yy, 2 S_xy) of optomechanics.element_strains and the face sum of '
                      f'optomechanics.face_displacements ({_TRANSPOSE_RTOL:g}); wrong shapes raise. error = number of '
-                     'failed sub-checks, tolerance 0 (first estimates, not yet run).'),
+                     'failed sub-checks, tolerance 0.'),
         specs=no_runs, check=_check_transpose, max_wall_time=60.0),
     SelfTestCase(
         name='brillouin_tensor_vs_triangles',
@@ -171,6 +171,6 @@ BRILLOUIN_TENSOR_CASES = (
                      'takes the mean of the two straddling cells, about cos(k h) ~ 1.5 % low in that part against '
                      f'the triangles\' surface values), psd above {_PEAK_SHARE:g} of the peak within '
                      f'{_PSD_TOLERANCE:g} (L2: the 0.5 % shift on a line ~20 % of f_B wide), a moving-boundary part '
-                     'on the cells. measured = error in tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'on the cells. measured = error in tolerance units, tolerance 1.'),
         specs=_comparison_specs, check=_check_comparison),
 )

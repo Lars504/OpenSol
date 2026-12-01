@@ -228,7 +228,7 @@ FREQUENCY_RESPONSE_CASES = (
                     'admittance of the solid_bvd_fit_round_trip circuit as electrode points (V = 1 V, Q = Y / (j omega)) '
                     f'with depth 1 (the 3D case) gives kappa_e = Z / L1 and omega_C0_Z = 2 pi f_s C0 Z at Z = '
                     f'{_LOAD_IMPEDANCE:g} Ohm within {_ROUND_TRIP_TOLERANCE:g} (relative); per m of depth (thickness '
-                    'None) both are NaN with a kappa_e_warning (first estimate, not yet run).',
+                    'None) both are NaN with a kappa_e_warning.',
         specs=lambda: {}, check=_check_kappa),
     SelfTestCase(
         name='solid_frequency_response_bar',
@@ -250,7 +250,6 @@ FREQUENCY_RESPONSE_CASES = (
                     'thermal load): u_x and stress_xx / yy / zz per snapshot equal the elastic run within '
                     f'{_FIELD_TOLERANCE:g} of its peak. measured = error = the worst deviation in tolerance units, '
                     'tolerance 1: this pins the complex host solve, both loss models, the electrode charge and '
-                    'current, the admittance sign and the snapshot outputs. Not yet run with 201 frequencies on the '
-                    'narrower band (was 601 from 0.85 f_short to f_open + 0.15 f_short; the BVD fit start is the risk).',
+                    'current, the admittance sign and the snapshot outputs.',
         specs=_bar_specs, check=_check_bar),
 )

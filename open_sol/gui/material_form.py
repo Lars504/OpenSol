@@ -19,7 +19,7 @@ from .forms import (ERROR_COLOR, HINT_COLOR, ExpressionEdit, NumberEdit, Selecti
                     tip_label, value_text)
 from .settings_widgets import _button_row, _collapsible_group, _form_layout, _group, _on_click, _slot
 
-_POLE_MODEL_TIP = ('Kind of frequency response this pole adds.\n\n'
+_POLE_MODEL_TIP = ('Kind of frequency response this pole (one term of the frequency dependence) adds.\n\n'
                    '- Drude: free electrons, as in a metal.\n'
                    '- Lorentz: one resonance, such as an absorption band.\n'
                    '- Tabulated-data fit: free-electron and resonance terms fitted to the measured optical data of '
@@ -30,7 +30,8 @@ _POLE_MODEL_TEXTS = {'drude': 'Drude (free electrons)', 'lorentz': 'Lorentz (res
                      NK_FIT_MODEL: 'Fit to the library table of measured optical data'}
 _NO_POLES_TEXT = 'No frequency dependence: the material has the same properties at every wavelength.'
 _INHERIT_POLES_TIP = ('Checked: use the frequency dependence of the library material (none without a library).\n\n'
-                      'Unchecked: edit your own poles below, starting from a copy of the library ones.')
+                      'Unchecked: edit your own poles (free-electron and resonance terms) below, starting from a '
+                      'copy of the library ones.')
 _INHERIT_WITH_CRYSTAL_TIP = 'Not available while the material uses crystal data: remove the crystal data first.'
 _CRYSTAL_TIP = ('Fills the stiffness, density, piezoelectric coupling and permittivity of this material from the data '
                 'of a piezoelectric crystal, turned into the axes of the model.\n\n'

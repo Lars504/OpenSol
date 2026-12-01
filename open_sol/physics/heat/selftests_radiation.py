@@ -106,7 +106,7 @@ RADIATION_SELFTEST_CASES = (
                      'solution: the radiating boundary cell at T_N = (T_amb^4 + Q L / (eps sigma))^(1/4) (the '
                      'feature uses the boundary-cell temperature), each interior face carrying Q x its distance to '
                      'x_lo. error = max |T - T_exact| / (T_N - T_amb) over every cell; tolerance '
-                     f'{TOLERANCE:g}. Checks the Newton re-linearisation loop of a steady solve. Not yet run.'),
+                     f'{TOLERANCE:g}. Checks the Newton re-linearisation loop of a steady solve.'),
         specs=lambda: {'run': _radiation_spec()}, check=lambda results_by_name: _check_radiation(
             results_by_name['run'])),
     SelfTestCase(
@@ -116,7 +116,7 @@ RADIATION_SELFTEST_CASES = (
                      'edge linearised at the edge-midpoint temperature. The 1D profile T_L + Q (L^2 - x^2) / (2 k) '
                      'with T_L = (T_amb^4 + Q L / (eps sigma))^(1/4) is quadratic, so P2 represents it exactly. '
                      'error = max |T - T_exact| / (T_L - T_amb) at probes x = 5 um and L / 2; tolerance '
-                     f'{TRIANGLE_TOLERANCE:g}. Not yet run.'),
+                     f'{TRIANGLE_TOLERANCE:g}.'),
         specs=lambda: {'run': _triangle_spec()}, check=lambda results_by_name: _check_triangles(
             results_by_name['run'])),
 )

@@ -41,7 +41,7 @@ def memory_estimate_text(estimate, budget, host_budget=None, backend='gpu', scop
     if budget:
         text += f' ({100.0 * estimate.device_peak / budget:.0f}% of the {format_bytes(budget)} limit)'
     if estimate.external_peak:
-        text += f', of which {format_bytes(estimate.external_peak)} for direct solver factors'
+        text += f', of which {format_bytes(estimate.external_peak)} for the direct solver'
     if estimate.host:
         text += f', processor memory {format_bytes(estimate.host)}'
         if host_budget:

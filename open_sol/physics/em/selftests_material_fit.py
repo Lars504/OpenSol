@@ -101,7 +101,7 @@ MATERIAL_FIT_SELFTEST_CASES = (
                     '>= 0), eps_inf >= 1 (silicon: replacing the library eps_r), the PoleFit error again through '
                     'make_pole and dispersion.complex_permittivity (the FDFD / FDTD chi, to 1e-5) and a max relative '
                     f'error below {_LIBRARY_ERROR_LIMIT}. error = round-trip error + failed checks; tolerance '
-                    f'{_ROUND_TRIP_TOLERANCE}. Not yet run with the closed-form fit Jacobian.',
+                    f'{_ROUND_TRIP_TOLERANCE}.',
         specs=lambda: {},
         check=_check_nk_fit,
     ),

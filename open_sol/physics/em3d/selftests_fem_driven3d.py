@@ -327,7 +327,7 @@ _GUIDE_A, _GUIDE_B, _GUIDE_LENGTH = 0.02, 0.01, 0.04   # PEC guide [m]: broad si
 _GUIDE_FREQUENCY = 10e9                                 # TE10 only (cutoffs 7.5 / 15 GHz)
 _GUIDE_POST = (0.018, 0.006, 0.0, 0.022, 0.010, 0.01, 6.0)   # off-centre full-height dielectric post, eps
 _ADAPTIVE_DELTA_S = 0.02
-_ADAPTIVE_FINAL_DELTA_S = 0.05    # the last level's max |delta S| (estimate, not yet run)
+_ADAPTIVE_FINAL_DELTA_S = 0.05    # the last level's max |delta S|
 
 
 def _adaptive_specs():
@@ -386,7 +386,7 @@ FEM_DRIVEN_3D_CASES = (
                     'S^T (1e-9: one factor, three columns of a complex symmetric system); a point dipole source equal '
                     'to probe 0 gives a sources column equal to excitation column 0 and its delivered power 1/2 Re(e . '
                     'conj(g)) (1e-12); x / y periodic box with Bloch k_x = 0.3 x 2 pi / L: S(k) = S(-k)^T (1e-9; P^H A '
-                    'P restriction and P^H f loads), S(k) itself not symmetric. Tolerances are estimates, not yet run. '
+                    'P restriction and P^H f loads), S(k) itself not symmetric. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_reciprocity,
@@ -402,7 +402,7 @@ FEM_DRIVEN_3D_CASES = (
                     'real part of a reactive self-reaction) at every wavelength and at '
                     'least one wavelength was served by the basis (box: 11 of 25); likewise the dielectric-loaded PEC '
                     'guide of the wave-port self-tests (two TE10 wave ports re-solved per frequency) over 25 '
-                    'wavenumbers k0 a / pi = 1.45-1.55 (guide figures not yet measured). error = number of failed '
+                    'wavenumbers k0 a / pi = 1.45-1.55. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_reduced_sweep,
@@ -430,8 +430,8 @@ FEM_DRIVEN_3D_CASES = (
                     'guide (20 x 10 x 40 mm) with an off-centre full-height eps 6 post between two TE10 wave ports, '
                     "adaptation 'adaptive' (fem_indicator3d residual indicator, gmsh size points / background view) "
                     'with delta_s 0.02 alone, up to 3 levels at growth 1.8: the element count grows, the raw '
-                    'indicator total falls, max |delta S| falls and ends <= 0.05. Tolerances are estimates, not yet '
-                    'run. error = number of failed sub-checks, tolerance 0.',
+                    'indicator total falls, max |delta S| falls and ends <= 0.05. error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=_adaptive_specs,
         check=_check_adaptive,
         backends=('gpu',),

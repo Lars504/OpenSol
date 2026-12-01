@@ -291,8 +291,8 @@ OPTIMIZATION_SELFTEST_CASES = (
                     'source launches mode 1 (1 W/m) toward the gap; the objective is the mode 1 power beyond it '
                     f'(mode_power_positive). An optimization study of at most {_MAX_ITERATIONS} L-BFGS-B iterations '
                     'must raise J by at least the factor 1.5: the diffracting gap passes ~0.1 of the power, a bridged '
-                    'gap almost all (a 15-iteration gpu run reached 1.5 at iteration 4 and 2.38 at 8; the 8-iteration '
-                    'cpu run is not yet confirmed). measured = J_final / J_initial of the design_region history, expected 1.5, error = the '
+                    'gap almost all (a 15-iteration gpu run reached 1.5 at iteration 4 and 2.38 at 8). '
+                    'measured = J_final / J_initial of the design_region history, expected 1.5, error = the '
                     'shortfall below 1.5, tolerance 0. It pins the study loop (density writes, re-solves, adjoint '
                     'gradient through filter and projection, L-BFGS-B bounds), the history result and the '
                     'design_density field.',

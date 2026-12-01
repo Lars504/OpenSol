@@ -442,8 +442,8 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         layout.addWidget(self._row(None, evaluate_button, export_button, None))
         self._derived_series_view = self._plot_view(
             lambda: self._derived_series_plots, curve_options=lambda name, xy, series: POINT_OPTIONS,
-            note=lambda name, xy: self._run_note('Derived values (without a source) at every stored time or '
-                                                 'wavelength of the last run, on its live state'),
+            note=lambda name, xy: self._run_note('Derived values of the fields at every stored time or '
+                                                 'wavelength of the last run'),
             export_stem=lambda name: 'derived_series', empty_text='run a time-dependent or frequency-domain study')
         self._derived_series_view.hide()
         layout.addWidget(self._derived_series_view, 1)
@@ -833,7 +833,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         build_failure = self._bridge.results_spec is None and self._session_lost_reason == _BUILD_FAILED_REASON
         if self._bridge.results_spec is None:   # cleared by the bridge before it emits: e.g. a GPU OOM closed it
             if not build_failure:
-                self._session_lost_reason = 'the last run failed and closed its session, build again'
+                self._session_lost_reason = 'the last run failed and its results were dropped, build again'
             self._session_parameters = None
         self._set_run_active(False)
         self._schedule_derived_curves()

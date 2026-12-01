@@ -31,7 +31,7 @@ _PULSE = {'waveform': 'gaussian', 'wavelength': 1e-6, 'bandwidth': 0.5, 'amplitu
 _SPECTRAL = {'wavelength_start': 0.9e-6, 'wavelength_stop': 1.1e-6, 'n_wavelengths': 5}
 # s: the pulse ends at 19 fs and reaches the flux line ~3 fs later; the film (no restoring force) has no in-band ringing
 _DURATION = 50e-15
-_FILM_TOLERANCE = 0.04                 # relative T, worst wavelength / polarisation (estimated, not measured)
+_FILM_TOLERANCE = 0.04                 # relative T, worst wavelength / polarisation
 _COMPONENTS = {'ez': 'em_fdtd_ez', 'hz': 'em_fdtd_hz'}
 
 
@@ -183,9 +183,9 @@ CONFORMAL_POLE_SELFTEST_CASES = (
                     'against the Airy |t|^2 of the drawn thickness with the continuum Drude eps; conformal_boundaries '
                     'on weights each boundary cell / E face pole by its inside area share (a staircase run, '
                     'conformal_boundaries off, is estimated ~30 % off; not run, the Airy T of the 20 nm staircase '
-                    f'thickness is in the details). Tolerance {_FILM_TOLERANCE:g} relative (estimated, not measured: '
+                    f'thickness is in the details). Tolerance {_FILM_TOLERANCE:g} relative ('
                     'second-order cut-cell error at dx / skin depth ~0.23, the 5-point dispersion in the metal ~0.5 '
-                    '%). error = the worst relative error. The 1.6 um strip and 50 fs not yet confirmed by a run.',
+                    '%). error = the worst relative error.',
         specs=_film_specs,
         check=_check_film),
 )

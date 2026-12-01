@@ -275,8 +275,12 @@ first bring the background physics (those without the study's hook) to a station
   that depends on the space goes in `Param.space_units`. A gotcha a user can hit belongs in a help text or validation
   message, not only here.
 - GUI texts (`Param.tip`, `choice_labels`, every `summary`, `PhysicsType.mesh_method`; empty falls back to help /
-  description; describe ignores them) are for a first-time user: no abbreviations, formulas or snake_case keys, refer
-  to settings by their label. Labels appear in both.
+  description; describe ignores them) are for a first-time user, a physics or engineering undergraduate: no
+  abbreviations, formulas or snake_case keys, refer to settings by their label. Say what a setting does and when to
+  change it, not how the code does it (that is help; the description shows only under 'Technical details'). A
+  method's or theory's name (GMRES, perfectly matched layer, Bloch, Drude) stays only where the user meets it
+  elsewhere, with a few words on what it does ('GMRES, the iterative solver,'); else say what it does instead. Keep
+  them short: an explanation replaces jargon, it does not pile on top of it. Labels appear in both.
 - Shared names (industry-standard if any): magnitudes `<name>_abs` (u_abs, e_abs, heat_flux_abs); resonance tables
   resonance_number / frequency / frequency_imag [Hz, > 0 decays] / q_factor (+ region_energy_fraction last); mode
   results n_eff (real part) / n_eff_imag; 1-based mode choices `mode_number`; a body force feature `body_force`
@@ -309,7 +313,8 @@ first bring the background physics (those without the study's hook) to a station
   `sweep_field(index, name)` (helpers: `model.selftest_helpers`). Backends: `SelfTestCase.backends` (model sub file);
   another backend or solver precision with its own tolerance is a `SelfTestCase.variants` entry (solvers sub file),
   not a copied case. Set `SelfTestCase.heavy` on a case that took >= 5 s (record wall_time). Case and template notes
-  live in the sub files.
+  live in the sub files. Case descriptions, example descriptions and docs state tolerances and settings as they are:
+  no 'not yet run', 'to be confirmed by a first run' or 'first estimate' notes (a failing run shows it).
 - Self-test modules never rebind a module-level constant later in the file (later cases silently read the new value).
 - Self-test runs store only the final state (`StudyType.final_state_settings`): a case whose check reads
   intermediate snapshots sets output_interval / n_snapshots itself, an example names the snapshot in an analytic

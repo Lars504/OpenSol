@@ -719,7 +719,7 @@ FDTD_CASE = SelfTestCase(
                 'above 1e-3; 2 alpha theta ~ 7-8e-3 at theta ~ 3.5-4 K). No \'did not converge\' warning (heat CG). '
                 'error = err_energy / 1e-3 + the number of failed checks, tolerance 1; measured / expected = E_heat / '
                 'E_abs in J/m. Not covered: the effect of the refreshed H_z coefficients on the fields, and the '
-                'flushed Q value itself. Not yet run at 140 / 100 fs.',
+                'flushed Q value itself.',
     specs=_fdtd_specs,
     check=_check_fdtd_energy)
 
