@@ -38,7 +38,8 @@ from .adjoint import (EMEObjective, PeriodicAdjointFields, face_gradient_to_cell
 from .cascade import (PORT_FACES, CascadeBuilder, SMatrix, bloch_modes, cell_cascade, forward_bloch, repeated_link,
                       total_smatrix, unit_cell)
 from .interfaces import interface_defects, interface_smatrix
-from .mode_sets import INPUT_POWER_FLOOR, bent_line, gauss_mean, gauss_positions, mode_set, section_fields
+from .mode_sets import (INPUT_POWER_FLOOR, bent_line, gauss_mean, gauss_positions, is_propagating, mode_set,
+                        section_fields)
 from .renderer import EME_MATERIAL_FIELDS, EMERenderer
 from .sections import slice_stack, stack_sections
 
@@ -943,10 +944,15 @@ class EMEPortsMonitor:
         n_hi = min(physics.n_port_modes, physics.port_modes['hi'].n_modes)
         s = physics.smatrix
         port_matrix = np.block([[s.s11[:n_lo, :n_lo], s.s12[:n_lo, :n_hi]], [s.s21[:n_hi, :n_lo], s.s22[:n_hi, :n_hi]]])
+        # flux per unit amplitude of each port mode (lo then hi) and which carry power: the S-matrix passivity check
+        lo_modes, hi_modes = physics.port_modes['lo'], physics.port_modes['hi']
+        port_powers = np.concatenate((np.real(lo_modes.power[:n_lo]), np.real(hi_modes.power[:n_hi])))
+        port_propagating = np.concatenate((is_propagating(lo_modes)[:n_lo], is_propagating(hi_modes)[:n_hi]))
         self.record_data = {'omega': physics.solved_omega, 'face': face, 'number': number, 'power': power,
                             'unit_power': unit_power, 'reflection': reflection, 'transmission': transmission,
                             'input_modes': input_modes, 'output_modes': output_modes,
-                            'n_report': physics.n_port_modes, 'port_matrix': port_matrix, 'port_counts': (n_lo, n_hi)}
+                            'n_report': physics.n_port_modes, 'port_matrix': port_matrix, 'port_counts': (n_lo, n_hi),
+                            'port_powers': port_powers, 'port_propagating': port_propagating}
 
 
 class EMESectionTableMonitor:
@@ -1075,7 +1081,8 @@ def _not_solved(what):
 
 def ports_result(monitor) -> dict:
     """'table' of an EMEPortsMonitor: reflected (input face) and transmitted (other face) rows per port mode; extras
-    wavelength, input_face, input_mode, transmission, reflection, port S-matrix (real / imag parts) and its mode counts."""
+    wavelength, input_face, input_mode, transmission, reflection, port S-matrix (real / imag parts), its mode counts,
+    the port modes' flux per unit amplitude (s_matrix_power, lo then hi) and which propagate (s_matrix_propagating)."""
     data = monitor.record_data
     if data is None:
         raise _not_solved('eme_ports')
@@ -1098,7 +1105,9 @@ def ports_result(monitor) -> dict:
             'wavelength': float(2.0 * math.pi * C0 / data['omega']), 'input_face': data['face'],
             'input_mode': data['number'], 'input_power': data['power'], **totals,
             's_matrix_real': data['port_matrix'].real.tolist(), 's_matrix_imag': data['port_matrix'].imag.tolist(),
-            's_matrix_modes': {'lo': data['port_counts'][0], 'hi': data['port_counts'][1]}}
+            's_matrix_modes': {'lo': data['port_counts'][0], 'hi': data['port_counts'][1]},
+            's_matrix_power': [float(power) for power in data['port_powers']],
+            's_matrix_propagating': [bool(flag) for flag in data['port_propagating']]}
 
 
 def section_table_result(monitor) -> dict:

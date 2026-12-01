@@ -107,7 +107,8 @@ _PORTS_DESCRIPTION_3D = (
     'power_fraction = |S|^2 p_out / p_in (p = power per unit amplitude). Port mode k = the k-th mode of the first / '
     'last section (input_mode ranking). Extras: wavelength, input_face, input_mode, input_power, transmission and '
     'reflection (summed over every mode of the face), s_matrix_real / s_matrix_imag over the reported modes (lo '
-    'first), s_matrix_modes. Without this feature: mode 1 at 1 W from z_lo. At most one per physics.')
+    'first), s_matrix_modes, s_matrix_power and s_matrix_propagating (the conservation checks). Without this '
+    'feature: mode 1 at 1 W from z_lo. At most one per physics.')
 BEND_DESCRIPTION_3D = (
     'Circular bend in the xz plane: the sections whose centre lies in [start, stop] along z are a bend of radius R '
     "about x = reference, drawn straightened. Each bent section uses the cross_section_modes bend map (model 'exact': "

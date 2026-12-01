@@ -20,6 +20,7 @@ from ..io.results_io import LOG_FILE, SUMMARY_FILE, field_digest, json_safe, res
 from ..model.analytic import (built_parameters, curve_error, feature_curve_samples, line_cell_curve_values,
                               parameters_with, sweep_curve_values, sweep_simulated)
 from ..model.builder import build as build_model
+from ..model.conservation import conservation_messages, conservation_record
 from ..model.expressions import error_message
 from ..model.schema import Issue, get_registry, node_label, solver_backend
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
@@ -576,6 +577,7 @@ def _run_summary(results, outcome, collector, stack_dft):
     # before the dict: their failed digests log warnings, which summary 'warnings' must hold
     sweep_record = None if sweep is None else _sweep_record(sweep, sweep_curve_errors, collector)
     sector_record = None if sectors is None else _sector_record(sectors, collector)
+    conservation = _conservation(results, outcome, collector)   # may turn the status 'failed': before the dict
     summary = {
         'open_sol_version': __version__,
         'status': outcome.status,
@@ -606,6 +608,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'derived_error': dict(study.get('derived_error', {})),
         'curve_error': curve_errors,
         'derived_curves': {} if no_curves else _derived_curve_records(results),
+        'conservation': conservation,
         'fixed_point': study.get('fixed_point'),
         'derived_series': study.get('derived_series'),
         'sweep': sweep_record,
@@ -629,6 +632,34 @@ def _run_summary(results, outcome, collector, stack_dft):
             summary[key] = json_safe(study[key])
     summary['files'] = None   # set by results_io.save_results
     return summary
+
+
+def _conservation(results, outcome, collector):
+    """summary.json 'conservation' (model.conservation) of a run that finished ('completed' | 'partial' | 'timeout';
+    else None): each check above its threshold is a warning line, above its failure threshold an error line that
+    turns a completed / partial run 'failed' (outcome and results). Checks that raise give {status 'error', error}
+    and an error line; the run status is then unchanged."""
+    if outcome.status not in ('completed', 'partial', 'timeout'):
+        return None
+    data = results._data
+    try:
+        record = conservation_record(results.session, results.spec, data.results, data.sweep_results)
+    except Exception as exc:   # text only: a broken check must not cost the report
+        if gpu_memory.is_out_of_memory(exc):
+            raise exc
+        text = _error_text(exc)
+        collector.add_line('error', f'conservation checks failed to run ({text})')
+        return {'status': 'error', 'error': text, 'checks': [], 'skipped': []}
+    warning_texts, failure_texts = conservation_messages(record)
+    for text in warning_texts:
+        collector.add_line('warning', text)
+    for text in failure_texts:
+        collector.add_line('error', text)
+    if failure_texts and outcome.status in ('completed', 'partial'):
+        failed_text = f'{len(failure_texts)} conservation check(s) failed: {failure_texts[0]}'
+        outcome.message = '; '.join(filter(None, (failed_text, outcome.message)))
+        outcome.status = results.status = 'failed'
+    return json_safe(record)
 
 
 def _field_digests(session, keys, records, collector):

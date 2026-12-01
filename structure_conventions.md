@@ -229,6 +229,10 @@ first bring the background physics (those without the study's hook) to a station
   changes between snapshots (time stepping, per-wavelength / per-frequency / per-iteration solves) implements
   `solver_hooks.SolutionStateSolver`, else its intermediate snapshots show only the stored fields; a new renderer
   input changed during a study joins its `solution_state`.
+- Conservation (`model.conservation`, model sub file): every finished run writes summary.json 'conservation'; a
+  check above its failure threshold fails the run. A solver with a cheap balance of its own (power, heat, charge)
+  implements `solver_hooks.ConservationSolver`; a change to an operator, source or loss of a checked solver keeps
+  its identity exact (physics sub files), else every run of it warns.
 - Work counters: a new quasi-static solver adds `work_counters()` (not on the ABC; summary.json `solvers`, model sub
   file "Timing") with cumulative, machine-independent counts (iterations, factorisations) besides any seconds, on its
   role runtime when the solve is a solver role, else on the physics (never both).

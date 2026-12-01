@@ -6,3 +6,4 @@ Start by reading structure_conventions.md it should contain 'conventions and got
 - Name branches after their features: instead of using the session naming convention (`claude/<random-words>`), use a
   name that says what the branch changes, e.g. `examples-menu-dimensions`. This is explicit permission to create and
   push to such a branch in place of the session's assigned one.
+- origin/main was not force-pushed, your clone is shallow (depth 50).
