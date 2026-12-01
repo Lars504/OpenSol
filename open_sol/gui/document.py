@@ -23,7 +23,7 @@ from ..model.schema import (FREE_MESH_KINDS, GLOBAL_DERIVED_OPERATION, INTERFACE
                             SOLVER_ROLES, coupling_role_text,
                             coupling_type_accepts, fill_defaults, known_physics, new_physics_space, output_field_names,
                             scalar_output_names, solver_backend, solver_grid, solver_misfit, state_field_names,
-                            with_default_precision)
+                            with_default_precision, with_gui_run_features)
 from ..model.spec import (RESERVED_ENTITY_NAMES, AnalyticCurveSpec, CouplingSpec, DerivedCurveSpec,
                           DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                           ParameterSpec, PhysicsSpec, SelectionSpec, SolverSpec, StudySpec, SweepSpec)
@@ -378,7 +378,16 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             return False
         if self._built_inputs[0] is not built_spec:   # serialised once per build
             self._built_inputs = (built_spec, results_inputs(built_spec.to_dict()))
-        return self._built_inputs[1] == self._cached(('results_inputs',), lambda: results_inputs(self._spec_dict))
+        built = self._built_inputs[1]
+        # a Compute runs with_gui_run_features of the model (GUI-only features): its results are current too
+        return (built == self._cached(('results_inputs',), lambda: results_inputs(self._spec_dict))
+                or built == self._cached(('run_results_inputs',), self._run_results_inputs))
+
+    def _run_results_inputs(self):
+        """results_inputs of the spec a Compute of this model runs (with_gui_run_features), None when that adds no
+        feature (the model's own results_inputs then)."""
+        run_spec = with_gui_run_features(self.spec, self.registry)
+        return None if run_spec is self.spec else results_inputs(run_spec.to_dict())
 
     def undo(self):
         """Restore the model before the last edit (keeps the current node if it still exists, else its parent)."""

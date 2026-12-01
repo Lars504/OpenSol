@@ -12,13 +12,17 @@ places goes to the 'unplaced' step, never dropped: a new label prefix needs a ru
 Measured values (after a run of the same model): the build's memory ledger stages (BuildSummary gpu_breakdown /
 stage_seconds, owners as model.builder tracks them) go to their step by owner (_ledger_step); the run summary's
 time_check items to the time entry of the same label (a multi-run check: the last run's '<run>: <label>' record) and
-its seconds groups to the step of their counter path ('study' = the rest of the study: the first study step)."""
+its seconds groups to the step of their counter path ('study' = the rest of the study: the first study step). The
+build and output overhead items are measured as groups the same way (place_measured_overheads: ledger stage seconds
+per mesh step and for the rest of the build; the run's wall time outside its builds and study). Memory items are only
+measured per step (the ledger's pool change), not one by one."""
 import math
 import re
 from dataclasses import dataclass, fields, replace
 
 from ..core.constants import TENSOR_MESH
 from ..solvers.roles import BACKENDS, PRECISIONS, SOLVER_ROLES, resolved_precision
+from .builder import CHECK_MESHING_STAGE
 from .definition_helpers import PHYSICS_DRIVE_FEATURES
 from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY,
                      NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY,
@@ -261,6 +265,7 @@ def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=froz
     measured = build_record is not None or study_summary is not None
     if measured:
         notes += builder.place_measured(build_record, study_summary, used)
+        notes += builder.place_measured_overheads(build_record, study_summary, used, _several_runs(spec))
     builder.add_unplaced_step(lanes)
     if builder.bad_times:
         notes.append('Time items with a non-finite estimate (an estimate bug; counted as 0 s here): '
@@ -524,6 +529,69 @@ class _Builder:
                          "run's, measured study seconds per step sum every run.")
         return notes
 
+    def place_measured_overheads(self, build_record, study_summary, used, several_runs) -> list:
+        """Measure the 'build' and 'output' time entries as groups (each item gets its group's measured / estimated
+        ratio, as time_check does for the run items): a mesh step's build items by the ledger's domain stage of that
+        mesh (plus the element meshing for the memory check when only that mesh has build items), the model step's
+        by the rest of the build's stage seconds (less the solver-timed work at build, which the run items price);
+        the output items by the run's wall time outside its builds and study (one run only). Returns notes."""
+        notes = []
+        stage_seconds = {}
+        for owner, seconds in _record_value(build_record, 'stage_seconds') or ():
+            stage_seconds[str(owner)] = stage_seconds.get(str(owner), 0.0) + float(seconds)
+        summary = study_summary if isinstance(study_summary, dict) else {}
+        if stage_seconds:
+            mesh_keys = [f'mesh:{name}' for name in used
+                         if any(entry.source == 'build' for entry in self.steps.get(f'mesh:{name}', {}).get('time', ()))]
+            meshed_for_check = stage_seconds.get(CHECK_MESHING_STAGE)
+            mesh_seconds = {}
+            for key in mesh_keys:
+                name = key.split(':', 1)[1]
+                seconds = stage_seconds.get(f'domain {name}' if len(used) > 1 else 'domain')
+                if seconds is not None and meshed_for_check is not None and len(mesh_keys) == 1:
+                    seconds += meshed_for_check
+                if seconds is not None:
+                    mesh_seconds[key] = seconds
+                    self._measure_group(key, 'build', seconds)
+            if meshed_for_check is not None and len(mesh_keys) > 1:
+                notes.append('The element meshes made for the memory check are timed together: their seconds count '
+                             "in the model step's build items, the meshes' own build items measure their domain "
+                             'stages only.')
+            rest = sum(stage_seconds.values()) - sum(mesh_seconds.values())
+            check = summary.get('time_check') or {}
+            if check.get('seconds_at_build') is not None and not several_runs:
+                rest -= float(check['seconds_at_build'])
+            elif any(entry.source == 'build' for entry in self.steps['model']['time']):
+                notes.append("The model step's measured build items include the solver work done at build "
+                             '(factorisations in finalize), which the solver steps also count: only the summary of a '
+                             'Compute of one run separates it.')
+            self._measure_group('model', 'build', max(rest, 0.0))
+        output_seconds = None if several_runs else _output_seconds(summary)
+        if output_seconds is not None and 'output' in self.steps:
+            self._measure_group('output', 'output', output_seconds)
+            self.steps['output']['measured_stages'].append(
+                MeasuredStage('run time outside the build and the study', None, output_seconds))
+        return notes
+
+    def _measure_group(self, key, source, seconds):
+        """Book measured `seconds` on the `source` time entries of step `key` (a group: each entry is scaled by the
+        group's measured / estimated ratio); nothing when the group has no estimated seconds."""
+        entries = self.steps[key]['time']
+        estimated = sum(entry.seconds for entry in entries if entry.source == source)
+        if not estimated > 0.0:
+            return
+        ratio = float(seconds) / estimated
+        for index, entry in enumerate(entries):
+            if entry.source != source:
+                continue
+            item = entry.item
+            count = item.counts()[1]
+            entries[index] = replace(entry, measured={
+                'label': item.label, 'unit': item.unit, 'count_kind': item.count_kind, 'predicted_count': count,
+                'measured_count': None, 'count_ratio': None, 'predicted_seconds_per_unit': item.seconds_per_unit,
+                'unit_ratio': ratio, 'group': f'{source}: {key}',
+                'measured_seconds_per_unit': (item.seconds_per_unit or 0.0) * ratio})
+
     def _ledger_step(self, owner, used):
         """Step key of a build memory-ledger owner (model.builder: per-mesh owners end in ' <mesh>' with several
         meshes)."""
@@ -631,6 +699,35 @@ class _Builder:
     def _physics_label(self, physics_spec):
         physics_type = self._physics_type(physics_spec)
         return physics_type.label if physics_type is not None else str(physics_spec.type)
+
+
+def _several_runs(spec) -> bool:
+    """True when a study builds and runs more than once (sweep, estimation, refinement levels, parity sectors): its run
+    summary sums the runs, so per-run estimates are not compared with it."""
+    study = spec.study
+    settings = study.settings if isinstance(study.settings, dict) else {}
+    return (study.sweep is not None or study.estimation is not None or study.adaptation is not None
+            or bool(settings.get('parity_sectors')))
+
+
+def _output_seconds(summary):
+    """Wall seconds of a run summary outside its builds and its study (set-up, events, summary, output), None when
+    the summary lacks one of wall_time / build_seconds_total / study_seconds."""
+    values = [summary.get(name) for name in ('wall_time', 'build_seconds_total', 'study_seconds')]
+    if not all(isinstance(value, (int, float)) for value in values):
+        return None
+    wall, build, study = (float(value) for value in values)
+    return max(wall - build - study, 0.0)
+
+
+def _build_stage_seconds(build_record):
+    """Sum of a build record's ledger stage seconds (validation and estimates included), else its build_seconds,
+    None without either."""
+    stages = _record_value(build_record, 'stage_seconds')
+    if stages:
+        return sum(float(seconds) for _owner, seconds in stages)
+    seconds = _record_value(build_record, 'build_seconds')
+    return float(seconds) if isinstance(seconds, (int, float)) else None
 
 
 def _record_value(record, name):
@@ -872,7 +969,12 @@ def _totals(spec, backend, memory, run_time, overheads, study_time, build_record
             totals.append(('Processor memory at the peak', format_bytes(memory.gpu_peak + memory.host)
                            + ' (device arrays live in processor memory on the cpu backend)', None))
         else:
-            totals.append(('Graphics card memory at the peak', format_bytes(memory.device_peak), None))
+            build_peak = _record_value(build_record, 'gpu_peak_bytes')
+            # after a run: the pool's high-water mark (build or run, whichever is larger) + the factors outside it
+            device_peak = (None if not isinstance(run_memory, (int, float))
+                           else max(int(run_memory), int(build_peak or 0)) + int(external or 0))
+            totals.append(('Graphics card memory at the peak', format_bytes(memory.device_peak),
+                           measured_bytes(device_peak)))
             totals.append(('  kept from the build', format_bytes(memory.gpu_steady),
                            measured_bytes(_record_value(build_record, 'session_gpu_bytes'))))
             totals.append(('  build high-water mark', format_bytes(memory.gpu_build_peak),
@@ -891,17 +993,19 @@ def _totals(spec, backend, memory, run_time, overheads, study_time, build_record
             text += f' ({format_seconds(estimate.seconds_low)} - {format_seconds(estimate.seconds_high)})'
         return text + estimate.outdated_text()
     check = summary.get('time_check') or {}
-    several_runs = spec.study.sweep is not None or spec.study.estimation is not None or spec.study.adaptation is not None
+    several_runs = _several_runs(spec)
     if run_time is not None:
         totals.append(('Run time of one study run', span(run_time),
                        None if several_runs else measured_seconds(check.get('study_seconds', summary.get('study_seconds')))))
     if study_time is not None:   # every sweep value / sector / estimation run (equals one run otherwise)
         totals.append(('Run time of the whole study', span(study_time), measured_seconds(summary.get('study_seconds'))))
-    for source, label in (('build', 'Build overhead (generic guesses)'), ('output', 'Output overhead')):
+    # one build / one run's output, like the estimates (several runs: the last build; output only for one run)
+    for source, label, measured in (('build', 'Build of one run (generic guesses)', _build_stage_seconds(build_record)),
+                                    ('output', 'Output overhead',
+                                     None if several_runs else _output_seconds(summary))):
         estimate = (overheads or {}).get(source)
-        if estimate is not None:
-            totals.append((label, span(estimate), None))
-    build_seconds = summary.get('build_seconds_total', _record_value(build_record, 'build_seconds'))
-    if build_seconds is not None:
-        totals.append(('Build time (all stages)', '—', measured_seconds(build_seconds)))
+        if estimate is not None or measured is not None:
+            totals.append((label, span(estimate) if estimate is not None else '—', measured_seconds(measured)))
+    if several_runs and summary.get('build_seconds_total') is not None:
+        totals.append(('Build time of every build of the study', '—', measured_seconds(summary['build_seconds_total'])))
     return tuple(totals)

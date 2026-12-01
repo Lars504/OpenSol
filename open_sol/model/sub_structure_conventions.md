@@ -500,7 +500,9 @@ templates, describe. Current state, no changelog.
   recipes' `work.counter(...)` paths and the builder's `ledger.track` owner names are its interface. A new label
   prefix needs a rule in `_Builder._memory_step` / `_time_step`, a new or renamed owner one in `_ledger_step`, a new
   study type its steps in `_study_steps` (else a generic step with a note): unmatched items land in the red
-  'Unplaced estimate items' step, never dropped.
+  'Unplaced estimate items' step, never dropped. Its measured build / output groups also read the 'domain' owner,
+  `builder.CHECK_MESHING_STAGE` and the run summary's wall_time / build_seconds_total / study_seconds: renaming one
+  edits `place_measured_overheads` too.
 
 ## Registry, templates, describe
 - A loop over `spec.physics` that skips unregistered types (validate reports them) takes

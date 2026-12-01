@@ -42,6 +42,7 @@ _OBJECT_ENTITY_KIND = {'domain': 'domain', 'boundary': 'domain', 'point': 'point
 # or memory the code could free)
 ESTIMATE_SMALL_ITEMS = 0.25         # measured may exceed the estimate by this: the small arrays it leaves out
 ESTIMATE_FLOOR_BYTES = 1 << 20      # differences below this are not judged (pool block rounding)
+CHECK_MESHING_STAGE = 'element meshes for the memory check'   # ledger time of the meshes built before the build
 
 
 class ModelError(Exception):
@@ -590,7 +591,7 @@ def _build(spec, registry, log, live_parameters):
     ledger = gpu_memory.MemoryLedger(backend=solver_backend(spec))   # cpu: traced numpy bytes (tracemalloc)
     ledger.add_time('validation + mesh / memory estimates', validated - start - meshing_seconds)
     if meshing_seconds:
-        ledger.add_time('element meshes for the memory check', meshing_seconds)
+        ledger.add_time(CHECK_MESHING_STAGE, meshing_seconds)
     ledger.add_time('parameters, geometry + memory record', time.perf_counter() - validated)
     try:
         session = _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_parameters, plain_roles)

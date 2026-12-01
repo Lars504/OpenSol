@@ -556,7 +556,8 @@ def _overview_html(flow, measured_note='') -> str:
                  '(meshing.estimate_memory); time items are one study run priced on this computer\'s profile '
                  '(model.time_estimate, python -m open_sol profile). The whole-study time also counts every sweep '
                  'value, sector and estimation run. Measured: the build\'s memory ledger (pool change and wall time '
-                 'per build stage) and the run summary\'s time check. Click a box for its items.</p>')
+                 'per build stage), the run summary\'s time check and its wall time outside the build and the study. '
+                 'Memory is measured per step, not per item. Click a box for its items.</p>')
     return ''.join(parts)
 
 
@@ -602,7 +603,7 @@ def _memory_html(flow, step) -> str:
         if entry.phase:
             group += f' (phase: {entry.phase})'
         rows.append(f'<tr><td>{html.escape(entry.label)}</td><td class="number">{format_bytes(entry.bytes)}</td>'
-                    + (_measured_cell('—') if flow.measured else '')
+                    + (_measured_cell('') if flow.measured else '')   # measured per step only: the row below
                     + f'<td><span class="small">{html.escape(group)}</span></td></tr>')
     if flow.measured:   # the ledger measures each build stage's pool change: comparable with the kept items only
         measured = step.measured_bytes
@@ -664,7 +665,9 @@ def _time_html(flow, step) -> str:
     note = ('<p class="note">time = count x time per unit; each unit costs the listed operations, priced on this '
             'computer\'s profile.'
             + (' Measured: the counted units of the run and its time, which is timed per solver timer (or the rest of '
-               'the study), so each item gets its group\'s measured / estimated ratio.' if flow.measured else '')
+               'the study), so each item gets its group\'s measured / estimated ratio. Build items are timed by the '
+               'build stages (a mesh\'s by its own stage), output items by the run\'s wall time outside the build and '
+               'the study.' if flow.measured else '')
             + '</p>')
     return (f'<h4>Run-time items ({format_seconds(step.time_seconds)})</h4>' + note
             + '<table class="items" width="100%" cellspacing="0">' + header + ''.join(rows) + '</table>')
@@ -681,7 +684,7 @@ def _measured_time_text(entry) -> str:
         ratio = record.get('count_ratio')
         parts.append(html.escape(_units(count, entry.item.unit))
                      + (f' <span class="small">(x{ratio:.2g})</span>' if ratio is not None else ''))
-    else:
+    elif entry.item.counter:   # build / output items and run items without a counter are timed as a group only
         parts.append('<span class="small">count not recorded</span>')
     seconds = entry.measured_seconds
     if seconds is not None:
