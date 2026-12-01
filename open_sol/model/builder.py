@@ -1255,15 +1255,10 @@ def estimate_verdict(measured_bytes, estimated_bytes, unseen_bytes=0) -> str:
 
 def _verdict_text(label, measured_bytes, estimated_bytes, deviation, verdict):
     """One mismatch phrase of an estimate check ('' for no verdict)."""
+    if not verdict:
+        return ''
     measured, estimated = gpu_memory.format_bytes(measured_bytes), gpu_memory.format_bytes(estimated_bytes)
-    if verdict == 'over':
-        return (f'{label}: {estimated} estimated but {measured} held ({deviation:+.0%}): an item booked that the run '
-                'did not hold (not there, not held at the same time, or smaller)')
-    if verdict == 'unaccounted':
-        return (f'{label}: {measured} held vs {estimated} estimated ({deviation:+.0%}): beyond the '
-                f'{ESTIMATE_SMALL_ITEMS:.0%} small-item margin, an array no item lists (a missing item, or memory '
-                'the code could free)')
-    return ''
+    return f'{label} {estimated} estimated, {measured} held ({deviation:+.0%})'
 
 
 def _estimate_check_message(record):
@@ -1284,8 +1279,7 @@ def _estimate_check_message(record):
     if not mismatches:
         return ''
     memory = 'Host (cpu backend, traced numpy)' if record.get('kind') == 'cpu' else 'GPU'
-    return (f"{memory} memory estimate: {'; '.join(mismatches)}. The memory_estimate of a physics or feature type "
-            "misreads its solver (summary.json build.gpu_breakdown and build.gpu_estimate list both sides)")
+    return f"{memory} memory of the build: {'; '.join(mismatches)}"
 
 
 def run_memory_record(build_memory, measured_bytes, unseen_bytes=0):
@@ -1303,10 +1297,8 @@ def run_memory_record(build_memory, measured_bytes, unseen_bytes=0):
               'unseen_bytes': int(unseen_bytes), 'deviation': deviation, 'verdict': verdict}
     if not verdict:
         return record, ''
-    return record, ('GPU memory of the run (pool high-water mark since the build vs kept + run items): '
-                    + _verdict_text('run', measured_bytes, estimated_bytes, deviation, verdict)
-                    + '. The memory_estimate of a physics or feature type (its run_items / transient_items: memory '
-                    'allocated after the build, and the phases in which it lives) misreads its solver')
+    return record, 'GPU memory of the run: ' + _verdict_text('peak', measured_bytes, estimated_bytes, deviation,
+                                                             verdict)
 
 
 def external_memory_record(build_memory, measured_bytes):
@@ -1326,11 +1318,8 @@ def external_memory_record(build_memory, measured_bytes):
               'verdict': verdict}
     if not verdict:
         return record, ''
-    return record, ('GPU memory outside the pool (cuDSS factors): '
-                    + _verdict_text('external', measured_bytes, estimated_bytes, deviation, verdict)
-                    + '. A physics estimator books the wrong factors (external_items through '
-                    'direct_estimates.factor_device_bytes), or the fill rule misreads the ordering (summary.json '
-                    'solvers counters cudss_lu_entries / cudss_permanent_bytes)')
+    return record, 'GPU memory of the cuDSS factors: ' + _verdict_text('peak', measured_bytes, estimated_bytes,
+                                                                       deviation, verdict)
 
 
 def _optional_bytes(value):

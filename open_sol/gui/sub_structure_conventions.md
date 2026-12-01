@@ -49,6 +49,10 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Canvas display grid (`canvas._display_grid`): non-uniform cells (graded, native snapshots) keep `_NativeCells`, edges
   from `viz.common.edges_from_centers` (never midpoints of centres: wrong on graded cells) and the `containing_cells`
   rule of line_profile for image, detail, hover and drawn profiles.
+- Model descriptions are Markdown (`forms.MarkdownTextEdit`: QTextBrowser view / CommitTextEdit editor), always rendered
+  through `forms.set_markdown` (never a bare `setMarkdown`: Qt's GitHub dialect strikes single '~' through, and
+  descriptions write '~0.3 %' for "about"); a plain-text reader of one (tooltips) flattens it through
+  `forms.markdown_plain_text`, never shows the raw markers.
 - Examples menu (`gui/examples.py`, `MainWindow._populate_examples_menu`): menu path and title convention are written
   up in examples/README.md "Naming": change both together. The catalog reads raw JSON only, never load_model /
   validate (why: `ExampleCatalog.scan`). Menus are rebuilt on every aboutToShow and old submenus deleteLater'd

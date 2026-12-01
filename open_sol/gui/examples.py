@@ -60,9 +60,16 @@ class ExampleModel:
     space: str
     description: str = ''     # the file's description (stripped)
 
-    def tooltip(self, width=80):
-        """Description wrapped at `width` characters (paragraphs kept), then the relative path."""
-        lines = [textwrap.fill(line, width) if line.strip() else '' for line in self.description.splitlines()]
+    def tooltip(self, plain_text=str, width=80, max_lines=2):
+        """The description (through `plain_text`, e.g. Markdown -> plain) as at most max_lines lines of `width`
+        characters, cut with ' …', then the relative path."""
+        lines = textwrap.wrap(' '.join(plain_text(self.description).split()), width)
+        if len(lines) > max_lines:
+            last = lines[max_lines - 1]
+            if len(last) + 2 > width:
+                cut = last.rfind(' ', 0, width - 1)
+                last = last[:cut if cut > 0 else width - 2]
+            lines = lines[:max_lines - 1] + [last + ' …']
         return '\n\n'.join(part for part in ('\n'.join(lines), self.relative_path) if part)
 
 

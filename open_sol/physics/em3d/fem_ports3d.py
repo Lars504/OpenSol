@@ -434,10 +434,10 @@ class WavePort3D(DrivenBoundaryTerm3D):
             squared = np.array([candidate.beta ** 2 for candidate in candidates])
             split = np.abs(np.delete(squared, column) - squared[column]) / max(abs(squared[column]), 1e-300)
             if (others.size and others.max() > DEGENERATE_OVERLAP) or (split.size and split.min() < DEGENERATE_SPLIT):
-                self._warn(f"wave port '{self.label}' at {frequency:.6g} Hz: mode {index + 1} has a near-degenerate "
-                           f'partner (overlaps {magnitude[index, column]:.3g} / {others.max(initial=0.0):.3g}, beta^2 '
-                           f'split {split.min(initial=math.inf):.3g}): the pair may mix; make the cross-section '
-                           'asymmetric or include both modes')
+                self._warn(f"wave port '{self.label}' at {frequency:.6g} Hz: mode {index + 1} may mix with another "
+                           f'mode (overlap {others.max(initial=0.0):.2g}, beta^2 split '
+                           f'{split.min(initial=math.inf):.2g}); make the cross-section asymmetric or include both '
+                           'modes')
             if self.line is None and magnitude[index, column] > 0.0:
                 phase = np.conj(overlap[index, column]) / magnitude[index, column]
                 candidates[column] = _rephased(candidates[column], phase)

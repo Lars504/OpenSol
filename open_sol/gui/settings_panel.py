@@ -19,8 +19,8 @@ from ..model.schema import (ADAPTATION_METHODS, INTERFACE_SIDES, FREE_MESH_KINDS
                             with_node_precision)
 from ..model.definition_helpers import DISCRETIZATION_SETTING
 from ..model.spec import AdaptationSpec, SweepSpec
-from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdit, CommitTextEdit, ExpressionEdit,
-                    FormContext, IntSpinBox, NameEdit, NumberEdit, ParamForm, SelectionPicker, StoredCutsEdit,
+from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdit, ExpressionEdit,
+                    FormContext, IntSpinBox, MarkdownTextEdit, NameEdit, NumberEdit, ParamForm, SelectionPicker, StoredCutsEdit,
                     ValueComboBox, display_number, error_label, growing_form, hint_label, param_row_label,
                     parse_number_or_text, rich_tooltip, selection_entries, tip_label, value_text, wrapped_label)
 from .canvas import DRAGGABLE_KINDS
@@ -736,8 +736,9 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         title_edit = CommitLineEdit(str(spec.title))
         title_edit.value_committed.connect(self._set_title)
         form.addRow(tip_label('Title', 'Free-text name of the model. It does not affect the simulation.'), title_edit)
-        description_edit = CommitTextEdit(spec.description or '', 'What the model shows and how to read its results')
-        description_edit.setToolTip('Free text saved with the model. It does not affect the simulation.')
+        description_edit = MarkdownTextEdit(spec.description or '', 'What the model shows and how to read its results')
+        description_edit.setToolTip('Free text saved with the model, shown formatted as Markdown (headings, **bold**, '
+                                    'lists, tables). Double-click to edit. It does not affect the simulation.')
         description_edit.value_committed.connect(self._set_description)
         form.addRow('Description', description_edit)
         counts = ((len(spec.parameters), 'parameter'), (len(spec.geometry), 'geometry object'),

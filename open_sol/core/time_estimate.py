@@ -744,18 +744,14 @@ def time_check_warnings(record) -> list:
         measured, predicted = item['measured_count'], item['predicted_count']
         if (item['count_kind'] == 'exact' and measured is not None
                 and abs(measured - predicted) > max(EXACT_COUNT_TOLERANCE * predicted, 1.0)):
-            messages.append(f"run time check: {item['label']} ran {measured:.6g} {item['unit']}s, the model fixes "
-                            f"{predicted:.6g}: the run or the time recipe does other work than expected")
+            messages.append(f"run time: {item['label']} ran {measured:.6g} {item['unit']}s, estimated "
+                            f"{predicted:.6g}")
     low, high = UNIT_RATIO_BAND
     for group in record['groups']:
         ratio, measured = group['unit_ratio'], group['measured_seconds'] or 0.0
         if ratio is None or measured < MIN_CHECK_SECONDS or low <= ratio <= high:
             continue
-        what = ('the rest of the study (no own timer)' if group['group'] == 'study'
-                else ', '.join(group['items']))
-        hint = ('faster than estimated: check that the work was done (zero right-hand side, an early stop, a skipped '
-                'solve)' if ratio < low else 'slower than estimated: unfused path, extra syncs, host transfers, the '
-                'other backend, or work without a recipe')
-        messages.append(f'run time check: {what} took {ratio:.2g}x the estimated time '
-                        f"({format_seconds(measured)} vs {format_seconds(group['estimated_seconds'])}); {hint}")
+        what = 'the rest of the study' if group['group'] == 'study' else ', '.join(group['items'])
+        messages.append(f"run time: {what} took {format_seconds(measured)}, estimated "
+                        f"{format_seconds(group['estimated_seconds'])} ({ratio:.2g}x)")
     return messages

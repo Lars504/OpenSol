@@ -62,7 +62,8 @@ spectral range), runs the sweep with `api.run`, prints the dip shift and ring te
 overlays (`Results.sweep_figure`) and the T / |E_z| maps of the hottest wavelength.
 
 The GUI's Examples menu lists every model file (`*.json`) in a subfolder of this folder, grouped by its physics types
-and titled by the model's `title` (its `description` is the tooltip and shows on the model node). Files are not
+and titled by the model's `title`. Its `description` is Markdown: the model node shows it formatted, the tooltip its
+first two lines as plain text (so open with a one-sentence summary). Files are not
 validated for the menu, so an example this machine cannot run (e.g. a cuDSS solver without a GPU) is still listed and
 its problems show when it is opened. It opens an untitled copy, so saving never overwrites the example. Files that are
 not readable JSON are named in the Messages tab; selftest `examples_validate` fails on any example that does not
