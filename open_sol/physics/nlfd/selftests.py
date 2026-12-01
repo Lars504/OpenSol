@@ -1221,7 +1221,7 @@ NLFD_GPU_SELFTESTS = (
 # modes (selftest_helpers.analytic_slab_index), the along-x lattice correction K = (2 / h) asin(beta h / 2) on dbeta =
 # K_2w - 2 K_w (the 15 nm mesh shifts the QPM period by ~3 %), first-order QPM (2 / pi), the overlap integral over the
 # core, P_2w = C_cmt d33^2 P_w^2 L^2 sinc^2((dbeta - 2 pi / Lambda) L / 2).
-PPLN_LABEL = 'PPLN slab waveguide SHG (QPM tuning curve)'
+PPLN_LABEL = 'Periodically poled lithium niobate waveguide: second harmonic tuning curve'
 PPLN_DESCRIPTION = ('Nonlinear FDFD (undepleted): a 1550 nm mode pumps a periodically poled z-cut lithium niobate '
                     'slab in silica; sweep of the poling period over the QPM peak, forward second-harmonic mode power '
                     'vs the coupled-mode sinc^2 curve.')
@@ -1342,7 +1342,7 @@ def ppln_slab_shg_spec():
 # E_y cos 2 theta), whose two parts radiate with opposite y-mirror parity, so the SH power repeats every 90 deg (the 4-fold
 # axis of the crystal) and the far-field pattern changes with the angle. GaAs as a lossless Lorentz pole at 400 nm
 # fitted to n = 3.374 (1550 nm) and 3.68 (775 nm; the real material absorbs there, k ~ 0.09, not modelled).
-GAAS_DISK_LABEL = 'GaAs disk SHG (mixed polarisation)'
+GAAS_DISK_LABEL = 'GaAs disk second harmonic (mixed polarisation)'
 GAAS_DISK_DESCRIPTION = ('Nonlinear FDFD (undepleted): an H_z plane wave at 1550 nm on a GaAs disk generates an E_z '
                          'second harmonic through d14; sweep of the crystal angle (90 degree period), SH far field.')
 _GAAS_EPS_INF, _GAAS_DELTA_EPS, _GAAS_RESONANCE = 3.4586, 7.3976, 0.4e-6
@@ -1395,7 +1395,7 @@ def gaas_disk_shg_spec():
 # nk_fit over 440-1450 nm (3 Lorentz poles): the TH at 450-480 nm is absorbed within ~1 um and strongly phase
 # mismatched, so the forward TH comes from the last absorption length of the section and the backward TH from its
 # first; the sweep of the pump wavelength (1.36-1.44 um, inside the fit range) shows both.
-SI_THG_LABEL = 'Silicon slab waveguide THG (absorbing silicon)'
+SI_THG_LABEL = 'Silicon slab waveguide third harmonic (absorbing silicon)'
 SI_THG_DESCRIPTION = ('Nonlinear FDFD (undepleted chi3): a guided pump mode in a silicon slab waveguide generates the '
                       'third harmonic in dispersive, absorbing silicon; sweep of the pump wavelength, forward and '
                       'backward third-harmonic power.')
@@ -1469,7 +1469,7 @@ def silicon_thg_waveguide_spec():
 # second harmonic sh, general d23 = d34) with the pump amplitude E0 = gamma_L / G_coef swept over Gamma L = 0.2-2,
 # pump_depleted Newton-Krylov; the probed SH amplitude against the lattice coupled-mode E0 kappa_ratio tanh(Gamma L)
 # and the transmitted pump against E0 / cosh(Gamma L) (the line source launches exactly E0 into the uniform medium).
-SHG_SATURATION_LABEL = 'Pump-depleted SHG saturation (tanh^2)'
+SHG_SATURATION_LABEL = 'Second harmonic saturating as the pump depletes'
 SHG_SATURATION_DESCRIPTION = ('Nonlinear FDFD (pump depleted, Newton-Krylov): phase-matched second-harmonic '
                               'generation in a periodic strip with the pump amplitude swept into saturation; SH and '
                               'depleted pump amplitudes against the coupled-mode tanh and sech curves.')
@@ -1516,7 +1516,7 @@ def shg_saturation_tanh_spec():
 # power. In 2D the intensity is ~P / 0.3 um: 4 MW/m is ~13 GW/cm^2 (a 0.5 W pump in a 3D wire would be ~0.5 GW/cm^2),
 # so at the top of the sweep the free carriers absorb ~30 % and shift the phase by ~1 rad, and the idler conversion
 # saturates below the low-power (gamma P L)^2 law.
-SI_FWM_LABEL = 'Silicon waveguide FWM with TPA and free carriers'
+SI_FWM_LABEL = 'Silicon waveguide four-wave mixing with two-photon absorption'
 SI_FWM_DESCRIPTION = ('Nonlinear FDFD (pump depleted, Newton-Krylov): degenerate four-wave mixing in a silicon slab '
                       'waveguide with two-photon and free-carrier absorption; sweep of the pump power, idler '
                       'conversion and the nonlinear losses.')

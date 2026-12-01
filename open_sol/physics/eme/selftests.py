@@ -815,7 +815,7 @@ def linear_taper_eme_spec():
 
 
 # ---- template: 1 x 2 MMI splitter ----
-MMI_LABEL = '1 x 2 MMI splitter (EME)'
+MMI_LABEL = '1 x 2 multimode interference splitter (EME)'
 MMI_DESCRIPTION = (
     'EME, stationary, ez at 1.55 um: a centre-fed 1 x 2 multimode interference splitter (eps 4 in silica, 25 nm mesh, '
     'cpml on y, pec x faces): a 1 um input guide, a 3 um wide MMI section of length L_mmi (parameter, 7.3 um = '

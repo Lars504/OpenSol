@@ -621,7 +621,7 @@ def _check_ordering(_results):
 
 # ---- template ----
 PEC_BOX_EIGENMODES_KEY = 'pec_box_eigenmodes_3d'
-PEC_BOX_EIGENMODES_LABEL = 'PEC box cavity with a silicon cube: eigenmodes (3D)'
+PEC_BOX_EIGENMODES_LABEL = 'Metal box cavity with a silicon cube: eigenmodes (3D)'
 PEC_BOX_EIGENMODES_DESCRIPTION = ('em_fdfd_3d: a 1.0 x 0.8 x 0.6 um vacuum box with pec walls on all six faces and a '
                                   '0.3 um eps 12 cube at its centre; the eigenfrequency study finds the 4 resonances '
                                   'nearest 1.4 um (resonance table: wavelength, Q = inf for this lossless closed '

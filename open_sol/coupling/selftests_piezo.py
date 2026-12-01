@@ -752,7 +752,7 @@ PIEZO_CASES = (
 # yz_ln_saw_idt: YZ lithium niobate substrate (0 < y < 60 um) under vacuum, 1 um cells, a 5-pair IDT (period 20 um,
 # fingers 5 um wide, one cell thick, in the vacuum on the surface) as two driven terminals at +-1 V (gaussian at v_R /
 # period, bandwidth 0.2), vy probes on the surface 100 and 200 um from the IDT centre.
-YZ_LN_SAW_IDT_LABEL = 'SAW from an IDT on YZ lithium niobate'
+YZ_LN_SAW_IDT_LABEL = 'Surface acoustic wave from comb electrodes on lithium niobate'
 _IDT_PERIOD = 20e-6
 _IDT_PAIRS = 5
 _IDT_CENTRE_X = 100e-6

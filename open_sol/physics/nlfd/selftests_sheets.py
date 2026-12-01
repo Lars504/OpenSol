@@ -668,7 +668,7 @@ SHEET_GPU_SELFTESTS = (
 # staircase sites are exact), surface_chi2 on the ridge with the normal field inside the metal; the H_z SH = 2 p
 # radiates from the corners and the y-normal faces (E_n = E_y there); sweep of the ridge width, generated SH power and
 # the SH far field. Coefficients illustrative.
-GOLD_RIDGE_LABEL = 'Gold ridge surface SHG'
+GOLD_RIDGE_LABEL = 'Gold ridge: second harmonic from the surface'
 GOLD_RIDGE_DESCRIPTION = ('Nonlinear FDFD (undepleted, surface chi2): an in-plane polarised 1550 nm plane wave on a '
                           'gold ridge generates second harmonic at the metal surface; sweep of the ridge width, SH '
                           'power and far field.')
@@ -723,7 +723,7 @@ def gold_ridge_surface_shg_spec():
 # (half the period, 150 nm high) on top, graphene across the period just above the teeth (conducting_sheet Kubo E_F
 # 0.4 eV for the linear response + sheet_nonlinearity sigma3 THG), an E_z line-source pump from the air side, uniform
 # 10 nm mesh; sweep of the pump wavelength across the guided-mode resonance of the slab, TH flux up / down.
-GRAPHENE_LABEL = 'Graphene on a nitride grating: THG'
+GRAPHENE_LABEL = 'Graphene on a nitride grating: third harmonic'
 GRAPHENE_DESCRIPTION = ('Nonlinear FDFD (undepleted, sigma3 sheet): third harmonic of graphene on a silicon nitride '
                         'grating; pump wavelength sweep across the guided-mode resonance, TH power up and down.')
 _GRAPHENE_PERIOD = 0.9e-6

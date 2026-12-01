@@ -303,7 +303,7 @@ def _check_extension_gradient(results_by_name):
 # centres). Air x < 2.3 um with the pump line source at 0.51 um, a 0.8 um design layer x 1.5..2.3 um (air to silicon
 # nitride), a 0.3 um z-cut LN film x 2.3..2.6 um (d33 25 pm/V, E_z along c), silica x > 2.6 um, the SH objective line at
 # x = 4.01 um. Non-dispersive (the film is far thinner than a coherence length); coefficients illustrative.
-SHG_METASURFACE_LABEL = 'Inverse-designed SHG metasurface'
+SHG_METASURFACE_LABEL = 'Inverse-designed second-harmonic metasurface'
 SHG_METASURFACE_DESCRIPTION = (
     'em_fdfd_nonlinear (E_z channels p at 1.55 um and sh = 2 p, undepleted cascade), optimization study: a y-periodic '
     '0.5 um cell with a 0.3 um z-cut lithium niobate film (d33 25 pm/V, eps 4.58) on silica, pumped at normal '
