@@ -2015,7 +2015,8 @@ def _solvers_section(registry, physics_types):
             'Opt-in: line_block fills the linear role of em_fdfd_ez / em_fdfd_hz only (shifted role: heat thermal '
             'noise, em_fdfd_bor, em_modes); as the linear solver of any other physics it is a misfit.',
             "sparse_direct back_end auto: a role's auto_back_end_by_grid (pressure_acoustics on triangles / "
-            'tetrahedra, membrane on triangles: cudss_mixed) applies on the gpu backend when nvmath-python is '
+            'tetrahedra, membrane and solid_mechanics on triangles: cudss_mixed) applies on the gpu backend when '
+            'nvmath-python is '
             'installed, for Automatic and for nodes leaving back_end auto; else auto is host SuperLU (scipy_splu).',
             'sparse_direct back_end / arpack_shift_invert factorization '
             f"{', '.join(host_direct.HOST_DIRECT_BACK_ENDS)}: the optional multicore host solvers MUMPS "

@@ -11,10 +11,10 @@ import numpy as np
 
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import (cell_centre, cpu_defaults, float_list, horizontal_line, max_relative_error,
+from ...model.selftest_helpers import (cell_centre, float_list, horizontal_line, max_relative_error,
                                        norm_relative_error, relative_error, scaled_worst_result)
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, StudySpec)
+                           RefinementSpec, SolverDefaultsSpec, StudySpec)
 from ..em.selftests_focused_beam import BEAM_LINE, focused_beam_feature
 from .selftests import SOLID_TYPE_NAME, _elastic, _rectangle
 from .selftests_brillouin_drive import _dho_area
@@ -145,8 +145,8 @@ _REDUCED_TOLERANCE = 1e-6   # psd adaptive vs direct, of max psd (ROM residual 1
 
 
 def _planar_spec(title, layout, polarization, brillouin, frequencies, *, half=False, mesh_mirror=False, focus_dy=0.0,
-                 material=None, extra_materials=(), extra_geometry=(), mixed=True, study_settings=None):
-    """A planar model of `layout`: em_fdfd_<polarization> with the focused beam (focus moved by
+                 material=None, extra_materials=(), extra_geometry=(), mixed=True, study_settings=None, backend='cpu'):
+    """A planar model of `layout` on `backend`: em_fdfd_<polarization> with the focused beam (focus moved by
     focus_dy), the solid with fixed walls (half: x < half the window, the mirror plane on x_hi) and the
     brillouin_scattering feature on the drive rectangle."""
     size_x = (layout.cells[0] // 2 if half else layout.cells[0]) * layout.cell
@@ -176,7 +176,7 @@ def _planar_spec(title, layout, polarization, brillouin, frequencies, *, half=Fa
                 MeshSpec(name=_SOLID_MESH, kind=TRIANGLE_MESH, mode='nonuniform', dx=layout.coarse,
                          max_ratio=_MAX_RATIO, refinements=[RefinementSpec('drive', layout.fine)],
                          mirror_x=mesh_mirror)],
-        solver_defaults=cpu_defaults(),
+        solver_defaults=SolverDefaultsSpec(backend=backend),
         study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(frequencies),
                                                                  **(study_settings or {})}))
 
@@ -184,7 +184,8 @@ def _planar_spec(title, layout, polarization, brillouin, frequencies, *, half=Fa
 # ---- brillouin_water_2d_hz: against the homogeneous (unbounded-medium) reference ----
 def _water_2d_hz_specs():
     return {'hz': _planar_spec('Self-test: Brillouin spectrum of water, em_fdfd_hz focused beam', _WATER_2D_HZ, 'hz',
-                               {'reference': 'homogeneous', 'fit_peak': True}, _WATER_2D_HZ_FREQUENCIES)}
+                               {'reference': 'homogeneous', 'fit_peak': True}, _WATER_2D_HZ_FREQUENCIES,
+                               backend='gpu')}
 
 
 def _homogeneous_errors(result, errors, label):
@@ -329,10 +330,10 @@ _BOR_CROSS_FREQUENCIES = (6.8e9, 7.4e9, 8.0e9)
 _BOR_CROSS_TOLERANCE = {'identity': 1e-9, 'torsion': 1e-12, 'flag': 1.0}
 
 
-def _bor_spec(title, layout, solids, frequencies, brillouin):
-    """An (r, z) model of `layout`: em_fdfd_bor (m = 1) with the focused beam on the axis, one axisymmetric mixed P2
-    solid per (name, azimuthal_order, detection) of `solids` on the shared triangle mesh, each with its
-    brillouin_scattering feature (params `brillouin`) on the drive rectangle and fixed walls on x_hi, y_lo, y_hi."""
+def _bor_spec(title, layout, solids, frequencies, brillouin, backend='cpu'):
+    """An (r, z) model of `layout` on `backend`: em_fdfd_bor (m = 1) with the focused beam on the axis, one
+    axisymmetric mixed P2 solid per (name, azimuthal_order, detection) of `solids` on the shared triangle mesh, each with
+    its brillouin_scattering feature (params `brillouin`) on the drive rectangle and fixed walls on x_hi, y_lo, y_hi."""
     size_r, size_z = layout.cells[0] * layout.cell, layout.cells[1] * layout.cell
     line_z = cell_centre(_line_row(layout.line_z, layout.cell), layout.cell)
     radius, z0, z1 = layout.drive
@@ -354,7 +355,7 @@ def _bor_spec(title, layout, solids, frequencies, brillouin):
         meshes=[MeshSpec(name=_OPTICS_MESH, kind=TENSOR_MESH, mode='uniform', dx=layout.cell),
                 MeshSpec(name=_SOLID_MESH, kind=TRIANGLE_MESH, mode='nonuniform', dx=layout.coarse,
                          max_ratio=_MAX_RATIO, refinements=[RefinementSpec('drive', layout.fine)])],
-        solver_defaults=cpu_defaults(),
+        solver_defaults=SolverDefaultsSpec(backend=backend),
         study=StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': list(frequencies)}))
 
 
@@ -366,7 +367,7 @@ _CROSS = 'solid_m2_cross'
 def _bor_water_specs():
     return {'bor': _bor_spec('Self-test: Brillouin spectrum of water, em_fdfd_bor focused beam NA 0.6, m = 0 + 2',
                              _BOR_WATER, ((_ORDER_0, 0, 'co_polarized'), (_ORDER_2, 2, 'co_polarized')),
-                             _BOR_WATER_FREQUENCIES, {'reference': 'local', 'fit_peak': True})}
+                             _BOR_WATER_FREQUENCIES, {'reference': 'local', 'fit_peak': True}, backend='gpu')}
 
 
 def _check_bor_water(results_by_name):
@@ -442,7 +443,8 @@ BRILLOUIN_SPECTRUM_CASES = (
         label='Solid mechanics: Brillouin spectrum of water, em_fdfd_hz focused beam vs the homogeneous reference',
         description=(f'em_fdfd_hz and a water_532nm solid, {_PLANAR_LAYOUT_TEXT}: a 3.4 x 3.2 um window of 12.5 nm '
                      'cells (31.9 per lambda0 / n), waist 0.4 um, a 0.8 x 1.2 um drive rectangle with 30 nm elements '
-                     '(80 nm elsewhere), reference homogeneous, 7 frequencies 5.9 - 8.9 GHz, cpu. The homogeneous '
+                     '(80 nm elsewhere), reference homogeneous, 7 frequencies 5.9 - 8.9 GHz, gpu (Automatic: cuDSS, '
+                     'the solid cudss_mixed). The homogeneous '
                      'reference is the plane-wave sum of the same drive in an unbounded medium (its FFT images below '
                      '1e-3 of the readout by the automatic zero padding), so it holds the finite drive length and the '
                      'beam q content; the em_fdfd_ez comparison is examples/mechanics/brillouin_water_2d. The in-plane E (E_x on the y faces, E_y on the x faces, each '
@@ -479,8 +481,9 @@ BRILLOUIN_SPECTRUM_CASES = (
                      f"else {_SCAN_TOLERANCE['mirror_other_mesh']:g}: the P2 / P1 dispersion of two meshes; details "
                      'meshes_identical), column_solves = frequencies x (positions - 1) on both, mirror_factor 1 / 2, '
                      'the scan table offsets, a moving-boundary drive found and '
-                     'every psd > 0. cpu, and variant gpu (FDFD and solid factors on the device, the cuDSS column path '
-                     f'with its device weights; tolerance {_SCAN_GPU_TOLERANCE:g} x the cpu ones). Tolerances are '
+                     'every psd > 0. cpu, and variant gpu (FDFD and solid factors on the device, the solid '
+                     'cudss_mixed; kept beside the heavy gpu water cases: the one light gpu run and the cuDSS column '
+                     f'path with its device weights; tolerance {_SCAN_GPU_TOLERANCE:g} x the cpu ones). Tolerances are '
                      'first estimates; measured = error = the worst deviation in tolerance units.'),
         specs=_scan_specs, check=_check_scan,
         variants=(SelfTestVariant('gpu', tolerance=_SCAN_GPU_TOLERANCE, backend='gpu'),)),
@@ -505,7 +508,8 @@ BRILLOUIN_SPECTRUM_CASES = (
                      '/ n), numerical_aperture 0.6, fill_factor 1, the drive r < 1.2 um over 3 um of z around the '
                      'focus; solids solid_m0 (azimuthal_order 0) and solid_m2 (2), each with a co-polarised '
                      'brillouin_scattering on the same optics (the order-split exemption of definition_helpers), '
-                     'reference local, 13 frequencies 5.6 - 9.2 GHz, cpu. Checks on the total psd_m0 + psd_m2 '
+                     'reference local, 13 frequencies 5.6 - 9.2 GHz, gpu (Automatic: cuDSS, the solids cudss_mixed). '
+                     'Checks on the total psd_m0 + psd_m2 '
                      'against the summed local references: the DHO fit shifts within '
                      f"{_BOR_WATER_TOLERANCE['shift']:g} (the local reference sits low: it takes the phase-gradient "
                      '|q| per point and misses the q content of the amplitude pattern, ~<theta^2> / 6 of the focusing '

@@ -341,7 +341,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   triangle solid through em_solid_optical_force's mesh_transfer).
 - cuDSS verdict: static K gains little (2D SuperLU is fast to ~1e6 dofs); eigen (indefinite above omega_1: LDL^T) runs
   on cuDSS double / mixed; frequency response is the best candidate (complex symmetric, one pattern, 100-600
-  frequencies: plan reuse), double (near a resonance a float32 factor needs many refinement steps).
+  frequencies: plan reuse). The triangle Automatic on the gpu is cudss_mixed (SOLID_LINEAR_ROLE comment): consumer
+  GPUs run float64 at 1/64 rate, so a double cuDSS factor lost 2x to 8-thread PARDISO at the same fill
+  (brillouin_water_2d), the mixed one won 3x with 2 refinement steps; a stalled mixed probe (thin film, high Q) falls
+  back to double for good. A self-test needing a double cuDSS factor pins a cudss node.
 - solid_fem_kirsch sets h_min: the default dx / 100 floored the hole sizes (1 % low stresses).
 - An x / y body force is one centroid value per element (`ctx.eval_field`), so it caps P2 convergence at O(h^2)
   (sphere_breathing_viscoelastic_frequency_response); no load is normal to a curved boundary (tractions in model axes).
@@ -454,9 +457,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   elements from `context.selection_cells`, a tensor solid's optical cells from its own MeshEstimate (a triangle
   solid's context has no estimate of the optics' mesh: base-dx approximation). Their `*_GUESS` constants are
   uncalibrated.
-- Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, the solid
-  frequency-response HarmonicSystem (with its viscoelastic group terms and mixed u-p blocks), solid DevicePencils,
-  device Newton tangents, the brillouin_scattering items.
+- Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, solid DevicePencils,
+  device Newton tangents. Open lead (brillouin_water_2d gpu, mixed u-p frequency response with brillouin_scattering,
+  cudss double and cudss_mixed alike): the pool held 1.49 GiB against 1.14 estimated (+31 %, 'unaccounted'), the
+  cuDSS factors 13 % below their item.
 
 ## Self-tests (`selftests.py`)
 - Shared case helpers live in selftests.py, selftests_3d.py, selftests_fem3d.py, selftests_eigenfrequency.py,
