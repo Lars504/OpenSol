@@ -177,7 +177,7 @@ _SIGMA_DC_COMPONENT_TIP = ('Static conductivity along {axis} of a material that 
                            "Replaces 'Static conductivity' for this direction.")
 _EPS_DC_COMPONENT_TIP = ('Static relative permittivity along {axis} of a material that responds differently along x '
                          "and y. Replaces 'Static relative permittivity' for this direction.")
-_CROSS_TERM_TIP_END = '\n\nKeep it smaller than both the x and y values.'
+_CROSS_TERM_TIP_END = '\n\nIts square must stay below the x value times the y value.'
 _POCKELS_HELP = (
     'Isotropic Pockels coefficient: sets r_xx, r_yy and r_zz (component entries override it), read only by '
     'electrostatics_em_pockels: dn_ii = -1/2 n0_ii^3 r_ii E_k, E_k the applied component chosen by its '

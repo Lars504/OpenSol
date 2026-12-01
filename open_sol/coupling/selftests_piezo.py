@@ -697,9 +697,7 @@ PIEZO_CASES = (
                      'c) - s(t - (x - x1) / c)], c = sqrt(c11 / rho). error = max |vx - exact| over the trace / e21 V0 '
                      f'/ (2 rho c d); tolerance {_SLAB_TOLERANCE:g} (dispersion at ~85 cells per wavelength; 2.3e-3 '
                      'with the probe at 2 mm in a 3 mm strip). Pins the sign and size of the -e^T dE stress, the '
-                     'field time (a one-step lag is ~9 % off) and the coupling cadence. Not yet run with the probe at '
-                     f'{_SLAB_PROBE_X * 1e3:g} mm, {_SLAB_LENGTH * 1e3:g} mm strip, {_SLAB_DURATION * 1e9:g} ns (the '
-                     'x_hi PML is now 0.6 mm from the probe).'),
+                     'field time (a one-step lag is ~9 % off) and the coupling cadence.'),
         specs=_slab_launch_specs, check=_check_slab_launch),
     SelfTestCase(
         name='piezo_bound_charge_strip',
@@ -718,9 +716,7 @@ PIEZO_CASES = (
                      'uniform, eps0 eps E_f = D - P_f, V its running sum from 0. error = the worse of max |rho_free - '
                      'rho_b| / max |rho_b| and max |V - V_exact| / max |V_exact| over the window; tolerance '
                      f'{_CHARGE_TOLERANCE:g} (float32 strain and charge). Pins the strain accumulator, the face form '
-                     'and sign of the bound charge, the electrode-face rule and the re-solve after the last step. Not '
-                     f'yet run at {_CHARGE_RICKER:g} Hz / {_CHARGE_DURATION * 1e9:g} ns (heavy flag to re-time: '
-                     '42.8 s at 1e7 Hz / 450 ns, ~3.5x fewer steps now).'),
+                     'and sign of the bound charge, the electrode-face rule and the re-solve after the last step.'),
         specs=_bound_charge_specs, check=_check_bound_charge),
     SelfTestCase(
         name='piezo_stiffened_bar_resonance',
@@ -742,8 +738,7 @@ PIEZO_CASES = (
                      'error = the worst of max(|f / f_discrete - 1|, 1/Q) / '
                      f'{_BAR_DISCRETE_TOLERANCE:g}, |f / f_continuum - 1| / {_BAR_CONTINUUM_TOLERANCE:g} and |dt / '
                      f'dt_expected - 1| / {_BAR_DT_TOLERANCE:g}; tolerance 1. Pins the stiffening without lag (a '
-                     'one-step lag damps or grows the modes), the adjoint stress / charge pair and the stiffened dt. '
-                     f'Not yet run at {_BAR_DURATION * 1e6:g} us (at 3 us: 1/Q <= 3e-9, discrete errors <= 6e-8).'),
+                     'one-step lag damps or grows the modes), the adjoint stress / charge pair and the stiffened dt.'),
         specs=_bar_specs, check=_check_bar_resonances),
 )
 
@@ -806,7 +801,7 @@ def yz_ln_saw_idt_spec():
         study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 1.5e-7, 'output_interval': 2.5e-8}))
 
 
-# tfln_acousto_optic_modulator (sagittal plane, not yet run or tuned): uniform 50 nm mesh, 40 x 9 um window (800 x 180
+# tfln_acousto_optic_modulator (sagittal plane): uniform 50 nm mesh, 40 x 9 um window (800 x 180
 # cells; 830 x 210 em_fdfd_hz unknowns with the PML), silica substrate y < 7 um, Y-cut lithium niobate film 7..8 um
 # (crystal entry YZ: model x = crystal Z, so E_x sees n_e, E_y n_o), vacuum above. A 3-pair IDT (period 4.4 um = 88
 # cells, fingers 22 cells wide, one cell thick on the film) at x = 3.55..15.65 um drives a cw SAW (f = 3400 m/s /
@@ -843,8 +838,8 @@ TFLN_AOM_DESCRIPTION = (
     'normal strains) and electrostatics_em_pockels (clamped r of the IDT field and of the SAW piezoelectric field, '
     f'r51 into eps_xy) feed the optics, which re-solves every {_AOM_EM_EVERY} acoustic steps on the frozen state '
     '(stroboscopic snapshots). The period aims at TM0 -> TM1 phase matching, period = lambda / (n_eff,1 - n_eff,2), '
-    'from slab estimates (n_eff ~2.08 / ~1.73); the template is not tuned by a run: read n_eff of both monitors '
-    'and the SAW speed from the surface vy probe, then adjust the finger geometry and the frequency. Derived values: '
+    'from slab estimates (n_eff ~2.08 / ~1.73); to tune it, read n_eff of both monitors and the SAW speed from '
+    'the surface vy probe, then adjust the finger geometry and the frequency. Derived values: '
     'through_fraction and converted_fraction (mode 2) of the last solve. Not modelled: metal of the fingers in the '
     'optics (vacuum there), eps_xy in the port modes (they follow the strained diagonal eps of their line), acoustic '
     'and optical loss. Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves.')

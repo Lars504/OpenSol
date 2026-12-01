@@ -45,7 +45,7 @@ _FEM_BAR_CONTACT = 1e-7
 _FEM_BAR_LENGTH = _FEM_BAR_SIZE[0] - 2.0 * _FEM_BAR_CONTACT
 _FEM_BAR_CURRENT = (ELEMENTARY_CHARGE * (_MOBILITY_N * _BAR_N0 + _MOBILITY_P * _BAR_P0) * _FEM_BAR_SIZE[1]
                     * _BAR_VOLTAGE / _FEM_BAR_LENGTH)
-_EXACT_TOLERANCE = 1e-6   # Newton 1e-8; float64 tables (first estimate)
+_EXACT_TOLERANCE = 1e-6   # Newton 1e-8; float64 tables
 
 
 def _fem_ohmic_bar_specs():
@@ -118,7 +118,7 @@ _PHOTO_CONTACT = 1e-8
 _PHOTO_JUNCTION = 0.5e-6
 _PHOTO_GENERATION = 1e27
 _PHOTO_LIFETIME = 1e-9
-_PHOTO_TOLERANCE = 1e-5   # Newton residual, float32 storage of R (first estimate)
+_PHOTO_TOLERANCE = 1e-5   # Newton residual, float32 storage of R
 
 
 def _fem_photocurrent_specs():
@@ -167,7 +167,7 @@ _DIFFUSION_CONTACT = 5e-8
 _DIFFUSION_ACCEPTORS = 1e22
 _DIFFUSION_LIFETIME = 1e-10
 _DIFFUSION_GENERATION = 1e27
-_DIFFUSION_TOLERANCE = 2e-3   # (h / L)^2 ~ 1e-3 times an O(1 / 12) constant, O(G tau / N_A) = 1e-5 (first estimate)
+_DIFFUSION_TOLERANCE = 2e-3   # (h / L)^2 ~ 1e-3 times an O(1 / 12) constant, O(G tau / N_A) = 1e-5
 
 
 def _fem_diffusion_current():
@@ -217,7 +217,7 @@ FEM_SELFTEST_CASES = (
                      'solve the box equations exactly (P1 reproduces linear fields; the Scharfetter-Gummel flux of a '
                      f'uniform density is pure drift; R = 0), so I = q (mu_n n0 + mu_p p0) H V / L, L = '
                      f'{_FEM_BAR_LENGTH / UM:g} um = {_FEM_BAR_CURRENT:.6g} A/m. error = max relative mismatch of both '
-                     f'contact currents; tolerance {_EXACT_TOLERANCE:g} (first estimate). Not yet run.'),
+                     f'contact currents; tolerance {_EXACT_TOLERANCE:g}.'),
         specs=_fem_ohmic_bar_specs, check=_check_fem_ohmic_bar),
     SelfTestCase(
         name='semiconductor_fem_axial_resistor',
@@ -228,7 +228,7 @@ FEM_SELFTEST_CASES = (
                      "V, one bias step). psi linear in z is exact for the r-weighted P1 stiffness, so I = sigma' pi R^2 "
                      f'V / L = {_FEM_AXIAL_CURRENT:.6g} A (whole ring, L = {_FEM_AXIAL_LENGTH / UM:g} um). error = max '
                      "relative mismatch of both contacts, inf unless both units are 'A'; tolerance "
-                     f'{_EXACT_TOLERANCE:g} (first estimate). Not yet run.'),
+                     f'{_EXACT_TOLERANCE:g}.'),
         specs=_fem_axial_specs, check=_check_fem_axial),
     SelfTestCase(
         name='semiconductor_fem_photocurrent_balance',
@@ -241,8 +241,7 @@ FEM_SELFTEST_CASES = (
                      'the element recombination field is the lumped mean of the node rates, so the electron currents '
                      'add up exactly to q (G A_free - integral of R) (A_free = the strip without the contact elements), '
                      'the hole currents to minus that, and the contact currents cancel. error = max of the three '
-                     f'relative mismatches; tolerance {_PHOTO_TOLERANCE:g} (float32 R storage; first estimate). Not yet '
-                     'run.'),
+                     f'relative mismatches; tolerance {_PHOTO_TOLERANCE:g} (float32 R storage).'),
         specs=_fem_photocurrent_specs, check=_check_fem_photocurrent),
     SelfTestCase(
         name='semiconductor_fem_minority_diffusion',
@@ -254,8 +253,8 @@ FEM_SELFTEST_CASES = (
                      'of the held nodes = the flux through the contact outline) is q D_n H G tau / L tanh(L_half / L), '
                      f'L = sqrt(mu_n V_T tau) = {_fem_diffusion_current()[1] / UM:.3g} um, = '
                      f'{_fem_diffusion_current()[0]:.6g} A/m. error = max relative mismatch per contact; tolerance '
-                     f'{_DIFFUSION_TOLERANCE:g} (second-order (h / L)^2 discretisation, O(G tau / N_A) corrections; '
-                     'first estimate). Pins the edge Scharfetter-Gummel diffusion, the lumped recombination and '
-                     'generation on triangles. Not yet run.'),
+                     f'{_DIFFUSION_TOLERANCE:g} (second-order (h / L)^2 discretisation, O(G tau / N_A) corrections). '
+                     'Pins the edge Scharfetter-Gummel diffusion, the lumped recombination and generation on '
+                     'triangles.'),
         specs=_fem_diffusion_specs, check=_check_fem_diffusion),
 )

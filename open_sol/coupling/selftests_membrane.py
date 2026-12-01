@@ -61,7 +61,7 @@ _STRIP_TRACTION = 4e8          # Pa on y_hi (float32-exact)
 _STRIP_ELASTIC = (250e9, 0.25)
 _STRIP_AREAL_DENSITY = 1.55e-4  # kg/m^2
 _STRIP_MODES = 4
-_STRIP_FREQUENCY_TOLERANCE = 1e-5   # relative (first estimate: membrane_emfdfd_rectangle's tolerance)
+_STRIP_FREQUENCY_TOLERANCE = 1e-5   # relative (membrane_emfdfd_rectangle's tolerance)
 _STRIP_TENSION_TOLERANCE = 1e-6     # relative mean tension (float32 stress and slot storage)
 
 
@@ -147,7 +147,7 @@ def _check_strip(results_by_name):
 # mirror-symmetric cell), the hole void for the solid and a hole for the membrane (areal_density 0). The stationary
 # background solve relaxes the stress around the hole; <sigma_ii> = (1 / p^2) int N_ii dA / h over the membrane's
 # coupled tension (holes 0). Reference 0.7186 (Q4 N = 48 / 96 / 192 Richardson, order ~1.07 from the re-entrant
-# corners); P2 triangles at h = p / 60 over-estimate it by a few 1e-3 at most (first estimate), tolerance 1 %.
+# corners); P2 triangles at h = p / 60 over-estimate it by a few 1e-3 at most, tolerance 1 %.
 _CELL_PITCH = 3e-6
 _CELL_HOLE = 1e-6
 _CELL_FILM = 80e-9              # m (coupling thickness param; solid thickness setting empty)
@@ -300,7 +300,7 @@ MEMBRANE_TENSION_CASES = (
                      'lowest table frequencies against f_mn = (1 / 2) sqrt((N_xx (m / a)^2 + N_yy (n / b)^2) / rho_s) '
                      f'within {_STRIP_FREQUENCY_TOLERANCE:g}, one snapshot per mode; validation errors at the coupling '
                      'for a plane-strain solid, no thickness and an empty solved_physics. measured = error in tolerance '
-                     'units, tolerance 1 (first estimates, not yet run).'),
+                     'units, tolerance 1.'),
         specs=lambda: {'strip': _strip_spec()}, check=_check_strip),
     SelfTestCase(
         name='membrane_film_tension_cell_bloch_band',
@@ -319,7 +319,6 @@ MEMBRANE_TENSION_CASES = (
                      'phase velocity 2 pi f / |k| against c_eff = sqrt(n.<N>.n / <rho_s>) from the same run\'s cell '
                      f'integrals within {_BAND_TOLERANCE:g}, axis vs diagonal within {_BAND_TOLERANCE:g}, and c_eff '
                      f'against the target {_BAND_REFERENCE_SPEED:g} m/s within {_BAND_REFERENCE_TOLERANCE:g} '
-                     '(mauranyapin2021 E1). measured = error in tolerance units, tolerance 1 (first estimates, not '
-                     'yet run).'),
+                     '(mauranyapin2021 E1). measured = error in tolerance units, tolerance 1.'),
         specs=_band_specs, check=_check_band, heavy=True),
 )

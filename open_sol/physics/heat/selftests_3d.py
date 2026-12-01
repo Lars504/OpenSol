@@ -456,7 +456,7 @@ SELFTEST_CASES_3D = (
                      'every cell centre. Checked on the mid-height cut and by the derived value max |T - linear| over '
                      f"every cell; measured = the larger / the rise, tolerance {EXACT_IDENTITY_TOLERANCE:g}. The check "
                      'raises unless the build has more z cells than the uniform grid and dx_min is the refinement '
-                     f'size within 5 %. Not yet run at {GRADED_FINE_CELL * 1e6:g} um.'),
+                     'size within 5 %.'),
         specs=_graded_robin_runs, check=_check_graded_robin),
     SelfTestCase(
         name='heat_3d_z_expressions', label='Heat 3D: z-dependent conductivity and heat source',

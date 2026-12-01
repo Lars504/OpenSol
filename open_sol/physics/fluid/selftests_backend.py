@@ -70,7 +70,7 @@ _BOUZIDI_CASE = SelfTestCase(
     description=(f'laminar_flow force-driven periodic {_CHANNEL_LENGTH * 1e6:g} x {_CHANNEL_SIZE * 1e6:g} um channel of '
                  '1 um cells, solids drawn below y = 1.3 um and above y = 18.3 um, conformal_boundaries on (Bouzidi '
                  'links): u_x against the parabola on the drawn walls, u_y and the solid cells against 0, relative to '
-                 f'the peak; tolerance {_BOUZIDI_TOLERANCE:g}; measured = max u_x. Not yet confirmed by a run.'),
+                 f'the peak; tolerance {_BOUZIDI_TOLERANCE:g}; measured = max u_x.'),
     specs=_bouzidi_specs, check=_check_bouzidi)
 
 

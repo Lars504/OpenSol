@@ -119,7 +119,7 @@ MIRROR_SELFTEST_CASES = (
                      'carries it too) a symmetry feature on x_lo each: x = 0 is then a mirror plane of the model '
                      'through the features, and the currents and charges match the full ones the same way. error = '
                      'the largest relative deviation of the half currents / charges from the full ones, tolerance '
-                     f'{_TOLERANCE:g} (float64 CG to 1e-12). Not yet run at 20 um cells on the cpu backend.'),
+                     f'{_TOLERANCE:g} (float64 CG to 1e-12).'),
         specs=lambda: {variant: _mirror_spec(variant) for variant in ('full', 'half', 'symmetry')},
         check=_check_mirror),
 )

@@ -143,8 +143,8 @@ _MATERIAL_PROPERTIES = (   # isotropic entries before their components (componen
                            "Replaces 'Thermal conductivity' for this direction."),
     _material_property('k_xy', 'Thermal conductivity, cross term', _CONDUCTIVITY_UNIT,
                        tip='Cross term of a rotated crystal: heat also flows sideways to the temperature gradient. '
-                           'Usually empty.\n\nKeep it smaller than both the x and y values. Not available in 3D '
-                           'models.',
+                           'Usually empty.\n\nIts square must stay below the x value times the y value. Not '
+                           'available in 3D models.',
                        help_text='Off-diagonal k (cross conduction of a rotated anisotropic crystal); 2D Cartesian '
                                  'planar only. Keep k_xy^2 < k_xx k_yy (validation error for plain numbers; on '
                                  'strongly graded cells clearly below: the discrete operator is positive below it '

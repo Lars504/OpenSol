@@ -508,7 +508,6 @@ def _check_stern(results_by_name, model):
 _LAYOUT_TEXT = (f'{_N_CELLS[0]} x {_N_CELLS[1]} uniform {_CELL * 1e9:g} nm cells (L = {_LENGTH * 1e9:g} nm, insulated y '
                 f'faces), water eps_dc {_EPS_DC:g}, an electrolyte on all cells at {_TEMPERATURE:g} K, stationary, '
                 'float64 CG to 1e-12 on the cpu backend (numpy, the exact pcg node)')
-_NOT_YET_RUN_CPU = ' Not yet run on the cpu backend.'
 _EXACT_TEXT = ('The expectation is the exact discrete solution of the finite-volume rows (face conductances eps0 '
                'eps_dc H / dx, half-cell Dirichlet faces, cell terms k dx H with k = sum z_i^2 e^2 1000 N_A c_i / (kB '
                'T){ring}) solved in float64 on the same cells')
@@ -522,7 +521,7 @@ _STERN_LAYOUT_TEXT = (f'{_PB_CELLS[0]} x {_PB_CELLS[1]} uniform {_PB_CELL * 1e9:
                       f"Newton to {_PB_SETTINGS['nonlinear_tolerance']:g} V_T), {{backend}}")
 _STERN_BACKEND_TEXT = {  # model -> (backend sentence of the layout, closing sentence)
     'linear': ('cpu backend (numpy, the exact pcg node)', ' The cpu Robin face is also run by '
-               'electrostatics_electrolyte_stern_nonlinear[cpu].' + _NOT_YET_RUN_CPU),
+               'electrostatics_electrolyte_stern_nonlinear[cpu].'),
     'nonlinear': ('default (gpu) backend', ' Variant cpu: the same run on the cpu backend (numpy, the exact pcg '
                   'node), same tolerance: the gpu / cpu pin of the damped Newton with its CG warm start.')}
 _PB_EXACT_TEXT = ('The expectation is the exact discrete solution of the nonlinear finite-volume rows (cell terms dx H '
@@ -545,7 +544,7 @@ ELECTROLYTE_SELFTEST_CASES = (
                        f'{_ANALYTIC_BOUND:g} of the midplane V against V0 cosh(dx / (2 lambda_D)) / cosh(L / (2 '
                        'lambda_D)) and of the plate charge against eps0 eps_dc V0 tanh(L / (2 lambda_D)) H / '
                        f'lambda_D), tolerance {_TOLERANCE:g}. Pins the diagonal term, the field rho_ion and the '
-                       'electrolyte scalar outputs.' + _NOT_YET_RUN_CPU),
+                       'electrolyte scalar outputs.'),
         specs=_slit_specs, check=_check_slit),
     SelfTestCase(
         name='electrostatics_electrolyte_charged_wall', label='Electrostatics: charged wall in an electrolyte',
@@ -556,7 +555,7 @@ ELECTROLYTE_SELFTEST_CASES = (
                      + '. error = max(max |V - V_j| / max V_j, Gauss |integral rho_ion + sigma H| / (sigma H), the '
                        f'scalar outputs, the excess over {_ANALYTIC_BOUND:g} of the wall-cell V against sigma lambda_D '
                        f'/ c cosh((L - x) / lambda_D) / sinh(L / lambda_D)), tolerance {_TOLERANCE:g}. Pins the '
-                       'electrolyte anchor (validation and runtime) and the valence squares.' + _NOT_YET_RUN_CPU),
+                       'electrolyte anchor (validation and runtime) and the valence squares.'),
         specs=lambda: _wall_specs(False), check=lambda results_by_name: _check_wall(results_by_name, False)),
     SelfTestCase(
         name='electrostatics_electrolyte_pore_axisymmetric',
@@ -568,7 +567,7 @@ ELECTROLYTE_SELFTEST_CASES = (
                      + '. error = max(max |V - V_j| / max V_j, Gauss |ring integral of rho_ion + sigma 2 pi R H| / '
                        f'(sigma 2 pi R H), the scalar outputs, the excess over {_ANALYTIC_BOUND:g} of the wall-cell V '
                        'against sigma lambda_D / c I0(r / lambda_D) / I1(R / lambda_D)), tolerance '
-                       f'{_TOLERANCE:g}. Pins the ring-volume weighting of the diagonal term.' + _NOT_YET_RUN_CPU),
+                       f'{_TOLERANCE:g}. Pins the ring-volume weighting of the diagonal term.'),
         specs=lambda: _wall_specs(True), check=lambda results_by_name: _check_wall(results_by_name, True)),
     SelfTestCase(
         name='electrostatics_electrolyte_gouy_chapman',
@@ -579,7 +578,7 @@ ELECTROLYTE_SELFTEST_CASES = (
                          continuum='the profile against 4 V_T artanh(tanh(psi0 / (4 V_T)) exp(-x / lambda_D)) and of '
                                    'the wall potential (wall cell + dx sigma / (2 c)) against Grahame psi0 = 2 V_T '
                                    'asinh(sigma / sqrt(8 c n kB T))')
-                     + ' Pins the Boltzmann charge, its Newton tangent and the damped loop.' + _NOT_YET_RUN_CPU),
+                     + ' Pins the Boltzmann charge, its Newton tangent and the damped loop.'),
         specs=lambda: _boltzmann_wall_specs(_GOUY_CHAPMAN_SPECIES, _GOUY_CHAPMAN_SURFACE_CHARGE, 'Gouy-Chapman wall'),
         check=lambda results_by_name: _check_boltzmann_wall(results_by_name, _GOUY_CHAPMAN_SPECIES,
                                                             _GOUY_CHAPMAN_SURFACE_CHARGE,
@@ -592,9 +591,7 @@ ELECTROLYTE_SELFTEST_CASES = (
                          continuum=f'the profile against the RK4 quadrature ({_RK4_STEPS_PER_CELL} steps per cell) of '
                                    'the first integral (c / 2) (dV/dx)^2 = kB T sum n_i (exp(-z_i V / V_T) - 1) and of '
                                    f'the wall potential against its generalised Grahame root ({_BISECTIONS} bisections)')
-                     + ' Pins the per-species valences of the Boltzmann sum and the asymmetric screening. Not yet run '
-                       f'on the cpu backend with {_RK4_STEPS_PER_CELL} RK4 steps per cell and {_BISECTIONS} '
-                       'bisections.'),
+                     + ' Pins the per-species valences of the Boltzmann sum and the asymmetric screening.'),
         specs=lambda: _boltzmann_wall_specs(_ASYMMETRIC_SPECIES, _ASYMMETRIC_SURFACE_CHARGE, '2:1 charged wall'),
         check=lambda results_by_name: _check_boltzmann_wall(results_by_name, _ASYMMETRIC_SPECIES,
                                                             _ASYMMETRIC_SURFACE_CHARGE, _ASYMMETRIC_IONIC_STRENGTH,

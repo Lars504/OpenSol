@@ -13,7 +13,7 @@ from .selftests_harmonic import (_AIR_DENSITY, _AIR_SPEED, _DUCT_ELEMENT, _DUCT_
 
 _SWEEP_HZ = (300.0, 900.0, 61)
 _SWEEP_ROM_TOLERANCE = 1e-10
-_SWEEP_TOLERANCE = 1e-6            # relative to the peak |p| of the direct sweep (first estimate)
+_SWEEP_TOLERANCE = 1e-6            # relative to the peak |p| of the direct sweep
 _SWEEP_MAX_FACTORIZATIONS = 41     # rom_max_points + the verification
 _BACKGROUND_AMPLITUDE = 0.5        # Pa: a +x plane wave (the total field does not depend on it)
 _DRIVES = ('velocity', 'background')
@@ -83,6 +83,6 @@ REDUCED_SWEEP_CASES = (
                      'snapshots only): the probe pressures of sweep_method adaptive (rom_tolerance '
                      f'{_SWEEP_ROM_TOLERANCE:g}) against the direct sweep within {_SWEEP_TOLERANCE:g} of the peak, at '
                      f'most {_SWEEP_MAX_FACTORIZATIONS} factorisations. measured = error in tolerance units, tolerance '
-                     '1 (first estimates, not yet run).'),
+                     '1.'),
         specs=_sweep_specs, check=_check_sweep),
 )
