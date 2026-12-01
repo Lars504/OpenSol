@@ -15,7 +15,7 @@
     {"name": "K_1_discrete", "expression": "2/dx_cell*sin(pi*dx_cell/(2*d_gap))",
      "description": "discrete transverse wavenumber of the first order between the wall planes [rad/m]"},
     {"name": "n_te1_discrete", "expression": "sqrt(eps_o - (K_1_discrete*lambda0/(2*pi))**2)",
-     "description": "TE1 n_eff of the discrete (Yee) cross-section at lambda0"},
+     "description": "TE1 n_eff of the discrete (finite-difference) cross-section at lambda0"},
     {"name": "lambda_cut_1", "expression": "2*d_gap*sqrt(eps_o)",
      "description": "cutoff wavelength of TE1 and TM1 (both set by n_o) [m]"}
   ],
