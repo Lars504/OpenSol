@@ -7,7 +7,7 @@
     {"name": "dx_cell", "expression": "10*nm", "description": "uniform cell size [m]"},
     {"name": "Ly", "expression": "4*dx_cell", "description": "height of the y-periodic strip [m]; 4 cells"},
     {"name": "Lx", "expression": "4*um", "description": "strip length [m]; 400 cells, absorbing layers at both ends"},
-    {"name": "n_bg", "expression": 1.5, "description": "refractive index of the glass filling the strip (PML included)"},
+    {"name": "n_bg", "expression": 1.5, "description": "refractive index of the glass filling the strip (absorbing layers included)"},
     {"name": "A_p", "expression": 1e7, "description": "pump amplitude [V/m] launched into the glass (swept 2.5-20 MV/m)"},
     {"name": "chi_s_tmd", "expression": 1e-19, "description": "second-order surface susceptibility chi_s of the D3h (MoS2-like) sheet [m^2/V]"},
     {"name": "sig3_re", "expression": 1e-21, "description": "real part of the third-harmonic sheet conductivity sigma3 of the graphene-like sheet [S m^2/V^2]"},
