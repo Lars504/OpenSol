@@ -425,6 +425,18 @@ def arnoldi_basis_size(n_wanted, n_unknowns, subspace_size=0, default_basis=0) -
     return int(min(n_unknowns, max(2 * int(n_wanted) + 1, SCIPY_DEFAULT_BASIS)))
 
 
+def _dense_eigs(matvec, n_unknowns, n_wanted, dtype):
+    """(theta, vectors) of the n_wanted largest-|theta| eigenpairs of a small linear map from its dense matrix (one
+    application per unit vector), for maps whose Arnoldi basis would span the whole space."""
+    identity = np.eye(n_unknowns, dtype=dtype)
+    matrix = np.empty((n_unknowns, n_unknowns), dtype=np.result_type(dtype, np.complex128))
+    for column in range(n_unknowns):
+        matrix[:, column] = matvec(identity[column])
+    theta, vectors = np.linalg.eig(matrix)
+    order = np.argsort(-np.abs(theta), kind='stable')[:n_wanted]
+    return theta[order], vectors[:, order]
+
+
 def backend_misfit(values, backend) -> str:
     """SolverType.backend_misfit of arpack_shift_invert: '' unless a cuDSS factorization is asked of the cpu backend."""
     factorization = values.get('factorization')
@@ -493,7 +505,8 @@ class ArpackShiftInvertSolver:
         self.device_pencil_min_entries = DEVICE_PENCIL_MIN_ENTRIES
         self.mixed_min_unknowns = int(mixed_min_unknowns)   # S5c: cudss_mixed below this factors in double
         self.device_arnoldi = bool(device_arnoldi)
-        self.last_arnoldi = ''   # 'ARPACK' ('ARPACK (real)'), 'device Krylov-Schur' or 'host Krylov-Schur' (log texts)
+        # 'ARPACK' ('ARPACK (real)'), 'dense' (basis = whole space), 'device Krylov-Schur' or 'host Krylov-Schur' (logs)
+        self.last_arnoldi = ''
 
     @property
     def factorization(self) -> str:
@@ -844,10 +857,18 @@ class ArpackShiftInvertSolver:
         if real and start_vector is not None:
             start_vector = np.ascontiguousarray(np.real(start_vector), dtype=np.float64)
         # dnaupd needs ncv >= k + 2 (arnoldi_basis_size keeps it; scipy's own default too)
-        ncv = (arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
-               if self.subspace_size or default_basis else None)
+        basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
+        ncv = basis_size if self.subspace_size or default_basis else None
         start = time.perf_counter()
         converged = True
+        if basis_size >= n_unknowns:   # the basis is the whole space: ARPACK may find no restart shifts (error 3)
+            self.last_arnoldi = 'dense'
+            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns):
+                theta, vectors = _dense_eigs(counted, n_unknowns, n_wanted, dtype)
+            self.total_eigen_seconds += time.perf_counter() - start
+            self.n_eigen_solves += 1
+            self.operator_applications += applications[0]
+            return theta, vectors, applications[0], converged
         try:
             # ARPACK's BLAS between the PARDISO solves (host_direct header); E6 thread limit on small runs
             with quiet_openblas(self.factorization), host_blas_limit(n_unknowns):

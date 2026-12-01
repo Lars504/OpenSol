@@ -329,8 +329,9 @@ def _rule_cases():
         'V21 nearly incompressible, displacement': (_rule_spec({'rho': 1000.0, 'youngs_modulus': 1e6,
                                                                 'poisson_ratio': 0.49}),
                                                     'info', 'consider formulation mixed'),
-        'V22 mixed with a PML': (_rule_spec(_GEL, {**_MIXED, 'pml_x_hi': True}), 'error',
-                                 'formulation mixed is not available with'),
+        # a 2D mixed solid takes an elastic PML (the stretch reaches the mixed blocks); periodic axes stay refused
+        'V22 mixed with a periodic axis': (_rule_spec(_GEL, {**_MIXED, 'periodic_x': True}), 'error',
+                                           'formulation mixed is not available with'),
     }
 
 

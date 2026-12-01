@@ -22,7 +22,8 @@ of tangential nu curl E (H) and normal eps E (D) across interior faces; vectoris
 # geometry) elements: the volume terms take their chord (affine) map and the face terms the chord normals and areas,
 # while the face fields come from the curved evaluation at the shared P2 face points (sampling3d.nedelec_at_reference):
 # an approximation of the marking quantity only (the solve and the sources use the curved maps). Several fields
-# (the columns of a driven solve) are each scaled to a unit total, then summed.
+# (the columns of a driven solve) each get an equal share of the summed raw totals (each steers alike; the total
+# stays the raw eta^2 sum, which the convergence report shows falling).
 import numpy as np
 
 from ...core.constants import C0, MU0
@@ -171,13 +172,14 @@ def _jump_terms(dofs, coefficients, owners, local, eps, inverse_mu, k0_squared, 
 def nedelec_error_indicator(dofs, fields, eps, inverse_mu, pec, window) -> np.ndarray:
     """float64 (n_elements,) eta^2 (module header) of Nedelec fields [(coefficients (n_dofs,), omega [rad/s] (complex
     for a resonance), currents (n_elements, 3) complex J_F [A/m^2] or None, point dipoles [(element, reference (3,),
-    moment (3,) complex I l [A m])] or None)], each scaled to a unit total and summed;
+    moment (3,) complex I l [A m])] or None)], each scaled to an equal share of the raw eta^2 sum;
     eps (m, 3) / inverse_mu (m,) complex per element, pec / window bool per element (0 outside window & ~pec)."""
     n_elements = dofs.mesh.n_elements
     active = np.asarray(window, dtype=bool) & ~np.asarray(pec, dtype=bool)
     elements = np.flatnonzero(active)
     owners, local = _interior_faces(dofs.mesh, active)
     total = np.zeros(n_elements)
+    raw_totals = []
     for coefficients, omega, currents, point_sources in fields:
         coefficients = np.asarray(coefficients, dtype=np.complex128)
         k0_squared = (omega / C0) ** 2
@@ -190,4 +192,6 @@ def nedelec_error_indicator(dofs, fields, eps, inverse_mu, pec, window) -> np.nd
         weight = float(own.sum())
         if np.isfinite(weight) and weight > 0.0:
             total += own / weight
-    return total
+            raw_totals.append(weight)
+    # equal column shares, rescaled so the sum is the raw eta^2 sum (the convergence rows' indicator_total falls)
+    return total * float(np.mean(raw_totals)) if raw_totals else total

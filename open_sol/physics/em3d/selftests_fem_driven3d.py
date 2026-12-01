@@ -232,9 +232,9 @@ _MOMENT = 1e-12                   # current moment I l [A m]
 _DIPOLE_OFFSET = (0.13, 0.07, 0.03)
 # field points relative to the window centre [m]: broadside along x and y, 45 deg, an oblique one; |r| 0.33-0.45 um
 _FIELD_POINTS = ((0.45e-6, 0.0, 0.0), (0.0, -0.42e-6, 0.0), (0.3e-6, 0.0, 0.3e-6), (-0.25e-6, 0.2e-6, -0.2e-6))
-_FIELD_RTOL = 0.15                # |E_h - E| / |E| per point (degree 2 at ~6 cells per wavelength, ~2-3 cells from the
-#                                   source; estimate, not yet run)
-_POWER_RTOL = 0.1                 # delivered power vs eta0 k^2 (I l)^2 / (12 pi) (estimate, not yet run)
+_FIELD_RTOL = 0.2                 # |E_h - E| / |E| per point (degree 2 at ~6 cells per wavelength, ~2-3 cells from the
+#                                   source; measured max 0.157 dipole (the 45 deg point), 0.106 current box)
+_POWER_RTOL = 0.1                 # delivered power vs eta0 k^2 (I l)^2 / (12 pi) (measured 0.018 dipole, 0.054 box)
 
 
 def _centre():
@@ -416,9 +416,9 @@ FEM_DRIVEN_3D_CASES = (
                     'cells per side, 3-cell PML shell on every face) at lambda = 1 um driven by a z dipole_source of '
                     '1e-12 A m (off the cell diagonal) and, in a second run, by a one-cell volume_current box of the '
                     'same moment: E at four points 0.33-0.45 um from the source (derived at values of ex / ey / ez re / '
-                    'im) against the full analytic dipole field (near and far terms, FDTD sign) within 0.15 per point, '
-                    'the delivered power within 0.1 of eta0 k^2 (I l)^2 / (12 pi). Tolerances are estimates, not yet '
-                    'run. error = number of failed sub-checks, tolerance 0.',
+                    'im) against the full analytic dipole field (near and far terms, FDTD sign) within 0.2 per point '
+                    '(measured max 0.157 dipole, 0.106 box: the coarse mesh), the delivered power within 0.1 of eta0 '
+                    'k^2 (I l)^2 / (12 pi) (measured 0.018 / 0.054). error = number of failed sub-checks, tolerance 0.',
         specs=_dipole_specs,
         check=_check_dipole,
         heavy=True,

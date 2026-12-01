@@ -144,7 +144,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   frequency's), the size-rule warning once per run.
 - Mesh refinement 'adaptive' (gmsh tetrahedra; model sub file "Mesh refinement levels"): `error_indicator` =
   `fem_indicator3d` (explicit residual estimator, choice and formulas in its header) over every column of the last
-  driven frequency (each column scaled to a unit total; volume currents and point dipoles (their discrete
+  driven frequency (each column an equal share of the raw eta^2 sum, never a unit total: study_adaptation reports
+  the sum as indicator_total; volume currents and point dipoles (their discrete
   representer: fem_indicator3d header) enter the sources column's residual) or the shown resonance; PML shell and
   PEC elements get 0. A new volume source kind adds its J to `error_indicator`'s currents. Its closed-form curl curl / div of the degree-2 basis follow the
   `fem.elements3d` local order: a change of that order changes `_local_triples` too. `order` (the Nedelec degree)
