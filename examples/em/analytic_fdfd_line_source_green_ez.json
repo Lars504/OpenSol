@@ -1,22 +1,22 @@
 {
   "title": "Line-current Green's function, E_z (FDFD, analytic)",
-  "description": "A z-directed filament current I in vacuum (all-CPML 4 x 4 um box, stationary study at 1 um, the source in a cell centre), swept over dx_cell.\nAnalytic: E_z = (omega mu0 I / 4) H0^(2)(k r).\nLine profile tab: pick the analytic curve 'hankel_axis' to plot |E_z| along +x from the source with the exact Hankel modulus dashed.\nDerived values tab: |E_z| (E_axis, E_diag) and phase (phase_axis, phase_diag = arg H0^(2)(k r)) at r = 1 um along x and r = 0.99 um along the diagonal vs their analytic references.\nSweep tab: each derived value vs dx_cell with the reference dashed; the error should fall roughly 4x per halving (2nd order).\nField tab: |E_z| and Re E_z of the last (finest) run.",
+  "description": "The E_z field of a line current in vacuum against the exact Hankel function H0^(2)(k r): modulus and phase at two points, second order in the mesh.\n\n### Model\n- `source`: a z-directed filament current I (1 mA) in vacuum at a cell centre, in an all-CPML 4 x 4 um box.\n- Stationary study at 1 um, swept over `dx_cell` (50 / 25 / 12.5 nm).\n- Field probes `probe_axis` at r = 1 um along +x and `probe_diag` at r = 0.99 um along the diagonal; small squares `axis_cell` / `diag_cell` around them hold only the probe cell for the \\|E_z\\| means.\n\n### Analytic\nE_z = (omega mu0 I / 4) H0^(2)(k r).\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `E_axis` | \\|E_z\\| at r = 1 um along x | error falls ~4x per halving of `dx_cell` |\n| `E_diag` | \\|E_z\\| at r = 0.99 um along the diagonal | as `E_axis` |\n| `phase_axis`, `phase_diag` | phase at the two probes against arg H0^(2)(k r) | as `E_axis` |\n\n### Line profile tab\nPick the analytic curve 'hankel_axis' to plot \\|E_z\\| along +x from the source with the exact Hankel modulus dashed.\n\n### Sweep tab\nEach derived value versus `dx_cell` with the reference dashed; the error should fall roughly 4x per halving (second order).\n\n### Field tab\n\\|E_z\\| and Re E_z of the last (finest) run.",
   "version": 1,
   "parameters": [
-    {"name": "dx_cell", "expression": "25*nm", "description": "mesh cell size (swept 50 / 25 / 12.5 nm)"},
-    {"name": "lambda0", "expression": "1*um", "description": "vacuum wavelength of the solve"},
+    {"name": "dx_cell", "expression": "25*nm", "description": "mesh cell size [m]; swept 50 / 25 / 12.5 nm"},
+    {"name": "lambda0", "expression": "1*um", "description": "vacuum wavelength of the solve [m]"},
     {"name": "I_src", "expression": 1e-3, "description": "filament current [A]"},
-    {"name": "L_box", "expression": "4*um", "description": "domain size (square, cpml on every face)"},
-    {"name": "x_src", "expression": "L_box/2 + dx_cell/2", "description": "source x: a cell centre for every dx_cell"},
-    {"name": "y_src", "expression": "L_box/2 + dx_cell/2", "description": "source y: a cell centre for every dx_cell"},
-    {"name": "r_axis", "expression": "1*um", "description": "probe distance along +x (a whole number of cells)"},
-    {"name": "d_diag", "expression": "700*nm", "description": "x and y offset of the diagonal probe"},
-    {"name": "r_diag", "expression": "sqrt(2)*d_diag", "description": "diagonal probe distance"},
-    {"name": "k_vac", "expression": "2*pi/lambda0", "description": "vacuum wavenumber"},
+    {"name": "L_box", "expression": "4*um", "description": "side of the square domain [m] (cpml on every face)"},
+    {"name": "x_src", "expression": "L_box/2 + dx_cell/2", "description": "source position x [m]: a cell centre for every dx_cell"},
+    {"name": "y_src", "expression": "L_box/2 + dx_cell/2", "description": "source position y [m]: a cell centre for every dx_cell"},
+    {"name": "r_axis", "expression": "1*um", "description": "probe distance along +x [m] (a whole number of cells)"},
+    {"name": "d_diag", "expression": "700*nm", "description": "x and y offset of the diagonal probe [m]"},
+    {"name": "r_diag", "expression": "sqrt(2)*d_diag", "description": "distance of the diagonal probe [m]"},
+    {"name": "k_vac", "expression": "2*pi/lambda0", "description": "vacuum wavenumber [1/m]"},
     {"name": "E_pref", "expression": "2*pi*c_const/lambda0*mu0_const*I_src/4",
      "description": "omega mu0 I / 4 [V/m]: |E_z| = E_pref |H0^(2)(k r)|"},
     {"name": "half_cell", "expression": "dx_cell/4",
-     "description": "half width of the one-cell derived-value squares (contain only the probe cell centre)"}
+     "description": "half width of the derived-value squares around the probes [m] (each holds only the probe cell centre)"}
   ],
   "domain": {"size_x": "L_box", "size_y": "L_box"},
   "geometry": [
