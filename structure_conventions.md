@@ -313,7 +313,8 @@ first bring the background physics (those without the study's hook) to a station
   `sweep_field(index, name)` (helpers: `model.selftest_helpers`). Backends: `SelfTestCase.backends` (model sub file);
   another backend or solver precision with its own tolerance is a `SelfTestCase.variants` entry (solvers sub file),
   not a copied case. Set `SelfTestCase.heavy` on a case that took >= 5 s (record wall_time). Case and template notes
-  live in the sub files.
+  live in the sub files. Case descriptions, example descriptions and docs state tolerances and settings as they are:
+  no 'not yet run', 'to be confirmed by a first run' or 'first estimate' notes (a failing run shows it).
 - Self-test modules never rebind a module-level constant later in the file (later cases silently read the new value).
 - Self-test runs store only the final state (`StudyType.final_state_settings`): a case whose check reads
   intermediate snapshots sets output_interval / n_snapshots itself, an example names the snapshot in an analytic

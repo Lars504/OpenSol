@@ -21,8 +21,9 @@ from ..model.definition_helpers import DISCRETIZATION_SETTING
 from ..model.spec import AdaptationSpec, SweepSpec
 from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdit, ExpressionEdit,
                     FormContext, IntSpinBox, MarkdownTextEdit, NameEdit, NumberEdit, ParamForm, SelectionPicker, StoredCutsEdit,
-                    ValueComboBox, display_number, error_label, growing_form, hint_label, param_row_label,
-                    parse_number_or_text, rich_tooltip, selection_entries, tip_label, value_text, wrapped_label)
+                    ValueComboBox, display_number, error_label, face_labels_3d, growing_form, hint_label,
+                    param_row_label, parse_number_or_text, rich_tooltip, selection_entries, tip_label, value_text,
+                    wrapped_label)
 from .canvas import DRAGGABLE_KINDS
 from .document import ESTIMATION_NODE, MESHES_NODE, harmonic_channel_names, issue_node_path, solver_users
 from .estimation_form import EstimationFormMixin
@@ -898,14 +899,17 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
 
     def _shown_physics_settings(self, physics, physics_type):
         """Settings Params of the physics form: element-mesh-only settings (FEM 'discretization') only on a triangle /
-        tetrahedron mesh, elsewhere only while stored (to clear them)."""
+        tetrahedron mesh, elsewhere only while stored (to clear them); in a 3D model the face names of settings shared
+        with 2D read as 3D faces (forms.face_labels_3d)."""
+        spec = self._document.spec
         try:
-            on_elements = self._document.spec.mesh_of(physics).kind in FREE_MESH_KINDS
+            on_elements = spec.mesh_of(physics).kind in FREE_MESH_KINDS
         except KeyError:   # unknown mesh name: the validation names it; show everything
             on_elements = True
         stored = physics.settings if isinstance(physics.settings, dict) else {}
-        return tuple(param for param in physics_type.settings
-                     if on_elements or param.name not in _ELEMENT_MESH_SETTINGS or param.name in stored)
+        shown = tuple(param for param in physics_type.settings
+                      if on_elements or param.name not in _ELEMENT_MESH_SETTINGS or param.name in stored)
+        return tuple(face_labels_3d(param) for param in shown) if spec.is_3d else shown
 
     def _physics_mesh_row(self, physics_name):
         """Mesh combo of a physics (the model's meshes, then 'New mesh for this physics') beside a swatch in the

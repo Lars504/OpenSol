@@ -1350,18 +1350,22 @@ AXISYMMETRIC_SPACE_SETTINGS = {AXISYMMETRIC: {GEOMETRY_SETTING: AXISYMMETRIC}}  
 _AXIS_CONSEQUENCE = 'it has no area, so this feature does nothing there'
 
 
+_NO_AXIS_CONDITION_TIP = 'Do not put a boundary condition on the left edge in axisymmetric mode: it is the axis.'
+
+
 def geometry_param(planar_help, axisymmetric_help, planar_tip, axisymmetric_tip,
-                   axis_text='any feature there does nothing; validation warns'):
+                   axis_text='any feature there does nothing; validation warns', axis_tip=_NO_AXIS_CONDITION_TIP):
     """The 'geometry' choice setting (planar / axisymmetric) of a 2D type: the shared (r, z) rules around the type's own
-    help / tip sentences (planar_help: what planar solves; axisymmetric_help: its weights, units, refused terms)."""
+    help / tip sentences (planar_help: what planar solves; axisymmetric_help: its weights, units, refused terms;
+    axis_tip: the closing tip sentence on the axis edge, '' when axisymmetric_tip says it)."""
     return Param(
         GEOMETRY_SETTING, 'choice', 'planar', label='Geometry', choices=('planar', AXISYMMETRIC),
         choice_labels=(('planar', 'Planar (per metre of depth)'), (AXISYMMETRIC, 'Axisymmetric (r, z)')),
         tip=('How the drawing extends into 3D.\n\n'
              f'- Planar: the drawing is a cut through a long object; {planar_tip}\n'
              '- Axisymmetric: the drawing is a half cross-section of a round object, rotated about the left domain '
-             f'edge. x is the distance from that axis, y the height. {axisymmetric_tip}\n\n'
-             'Do not put a boundary condition on the left edge in axisymmetric mode: it is the axis.'),
+             f'edge. x is the distance from that axis, y the height. {axisymmetric_tip}'
+             + (f'\n\n{axis_tip}' if axis_tip else '')),
         help=(f'planar: {planar_help}. axisymmetric (x = r, y = z; spec notes): {axisymmetric_help}. x_lo is the axis '
               f'({axis_text}).'))
 

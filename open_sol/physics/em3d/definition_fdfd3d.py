@@ -10,7 +10,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.backend import to_host
-from ...core.constants import C0, FACE_LABELS, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.constants import C0, FACE_LABELS_3D, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      INT32_BYTES, MemoryEstimate, host_counted_lu_bytes, host_lu_bytes)
 from ...fem.curved3d import curved_estimates
@@ -133,7 +133,7 @@ def _bloch_params():
 def _settings():
     """bc_<face> for the six faces, the shared pml_* settings (visible with any cpml face), wavelength (the target) and
     bloch_k<axis>."""
-    faces = tuple(Param(f'bc_{face}', 'choice', 'pec', label=FACE_LABELS[face], choices=FACE_TYPES_3D,
+    faces = tuple(Param(f'bc_{face}', 'choice', 'pec', label=FACE_LABELS_3D[face], choices=FACE_TYPES_3D,
                         help=_BC_HELP, tip=_BC_TIP, choice_labels=_BC_CHOICE_LABELS) for face in FACES_3D)
     pml = tuple(replace(param, visible_if=_PML_VISIBLE_3D) for param in boundary_settings_params(_BC_HELP)
                 if param.name.startswith('pml_'))

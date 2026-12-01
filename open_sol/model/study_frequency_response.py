@@ -232,8 +232,9 @@ _PARAMS = (
               '- Adaptive reduced model: a few full solves build a small model that gives every frequency of the list '
               'quickly; best for a window holding a few to tens of resonances.\n'
               '- Modal superposition: adds up the resonances nearest the middle of the window.\n\n'
-              'Not with ports. With a reduced model, field plots are made only for the stored snapshots; probe '
-              'curves and tables are kept for every frequency.'),
+              'Membranes with ports need Direct; piezoelectric solids cannot use Modal. With a reduced model, '
+              'field plots are made only for the stored snapshots; probe curves and tables are kept for every '
+              'frequency.'),
     Param('rom_tolerance', 'float', 1e-6, label='Reduced model tolerance', min=0.0, min_exclusive=True,
           visible_if=_REDUCED_METHODS,
           help="Largest estimated relative residual ||b - A x|| / ||b|| over the list ('adaptive': training stops "

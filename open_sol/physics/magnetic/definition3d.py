@@ -4,6 +4,7 @@ reduced scalar potential; settings, features, material vocabulary, validation, m
 template and selftests; registered through definition.py. On a 'tetrahedra' mesh the create builds MagneticFEMPhysics3D
 (solver_fem3d.py). Imports no cupy at module level (the solver inside create)."""
 import math
+from dataclasses import replace
 
 from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
@@ -37,7 +38,20 @@ from .selftests_3d import NEEDLE_3D_DESCRIPTION, NEEDLE_3D_LABEL, needle_3d_spec
 
 MAGNETOSTATICS_3D_TYPE_NAME = 'magnetostatics_3d'   # = selftests_3d.MAGNETOSTATICS_3D_TYPE_NAME (not imported)
 _FACE_FEATURES = frozenset({'magnetic_insulation', 'symmetry'})
-_SETTINGS = (*_NONLINEAR_SETTINGS, DISCRETIZATION_PARAM)
+
+
+def _without_newton(param):
+    """The 2D nonlinear_method Param without 'newton' (triangles only; 3D runs on tensor and tetrahedron meshes, where
+    Automatic is 'anderson'); other Params unchanged."""
+    if param.name != 'nonlinear_method':
+        return param
+    return replace(param, choices=tuple(choice for choice in param.choices if choice != 'newton'),
+                   choice_labels=tuple(entry for entry in param.choice_labels if entry[0] != 'newton'),
+                   tip='How the saturation iteration is driven.\n\nKeep Automatic: repeated solves sped up by '
+                       'Anderson acceleration.')
+
+
+_SETTINGS = (*(_without_newton(param) for param in _NONLINEAR_SETTINGS), DISCRETIZATION_PARAM)
 _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # PhysicsType / FeatureType grids: MagneticPhysics3D, MagneticFEMPhysics3D
 
 
@@ -508,7 +522,7 @@ MAGNETOSTATICS_3D = PhysicsType(
     dimensions=(3,),
     description=_PHYSICS_DESCRIPTION,
     summary=_PHYSICS_SUMMARY,
-    settings=_SETTINGS,   # the 2D Param objects (decision 10); 'newton' refused
+    settings=_SETTINGS,   # the 2D Param objects (decision 10) but 'newton'
     features=_FEATURES,
     grids=_GRIDS,   # tetrahedra: MagneticFEMPhysics3D (solver_fem3d.py)
     material_properties=_MATERIAL_PROPERTIES,

@@ -4,7 +4,7 @@ estimate (E8)."""
 import math
 from dataclasses import replace
 
-from ...core.constants import FACE_LABELS, FACES_3D, TENSOR_MESH
+from ...core.constants import FACE_LABELS_3D, FACES_3D, TENSOR_MESH
 from ...core.domain import containing_cell
 from ...core.memory_estimate import COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, BOOL_BYTES, MemoryEstimate
 from ...core.kernels import numba_available
@@ -88,7 +88,7 @@ _PML_VISIBLE_3D = tuple((f'bc_{face}', ('cpml',)) for face in FACES_3D)
 def _settings():
     """bc_<face> for the six faces, the shared pml_* settings (visible with any cpml face), courant_factor and
     track_absorption."""
-    faces = tuple(Param(f'bc_{face}', 'choice', 'cpml', label=FACE_LABELS[face], choices=FACE_TYPES_3D,
+    faces = tuple(Param(f'bc_{face}', 'choice', 'cpml', label=FACE_LABELS_3D[face], choices=FACE_TYPES_3D,
                         help=_BC_HELP, tip=_BC_TIP, choice_labels=_BC_CHOICE_LABELS) for face in FACES_3D)
     pml = tuple(replace(param, visible_if=_PML_VISIBLE_3D) for param in boundary_settings_params(_BC_HELP)
                 if param.name.startswith('pml_'))

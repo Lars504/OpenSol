@@ -397,7 +397,7 @@ BANDED = SolverType(
     create=_create_banded, validate=_validate_banded, memory_estimate=_empty_memory_estimate,
     time_estimate=banded.time_estimate)
 
-_FACTORIZATION_LABELS = {'auto': 'Automatic', 'superlu': 'Host SuperLU', 'cudss': 'GPU cuDSS',
+_FACTORIZATION_LABELS = {'auto': 'Automatic', 'superlu': 'Direct solver on the processor', 'cudss': 'GPU cuDSS',
                          'cudss_mixed': 'GPU cuDSS, mixed precision',
                          **_host_direct_choice_labels(host_direct.HOST_DIRECT_FACTORIZATIONS)}
 _HOST_FACTORIZATION_MIXED_HELP = (
@@ -444,10 +444,10 @@ ARPACK_PARAMS = (
                "counting SuperLU when pivots were perturbed or the pencil is Hermitian)."
                f"{_HOST_FACTORIZATION_MIXED_HELP} Ignored by solid_mechanics_3d on brick meshes (no factor).",
           tip='Which direct solver the eigenvalue search uses for its repeated solves near the target.\n\n'
-              '- Automatic: host SuperLU, except vibration modes on finite element meshes, which use the GPU cuDSS '
-              'solver when nvmath-python is installed (switching to host SuperLU if the graphics card solver refuses '
-              'the model).\n'
-              '- Host SuperLU: the direct solver on the processor; works everywhere, limited by computer memory.\n'
+              '- Automatic: the direct solver on the processor, except vibration modes on finite element meshes, '
+              'which use the GPU cuDSS solver when nvmath-python is installed (switching back to the processor if the '
+              'graphics card solver refuses the model).\n'
+              '- Direct solver on the processor (SuperLU): works everywhere, limited by computer memory.\n'
               '- GPU cuDSS: often much faster on large 3D models, limited by graphics card memory; needs '
               'nvmath-python.\n'
               '- GPU cuDSS, mixed precision (frequency-domain optics, mode solves on triangle meshes, vibration '

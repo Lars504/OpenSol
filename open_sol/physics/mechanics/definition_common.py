@@ -464,7 +464,7 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
           help='Geometric nonlinearity: Newton iterations per load step; then a warning, and the next step continues '
                'from the damped state.',
           tip='Most Newton iterations per load step; when they run out a warning is shown and the next step goes on.'),
-    Param('tangent_update', 'choice', 'when_slow', label='Tangent update', choices=TANGENT_UPDATES,
+    Param('tangent_update', 'choice', 'when_slow', label='Stiffness update', choices=TANGENT_UPDATES,
           choice_labels=(('every_iteration', 'Every iteration (full Newton)'),
                          ('when_slow', 'Only when convergence slows (modified Newton)')),
           visible_if=_NONLINEAR_VISIBLE,

@@ -81,7 +81,7 @@ _GEOMETRY_PARAM = geometry_param(
     'forces and volume rates are per metre of depth.',
     'Forces and volume rates are per metre along the ring a point stands for. Here the Left edge setting must be '
     'Rigid wall, which is the axis condition.',
-    axis_text='bc_x_lo rigid and no other physics padding the grid at x_lo, else validation errors')
+    axis_text='bc_x_lo rigid and no other physics padding the grid at x_lo, else validation errors', axis_tip='')
 _SETTINGS = (_GEOMETRY_PARAM,) + tuple(
     Param(f'bc_{face}', 'choice', 'absorbing', label=FACE_LABELS[face], choices=_BOUNDARY_CHOICES,
           choice_labels=(('absorbing', 'Absorbing'), ('rigid', 'Rigid wall'), ('periodic', 'Periodic'),

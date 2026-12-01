@@ -20,10 +20,14 @@ from dataclasses import dataclass, fields, replace
 from ..core.constants import TENSOR_MESH
 from ..solvers.roles import BACKENDS, PRECISIONS, SOLVER_ROLES, resolved_precision
 from .definition_helpers import PHYSICS_DRIVE_FEATURES
-from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY,
-                     NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY,
-                     TIME_DEPENDENT_STUDY, known_physics, resolved_solvers, solver_backend, solver_grid)
+from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MESH_PARAMS,
+                     MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY,
+                     THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics, resolved_solvers, solver_backend,
+                     solver_grid)
 from .time_estimate import estimation_runs, study_counts
+
+# mesh kind -> its drop-down text ('Rectangular cells', ...)
+_MESH_KIND_LABELS = dict(next(param.choice_labels for param in MESH_PARAMS if param.name == 'kind'))
 
 # row kind -> row label (left margin of the chart); study rows are 'study' too, one per study step
 ROW_KINDS = {'model': 'Model', 'mesh': 'Meshes', 'materials': 'Materials', 'solver': 'Solver jobs',
@@ -339,7 +343,7 @@ class _Builder:
     def add_mesh_steps(self, mesh_name, estimate, start, end):
         mesh_spec = next((mesh for mesh in self.spec.meshes if mesh.name == mesh_name), None)
         kind = getattr(mesh_spec, 'kind', TENSOR_MESH)
-        facts = [('Kind', str(kind))] + _mesh_facts(estimate)
+        facts = [('Kind', _MESH_KIND_LABELS.get(kind, str(kind)))] + _mesh_facts(estimate)
         users = [physics.name for physics in self.spec.physics_on(mesh_name)]
         facts.append(('Used by', ', '.join(users) or 'nothing'))
         self._add(f'mesh:{mesh_name}', 'mesh', self._row('mesh'), (start, end), f"Mesh '{mesh_name}'",
