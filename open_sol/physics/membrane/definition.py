@@ -103,8 +103,8 @@ def _pml_params():
               'radiation Q; resonances with more than half their energy in the layer are dropped as PML modes. Waves '
               'far below omega_r are absorbed less. Keep clamps, line forces and probes off the face; every physics '
               'sharing the mesh must ring the same faces.'),
-        tip=(f'Adds a perfectly matched layer (PML), an absorbing border, beyond {face}: waves leaving there do not '
-             'come back, as if the membrane continued forever.\n\n'
+        tip=(f'Adds a perfectly matched layer (PML), an absorbing border, beyond {face}: waves leave as if the '
+             'membrane continued forever there.\n\n'
              'Gives each resonance a radiation quality factor. Only on a triangle mesh.'))
         for face in FACES)
     cells = Param('pml_cells', 'int', DEFAULT_PML_CELLS, label='PML thickness (elements)', unit='1', min=1, max=100,
@@ -153,7 +153,7 @@ def _periodic_params():
               '(a strip clamped on two faces and periodic along the third: the guide dispersion f_n(k)). Typical: pi / '
               'L at the zone edge.'),
         tip=('Wave number along this axis: each period vibrates with a phase lag of this value times the period '
-             'length.\n\n0: all periods vibrate alike. Swept from 0 to pi / period, it gives the frequency bands.'))
+             'length.\n\n0: all periods vibrate alike. Swept up to pi over the period, it gives the frequency bands.'))
         for axis in _AXES)
     return periodic + bloch
 
@@ -1349,8 +1349,8 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
         return (f'Finite elements on triangles ({order} elements) for the complex out-of-plane displacement: one direct '
                 'sparse solve per frequency on the CPU (or on the GPU with a cuDSS linear solver, for large meshes); '
                 'resonances are found nearest the eigenfrequency target. Curved outlines are followed exactly with '
-                'quadratic elements; an optional absorbing layer (perfectly matched layer, PML) rings the chosen faces. '
-                'With a bending stiffness the plate term penalises slope jumps between quadratic elements (the '
+                'quadratic elements; an optional absorbing layer (perfectly matched layer, PML) rings the chosen '
+                'faces. With a bending stiffness the plate term penalises slope jumps between quadratic elements (the '
                 'absorbing layer and ports work for the plate too, ports with numerically computed guide modes; no '
                 'mode projection); periodic faces model one cell of a periodic film.',
                 [])
@@ -1467,7 +1467,7 @@ _PORT_PARAMS = (
           help='Set by the study setting parity_sectors on its sector copies (leave it off): an incident mode of a '
                'guide ending on a mirror face is driven at 2 A in the sector of its parity, not at all in the other '
                '(sector mean A).',
-          tip='Set automatically for the runs of the parity sectors study option; leave it off.'),
+          tip="Set automatically by the study setting 'Parity sectors'; leave it off."),
     Param('tension_tolerance', 'float', PORT_UNIFORM_RTOL, label='Tension tolerance', unit='1', min=0.0,
           min_exclusive=True, max=1.0,
           help='Largest accepted relative tension variation along the port cut (spread of T_nn and T_ss over the face '
