@@ -123,7 +123,7 @@ _DERIVED_DEGREE = Param('degree', 'int', 1, label='Degree or peak count', min=0,
                         visible_if=(('operation', DEGREE_FIT_OPERATIONS),),
                         help=f'polyfit: polynomial degree 0 .. {MAX_FIT_DEGREE}; multi_lorentz_fit / pole_fit: number '
                              f'of peaks / poles 1 .. {MAX_FIT_DEGREE}',
-                        tip='Polynomial fit: highest power of the polynomial, 1 fits a straight line, 2 a parabola.\n'
+                        tip='- Polynomial fit: highest power of the polynomial, 1 fits a straight line, 2 a parabola.\n'
                             '- Several Lorentzian peaks and resonance poles: how many lines are fitted together; '
                             'they are numbered from the lowest position up.')
 _FIT_QUANTITY_LABELS = {'amplitude': 'Amplitude', 'rate': 'Rate (per unit of the horizontal axis)',

@@ -593,15 +593,15 @@ def _pardiso_curves(quick, report) -> dict:
                 kept = {'factor': None, 'turn': 0}
 
                 def analyse():
-                    if kept['factor'] is not None:
-                        kept['factor'].release()
+                    if kept['factor'] is not None:   # noqa: F821 (called before the del)
+                        kept['factor'].release()   # noqa: F821
                     kept['factor'] = host_direct_factorization(csr, 'pardiso', real=real, symmetric=True)   # noqa: F821 (called before the del)
                 analysis_points.append((unknowns, _best_seconds(analyse, lambda: None, repeats=3, minimum_seconds=0.05)))
 
                 def refactor():   # the warm-up call re-analyses once (thread rule), the timed ones reuse the analysis
-                    kept['turn'] += 1
+                    kept['turn'] += 1   # noqa: F821
                     kept['factor'] = host_direct_factorization(shifted if kept['turn'] % 2 else csr, 'pardiso',   # noqa: F821
-                                                               previous=kept['factor'], real=real, symmetric=True)
+                                                               previous=kept['factor'], real=real, symmetric=True)   # noqa: F821
                 refactor_points.append((unknowns, _best_seconds(refactor, lambda: None, repeats=3,
                                                                 minimum_seconds=0.05)))
                 factor = kept['factor']
