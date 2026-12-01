@@ -126,7 +126,7 @@
     {
       "name": "dbeta_ref",
       "expression": "-g_x*2*eps_si/(eps_yig**2*(1 + pc**2)*Fp8)",
-      "description": "first-order beta_forward - beta_backward of TM0 [rad/m]: the gyration enters the cladding boundary term of the dispersion as -+ beta g_z (g_z = -g_x, the in-plane frame), d beta / d g_z = 2 eps_si / (eps_yig^2 (1 + p_c^2) F'(kappa)) per direction"
+      "description": "analytic first-order beta_forward - beta_backward of TM0 [rad/m]; derived: the formula under Analytic in the description"
     },
     {
       "name": "Lpi_ref",
