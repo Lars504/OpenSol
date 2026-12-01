@@ -350,23 +350,27 @@ DEVICE_ARNOLDI_MIN_RATIO = 4
 HOST_MATVEC_DEVICE_MIN_ENTRIES = 1_500_000
 _BREAKDOWN_SEED = 17   # a random direction after an invariant Krylov subspace (deterministic)
 KRYLOV_CHUNK_BYTES = 8 * 2 ** 20   # device scratch of one column chunk of the restart / Ritz products (_column_chunks)
-# E6: BLAS threads of a host Arnoldi run (host ARPACK, host Krylov-Schur) on at most HOST_ARPACK_BLAS_MAX_UNKNOWNS
-# unknowns; 0 = the libraries' default (off). Threaded BLAS on ~1e4-long vectors may spin more than it computes
-# (em_modes ArpackShiftInvertSolver.eigs exclusive 0.98 s at cpu / wall 1.71 on 9.4e3 unknowns). Unmeasured: set 1 only
-# if the MKL_NUM_THREADS=1 example_profiler runs of em_modes and em3d_fdtd (--no-cprofile) beat the default runs
-HOST_ARPACK_BLAS_THREADS = 0
-HOST_ARPACK_BLAS_MAX_UNKNOWNS = 200_000
+# E6: BLAS threads of a host Arnoldi run (host ARPACK, host Krylov-Schur, the dense whole-space eig) on at most
+# HOST_ARPACK_BLAS_MAX_UNKNOWNS unknowns, unless its factor is MUMPS / PARDISO (not measured); 0 = the libraries'
+# default. Threaded BLAS on short vectors spins more than it computes. Measured 2026-12-01
+# (.temp_scratchpad superlu_solve_blas_timing: scipy eigs of 6 modes on SuperLU factors, 24-thread Raptor Lake, MKL 16
+# threads), per application: 1 thread 1.4 - 2.2x faster at 1.5e3 - 1.2e4 unknowns (loaded machine 1.6 - 3.2x), 1.2x
+# (1.3 - 1.4x) at 1.6e4 - 2.7e4, but 0.85 - 0.96x on the 2D FDFD / mode operators of 3.6e4 - 1.6e5: ARPACK's
+# orthogonalisation of longer vectors gains from threads (their solves still run at 1: sparse_direct.superlu_solve)
+HOST_ARPACK_BLAS_THREADS = 1
+HOST_ARPACK_BLAS_MAX_UNKNOWNS = 30_000
 # E5: share (by norm) of a seeded random vector added to a warm ARPACK start (earlier modes as v0), so an eigenvector
 # the warm start lacks still has a component (missed-mode guard)
 WARM_START_RANDOM_SHARE = 0.1
 
 
-def host_blas_limit(n_unknowns):
-    """Context of a host Arnoldi run on n_unknowns (E6): every BLAS pool at HOST_ARPACK_BLAS_THREADS while that is > 0
-    and n_unknowns <= HOST_ARPACK_BLAS_MAX_UNKNOWNS (host_direct.limited_blas_threads), else nothing changes."""
-    from .host_direct import limited_blas_threads
-    threads = HOST_ARPACK_BLAS_THREADS if int(n_unknowns) <= HOST_ARPACK_BLAS_MAX_UNKNOWNS else 0
-    return limited_blas_threads(threads)
+def host_blas_limit(n_unknowns, factorization=None):
+    """Context of a host Arnoldi run on n_unknowns (E6): every BLAS pool at HOST_ARPACK_BLAS_THREADS while that is > 0,
+    n_unknowns <= HOST_ARPACK_BLAS_MAX_UNKNOWNS and the factorization name (None: a SuperLU factor) is no MUMPS /
+    PARDISO one (host_direct.limited_blas_threads), else nothing changes."""
+    from .host_direct import HOST_DIRECT_FACTORIZATIONS, limited_blas_threads
+    limited = int(n_unknowns) <= HOST_ARPACK_BLAS_MAX_UNKNOWNS and factorization not in HOST_DIRECT_FACTORIZATIONS
+    return limited_blas_threads(HOST_ARPACK_BLAS_THREADS if limited else 0)
 
 
 def guarded_start_vector(warm, seed, real=False):
@@ -863,7 +867,7 @@ class ArpackShiftInvertSolver:
         converged = True
         if basis_size >= n_unknowns:   # the basis is the whole space: ARPACK may find no restart shifts (error 3)
             self.last_arnoldi = 'dense'
-            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns):
+            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns, self.factorization):
                 theta, vectors = _dense_eigs(counted, n_unknowns, n_wanted, dtype)
             self.total_eigen_seconds += time.perf_counter() - start
             self.n_eigen_solves += 1
@@ -871,7 +875,7 @@ class ArpackShiftInvertSolver:
             return theta, vectors, applications[0], converged
         try:
             # ARPACK's BLAS between the PARDISO solves (host_direct header); E6 thread limit on small runs
-            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns):
+            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns, self.factorization):
                 theta, vectors = scipy.sparse.linalg.eigs(operator, k=n_wanted, which='LM', v0=start_vector,
                                                           tol=max(self.tolerance, float(tolerance_floor)), ncv=ncv,
                                                           maxiter=max_restarts)
@@ -932,7 +936,7 @@ class ArpackShiftInvertSolver:
                                   capacity=min(int(reserve_basis), int(n_unknowns) // DEVICE_ARNOLDI_MIN_RATIO - 1))
         try:
             # its gemv between the PARDISO solves (host_direct header); E6 thread limit on small runs
-            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns):
+            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns, self.factorization):
                 theta, vectors, converged = search.run(int(max_restarts))
         finally:
             self.total_eigen_seconds += time.perf_counter() - start
@@ -1387,10 +1391,12 @@ def time_estimate(values, work):
                                                 if device_arnoldi and device_matvec else cudss_work)
         if not work.plan_reused:   # a fresh plan with every factorisation
             factorisation, plan = plan + factorisation, ()
-    else:   # host SuperLU, or MUMPS / PARDISO priced as SuperLU x direct_estimates.HOST_DIRECT_* (uncalibrated; a
-        # mixed factor's solves x CUDSS_MIXED_SOLVES_PER_SOLVE as cudss_mixed: the eigen polish)
+    else:   # host SuperLU, double PARDISO on the profile's pardiso curves (each shift a new analysis: conservative),
+        # or MUMPS / pardiso_mixed priced as SuperLU x direct_estimates.HOST_DIRECT_* (uncalibrated; a mixed factor's
+        # solves x CUDSS_MIXED_SOLVES_PER_SOLVE as cudss_mixed: the eigen polish)
         from .direct_estimates import HOST_DIRECT_FACTOR_TIME, HOST_DIRECT_SOLVE_TIME
-        host_direct = factorization in HOST_DIRECT_FACTORIZATIONS
+        library = 'pardiso' if factorization == 'pardiso' else 'superlu'
+        host_direct = factorization in HOST_DIRECT_FACTORIZATIONS and library != 'pardiso'
         factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct else 1.0)
         solve_scale = work.solve_scale * ((HOST_DIRECT_SOLVE_TIME * (CUDSS_MIXED_SOLVES_PER_SOLVE
                                                                      if factorization in MIXED_FACTORIZATIONS
@@ -1398,8 +1404,8 @@ def time_estimate(values, work):
                                                                      >= MIXED_EIGEN_MIN_UNKNOWNS else 1.0))
                                           if host_direct else 1.0)
         apply = work.product_ops or (te.HostSolve(n_unknowns, work.dimensions, work.complex, rhs=work.rhs,
-                                                  scale=solve_scale),)
-        factorisation = (te.HostLU(n_unknowns, work.dimensions, work.complex, scale=factor_scale),)
+                                                  scale=solve_scale, library=library),)
+        factorisation = (te.HostLU(n_unknowns, work.dimensions, work.complex, scale=factor_scale, library=library),)
         if pencil_caller:   # SuperLU's CSC copy of the shifted operator
             factorisation += (te.HostStream(2.0 * (value_bytes + te.INDEX_BYTES) * entries),)
     if pencil_caller and not device_pencil:   # the one-pass host combination (every term read, 1 written)

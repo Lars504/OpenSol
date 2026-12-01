@@ -83,6 +83,7 @@ class DirectElasticSystem:
             free = np.flatnonzero(self.free)
             # canonical, by the restriction loop; kept, so the modal pencil's K (+ K_sigma) of this pattern takes it (R3)
             reduced = free_restriction(self.operator, self.free)
+            self.runtime.hint_unknowns(reduced.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO before the branch
             if self.runtime.back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS:
                 # K_ff is symmetric by construction: planned from the host CSR, only its equilibrated lower triangle
                 # goes to the device (no device CSR, index maps or symmetry check: ~60 B per entry of pool); a later

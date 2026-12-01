@@ -252,7 +252,10 @@ SPARSE_DIRECT_PARAMS = (
                'workspace (~64 B * nx * ny * the cells of the narrower axis, doubled by a periodic wrap of the other '
                'axis) lies outside the GPU budget: validation warns above 512 MiB and refuses above 2 GiB, the '
                'solver refuses more than half the free GPU memory. auto: scipy_splu (cusolver_qr without scipy; '
-               'always scipy_splu on the cpu backend); on the gpu backend with nvmath-python cudss_mixed for the '
+               'always scipy_splu on the cpu backend, except: with pydiso installed, pardiso for an operator of at '
+               'least 1e5 unknowns, decided by the first one the solver factorises, a PARDISO refusal then switching '
+               'it to scipy_splu with a warning; eigen solvers stay SuperLU); on the gpu backend with nvmath-python '
+               'cudss_mixed for the '
                'frequency-response solves of pressure_acoustics (triangles, tetrahedra) and membrane (triangles) and '
                'for solid_mechanics_3d on tetrahedra, cudss for em_fdfd_ez / _hz (tensor, triangles), em_fdfd_bor, '
                'em_fdfd_conical and drift_diffusion (tensor; drift_diffusion also triangles), solid_mechanics on '
@@ -274,15 +277,18 @@ SPARSE_DIRECT_PARAMS = (
                '(complex) symmetric operators (PARDISO: Cholesky for SPD, LDL^T if that fails), else LU; adjoint '
                'solves, GMRES on an earlier factor and inertia counts as scipy_splu; a probe solve checks each factor '
                '(float64 GMRES refinement when its residual misses 1e-10).'
-               f'{_HOST_DIRECT_MIXED_HELP} Threads: OMP_NUM_THREADS (MUMPS) / MKL_NUM_THREADS (PARDISO); set them to '
-               f'share the cores with numba or a threaded BLAS. Install: {_HOST_DIRECT_INSTALL}.',
+               f'{_HOST_DIRECT_MIXED_HELP} Threads: OMP_NUM_THREADS (MUMPS); PARDISO runs on at most 8 MKL threads '
+               'unless MKL_NUM_THREADS / MKL_DOMAIN_NUM_THREADS is set; set them to share the cores with numba or a '
+               f'threaded BLAS. Install: {_HOST_DIRECT_INSTALL}.',
           tip='Where the equations are solved.\n\n'
               '- Automatic: the processor solver when the SciPy package is installed, else the graphics card solver; '
               'with nvmath-python installed, the GPU cuDSS solver takes the direct solves of sound pressure and '
               'membrane sweeps and 3D solid mechanics (mixed precision), and of FDFD, BOR, conical, drift-diffusion, '
               '2D solid mechanics and the heat / potential / magnetostatic types on finite element meshes (double), '
               'and switches to the processor solver if the graphics card solver '
-              'refuses the model.\n'
+              'refuses the model; on the processor with pydiso installed, Intel PARDISO takes models of 100 000 '
+              'unknowns or more (2 to 30 times faster there), the processor solver the smaller ones and every '
+              'eigen solver.\n'
               '- Direct solver on the processor: up to about a million unknowns, absorbing layers included.\n'
               '- Direct solver on the graphics card: small models only, about 100 000 unknowns; larger ones run out of '
               'graphics card memory.\n'
@@ -293,7 +299,7 @@ SPARSE_DIRECT_PARAMS = (
               'refused for very high material contrasts.\n'
               f'- {_GUI_HOST_LIBRARIES} on the processor: fast exact solvers using every processor core, for large '
               'models, limited by computer memory; need the optional python-mumps or pydiso package (Intel PARDISO: '
-              'Intel / AMD 64-bit processors only); never picked by Automatic.'
+              'Intel / AMD 64-bit processors only); Automatic picks PARDISO only for large models on the processor.'
               f'{_HOST_DIRECT_MIXED_TIP}'),
 )
 

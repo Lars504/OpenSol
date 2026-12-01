@@ -16,7 +16,8 @@ Root rules: structure_conventions.md "Solver roles".
   sparse_direct (`require_backend_operator`, `recycled_gmres`, `cudss_precision`), diffusion_direct
   (`ExactSolveRecord`), pcg (`DeviceCsrProduct`, the capturable gpu CSR product; the CPU CG numbers of
   definition_helpers' warning).
-- Profile hash: `core.time_profile` hashes sparse_direct.py and cudss_factor.py (its cuDSS curves run them; any edit
+- Profile hash: `core.time_profile` hashes sparse_direct.py, cudss_factor.py and host_direct.py (its cuDSS / PARDISO
+  curves run them; any edit
   outdates every stored profile, core sub file "Run-time estimate"), so only runtime code lives there: size, memory,
   fill and time rules go to `direct_estimates` (size limits, cusolver_qr workspace, DevicePencil and cuDSS pool /
   factor bytes, FactorFill, box_dissection_entries, the sparse_direct time recipe), DiffusionDirectSolver /
@@ -164,11 +165,26 @@ PARDISO: section "host_direct". Rules across files:
 - SuperLU threads: `_host_superlu` (and `superlu_counting_inertia`) factor inside
   `host_direct.limited_blas_threads(SUPERLU_BLAS_THREADS)`. Measured 2026-12-01 on the Brillouin operators (1.3e5 -
   4.1e5 complex unknowns, idle 24-thread machine, MKL default 16 threads): 1 thread 3.0 - 3.3x faster, same factor.
-  The time profile's SuperLU curves call `_host_superlu`, so they measure the same setting. On the same operators MKL
+  Solves go through `superlu_solve` (`Factorization._lu_solve` does), which holds the limit per call from
+  SUPERLU_SOLVE_BLAS_MIN_ENTRIES L + U entries (1.1 - 1.4x; below, the ~5 us enter costs more than it gains). The time
+  profile's SuperLU curves call `_host_superlu` / `superlu_solve`, so they measure the same setting. A host ARPACK
+  loop on <= 3e4 unknowns is held at 1 thread as a whole (arpack_shift_invert E6, 1.2 - 3x); above, threads help
+  its orthogonalisation, so only the solves are held. On the same operators MKL
   PARDISO (default threads) refactorised on a kept analysis 7 - 60x faster than the 1-thread SuperLU kept-order
   refactor (its LDL^T stores 2 - 5x fewer entries; the unsymmetric 2D Ez FDFD LU about as many), MUMPS (mumps-seq)
-  1.2 - 8x (its refactor barely beats a fresh analysis). Whether 'auto' on cpu should pick PARDISO when installed is
-  open (today opt-in only, section "host_direct").
+  1.2 - 8x (its refactor barely beats a fresh analysis). Hence 'auto' -> PARDISO below.
+- 'auto' -> PARDISO (cpu backend, pydiso installed): a SparseDirectSolver 'auto' runtime is undecided (`back_end`
+  answers 'scipy_splu' without keeping it) until `hint_unknowns(n)` (called by check_size, factorize, factorize_host,
+  pencil, factorize_values, DiffusionDirectSolver, host_fdfd `_factorize_operator`, system_fem) decides once:
+  'pardiso' from AUTO_PARDISO_MIN_UNKNOWNS (1e5), else SuperLU; the PARDISO runtime has `fallback_back_end` and a
+  HOST_DIRECT_REFUSALS refusal falls back like B1b (`fallen_from` 'pardiso'). A caller that branches on back_end before
+  factorising must hint first, or it gets the SuperLU branch. Measured 2026-12-01 (crossover script, 24 examples + the
+  Brillouin operators, each run's own factor / solve counts): SuperLU 2 - 7x faster below 1e4, even at 1e4 - 5e4,
+  PARDISO 2 - 30x from 1.2e5 when factor-dominated; ARPACK / modes (400 - 2400 solves per factor) SuperLU 0.6 - 0.94x
+  even at 1.6e5, so arpack_shift_invert 'auto' stays superlu. Residuals equal. Size and memory rules keep SuperLU's
+  for 'auto' (conservative); the time recipe prices it as PARDISO (Time recipe below). PARDISO runs on at most `host_direct.PARDISO_MAX_THREADS` (8) unless
+  MKL_NUM_THREADS / MKL_DOMAIN_NUM_THREADS is set: 8 = 16 idle, 1.5 - 4x faster than 16 with 12 busy processes at
+  1e4 - 5e4. Unmeasured: real SPD diffusion (heat / potential / FEM statics: PARDISO Cholesky) and 3D / BOR eigen.
 - SuperLU and row_scale: the runtime's SuperLU routes (`factorize_host`, the host branch of `factorize_pencil` after a
   fall_back) ignore row_scale unless the caller passes `scale_superlu=True`, which only operators whose rows carry
   different units do (the mechanics mixed u-p saddle point, `HarmonicSystem._factorize`): SuperLU's symmetric mode
@@ -193,9 +209,10 @@ PARDISO: section "host_direct". Rules across files:
   (CUDSS_REFUSALS) within SPLU_LIMIT_UNKNOWNS switches it to SuperLU for good (`fall_back`, RuntimeWarning, counter
   auto_fallbacks) and the entry point redoes the factorisation there; an explicit cuDSS node raises. Self-tests that
   need a SuperLU reference pin a scipy_splu node.
-- Host direct back ends: opt-in only, never 'auto'; on both backends (a cupyx operator is pulled to the host once,
-  solutions return as cupy); refusals raise, no fallback. `fall_back`, `device_pencil` and `factorize_device_csr` are
-  cuDSS only: ask `pencil` (a HostPencil on MUMPS / PARDISO).
+- Host direct back ends: opt-in, except 'auto' -> PARDISO above; on both backends (a cupyx operator is pulled to the
+  host once, solutions return as cupy); refusals of a chosen node raise, no fallback. `device_pencil` and
+  `factorize_device_csr` are cuDSS only: ask `pencil` (a HostPencil on MUMPS / PARDISO; after a PARDISO fall_back
+  `factorize_pencil` takes the held HostPencil to host SuperLU).
 - `previous=`: every factorize path decides by `cudss_factor.reusable` (valid, same class / library, size and request,
   `can_refactorize`) and releases any other previous with a release() (also after a fall_back to SuperLU).
 - Entry points on fixed patterns: a DiffusionSystem CSR -> DiffusionDirectSolver (cuDSS: `factorize_device_csr`);
@@ -235,8 +252,11 @@ PARDISO: section "host_direct". Rules across files:
   `tools_profilers/time_profilers/cudss_phase_profile.py` shows a gain.
 - Time recipe: a caller sets `SolverWork.factor_scale` / `solve_scale` to its own fill over the profile curve (never
   the SuperLU fill unless nothing better is known), `device_values` for device refreshes, `ordering_kept` for a plan
-  on a kept ordering. Stored profiles hash sparse_direct.py and cudss_factor.py (`core.time_profile._TIMED_SOURCES`):
-  an edit there outdates them; the recipe itself lives in `direct_estimates` (section "Layout and imports").
+  on a kept ordering. Stored profiles hash sparse_direct.py, cudss_factor.py and host_direct.py
+  (`core.time_profile._TIMED_SOURCES`): an edit there outdates them; the recipe itself lives in `direct_estimates`
+  (section "Layout and imports"). Double PARDISO (an explicit node, or 'auto' that `expected_back_end(...,
+  n_unknowns=work.unknowns)` resolves to it) prices on the profile's pardiso curves, one analysis per role's
+  factorisations (HostLU.analysis_share); MUMPS and the *_mixed host back ends still as SuperLU x HOST_DIRECT_*.
 - Self-tests: `selftests.py` (synthetic operators vs scipy; cuDSS cases gpu only, host direct cases skipped without
   the wrappers). `cudss_factor.gmres_refine` is checked on the GPU by solver_arpack_cudss, solver_sparse_direct_cudss
   and fem_harmonic_cudss_device_pencil, on the host by solver_host_direct_cpu_gpu.
@@ -358,7 +378,9 @@ types and ordering: its adapter section (`_MumpsFactor`, `_PardisoFactor`). Rule
   `cudss_orderings_kept`; off for scripts and selftest checks), so a case never adopts another case's analysis.
 - `quiet_openblas` covers only a factor's own calls and loops wrapped in it; BLAS work of a physics between two PARDISO
   calls stays outside it (OPENBLAS_NUM_THREADS=1, INSTALL.md). `limited_blas_threads` (every BLAS pool) is
-  arpack_shift_invert's host_blas_limit; both are process-wide while held: vector-sized BLAS work only.
+  arpack_shift_invert's host_blas_limit (skipped for a MUMPS / PARDISO factorization) and SuperLU's (sparse_direct);
+  both are process-wide while held: vector-sized BLAS work only, never around PARDISO / MUMPS or dense BLAS-3 work
+  (those scale with threads).
 - Measured (2D FDFD, 160 000 unknowns, 4 threads, ~185 ms per PARDISO refactorisation): numeric factorisation ~50 %,
   equilibration + asymmetry check ~30 % (single-threaded; `symmetric_known` skips the check), pydiso's triu ~6 %, probe
   ~12 %. *_mixed halves the factor memory but costs time in 2D (a full-accuracy solve = 3 library solves + GMRES, the

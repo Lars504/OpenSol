@@ -329,7 +329,12 @@ first bring the background physics (those without the study's hook) to a station
 - Threaded BLAS (MKL or OpenBLAS) slows host SuperLU (BLAS-2 per supernode): 3x on an idle machine, 50-300x on a
   loaded one. Every SuperLU factorisation therefore holds all BLAS pools at `sparse_direct.SUPERLU_BLAS_THREADS` (1,
   threadpoolctl, a required package), so neither users nor self-test timings need thread variables; a new direct
-  `splu` call goes through `_host_superlu` or holds the same limit (solvers sub file "sparse_direct").
+  `splu` call goes through `_host_superlu` or holds the same limit, a new solve on a SuperLU object through
+  `sparse_direct.superlu_solve` (large factors held per call), never a bare `.solve` (solvers sub file
+  "sparse_direct"). The limit is scoped, never process-wide: PARDISO, MUMPS and dense BLAS-3 need the threads.
+- A sparse_direct 'auto' on the cpu backend with pydiso installed runs PARDISO (at most 8 threads) for an operator of
+  1e5+ unknowns, SuperLU below, decided at the runtime's first sized call (`hint_unknowns`): code that branches on
+  `runtime.back_end` before factorising calls `hint_unknowns(n)` first (solvers sub file "'auto' -> PARDISO").
 - Solver roles: a physics' numerical jobs are `PhysicsType.solver_roles`; the build creates their runtimes in a stage
   of its own and the physics create takes them from `ctx.solvers(name)`, never building one itself (scripts still
   may). Solver knobs are never physics settings (a new type declares a role, a shared one from definition_helpers

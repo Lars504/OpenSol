@@ -177,7 +177,34 @@ def _check_sparse_direct(results_by_name):
         failed.append('cpu_auto_resolves_scipy_splu')
     _refused(failed, 'cpu_refuses_cusolver_qr',
              lambda: SparseDirectSolver(back_end='cusolver_qr', backend='cpu').back_end, ValueError)
+    _check_auto_pardiso_rule(failed, back_ends)
     return _outcome(errors, failed, {'back_ends': back_ends, 'backends': list(backends)})
+
+
+def _check_auto_pardiso_rule(failed, back_ends) -> None:
+    """cpu 'auto' with pydiso: a 1e5-unknown hint decides PARDISO (with the SuperLU fallback, which a refusal takes), a
+    smaller one SuperLU; without pydiso both stay SuperLU (no factorisation run)."""
+    import warnings
+    from .host_direct import HostDirectAccuracyError
+    from .sparse_direct import AUTO_PARDISO_MIN_UNKNOWNS, SparseDirectSolver, _auto_pardiso_available
+    small, large = SparseDirectSolver(backend='cpu'), SparseDirectSolver(backend='cpu')
+    small.hint_unknowns(AUTO_PARDISO_MIN_UNKNOWNS - 1)
+    large.hint_unknowns(AUTO_PARDISO_MIN_UNKNOWNS)
+    back_ends.update(cpu_auto_small_hint=small.back_end, cpu_auto_large_hint=large.back_end)
+    if small.back_end != 'scipy_splu':
+        failed.append('cpu_auto_small_hint_resolves_scipy_splu')
+    if not _auto_pardiso_available():
+        if large.back_end != 'scipy_splu':
+            failed.append('cpu_auto_without_pydiso_resolves_scipy_splu')
+        return
+    if large.back_end != 'pardiso' or large.fallback_back_end != 'scipy_splu':
+        failed.append('cpu_auto_large_hint_resolves_pardiso')
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        switched = large.fall_back(HostDirectAccuracyError('self-test refusal'), AUTO_PARDISO_MIN_UNKNOWNS)
+    if not switched or large.back_end != 'scipy_splu' or large.work_counters().get('auto_fallbacks') != 1:
+        failed.append('cpu_auto_pardiso_refusal_falls_back_to_scipy_splu')
 
 
 # --- line_block ---------------------------------------------------------------------------------------------------
@@ -2479,7 +2506,9 @@ SOLVER_SELFTEST_CASES = (
                     'numpy solutions), GPU scipy_splu and GPU cusolver_qr; solve, transposed solve and (SuperLU) '
                     'GMRES on the factor of a 1e-3-perturbed operator, each against scipy spsolve (relative error <= '
                     f'{_PARITY_TOLERANCE:g}; the recycled solve stops at a 1e-10 residual); the CPU backend refuses '
-                    'cusolver_qr.',
+                    'cusolver_qr; a CPU auto hinted below AUTO_PARDISO_MIN_UNKNOWNS resolves scipy_splu, one hinted '
+                    'at it pardiso with pydiso installed (else scipy_splu) and a PARDISO refusal falls back to '
+                    'scipy_splu (counted).',
         specs=lambda: {}, check=_check_sparse_direct, max_wall_time=120.0, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='solver_line_block_cpu_gpu',

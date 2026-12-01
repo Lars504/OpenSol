@@ -262,7 +262,16 @@ A new accepted sync joins this list.
   ElementwiseKernel / numpy expression twins; cuDSS = `sparse_direct.cudss_factorization` as the engines call it): an
   engine switching to another primitive needs its own curve. Real operators and other fills are the caller's `scale`
   (`direct_estimates.cudss_2d_ops`), never extra curves.
-- `code_hash` covers time_profile.py and `_TIMED_SOURCES` (solvers/sparse_direct.py, cudss_factor.py): any edit there
+- Host direct curves (SuperLU 'host_lu_' / 'host_solve_', PARDISO 'pardiso_': HOST_DIRECT_CURVE_PREFIXES) are measured
+  by the cpu profile only; `with_host_curves` adds them to a gpu profile from the stored cpu file when it loads
+  (load_profile, model.time_estimate.stored_profile), so `profile --backend gpu` alone leaves host direct items not
+  estimated until the cpu profile exists.
+- PARDISO curves (`_pardiso_curves`, pydiso installed): 'pardiso_analysis' / 'pardiso_refactor' /
+  'pardiso_solve' _2d, _2d_complex, _3d on the shifted Laplacians through `host_direct_factorization` (thread cap and
+  thread rule included); HostLU / HostSolve with library 'pardiso' price on them (HostLU.analysis_share: the share of
+  factorisations that analyse), SuperLU's curves when the profile has none; the cpu `library_versions` carry pydiso, so
+  installing it outdates the stored profile.
+- `code_hash` covers time_profile.py and `_TIMED_SOURCES` (solvers/sparse_direct.py, cudss_factor.py, host_direct.py): any edit there
   forces every user to re-profile, so code that is not a benchmark lives elsewhere (the direct solvers' size, memory
   and time rules: `solvers.direct_estimates`; DiffusionDirectSolver: `solvers.diffusion_direct`; the outdated-profile
   fallback is `model.time_estimate.stored_profile`). Progress texts key `task_seconds`: renaming one drops its

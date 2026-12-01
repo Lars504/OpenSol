@@ -1,7 +1,7 @@
 """Host multicore sparse direct factors by MUMPS (python-mumps) and MKL PARDISO (pydiso): back ends mumps / pardiso (+
 _mixed) of sparse_direct and arpack_shift_invert. The wrappers are imported inside functions only (open_sol imports
-and runs without them; never chosen by 'auto'); numpy and the cudss_factor helpers at module level, so the names and
-helpers here are GUI-thread safe."""
+and runs without them; 'auto' picks only PARDISO, for large cpu operators: sparse_direct header); numpy and the
+cudss_factor helpers at module level, so the names and helpers here are GUI-thread safe."""
 # HostDirectFactorization is a sparse_direct.Factorization / CudssFactorization stand-in (solve / solve_host,
 # transposed solves, recyclable GMRES re-solves, inertia, refactorize with the analysis reused, release). It factors
 # E = R S R, S = D A (D the caller's symmetrizer, else S = A), R = |diag S|^-1/2 (or the caller's row_scale), entry
@@ -1295,6 +1295,12 @@ def _ordered_pardiso_class(base):
 # OpenMP barriers of a many-thread solve dominate (fluid heat transient, 57 000 entries on 16 threads: 0.88 ms per solve);
 # such a handle is not refactorised afterwards (module header "PARDISO thread rule")
 _PARDISO_SERIAL_SOLVE_LU_ENTRIES = 1_000_000
+# every PARDISO phase runs on at most this many MKL threads (capped before each library call, so a handle's phases
+# agree: the thread rule), unless an MKL thread variable (_MKL_THREAD_VARIABLES) is set. Measured 2026-12-01 (24-thread
+# Raptor Lake, MKL default 16): 8 threads = 16 on an idle machine for every operator (277 - 4.1e5 unknowns); with 12
+# busy processes 16 threads ran 1.5 - 4x slower than 8 at 1e4 - 5e4 unknowns (the same at 1e5+)
+PARDISO_MAX_THREADS = 8
+_MKL_THREAD_VARIABLES = ('MKL_NUM_THREADS', 'MKL_DOMAIN_NUM_THREADS')
 # TEMPORARY measurement override: an int here is written to iparm[24] (parallel forward / backward solve control) of
 # every PARDISO handle before its first solve; unset = MKL's default. The solve text names the value used
 PARDISO_SOLVE_PARALLEL_VARIABLE = 'OPEN_SOL_PARDISO_SOLVE_PARALLEL'
@@ -1343,7 +1349,15 @@ class _PardisoFactor:
             same = False
         return (True, take) if same else (False, None)
 
+    def _cap_threads(self) -> None:
+        """PARDISO threads held at PARDISO_MAX_THREADS unless an MKL thread variable chose (process-wide setting)."""
+        if any(os.environ.get(name) for name in _MKL_THREAD_VARIABLES):
+            return
+        if int(self._module.get_mkl_pardiso_max_threads()) > PARDISO_MAX_THREADS:
+            self._module.set_mkl_pardiso_threads(PARDISO_MAX_THREADS)
+
     def _call(self, function, phase):
+        self._cap_threads()
         try:
             return function()
         except self._module.PardisoError as error:
@@ -1408,6 +1422,7 @@ class _PardisoFactor:
             return solution
         if self.keep_threads or self.lu_entries() >= _PARDISO_SERIAL_SOLVE_LU_ENTRIES:
             return self._call(run, 'solve')
+        self._cap_threads()   # the count restored below
         library_threads = int(self._module.get_mkl_pardiso_max_threads())
         if library_threads <= 1:
             return self._call(run, 'solve')

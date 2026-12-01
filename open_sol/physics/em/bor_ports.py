@@ -217,7 +217,7 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
         random = np.random.default_rng(_START_VECTOR_SEED)
         start_vector = random.standard_normal(2 * n_slice) + 1j * random.standard_normal(2 * n_slice)
     try:
-        with host_blas_limit(2 * n_slice):   # E6 (off by default)
+        with host_blas_limit(2 * n_slice):   # E6 (a SuperLU factor: factorize_host)
             theta, vectors = scipy.sparse.linalg.eigs(linear_operator, k=n_wanted, which='LM', v0=start_vector,
                                                       maxiter=MAX_RESTARTS)
     except scipy.sparse.linalg.ArpackNoConvergence as exc:
