@@ -318,7 +318,8 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                   'them; 0 takes all of them as one object.\n\nAdd one CAD solid per body (same file) to give the '
                   'bodies different materials.')),
         dimensions=(3,),
-        summary='Solid bodies imported from a STEP, IGES or BREP file (3D models, gmsh tetrahedron meshes).',
+        summary='Solid bodies imported from a STEP, IGES or BREP CAD file (3D models, tetrahedron meshes made by '
+                'Gmsh).',
         description='Imported CAD solid (3D domain object): the solid(s) of a STEP / IGES / BREP file, scaled and '
                     'moved, fragmented into the gmsh tetrahedron mesh so its surfaces are element faces; elements '
                     'belong to it by the mesher (each gmsh fragment inside the solid), not by a point test. Previews, '

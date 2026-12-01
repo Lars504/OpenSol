@@ -1743,8 +1743,8 @@ MESH_PARAMS = (
                'port plane). 1 = straight elements (the default, the builtin and swept meshers).'),
     Param('pml_layers', 'int', 8, label='Absorbing layers', unit='1', min=1.0,
           visible_if=(('kind', (TRIANGLE_MESH,)), ('sweep_axis', ('z',))),
-          tip='Number of structured element layers across each absorbing (PML) boundary layer of a triangle mesh '
-              '(swept layers: of the x and y sides).',
+          tip='Number of element rows across each absorbing border (perfectly matched layer, PML) of a triangle '
+              'mesh (swept layers: of its x and y sides).',
           help='Triangles (and swept tetrahedra, sweep_axis z: the x / y sides): structured element layers across '
                'each PML ring side (thickness = the PML cells of the physics x the maximum element size, the tensor '
                'CPML stretch profile).'),
