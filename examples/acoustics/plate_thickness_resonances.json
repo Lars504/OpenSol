@@ -30,7 +30,7 @@
     {"name": "q_st", "expression": "(c66_s + c11_s)/2", "description": "stability tensor entry c66 wx + c22 wy [Pa]"},
     {"name": "r_st", "expression": "abs(c12_s + c66_s)/2", "description": "stability tensor off-diagonal entry |c12 + c66| sqrt(wx wy) [Pa]"},
     {"name": "S_stab", "expression": "max((p_st + q_st)/2 + hypot((p_st - q_st)/2, r_st), c11_s)", "description": "stability stiffness lambda_max, at least c11 [Pa] (78.1 GPa isotropic, 96.9 GPa at c66_ratio 1.6)"},
-    {"name": "dt_ac", "expression": "S_courant*dx_cell/(2*sqrt(S_stab/rho_s))", "description": "time step [s]: courant dx / (sqrt(2 S_stab / rho) sqrt 2), solid-vacuum faces having rho / 2 (7.55e-10 s isotropic)"},
+    {"name": "dt_ac", "expression": "S_courant*dx_cell/(2*sqrt(S_stab/rho_s))", "description": "time step [s] (7.55e-10 isotropic): courant dx / sqrt(4 S_stab / rho), the vacuum faces having rho / 2"},
     {"name": "T_run", "expression": "20*us", "description": "study duration [s]"},
     {"name": "t_end", "expression": "floor(T_run/dt_ac + 0.5)*dt_ac", "description": "final time: the time step tick nearest T_run [s]"},
     {"name": "t_vel", "expression": "t_end - dt_ac/2", "description": "time of the final velocities, half a step before t_end [s]"},

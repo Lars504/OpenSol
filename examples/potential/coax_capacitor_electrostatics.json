@@ -1,18 +1,18 @@
 {
   "title": "Coaxial capacitor (electrostatics, analytic)",
-  "description": "Coaxial line cross-section: core (radius a) held at V0, shield (every cell with r > b) at 0 V, fill eps_fill.\nAnalytic: V = V0 ln(b/r)/ln(b/a), E_r = V0/(r ln(b/a)), C' = 2 pi eps0 eps_fill/ln(b/a) per m of depth.\nDerived values tab: C_per_m (core charge / voltage), Q_shield (= -C' V0), W_field (integral of E.D/2 = C' V0^2/2) and V_mid (probe next to r = sqrt(a b), about V0/2) with their references; expect ~0.5 % from the staircased circles (one cell of radius is ~3.6 %; shrink dx_cell to see it converge).\nLine profile tab: V_radial (field V) and E_radial (field E_x) from the axis to the domain edge against the analytic curves. Field tab: V and E maps.\nTwin: coax_resistor_currents.",
+  "description": "Electrostatics of a coaxial line cross-section on staircased circles: log potential, C' per metre and field energy against the exact solution.\n\n### Model\n- Coax cross-section with fill `eps_fill`: `core` (radius `a`) is a terminal at `V0`, `shield` a terminal at 0 V on every cell with r > b.\n- The axis lies on a cell vertex, so the staircase is symmetric; cells of `dx_cell` (a / dx = 20).\n- Twin: `coax_resistor_currents`.\n\n### Analytic\n- V = V0 ln(b/r) / ln(b/a), E_r = V0 / (r ln(b/a))\n- C' = 2 pi eps0 eps_fill / ln(b/a) per metre of depth\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `C_per_m` | core charge / voltage | ~0.5 % (staircased circles) |\n| `Q_shield` | shield charge = -C' V0 | ~0.5 % |\n| `W_field` | integral of E.D/2 = C' V0^2/2 | ~0.5 % |\n| `V_mid` | probe next to r = sqrt(a b), about V0/2 | ~0.5 % |\n\n### Line profile tab\n`V_radial` (field V) and `E_radial` (field E_x) from the axis to the domain edge against the analytic curves.\n\n### Field tab\nV and E maps.\n\n### Notes\nOne cell of radius is ~3.6 % of C'; shrink `dx_cell` to see the staircase error converge.",
   "version": 1,
   "parameters": [
     {"name": "V0", "expression": 1.0, "description": "core voltage [V]; the shield is held at 0 V"},
-    {"name": "a", "expression": "0.5*mm", "description": "core (inner conductor) radius"},
-    {"name": "b", "expression": "2*mm", "description": "shield (outer conductor) inner radius"},
+    {"name": "a", "expression": "0.5*mm", "description": "core (inner conductor) radius [m]"},
+    {"name": "b", "expression": "2*mm", "description": "inner radius of the shield (outer conductor) [m]"},
     {"name": "eps_fill", "expression": 2.1, "description": "static relative permittivity of the fill (PTFE ~2.1)"},
-    {"name": "L_box", "expression": "5*mm", "description": "domain side; the shield fills every cell with r > b"},
-    {"name": "x_c", "expression": "L_box/2", "description": "axis x (a cell vertex, so the staircase is symmetric)"},
-    {"name": "y_c", "expression": "L_box/2", "description": "axis y (a cell vertex)"},
-    {"name": "dx_cell", "expression": "25*um", "description": "uniform cell size (a / dx = 20)"},
+    {"name": "L_box", "expression": "5*mm", "description": "domain side [m]; the shield fills every cell with r > b"},
+    {"name": "x_c", "expression": "L_box/2", "description": "x of the coax axis [m]; a cell vertex, so the staircase is symmetric"},
+    {"name": "y_c", "expression": "L_box/2", "description": "y of the coax axis [m]; a cell vertex"},
+    {"name": "dx_cell", "expression": "25*um", "description": "cell size [m]; a / dx = 20"},
     {"name": "r_probe", "expression": "sqrt(a*b) + dx_cell/2",
-     "description": "probe radius: the cell centre just outside sqrt(a b), where V = V0/2"}
+     "description": "probe radius [m]: the cell centre just outside sqrt(a b), where V = V0/2"}
   ],
   "domain": {"size_x": "L_box", "size_y": "L_box"},
   "geometry": [
