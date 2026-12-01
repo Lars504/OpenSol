@@ -1197,7 +1197,7 @@ _NOISE_PARAMS = (
           visible_if=(('axial_profile', ('gaussian',)),),
           help='Gauss-Hermite nodes of the q integral, one factorisation per frequency each (equal |q| merged: q0 = '
                '0 halves the cost). 6-12 typical.',
-          tip='Number of samples of the spot spectrum; each costs one solve per frequency.'),
+          tip='Number of samples of the spot spectrum; each costs one solve per frequency. 6 to 12 is typical.'),
 )
 _NOISE_DESCRIPTION = (
     'One-sided PSD of X = integral w(x, y) g(z) exp(-j q0 z) dT dV over the selected cells (thermal_noise study '
@@ -1317,7 +1317,7 @@ _FEATURES = (
                               help='Temperature of the enclosing surroundings (e.g. vacuum chamber walls).',
                               tip='Temperature of the surroundings that the surface radiates to.')),
                 summary='Lets the selected domain edges or object boundaries radiate heat to surroundings at a given '
-                        'temperature, as a hot chip or a MEMS device in vacuum does.',
+                        'temperature, as a hot chip or a micromachined device in vacuum does.',
                 description='Grey-body loss eps sigma (T^4 - T_amb^4) per area from the boundary cells of the '
                             'selected outer faces and object perimeters (staircase weights, also under '
                             'conformal_boundaries), at the boundary cell temperature (error ~ h_r dx / (2 k), h_r = 4 '
@@ -1344,8 +1344,8 @@ _FEATURES = (
                               time_dependent=True, follows_parameters=True,
                               help='2D: Q times the area is the power per m of depth. Must be finite on the selected '
                                    'cells. x, y (3D: z) or t, not both; follows reuse_build.',
-                              tip='Heat generated per volume. The model is per metre of depth: power density times '
-                                  'area gives watts per metre.\n\n'
+                              tip='Heat generated per volume. In a planar 2D model, power density times area gives '
+                                  'watts per metre of depth.\n\n'
                                   'A steady solve ignores it in cells that neither conduct nor lose heat.'),),
                 summary='Adds heat generated throughout the selected domains.',
                 description='Adds Q to Q_ext on the selected cells (sources add; the coupled slot Q is separate). A '

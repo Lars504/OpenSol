@@ -119,7 +119,8 @@ _NONLINEAR_SETTINGS = (   # damped Newton of nonlinear electrolytes (core.damped
           help='Per solve of a nonlinear electrolyte; an unconverged loop keeps its damped V and logs a warning. '
                f'Steps are capped at {NEWTON_MAX_STEP:g} kB T / (e max |z_i|), so a surface or electrode potential of '
                f'P such units needs at least P / {NEWTON_MAX_STEP:g} iterations.',
-          tip='Largest number of Newton iterations for a nonlinear electrolyte; each one is a full solve.\n\n'
+          tip='Largest number of iterations for a nonlinear electrolyte; each one is a full solve. Large surface or '
+              'electrode potentials need more.\n\n'
               'A loop that reaches the limit keeps its unfinished result and logs a warning.'),
     Param('nonlinear_relaxation', 'float', 1.0, label='Electrolyte iteration damping', unit='1', min=1.0 / 64.0,
           max=1.0,
@@ -316,7 +317,7 @@ _SOURCE_PARAM_TIPS = {
     'currents': 'Current injected per volume; it leaves through the voltages and terminals.\n\n'
                 'Ignored in materials without static conductivity.',
     'electrostatics': 'Free charge per volume; positive charge raises the potential.\n\n'
-                      'The model is per metre of depth: charge density times area gives coulombs per metre (in an '
+                      'In a planar 2D model, charge density times area gives coulombs per metre of depth (in an '
                       'axisymmetric model, times the ring volume: coulombs).',
 }
 _SOURCE_SUMMARIES = {
