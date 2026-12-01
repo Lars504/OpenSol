@@ -500,6 +500,9 @@ type's vocabulary and refusals are in its help texts and validation.
 - The pencil is complex symmetric (unconjugated tests, diagonal stretch), as are fem_conical's and fem_bor's:
   conjugated tests or full anisotropic tensors with a non-diagonal stretch lose the LDL^T and the _mixed polish.
   cuDSS in 2D buys device memory / host relief at the largest P2 meshes, not flops.
+- The pencil has a spurious beta^2 = 0 eigenspace ([0; psi], one per free Lagrange dof) nearer a real shift than any
+  evanescent mode: `solve_fem_modes` drops it (NULL_SPACE_RTOL). It still fills Arnoldi slots, so evanescent modes need
+  an imaginary n_eff guess; never rank or track the raw ARPACK vectors without that filter.
 - The size and time figures (`estimated_unknowns`, FEM_LU_FILL_FACTOR, FEM_MODE_ASSEMBLY_*) are uncalibrated; the
   triangle em_fdfd_bor / em_fdfd_conical estimates reuse them.
 - bend_radius on triangles (refused) would need nu_t / nu_zz from the mu tensors, s continued into an x PML ring and
