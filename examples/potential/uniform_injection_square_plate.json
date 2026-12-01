@@ -1,20 +1,20 @@
 {
   "title": "Uniform current injection in a square plate: 2D Poisson series and mesh convergence (electric currents, analytic)",
-  "description": "A square conducting plate (side a, conductivity sigma) with a uniform volumetric current_source s on every cell and all four faces grounded (voltage 0): -div(sigma grad V) = s, a genuinely 2D problem (the torsion problem of a square bar). The sweep refines the mesh, N = a / dx in {25, 51, 101, 201} (odd, so the plate centre is a cell centre).\nAnalytic: V = (s / (2 sigma)) [x (a - x) - (8 a^2 / pi^3) sum_{n odd} sin(n pi x / a) cosh(n pi (y - a/2) / a) / (n^3 cosh(n pi / 2))] (n = 1..7 kept: the rest is < 1e-4 of V_max on the curves below, which stay away from the corners where the series converges slowly); V_centre = 0.073671 s a^2 / sigma; integral V dA = 0.035144 s a^4 / sigma (series in tanh(n pi / 2) / n^5 with (31/32) zeta(5)).\nDerived values tab: I_ground (current of the grounded faces = -s a^2 per m of depth, charge conservation: exact), V_centre (probe at the plate centre) and P_joule (integral of q_joule = s integral V dA, since V = 0 on the faces). Second order in dx: expect ~1.5e-3 (V_centre) and ~4e-3 (P_joule) at N = 25, about 4x smaller per refinement (~3e-5 / ~1e-4 at N = 201); the tolerance holds at every sweep value.\nSweep tab: V_centre vs N with the dashed analytic value (2nd-order approach).\nLine profile tab (N = 201): V_mid_line (along y = a/2) and V_diagonal (the diagonal from a/8 to 7a/8), ~1e-4 of V_max.",
+  "description": "The torsion problem of a square bar as electric currents: centre potential and Joule power converge at second order to the double series.\n\n### Model\n- Square plate of side `a_plate`, conductivity `sigma_plate`. `injection`: uniform volumetric current source `s_inject` on every cell; `ground`: all four edges at voltage 0.\n- -div(sigma grad V) = s, a genuinely 2D problem (the torsion problem of a square bar).\n- Sweep over N = a / dx (`N_cells` = 25, 51, 101, 201; odd, so the plate centre is a cell centre).\n- Probe `centre` at the plate centre.\n\n### Analytic\n- V = (s / (2 sigma)) [x (a - x) - (8 a^2 / pi^3) sum_{n odd} sin(n pi x / a) cosh(n pi (y - a/2) / a) / (n^3 cosh(n pi / 2))]\n- n = 1..7 kept: the rest is < 1e-4 of V_max on the curves below, which stay away from the corners where the series converges slowly\n- centre potential 0.073671 s a^2 / sigma\n- integral V dA = 0.035144 s a^4 / sigma (series in tanh(n pi / 2) / n^5 with (31/32) zeta(5))\n\n### Derived values tab\nSecond order in dx; the tolerance holds at every sweep value.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `I_ground` | current of the grounded edges = -s a^2 per m of depth | exact (charge conservation) |\n| `V_centre` | probe at the plate centre | ~1.5e-3 at N = 25, about 4x smaller per refinement (~3e-5 at N = 201) |\n| `P_joule` | integral of `q_joule` = s integral V dA, since V = 0 on the edges | ~4e-3 at N = 25, about 4x smaller per refinement (~1e-4 at N = 201) |\n\n### Sweep tab\n`V_centre` versus `N_cells` with the dashed analytic value `V_centre_vs_N` (second-order approach).\n\n### Line profile tab\nAt N = 201: `V_mid_line` (along y = a/2) and `V_diagonal` (the diagonal from a/8 to 7a/8), ~1e-4 of V_max.",
   "version": 2,
   "parameters": [
-    {"name": "s_inject", "expression": 1e8, "description": "injected current per volume in A/m^3"},
-    {"name": "sigma_plate", "expression": 100.0, "description": "plate conductivity in S/m"},
-    {"name": "a_plate", "expression": "1*mm", "description": "plate side length"},
-    {"name": "N_cells", "expression": 201, "description": "cells per side (swept; odd so the centre is a cell centre)"},
-    {"name": "dx_mesh", "expression": "a_plate/N_cells", "description": "uniform cell size"},
-    {"name": "V_half", "expression": "s_inject/(2*sigma_plate)", "description": "potential scale s / (2 sigma) in V/m^2"},
+    {"name": "s_inject", "expression": 1e8, "description": "injected current per unit volume [A/m^3]"},
+    {"name": "sigma_plate", "expression": 100.0, "description": "electrical conductivity of the plate [S/m]"},
+    {"name": "a_plate", "expression": "1*mm", "description": "plate side length [m]"},
+    {"name": "N_cells", "expression": 201, "description": "cells per side; swept, odd so the centre is a cell centre"},
+    {"name": "dx_mesh", "expression": "a_plate/N_cells", "description": "cell size [m]"},
+    {"name": "V_half", "expression": "s_inject/(2*sigma_plate)", "description": "potential scale s / (2 sigma) [V/m^2]"},
     {"name": "V_centre_ref", "expression": "V_half*(a_plate**2/4 - 8*a_plate**2/pi**3*(1/cosh(pi/2) - 1/(27*cosh(3*pi/2)) + 1/(125*cosh(5*pi/2)) - 1/(343*cosh(7*pi/2))))",
-     "description": "analytic centre potential (0.073671 s a^2 / sigma) in V"},
+     "description": "analytic centre potential [V]; 0.073671 s a^2 / sigma"},
     {"name": "tanh_sum", "expression": "1.0045237628 - (1 - tanh(pi/2)) - (1 - tanh(3*pi/2))/243 - (1 - tanh(5*pi/2))/3125",
      "description": "sum over odd n of tanh(n pi / 2) / n^5: (31/32) zeta(5) minus the first deficits"},
     {"name": "P_ref", "expression": "s_inject*V_half*a_plate**4*(1/6 - 32/pi**5*tanh_sum)",
-     "description": "analytic Joule power s integral V dA in W per m of depth (0.035144 s^2 a^4 / sigma)"}
+     "description": "analytic Joule power s integral V dA per metre of depth [W/m]; 0.035144 s^2 a^4 / sigma"}
   ],
   "domain": {"size_x": "a_plate", "size_y": "a_plate"},
   "geometry": [
