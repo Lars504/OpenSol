@@ -1065,7 +1065,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     f'(available {format_bytes(status.device_free)})')
         else:
             text = (f'GPU {format_bytes(status.pool_used)} / {format_bytes(limit)} '
-                    f'(device {format_bytes(status.device_total)}; other {format_bytes(status.other)})')
+                    f'(card {format_bytes(status.device_total)}; other {format_bytes(status.other)})')
         self.memory_label.setText(text)
         self._progress_fields['gpu'].setText(text)
         self._update_memory_tooltip(status)

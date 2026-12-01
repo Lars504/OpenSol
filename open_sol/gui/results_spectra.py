@@ -237,9 +237,10 @@ class SpectraTabsMixin:
         self._dft_intensity_keys = []   # result keys of the intensity combo entries
         self._dft_show_button = QtWidgets.QPushButton('Show on canvas')
         self._dft_show_button.clicked.connect(lambda checked=False: self._show_dft())
-        self._dft_note = wrapped_label('Field intensity over the box at the chosen wavelength: electric field '
-                                       'intensity, or for a magnetic field out of plane physics also the magnetic '
-                                       'field intensity. Export it from the Field tab.')
+        self._dft_note = wrapped_label('Field intensity over the monitor box at the chosen wavelength, from its '
+                                       'discrete Fourier transform (DFT): the electric field intensity, or for a '
+                                       'magnetic field out of plane physics also the magnetic one. Export it from the '
+                                       'Field tab.')
         self._dft_note.setToolTip(rich_tooltip('Electric field out of plane: |E_z|^2. Magnetic field out of plane: '
                                                '|E_x|^2 + |E_y|^2, or |H_z|^2. Fetched for one wavelength on demand.'))
         form.addRow('Monitor', self._dft_combo)

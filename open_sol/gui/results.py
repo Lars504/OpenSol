@@ -442,8 +442,8 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         layout.addWidget(self._row(None, evaluate_button, export_button, None))
         self._derived_series_view = self._plot_view(
             lambda: self._derived_series_plots, curve_options=lambda name, xy, series: POINT_OPTIONS,
-            note=lambda name, xy: self._run_note('Derived values (without a source) at every stored time or '
-                                                 'wavelength of the last run, on its live state'),
+            note=lambda name, xy: self._run_note('Derived values of the fields at every stored time or '
+                                                 'wavelength of the last run'),
             export_stem=lambda name: 'derived_series', empty_text='run a time-dependent or frequency-domain study')
         self._derived_series_view.hide()
         layout.addWidget(self._derived_series_view, 1)
