@@ -2,7 +2,7 @@
 an optimization study (model.study_optimization) varies; design_density.py holds the map and its chain rule."""
 from ...model.definition_helpers import preview_selection_mask
 from ...model.schema import OPTIMIZATION_STUDY, FeatureType, Issue, Param, feature_path
-from .design_density import design_region_result
+from ...core.design_density import design_region_result
 from .definition_common import object_result
 from .definition_feature_validation import _line_axes, _selected_shapes, preview_pixel
 from .memory_estimates import design_region_memory_estimate
@@ -48,8 +48,11 @@ _DESCRIPTION = (
     'must not share cells; keep them off source, port and objective lines and the cells past their hi faces (inexact '
     "gradient there). Output field design_density = rho_bar (0 outside). Result 'xy' versus iteration (0 = initial, "
     'one point per accepted L-BFGS-B iteration): series objective (J of the model, W/m) and grayness (mean 4 rho_bar '
-    '(1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, final_grayness and note (non-empty '
-    'outside an optimization study: iteration 0, objective NaN).')
+    '(1 - rho_bar), 0 = binary); extras n_cells, eps_min, eps_max, mean_density, final_grayness, fill_fraction (area-'
+    'weighted mean rho_bar), eta_sensitivity (dJ/d '
+    'projection_eta of the whole region at the last evaluated design, W/m; NaN outside an optimization study or '
+    'without a projection: J changes by about eta_sensitivity x d eta when the fabricated design erodes, d eta > 0, '
+    'or dilates, d eta < 0) and note (non-empty outside an optimization study: iteration 0, objective NaN).')
 _SUMMARY = ('Marks an area whose material an optimization study may change cell by cell, between two permittivities, '
             'to improve the optimisation objectives.')
 

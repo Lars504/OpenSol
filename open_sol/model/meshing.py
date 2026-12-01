@@ -23,9 +23,9 @@ from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_u
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
 from .expressions import ExpressionError, evaluate_scalar
-from .geometry import (GEOMETRY_KINDS, axis_parallel_faces, bounding_box, contains_points_3d, domain_map, domain_size,
-                       domain_size_z, expand_entities, is_plain, line_orientation, material_selections,
-                       paint_material_index, point_z, rasterize_window, resolve_geometry, z_extent)
+from .geometry import (GEOMETRY_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box, contains_points_3d, domain_map,
+                       domain_size, domain_size_z, expand_entities, is_plain, line_orientation, material_selections,
+                       paint_material_index, point_z, rasterize_window, resolve_geometry, sheet_plane, z_extent)
 from .schema import (MESH_KIND_DEFAULTS, MESH_PARAMS, DomainRequirements, array_owner, get_registry,
                      permittivity_arrays, resolve_values, resolved_solvers, solver_backend, study_default_roles)
 from .spec import REFINEMENT_PLACES
@@ -170,6 +170,8 @@ class TriangleSizing:
     # tetrahedra with MeshSpec.sweep_axis 'z' (model.swept_meshing): 'z', and the float64 z node coordinates
     # [m] of the prism layers (graded_window_edges z, PML shell included); repr shows their sha1; '' / () elsewhere
     sweep_axis: str = ''
+    # tetrahedra: 2 = curved P2 element geometry (MeshSpec.geometry_order; mesher gmsh without sweep_axis), else 1
+    geometry_order: int = 1
     layer_edges: tuple | np.ndarray = field(default=(), repr=False)
     layer_edges_digest: str = ''
 
@@ -1417,6 +1419,15 @@ def tetrahedron_sizing(spec, mesh_spec, parameters, registry=None, shapes=None) 
     return _element_sizing(TetrahedronSizing, FACES_3D, TETRAHEDRON_MESH, spec, mesh_spec, parameters, registry, shapes)
 
 
+def _geometry_order(label, mesh, three_d, swept) -> int:
+    """MeshSpec geometry_order resolved: 2 only on gmsh tetrahedra without sweep_axis (ValueError otherwise), else 1."""
+    order = int(mesh['geometry_order'])
+    if order == 2 and not (three_d and mesh['mesher'] == 'gmsh' and not swept):
+        raise ValueError(f"{label}: geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
+                         "sweep_axis 'none'")
+    return order
+
+
 def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters, registry, shapes):
     """The sizes of a triangle / tetrahedron mesh (triangle_sizing); PML widths over `faces`."""
     registry = registry if registry is not None else get_registry()
@@ -1467,6 +1478,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
             continue
         sizes = surface_sizes if refinement.where == 'surface' else object_sizes
         sizes[refinement.object_name] = min(sizes.get(refinement.object_name, math.inf), refinement.dx)
+    sheet_faces = _sheet_sized_faces(shapes, object_sizes, surface_sizes) if three_d else ()
     h_min = h_max / 100.0 if mesh['h_min'] is None else float(mesh['h_min'])
     if h_min > h_max:
         raise ValueError(f'{label}: h_min {h_min:g} m exceeds the maximum element size {h_max:g} m')
@@ -1490,6 +1502,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         h_max=float(h_max), h_min=h_min, growth=float(mesh['max_ratio']),
         curvature_factor=float(mesh['curvature_factor']), object_sizes=object_sizes,
         pml_widths=pml_widths, pml_layers=int(mesh['pml_layers']), mesher=mesh['mesher'],
+        geometry_order=_geometry_order(label, mesh, three_d, swept),
         wavelength_min=None if auto is None else auto.wavelength_min,
         wavelength_source='' if auto is None else auto.wavelength_source, auto_rule='' if auto is None else auto.rule,
         auto_dx=None if auto is None else float(auto.base_dx),
@@ -1499,7 +1512,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         edge_sizes=(_edge_sizes(spec, (*requirements.edge_sizes, *refined_edges), shapes, h_max) if three_d
                     else {}),
         mirror_axes=mirror_axes,
-        face_sizes=_sized_faces(spec, mesh_spec, parameters, shapes, h_max) if three_d else (),
+        face_sizes=(*_sized_faces(spec, mesh_spec, parameters, shapes, h_max), *sheet_faces) if three_d else (),
         surface_sizes=surface_sizes)
     if swept:   # the z layers: graded_window_edges z (object faces snapped) + the PML shell
         edges = layer_edges(spec, mesh_spec, parameters, shapes, sizing)
@@ -1550,6 +1563,38 @@ def _sized_faces(spec, mesh_spec, parameters, shapes, h_max) -> tuple:
             sized.append(SizedFace(axis, float((high if face.endswith('hi') else low)[axis]),
                                    tuple(float(low[k]) for k in others), tuple(float(high[k]) for k in others),
                                    float(size), float(distance)))
+    return tuple(sized)
+
+
+def _sheet_snap_faces(shapes) -> dict:
+    """{axis: positions [m]} of the node planes builtin tetrahedra need for the sheets to conform (their plane and
+    every vertex coordinate along the in-plane axes: a rectilinear polygon then lies on grid lines; a slanted edge does
+    not conform and fem.sheets3d.sheet_faces refuses it at build); {} without sheets."""
+    snaps = {}
+    for shape in shapes.values():
+        if shape.kind != SHEET_KIND:
+            continue
+        normal, (first, second) = sheet_plane(shape.values)
+        polygon = np.asarray(shape.values['polygon'], dtype=np.float64)
+        for axis, values in ((normal, [shape.values['position']]), (first, polygon[:, 0]), (second, polygon[:, 1])):
+            snaps.setdefault('xyz'[axis], set()).update(float(value) for value in values)
+    return {axis: tuple(sorted(values)) for axis, values in snaps.items()}
+
+
+def _sheet_sized_faces(shapes, object_sizes, surface_sizes) -> tuple:
+    """fem.gmsh3d.SizedFace per refined sheet (a refinement 'inside' or 'surface' of a zero-thickness sheet: the size
+    on the rectangle bounding its polygon in its plane), its entries popped from object_sizes / surface_sizes (no
+    volume holds a sheet: the object-size rasters would test points in it)."""
+    from ..fem.gmsh3d import SizedFace
+    sized = []
+    for sizes in (object_sizes, surface_sizes):
+        for name in [name for name in sizes if name in shapes and shapes[name].kind == SHEET_KIND]:
+            size = sizes.pop(name)
+            normal, _ = sheet_plane(shapes[name].values)
+            polygon = np.asarray(shapes[name].values['polygon'], dtype=np.float64)
+            sized.append(SizedFace(normal, float(shapes[name].values['position']),
+                                   tuple(float(value) for value in polygon.min(axis=0)),
+                                   tuple(float(value) for value in polygon.max(axis=0)), float(size)))
     return tuple(sized)
 
 
@@ -1996,8 +2041,10 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
         axis_plans = _axis_plans(mesh_spec, parameters, lengths)
         for axis_plan in axis_plans.values():
             axis_plan.bands = [band for band in axis_plan.bands if band[2] < h_max * (1.0 - _REFINEMENT_RTOL)]
-    if keep_uniform and not (refinements or sizing.face_sizes or any(axis_plan.bands or axis_plan.edges is not None
-                                                                     for axis_plan in axis_plans.values())):
+    sheet_snaps = _sheet_snap_faces(shapes)   # sheets conform only on node planes: their plane and vertex lines
+    if keep_uniform and not (refinements or sizing.face_sizes or sheet_snaps
+                             or any(axis_plan.bands or axis_plan.edges is not None
+                                    for axis_plan in axis_plans.values())):
         _check_cell_count(*(max(1, math.ceil(lengths[axis] / h_max - 1e-9)) for axis in axes))
         return {axis: _equal_window_edges(lengths[axis], h_max) for axis in axes}
     mesh_config, intervals = _graded_config(lengths, h_max, float(sizing.growth), mesh, axis_plans, refinements,
@@ -2011,6 +2058,8 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
         if GEOMETRY_KINDS[shape.kind].entity_kind == 'domain':
             for axis, positions in axis_parallel_faces(name, shapes).items():
                 mesh_config.add_snap_edges(axis, positions, h_max)
+    for axis, positions in sheet_snaps.items():
+        mesh_config.add_snap_edges(axis, positions, h_max)
     _check_cell_count(*(len(axis_plans[axis].edges) - 1 if axis_plans[axis].edges is not None
                         else _snapped_axis_cell_bound(mesh_config, axis, lengths[axis], h_max, intervals[axis], mesh)
                         for axis in axes))

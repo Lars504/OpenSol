@@ -19,8 +19,8 @@ from ..model.schema import (ADAPTATION_METHODS, INTERFACE_SIDES, FREE_MESH_KINDS
                             with_node_precision)
 from ..model.definition_helpers import DISCRETIZATION_SETTING
 from ..model.spec import AdaptationSpec, SweepSpec
-from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdit, CommitTextEdit, ExpressionEdit,
-                    FormContext, IntSpinBox, NameEdit, NumberEdit, ParamForm, SelectionPicker, StoredCutsEdit,
+from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdit, ExpressionEdit,
+                    FormContext, IntSpinBox, MarkdownTextEdit, NameEdit, NumberEdit, ParamForm, SelectionPicker, StoredCutsEdit,
                     ValueComboBox, display_number, error_label, growing_form, hint_label, param_row_label,
                     parse_number_or_text, rich_tooltip, selection_entries, tip_label, value_text, wrapped_label)
 from .canvas import DRAGGABLE_KINDS
@@ -170,7 +170,13 @@ _ADAPTATION_ROWS = {
                          'as the whole mesh gets finer.'),
     'target': ('Stop on derived value', 'Derived value watched from level to level: the refinement stops when it '
                                         'changes by no more than the tolerance. The Convergence tab of Results lists '
-                                        'it for every level.'),
+                                        'it for every level. With a scattering-parameter stop switched on it may be '
+                                        'None: the scattering parameters alone decide.'),
+    'delta_s': ('Stop on scattering-parameter change', 'Models with ports: the refinement stops when no scattering '
+                                                       'parameter changes by more than this from one level to the '
+                                                       'next, at any computed frequency (largest change of any '
+                                                       'entry), for example 0.02. Together with a derived value both '
+                                                       'must settle. Off: only the derived value decides.'),
     'tolerance': ('Tolerance (relative)', 'Largest change of the watched derived value between two levels, relative '
                                           'to its value, at which it counts as converged; for example 0.001 for 0.1 %.'),
     'max_levels': ('Maximum number of refinements', 'Refinement levels after the first run on the model meshes. '
@@ -194,6 +200,7 @@ _ADAPTATION_TIP = ('Repeats the study on finer and finer meshes until a derived 
                    'The results shown are those of the last level. Keep adapted mesh in the Convergence tab adds its '
                    'mesh to the model.')
 _MAX_SPIN_INT = 2_147_483_647   # largest value of a Qt spin box
+_DEFAULT_DELTA_S = 0.02         # AdaptationSpec.delta_s when the scattering-parameter stop is switched on
 _SOLVER_BACKEND = Param(
     'backend', 'choice', 'auto', label='Run on', choices=SOLVER_BACKENDS,
     choice_labels=(('auto', 'Automatic (graphics card)' if cupy_installed() else 'Automatic (processor)'),
@@ -307,8 +314,6 @@ def _adaptation_blocker(spec, registry) -> str:
         return 'Not available together with parameter estimation (refine the mesh first, then estimate on it).'
     if isinstance(spec.study.settings, dict) and spec.study.settings.get('parity_sectors') is True:
         return 'Not available together with parity sectors.'
-    if not spec.derived_values:
-        return 'Add a derived value first: the refinement stops when it converges.'
     return ''
 
 
@@ -731,8 +736,9 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         title_edit = CommitLineEdit(str(spec.title))
         title_edit.value_committed.connect(self._set_title)
         form.addRow(tip_label('Title', 'Free-text name of the model. It does not affect the simulation.'), title_edit)
-        description_edit = CommitTextEdit(spec.description or '', 'What the model shows and how to read its results')
-        description_edit.setToolTip('Free text saved with the model. It does not affect the simulation.')
+        description_edit = MarkdownTextEdit(spec.description or '', 'What the model shows and how to read its results')
+        description_edit.setToolTip('Free text saved with the model, shown formatted as Markdown (headings, **bold**, '
+                                    'lists, tables). Double-click to edit. It does not affect the simulation.')
         description_edit.value_committed.connect(self._set_description)
         form.addRow('Description', description_edit)
         counts = ((len(spec.parameters), 'parameter'), (len(spec.geometry), 'geometry object'),
@@ -1411,8 +1417,10 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
 
         method_combo = ValueComboBox([(method, _ADAPTATION_METHOD_LABELS.get(method, method))
                                       for method in ADAPTATION_METHODS], adaptation.method, tip('method'))
-        target_combo = ValueComboBox([(derived.name, derived.name) for derived in spec.derived_values],
-                                     adaptation.target, tip('target'))
+        target_choices = [(derived.name, derived.name) for derived in spec.derived_values]
+        if adaptation.delta_s is not None:   # validation allows no target only with the scattering-parameter stop
+            target_choices.append(('', 'None (scattering parameters alone)'))
+        target_combo = ValueComboBox(target_choices, adaptation.target, tip('target'))
         tolerance_edit = NumberEdit(adaptation.tolerance, tip('tolerance'))
         levels_spin = IntSpinBox(1, 100, adaptation.max_levels, help_text=tip('max_levels'))
         growth_edit = NumberEdit(adaptation.growth, tip('growth'))
@@ -1431,6 +1439,15 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             form.addRow(row_label('meshes'), meshes_list)
         cells_spin.value_committed.connect(_slot(self._set_adaptation_attribute, 'max_cells'))
         form.addRow(row_label('max_cells'), cells_spin)
+        delta_check = QtWidgets.QCheckBox(_ADAPTATION_ROWS['delta_s'][0])
+        delta_check.setToolTip(rich_tooltip(tip('delta_s')))
+        delta_check.setChecked(adaptation.delta_s is not None)
+        delta_edit = NumberEdit(_DEFAULT_DELTA_S if adaptation.delta_s is None else adaptation.delta_s, tip('delta_s'))
+        delta_edit.setEnabled(adaptation.delta_s is not None)
+        delta_check.clicked.connect(lambda checked: self._set_adaptation_attribute(
+            'delta_s', _DEFAULT_DELTA_S if checked else None))   # the edit is disabled (and shows it) while off
+        delta_edit.value_committed.connect(_slot(self._set_adaptation_attribute, 'delta_s'))
+        form.addRow(delta_check, delta_edit)
         checks = {}
         for attribute in ('anisotropic', 'keep_levels'):
             check = QtWidgets.QCheckBox(_ADAPTATION_ROWS[attribute][0])
@@ -1451,6 +1468,10 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
                 editor.refresh_check()
             levels_spin.refresh_value(current.max_levels)
             cells_spin.refresh_value(current.max_cells)
+            delta_check.setChecked(current.delta_s is not None)
+            if current.delta_s is not None:
+                delta_edit.set_value(current.delta_s)
+                delta_edit.refresh_check()
             if meshes_list is not None:
                 meshes_list.set_value(current.meshes)
             for attribute, check in checks.items():
@@ -1621,11 +1642,17 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
                 blocker = _adaptation_blocker(spec, self._registry)
                 if blocker:
                     raise ValueError(blocker)
-                spec.study.adaptation = AdaptationSpec(target=spec.derived_values[0].name)
+                # no derived value yet: the scattering-parameter stop alone (validation accepts target '' with it)
+                spec.study.adaptation = (AdaptationSpec(target=spec.derived_values[0].name) if spec.derived_values
+                                         else AdaptationSpec(target='', delta_s=_DEFAULT_DELTA_S))
         self._commit('study', apply, 'Mesh refinement', rebuild=True)
 
     def _set_adaptation_attribute(self, attribute, value):
         def apply(spec):
-            setattr(_study_adaptation(spec), attribute, value)
+            adaptation = _study_adaptation(spec)
+            setattr(adaptation, attribute, value)
+            if attribute == 'delta_s' and value is None and adaptation.target == '' and spec.derived_values:
+                adaptation.target = spec.derived_values[0].name   # no target is valid only with the S stop
+        # the method shows / hides 'Refine x and y separately', the scattering-parameter stop the 'None' target
         self._commit('study', apply, f'Set mesh refinement {_ADAPTATION_ROWS[attribute][0].lower()}',
-                     rebuild=attribute == 'method')   # the method shows / hides 'Refine x and y separately'
+                     rebuild=attribute in ('method', 'delta_s'))

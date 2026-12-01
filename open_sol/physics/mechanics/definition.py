@@ -108,8 +108,11 @@ _FEM_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY,   
 # float32 copies of the CSR and the 2 x 2 inverse blocks (system.ElasticSystem._bind_linear_solver); Automatic on the
 # gpu backend = pcg mixed (float64 is slow on consumer GPUs; the CSR product is bound by bytes, so
 # ~1.5x here, not 3D's 17x; a pcg node setting no precision takes it too); triangle mesh = sparse_direct
-# on both backends (back_end 'auto' = cudss on the gpu backend with nvmath, B1a: double, thin-film K is badly
-# conditioned and its frequency response near resonance converges worst in float32). Stationary / time_dependent on a
+# on both backends (back_end 'auto' = cudss_mixed on the gpu backend with nvmath: float32 / complex64 LDL^T, every
+# solve GMRES-refined to double; brillouin_water_2d, 4.1e5 complex unknowns, RTX 3050, 2026-12-01: 21 factorisations
+# 6.3 s vs 38.0 s cudss double and 19.6 s PARDISO, results equal to 1e-12; a mixed factor whose probe stalls, e.g. a
+# badly conditioned thin-film K or a high-Q resonance, is refactorised in double for good: cudss_factor header;
+# unmeasured: transients and Newton loops, many solves per factor). Stationary / time_dependent on a
 # tensor mesh, gpu backend: sparse_direct, a double cuDSS Cholesky of A_solve kept per assembly (speed review 3.1: the
 # 384^2 Kirsch plate took 8000 mixed block-Jacobi iterations, 4.6 s); the cpu backend (or a gpu without nvmath) the
 # same, on host SuperLU (Kirsch @cpu: 18.7 s of pcg); the fit guard (meshing.fitted_memory_estimate) falls back to pcg
@@ -122,7 +125,8 @@ SOLID_LINEAR_ROLE = SolverRole('spd', 'pcg', precisions=('single', 'double', 'mi
                                grid_defaults={TRIANGLE_MESH: ('sparse_direct', {})},
                                study_defaults={(STATIONARY_STUDY, TENSOR_MESH): ('sparse_direct', {}),
                                                (TIME_DEPENDENT_STUDY, TENSOR_MESH): ('sparse_direct', {})},
-                               auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss'}, direct_components=2)
+                               auto_back_ends={TENSOR_MESH: 'cudss', TRIANGLE_MESH: 'cudss_mixed'},
+                               direct_components=2)
 
 _DISCRETIZATION_PARAM = Param(
     'discretization', 'choice', 'quadratic', label='Discretization', choices=tuple(DISCRETIZATIONS),

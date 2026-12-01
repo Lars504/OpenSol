@@ -968,6 +968,8 @@ def _fdfd_physics_type(polarization):
         supported_studies=(STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY, EIGENFREQUENCY_STUDY, OPTIMIZATION_STUDY,
                            TIME_DEPENDENT_STUDY, OPTOMECHANICS_STUDY),
         default_study={'type': STATIONARY_STUDY},
+        # frequency_domain sweep_method 'reduced': solvers/fdfd_2d start_reduced_wavelengths (tensor meshes only)
+        wavelength_sweep_methods=('direct', 'reduced'),
         uses_dispersion=True,
         create=_make_create(polarization, tuple(slot_arrays.values())),
         domain_requirements=fdfd_domain_requirements,
@@ -1039,7 +1041,11 @@ def _fdfd_time_estimate(settings_values, mesh, context):
     # brillouin_scattering scan positions: one more solve each on the kept factor (solve_moved_beam), once after the
     # background stage (never per step or per point)
     scan_solves = 0.0 if per_step else float(brillouin_scan_solves(context.spec, context.name))
-    return te.combine((te.TimeEstimate((assembly,)),
+    # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
+    reduced = (context.study.type == FREQUENCY_DOMAIN_STUDY and context.study.values.get('sweep_method') == 'reduced')
+    return te.combine((te.TimeEstimate((assembly,), not_estimated=(
+                           ('reduced wavelength sweep: priced as one factorisation per wavelength (an upper bound); '
+                            'the reduced tries, O(cells x basis^2) each, are not priced',) if reduced else ())),
                        brillouin_drive_time_items(context, unknowns, nnz, window_cell_count(mesh),
                                                   1 if context.physics_spec.type == 'em_fdfd_ez' else 2),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16,

@@ -227,6 +227,10 @@ type's vocabulary and refusals are in its help texts and validation.
   operator term (a loss, a face weight, a source written outside the rhs) must keep it exact or join the skip
   reasons, else every run of it warns / fails. A source that also writes the physical E on faces (hz face currents)
   needs `face_currents`, so the balance takes the equivalent-M E.
+- Reduced wavelength sweeps (`start_reduced_wavelengths`, solvers sub file "reduced_basis"): `_solve` routes the driven
+  solution through `_driven_solution`, so every driven-solve path that should honour the sweep calls `_solve`; the NLFD
+  iterates and `solve_moved_beam` do not (no sweep runs there). `plan_harmonic_frequencies` plans no line-block batch
+  while a reduced sweep runs. Self-test em_fdfd_reduced_sweep.
 - hz face eps (`yee_grid.face_average`, arithmetic with subpixel off): a change of it breaks the EME identity
   self-test eme_vs_fdfd_step_hz (eme sub file).
 - Conformal PEC: `ConformalFDFD` built once on the host, reset by any new PEC region; pec_cells = the staircase
@@ -379,13 +383,16 @@ type's vocabulary and refusals are in its help texts and validation.
   dg). physics/nlfd/adjoint.py chains `objective_cotangents` -> `adjoint_source` -> `solve_adjoint` ->
   `permittivity_gradients` -> `sensitivity_density`, so a signature change must reach it. Self-tests
   em_fdfd_adjoint_gradient, em_fdfd_hz_eps_xy_adjoint_gradient.
-- Design regions (`design_density.py`): `DesignMap` (host only) = conic filter -> tanh projection -> eps;
+- Design regions (`core/design_density.py`, shared with the diffusion physics: core sub file): `DesignMap` (host only) = conic filter -> tanh projection -> eps;
   `density_gradient` is its exact transpose (em_fdfd_design_chain_rule). `DesignRegion` writes eps into every
   permittivity array of its physics (hz: xx and yy, so dJ/d eps = the sum) via `MaterialGrid.assign_window`; the caller
   then calls `materials_changed`. Regions of one physics may not share cells; the study refuses regions of different
   physics writing one array on a common cell, and chains the gradient of every physics whose `cell_gradients` names a
   region's array (same-polarisation physics share eps_r). Study: model/study_optimization.py (model sub file);
-  `set_projection_beta` takes effect at the next `set_density`. Template waveguide_bend_optimization.
+  `set_projection_beta` / `set_projection_eta` take effect at the next `set_density`. Robust runs shift eta per
+  scenario and restore the nominal eta (try / finally) before the next evaluation: code reading `map.projection_eta`
+  mid-evaluation sees a scenario value. `eta_gradient` / `eta_sensitivity` = dJ/d eta of the whole region (NaN at
+  beta 0; self-tests optimization_eta_gradient, em_fdfd_robust_gap). Template waveguide_bend_optimization.
 - Conducting sheets (`sheet_conductivity.py`): enter the OPERATOR only (ez diagonal on the line cells, hz hi-face
   weights, after face averaging, before PEC / even-wall zeroing); `cell_eps` / `eps_hi_*_faces` stay bulk (source /
   TFSF calibrations, eigen mass). Port modes and MaterialGrid maps never see a sheet (`_mark_system_dirty(ports=
@@ -499,11 +506,19 @@ type's vocabulary and refusals are in its help texts and validation.
 - The pencil is complex symmetric (unconjugated tests, diagonal stretch), as are fem_conical's and fem_bor's:
   conjugated tests or full anisotropic tensors with a non-diagonal stretch lose the LDL^T and the _mixed polish.
   cuDSS in 2D buys device memory / host relief at the largest P2 meshes, not flops.
+- The pencil has a spurious beta^2 = 0 eigenspace ([0; psi], one per free Lagrange dof) nearer a real shift than any
+  evanescent mode: `solve_fem_modes` drops it (NULL_SPACE_RTOL). It still fills Arnoldi slots, so evanescent modes need
+  an imaginary n_eff guess; never rank or track the raw ARPACK vectors without that filter.
 - The size and time figures (`estimated_unknowns`, FEM_LU_FILL_FACTOR, FEM_MODE_ASSEMBLY_*) are uncalibrated; the
   triangle em_fdfd_bor / em_fdfd_conical estimates reuse them.
 - bend_radius on triangles (refused) would need nu_t / nu_zz from the mu tensors, s continued into an x PML ring and
   the overlaps' metric.
 - Self-tests: selftests_modes_fem.
+- em3d wave ports (`physics/em3d/fem_ports3d`) solve their port modes with `fem_mode_layout` / `solve_fem_modes` on a
+  `fem.nedelec_faces3d.PortFace` mesh and rebuild H with `_faraday` and the ring stretch: they rely on the physical
+  [E_t; E_z] storage, the fem.dofs Nedelec ids (`global_ids`) of the layout, `layout.ring.stretch`, the walls rule
+  (subset boundary minus pmc / symmetric tagged edges) and the ranking by Re beta^2; a change of any of these changes
+  the port S (em3d_fem_wave_port_* self-tests).
 
 ## Body of revolution (em_fdfd_bor; body_of_revolution, bor_ports, solvers/fdfd_bor, renderer_bor, definition_bor)
 - Formulation (unknowns, axis rules, walls, PML, orders, materials, sources, flux, far field, driven order sum):

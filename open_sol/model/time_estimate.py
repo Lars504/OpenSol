@@ -11,7 +11,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.time_estimate import (HostStream, PythonCalls, SolverWork, TimeEstimate, TimeItem, Transfer, combine,
                                   format_seconds)
-from ..core.time_profile import load_profile, profile_from_dict, profile_path
+from ..core.time_profile import load_profile, profile_from_dict, profile_path, with_host_curves
 from . import meshing
 from .geometry import (bounding_box, domain_entities, domain_extent, domain_size_z, expand_entities, resolve_geometry,
                        z_extent)
@@ -373,8 +373,8 @@ def stored_profile(backend):
     profile, reason = load_profile(backend)
     if profile is None:
         try:
-            with open(profile_path(backend), encoding='utf-8') as handle:
-                return replace(profile_from_dict(json.load(handle)), outdated=True), reason
+            with open(profile_path(backend), encoding='utf-8') as handle:   # gpu: + the cpu file's host curves
+                return replace(with_host_curves(profile_from_dict(json.load(handle))), outdated=True), reason
         except (OSError, ValueError, KeyError, TypeError):   # missing / unreadable: no estimate
             pass
     return profile, reason

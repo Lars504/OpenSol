@@ -214,7 +214,7 @@ def _refusal_checks(add):
     builtin_errors = where_issues(builtin, 'error')
     sphere_warnings = where_issues(_pad_spec('edges', target='ball'), 'warning')
     box_issues = where_issues(_pad_spec('surface'), 'error') + where_issues(_pad_spec('surface'), 'warning')
-    add('validate_where', bool(builtin_errors) and any('spheres have no edges' in text for text in sphere_warnings)
+    add('validate_where', bool(builtin_errors) and any('have no sized edges' in text for text in sphere_warnings)
         and not box_issues, {'builtin': builtin_errors, 'sphere': sphere_warnings, 'box': box_issues})
 
 

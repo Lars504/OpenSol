@@ -1,5 +1,6 @@
 """Physical constants (C0, EPS0, MU0, ETA0, PLANCK, HBAR, K_B, ELEMENTARY_CHARGE, N_A, STEFAN_BOLTZMANN), the
-float32 DTYPE, the domain face names FACES / FACES_3D with their GUI labels and the setting names core reads."""
+float32 DTYPE, the domain face names FACES / FACES_3D with their GUI labels, the mesh kinds, sheet kinds and the
+setting names core reads."""
 import numpy as np
 
 DTYPE = np.float32
@@ -31,3 +32,10 @@ FREE_MESH_KINDS = (TRIANGLE_MESH, TETRAHEDRON_MESH)
 GEOMETRY_SETTING = 'geometry'                 # 'planar' or AXISYMMETRIC (r, z)
 AXISYMMETRIC = 'axisymmetric'
 AZIMUTHAL_ORDER_SETTING = 'azimuthal_order'   # cos(m phi) order of an axisymmetric DiffusionSystem type
+# zero-thickness sheet kinds (geometry kind 'sheet', fem.sheets3d, TetrahedronMesh.sheets): code names them by these
+# constants; 'pec' fixes the tangential electric field on the sheet (em_fdfd_3d on tetrahedra), 'resistive' and
+# 'lumped_port' are plain conforming faces until a feature (sheet_impedance, lumped_port) acts on them
+PEC_SHEET = 'pec'
+RESISTIVE_SHEET = 'resistive'
+LUMPED_PORT_SHEET = 'lumped_port'
+SHEET_KINDS = (PEC_SHEET, RESISTIVE_SHEET, LUMPED_PORT_SHEET)

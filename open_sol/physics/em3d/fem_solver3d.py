@@ -1,30 +1,45 @@
 """FEMResonancePhysics3D: em_fdfd_3d on a 'tetrahedra' mesh: the PhysicsSolver around
 fem3d.FEMPhysics3D with per-element materials read from the TetrahedronDomain's MaterialGrid at every assembly, the
-eigenfrequency study hooks of FDFDPhysics3D and FEMRenderer3D (point samples for the Session)."""
-# Materials per element at omega_t (host): eps_xx / eps_yy / eps_r (eps_r for an unallocated component) - j sigma_e /
+eigenfrequency study hooks of FDFDPhysics3D, the frequency_domain hook (driven solves with volume sources and
+attached boundary terms, S matrices per frequency) and FEMRenderer3D (point samples for the Session)."""
+# Materials per element at omega (host): eps_xx / eps_yy / eps_r (eps_r for an unallocated component) - j sigma_e /
 # (omega eps0) + each pole's chi on its element mask, mu_r - j sigma_m / (omega mu0), PEC = the union of the pec_domain
 # element masks (their elements and every dof they touch drop out). Subpixel smoothing and conformal boundaries do not
-# apply (schema: element meshes follow the outlines; gmsh conforms to spheres / boxes / cylinders only).
+# apply (schema: element meshes follow the outlines; gmsh conforms to the 3D objects, sheets and CAD solids).
+# Driven records: per solved omega the DrivenSolve3D outputs without the column solutions (S matrix, source powers,
+# outgoing waves of the sources column, term extras), kept for the feature results of every wavelength; the column
+# solutions of the last solve only (the shown field; snapshots keep host copies through solution_state).
+import math
+
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import C0, TETRAHEDRON_MESH
 from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
+from ..em.materials import material_solution_state, restore_material_solution
 from .fem3d import FEMPhysics3D
+from .fem_driven3d import SOURCES_COLUMN, PointDipole3D, VolumeCurrent3D
+from .fem_driven_terms3d import DrivenMonitor3D
+from .fem_indicator3d import nedelec_error_indicator
 from .physics3d import MATERIAL_ARRAYS, StaticEM3DContract, check_pole, complex_cell_materials
 from .renderer_fem3d import FEMRenderer3D
 
+_AXIS_VECTORS = {'x': (1.0, 0.0, 0.0), 'y': (0.0, 1.0, 0.0), 'z': (0.0, 0.0, 1.0)}
+
 
 class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
-    """3D resonances on a fem.domain3d.TetrahedronDomain (BoundaryConfig3D faces cpml / pec / pmc / mirrors /
-    periodic with Bloch k on matching mesh sides): solve_eigenfrequencies / select_resonance as FDFDPhysics3D, PEC and
-    dispersive poles on per-element masks, permittivity slots for the thermo-optic coupling."""
+    """3D resonances and driven solves on a fem.domain3d.TetrahedronDomain (BoundaryConfig3D faces cpml / pec / pmc /
+    mirrors / periodic with Bloch k on matching mesh sides): solve_eigenfrequencies / select_resonance as
+    FDFDPhysics3D; solve_harmonic(omega) of the frequency_domain study with add_dipole / add_volume_current sources and
+    add_boundary_term terms (ports, impedances: fem_driven_terms3d); PEC and dispersive poles on per-element masks,
+    permittivity slots for the thermo-optic coupling."""
 
     name = 'em'
     type_label = 'em_fdfd_3d'
 
-    def __init__(self, domain, boundary_config, wavelength=1.55e-6, eigen_solver=None, element_order=2):
+    def __init__(self, domain, boundary_config, wavelength=1.55e-6, eigen_solver=None, element_order=2,
+                 linear_solver=None):
         if domain.grid_kind != TETRAHEDRON_MESH:
             raise ValueError('FEMResonancePhysics3D needs a fem.domain3d.TetrahedronDomain (a tetrahedra mesh); '
                              'tensor grids take FDFDPhysics3D')
@@ -35,21 +50,38 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.pec_masks = []            # run-backend bool (n_elements,) PEC element masks
         self.dispersive_regions = []   # [(pole, run-backend bool (n_elements,) mask)]
         self.finalize_warnings = []
+        self.runtime_warnings = []     # the study logs entries appended during a run (driven size warnings)
         self.eigen_solve = None
         self.selected_resonance = None
+        self.driven_shown = False      # the renderer shows a driven column (fem.shown_column)
+        self.driven_records = {}       # omega [rad/s] -> driven record (module header)
+        self.driven_monitors = []      # fem_driven_terms3d.DrivenMonitor3D: record(fem, solve) after each driven solve
         self.host_factor_bytes = None
+        self.last_driven_info = None   # DrivenSolve3D.info of the last driven solve
         self.fem = FEMPhysics3D(domain.mesh, boundary_config, materials=self._element_materials,
-                                element_order=element_order, wavelength=wavelength, eigen_solver=eigen_solver)
+                                element_order=element_order, wavelength=wavelength, eigen_solver=eigen_solver,
+                                linear_solver=linear_solver)
 
     @property
     def omega(self) -> float:
         """Target angular frequency [rad/s] (the wavelength setting)."""
         return self.fem.omega
 
+    @property
+    def order(self) -> int:
+        """Nedelec degree (1 / 2): the element order the adaptive refinement sizes by (study_adaptation)."""
+        return self.fem.element_order
+
+    @property
+    def linear_solver(self):
+        """The 'linear' role's SparseDirectSolver of the driven solves (a private host SuperLU one in scripts)."""
+        return self.fem.linear_solver
+
     # ---- PhysicsSolver contract (+ StaticEM3DContract) ----
     def finalize(self):
         """finalize_warnings = a note on slivers (TetrahedronQuality.n_poor: radius ratio below POOR_RADIUS_RATIO and an
-        obtuse dihedral angle)."""
+        obtuse dihedral angle); ValueError for repeated boundary-term / source labels."""
+        self.fem.driven_labels()
         quality = self.domain.mesh.quality
         self.finalize_warnings = [] if not quality.n_poor else [
             f'{quality.n_poor:,} of {self.domain.n_elements:,} tetrahedra have a radius ratio below '
@@ -64,11 +96,19 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         return FEMRenderer3D(self)
 
     def work_counters(self) -> dict:
-        """Assemblies and their host seconds (+ the eigen solver's counters when it is private), the free dofs."""
+        """Assemblies and their host seconds, driven solves (+ a private eigen / linear solver's counters), the free
+        dofs."""
         counters = self.fem.work_counters()
         if self.fem.system is not None:
             counters['unknowns'] = int(len(self.fem.system.free))
+        elif self.fem.driven is not None:
+            counters['unknowns'] = int(self.fem.driven.info['unknowns'])
         return counters
+
+    @property
+    def has_shown_field(self) -> bool:
+        """A selected resonance or a driven column is shown (the renderer samples it; zeros otherwise)."""
+        return self.selected_resonance is not None or self.driven_shown
 
     # ---- model items ----
     def add_pec(self, window, mask):
@@ -94,11 +134,38 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.dispersive_regions.append((pole, mask))
         self.fem.invalidate()
 
+    def add_boundary_term(self, term):
+        """Attach a fem_driven_terms3d.DrivenBoundaryTerm3D (feature applies of ports / impedances call this at build;
+        labels unique per physics) -> the term."""
+        return self.fem.add_boundary_term(term)
+
+    def add_driven_monitor(self, monitor):
+        """Attach a fem_driven_terms3d.DrivenMonitor3D (feature applies of far fields call this at build) -> it."""
+        if not isinstance(monitor, DrivenMonitor3D):
+            raise TypeError(f'add_driven_monitor needs a DrivenMonitor3D, got {type(monitor).__name__}')
+        self.driven_monitors.append(monitor)
+        return monitor
+
+    def add_dipole(self, x, y, z, axis, current_moment, phase=0.0, label='dipole'):
+        """Driven point dipole of moment I l [A m] along axis 'x' / 'y' / 'z' at (x, y, z) [m], phase [deg]
+        (fem_driven3d.PointDipole3D: the em_fdtd_3d dipole_source amplitude and sign)."""
+        if axis not in _AXIS_VECTORS:
+            raise ValueError(f"dipole axis must be 'x', 'y' or 'z', got {axis!r}")
+        return self.fem.add_source(PointDipole3D((x, y, z), _AXIS_VECTORS[axis], current_moment, phase=phase,
+                                                 label=label))
+
+    def add_volume_current(self, mask, current_density, label='current'):
+        """Driven uniform current density (3,) [A/m^2] (complex: per-component phases; FDTD sign) on a run-backend
+        bool per-element mask (fem_driven3d.VolumeCurrent3D)."""
+        return self.fem.add_source(VolumeCurrent3D(np.asarray(to_host(mask), dtype=bool), current_density,
+                                                   label=label))
+
     # ---- eigenfrequency study ----
     def solve_eigenfrequencies(self, n_resonances):
         """eigenfrequency study hook: FEMPhysics3D.solve_eigenfrequencies on the current materials -> EigenSolve."""
         self.eigen_solve = None
         self.selected_resonance = None
+        self.driven_shown = False
         self.eigen_solve = self.fem.solve_eigenfrequencies(n_resonances)
         self.host_factor_bytes = self.eigen_solve.info['factor_host_bytes']
         return self.eigen_solve
@@ -107,6 +174,129 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         """Show resonance `number` (1-based) of the last solve (the renderer samples its Nedelec field)."""
         self.fem.select_resonance(number)
         self.selected_resonance = number
+        self.driven_shown = False
+
+    # ---- frequency_domain study (solver_hooks.HarmonicSolver) ----
+    def solve_harmonic(self, omega):
+        """frequency_domain hook: FEMPhysics3D.solve_driven at omega [rad/s] (every source and excitation on one
+        factor); shows column 0 and records the frequency's S matrix / source powers (driven_records)."""
+        self.selected_resonance = None
+        self.driven_shown = False
+        solve = self.fem.solve_driven(omega)
+        self.driven_shown = True
+        self.host_factor_bytes = solve.info['factor_host_bytes']
+        self.last_driven_info = dict(solve.info)
+        for warning in solve.info['warnings']:   # size rule: once per run
+            if warning not in self.runtime_warnings:
+                self.runtime_warnings.append(warning)
+        self.driven_records[float(omega)] = {
+            'labels': solve.labels, 'scattering': solve.scattering, 'source_powers': dict(solve.source_powers),
+            'outgoing': None if solve.outgoing is None else dict(solve.outgoing),
+            'term_results': dict(solve.term_results)}
+        raised = list(solve.info.get('term_warnings', ()))
+        for monitor in self.driven_monitors:   # far fields: the column solutions exist only now
+            monitor.record(self.fem, solve)
+            raised += [f'{monitor.label}: {text}' for text in monitor.take_warnings()]
+        # term / monitor warnings (port mode tracking, degenerate modes, ...): one entry per frequency, logged by the
+        # study after this wavelength (model.study _SolverWarnings reads runtime_warnings)
+        wavelength = f'{2.0 * math.pi * C0 / float(omega) * 1e9:.6g} nm'
+        self.runtime_warnings.extend(f'{wavelength}: {text}' for text in raised)
+        return solve
+
+    def start_reduced_wavelengths(self, tolerance, max_basis):
+        """frequency_domain sweep_method 'reduced' (solver_hooks.ReducedWavelengthSolver): FEMPhysics3D.start_reduced
+        (every column of a wavelength from the residual-checked basis, else one exact factorisation added to it)."""
+        self.fem.start_reduced(tolerance, max_basis)
+
+    def finish_reduced_wavelengths(self):
+        """End the reduced sweep -> its record (summary wavelength_sweep), {} when none ran."""
+        return self.fem.finish_reduced()
+
+    def show_driven_column(self, column):
+        """Show column `column` (index or label: 'sources' or an excitation label) of the last driven solve."""
+        self.fem.show_driven_column(column)
+        self.selected_resonance = None
+        self.driven_shown = True
+
+    def scattering_results(self) -> list:
+        """ScatteringResult3D of every solved frequency, ascending frequency (Touchstone order); [] without
+        excitations; ValueError when the labels changed between frequencies."""
+        results = [record['scattering'] for _, record in sorted(self.driven_records.items())
+                   if record['scattering'] is not None]
+        if any(result.labels != results[0].labels for result in results[1:]):
+            raise ValueError('the S-matrix labels changed between frequencies')
+        return results
+
+    def driven_record_items(self) -> list:
+        """[(wavelength [m], record)] of every solved frequency, ascending wavelength (feature results)."""
+        return sorted(((2.0 * math.pi * C0 / omega, record) for omega, record in self.driven_records.items()),
+                      key=lambda item: item[0])
+
+    def solve_summary(self):
+        """One line on the last driven solve for the study log (unknowns, columns, back end, times); None before."""
+        info = self.last_driven_info
+        if info is None:
+            return None
+        host_bytes = '' if not info.get('factor_host_bytes') else (
+            f", host factor {info['factor_host_bytes'] / 2 ** 20:.4g} MiB")
+        if info.get('reduced'):
+            host_bytes += f" (reduced basis, relative residual {info['reduced_residual']:.2g}: no factorisation)"
+        if info.get('iterations'):   # nedelec_krylov: GMRES iterations per column (host bytes: the coarse factor)
+            host_bytes += f", GMRES iterations per column {list(info['iterations'])}"
+        return (f"{info['unknowns']:,} Nedelec unknowns (degree {self.fem.element_order}, "
+                f"{self.domain.n_elements:,} tetrahedra), {info['columns']} right-hand side(s), linear solver "
+                f"{info['back_end']} ({'symmetric' if info['symmetric'] else 'general'}): assembly "
+                f"{info['assembly_seconds']:.3g} s, factorisation {info['factor_seconds']:.3g} s, solves "
+                f"{info['solve_seconds']:.3g} s{host_bytes}")
+
+    # ---- mesh refinement (solver_hooks.ErrorIndicatorSolver) ----
+    def error_indicator(self):
+        """eta^2 per element (float64 (n_elements,)) of fem_indicator3d: every column of the last driven solve (its
+        frequency; volume currents and point dipoles in the sources column's residual), or the shown resonance;
+        ValueError before either."""
+        fem = self.fem
+        if self.selected_resonance is not None and fem.coefficients is not None:
+            fields, material_omega = [(fem.coefficients, fem.field_omega, None, None)], fem.omega
+        elif self.driven_shown and fem.driven is not None:
+            solve = fem.driven
+            currents = None
+            volume = [source for source in fem.sources if isinstance(source, VolumeCurrent3D)]
+            if volume:
+                currents = np.zeros((self.domain.n_elements, 3), dtype=np.complex128)
+                for source in volume:
+                    currents[source.elements] += source.current_density
+            points = []   # point dipoles: (element, reference coordinates, moment vector I l e^{j phase} u)
+            for source in fem.sources:
+                if isinstance(source, PointDipole3D):
+                    elements, reference = fem.locate(source.position[None, :])
+                    points.append((int(elements[0]), reference[0], source.phasor * source.direction))
+            fields = [(solve.solutions[:, column], solve.omega, *((currents, points or None)
+                                                                  if label == SOURCES_COLUMN else (None, None)))
+                      for column, label in enumerate(solve.labels)]
+            material_omega = solve.omega
+        else:
+            raise ValueError('em_fdfd_3d on tetrahedra: no solution to estimate the mesh error of (an eigenfrequency '
+                             'or frequency_domain study first)')
+        eps, inverse_mu, pec = fem.element_materials(material_omega)
+        return nedelec_error_indicator(fem.dofs, fields, eps, inverse_mu, pec, self.domain.mesh.window_elements())
+
+    # ---- snapshot solutions (solver_hooks.SolutionStateSolver) ----
+    def solution_state(self, materials=False):
+        """Host copies of the shown field (coefficients, its omega and 1 / mu, resonance / driven column); materials:
+        the MaterialGrid arrays the couplings write too."""
+        state = {'shown': self.fem.shown_state(), 'driven_shown': self.driven_shown}
+        if materials:
+            state['materials'] = material_solution_state(self, (*self.permittivity_arrays, 'sigma_e'))
+        return state
+
+    def restore_solution(self, state):
+        """Write a solution_state back in place (the renderer samples it; a snapshot read only renders: no
+        materials_changed, no reassembly)."""
+        self.fem.restore_shown(state['shown'])
+        self.selected_resonance = state['shown']['selected_resonance']
+        self.driven_shown = state['driven_shown']
+        if 'materials' in state:
+            restore_material_solution(self, state['materials'])
 
     def _element_materials(self, omega):
         """((m, 3) complex eps, (m,) complex 1 / mu, (m,) bool pec) per element at omega (module header)."""

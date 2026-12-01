@@ -387,26 +387,33 @@ def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELL
 def time_estimate(values, work):
     """Run-time recipe of a sparse_direct role (core.time_estimate.SolverWork): host SuperLU factorisations (+ the
     CSR transfer on the gpu) and triangular solves (+ rhs / solution transfers), the grid curves times
-    work.factor_scale / solve_scale; cuDSS by _cudss_time_items (2D: the profile's cudss curves, 3D: the fit); the
-    host direct back ends by the SuperLU items x HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x
-    HOST_DIRECT_MIXED_FULL_SOLVES; uncalibrated); cusolver_qr is not estimated."""
+    work.factor_scale / solve_scale; cuDSS by _cudss_time_items (2D: the profile's cudss curves, 3D: the fit); 'auto'
+    as the runtime decides it (expected_back_end with work.unknowns: PARDISO from AUTO_PARDISO_MIN_UNKNOWNS on the cpu);
+    PARDISO (double) on the profile's pardiso curves (one analysis per sweep of factorizations, the rest refactors; the
+    SuperLU curves when the profile has none); the other host direct back ends by the SuperLU items x
+    HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x HOST_DIRECT_MIXED_FULL_SOLVES; uncalibrated);
+    cusolver_qr is not estimated."""
     from ..core import time_estimate as te
-    back_end = expected_back_end(values.get('back_end', 'auto'), work.backend)
+    back_end = expected_back_end(values.get('back_end', 'auto'), work.backend, n_unknowns=work.unknowns)
     if back_end in CUDSS_BACK_ENDS and work.dimensions in (2, 3):
         return te.TimeEstimate(_cudss_time_items(back_end, work))
     if back_end not in HOST_FACTOR_BACK_ENDS:
         return te.TimeEstimate(not_estimated=(f"{work.role} solver (sparse_direct back_end '{back_end}', "
                                               f"{work.dimensions}D)",))
     host_direct = back_end in HOST_DIRECT_BACK_ENDS
+    pardiso_curves = back_end == 'pardiso'   # double PARDISO: its own profile curves
     label = factor_label(back_end)   # 'SuperLU' for scipy_splu
-    factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct else 1.0)
+    factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct and not pardiso_curves else 1.0)
     solve_scale = work.solve_scale * ((HOST_DIRECT_SOLVE_TIME * (HOST_DIRECT_MIXED_FULL_SOLVES
                                                                  if back_end in MIXED_BACK_ENDS else 1.0))
-                                      if host_direct else 1.0)
+                                      if host_direct and not pardiso_curves else 1.0)
+    library = 'pardiso' if pardiso_curves else 'superlu'
     gpu = work.backend == 'gpu'
-    solve = (te.HostSolve(work.unknowns, work.dimensions, work.complex, work.rhs, scale=solve_scale),) + (
+    solve = (te.HostSolve(work.unknowns, work.dimensions, work.complex, work.rhs, scale=solve_scale,
+                          library=library),) + (
         (te.Transfer(2.0 * work.unknowns * work.value_bytes * work.rhs),) if gpu else ())
-    factor = te.HostLU(work.unknowns, work.dimensions, work.complex, scale=factor_scale)
+    factor = te.HostLU(work.unknowns, work.dimensions, work.complex, scale=factor_scale, library=library,
+                       analysis_share=1.0 / max(float(work.factorizations), 1.0))
     items = [te.TimeItem(f'{label} factorisations', 'factorisation', float(work.factorizations),
                          work.factorizations_kind, (factor,),
                          per_step=work.factor_per_step, counter=work.counter('factorizations'),

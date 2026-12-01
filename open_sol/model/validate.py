@@ -21,8 +21,8 @@ from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_N
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, holds_azimuthal_order,
                                  is_axisymmetric, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
-from .geometry import (DOMAIN_COORDINATES, GEOMETRY_KINDS, array_overlap, boundary_entities, bounding_box,
-                       box_window, composite_inputs,
+from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, SHEET_KIND, array_overlap, boundary_entities,
+                       bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, material_paint_order, paint_material_index, point_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
@@ -361,6 +361,8 @@ class _Validator:
                 self.error(path, self.vctx.geometry_errors[obj.name])
             if kind is not None and isinstance(obj.params, dict):
                 self._check_object_dimensions(path, obj, kind)
+            if kind is not None and kind.name in (CAD_KIND, SHEET_KIND):
+                self._check_gmsh_only_object(path, kind)
             shape = self.vctx.shapes.get(obj.name)
             if shape is not None and shape.kind == 'array' and name_counts[obj.name] == 1:
                 overlap = array_overlap(obj.name, self.vctx.shapes)
@@ -388,11 +390,38 @@ class _Validator:
                                  f"clear {'it' if len(set_z) == 1 else 'them'} or set the domain size_z")
             return
         size_z = self.vctx.size_z
-        height, message = (self._scalar(obj.params['z']) if obj.params.get('z') is not None else (None, None))
+        height, message = (self._scalar(obj.params['z'])
+                           if obj.params.get('z') is not None and kind.entity_kind in ('point', 'line')
+                           else (None, None))
         if size_z is not None and message is None and height is not None:
             tolerance = 1e-9 * size_z
             if not -tolerance <= height <= size_z + tolerance:
                 self.error(path, f'z = {height:g} m lies outside the domain height 0 .. {size_z:g} m')
+
+    def _check_gmsh_only_object(self, path, kind):
+        """cad_solid objects: every used mesh 'tetrahedra' with mesher 'gmsh' and no sweep_axis; sheets: 'tetrahedra'
+        without sweep_axis (mesher builtin: a rectilinear polygon whose plane and vertex lines become node planes);
+        tetrahedral_meshing.tetrahedralize refuses the same."""
+        builtin_ok = kind.name == SHEET_KIND
+        unfit = [mesh.name for mesh in self.spec.used_meshes()
+                 if not (mesh.kind == TETRAHEDRON_MESH and mesh.sweep_axis != 'z'
+                         and (mesh.mesher == 'gmsh' or builtin_ok))]
+        if unfit:
+            meshes = ', '.join(repr(name) for name in unfit)
+            mesher = "mesher 'gmsh' or 'builtin'" if builtin_ok else "mesher 'gmsh'"
+            self.error(path, f"a {kind.name} needs tetrahedron meshes that conform to it: every mesh a physics uses "
+                             f"must have kind 'tetrahedra', {mesher} and sweep_axis 'none', not so: {meshes}")
+            return
+        shape = self.vctx.shapes.get(path[-1])
+        builtin = [mesh.name for mesh in self.spec.used_meshes() if mesh.mesher == 'builtin']
+        if builtin_ok and builtin and shape is not None:
+            polygon = np.asarray(shape.values['polygon'], dtype=np.float64)
+            edges = np.roll(polygon, -1, axis=0) - polygon
+            if not np.all((np.abs(edges[:, 0]) <= 1e-12 * np.abs(polygon).max())
+                          | (np.abs(edges[:, 1]) <= 1e-12 * np.abs(polygon).max())):
+                self.error(path, f"a sheet with slanted edges does not conform to the builtin Kuhn mesh (mesh "
+                                 f"{', '.join(repr(name) for name in builtin)}): give it edges along the axes or use "
+                                 "mesher 'gmsh'")
 
     def check_selections(self):
         for selection in self.spec.selections:
@@ -1145,6 +1174,11 @@ class _Validator:
         if mesh_spec.sweep_axis not in ('none', None) and mesh_spec.kind != TETRAHEDRON_MESH:
             self.error(path, f"sweep_axis applies to tetrahedron meshes only; set it to 'none' for kind "
                              f'{mesh_spec.kind}')
+        if mesh_spec.geometry_order not in (1, None) and not (mesh_spec.kind == TETRAHEDRON_MESH
+                                                              and mesh_spec.mesher == 'gmsh'
+                                                              and mesh_spec.sweep_axis != 'z'):
+            self.error(path, "geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
+                             "sweep_axis 'none'; set it to 1")
         if mesh_spec.face_sizes:
             if mesh_spec.kind != TETRAHEDRON_MESH:
                 self.error(path, f'face_sizes apply to tetrahedron meshes only; remove them for kind {mesh_spec.kind} '
@@ -1264,13 +1298,29 @@ class _Validator:
         if builtin and mesh_spec.size_points:
             self.error(path, "size_points need mesher 'gmsh' (builtin tetrahedra are graded along whole axes by "
                              'refinements, face_sizes and the per-axis options); remove them or use mesher gmsh')
+        if mesh_spec.mesher == 'gmsh' and not swept:
+            self._check_unconformed_primitives(path)
         if not self._check_gmsh_found(path, mesh_spec, ' (bricks split into tetrahedra)') and builtin:
             self.info(path, "mesher 'builtin': rectilinear bricks split into 6 tetrahedra each (no slivers at any "
                             'aspect ratio), graded like a tensor mesh along whole axes (refinements with per-axis '
                             'sizes, face_sizes, per-axis options; then flat object faces are element faces, else '
                             'equal cubes); curved objects are tagged per element (a staircase; h_min unused); mesher '
-                            "'gmsh' follows spheres and cylinders")
-        self._model_wide_flags_info(path, TETRAHEDRON_MESH, 'gmsh elements follow spheres, boxes and cylinders')
+                            "'gmsh' follows curved and slanted walls, sheets and CAD solids")
+        self._model_wide_flags_info(path, TETRAHEDRON_MESH, 'gmsh elements follow the object surfaces')
+
+    def _check_unconformed_primitives(self, path):
+        """Warning naming the domain primitives a gmsh tetrahedron mesh gets no solid of (tagged per element centroid:
+        a staircase; tetrahedral_meshing._solids)."""
+        from .tetrahedral_meshing import primitives_without_solids
+        shapes = self.vctx.shapes
+        missing = sorted({primitive for name in interface_entities(self.spec) if name in shapes
+                          for primitive in primitives_without_solids(name, shapes)
+                          if shapes[primitive].kind != CAD_KIND and not is_array_copy(primitive)})
+        if missing:
+            self.warning(path, f"mesher 'gmsh' gets no solid of {', '.join(repr(name) for name in missing)} "
+                               '(self-crossing polygons; rounded rectangles whose taper closes the corner radius '
+                               'before the far end): their elements are tagged per element centroid (a staircase of '
+                               'element size); refine them, or draw a simple polygon / a smaller taper')
 
     def _check_element_mesh_space(self, path, kind, dimensions):
         """Error unless the model is a dimensions-D Cartesian one (kind 'triangles' 2D / 'tetrahedra' 3D), naming the
@@ -1436,6 +1486,8 @@ class _Validator:
         shape = self.vctx.shapes.get(refinement.object) if isinstance(refinement.object, str) else None
         if shape is None:
             return
+        if shape.kind == SHEET_KIND and place == 'surface':   # a sheet is its surface: sized like 'inside'
+            return
         if GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
             self.warning(path, f"{label}: where '{place}' sizes the edges / surface of domain objects; "
                                f"{refinement.object!r} is a {shape.kind}, so nothing is refined (use 'inside')")
@@ -1443,11 +1495,13 @@ class _Validator:
         from .tetrahedral_meshing import primitives_without_solids
         missing = primitives_without_solids(refinement.object, self.vctx.shapes, edges=place == 'edges')
         if missing:
-            kinds = 'spheres have no edges; ' if place == 'edges' else ''
+            kinds = ('spheres and prism lofts (polygons, ellipses, tapers) have no sized edges; ' if place == 'edges'
+                     else '')
             self.warning(path, f"{label}: where '{place}': gmsh sizes nothing along "
-                               f"{', '.join(repr(name) for name in missing)} ({kinds}ellipses, polygons, x / y "
-                               'circles and tapered prisms get no gmsh solid and are tagged per element); refine '
-                               "them with where 'inside' or face_sizes")
+                               f"{', '.join(repr(name) for name in missing)} ({kinds}self-crossing polygons and "
+                               'rounded rectangles whose taper closes the corners get no gmsh solid and are tagged per '
+                               "element; CAD solids are imported, not sized); refine them with where 'inside' or "
+                               'face_sizes')
 
     def _check_face_size(self, path, index, face_size):
         """One MeshFaceSizeSpec of a tetrahedron mesh: an outer face (face '') or a domain object (face '' or one of
@@ -1722,12 +1776,28 @@ class _Validator:
         if adaptation.method not in ADAPTATION_METHODS:
             self.error(path, f"adaptation method {short_repr(adaptation.method)} is not one of "
                              f"{', '.join(ADAPTATION_METHODS)}")
-        elif adaptation.method == 'adaptive' and self.spec.dimensions == 3:   # mesh_refinement.refined_axes
-            self.error(path, "adaptation: adaptive refinement of 3D meshes is not supported yet; use method 'uniform'")
+        elif adaptation.method == 'adaptive':   # mesh_refinement.adaptive_mesh_problem (also study_adaptation._setup)
+            from .mesh_refinement import adaptive_mesh_problem
+            names = adaptation.meshes if isinstance(adaptation.meshes, list) and adaptation.meshes else [
+                mesh_spec.name for mesh_spec in self.spec.used_meshes()]
+            for name in names:
+                try:
+                    problem = adaptive_mesh_problem(self.spec, self.spec.mesh_by_name(name), self.vctx.parameters)
+                except (KeyError, ValueError):   # unknown mesh / bad mesh values: reported at the meshes
+                    continue
+                if problem:
+                    self.error(path, f'adaptation: {problem}')
+        delta_s = adaptation.delta_s
+        if delta_s is not None and (isinstance(delta_s, bool) or not isinstance(delta_s, (int, float))
+                                    or not math.isfinite(delta_s) or delta_s <= 0.0):
+            self.error(path, f'adaptation delta_s must be null or a number > 0, got {short_repr(delta_s)}')
         derived_names = [derived.name for derived in self.spec.derived_values]
-        if adaptation.target not in derived_names:
+        if adaptation.target == '' and delta_s is not None:
+            pass   # delta_s alone stops the refinement
+        elif adaptation.target not in derived_names:
             self.error(path, f'adaptation target {short_repr(adaptation.target)} is not a derived value; derived '
-                             f'values: {_name_list(derived_names)} (the refinement stops when it converges)')
+                             f'values: {_name_list(derived_names)} (the refinement stops when it converges; \'\' only '
+                             'with delta_s)')
         for name, lower, inclusive, integer in (('tolerance', 0.0, False, False), ('max_levels', 1, True, True),
                                                 ('growth', 1.0, False, False)):
             value = getattr(adaptation, name)

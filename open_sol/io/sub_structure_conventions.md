@@ -9,6 +9,10 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   a read result through `analytic.result_curves`, as the GUI result views do), `_results_arrays` with `_read_arrays`,
   `_snapshot_field_entries` with `_snapshot_fields`; each lists the saved entries (FieldData attributes, result kinds,
   CSV metadata keys) explicitly, so a new one is added on both sides. Text metadata that must not be JSON-decoded is a `_CSV_TEXT_KEYS` key.
+- Exports: a feature result carrying 'export_file' (a plain file name) and 'export_text' is written into the run
+  directory by `save_results` (`_write_exports`, summary files.exports; the Touchstone .sNp of em_fdfd_3d's touchstone
+  feature): a new file export uses these keys, never a writer of its own in a physics module (physics never imports
+  io). The text stays in the result too (results.npz), so a loaded run can rewrite it.
 - Non-finite floats: `json_safe` writes 'nan' / 'inf' / '-inf'; loading maps them back to floats only in the numeric
   slots `load_summary` names (and result scalars / table cells, `_restore_nonfinite`), so those match live while
   digests keep the strings. A new non-finite numeric summary slot is added to `load_summary`, else loaded runs differ

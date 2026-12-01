@@ -34,7 +34,8 @@ from ..core import host_memory
 from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .solver_hooks import (HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
-                           SolutionStateSolver, WarmStartSolver, hook_names)
+                           ReducedWavelengthSolver, SolutionStateSolver, WarmStartSolver, hook_names)
+from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
     'Progress', 'LiveFrame', 'LiveResults', 'LogEvent', 'SweepStep', 'SweepValueDone', 'Built', 'BuildFailed',
@@ -1232,6 +1233,10 @@ def _run_frequency_domain(session, values, emit, control, service):
     harmonic, background = _solver_roles(runner.physics, HarmonicSolver, 'frequency-domain',
                                          'use a stationary study', stepped=pulsed, selected=selected)
     readers = [coupling.name for coupling in runner.couplings if _coupling_sources(coupling) & set(harmonic + pulsed)]
+    if readers and values['sweep_method'] != 'direct':
+        raise ValueError(f"sweep_method '{values['sweep_method']}' needs fixed materials over the sweep, but "
+                         f"{', '.join(readers)} read(s) the harmonic solution (the coupled wavelength scan): use "
+                         "sweep_method 'direct'")
     if readers:
         return _run_coupled_wavelengths(session, harmonic, background, pulsed, readers, wavelengths, values, emit,
                                         control, service)
@@ -1242,18 +1247,22 @@ def _run_frequency_domain(session, values, emit, control, service):
         [_PULSE_STAGE] * bool(pulsed) + [_WAVELENGTH_STAGE])
     stage.recorder.series_axis = 'wavelength'
     status, n_solved, pulse = stage.status, 0, None
+    sweep_records = {}
     if status == 'completed' and pulsed:
         status, pulse = _run_harmonic_pulse(session, pulsed, wavelengths, values, stage.live,
                                             stage.stages.stage_emit(_PULSE_STAGE), control, service)
     if status == 'completed':
         n_solved, status = _solve_wavelengths(session, harmonic, wavelengths, stage.recorder, stage.live,
                                               stage.stages.stage_emit(_WAVELENGTH_STAGE), control, service,
-                                              pulsed=pulsed)
+                                              pulsed=pulsed, sweep=values, sweep_records=sweep_records)
     stage.live.update(final=True)
     # Only the solved ones: one snapshot each, so a cancel / timeout never lists a wavelength without its snapshot.
-    return {'status': status, 'ticks': n_solved, 'tick_unit': 'wavelength', 't_end': runner.t,
-            'wavelengths': wavelengths[:n_solved], 'fixed_point': stage.fixed_point, 'harmonic_pulse': pulse,
-            'derived_series': stage.recorder.derived_series()}
+    record = {'status': status, 'ticks': n_solved, 'tick_unit': 'wavelength', 't_end': runner.t,
+              'wavelengths': wavelengths[:n_solved], 'fixed_point': stage.fixed_point, 'harmonic_pulse': pulse,
+              'derived_series': stage.recorder.derived_series()}
+    if sweep_records:
+        record['wavelength_sweep'] = sweep_records
+    return record
 
 
 def _run_coupled_wavelengths(session, harmonic, background, pulsed, readers, wavelengths, values, emit, control,
@@ -1501,18 +1510,42 @@ def _feedback_rounds(session, background, solved, feedback, values, solve, emit,
                     'history': history}
 
 
-def _solve_wavelengths(session, harmonic, wavelengths, recorder, live, emit, control, service, pulsed=()):
+def _solve_wavelengths(session, harmonic, wavelengths, recorder, live, emit, control, service, pulsed=(), sweep=None,
+                       sweep_records=None):
     """_solve_wavelength_list between plan_harmonic_frequencies(omegas) and (): physics with that hook (FDFD
-    line-block wavelength batches) learn the solve order first."""
+    line-block wavelength batches) learn the solve order first. sweep: the study values; sweep_method 'reduced' starts
+    every harmonic physics' reduced basis first (ValueError for one without ReducedWavelengthSolver) and finishes it
+    after the loop, its record into sweep_records[name] (logged)."""
+    method = 'direct' if sweep is None else sweep['sweep_method']
+    reduced = {}
+    if method == 'reduced':
+        for name in harmonic:
+            solver = session.runner.physics[name]
+            if not isinstance(solver, ReducedWavelengthSolver):
+                raise ValueError(f"physics '{name}' ({type(solver).__name__}) has no reduced wavelength sweep: use "
+                                 "sweep_method 'direct'")
+            reduced[name] = solver
     planners = [session.runner.physics[name] for name in harmonic
                 if isinstance(session.runner.physics[name], HarmonicFrequencyPlanner)]
-    for solver in planners:
-        solver.plan_harmonic_frequencies([2.0 * math.pi * C0 / wavelength for wavelength in wavelengths])
     try:
+        for solver in reduced.values():   # before the plans: a reduced sweep keeps no wavelength batches
+            solver.start_reduced_wavelengths(sweep['rom_tolerance'], sweep['rom_max_basis'])
+        for solver in planners:
+            solver.plan_harmonic_frequencies([2.0 * math.pi * C0 / wavelength for wavelength in wavelengths])
         return _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit, control, service, pulsed)
     finally:
         for solver in planners:
             solver.plan_harmonic_frequencies(())
+        for name, solver in reduced.items():
+            record = solver.finish_reduced_wavelengths()
+            if not record:   # never started (an earlier start raised)
+                continue
+            if sweep_records is not None:
+                sweep_records[name] = record
+            emit(LogEvent('info', f"{name}: reduced wavelength sweep: {record['reduced_solves']} reduced, "
+                                  f"{record['exact_solves']} exact solves ({record['rejected_tries']} rejected tries, "
+                                  f"{record['restarts']} basis restarts), worst accepted relative residual "
+                                  f"{record['worst_accepted_residual']:.2g} (tolerance {record['tolerance']:.2g})"))
 
 
 def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit, control, service, pulsed):
@@ -1738,10 +1771,34 @@ def _select_harmonic_frequency(solver, index):
     solver.select_harmonic_frequency(index)
 
 
+def _mesh_kind_of(spec, physics):
+    """Mesh kind of a physics' MeshSpec, None when it does not resolve (validate reports it elsewhere)."""
+    try:
+        return spec.mesh_of(physics).kind
+    except KeyError:
+        return None
+
+
 def _validate_frequency_domain(vctx, values):
     """Error for a wavelength range that does not increase (equal ends only with n_wavelengths = 1) unless an explicit
-    wavelength list replaces it."""
-    return [] if values['wavelengths'] else wavelength_range_issues(values, ('study',))
+    wavelength list replaces it; errors for a sweep_method a solved physics' type does not list in
+    wavelength_sweep_methods."""
+    issues = [] if values['wavelengths'] else wavelength_range_issues(values, ('study',))
+    method = values['sweep_method']
+    if method != 'direct':
+        for physics, physics_type in _study_solved_types(vctx, FREQUENCY_DOMAIN_STUDY):
+            if method not in physics_type.wavelength_sweep_methods:
+                issues.append(Issue('error', ('study',), f"sweep_method '{method}': physics '{physics.name}' "
+                                                         f"({physics_type.label}) supports "
+                                                         f"{', '.join(physics_type.wavelength_sweep_methods)} only; "
+                                                         "use sweep_method 'direct'"))
+            elif _mesh_kind_of(vctx.spec, physics) not in physics_type.wavelength_sweep_grids:
+                issues.append(Issue('error', ('study',), f"sweep_method '{method}': physics '{physics.name}' runs on "
+                                                         f"a {_mesh_kind_of(vctx.spec, physics)} mesh; its reduced "
+                                                         "sweep covers "
+                                                         f"{' / '.join(physics_type.wavelength_sweep_grids)} meshes "
+                                                         "only (use sweep_method 'direct')"))
+    return issues
 
 
 LIVE_UPDATE_PARAM = Param(
@@ -2000,6 +2057,38 @@ _FREQUENCY_DOMAIN_PARAMS = (
               "not 'Pulse shutoff level', ends the run.",
           help='em_fdtd_* only: upper bound of the pulse time; ending before auto_shutoff logs a warning (high-Q '
                'resonances: raise it). Typical 1e-12 to 1e-11 s.'),
+    Param('sweep_method', 'choice', 'direct', label='Sweep method', choices=WAVELENGTH_SWEEP_METHODS,
+          choice_labels=(('direct', 'Direct (one solve per wavelength)'), ('reduced', 'Reduced basis')),
+          help="'direct': one assembly, factorisation and solve per wavelength and FDFD physics. 'reduced' "
+               '(em_fdfd_ez / em_fdfd_hz on tensor meshes, em_fdfd_3d on tetrahedra: there every right-hand side of a '
+               'wavelength, sources and port excitations, must pass; '
+               'solvers.reduced_basis): each wavelength is assembled (ports included), then '
+               'solved by the minimal residual over the span of earlier exact solutions, accepted only when its '
+               'relative residual ||b - A x|| / ||b|| is <= rom_tolerance, else solved exactly (one factorisation) '
+               'and added to the basis; so every stored field meets the tolerance (field error up to cond(A) times '
+               'it, near a resonance of quality Q about Q times). Pays where the factorisation dominates: large '
+               'grids and smooth spectra of many wavelengths; summary wavelength_sweep {physics: exact_solves, '
+               'reduced_solves, rejected_tries, restarts, worst_accepted_residual, ...}. Needs fixed materials over '
+               'the sweep (no coupling reading the harmonic solution); every source and port is rebuilt per '
+               'wavelength as in direct. Memory: (3 x rom_max_basis + 3) complex128 per grid cell on the run backend '
+               '(em_fdfd_3d: per Nedelec unknown on the host; rom_max_basis >= the right-hand sides per wavelength).',
+          tip='How the wavelengths are solved.\n\n'
+              '- Direct: a full solve at every wavelength.\n'
+              '- Reduced basis: wavelengths whose answer is already well described by earlier full solves are '
+              'computed from them, much faster on large models; the others get a full solve. The accuracy is '
+              'checked at every wavelength.'),
+    Param('rom_tolerance', 'float', 1e-7, label='Reduced residual tolerance', unit='1', min=0.0, min_exclusive=True,
+          max=0.1, visible_if=(('sweep_method', ('reduced',)),),
+          help='Largest relative residual ||b - A x|| / ||b|| a reduced solution may have; typical 1e-6 to 1e-9 '
+               '(cudss_mixed / *_mixed factors reach ~1e-10).',
+          tip='Accuracy a reduced wavelength must reach; otherwise it gets a full solve. Smaller is more accurate '
+              'but uses more full solves.'),
+    Param('rom_max_basis', 'int', 20, label='Reduced basis size', min=2, max=200,
+          visible_if=(('sweep_method', ('reduced',)),),
+          help='Largest number of exact solutions kept; a full basis restarts from the next exact solution (a '
+               'sequential sweep then follows the local band). Per tried wavelength O(cells x size^2) work.',
+          tip='How many full solutions are kept to build the others from. More helps wide sweeps but costs memory '
+              'and time per wavelength.'),
     *_background_fixed_point_params('the wavelengths'),
     _PARITY_SECTORS_PARAM,
 )
@@ -2033,6 +2122,7 @@ def _selftest_cases():
     from .selftests_conformal import CONFORMAL_SELFTEST_CASES
     from .selftests_conformal_cuts import CONFORMAL_CUT_SELFTEST_CASES
     from .selftests_conformal_polar import CONFORMAL_POLAR_SELFTEST_CASES
+    from .selftests_diffusion_adjoint import DIFFUSION_ADJOINT_SELFTEST_CASES   # core.fv_adjoint, diffusion design
     from .selftests_estimation import ESTIMATION_SELFTEST_CASES   # StudySpec.estimation (parameter estimation)
     from .selftests_geometry_3d import GEOMETRY_3D_SELFTEST_CASES
     from .selftests_geometry_array import GEOMETRY_ARRAY_SELFTEST_CASES
@@ -2051,7 +2141,7 @@ def _selftest_cases():
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,
             *INTERFACE_SELFTEST_CASES, *LINE_SELFTEST_CASES, *TIME_SELFTEST_CASES, *FEM_SELFTEST_CASES,
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
-            *SNAPSHOT_SOLUTION_SELFTEST_CASES)
+            *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES)
 
 
 def register(registry):
@@ -2089,7 +2179,9 @@ def register(registry):
         description='Time-harmonic solves (exp(+j omega t), omega = 2 pi c / wavelength) of every harmonic physics '
                     'once per wavelength, in list order; the study wavelengths override the wavelength setting '
                     '(em_modes: n_modes modes per wavelength, its mode_number mode in the snapshot, mode_dispersion '
-                    'results versus wavelength; em_fdfd_conical at a fixed k_z). Time-domain types (em_fdtd_*: '
+                    'results versus wavelength; em_fdfd_conical at a fixed k_z; em_fdfd_3d on a tetrahedra mesh only: '
+                    'volume sources and port excitations on one factor per wavelength, S matrix in its s_parameters '
+                    'table). Time-domain types (em_fdtd_*: '
                     'harmonic FDTD) instead run one pulse after the background solve with a running DFT of the whole '
                     'window at every wavelength until the field energy falls below auto_shutoff of its peak (or '
                     'max_duration), divided by the spectrum of their shared source waveform (every source of one such '

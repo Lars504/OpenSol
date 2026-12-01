@@ -12,6 +12,7 @@ from ...core.constants import DTYPE, EPS0
 from ...core.cut_cells import locate_held_edges
 from ...core.damped_iteration import DampedIteration, DampingSettings
 from ...core.mirror import touch_factor
+from ...core.fv_adjoint import DiffusionDesignMixin
 from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem, FieldSnapshots, ScalarBoundaryConfig,
                                   edge_extension_views)
 from ...core.kernels import twin
@@ -206,15 +207,17 @@ def faces_touch_mirror(mirror, faces) -> bool:
     return any(face != opposite for face in faces)
 
 
-class PotentialPhysics(FieldSnapshots, DiffusionPhysicsBase):
+class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBase):
     """2D quasi-static potential V on the physical window (electric currents or electrostatics, `kind`; planar or
     axisymmetric (r, z); azimuthal_order m != 0: V is the amplitude of V cos(m phi)): one DiffusionSystem solve per
     change of operator or sources (a damped Newton loop of them with a nonlinear electrolyte); outputs edge-extended
-    into PML."""
+    into PML. Optimization study (2D, linear, no driven terminals): core.fv_adjoint.DiffusionDesignMixin designs the
+    xx / yy coefficient arrays."""
 
     name = "currents"
     _probe_field = 'V'
     _probe_label = 'potential probe'
+    objective_unit = 'V'   # adjoint objectives: mean V or the p-norm |V|
     conformal_locator = None   # model.boundary_locator.GeometryLocator of set_conformal_boundaries (cut-cell held edges)
     mirror_faces = frozenset()   # model mirror faces on the window edge (set_mirror_faces): held fluxes join images
 
@@ -267,6 +270,7 @@ class PotentialPhysics(FieldSnapshots, DiffusionPhysicsBase):
         self.newton = DampedIteration(
             DampingSettings(nonlinear_tolerance, nonlinear_max_iterations, nonlinear_relaxation, NEWTON_MAX_STEP),
             label=lambda: f"{self.spec.label} '{self.name}' nonlinear electrolyte")
+        self._init_design()
 
         self.prepare(domain)
 
@@ -370,6 +374,22 @@ class PotentialPhysics(FieldSnapshots, DiffusionPhysicsBase):
 
     def renderer(self):
         return RENDERERS[self.kind](self)
+
+    # --- optimization study (core.fv_adjoint.DiffusionDesignMixin hooks) ---
+
+    def _design_arrays(self):
+        return self.spec.coefficient_arrays[:2]   # xx, yy; the xy array stays the material's
+
+    @property
+    def _design_coefficient_scale(self):
+        return self.spec.coefficient_scale   # electrostatics: c = eps0 eps_dc
+
+    def _design_refusal(self):
+        if self.nonlinear:
+            return 'a nonlinear electrolyte makes the solve nonlinear, which the adjoint does not cover'
+        if self.waveforms:
+            return 'driven terminals solve a superposition of bases, which the adjoint does not cover'
+        return None
 
     # --- potential-specific API (shared settings, set_face_bc, add_boundary_flux, probes: DiffusionPhysicsBase) ---
 

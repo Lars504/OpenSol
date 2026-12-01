@@ -39,6 +39,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   held changes (fem sub file "Scalar diffusion"), so a coupled sigma(T) loop is where the cuDSS plan / analysis reuse
   pays.
 
+## Optimization study (`core.fv_adjoint.DiffusionDesignMixin`)
+- PotentialPhysics designs the kind's xx / yy coefficient arrays (sigma_dc or eps_dc; the coefficient carries
+  `coefficient_scale`, so dJ/d eps_dc = EPS0 dJ/dc); a nonlinear electrolyte or driven terminals are refused at
+  solve_design. The xy array stays the material's. `design_density` is a renderer field but not a state() field.
+
 ## Self-tests and open items
 - Cases: `selftests*.py` (one module per area; each description states what it pins); uniform-mesh and
   axisymmetric / polar checks are the examples in `examples/potential/` (closed forms as their analytic references).

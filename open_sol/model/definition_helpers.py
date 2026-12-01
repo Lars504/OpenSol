@@ -473,10 +473,12 @@ def coupling_target(context) -> bool:
 
 
 def optimization_evaluations(context) -> tuple:
-    """(count, kind, limit) of the design evaluations of an optimization study (run-time recipes): about one per
-    L-BFGS-B iteration + the initial design ('guess'), at most the study's 'evaluations' count (maxfun per stage)."""
+    """(count, kind, limit) of the design solves of an optimization study (run-time recipes): about one evaluation per
+    L-BFGS-B iteration + the initial design ('guess'), at most the study's 'evaluations' count (maxfun per stage),
+    each solving its 'scenarios' designs (robust runs: 3)."""
     limit = float(context.count('evaluations', 1))
-    return min(float(context.count('iterations', 1)) + 1.0, limit), 'guess', limit
+    scenarios = float(context.count('scenarios', 1))
+    return min(float(context.count('iterations', 1)) + 1.0, limit) * scenarios, 'guess', limit * scenarios
 
 
 def dynamic_material_values(spec, registry, property_names=None):

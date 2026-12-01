@@ -1,7 +1,7 @@
 """Host multicore sparse direct factors by MUMPS (python-mumps) and MKL PARDISO (pydiso): back ends mumps / pardiso (+
 _mixed) of sparse_direct and arpack_shift_invert. The wrappers are imported inside functions only (open_sol imports
-and runs without them; never chosen by 'auto'); numpy and the cudss_factor helpers at module level, so the names and
-helpers here are GUI-thread safe."""
+and runs without them; 'auto' picks only PARDISO, for large cpu operators: sparse_direct header); numpy and the
+cudss_factor helpers at module level, so the names and helpers here are GUI-thread safe."""
 # HostDirectFactorization is a sparse_direct.Factorization / CudssFactorization stand-in (solve / solve_host,
 # transposed solves, recyclable GMRES re-solves, inertia, refactorize with the analysis reused, release). It factors
 # E = R S R, S = D A (D the caller's symmetrizer, else S = A), R = |diag S|^-1/2 (or the caller's row_scale), entry
@@ -355,7 +355,8 @@ _BLAS_POOLS = {}   # limited_blas_threads: 'pools' = threadpoolctl controller of
 @contextlib.contextmanager
 def limited_blas_threads(threads):
     """Context holding every loaded BLAS pool (MKL, OpenBLAS; threadpoolctl) at `threads` threads, restored on exit
-    (arpack_shift_invert.host_blas_limit, E6); nothing for threads <= 0 or without threadpoolctl. Looked up again only
+    (every host SuperLU: sparse_direct.SUPERLU_BLAS_THREADS; arpack_shift_invert.host_blas_limit, E6); nothing for
+    threads <= 0 or without threadpoolctl. Looked up again only
     when a scipy BLAS module was imported since (_SCIPY_BLAS_MODULES). Process-wide while held."""
     if int(threads) <= 0:
         yield
@@ -999,6 +1000,42 @@ class HostDirectFactorization(ProbedFactor):
         # A^T = S^T D^-1: x = D S^-T b = D R E^-T R b (E^-1 for a symmetric S)
         return symmetrizer * (scale * self._solve_equilibrated(scale * rhs, transposed, **options))
 
+    @_openblas_quiet
+    def solve_host_block(self, rhs, transpose=False, refinement_steps=None, backward_error=None):
+        """numpy (n, k) solutions of A X = B for a numpy (n, k) block B: an unrefined double factor without a pending
+        check solves every column in one library call (MUMPS NRHS / PARDISO nrhs: the factor read once); a mixed or
+        refined factor, a pending deferred check or a real factor with a complex block solves column by column
+        (solve_host: refinement and checks are per vector)."""
+        if self._library is None:
+            raise RuntimeError('HostDirectFactorization.solve after release()')
+        rhs = np.asarray(rhs)
+        if rhs.ndim != 2 or rhs.shape[0] != self.n_unknowns:
+            raise ValueError(f'rhs block must be ({self.n_unknowns}, k), got shape {rhs.shape}')
+        if (self._check_pending or self.mixed_factor or self._double_refined or rhs.shape[1] < 2
+                or (self.real and rhs.dtype.kind == 'c')):
+            columns = [self.solve_host(np.ascontiguousarray(rhs[:, column]), transpose=transpose,
+                                       refinement_steps=refinement_steps, backward_error=backward_error)
+                       for column in range(rhs.shape[1])]
+            return (np.stack(columns, axis=1) if columns
+                    else np.zeros(rhs.shape, dtype=np.result_type(rhs.dtype, self.value_dtype)))
+        scale, symmetrizer = self._row_scale[:, None], self._symmetrizer
+        rhs = rhs.astype(self.value_dtype, copy=False)
+        transposed = transpose and not self.symmetric
+        if symmetrizer is not None and not transpose:
+            rhs = symmetrizer[:, None] * rhs
+        started = time.perf_counter()
+        solution = np.asarray(self._library.solve(np.asfortranarray(scale * rhs, dtype=self._factor_dtype),
+                                                  transposed), dtype=self.value_dtype)
+        self.solve_seconds += time.perf_counter() - started
+        self.n_solves += rhs.shape[1]
+        if solution.shape != rhs.shape:
+            raise RuntimeError(f'{type(self._library).__name__}: a block solve of {rhs.shape} returned '
+                               f'{solution.shape} (the library wrapper does not take several right-hand sides)')
+        solution = scale * solution
+        if symmetrizer is not None and transpose:
+            solution = symmetrizer[:, None] * solution
+        return solution
+
     def solve(self, rhs, transpose=False, refinement_steps=None, backward_error=None):
         """Solution x of A x = rhs (transpose: A^T x = rhs): numpy in / out with host_arrays or a numpy rhs, else a
         cupy rhs moved to the host and the solution back (one transfer each way)."""
@@ -1258,6 +1295,12 @@ def _ordered_pardiso_class(base):
 # OpenMP barriers of a many-thread solve dominate (fluid heat transient, 57 000 entries on 16 threads: 0.88 ms per solve);
 # such a handle is not refactorised afterwards (module header "PARDISO thread rule")
 _PARDISO_SERIAL_SOLVE_LU_ENTRIES = 1_000_000
+# every PARDISO phase runs on at most this many MKL threads (capped before each library call, so a handle's phases
+# agree: the thread rule), unless an MKL thread variable (_MKL_THREAD_VARIABLES) is set. Measured 2026-12-01 (24-thread
+# Raptor Lake, MKL default 16): 8 threads = 16 on an idle machine for every operator (277 - 4.1e5 unknowns); with 12
+# busy processes 16 threads ran 1.5 - 4x slower than 8 at 1e4 - 5e4 unknowns (the same at 1e5+)
+PARDISO_MAX_THREADS = 8
+_MKL_THREAD_VARIABLES = ('MKL_NUM_THREADS', 'MKL_DOMAIN_NUM_THREADS')
 # TEMPORARY measurement override: an int here is written to iparm[24] (parallel forward / backward solve control) of
 # every PARDISO handle before its first solve; unset = MKL's default. The solve text names the value used
 PARDISO_SOLVE_PARALLEL_VARIABLE = 'OPEN_SOL_PARDISO_SOLVE_PARALLEL'
@@ -1306,7 +1349,15 @@ class _PardisoFactor:
             same = False
         return (True, take) if same else (False, None)
 
+    def _cap_threads(self) -> None:
+        """PARDISO threads held at PARDISO_MAX_THREADS unless an MKL thread variable chose (process-wide setting)."""
+        if any(os.environ.get(name) for name in _MKL_THREAD_VARIABLES):
+            return
+        if int(self._module.get_mkl_pardiso_max_threads()) > PARDISO_MAX_THREADS:
+            self._module.set_mkl_pardiso_threads(PARDISO_MAX_THREADS)
+
     def _call(self, function, phase):
+        self._cap_threads()
         try:
             return function()
         except self._module.PardisoError as error:
@@ -1371,6 +1422,7 @@ class _PardisoFactor:
             return solution
         if self.keep_threads or self.lu_entries() >= _PARDISO_SERIAL_SOLVE_LU_ENTRIES:
             return self._call(run, 'solve')
+        self._cap_threads()   # the count restored below
         library_threads = int(self._module.get_mkl_pardiso_max_threads())
         if library_threads <= 1:
             return self._call(run, 'solve')

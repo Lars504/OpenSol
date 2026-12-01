@@ -1047,7 +1047,9 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
                 fn(self.spec)
                 after = self.spec.to_dict()
             except BaseException:
+                folder = self.spec.source_folder
                 self.spec = ModelSpec.from_dict(before)
+                self.spec.source_folder = folder   # relative cad_solid files keep their folder
                 raise
             if after == before:
                 return False
@@ -1069,6 +1071,7 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             return
         label, snapshot = source_stack[-1]
         restored = ModelSpec.from_dict(snapshot)
+        restored.source_folder = self.spec.source_folder   # relative cad_solid files keep their folder
         source_stack.pop()
         target_stack.append((label, self._spec_dict))
         self._in_mutation = True
@@ -1124,6 +1127,8 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
 
     def _set_path(self, path):
         new_path = os.fspath(path) if path is not None else None
+        if new_path is not None:   # relative cad_solid files start at the model file's folder (ModelSpec.source_folder)
+            self.spec.source_folder = os.path.dirname(os.path.abspath(new_path))
         if new_path != self.path:
             self.path = new_path
             self.path_changed.emit(new_path or '')
@@ -1218,7 +1223,8 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
             shapes.update({
                 'box': {**shapes['rectangle'], 'z0': center_z - half_height, 'z1': center_z + half_height},
                 'cylinder_z': {**shapes['circle'], 'z0': center_z - half_height, 'z1': center_z + half_height},
-                'sphere': {'cx': center_x, 'cy': center_y, 'cz': center_z, 'r': radius}})
+                'sphere': {'cx': center_x, 'cy': center_y, 'cz': center_z, 'r': radius},
+                'sheet': {**shapes['rectangle'], 'position': center_z}})   # a horizontal rectangle at mid-height
         return {name: _rounded(value) for name, value in shapes.get(kind, {}).items()}
 
     def _domain_size_z(self):

@@ -8,8 +8,8 @@ import numpy as np
 
 from .cudss_factor import CUDSS_REFUSALS, is_cudss_factor, release_factor
 from .direct_estimates import SPLU_LIMIT_UNKNOWNS, diffusion_size_issue
-from .host_direct import (HOST_DIRECT_BACK_ENDS, host_direct_factorization, host_direct_values_factorization,
-                          is_host_direct_factor)
+from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, host_direct_factorization,
+                          host_direct_values_factorization, is_host_direct_factor)
 from .sparse_direct import (CUDSS_BACK_ENDS, Factorization, SparseDirectSolver, cudss_factorization, factorize_host,
                             grid_nested_dissection, require_backend_operator)
 
@@ -86,6 +86,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
         """Real factor of the assembled SPD CSR (scipy on the cpu backend, cupyx on the gpu): host SuperLU, cuDSS on
         its back ends or MUMPS / PARDISO on theirs (the previous factor refactorised: plan / analysis reuse);
         preconditioner ignored."""
+        self.runtime.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO by this size
         back_end = self.runtime.back_end
         self._refuse_cusolver_qr(back_end)
         require_backend_operator(self.label(), self.backend, operator)
@@ -105,6 +106,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
         """factorize of a host scipy operator on either backend, no device copy made: cuDSS and the host direct back
         ends take it as it is (symmetric_known: a canonical symmetric CSR, the canonicalising copy and asymmetry check
         skipped; host direct: its values refresh the kept analysis, defer_check as refactorize_values), else SuperLU."""
+        self.runtime.hint_unknowns(host_operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO by this size
         back_end = self.runtime.back_end
         self._refuse_cusolver_qr(back_end)
         if back_end in HOST_DIRECT_BACK_ENDS:
@@ -173,7 +175,19 @@ class DiffusionDirectSolver(ExactSolveRecord):
     def _factorize_host_direct(self, host_operator, symmetric_known=False, defer_check=False) -> None:
         """MUMPS / PARDISO factor of a host scipy operator (real, positive_definite: PARDISO Cholesky, MUMPS LDL^T),
         counted on the runtime; the previous host direct factor refactorised on its kept analysis (symmetric_known: by
-        its values on the identity-matched pattern, defer_check). SPLU_LIMIT_UNKNOWNS applies; refusals raise."""
+        its values on the identity-matched pattern, defer_check). SPLU_LIMIT_UNKNOWNS applies; refusals raise, unless
+        a cpu 'auto' chose PARDISO: host SuperLU from then on (SparseDirectSolver.fall_back)."""
+        try:
+            self._factorize_host_direct_once(host_operator, symmetric_known, defer_check)
+        except HOST_DIRECT_REFUSALS as error:
+            if not self.runtime.fall_back(error, host_operator.shape[0]):
+                raise
+            release_factor(self._factor)
+            self._factor = None
+            self._factorize_superlu(host_operator)
+
+    def _factorize_host_direct_once(self, host_operator, symmetric_known, defer_check) -> None:
+        """_factorize_host_direct without the fallback."""
         back_end = self.runtime.back_end
         n_unknowns = int(host_operator.shape[0])
         if n_unknowns > SPLU_LIMIT_UNKNOWNS:   # validation's diffusion_size_issue refuses 3D earlier

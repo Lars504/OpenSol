@@ -10,6 +10,16 @@ class HarmonicSolver(Protocol):
 
 
 @runtime_checkable
+class ReducedWavelengthSolver(Protocol):
+    """Optional on a HarmonicSolver (frequency_domain sweep_method 'reduced'): start_reduced_wavelengths(tolerance,
+    max_basis) before the wavelength loop, then each solve_harmonic tries the residual-checked reduced basis
+    (solvers.reduced_basis) before an exact solve; finish_reduced_wavelengths() -> its JSON-able record, after the loop
+    (also after a failure or cancel)."""
+    def start_reduced_wavelengths(self, tolerance, max_basis): ...
+    def finish_reduced_wavelengths(self): ...
+
+
+@runtime_checkable
 class PulsedHarmonicSolver(Protocol):
     """frequency_domain beside time stepping (em_fdtd_*): DFT of the pulse at the study frequencies, one shown."""
     def attach_harmonic(self, frequencies): ...
@@ -178,6 +188,14 @@ class ConservationSolver(Protocol):
     name), residual (relative, >= 0), terms {name: number}, label, note} or {check, skipped: reason} of the solver's
     own balances (worst over its solves since the build); read once after the study, cheap (no solve)."""
     def conservation_records(self): ...
+
+
+@runtime_checkable
+class ScatteringSolver(Protocol):
+    """Optional (StudySpec.adaptation delta_s): scattering_results() -> the S matrices of the last study, one record per
+    solved frequency with .frequency [Hz], .labels and .s (n, n) complex (em3d fem_driven_terms3d.ScatteringResult3D);
+    [] without port excitations."""
+    def scattering_results(self): ...
 
 
 def hook_names(protocol):

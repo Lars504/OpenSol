@@ -24,9 +24,10 @@ from ...model.definition_helpers import (
     optional_material_param, outline_full_grid, own_mirror_face_conflicts, outline_pieces_of, perimeter_flux_weights, plain_number, point_cells,
     possible_material_names, reports_model_checks, selected_material_data, time_following_values, uses_time, validate_points_inside,
 )
+from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
 from ...model.geometry import expand_entities
-from ...model.schema import (STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
-                             PhysicsType, SolverRole, feature_path)
+from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
+                             FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, operator_bytes as line_block_operator_bytes,
@@ -963,10 +964,12 @@ def _time_estimate(settings_values, mesh, context):
                         fem_solve_host_ops(mesh, order, transient), limit=rhs.limit, per_step=rhs.per_step,
                         counter=rhs.counter)
         return combine_time((estimate, TimeEstimate((host,))))
+    optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
     return diffusion_time_estimate(context, context.window_cells(), 3 if context.spec.is_3d else 2,
                                    cross_term=context.material_sets('k_xy'), transient=transient,
                                    time_step=settings_values['time_step'], held=held,
-                                   operator_changes=operator_changes,
+                                   operator_changes=operator_changes or optimization is not None,
+                                   iterations=optimization,
                                    face_value_updates=time_following_values(context.physics_spec))
 
 
@@ -1428,6 +1431,9 @@ _FEATURES = (
                 description=_PARTICLE_DESCRIPTION,
                 apply=_apply_particle_noise, result=_thermorefractive_noise_result,
                 validate=_validate_particle_noise, memory_estimate=_thermorefractive_noise_memory),
+    *diffusion_design_features('Thermal conductivity', _CONDUCTIVITY_UNIT, 0.1, 100.0, 'temperature', 'K',
+                               refusal=lambda feature: 'radiation makes the steady solve nonlinear'
+                               if feature.type == 'radiation' else None),
 )
 
 HEAT_PHYSICS = PhysicsType(
@@ -1464,7 +1470,7 @@ HEAT_PHYSICS = PhysicsType(
     source_slots={'volumetric_power': ('W/m^3', 'Field Q: each transfer replaces it (PML ring ignored) with the sum '
                                                 'of the heating couplings (em_heat_joule, currents_heat_joule, '
                                                 'fluid_heat_convection).')},
-    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, THERMAL_NOISE_STUDY),
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, THERMAL_NOISE_STUDY, OPTIMIZATION_STUDY),
     default_study={'type': STATIONARY_STUDY},
     # linear: the CG solves; shifted: (j omega C + q^2 k_zz A + K) u = w of the noise spectra (sparse_direct =
     # host SuperLU per shift, the reference, or an opt-in MUMPS / PARDISO host factor through the same factorize_host /

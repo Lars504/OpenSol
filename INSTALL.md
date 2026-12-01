@@ -9,12 +9,12 @@ Run the commands in an **Anaconda Prompt** (Windows) or a terminal with conda on
 
 | Level | Packages | What it means |
 |---|---|---|
-| Essential | numpy, scipy, matplotlib (+ PySide6, pyqtgraph for the GUI) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback |
-| Preferred | numba (CPU); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set); without them the same models run, slower or on the CPU only |
-| Optional | python-mumps, pydiso (+ threadpoolctl), gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS / PARDISO, gmsh); psutil only refines a RAM reading |
+| Essential | numpy, scipy, matplotlib, threadpoolctl (+ PySide6, pyqtgraph for the GUI) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
+| Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO for CPU models of 100 000 unknowns or more); without them the same models run, slower or on the CPU only |
+| Optional | python-mumps, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh); psutil only refines a RAM reading |
 
-Install the essential packages (step 2), then the preferred ones your machine can use (step 3, step 6), and an
-optional one only when a model asks for it (step 7).
+Install the essential packages (step 2), then the preferred ones your machine can use (step 3, step 6, pydiso in
+step 7b), and an optional one only when a model asks for it (step 7).
 
 ## 1. Create the environment
 
@@ -32,12 +32,14 @@ Activate it again (`conda activate open_sol`) in every new prompt before you use
 
 ## 2. Essential packages
 
-numpy, scipy and matplotlib are required (scipy runs the CPU backend, the host direct solvers for FDFD, modes,
-eigenfrequencies, drift-diffusion and magnetic AC, and many self-tests; there is no scipy-less fallback). PySide6 and
-pyqtgraph run the GUI; leave them out only if you will use just the CLI / Python API.
+numpy, scipy, matplotlib and threadpoolctl are required (scipy runs the CPU backend, the host direct solvers for FDFD,
+modes, eigenfrequencies, drift-diffusion and magnetic AC, and many self-tests; there is no scipy-less fallback).
+threadpoolctl lets open_sol hold the BLAS threads of the SuperLU factorisations at one, which made them about 3 times
+faster on a 24-thread machine; nothing needs setting. PySide6 and pyqtgraph run the GUI; leave them out only if you
+will use just the CLI / Python API.
 
 ```bash
-conda install -c conda-forge numpy scipy matplotlib pyside6 pyqtgraph
+conda install -c conda-forge numpy scipy matplotlib threadpoolctl pyside6 pyqtgraph
 ```
 
 ## 3. Preferred on every machine: numba
@@ -164,7 +166,8 @@ python -c "from open_sol.solvers.cudss_factor import cudss_available; print(cuds
 
 ## 7. Optional packages
 
-None of these is ever chosen on its own: install one when a model or solver node asks for it.
+Apart from PARDISO (pydiso, picked by Automatic for large CPU models: 7b), none of these is chosen on its own:
+install one when a model or solver node asks for it.
 
 ### 7a. gmsh and psutil
 
@@ -183,11 +186,14 @@ conda install -c conda-forge gmsh psutil
 
 ### 7b. Multicore direct solvers on the CPU (MUMPS, PARDISO)
 
-Two host sparse direct solvers use every processor core: MUMPS and Intel MKL PARDISO. A solver node selects them
+Two host sparse direct solvers use several processor cores: MUMPS and Intel MKL PARDISO. A solver node selects them
 (`sparse_direct` back_end / `arpack_shift_invert` factorization `mumps` or `pardiso`, and their `_mixed`
-single-precision variants) where the physics offers them; Automatic never picks them (it uses SuperLU), and they run
-on both the CPU and the GPU backend (the factor stays in host memory). Without the package such a node is a
-validation error and their self-tests pass as skipped. Install either, both or neither.
+single-precision variants) where the physics offers them, on both the CPU and the GPU backend (the factor stays in
+host memory). Automatic picks PARDISO by itself on the CPU backend for a linear solve of 100 000 unknowns or more
+(2 to 30 times faster than SuperLU there; smaller models and eigen solvers stay on SuperLU, which is faster for them,
+and a PARDISO refusal switches to SuperLU with a warning), so pydiso is worth installing on any x86-64 machine; MUMPS
+is never picked by Automatic. Without the package such a node is a validation error and their self-tests pass as
+skipped. Install either, both or neither.
 
 **MUMPS (python-mumps).** python-mumps is a BSD-licensed wrapper of MUMPS (CeCILL-C licence, LGPL-like; neither is
 bundled with open_sol). conda-forge ships both prebuilt; `pip install python-mumps` builds the wrapper against a MUMPS
@@ -223,19 +229,14 @@ The pip wheels (Linux, Windows) pull MKL in, a large download. Check it (prints 
 python -c "from open_sol.solvers.host_direct import host_direct_available; print(host_direct_available('pardiso'))"
 ```
 
-PARDISO runs MKL threads: set `MKL_NUM_THREADS` to limit them. With numba kernels or a threaded BLAS in the same
-process, limit the threads so the libraries do not oversubscribe the cores.
+PARDISO runs on at most 8 MKL threads (as fast as 16 on an idle 24-thread machine, and up to 4 times faster on a busy
+one); set `MKL_NUM_THREADS` (or `MKL_DOMAIN_NUM_THREADS`) to choose another count yourself.
 
-**threadpoolctl (with PARDISO).** numpy and scipy from pip or conda-forge use OpenBLAS, which keeps a thread pool of
-its own beside MKL's. The two get in each other's way: a PARDISO solve right after a threaded numpy call runs 4 to 25
-times slower (measured on 4 cores; eigenfrequency studies suffer most). Install threadpoolctl alongside pydiso and
-open_sol holds the OpenBLAS threads back while PARDISO works:
-
-```bash
-conda install -c conda-forge threadpoolctl
-```
-
-Without it, or to cover the numpy calls of a physics between two PARDISO solves as well, set the environment
+**OpenBLAS beside PARDISO.** numpy and scipy from pip or conda-forge often use OpenBLAS, which keeps a thread pool
+of its own beside MKL's. The two get in each other's way: a PARDISO solve right after a threaded numpy call runs 4 to
+25 times slower (measured on 4 cores; eigenfrequency studies suffer most). open_sol holds the OpenBLAS threads back
+while PARDISO works (through threadpoolctl, installed in step 2). To cover the numpy calls of a physics between two
+PARDISO solves as well, set the environment
 variable `OPENBLAS_NUM_THREADS=1` before starting Python (dense numpy linear algebra then runs on one core). A numpy
 built on MKL (`conda install -c conda-forge "libblas=*=*mkl"`) shares MKL's threads and needs neither.
 

@@ -102,6 +102,61 @@ def _entity_lookup(keys, wanted, what) -> np.ndarray:
     return found.astype(np.int64)
 
 
+def nedelec_degree_prolongation(dofs):
+    """Host CSR float64 P (n_dofs, n_edges) embedding degree-1 Nedelec coefficients into a degree-2 map (exact: the
+    degree-1 space lies in the degree-2 one): W_ab = (L_a + L_b + L_c + L_d) W_ab, so an edge's coefficient goes to both
+    its slots, and per face (p, q, r) (ascending) slot 0 gets w_qr - w_pq, slot 1 -w_pr - w_pq (L_p W_qr = F0, L_q
+    W_pr = -F1, L_r W_pq = -F0 - F1). The p-multigrid prolongation of solvers.nedelec_krylov."""
+    import scipy.sparse
+    if dofs.family != 'nedelec' or dofs.order != 2:
+        raise ValueError('nedelec_degree_prolongation needs a degree-2 Nedelec map')
+    mesh = dofs.mesh
+    n_edges, n_faces = mesh.n_edges, mesh.n_faces
+    edges = np.arange(n_edges, dtype=np.int64)
+    face_edges = _face_edges(mesh, np.arange(n_faces))                  # (n_faces, 3): pq, pr, qr
+    slot0 = 2 * n_edges + 2 * np.arange(n_faces, dtype=np.int64)
+    rows = np.concatenate([2 * edges, 2 * edges + 1, slot0, slot0, slot0 + 1, slot0 + 1])
+    columns = np.concatenate([edges, edges, face_edges[:, 2], face_edges[:, 0], face_edges[:, 1], face_edges[:, 0]])
+    values = np.concatenate([np.ones(2 * n_edges), np.ones(n_faces), -np.ones(n_faces), -np.ones(n_faces),
+                             -np.ones(n_faces)])
+    return scipy.sparse.csr_matrix((values, (rows, columns)), shape=(dofs.n_dofs, n_edges))
+
+
+def nedelec_gradient_matrix(dofs):
+    """Host CSR float64 G (n_dofs, n_lagrange) with grad phi_j = sum_i G_ij W_i exactly, phi the Lagrange basis of the
+    same degree (P1 into degree 1, P2 into degree 2; columns = lagrange_dofs_3d numbering): the local coefficients come
+    from the reference element by least squares (exact: grad P_p lies in Nedelec degree p) and are the same on every
+    element, straight or curved (covariant Piola maps W and grad phi alike; ascending nodes: no signs). The potential
+    space of the hybrid smoother of solvers.nedelec_krylov; ValueError when the reference fit is not exact."""
+    import scipy.sparse
+
+    from .elements3d import lagrange_basis_3d, nedelec_basis_3d
+    from .quadrature3d import tetrahedron_rule
+    if dofs.family != 'nedelec':
+        raise ValueError('nedelec_gradient_matrix needs a Nedelec map')
+    order = dofs.order
+    lagrange = lagrange_dofs_3d(dofs.mesh, order)
+    points = tetrahedron_rule(2 * order + 2).points                       # enough points: 3 q >> n equations
+    vectors, _ = nedelec_basis_3d(order, points)                          # (q, n, 3)
+    _, gradients = lagrange_basis_3d(order, points)                       # (q, l, 3)
+    n_local, l_local = vectors.shape[1], gradients.shape[1]
+    system = np.ascontiguousarray(vectors.transpose(0, 2, 1)).reshape(-1, n_local)
+    target = np.ascontiguousarray(gradients.transpose(0, 2, 1)).reshape(-1, l_local)
+    local, *_ = np.linalg.lstsq(system, target, rcond=None)               # (n, l)
+    misfit = float(np.abs(system @ local - target).max())
+    if misfit > 1e-10 * float(np.abs(target).max()):
+        raise ValueError(f'nedelec_gradient_matrix: the reference gradients are not exact in the Nedelec basis '
+                         f'(misfit {misfit:.3g})')
+    local[np.abs(local) < 1e-12 * float(np.abs(local).max())] = 0.0
+    used = np.nonzero(local)
+    rows = dofs.element_dofs[:, used[0]].ravel()
+    columns = lagrange.element_dofs[:, used[1]].ravel()
+    values = np.broadcast_to(local[used], (dofs.mesh.n_elements, used[0].size)).ravel()
+    keys = rows * np.int64(lagrange.n_dofs) + columns
+    _, first = np.unique(keys, return_index=True)   # shared entities: every element gives the same coefficient
+    return scipy.sparse.csr_matrix((values[first], (rows[first], columns[first])), shape=(dofs.n_dofs, lagrange.n_dofs))
+
+
 def periodic_dof_partners(dofs, node_partners) -> np.ndarray:
     """int64 (n_dofs,): the dof of the partner entity of every dof on the hi side (node_partners of
     fem.mesh3d.periodic_node_partners), -1 elsewhere; ValueError when a partner edge / face is missing or (Nedelec) the

@@ -625,6 +625,16 @@ class DiffusionSystem:
         """FaceGeometry of a 3D window (device face-area factors and lengths; fv_diffusion_3d helpers), else None."""
         return self._geometry if self.dimensions == 3 else None
 
+    @property
+    def face_geometry(self):
+        """FaceGeometry of the window (2D or 3D; the assembly's face areas and lengths in the solve dtype)."""
+        return self._geometry
+
+    def held_mask(self):
+        """The held-cell mask the face formulas of the last assembly used (fixed_user), None while no cell was ever
+        held (the adjoint gradient of core.fv_adjoint)."""
+        return self._held_cells
+
     def window_mask(self, mask, label):
         """Window view (bool) of a full-grid mask; ValueError naming `label` for another shape."""
         mask = self.xp.asarray(mask)

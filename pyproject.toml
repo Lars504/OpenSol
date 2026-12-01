@@ -10,7 +10,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 # cupy (GPU backend, optional: without it everything runs on the CPU backend) has a CUDA-specific wheel: install the
 # matching cupy-cudaXXx first, or use an extra below.
-dependencies = ["numpy", "scipy", "matplotlib"]
+# threadpoolctl (BSD, pure Python): open_sol holds the BLAS threads of host SuperLU at one (3x faster, measured) and
+# numpy's OpenBLAS back while PARDISO works; without it both silently run on the library defaults
+dependencies = ["numpy", "scipy", "matplotlib", "threadpoolctl"]
 
 [project.optional-dependencies]
 cuda12 = ["cupy-cuda12x"]
@@ -23,8 +25,8 @@ cudss = ["nvmath-python[cu12]"]
 # builds the wrapper against an installed MUMPS
 mumps = ["python-mumps"]
 # Intel MKL PARDISO through pydiso (MIT; MKL under the Intel Simplified Software License): x86-64 only, Linux / Windows
-# wheels pull MKL; threadpoolctl (BSD) lets open_sol hold numpy's OpenBLAS threads back while PARDISO works
-pardiso = ["pydiso", "threadpoolctl"]
+# wheels pull MKL
+pardiso = ["pydiso"]
 
 [tool.setuptools.dynamic]
 version = { attr = "open_sol.__version__" }

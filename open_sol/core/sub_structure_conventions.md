@@ -264,7 +264,16 @@ A new accepted sync joins this list.
   ElementwiseKernel / numpy expression twins; cuDSS = `sparse_direct.cudss_factorization` as the engines call it): an
   engine switching to another primitive needs its own curve. Real operators and other fills are the caller's `scale`
   (`direct_estimates.cudss_2d_ops`), never extra curves.
-- `code_hash` covers time_profile.py and `_TIMED_SOURCES` (solvers/sparse_direct.py, cudss_factor.py): any edit there
+- Host direct curves (SuperLU 'host_lu_' / 'host_solve_', PARDISO 'pardiso_': HOST_DIRECT_CURVE_PREFIXES) are measured
+  by the cpu profile only; `with_host_curves` adds them to a gpu profile from the stored cpu file when it loads
+  (load_profile, model.time_estimate.stored_profile), so `profile --backend gpu` alone leaves host direct items not
+  estimated until the cpu profile exists.
+- PARDISO curves (`_pardiso_curves`, pydiso installed): 'pardiso_analysis' / 'pardiso_refactor' /
+  'pardiso_solve' _2d, _2d_complex, _3d on the shifted Laplacians through `host_direct_factorization` (thread cap and
+  thread rule included); HostLU / HostSolve with library 'pardiso' price on them (HostLU.analysis_share: the share of
+  factorisations that analyse), SuperLU's curves when the profile has none; the cpu `library_versions` carry pydiso, so
+  installing it outdates the stored profile.
+- `code_hash` covers time_profile.py and `_TIMED_SOURCES` (solvers/sparse_direct.py, cudss_factor.py, host_direct.py): any edit there
   forces every user to re-profile, so code that is not a benchmark lives elsewhere (the direct solvers' size, memory
   and time rules: `solvers.direct_estimates`; DiffusionDirectSolver: `solvers.diffusion_direct`; the outdated-profile
   fallback is `model.time_estimate.stored_profile`). Progress texts key `task_seconds`: renaming one drops its
@@ -357,3 +366,18 @@ A new accepted sync joins this list.
 - 3D (`domain.dimensions`): `system.metric` stays None (`metric_3d`); `dissipation_density` / `flux_jump_indicator`
   are 2D only (potential runs 3D only on tetrahedra). Face drives (a cell vector w whose physical flux is -c (grad u -
   w): magnetostatics_3d remanence and coils) are the `face_drive_*_3d` helpers of `fv_diffusion_3d`.
+
+## Design regions and the diffusion adjoint (`design_density`, `fv_adjoint`)
+- `design_density` (host map + run-backend writes) is shared by the EM (FDFD, EME, NLFD: eps, penalty 1) and the
+  diffusion physics (conductivity / eps_dc, SIMP penalty): a change of the map or its chain rule reaches both, and
+  `DesignMap.density_gradient`, `eta_gradient`, `fill_gradient` stay the exact transposes (self-tests
+  em_fdfd_design_chain_rule, optimization_eta_gradient, diffusion_adjoint_gradient). Bounds keep the EM names
+  eps_min / eps_max inside the map; results name them by `DesignRegion.bound_names`.
+- `fv_adjoint.coefficient_gradients` differentiates the face conductances through `face_lower_shares` (dg/dc_l = g
+  s_l / c_l): every new c-dependent operator term (a diagonal in c, a new face formula, the azimuthal diagonal, 3D
+  faces) needs its partial there, or the owner refuses the adjoint for it (`_design_refusal`, `_require_design_window`).
+  It reads the last assembly (`face_conductances`, `face_terms`, `assembled_c_*`, `held_mask()`), so it raises while
+  the operator is dirty; a Robin / Dirichlet face's partial reads the current `bcs` (update_face_value keeps them).
+- The adjoint solves on the forward `linear_solver` (A_solve is symmetric) into kept buffers: pcg CUDA graphs key on the
+  solution pointer, so a fresh vector per call would capture a new graph each time. Adjoint solves count in the solver's
+  n_solves / last_* record.

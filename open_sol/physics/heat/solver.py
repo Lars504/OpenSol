@@ -7,6 +7,7 @@ import numpy as np
 from ...core.backend import cp, to_host
 from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.cut_cells import locate_held_edges
+from ...core.fv_adjoint import DiffusionDesignMixin
 from ...core.fv_diffusion import DiffusionPhysicsBase, DiffusionSystem, host_copies, write_host_copies
 from ...core.kernels import twin
 from ...solvers.line_block import LineBlockSolver
@@ -86,14 +87,16 @@ _temperature_to_rise = twin('heat.temperature_to_rise', cp.ElementwiseKernel(
     'heat_temperature_to_rise'), _temperature_to_rise_host)
 
 
-class HeatPhysics(DiffusionPhysicsBase):
+class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
     """Anisotropic heat conduction on the physical window (2D planar, axisymmetric (r, z) with x = r, polar (r, phi) /
     spherical (r, theta) on a polar Domain, or 3D on a Domain3D): steady or implicit-Euler transient, a DiffusionSystem
     (`system`) solving the rise T - T0 by its linear_solver (None: Jacobi-PCG; models: the 'linear' role,
     model.definition_helpers.CG_DIFFUSION_LINEAR_ROLE) (T float32, edge-extended into the PML after each solve); (r, z)
-    azimuthal_order m != 0: the rise is the amplitude of (T - T0) cos(m phi)."""
+    azimuthal_order m != 0: the rise is the amplitude of (T - T0) cos(m phi). Optimization study (2D steady):
+    core.fv_adjoint.DiffusionDesignMixin designs k_xx / k_yy."""
 
     name = "heat"
+    objective_unit = 'K'   # adjoint objectives: mean T or the p-norm rise
     material_schema = THERMAL_SCHEMA
     conformal_locator = None   # model.boundary_locator.GeometryLocator of set_conformal_boundaries (cut-cell held edges)
     solves_every_step = True   # no dirty check: the runner warns when a steady heat solve runs at (nearly) every tick
@@ -132,6 +135,7 @@ class HeatPhysics(DiffusionPhysicsBase):
         self._radiation = []
         self.radiation_iterations = 0   # steady re-linearisations solved (work counter)
         self.runtime_warnings = []      # append-only study log (an unconverged radiation loop)
+        self._init_design()
 
         self.prepare(domain)
 
@@ -267,6 +271,22 @@ class HeatPhysics(DiffusionPhysicsBase):
 
     def renderer(self):
         return HeatRenderer(self)
+
+    # --- optimization study (core.fv_adjoint.DiffusionDesignMixin hooks) ---
+
+    def _design_arrays(self):
+        return ('k_xx', 'k_yy')
+
+    @property
+    def _design_value_offset(self):
+        return self.T0   # mean objectives report T, the system solves T - T0
+
+    def _design_refusal(self):
+        if self._radiation:
+            return 'radiation makes the steady solve nonlinear, which the adjoint does not cover'
+        if self.time_mode == 'transient':
+            return 'the adjoint covers the steady solve only (time_mode stationary)'
+        return None
 
     # --- heat-specific API (shared settings, set_face_bc, add_boundary_flux, probes: DiffusionPhysicsBase) ---
 

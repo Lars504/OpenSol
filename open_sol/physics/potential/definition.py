@@ -29,11 +29,12 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          validated_linear_precision)
 from ...model.expressions import is_identifier
 from ...model.geometry import expand_entities
-from ...model.schema import (FREE_MESH_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
-                             PhysicsType, feature_path)
+from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
+from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
+                             Issue, Param, PhysicsType, feature_path)
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           debye_length, ionic_strength, screening_coefficient, stern_capacitance)
-from .renderer import THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
+from .renderer import DESIGN_DENSITY_INFO, THREE_D_FIELD_INFOS, CurrentsRenderer, ElectrostaticsRenderer
 from .selftests import THERMO_OPTIC_HEATER_DESCRIPTION, THERMO_OPTIC_HEATER_LABEL, thermo_optic_heater_spec
 from .solver import (ELECTROLYTE_SCALAR_PREFIXES, HELD_SCALAR_PREFIXES, KINDS, NEWTON_MAX_STEP,
                      OPTIONAL_POCKELS_SCHEMA, POCKELS_TENSOR_ARRAYS, POTENTIAL_PROPERTY_ARRAYS, TERMINAL_WAVEFORMS,
@@ -964,9 +965,12 @@ def _make_time_estimate(kind):
                                            entries_per_row=entries)
         if context.spec.is_3d:   # a 3D tensor mesh: refused by validate
             return te.TimeEstimate(not_estimated=('3D tensor mesh (not supported)',))
+        optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
         linear = diffusion_time_estimate(context, context.window_cells(),
                                          cross_term=context.material_sets(spec.coefficient_arrays[2]),
-                                         every_step=False, held=_HELD_POTENTIAL, operator_changes=operator_changes)
+                                         every_step=False, held=_HELD_POTENTIAL,
+                                         operator_changes=operator_changes or optimization is not None,
+                                         iterations=optimization)
         missing = []
         if spec.with_ions and _driven_waveform_count(context.physics_spec):
             missing.append('driven terminal basis solves (one per waveform after each operator change)')
@@ -1097,6 +1101,24 @@ def _make_mesh_method(kind):
     return mesh_method
 
 
+# ---- optimization study (core.fv_adjoint): design_region / adjoint_objective of each kind ----
+def _design_refusal(feature):
+    """Why an enabled feature leaves the linear steady solve the diffusion adjoint covers (None: it does not)."""
+    if _is_driven(feature):
+        return 'a driven waveform solves a superposition of bases'
+    if feature.type == _ELECTROLYTE_FEATURE and feature.params.get('model', 'linear') == 'nonlinear':
+        return 'a nonlinear electrolyte makes the solve nonlinear'
+    return None
+
+
+_DESIGN_FEATURES = {
+    'currents': diffusion_design_features('DC conductivity', 'S/m', 1e3, 1e7, 'potential', 'V',
+                                          refusal=_design_refusal),
+    'electrostatics': diffusion_design_features('DC relative permittivity', '1', 1.0, 10.0, 'potential', 'V',
+                                                refusal=_design_refusal),
+}
+
+
 # ---- type factory ----
 def _potential_physics_type(kind):
     """PhysicsType of one potential kind ('currents' -> electric_currents, 'electrostatics' -> electrostatics)."""
@@ -1183,6 +1205,7 @@ def _potential_physics_type(kind):
                     description=_PROBE_DESCRIPTION,
                     apply=_apply_potential_probe, result=_potential_probe_result, validate=validate_points_inside,
                     grids=_FEM_GRIDS),
+        *_DESIGN_FEATURES[kind],
     )
     if spec.with_ions:
         features += (FeatureType(
@@ -1194,7 +1217,8 @@ def _potential_physics_type(kind):
             description=_ELECTROLYTE_DESCRIPTION, apply=_apply_electrolyte, validate=_validate_electrolyte,
             memory_estimate=_electrolyte_memory_estimate, grids=_BOTH_GRIDS),)
     field_infos = tuple(names.renderer_class.field_infos.values())
-    state_infos = tuple(info for info in field_infos if info.name not in ION_CONCENTRATION_FIELDS)   # not in state()
+    state_infos = tuple(info for info in field_infos   # computed on read, not in state()
+                        if info.name not in ION_CONCENTRATION_FIELDS and info.name != DESIGN_DENSITY_INFO.name)
     return PhysicsType(
         name=names.type_name,
         label=names.label,
@@ -1219,7 +1243,7 @@ def _potential_physics_type(kind):
         state_fields=state_infos,
         output_fields=field_infos + tuple(THREE_D_FIELD_INFOS[kind].values()),   # E_z, z flux, zz: 3D only
         source_slots={spec.slot: _SLOT_DOCS[kind]},
-        supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+        supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY),
         default_study={'type': STATIONARY_STUDY},
         uses_dispersion=False,
         solver_roles={'linear': CG_DIFFUSION_LINEAR_ROLE},

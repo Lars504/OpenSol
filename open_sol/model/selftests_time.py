@@ -169,6 +169,27 @@ def _check_quick_profile(results_by_name):
     return checks.result()
 
 
+def _pardiso_price_checks(add, te, profile, superlu_lu) -> None:
+    """PARDISO ops: SuperLU's curves on a profile without pardiso curves; with them (synthetic analysis 4x, refactor 1x,
+    solve 1x the unknowns rate) analysis_share x analysis + the rest x refactor, and the solve curve."""
+    from dataclasses import replace
+    no_curves = te.price(te.HostLU(1e4, library='pardiso', analysis_share=0.25), profile, 'cpu')
+    add('price_pardiso_without_curves_is_superlu', math.isclose(no_curves, superlu_lu, rel_tol=_PRICE_RTOL),
+        [no_curves, superlu_lu])
+    curves = dict(profile.curves)
+    for dimensions in (2, 3):
+        for kind, ratio in (('analysis', 4.0), ('refactor', 1.0), ('solve', 1.0)):
+            curves[f'pardiso_{kind}_{dimensions}d'] = ((1.0, ratio * _SECONDS_PER_UNKNOWN),
+                                                       (1e15, ratio * _SECONDS_PER_UNKNOWN * 1e15))
+    with_curves = replace(profile, curves=curves)
+    lu = te.price(te.HostLU(1e4, library='pardiso', analysis_share=0.25), with_curves, 'cpu')
+    expected = (0.25 * 4.0 + 0.75) * 1e4 * _SECONDS_PER_UNKNOWN
+    solve = te.price(te.HostSolve(1e4, complex=True, rhs=3, library='pardiso'), with_curves, 'cpu')
+    expected_solve = te.COMPLEX_LU_FACTOR * 3 * 1e4 * _SECONDS_PER_UNKNOWN   # no complex curve: the real one x 4
+    add('price_pardiso_curves', math.isclose(lu, expected, rel_tol=_PRICE_RTOL)
+        and math.isclose(solve, expected_solve, rel_tol=_PRICE_RTOL), [lu, expected, solve, expected_solve])
+
+
 def _check_recipes(results_by_name):
     """Every sub-check pass / fail plus one per template whose estimate fails; tolerance 0."""
     from ..core import time_estimate as te
@@ -189,6 +210,7 @@ def _check_recipes(results_by_name):
     complex_lu = te.price(te.HostLU(1e4, complex=True), profile, 'gpu')
     add('price_complex_lu', math.isclose(complex_lu, te.COMPLEX_LU_FACTOR * real, rel_tol=_PRICE_RTOL),
         [real, complex_lu])
+    _pardiso_price_checks(add, te, profile, real)
     add('price_sync_cpu', te.price(te.Sync(3), profile, 'cpu') == 0.0
         and math.isclose(te.price(te.Sync(3), profile, 'gpu'), 3 * _SCALARS['sync'], rel_tol=_PRICE_RTOL))
     guess = te.TimeItem('g', 'iteration', 10.0, 'guess', limit=20.0).counts()

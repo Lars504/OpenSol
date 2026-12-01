@@ -49,6 +49,10 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Canvas display grid (`canvas._display_grid`): non-uniform cells (graded, native snapshots) keep `_NativeCells`, edges
   from `viz.common.edges_from_centers` (never midpoints of centres: wrong on graded cells) and the `containing_cells`
   rule of line_profile for image, detail, hover and drawn profiles.
+- Model descriptions are Markdown (`forms.MarkdownTextEdit`: QTextBrowser view / CommitTextEdit editor), always rendered
+  through `forms.set_markdown` (never a bare `setMarkdown`: Qt's GitHub dialect strikes single '~' through, and
+  descriptions write '~0.3 %' for "about"); a plain-text reader of one (tooltips) flattens it through
+  `forms.markdown_plain_text`, never shows the raw markers.
 - Examples menu (`gui/examples.py`, `MainWindow._populate_examples_menu`): menu path and title convention are written
   up in examples/README.md "Naming": change both together. The catalog reads raw JSON only, never load_model /
   validate (why: `ExampleCatalog.scan`). Menus are rebuilt on every aboutToShow and old submenus deleteLater'd
@@ -104,7 +108,11 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   (`_refinement_level` counts them).
 - Switch-on blockers (`settings_panel._adaptation_blocker`, `estimation_form.estimation_blocker`) repeat validation's
   rules (`validate._check_adaptation` / `_check_estimation`): a new refusal there goes into the blocker too. The
-  off-state groups re-check them in a refresher (a sweep or parity-sector edit only refreshes).
+  off-state groups re-check them in a refresher (a sweep or parity-sector edit only refreshes). AdaptationSpec.delta_s
+  (scattering-parameter stop): a check box + number row; switching it changes the target choices (a 'None' target
+  exists only with it), so it rebuilds, and switching it off with no target picks the first derived value; a model
+  without derived values switches refinement on with delta_s alone. The Convergence tab shows the target columns only
+  with a target and a delta S column / curve with delta_s.
 - Parameter estimation: `ESTIMATION_NODE` exists only while the study has one (no rename / move; Delete switches it
   off, a 'study' edit). Validation reports its issues on ('study',) with messages starting 'estimation': match issues
   to nodes only through `document.issue_node_path`, which moves them to the node.
@@ -172,7 +180,9 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   coordinates (u, v) = (x, z) / (y, z) (`_EvaluatedModel.scene_axes`); outlines, hits and preview belong to one view
   (re-evaluated on a view or cut change); side views select and highlight only (no draw tools or ROIs). In the field
   view the shown field's plane rules (`canvas._field_view`): its View combo / cut spin ask ResultsPanel
-  (`field_cut_requested`) and keep the shown cut until the fetched field arrives.
+  (`field_cut_requested`) and keep the shown cut until the fetched field arrives. Sheets (entity kind 'sheet') draw
+  as outlines only (no fill, no material): a horizontal one in the Top-view layer holding its plane
+  (`_absent_from_layer`), vertical ones as their cut segments; a cad_solid draws its gmsh bounding box.
 - 3D preview (`preview_3d`): field cut planes come only through `ResultsPanel.fetch_cut_planes` from its own redraw,
   refetched on `ResultsPanel.field_view_changed` (every way the shown session field changes emits it).
 - Mesh form (`mesh_form.MeshFormMixin`): its rows depend on kind, mesher, sweep_axis (`_tensor_graded`) and mode (`_set_mesh_mode` rewrites the

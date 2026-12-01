@@ -124,6 +124,22 @@ templates, describe. Current state, no changelog.
   `vertical_section` / `section_mask` / `material_preview(cut=)`. A taper makes every z cell its own run
   (`cross_section_runs`). Mesh snap faces come only from `axis_parallel_faces`: curved and tilted walls stay
   staircased.
+- CAD solids and sheets (gmsh tetrahedra only; validate `_check_gmsh_only_object` is the twin of tetrahedralize's
+  refusal): a `cad_solid` is a domain object whose only geometry in open_sol is the gmsh bounding box of its volume(s)
+  (`_BOX_LIKE_KINDS`: previews, rasters, estimates and `contains_points_3d` see that box); its real membership exists
+  only on a gmsh mesh (`tetrahedral_meshing.element_membership` reads `TetrahedronMesh.cad_volumes`, also for the
+  region tags), so a new consumer of object membership on tetrahedra goes through element_membership, never a point
+  test, and a cad_solid is refused as a composite input. Resolving one runs a cached gmsh query (file path, size,
+  mtime), so models holding one need gmsh even to validate; its values carry 'path', 'n_volumes' and 'file_stamp'
+  (the element-mesh reuse key follows file edits through it). Relative paths start at `ModelSpec.source_folder`, a
+  class attribute, not a field (load_model and the GUI document set it; `dataclasses.replace` / `from_dict` drop it,
+  `copy()` keeps it): code rebuilding a spec that may hold a cad_solid carries it over. Sheets conform on gmsh and
+  on builtin tetrahedra (meshing `_sheet_snap_faces` makes their plane and vertex lines node planes, even in uniform
+  mode: rectilinear polygons only, sheets3d.sheet_faces refuses the rest at build). A `sheet` has entity kind
+  'sheet': no selection kind, material, region or raster; geometry handles it only in bounding_box / z_extent /
+  outline / vertical_section / surface_faces (drawing), the mesh in tetrahedral_meshing.model_sheets, its refinements
+  in meshing `_sheet_sized_faces` (SizedFaces on its bounding rectangle, popped from object_sizes: the object-size
+  rasters would test points in it); code walking objects by entity kind skips it unless it draws it.
 - Polar / spherical domains (`DomainSpec.coordinates`; core sub file "Coordinate metric"): `geometry.DomainMap`
   (`domain_map(spec, parameters)`; also on ValidationContext, MeshEstimate (None on Cartesian), BuildContext, Session)
   is the one map between the drawing plane and the logical cells. Masks test the mapped centres over the whole window
@@ -201,7 +217,9 @@ templates, describe. Current state, no changelog.
   each material paints, the builder's rule) lets a physics whose dofs live on part of the mesh scale its estimate
   (solid_mechanics_3d: stiff materials). Builder object masks and the mesh's `object_faces` both come from
   `element_membership`: a tag rule changes there only. A non-EM physics pads the mesh with any boundary_config
-  carrying npml_sides (`pml3d.PMLPadding`). Session reads: `field_access_tetrahedra` (its refusals raise).
+  carrying npml_sides (`pml3d.PMLPadding`). Session reads: `field_access_tetrahedra` (its refusals raise). Which
+  primitives gmsh conforms to is `tetrahedral_meshing._solids` alone (validate's `primitives_without_solids` warnings
+  read it): a new 3D kind or prism option adds its solid there and its twins in fem.gmsh3d.
 - Builtin tetrahedra: `TetrahedronSizing.axis_edges` (`builtin_axis_edges` = `graded_window_edges` + the PML shell)
   is the one grid of mesher and estimate (`sizing_axis_edges`), so the estimate is exact; its repr is
   `axis_edges_digest` (swept: `layer_edges_digest`), so the element-mesh key follows every grading input. Snap merge
@@ -373,6 +391,13 @@ templates, describe. Current state, no changelog.
   the FDFD estimator / resonance_table which FDFD physics is eigen-solved (one no optomechanical_coupling names runs as
   background, yet `_check_background_study` still refuses readers of it: its type lists the study); the solid field
   om_integrand exists in this study only.
+- Optimization study (`study_optimization`): any physics satisfying `AdjointSolver` joins (FDFD, EME, NLFD and the
+  diffusion physics through `core.fv_adjoint.DiffusionDesignMixin`); its `eps_sensitivity().cell_gradients` names the
+  material arrays the regions write (heat k_xx / k_yy, potential sigma_dc_* / eps_dc_*), whatever the property. A new
+  adjoint physics sets `objective_unit` (the log / label unit of J). Robust runs solve 3 scenarios per evaluation, the
+  nominal one last; time_counts 'scenarios' multiplies `definition_helpers.optimization_evaluations`, so recipes never
+  multiply it themselves. `material_cost` (DesignRegion.cost_terms) enters J and its gradient in the study, never in a
+  physics' eps_sensitivity.
 - StudySpec.solved_physics ([] = the Protocol decides; only in a study with `StudyType.supports_solved_physics`): the
   physics the study solves itself; the others, also of a type listing the study, run as stationary background
   physics (allowed as coupling sources into the listed ones). Run side `study._selected_physics` into
@@ -396,6 +421,10 @@ templates, describe. Current state, no changelog.
   its Protocol; the rest must have dt_limit inf) and `_background_stage`. frequency_domain: a time-stepped background
   physics must have `attach_harmonic` (em_fdtd_*: `_run_harmonic_pulse` steps only those, never `runner.advance`,
   which would step the background too).
+- frequency_domain sweep_method 'reduced': `_solve_wavelengths` starts every harmonic physics' reduced basis
+  (`ReducedWavelengthSolver`, PhysicsType.wavelength_sweep_methods; validate also refuses element meshes) before the
+  line-block plans and finishes it in the same finally (summary wavelength_sweep); the coupled wavelength scan refuses
+  it (materials change per wavelength).
 - Coupled wavelength scan (`StudyType.coupled_points`, frequency_domain only): `_run_coupled_wavelengths` is chosen when
   a runner coupling or DMU reads a harmonic / pulsed physics; validate turns the reader errors into one info only when
   every physics lists the background study (else the errors name the physics that cannot join: em_modes, FDTD).
@@ -445,7 +474,12 @@ templates, describe. Current state, no changelog.
   elements of element meshes (`_built_counts`: their estimate is a size integral). Indicators: the solver's
   `solver_hooks.ErrorIndicatorSolver` hook (grep `def error_indicator`; triangles: fem sub file "Error indicators"),
   else `core.error_indicators` on `PhysicsType.indicator_fields`. Known gap: an FDFD TFSF plane wave's outline jump
-  is flagged as error.
+  is flagged as error. 3D 'adaptive': gmsh tetrahedra only (`mesh_refinement.adaptive_mesh_problem`, the one rule of
+  validate and `_setup`), new size points per level (gmsh3d turns many into one background view); the indicator is the
+  solver hook (em_fdfd_3d: `fem_indicator3d`, every column of the last driven frequency). Stop rule: the target and /
+  or `AdaptationSpec.delta_s` (max |delta S| between levels of every `solver_hooks.ScatteringSolver`, frequencies
+  matched; ignored with a warning when level 0 has no S matrices); rows carry delta_s and indicator_total (raw eta^2
+  sum of the level, before the per-physics scaling).
 - Parameter estimation (`study_estimation.py`; run-free parts `estimation.py`): `resolve_estimation` is the one rule
   set; validate imports it inside `_check_estimation`, so only estimation models depend on it in the selftest cache.
   Each evaluation is a spec copy with the estimated parameters as numbers, built and run like a sweep value (parity

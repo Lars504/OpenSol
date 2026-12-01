@@ -206,6 +206,23 @@ class Results(ResultsPages):
         result['intensity'] = np.array(intensity_all[int(freq_index)], dtype=np.float64)
         return result
 
+    def network(self, physics, feature=None) -> dict:
+        """S-parameter sweep of an em_fdfd_3d 'touchstone' feature (live or saved): {'frequency' (f,) [Hz], 's' (f, n,
+        n) complex (power waves at 'references'), 'z' [ohm] / 'y' [S] (f, n, n) complex, 'references' (n,) [ohm],
+        'labels' (n,)}; ValueError for a result without them. viz.network_figures draws it."""
+        result = self.result(physics, feature)
+        missing = [name for name in ('frequency', 's_re', 's_im', 'z_re', 'z_im', 'y_re', 'y_im', 'references')
+                   if name not in result]
+        if missing:
+            raise ValueError(f'{_result_key_parts(physics, feature)}: not a network result (no {", ".join(missing)}: '
+                             "use a touchstone feature of em_fdfd_3d)")
+        return {'frequency': np.asarray(result['frequency'], dtype=np.float64),
+                's': np.asarray(result['s_re']) + 1j * np.asarray(result['s_im']),
+                'z': np.asarray(result['z_re']) + 1j * np.asarray(result['z_im']),
+                'y': np.asarray(result['y_re']) + 1j * np.asarray(result['y_im']),
+                'references': np.asarray(result['references'], dtype=np.float64),
+                'labels': list(result.get('labels') or [])}
+
     def snapshots(self) -> list:
         """[(time [s], label, ['physics.component' keys])] of the stored snapshots, live, closed or loaded alike
         (frequency_domain: one per wavelength, label 'lambda = <nm> nm'; time snapshots: label None); 3D stored cut

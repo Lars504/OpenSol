@@ -82,6 +82,7 @@ class ConvergenceTabMixin:
             self._richardson_label.setText('')
             return
         target = str(report.get('target', ''))
+        delta_s = report.get('delta_s') is not None   # AdaptationSpec.delta_s: the scattering-parameter stop
         refined = set(report.get('meshes') or [])
         mesh_names = list(dict.fromkeys(name for record in levels for name in (record.get('cells') or {})))
         other_names = list(dict.fromkeys(name for record in levels for name in (record.get('derived') or {})
@@ -89,7 +90,9 @@ class ConvergenceTabMixin:
         headers = ['Level', *(f"Mesh '{name}' {self._cells_word(name).lower()}" + ('' if name in refined else
                                                                                     ' (fixed)')
                               for name in mesh_names),
-                   target, 'Relative change', *other_names, 'Study time', 'Status']
+                   *((target, 'Relative change') if target else ()),
+                   *(('Largest scattering-parameter change',) if delta_s else ()), *other_names, 'Study time',
+                   'Status']
         table.setColumnCount(len(headers))
         table.setHorizontalHeaderLabels(headers)
         rows = []
@@ -97,15 +100,20 @@ class ConvergenceTabMixin:
             cells, derived = record.get('cells') or {}, record.get('derived') or {}
             rows.append([str(record.get('level', row)),
                          *(f'{int(cells[name]):,}' if cells.get(name) is not None else '' for name in mesh_names),
-                         table_number(record.get('value'), 10), table_number(record.get('relative_change'), 3),
+                         *((table_number(record.get('value'), 10), table_number(record.get('relative_change'), 3))
+                           if target else ()),
+                         *((table_number(record.get('delta_s'), 3),) if delta_s else ()),
                          *(table_number(derived.get(name)) for name in other_names),
                          format_duration(record.get('study_seconds')), str(record.get('status', ''))])
         fill_table(table, rows)
         method = {'adaptive': 'Adaptive', 'uniform': 'Uniform'}.get(report.get('method'), str(report.get('method')))
         meshes_text = ', '.join(f"'{name}'" for name in report.get('meshes') or [])
+        watched = [f"{target} (tolerance {table_number(report.get('tolerance'), 3)})"] if target else []
+        if delta_s:
+            watched.append(f"the scattering parameters (largest change {table_number(report.get('delta_s'), 3)})")
         self._convergence_info.setText(
-            f"{method} refinement of mesh{'es' if len(refined) > 1 else ''} {meshes_text} watching {target} "
-            f"(tolerance {table_number(report.get('tolerance'), 3)}): {report.get('message', '')}")
+            f"{method} refinement of mesh{'es' if len(refined) > 1 else ''} {meshes_text} watching "
+            f"{' and '.join(watched)}: {report.get('message', '')}")
         self._convergence_info.setStyleSheet(f"color:{'#205020' if report.get('converged') else '#9a5b00'};")
         fit = report.get('richardson')
         if fit and fit.get('order_cells') is not None:
@@ -193,6 +201,10 @@ class ConvergenceTabMixin:
             error_curves.append(('relative distance to the extrapolated value', cells,
                                  np.abs(values - extrapolated) / abs(extrapolated)))
         error_curves.append(('tolerance', cells, np.full(cells.size, float(report.get('tolerance') or np.nan))))
+        if report.get('delta_s') is not None:   # the scattering-parameter stop: its change and its threshold
+            error_curves.append(('largest scattering-parameter change', cells,
+                                 np.array([np.nan if record.get('delta_s') is None else float(record['delta_s'])
+                                           for record in levels])))
         with np.errstate(invalid='ignore'):   # log axis: zero (no change) and NaN are left out
             error_curves = [(name, x, np.where(y > 0.0, y, np.nan), '1') for name, x, y in error_curves]
         return [(f'{target} versus mesh size', curve_xy(value_curves, x_label, '1', target, log_x=True)),

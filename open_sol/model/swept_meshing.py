@@ -15,8 +15,8 @@ import numpy as np
 from ..core.constants import FACES, TETRAHEDRON_MESH
 from ..fem.mesh3d import PLANE_TOLERANCE
 from ..fem.prism_layers import periodic_order_key, swept_counts, swept_tetrahedron_mesh
-from .geometry import (GEOMETRY_KINDS, PRISM_KINDS, ResolvedShape, _footprint, contains_points_3d, domain_size,
-                       domain_size_z, is_plain, primitive_names, rasterize_window, z_extent)
+from .geometry import (CAD_KIND, GEOMETRY_KINDS, PRISM_KINDS, ResolvedShape, _footprint, contains_points_3d,
+                       domain_size, domain_size_z, is_plain, primitive_names, rasterize_window, z_extent)
 
 SWEPT_FACES = ('z_lo', 'z_hi')   # the face_sizes a swept mesh takes (as z layer bands)
 
@@ -51,8 +51,9 @@ def footprint_shapes(shapes) -> Footprint:
 def _footprint_shape(shape) -> tuple:
     """(plain 2D ResolvedShape of a 3D primitive's xy footprint, True when its side walls are vertical)."""
     values = shape.values
-    if shape.kind == 'box':
-        return ResolvedShape(shape.name, 'rectangle', {key: values[key] for key in ('x0', 'y0', 'x1', 'y1')}), True
+    if shape.kind in ('box', CAD_KIND):   # a CAD solid: its bounding box, sized only (validate refuses it here)
+        return (ResolvedShape(shape.name, 'rectangle', {key: values[key] for key in ('x0', 'y0', 'x1', 'y1')}),
+                shape.kind == 'box')
     if shape.kind in ('cylinder_z', 'sphere'):   # a sphere: its equator disc, sized only
         return (ResolvedShape(shape.name, 'circle', {key: values[key] for key in ('cx', 'cy', 'r')}),
                 shape.kind == 'cylinder_z')

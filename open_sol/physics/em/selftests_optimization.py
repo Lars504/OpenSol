@@ -20,6 +20,11 @@ _CHAIN_CONFIGURATIONS = ((55e-9, 6.0, 0.45), (0.0, 0.0, 0.5))
 _CHAIN_STEP = 1e-6            # density step of the central differences
 _CHAIN_DIRECTIONS = 4         # random directions per configuration
 _CHAIN_TOLERANCE = 1e-6       # relative
+# optimization_eta_gradient: per configuration (filter radius [m], projection beta, eta) on every cell of an 18 x 16
+# block; dF/d eta against central differences in eta
+_ETA_CONFIGURATIONS = ((55e-9, 6.0, 0.45), (0.0, 12.0, 0.6), (40e-9, 2.0, 0.3))
+_ETA_STEP = 1e-6
+_ETA_TOLERANCE = 1e-6
 
 # em_fdfd_topology_gap: the 4 x 2 um all-CPML box, 20 nm mesh and 0.28 um silicon slab of em_fdfd_mode_port_slab, cut
 # by a 0.8 um silica gap (x 1.6..2.4 um) that is the design region over y 0.7..1.3 um (40 x 30 cells). Mode source
@@ -36,6 +41,10 @@ _MAX_ITERATIONS = 8
 _REQUIRED_GAIN = 1.5               # J_final / J_initial at least
 _DESIGN_FEATURE = 'design'
 _OBJECTIVE_FEATURE = 'transmission'
+# em_fdfd_robust_gap: the gap model with projection beta 4 from density 0.3, robust 'mean' over eta 0.5 -/+ 0.15
+_ROBUST_ITERATIONS = 3
+_ROBUST_BETA = 4.0
+_ROBUST_SHIFT = 0.15
 
 # waveguide_bend_optimization template: 3 x 3 um all-CPML box, uniform 20 nm mesh (window cell k spans [20 k, 20 (k +
 # 1)] nm: strip edges on cell faces, lines at cell centres). The 0.28 um silicon strip of the slab tests enters along +x
@@ -66,7 +75,7 @@ def _graded_grid(rng, n_cells):
 def _check_chain_rule(results_by_name):
     """Per configuration: dJ/d rho of DesignMap.density_gradient vs central differences of F(eps(rho)) along random
     directions, and filter rows summing to one; measured = error = worst relative deviation / tolerance."""
-    from .design_density import DesignMap
+    from ...core.design_density import DesignMap
     rng = np.random.default_rng(7)
     x_centres, x_widths = _graded_grid(rng, 24)
     y_centres, y_widths = _graded_grid(rng, 20)
@@ -100,6 +109,84 @@ def _check_chain_rule(results_by_name):
     details.update(normalized_errors=errors, worst_item=worst_item)
     worst = errors[worst_item]
     return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': 1.0, 'details': details}
+
+
+def _check_eta_gradient(results_by_name):
+    """Per projected configuration: DesignMap.eta_gradient vs central differences of F(eps(rho; eta)) in eta, and NaN
+    without a projection; measured = error = worst relative deviation / tolerance."""
+    from ...core.design_density import DesignMap
+    rng = np.random.default_rng(11)
+    x_centres, x_widths = _graded_grid(rng, 24)
+    y_centres, y_widths = _graded_grid(rng, 20)
+    cell_i, cell_j = np.meshgrid(np.arange(3, 21), np.arange(2, 18), indexing='ij')
+    cell_i, cell_j = cell_i.ravel(), cell_j.ravel()
+    details, errors = {'n_cells': int(cell_i.size)}, {}
+    for radius, beta, eta in _ETA_CONFIGURATIONS:
+        label = f'radius {radius * 1e9:g} nm, beta {beta:g}, eta {eta:g}'
+        design = DesignMap(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, _SILICA_EPS_R, _SILICON_EPS_R,
+                           filter_radius=radius, projection_beta=beta, projection_eta=eta)
+        linear, quadratic = rng.normal(size=design.n_cells), rng.normal(size=design.n_cells)
+        density = rng.uniform(0.05, 0.95, design.n_cells)
+
+        def objective(threshold):
+            design.projection_eta = threshold
+            eps = design.permittivity(density)
+            return float(np.sum(linear * eps + quadratic * eps ** 2 / 24.0))
+
+        finite_difference = (objective(eta + _ETA_STEP) - objective(eta - _ETA_STEP)) / (2.0 * _ETA_STEP)
+        design.projection_eta = eta
+        eps = design.permittivity(density)
+        gradient = design.eta_gradient(density, linear + quadratic * eps / 12.0)
+        deviation = abs(gradient / finite_difference - 1.0)
+        errors[label] = deviation / _ETA_TOLERANCE
+        details[label] = {'eta_gradient': gradient, 'finite_difference': finite_difference,
+                          'relative_error': deviation}
+    unprojected = DesignMap(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, _SILICA_EPS_R, _SILICON_EPS_R)
+    no_projection = unprojected.eta_gradient(np.full(unprojected.n_cells, 0.5), np.ones(unprojected.n_cells))
+    errors['nan without projection'] = 0.0 if math.isnan(no_projection) else math.inf
+    details['unprojected_eta_gradient'] = no_projection
+    worst_item = max(errors, key=lambda item: errors[item])
+    details.update(normalized_errors=errors, worst_item=worst_item)
+    worst = errors[worst_item]
+    return {'measured': worst, 'expected': 0.0, 'error': worst, 'tolerance': 1.0, 'details': details}
+
+
+def _robust_gap_spec():
+    """The gap model with a projected design region (beta 4, initial density 0.3) and a robust 'mean' study of
+    _ROBUST_ITERATIONS iterations."""
+    spec = _gap_spec()
+    physics = spec.physics[0]
+    for feature in physics.features:
+        if feature.name == _DESIGN_FEATURE:
+            feature.params.update(initial_density=0.3, projection_beta=_ROBUST_BETA)
+    spec.study.settings.update(max_iterations=_ROBUST_ITERATIONS, robust='mean', robust_eta_shift=_ROBUST_SHIFT)
+    spec.title = 'Self-test: robust em_fdfd_ez topology optimisation of a waveguide gap'
+    return spec
+
+
+def _check_robust_gap(results_by_name):
+    """Robust 'mean' run: three different scenario objectives, objective_final = their mean, a finite eta sensitivity in the summary and the design_region result, and J raised
+    over the run."""
+    from ...model.selftest_helpers import SubChecks
+    results = results_by_name['robust_gap']
+    optimization = results.summary().get('optimization') or {}
+    scenarios = optimization.get('scenario_objectives') or {}
+    history = results.result(_PHYSICS_NAME, _DESIGN_FEATURE)
+    objectives = np.asarray(history['series']['objective'], dtype=np.float64)
+    checks = SubChecks()
+    checks.add('three scenarios', sorted(scenarios) == ['dilated', 'eroded', 'nominal'], sorted(scenarios))
+    if len(scenarios) == 3:
+        mean = float(np.mean(list(scenarios.values())))
+        checks.add_relative('objective_final is the scenario mean', optimization.get('objective_final'), mean, 1e-12)
+        checks.add('scenarios differ', len({float(value) for value in scenarios.values()}) == 3, scenarios)
+    sensitivities = optimization.get('eta_sensitivities') or []
+    checks.add('eta sensitivity finite', len(sensitivities) == 1 and all(map(math.isfinite, sensitivities)),
+               sensitivities)
+    checks.add_relative('result eta_sensitivity = summary', history['eta_sensitivity'],
+                        sensitivities[0] if sensitivities else math.nan, 1e-12)
+    checks.add_bound('robust J raised', float(objectives[-1] / objectives[0]) if objectives[0] > 0.0 else math.nan,
+                     1.0, at_least=True, history=objectives.tolist())
+    return checks.result(optimization=optimization)
 
 
 def _gap_spec():
@@ -211,5 +298,32 @@ OPTIMIZATION_SELFTEST_CASES = (
                     'design_density field.',
         specs=lambda: cpu_specs({'gap': _gap_spec()}),
         check=_check_gap,
+        max_wall_time=900.0),
+    SelfTestCase(
+        name='optimization_eta_gradient',
+        label='Design density projection threshold sensitivity',
+        description='CPU only: every cell of an 18 x 16 block of a graded grid (16-24 nm cells) mapped by '
+                    'design_density.DesignMap (silica to silicon) with (filter 55 nm, beta 6, eta 0.45), (no filter, '
+                    'beta 12, eta 0.6) and (filter 40 nm, beta 2, eta 0.3). For F = sum(c eps + d eps^2 / 24) with '
+                    'random c, d at random densities in [0.05, 0.95], DesignMap.eta_gradient (dF/d eta through the '
+                    'tanh projection, the fabrication sensitivity of the optimization study) is compared with a '
+                    'central difference in eta (step 1e-6); without a projection it must be NaN. measured = error = '
+                    'worst relative deviation / 1e-6, expected 0, tolerance 1.',
+        specs=lambda: {},
+        check=_check_eta_gradient),
+    SelfTestCase(
+        name='em_fdfd_robust_gap',
+        label='EM FDFD robust topology optimisation of a waveguide gap',
+        description=f'The em_fdfd_topology_gap model (cpu) with a projected design region (beta 4, initial density '
+                    f"0.3) and an optimization study robust 'mean' over projection_eta 0.5 -/+ 0.15, at most "
+                    f'{_ROBUST_ITERATIONS} L-BFGS-B iterations (three solves per evaluation). Sub-checks: summary '
+                    'scenario_objectives holds eroded, dilated and nominal J, all different; objective_final equals '
+                    'their mean (relative 1e-12: the last evaluation is the final design); eta_sensitivities holds one '
+                    'finite dJ/d eta equal to the design_region result extra; the robust J does not fall over the '
+                    'run. It pins the scenario loop (threshold shifts, nominal state last), the combination and the '
+                    'summary / result plumbing; the gradient chain itself is pinned by em_fdfd_topology_gap and '
+                    'optimization_eta_gradient.',
+        specs=lambda: cpu_specs({'robust_gap': _robust_gap_spec()}),
+        check=_check_robust_gap,
         max_wall_time=900.0),
 )

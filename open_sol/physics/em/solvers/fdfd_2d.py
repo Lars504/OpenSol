@@ -18,12 +18,13 @@ from ....core.cut_cells import union_test
 from ....core.metric import window_metric
 from ..boundaries import MIRROR_TYPES, WALL_SIGNS, BCType, solver_boundary_config
 from ..conformal_pec import build_conformal_fdfd
-from ..design_density import DesignRegion, paint_regions
+from ....core.design_density import DesignRegion, paint_regions
 from ..eigenfrequency import solve_resonances
 from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, ArpackShiftInvertSolver
 from ....solvers.cudss_factor import CudssAccuracyError, is_cudss_factor
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ....solvers.line_block import LineBlockFactorization, LineBlockSolver, RejectedLineBlockSolve
+from ....solvers.reduced_basis import ResidualReducedBasis
 from ....solvers.direct_estimates import host_size_back_end, qr_workspace_bytes, size_issue
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..fdfd_line_block import LINE_BLOCK_TEXT, WavelengthBatchPlan, fdfd_block_axis, fdfd_layout
@@ -72,6 +73,7 @@ def _window_faces(faces, axis, window, periodic, wrap_factor, xp):
 # there drops.
 _REJECTED = 'rejected'   # _line_factor of a system whose line-block solve missed the accept tolerance
 _SPARSE_DIRECT_TEXT = 'sparse direct'
+_REDUCED_TEXT = 'reduced basis'
 _NOT_KEPT = 'not kept'   # _restored_sensitivity of a restored snapshot whose solve kept no adjoint gradient
 
 
@@ -151,10 +153,13 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self._reference_factorization = None   # its Factorization of system.operator
         self._adjoint_symmetry = None   # line_block: (system, host D or None) of _adjoint_symmetrizer
         self.n_line_block_fallbacks = 0   # driven systems the line-block factor rejected (solved by the reference)
-        self.last_linear_text = None    # 'line-block' / 'sparse direct' of the last driven solve
+        self.last_linear_text = None    # 'line-block' / 'sparse direct' / 'reduced basis' of the last driven solve
         self.runtime_warnings = []      # append-only (rejected line-block solves); the studies log new entries
         self._power_balance = None      # worst em_power_balance record of the driven solves (fdfd_power_balance)
         self.n_power_balances = 0       # driven solves whose balance was computed
+        # frequency_domain sweep_method 'reduced' (start_reduced_wavelengths): solvers.reduced_basis.ResidualReducedBasis
+        # of the exact driven solutions, tried before every driven factorisation; None = direct solves
+        self._reduced_sweep = None
         if eigen_solver is None:
             eigen_solver = ArpackShiftInvertSolver()
             self._private_solvers.append(eigen_solver)
@@ -277,9 +282,30 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
 
     def plan_harmonic_frequencies(self, omegas):
         """frequency_domain study hook: the omegas [rad/s] solve_harmonic follows, in order; a line_block linear solver
-        then factorises up to MAX_BATCH_WAVELENGTHS of them per batch (Part II stage 3); () ends the plan."""
+        then factorises up to MAX_BATCH_WAVELENGTHS of them per batch (Part II stage 3); () ends the plan. A reduced
+        sweep plans no batch (most wavelengths are never factorised)."""
+        if self._reduced_sweep is not None:
+            omegas = ()
         if not self._batch_plan.plan(omegas, self._material_serial):
             self._release_batch()
+
+    def start_reduced_wavelengths(self, tolerance, max_basis):
+        """frequency_domain sweep_method 'reduced' (solver_hooks.ReducedWavelengthSolver): from now on every driven
+        solve first tries the residual-checked reduced basis of the earlier exact solutions (solvers.reduced_basis);
+        tensor grids only (FEM FDFD has its own class)."""
+        grid = self.domain.grid
+        self._reduced_sweep = ResidualReducedBasis(grid.nx * grid.ny, self.xp, tolerance, max_basis,
+                                                   label=f"em_fdfd_{self.polarization} '{self.name}' reduced sweep")
+
+    def finish_reduced_wavelengths(self):
+        """End the reduced sweep: its record (solvers.reduced_basis.ResidualReducedBasis.record), basis freed; {} when
+        none ran."""
+        sweep, self._reduced_sweep = self._reduced_sweep, None
+        if sweep is None:
+            return {}
+        record = sweep.record()
+        sweep.release()
+        return record
 
     def set_resonance_region(self, region):
         """Keep the ResonanceRegion (host bool (nx, ny) cells) whose energy fraction the eigen solve reports / filters;
@@ -536,7 +562,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             source.add_to_rhs(rhs, self, system)
         self._zero_fixed_rows(rhs, system)
         # Kept complex128: face fields, flux, q_abs and port amplitudes difference neighbours of it.
-        solution = self._solve_linear(rhs.ravel()).reshape(rhs.shape)
+        solution = self._driven_solution(rhs.ravel()).reshape(rhs.shape)
         if self.solution is None:
             self.solution = xp.empty(solution.shape, dtype=xp.complex128)
         xp.copyto(self.solution, solution)
@@ -591,6 +617,23 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         if 'skipped' not in record:
             record['terms'] = {**record['terms'], 'solves_checked': self.n_power_balances}
         return [record]
+
+    def _driven_solution(self, flat_rhs):
+        """x of system.operator x = flat_rhs: the reduced basis' solution when a reduced sweep runs and it meets its
+        tolerance, else _solve_linear (then added to the basis)."""
+        sweep = self._reduced_sweep
+        if sweep is None:
+            return self._solve_linear(flat_rhs)
+        solution = sweep.try_reduced(self.system.operator, flat_rhs)
+        if solution is not None:
+            self.last_linear_text = _REDUCED_TEXT
+            self.last_recycled_iterations = None
+            return solution
+        solution = self._solve_linear(flat_rhs)
+        if self._line_block is None:   # the line-block path names its own solve
+            self.last_linear_text = _SPARSE_DIRECT_TEXT
+        sweep.add(solution)
+        return solution
 
     def _zero_fixed_rows(self, rhs, system):
         """Zero the rhs (in place) on the identity rows: the system's PEC cells and the pinned outermost wall / mirror
@@ -901,6 +944,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             return text
         text = (f'{grid.nx * grid.ny:,} unknowns, sparse direct back end {linear.back_end}, solve '
                 f'{self.last_solve_seconds:.3g} s')
+        sweep = self._reduced_sweep
+        if sweep is not None:   # the line-block branch above returns before: its text names the last solve instead
+            text += (f' ({self.last_linear_text}; reduced sweep so far {sweep.n_reduced} reduced / {sweep.n_exact} '
+                     f'exact, basis {sweep.size})')
         if linear.back_end == 'cusolver_qr':   # keyed on the back end: a device factor (cuDSS) also has no host bytes
             workspace = qr_workspace_bytes(*self._grid_shape_and_periodicity())
             return f'{text} (GPU QR refactorised in every solve, estimated workspace {format_bytes(workspace)})'

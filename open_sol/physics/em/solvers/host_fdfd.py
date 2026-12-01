@@ -264,6 +264,7 @@ class HostFDFDBase:
         symmetric_by_construction (BOR C^T W C - k0^2 M): canonicalised in place, no asymmetry check;
         host_factor_bytes (None on cuDSS) and last_factor_seconds."""
         linear = self.linear_solver
+        linear.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO before the branch below
         if self._linear_symmetric_options:
             previous = self._cudss_previous.take_previous()
             if not self._linear_on_cudss and previous is not None:   # host back end: no cuDSS plan to refactorise

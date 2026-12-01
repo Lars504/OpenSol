@@ -1,10 +1,10 @@
 """SolverType definitions ('pcg', 'line_block', 'sparse_direct', 'banded', 'arpack_shift_invert', 'block_eigen',
-'explicit_kernels') and register(registry). Imports no cupy at module level; get_registry() imports it after
-model.study, before the physics definitions."""
+'explicit_kernels', 'nedelec_krylov') and register(registry). Imports no cupy at module level; get_registry() imports it
+after model.study, before the physics definitions."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import Issue, Param, solver_backend
 from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, explicit_kernels, host_direct, line_block,
-               multigrid, pcg, sparse_direct)
+               multigrid, nedelec_krylov, pcg, sparse_direct)
 from .roles import SolverType
 
 _TOLERANCE_FLOOR = pcg.FLOAT32_TOLERANCE_FLOOR
@@ -252,7 +252,10 @@ SPARSE_DIRECT_PARAMS = (
                'workspace (~64 B * nx * ny * the cells of the narrower axis, doubled by a periodic wrap of the other '
                'axis) lies outside the GPU budget: validation warns above 512 MiB and refuses above 2 GiB, the '
                'solver refuses more than half the free GPU memory. auto: scipy_splu (cusolver_qr without scipy; '
-               'always scipy_splu on the cpu backend); on the gpu backend with nvmath-python cudss_mixed for the '
+               'always scipy_splu on the cpu backend, except: with pydiso installed, pardiso for an operator of at '
+               'least 1e5 unknowns, decided by the first one the solver factorises, a PARDISO refusal then switching '
+               'it to scipy_splu with a warning; eigen solvers stay SuperLU); on the gpu backend with nvmath-python '
+               'cudss_mixed for the '
                'frequency-response solves of pressure_acoustics (triangles, tetrahedra) and membrane (triangles) and '
                'for solid_mechanics_3d on tetrahedra, cudss for em_fdfd_ez / _hz (tensor, triangles), em_fdfd_bor, '
                'em_fdfd_conical and drift_diffusion (tensor; drift_diffusion also triangles), solid_mechanics on '
@@ -274,15 +277,18 @@ SPARSE_DIRECT_PARAMS = (
                '(complex) symmetric operators (PARDISO: Cholesky for SPD, LDL^T if that fails), else LU; adjoint '
                'solves, GMRES on an earlier factor and inertia counts as scipy_splu; a probe solve checks each factor '
                '(float64 GMRES refinement when its residual misses 1e-10).'
-               f'{_HOST_DIRECT_MIXED_HELP} Threads: OMP_NUM_THREADS (MUMPS) / MKL_NUM_THREADS (PARDISO); set them to '
-               f'share the cores with numba or a threaded BLAS. Install: {_HOST_DIRECT_INSTALL}.',
+               f'{_HOST_DIRECT_MIXED_HELP} Threads: OMP_NUM_THREADS (MUMPS); PARDISO runs on at most 8 MKL threads '
+               'unless MKL_NUM_THREADS / MKL_DOMAIN_NUM_THREADS is set; set them to share the cores with numba or a '
+               f'threaded BLAS. Install: {_HOST_DIRECT_INSTALL}.',
           tip='Where the equations are solved.\n\n'
               '- Automatic: the processor solver when the SciPy package is installed, else the graphics card solver; '
               'with nvmath-python installed, the GPU cuDSS solver takes the direct solves of sound pressure and '
               'membrane sweeps and 3D solid mechanics (mixed precision), and of FDFD, BOR, conical, drift-diffusion, '
               '2D solid mechanics and the heat / potential / magnetostatic types on finite element meshes (double), '
               'and switches to the processor solver if the graphics card solver '
-              'refuses the model.\n'
+              'refuses the model; on the processor with pydiso installed, Intel PARDISO takes models of 100 000 '
+              'unknowns or more (2 to 30 times faster there), the processor solver the smaller ones and every '
+              'eigen solver.\n'
               '- Direct solver on the processor: up to about a million unknowns, absorbing layers included.\n'
               '- Direct solver on the graphics card: small models only, about 100 000 unknowns; larger ones run out of '
               'graphics card memory.\n'
@@ -293,7 +299,7 @@ SPARSE_DIRECT_PARAMS = (
               'refused for very high material contrasts.\n'
               f'- {_GUI_HOST_LIBRARIES} on the processor: fast exact solvers using every processor core, for large '
               'models, limited by computer memory; need the optional python-mumps or pydiso package (Intel PARDISO: '
-              'Intel / AMD 64-bit processors only); never picked by Automatic.'
+              'Intel / AMD 64-bit processors only); Automatic picks PARDISO only for large models on the processor.'
               f'{_HOST_DIRECT_MIXED_TIP}'),
 )
 
@@ -598,7 +604,100 @@ EXPLICIT_KERNELS = SolverType(
     memory_estimate=_empty_memory_estimate, backend_misfit=explicit_kernels.backend_misfit,
     time_estimate=explicit_kernels.time_estimate)
 
-SOLVER_TYPES = (PCG, LINE_BLOCK, SPARSE_DIRECT, BANDED, ARPACK_SHIFT_INVERT, BLOCK_EIGEN, EXPLICIT_KERNELS)
+NEDELEC_KRYLOV_PARAMS = (
+    Param('tolerance', 'float', 1e-8, label='Residual tolerance', unit='1', min=0.0, min_exclusive=True, max=0.1,
+          tip='Each right-hand side stops when its residual falls this far below the right-hand side; 1e-8 gives '
+              'scattering parameters to about 7 digits.',
+          help='Relative residual ||b - A x|| / ||b|| of the equilibrated system per column (the true residual, '
+               'checked after the last restart); max_iterations without reaching it is an error, never a silent '
+               'partial solution.'),
+    Param('max_iterations', 'int', 2000, label='Maximum iterations', unit='1', min=1,
+          tip='Iteration limit per right-hand side; the solve stops with an error above it.',
+          help='GMRES iterations per column (all restarts together); above it the driven solve raises.'),
+    Param('restart', 'int', 60, label='GMRES restart', unit='1', min=2,
+          tip='Krylov vectors kept before a restart: more converge faster but cost memory (two vectors each).',
+          help='GMRES(m) basis size: 2 m + 1 complex vectors of the unknowns are held (memory estimate).'),
+    Param('smoothing_steps', 'int', 2, label='Smoothing steps', unit='1', min=1,
+          tip='Jacobi smoothing sweeps before and after each coarse correction.',
+          help='Jacobi smoothing steps (absolute diagonal, each a minimal-residual step) before and after the '
+               'degree-1 coarse correction per preconditioner application, plus one gradient-potential step on each '
+               'side.'),
+    Param('damping', 'float', 1.0, label='Smoother damping', unit='1', min=0.0, min_exclusive=True, max=2.0,
+          tip='Scale of the smoother step; lower it if the iteration count grows on distorted meshes.',
+          help='Every smoother / coarse step is damping x the residual-minimising complex step (1 = the minimum; '
+               'values in (0, 2) still never enlarge the residual).'),
+    Param('shift', 'float', 0.0, label='Preconditioner damping shift', unit='1', min=0.0, max=2.0,
+          tip='Artificial loss given to the preconditioner only (the solved system stays exact); 0 (off) suits most '
+              'models; try 0.3 - 1 if GMRES stalls on an electrically large model.',
+          help='Complex shift b of the shifted-Laplace preconditioner: the V-cycle (smoother, potential space, '
+               'coarse factor) acts on A + j b k0^2 M while GMRES solves A. 0 = unshifted, the default: the coarse '
+               'level is then the exact Galerkin operator (window linear elements, PML shell kept quadratic). A shift '
+               'damps waves the linear-element window level misplaces; larger needs more iterations.'),
+    Param('coarse_back_end', 'choice', 'auto', label='Coarse factor back end', choices=nedelec_krylov.COARSE_BACK_ENDS,
+          choice_labels=(('auto', 'Automatic'), ('scipy_splu', 'Direct solver on the processor'),
+                         ('cudss', 'GPU cuDSS'), ('cudss_mixed', 'GPU cuDSS, mixed precision'),
+                         ('mumps', 'MUMPS on the processor'), ('pardiso', 'Intel PARDISO on the processor')),
+          tip='Where the small (linear-element) system of the preconditioner is factorised.',
+          help='sparse_direct back end of the degree-1 coarse factor: auto = cudss on the gpu backend with '
+               'nvmath-python, else scipy_splu; the factor is refactorised in place per frequency where the back end '
+               'keeps it (cuDSS, MUMPS / PARDISO).'),
+)
+
+
+def _create_nedelec_krylov(ctx, request):
+    values = request.values
+    return nedelec_krylov.NedelecKrylovSolver(
+        tolerance=values['tolerance'], max_iterations=values['max_iterations'], restart=values['restart'],
+        smoothing_steps=values['smoothing_steps'], damping=values['damping'], shift=values['shift'],
+        coarse_back_end_choice=values['coarse_back_end'], backend=request.backend,
+        label=lambda: f'{request.physics_name} {request.role} solver')
+
+
+def _validate_nedelec_krylov(vctx, values, path):
+    """scipy (always: the coarse operator and host factors); a cuDSS coarse back end without nvmath-python, a host
+    direct one without its package: errors."""
+    if not sparse_direct.scipy_available():
+        return [Issue('error', path, 'nedelec_krylov needs scipy (sparse products, the coarse factor): pip install '
+                                     'scipy')]
+    choice = values.get('coarse_back_end')
+    if choice in sparse_direct.CUDSS_BACK_ENDS:
+        from .cudss_factor import cudss_available
+        if not cudss_available():
+            return [Issue('error', path, f"coarse_back_end '{choice}' needs nvmath-python with cuDSS: pip install "
+                                         "nvmath-python[cu12] (or [cu13]), or use 'auto'")]
+    if choice in host_direct.HOST_DIRECT_BACK_ENDS and not host_direct.host_direct_available(choice):
+        return [Issue('error', path, host_direct.missing_text(choice))]
+    return []
+
+
+def _nedelec_krylov_misfit(values, backend) -> str:
+    if backend == 'cpu' and values.get('coarse_back_end') in sparse_direct.CUDSS_BACK_ENDS:
+        return f"coarse_back_end '{values['coarse_back_end']}' runs on the GPU only"
+    return ''
+
+
+NEDELEC_KRYLOV = SolverType(
+    'nedelec_krylov', 'Iterative Nedelec solver (p-multigrid GMRES)', roles=('linear',), opt_in_roles=('linear',),
+    params=NEDELEC_KRYLOV_PARAMS,
+    description='GMRES(restart) with right preconditioning by a two-level p-multigrid for the driven degree-2 '
+                '(quadratic) Nedelec systems of em_fdfd_3d on tetrahedra (opt-in linear role; Automatic stays '
+                'sparse_direct): the Galerkin coarse operator P^T A P (degree 1 in the window, ports included; a '
+                'PML shell kept at degree 2) factorised by coarse_back_end, hybrid Jacobi / gradient-potential '
+                'smoothing on the equilibrated degree-2 residual, one preconditioner per frequency for every column. '
+                'Factor memory is that of the linear window elements (~10 x fewer entries) plus the thin PML shell, '
+                'so it runs where the direct degree-2 factor does not fit; each '
+                'column iterates to tolerance (an error above max_iterations); iterations per column in the solve '
+                'summary. Not for linear elements (use sparse_direct) or Bloch faces (refused).',
+    summary='Iterative solver for large 3D frequency-domain wave models with quadratic elements: much less memory '
+            'than the direct solver, a little slower per frequency.',
+    operators=('complex_symmetric', 'general'), backends=('gpu', 'cpu'), precisions=('double',),
+    grids=(TETRAHEDRON_MESH,), create=_create_nedelec_krylov, validate=_validate_nedelec_krylov,
+    memory_estimate=_empty_memory_estimate, time_estimate=nedelec_krylov.time_estimate,
+    backend_misfit=_nedelec_krylov_misfit)
+
+
+SOLVER_TYPES = (PCG, LINE_BLOCK, SPARSE_DIRECT, BANDED, ARPACK_SHIFT_INVERT, BLOCK_EIGEN, EXPLICIT_KERNELS,
+                NEDELEC_KRYLOV)
 
 
 def _selftest_cases():

@@ -37,7 +37,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 ## gmsh (optional)
 - An external process (never imported, linked or vendored): rules in the `gmsh_io` / `gmsh3d` headers (pinned output
   options against user option files, exit 0 after an error, MathEval length). Numbers into .geo / .pos only via
-  `gmsh_io.geo_number`. 3D size fields and their estimate twins: model sub file "Tetrahedron meshes".
+  `gmsh_io.geo_number`. 3D size fields and their estimate twins: model sub file "Tetrahedron meshes". Many size
+  points (> `gmsh3d.SIZE_VIEW_MIN_POINTS`, the 3D adaptive levels) go in as one inline background view (PostView
+  field) sampled from `gmsh3d.point_size_function`, never as one Ball field each (a Min of N fields costs O(N) per
+  size query); a new user of size points keeps the Ball ramp semantics both share.
 
 ## Elements and geometry
 - Local numbering and bases: `elements.py` header and `nedelec_basis` (it applies the edge signs itself: dof maps carry
@@ -177,6 +180,81 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   arrays change meaning; a gmsh binary replaced at the same path needs a new process. Size fields keep numpy twins
   (`SizedRegion.sizes` / `surface_sizes`, `Solid.edge_distance`) the estimate uses: change both. Self-tests clearing
   the memory cache (`fem_tetrahedron_composite_sizes`, `fem_gmsh3d_disk_cache`) count `gmsh_run_count()`.
+- gmsh3d solids (header "Prisms"): a cylinder or prism `Solid` keeps its own frame (`axis`, `FRAME_AXES` = the in-plane
+  axes of model.geometry.plane_axes, then the axis): code reading its values goes through `Solid.local` /
+  `model_point`, never x / y / z by position (axis 2 writes the .geo it always did, so caches and .geo-text self-tests
+  of z cylinders stay valid). Prism loops must keep equal structure at both ends (segment for segment, quarter arcs
+  between perpendicular radii: `_check_loops`), so a taper that changes the topology (a rounded corner closing) gets no
+  solid; the numpy twins sample arcs (PRISM_ARC_SAMPLES), so prism `contains` differs from the exact model test within
+  a sagitta. Prisms are sized over their bounding box and have no edge sizes: a sharper rule needs a gmsh field and its
+  numpy twin together. Prism points / curves / loops take `newp` / `newc` / `newcl` tags (a fixed tag can collide with
+  a primitive's own sub-entities); volume tags stay `_FIRST_SOLID_TAG + index`, CAD imports come after every solid so
+  their automatic volume tags cannot take a solid's.
+- Sheets (`sheets3d.py`; `TetrahedronMesh.sheets`: label -> SheetFaces kind / faces / nodes / area): any mesher may
+  conform to a sheet; `sheets3d.sheet_faces` is the one finder and refuses a sheet its faces do not cover (area check),
+  so a mesh that misses one fails at build, never a PEC with holes. Users of sheet faces (PEC dofs, later impedance /
+  resistive sheets, lumped ports) take them from `TetrahedronMesh.sheets` by kind (`sheet_face_ids`, `sheet_dofs`),
+  never by searching planes again; a new sheet kind joins `core.constants.SHEET_KINDS` (geometry, fem and the physics
+  read it there). Sheet faces are interior faces with two elements: a one-sided term (impedance) must pick its side
+  explicitly. `TetrahedronMesh` copies made with `replace` keep sheets and cad_volumes; a mesh rebuilt from points /
+  tets (refinement, transfers) loses them.
+- CAD imports (gmsh3d header "CAD imports"): fragments are classified against the far, never-fragmented Duplicata
+  copies, so `_split_cad_copies` / `_cad_membership` run on the RAW arrays (also from the disk cache) before clipping;
+  the copies' place (CAD_COPY_SHIFT) bounds how far a CAD shape may reach beyond the box (refused beyond). The file's
+  size / mtime sit in a .geo comment: without them an edited CAD file would hit the cached mesh.
+
+## Nedelec surface terms on tetrahedra (`nedelec_faces3d.py`: ports, impedance, ABC)
+- Orientation rule (module header): traces use face data only (surface barycentric gradients), and every face-local
+  sign is +1 because element and face nodes ascend (Tetrahedra bullet): the face-local functions are W_ab, W_ac, W_bc
+  (degree 2: L_lo W, L_hi W per edge, then L_a W_bc, L_b W_ca = 3D face slots 0, 1). The owner element decides only the
+  normal side and the materials; traces are owner-independent (fem_nedelec_faces3d_terms compares them with the volume
+  basis in both neighbours). A mesh path that stops sorting nodes breaks this silently in the volume too.
+- Curved faces (FaceSet.curved, fem.curved3d): rule points / weights / `point_normals` follow the P2 face and traces
+  come from the owner's P2 map; `normals` stays the chord normal (side reference only). Integrals with a normal
+  inside (cross loads / overlaps, far-field currents) take `point_normals(degree)`, never `normals[:, None]`; code
+  integrating with `_trace_coefficients` / `gradients` / `areas` directly is flat-only and refuses `FaceSet.curved`
+  (em3d `direction_terms` of lumped ports).
+- Port face map (`PortFace`): 2D nodes keep the ascending 3D node order (2D edge dofs = 3D edge dofs, sign +1) and a
+  triangle is stored (a, b, c) when CCW in (u, v), else (b, a, c): then the 2D interior dofs map to the 3D face dofs as
+  a signed permutation (swapped: 2D slot 0 -> -F1, slot 1 -> -F0). Never rotate / re-order `PortFace.mesh` triangles
+  or renumber its nodes (another CCW rotation gives (-F0, F0 + F1), not a permutation). The map is indexed by
+  fem.dofs `global_ids`, so element-subset maps (fem_modes' PEC subset) go through `trace_coefficients` /
+  `mode_coefficients`, never by position. It relies on fem.elements' degree-2 interior functions (L_0 W_12, L_1 W_20,
+  unsigned) and fem.dofs' id layout: a change there breaks the port map (fem_nedelec_faces3d_port_map).
+- Frame: (u, v, d) = ((d + 1) % 3, (d + 2) % 3, d), right-handed; the 2D x, y, z of fem_modes are u, v, d, so its
+  exp(-j beta z) travels +d: a port whose inside is -d launches its mode along -d. Per-triangle materials are the owner
+  (inside) element's (`element_values`, diagonal tensors via `frame_components`); PortFace.mesh carries pml_faces bits
+  where the plane crosses the 3D PML shell (fem_modes' pml_ring then needs matching cpml faces).
+- Face coefficients here are a number, one value per FaceSet ROW (k,) or a callable of (points, mesh faces): unlike
+  assembly3d's face coefficients, never a per-mesh-face (n_faces,) array. The 'cross' load / overlap ((n x W) . g)
+  depend on the normals out of the owner (`point_normals`: per point on curved rows); 'tangential' ones and the face
+  mass do not. Overlaps are unconjugated.
+- The tangential mass keeps explicit zeros and its pattern lies inside the volume pattern of the same DofMap3D (a
+  face's dofs belong to its owner element): add it to K - k0^2 M with `pattern_sum`, never `+`.
+- `plane_faces` refuses a rectangle whose outline cuts faces (port outlines must be meshed) and an interior plane
+  without `inside`; `active` masks elements out as owners (PEC / excluded regions).
+
+## Curved tetrahedra (`curved3d.py`; P2 isoparametric geometry of the Nedelec path)
+- A mesh is curved when `TetrahedronMesh.edge_midpoints` is set and some midpoint leaves its chord
+  (`curved_edges` / `curved_elements`, CHORD_RTOL); `curved_mesh` snaps only edges of `surface_faces` (outer boundary
+  or region / mesher-volume interface) whose three nodes lie on one analytic surface (spheres, cylinder mantles of the
+  gmsh Solids): an interior chord between surface nodes stays straight (bending it folds its elements), and returns
+  the mesh itself when nothing moves, so straight meshes keep `edge_midpoints` None and every fast path. A copy that
+  changes nodes or edges must drop or rebuild the midpoints (build_tetrahedron_mesh does not carry them; `replace`
+  does: never `replace` points on a curved mesh).
+  The digest includes the midpoints.
+- Who honours it: `assembly3d.nedelec_blocks_3d` (split once per call, curved part point by point at the degree +
+  CURVED_EXTRA_DEGREE; `curved_nedelec_blocks` is the curved path, equal to the affine one on chord midpoints),
+  `sampling3d.evaluate_nedelec_3d` / `nedelec_at_reference` (affine locate, Newton to P2 coordinates),
+  `nedelec_faces3d` (curved rows: P2 face points / weights / point normals, owner traces) and the em3d far field.
+  Everything else (Lagrange assembly and sampling, `rule_values_3d`, error indicators, dissection counts, renderers'
+  point location) stays affine on a curved mesh: a new Nedelec-path consumer of element geometry must branch on
+  `mesh.edge_midpoints is not None` once per call (never per element) and use curved3d's maps.
+- Port faces must be flat (`port_face_mesh` refuses curved rows: the 2D mode mesh is straight, so a curved edge on a
+  port plane, e.g. a coax rim, breaks the exact dof map; open). Validity: `check_curved_elements` refuses folding
+  elements at build. An element with all four nodes on one surface (two curved faces bulging into each other) cannot
+  stay valid: the plain Kuhn split of a cube mapped to a ball has them along the cube edges (selftests_curved3d
+  `ball_mesh` splits per octant from the inner corner instead); gmsh meshes rarely do.
 
 ## Scalar diffusion on tetrahedra (`diffusion3d.py`)
 - FEMDiffusionSystem3D / FEMDiffusionPhysicsBase3D mirror the 2D classes through `diffusion.FEMDiffusionSystemCommon`

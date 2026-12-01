@@ -352,6 +352,11 @@ class PhysicsType:
     # frequency_response sweep_method values the type's solver serves ('adaptive' / 'modal': solver_hooks
     # ReducedSweepSolver); the study's validate refuses the others
     frequency_sweep_methods: tuple = ('direct',)
+    # frequency_domain sweep_method values the type's solver serves ('reduced': solver_hooks ReducedWavelengthSolver);
+    # the study's validate refuses the others
+    wavelength_sweep_methods: tuple = ('direct',)
+    # MESH_KINDS on which the non-direct sweep methods run (em_fdfd_ez / _hz: tensor; em_fdfd_3d: tetrahedra)
+    wavelength_sweep_grids: tuple = (TENSOR_MESH,)
     # eigenfrequency search values the type's solver serves ('targets' / 'band': solver_hooks MultiShiftEigenSolver);
     # the study's validate refuses the others
     eigen_searches: tuple = ('nearest',)
@@ -1723,6 +1728,19 @@ MESH_PARAMS = (
                'rectangles; spheres, other x / y prisms and tapers are tagged per element (a warning). The x / y PML '
                'ring has pml_layers layers. Refused: size_points, x / y axes options, dx_x / dx_y unlike dx, face '
                'sizes on x / y faces, where edges / surface.'),
+    Param('geometry_order', 'int', 1, label='Element geometry order', unit='1', min=1.0, max=2.0,
+          visible_if=(('kind', (TETRAHEDRON_MESH,)),),
+          tip='2 bends the edges of the tetrahedra on spheres and cylinders onto the true surface (curved elements); '
+              '1 keeps every element straight.\n\nCurved elements make resonances and scattering of round '
+              'objects far more accurate on the same mesh. They need the Gmsh mesher and apply to the finite-element '
+              'wave model (other physics on the mesh keep straight elements).',
+          help="Tetrahedra, mesher 'gmsh' without sweep_axis: 2 = second-order (P2 isoparametric) geometry: the "
+               'midpoint of every element edge whose two nodes lie on a sphere or a cylinder mantle of the model is '
+               'moved onto that surface (exact for these primitives; prism lofts and CAD surfaces stay faceted), so '
+               'volume and surface errors drop from ~h^2 to ~h^3-h^4; only em_fdfd_3d (Nedelec elements: assembly, '
+               'field samples, surface terms, far field) uses it, Lagrange physics stay straight. Elements that would '
+               'fold refuse the mesh (refine near the surface). Port faces must stay flat (no curved edge on a wave '
+               'port plane). 1 = straight elements (the default, the builtin and swept meshers).'),
     Param('pml_layers', 'int', 8, label='Absorbing layers', unit='1', min=1.0,
           visible_if=(('kind', (TRIANGLE_MESH,)), ('sweep_axis', ('z',))),
           tip='Number of structured element layers across each absorbing (PML) boundary layer of a triangle mesh '
