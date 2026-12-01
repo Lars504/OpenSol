@@ -1,13 +1,14 @@
 {
   "title": "Thin-film interference (Fabry-Pérot)",
+  "description": "A plane-wave pulse in 2D FDTD crosses a dielectric slab; a two-run sweep (empty reference, then the film) gives the transmission and reflection spectra.\n\n### Model\n- A dielectric film (n 1.5, 500 nm thick) across a 6 x 3 um domain, normal to x; periodic along y, PML along x.\n- em_fdtd_ez: a `line_source` across the domain at 0.2 Lx, gaussian pulse at 600 nm, bandwidth 0.8, gives a normally incident plane wave.\n- Flux lines, 50 wavelengths over 400-800 nm: `reflection_side_flux` between the source and the film (net flux = incident minus reflected power) and `transmitted_flux` behind the film.\n- Uniform 25 nm mesh; run time 4 Lx / c, output every 2 fs.\n- The study sweeps `n_film` over 1 (empty reference) and 1.5 instead of dividing spectra.\n\n### Reference\nNo analytic curve in the model. The script `thin_film.py` divides the spectra by the empty-domain run (T = transmitted / incident, R = 1 - reflection-side flux / its empty value) and compares them with the analytic Fresnel (Fabry-Pérot) formula, R = 1 - T for the lossless slab.\n\n### Sweep tab\nCompare the two runs of `transmitted_flux` and `reflection_side_flux`: the film run over the empty one.\n\n### Field tab\nThe Snapshot slider shows the pulse.",
   "version": 1,
   "parameters": [
-    {"name": "lambda0", "expression": "600*nm", "description": "source centre wavelength"},
-    {"name": "Lx", "expression": "6*um", "description": "domain length along x (propagation)"},
-    {"name": "Ly", "expression": "3*um", "description": "domain height (one period in y)"},
+    {"name": "lambda0", "expression": "600*nm", "description": "centre wavelength of the source pulse [m]"},
+    {"name": "Lx", "expression": "6*um", "description": "domain length along x, the propagation direction [m]"},
+    {"name": "Ly", "expression": "3*um", "description": "domain height, one period along y [m]"},
     {"name": "n_film", "expression": 1.5,
-     "description": "film refractive index; the sweep runs 1 (empty reference) then this value"},
-    {"name": "d_film", "expression": "500*nm", "description": "film thickness"}
+     "description": "refractive index of the film; the sweep runs 1 (empty reference) then this value"},
+    {"name": "d_film", "expression": "500*nm", "description": "film thickness [m]"}
   ],
   "domain": {"size_x": "Lx", "size_y": "Ly"},
   "geometry": [
