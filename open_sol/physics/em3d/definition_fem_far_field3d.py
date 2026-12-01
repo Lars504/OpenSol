@@ -14,9 +14,9 @@ FAR_FIELD = 'far_field'
 _SURFACE_POINTS = {6: 12}   # points of the Dunavant rule of SURFACE_RULE_DEGREE (memory estimate)
 
 _PARAMS = (
-    Param('column', 'str', '', label='Driven column',
-          tip='Which excitation the pattern belongs to: empty for the first one, "sources" for the volume sources, or '
-              'the name of a wave port (with ":2" for its second mode).',
+    Param('column', 'str', '', label='Excitation',
+          tip='Which excitation the pattern belongs to: empty for the first one, "sources" for the dipole and '
+              'volume-current sources, or the name of a port (with ":2" for its second mode).',
           help=f"Column of the driven solve whose field radiates: '' = column 0 (the '{SOURCES_COLUMN}' column of the "
                "volume sources when there are any, else the first port excitation), else a column label: "
                f"'{SOURCES_COLUMN}' or an excitation label (<port> / <port>:<mode>). Gain divides by the delivered "
@@ -120,8 +120,8 @@ def _memory_estimate(values, n_selected_cells, mesh):
 FAR_FIELD_FEATURES = (
     FeatureType(FAR_FIELD, 'Far-field pattern', 'monitor', None, params=_PARAMS, result_kind='far_field',
                 description=_DESCRIPTION,
-                summary='Radiation pattern, directivity and gain of the driven field, computed from the fields on the '
-                        'inner side of the absorbing layer, per frequency.',
+                summary='Radiation pattern, directivity and gain of an antenna or scatterer at each solved '
+                        'wavelength, computed from the fields just inside the absorbing layer.',
                 apply=_apply_far_field, result=object_result(far_field_result_fem), validate=_validate_far_field,
                 memory_estimate=_memory_estimate, grids=(TETRAHEDRON_MESH,)),
 )

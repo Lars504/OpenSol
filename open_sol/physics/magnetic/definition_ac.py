@@ -500,10 +500,10 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind (no extra problems: validation and the run cover the rest)."""
     if mesh_kind == TRIANGLE_MESH:
         order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
-        return (f'Finite elements on triangles ({order} elements) for the complex vector potential, one direct '
-                'factorisation per frequency on the host. Every feature works here; a solid conductor must not touch '
-                'the symmetry axis.', [])
-    return 'Finite volumes on rectangular cells, one direct factorisation per frequency on the host.', []
+        return (f'Finite elements on triangles ({order} elements) for the complex vector potential, solved directly '
+                '(no iteration) once per frequency. Every feature works here; a solid conductor must not touch the '
+                'symmetry axis.', [])
+    return 'Finite volumes on rectangular cells, solved directly (no iteration) once per frequency.', []
 
 MAGNETIC_FIELDS_AC = PhysicsType(
     name=MAGNETIC_AC_TYPE_NAME,

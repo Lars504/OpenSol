@@ -34,13 +34,12 @@ MEMORY_GROUPS = {
     'kept': 'device, kept from the build on',
     'run': 'device, allocated by the study and kept',
     'transient': 'device, freed when its phase ends (phases never overlap: the largest counts)',
-    'external': 'device outside the memory pool (direct-solver factor), whole run',
-    'external_transient': 'device outside the memory pool (direct-solver factor), one phase',
+    'external': 'device outside the memory pool (factors kept by a direct solver), whole run',
+    'external_transient': 'device outside the memory pool (factors kept by a direct solver), one phase',
     'host': 'processor memory',
 }
 # TimeEntry.source -> where the item comes from
-TIME_SOURCES = {'run': 'one study run (time_estimate per_run)', 'build': 'build overhead (estimate_overheads)',
-                'output': 'output overhead (estimate_overheads)'}
+TIME_SOURCES = {'run': 'one study run', 'build': 'build overhead (generic guess)', 'output': 'output overhead'}
 
 # node names are identifiers (no quotes, no dots); the rest of a physics label: ': <item>' or ' (<reason>)'
 _MESH_PREFIX = re.compile(r"^mesh '([^']+)': (.*)$", re.S)
@@ -51,26 +50,23 @@ _COUPLING_PREFIX = re.compile(r"^coupling '([^']+)'", re.S)
 _MODEL_PREFIXES = ('model: ', 'subpixel smoothing: ', 'conformal boundaries: ')
 
 _EXPLANATIONS = {
-    'model': 'The model is validated on the processor, the parameters are evaluated, the geometry is resolved and '
-             'the memory estimate is checked against the budgets; then the build starts on the worker thread '
-             '(model.builder.build).',
-    'mesh': 'make_domain builds this mesh: the tensor grid with its PML / ghost padding, or the element mesh (the '
-            'mesher runs unless an equal mesh is still kept from an earlier build).',
-    'materials': 'Static materials are painted into the MaterialGrid arrays of the physics types on this mesh; '
-                 'state-dependent material updates, coupling transfer arrays and subpixel / conformal data are '
-                 'allocated here.',
-    'solver': "Build stage 'solvers': the role runtime is created before its physics (one memory-ledger entry per "
-              'solver) and handed to the physics create. Its run-time items are counted here but the work runs in '
-              'the study steps below.',
-    'physics': 'The physics is created on its mesh with the solver runtimes above, its features are applied '
-               '(sources, boundaries, monitors), dynamic material updates apply once, and finalize assembles its '
-               'operators (some solvers factorise here).',
-    'couplings': 'The couplings are added, runner.prepare runs and the build caches are released; the session is '
+    'model': 'The model is checked, the parameters are evaluated, the geometry is resolved and the memory estimate '
+             'is compared with the memory limits; then the build starts in the background.',
+    'mesh': 'This mesh is built: the grid of rectangular cells with its absorbing layers and boundary padding, or '
+            'the element mesh (the mesher runs unless an identical mesh is still kept from an earlier build).',
+    'materials': 'The material values are written into the arrays of the physics on this mesh; arrays for materials '
+                 'that change during the run, for data passed between coupled physics and for the treatment of '
+                 'curved interfaces are allocated here.',
+    'solver': 'The solver for this job is set up before its physics and handed to it. Its run-time items are '
+              'counted here, but the work runs in the study steps below.',
+    'physics': 'The physics is created on its mesh with the solvers above, its features (sources, boundaries, '
+               'monitors) are applied, materials that follow other fields are updated once, and its equations are '
+               'assembled into matrices (some solvers do their expensive preparation here).',
+    'couplings': 'The couplings are added, the run is prepared and temporary build data is released; the model is '
                  'then ready for the study.',
     'output': 'Snapshots of the stored fields, derived values and feature results are collected; a saved run writes '
               'summary.json and results.npz.',
-    'unplaced': 'Estimate items whose label matches no step of this chart (solve_flow has no rule for their prefix). '
-                'They still count in the totals.',
+    'unplaced': 'Estimate items this chart cannot assign to any step. They still count in the totals.',
 }
 
 
@@ -370,8 +366,8 @@ class _Builder:
                      ('Run on', BACKENDS.get(solver_backend(self.spec), solver_backend(self.spec))),
                      ('Grid', solver_grid(self.spec, physics_spec))]
             if (name, role) in plain_roles:
-                facts.append(('Note', "this study's kept direct factor does not fit the memory budget, so the "
-                                      'Automatic solver of the other studies runs instead'))
+                facts.append(('Note', "the direct solver's stored factors for this study do not fit in memory, so "
+                                      'the Automatic solver of the other studies runs instead'))
             facts += _settings_facts(solver_type, resolved.values)
             self._add(key, 'solver', solver_row, (start + index, start + index + 1), solver_type.label,
                       f"{name} · {SOLVER_ROLES.get(role, role).lower()}"
@@ -379,8 +375,8 @@ class _Builder:
         physics_type = self._physics_type(physics_spec)
         features = [feature for feature in physics_spec.features if feature.enabled]
         facts = [('Type', self._physics_label(physics_spec)), ('Mesh', mesh_name),
-                 ('Steps', f'every {physics_spec.every} ticks') if physics_spec.every not in (1, None) else
-                 ('Steps', 'every tick'),
+                 ('Steps', f'every {physics_spec.every} time steps') if physics_spec.every not in (1, None) else
+                 ('Steps', 'every time step'),
                  ('Features', ', '.join(f'{feature.name} ({_feature_label(physics_type, feature)})'
                                         for feature in features) or 'none')]
         disabled = [feature.name for feature in physics_spec.features if not feature.enabled]
@@ -399,7 +395,7 @@ class _Builder:
         if disabled:
             facts.append(('Disabled', ', '.join(disabled)))
         self._add('couplings', 'couplings', self._row('couplings'), (0.0, lanes),
-                  'Couplings and runner set-up', f'{len(couplings)} couplings' if couplings else 'no couplings',
+                  'Couplings and run set-up', f'{len(couplings)} couplings' if couplings else 'no couplings',
                   facts, after=tuple(physics_keys) or ('model',))
 
     def add_study_steps(self, parameters, lanes, run_time):
@@ -495,8 +491,8 @@ class _Builder:
         record = (study_summary or {}).get('time_check') if isinstance(study_summary, dict) else None
         if not record:
             if study_summary is not None:
-                notes.append('The run summary has no time check (no machine profile at run time): no measured '
-                             'study times.')
+                notes.append('The run recorded no time check (there was no machine speed profile when it ran): no '
+                             'measured study times.')
             return notes
         by_label = {}
         for item in record.get('items') or ():
@@ -520,8 +516,8 @@ class _Builder:
             target = self._target(self._group_step(group.get('group', 'study')))
             target['measured_study_seconds'] = (target['measured_study_seconds'] or 0.0) + float(seconds)
         if multi_run:
-            notes.append('The run had several runs (sweep values / sectors / levels): measured counts are the last '
-                         "run's, measured study seconds per step sum every run.")
+            notes.append('The study ran several times (sweep values, symmetry sectors or refinement levels): measured '
+                         "counts are the last run's, measured study seconds per step add up every run.")
         return notes
 
     def _ledger_step(self, owner, used):
@@ -704,10 +700,10 @@ def _mesh_facts(estimate):
     facts = []
     if estimate.kind == TENSOR_MESH:
         facts.append(('Cells (with padding)', f'{int(estimate.n_cells):,}'))
-        facts.append(('Window cells', ' x '.join(str(int(count)) for count in estimate.window_axis_cells)))
+        facts.append(('Cells without padding', ' x '.join(str(int(count)) for count in estimate.window_axis_cells)))
         facts.append(('Cell size', f'{estimate.dx_min:.4g} - {estimate.dx_max:.4g} m'))
         if estimate.dt is not None:
-            facts.append(('Courant time step', f'{estimate.dt:.4g} s'))
+            facts.append(('Largest stable time step', f'{estimate.dt:.4g} s'))
         if estimate.npml_sides:
             facts.append(('Padding cells', ', '.join(f'{face} {count}' for face, count in estimate.npml_sides.items()
                                                      if count)))
@@ -719,20 +715,20 @@ def _mesh_facts(estimate):
             if isinstance(value, (int, float)):
                 facts.append((name.replace('n_', '').capitalize(), f'{int(value):,}'))
         facts.append(('Counts', 'from the built mesh' if getattr(estimate, 'counts_built', False)
-                      else 'estimated from the size field (build the mesh for exact counts)'))
+                      else 'estimated from the element sizes (build the mesh for exact counts)'))
     return facts
 
 
 # --- study steps ----------------------------------------------------------------------------------------------------
 
 _BACKGROUND = ('Background stage', 'stationary solve of the physics the study does not solve itself',
-               'Physics the study does not solve itself run as stationary background physics: solve_stationary over '
-               'them, then every background coupling applies once (study._background_stage).', [])
+               'Physics the study does not solve itself are solved first as steady-state (stationary) problems, then '
+               'every coupling from them applies once.', [])
 _PHYSICS_DRIVES = ('Optical drives', 'drives built from the solved optics, one per scan position',
-                   'After the background stage and the static states: bind_physics_drives of every solved physics '
-                   'with drives (brillouin_scattering: per scan position one more optical solve on the kept factor, '
-                   'the fields sampled at the solid quadrature points and the drive columns assembled); the solid '
-                   'run-time and memory items of the drives sit at their physics, the scan solves at the optics.', [])
+                   'After the background stage and the static states, the drives of every solved physics are built '
+                   'from the solved optics (Brillouin scattering: one more optical solve per scan position, reusing '
+                   'the prepared solver, and the optical forces on the solid from it). The run-time and memory items '
+                   'of the drives are listed at the solid physics, the scan solves at the optics.', [])
 
 
 def _study_steps(spec, study_type, counts, run_time, registry):
@@ -745,62 +741,63 @@ def _study_steps(spec, study_type, counts, run_time, registry):
     if name == TIME_DEPENDENT_STUDY:
         duration = values.get('duration')
         dt = run_time.dt_limit if run_time is not None else math.inf
-        ticks = (f'{int(round(duration / dt)):,} ticks of {dt:.4g} s' if duration and math.isfinite(dt) and dt > 0
+        ticks = (f'{int(round(duration / dt)):,} time steps of {dt:.4g} s' if duration and math.isfinite(dt) and dt > 0
                  else f'{duration:.4g} s' if duration else '')
         return [('Time loop', ticks,
-                 'Chunks of about 0.1 s wall time: per tick the couplings apply, every physics steps (a physics with '
-                 '"every n" each n-th tick; quasi-static physics re-solve when their inputs change), probes record '
-                 'and snapshots are taken at the output times.', [('Duration', f'{duration:.6g} s')] if duration
-                 else []),
-                ('Flush', 'quasi-static physics solve once more',
-                 'runner.flush(): pending quasi-static solves run once at the end, also after a cancel.', [])]
+                 'Runs in chunks of about 0.1 s of real time. In each time step the couplings apply, every physics '
+                 'advances (a physics with "every n" on every n-th step; steady-state physics re-solve when their '
+                 'inputs change), probes record, and snapshots are taken at the output times.',
+                 [('Duration', f'{duration:.6g} s')] if duration else []),
+                ('Flush', 'steady-state physics solve once more',
+                 'Steady-state solves still pending run once at the end, also after a cancel.', [])]
     if name == STATIONARY_STUDY:
-        return [('Stationary solve', 'fixed point over every physics',
-                 'solve_stationary: every physics solves in order and the couplings apply; with a coupling cycle the '
-                 'loop repeats until the relative change is below the tolerance (fixed_point in the summary).', [])]
+        return [('Stationary solve', 'every physics, repeated until consistent',
+                 'Every physics solves in order and the couplings apply; when the couplings form a loop, the solves '
+                 'repeat until the relative change falls below the tolerance.', [])]
     if name == FREQUENCY_DOMAIN_STUDY:
         points = values.get('harmonic_points')
         return background + [
             ('Pulsed harmonic physics', 'time-stepped physics only, if any',
-             'Time-stepped harmonic physics (harmonic FDTD) run one broadband pulse until the window energy decays; '
-             'no coupling applies during the pulse.', []),
+             'Time-harmonic physics solved by time stepping run one short broadband pulse until the energy in the '
+             'domain has decayed; no coupling applies during the pulse.', []),
             ('Wavelength loop', f'{points} wavelengths' if points else '',
-             'Per wavelength solve_harmonic(omega) of every harmonic physics in solve order and one snapshot '
-             "'lambda = <nm> nm'; the last wavelength stays live. A coupled scan (a coupling reads a harmonic "
-             'physics) re-solves every physics per wavelength instead.', [])]
+             'For each wavelength every time-harmonic physics solves in order and one snapshot '
+             "'lambda = <nm> nm' is kept; the last wavelength stays loaded. When a coupling reads a time-harmonic "
+             'physics, every physics re-solves per wavelength instead.', [])]
     if name == MODE_ANALYSIS_STUDY:
-        return background + [('Mode solve', '', 'solve_modes() of every mode physics, then one snapshot per mode '
-                                                "number ('mode k: n_eff = ...').", [])]
+        return background + [('Mode solve', '', 'Every mode physics finds its modes, then one snapshot per mode '
+                                                "('mode k: n_eff = ...').", [])]
     if name == EIGENFREQUENCY_STUDY:
         pairs = values.get('eigenpairs')
         return background + [
             ('Eigen solve', f'{pairs} resonances' if pairs else '',
-             'Optional prestress solve, then solve_eigenfrequencies(n) (or the target / band search); the eigen role '
-             'factorises the shifted pencil and runs the Krylov iterations.', []),
-            ('Resonance snapshots', '', "select_resonance(k) and one snapshot per resonance ('resonance k: lambda = "
-                                        "..., Q = ...'); resonance 1 stays live.", [])]
+             'An optional prestress solve, then the search for the requested resonances (a number of them, near a '
+             'target or in a band): the eigenvalue solver prepares the system once around the target frequency, '
+             'then iterates until the resonances converge.', []),
+            ('Resonance snapshots', '', "One snapshot per resonance ('resonance k: lambda = ..., Q = ...'); "
+                                        'resonance 1 stays loaded.', [])]
     if name == FREQUENCY_RESPONSE_STUDY:
         points = values.get('harmonic_points')
         drives = [_PHYSICS_DRIVES] if _has_physics_drives(spec) else []
         return background + drives + [('Frequency loop', f'{points} frequencies' if points else '',
-                              'One driven solve per frequency (reduced / modal sweeps where chosen) and one snapshot '
-                              'per frequency.', [])]
+                              'One driven solve per frequency (or a faster reduced or modal sweep where chosen) and '
+                              'one snapshot per frequency.', [])]
     if name == OPTIMIZATION_STUDY:
         iterations = values.get('iterations')
         return [('Optimization loop', f'up to {iterations} iterations' if iterations else '',
-                 'scipy L-BFGS-B over the design-region densities: per evaluation the densities are written to eps, '
-                 'every FDFD / EME physics solves and its adjoint gives the sensitivities; one snapshot per accepted '
-                 'iteration.', [])]
+                 'A gradient-based optimiser (L-BFGS-B) changes the material densities of the design region: each '
+                 'evaluation writes them into the permittivity, solves every frequency-domain optics physics and gets '
+                 'the gradient from one extra (adjoint) solve; one snapshot per accepted iteration.', [])]
     if name == OPTOMECHANICS_STUDY:
         return background + [('Mechanical and optical solves', '',
-                              'Mechanical eigenmodes and the optical modes / resonances of the physics the coupling '
-                              'feature names, then the optomechanical coupling g0 per pair.', [])]
+                              'Mechanical resonances and the optical modes or resonances of the physics the coupling '
+                              'feature names, then the optomechanical coupling strength g0 of each pair.', [])]
     if name == THERMAL_NOISE_STUDY:
         return background + [('Thermal noise', '', 'Mode solve of the optics and the heat response that weighs the '
                                                    'thermal fluctuations into the noise spectra.', [])]
     if name == NONLINEAR_STUDY:
-        return background + [('Harmonic balance', '', 'Newton iterations on the coupled harmonic channels until the '
-                                                      'residual tolerance.', [])]
+        return background + [('Harmonic balance', '', "Newton's method on the coupled frequency components until "
+                                                      'the remaining error is below the tolerance.', [])]
     return background + [(study_type.label, '', (study_type.summary or study_type.description)
                           + ' (The solve flow has no detailed step list for this study type.)', [])]
 
@@ -880,7 +877,7 @@ def _totals(spec, backend, memory, run_time, overheads, study_time, build_record
             totals.append(('  kept + added by the study', format_bytes(memory.gpu_steady + memory.gpu_run),
                            measured_bytes(run_memory)))
             if memory.external_peak or external:
-                totals.append(('  direct-solver factors (outside the pool)', format_bytes(memory.external_peak),
+                totals.append(('  direct-solver factors (outside the memory pool)', format_bytes(memory.external_peak),
                                measured_bytes(external)))
             if memory.host:
                 totals.append(('Processor memory', format_bytes(memory.host), None))

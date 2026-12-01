@@ -543,5 +543,5 @@ def register(registry):
     registry.register_template(
         'needle_3d', NEEDLE_3D_LABEL, NEEDLE_3D_DESCRIPTION, needle_3d_spec,
         summary='A thin, highly permeable needle in a uniform magnetic field concentrates the flux at its tip, in 3D; '
-                'gain below the tip against the prolate-spheroid estimate. Steady.')
+                'the gain below the tip is compared with the estimate for a long thin ellipsoid. Steady.')
     registry.register_selftests(_selftest_cases)

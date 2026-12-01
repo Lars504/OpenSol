@@ -118,8 +118,9 @@ MICRODISK_DESCRIPTION = (
     'cpml on r_hi and z_hi, 20 nm mesh. Wavelength, Q (radiation into the PML) and field per resonance; derived '
     'lambda_1 and Q_1. A full 3D answer at 2D cost; list several orders in azimuthal_orders (e.g. 14, 15, 16) for '
     'the free spectral range.')
-MICRODISK_SUMMARY = ('Finds the whispering-gallery resonances of a thin silicon disk near 1550 nm from a cut through '
-                     'its axis: wavelength, quality factor and field shape, at the cost of a 2D model.')
+MICRODISK_SUMMARY = ('Finds the whispering-gallery resonances (light circling just inside the rim) of a thin silicon '
+                     'disk near 1550 nm from a cut through its axis: wavelength, quality factor and field shape, at '
+                     'the cost of a 2D model.')
 _DISK_RADIUS = 1.5e-6
 _DISK_THICKNESS = 0.24e-6
 _DISK_DOMAIN = (3.0e-6, 1.2e-6)

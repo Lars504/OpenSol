@@ -691,8 +691,8 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
                            else "model switched to 2D ('Depth (z, 3D only)', object z values and stored cut planes "
                                 'cleared)')
         if slowed_names:
-            notices.append(f'{", ".join(slowed_names)}: solve interval (every) set to '
-                           f'{_STEPS_PER_SOLVE_BESIDE_COURANT_DT} Courant steps beside {name}')
+            notices.append(f"{', '.join(slowed_names)}: 'Step every' set to {_STEPS_PER_SOLVE_BESIDE_COURANT_DT} "
+                           f'time steps of {name}')
         if notices:
             self.notice.emit(f"{'; '.join(notices)} (Undo reverts the whole addition)")
         return name

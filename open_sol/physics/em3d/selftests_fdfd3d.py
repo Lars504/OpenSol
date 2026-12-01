@@ -710,7 +710,8 @@ def nanobeam_mirror_cell_spec():
 
 NANOBEAM_CELL_TEMPLATE = (NANOBEAM_CELL_KEY, NANOBEAM_CELL_LABEL, NANOBEAM_CELL_DESCRIPTION, nanobeam_mirror_cell_spec,
                           'Band diagram of one mirror cell of a silicon nanobeam cavity in heavy water: the phase step '
-                          'between cells swept to the zone edge, where the two band edges bound the mirror gap.')
+                          'between neighbouring cells swept up to half a cycle, where the two band edges bound the '
+                          'band gap that makes the mirror.')
 
 
 FDFD_3D_CASES = (

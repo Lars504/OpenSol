@@ -833,7 +833,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         build_failure = self._bridge.results_spec is None and self._session_lost_reason == _BUILD_FAILED_REASON
         if self._bridge.results_spec is None:   # cleared by the bridge before it emits: e.g. a GPU OOM closed it
             if not build_failure:
-                self._session_lost_reason = 'the last run failed and closed its session, build again'
+                self._session_lost_reason = 'the last run failed and its results were dropped, build again'
             self._session_parameters = None
         self._set_run_active(False)
         self._schedule_derived_curves()

@@ -793,7 +793,7 @@ OPTOMECHANICS_CHAIN_CASES = (
 # symmetric y_lo select the quasi-TE0 mode (E_x even about both planes), solid rollers on the same faces keep the
 # vibration modes even; CPML on x_hi / y_hi, uniform 5 nm cells (core 45 x 22). Bend off: R = 10 um enters through
 # the length 2 pi R (the straight-guide approximation of the ring cross-section, first order in w / R). No closed form.
-SILICON_RING_G0_LABEL = 'Silicon ring breathing g0'
+SILICON_RING_G0_LABEL = 'Silicon ring optomechanical coupling'
 SILICON_RING_G0_DESCRIPTION = (
     'Optomechanics study: quasi-TE0 mode (em_modes, 1.55 um, group index) and the lowest in-plane vibration modes of a '
     'suspended 450 x 220 nm silicon strip (quarter domain with mirrors and rollers), optomechanical_coupling table of '
@@ -830,7 +830,7 @@ def silicon_ring_breathing_g0_spec():
 # symmetric mirrors on x_lo / y_lo and CPML on x_hi / y_hi, eigen-solve near 1.55 um; plane-strain solid (a disk seen
 # from the top is closer to plane stress: approximate) with rollers on the mirror faces, modes near the radial breathing
 # estimate ~2 c / (2 pi R); length = the 220 nm thickness. 20 nm cells (~22 per wavelength in silicon). No closed form.
-SILICON_DISK_G0_LABEL = 'Silicon disk breathing g0'
+SILICON_DISK_G0_LABEL = 'Silicon disk optomechanical coupling'
 SILICON_DISK_G0_DESCRIPTION = (
     'Optomechanics study: in-plane whispering-gallery resonance (em_fdfd_hz eigen-solve near 1.55 um, quarter domain '
     'with mirrors) and the vibration modes of a 2D silicon disk of R = 1.5 um in air (plane strain, rollers on the '

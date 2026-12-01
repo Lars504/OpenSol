@@ -50,7 +50,7 @@ _IMPEDANCE_PARAMS = (
           help='Relative permeability of the conductor in Z_s.'),
     Param('roughness', 'choice', 'none', label='Surface roughness', choices=ROUGHNESS_MODELS, visible_if=_CONDUCTOR,
           choice_labels=(('none', 'Smooth'), ('hammerstad', 'Hammerstad'), ('groiss', 'Groiss')),
-          tip='Correction of the loss for a rough metal surface.',
+          tip='Raises the loss for a rough metal surface; Hammerstad and Groiss are two common formulas for it.',
           help='Loss factor K: hammerstad 1 + 2/pi atan(1.4 (Delta / delta)^2), groiss 1 + exp(-(delta / (2 '
                'Delta))^1.6) (delta = skin depth, Delta = rms roughness), applied to the whole Z_s.'),
     Param('rms_roughness', 'float', 0.0, label='RMS roughness', unit='m', min=0.0, visible_if=_ROUGH,

@@ -165,14 +165,24 @@ _DERIVED_CURVE_TOLERANCE = replace(
 _CURVE_SERIES = Param('series', 'str', '', label='Series',
                       help="Simulated quantity the curve belongs to and takes its colour from: an xy series or table "
                            "column name, 'ratio' (Spectra ratio plot), 'fft' (probe FFT plot), a derived value name or "
-                           "a table band such as frequency_2 (sweep); empty = every quantity")
+                           "a table band such as frequency_2 (sweep); empty = every quantity",
+                      tip="Which simulated curve this one belongs to and takes its colour from: a series or table "
+                          "column name, 'ratio' (Spectra ratio plot), 'fft' (probe spectrum plot), a derived value or "
+                          "a numbered table column such as frequency_2 (Sweep tab).\n\n"
+                          'Empty: every quantity of the result.')
 _CURVE_X_COLUMN = Param('x_column', 'str', '', label='X column',
                         help='Table targets: number column along the horizontal axis (x in the expression); empty = '
-                             'the row index from 0')
+                             'the row index from 0',
+                        tip='Tables: the column used as the horizontal axis (x in the expression).\n\n'
+                            'Empty: the row number, counted from 0.')
 _CURVE_LINE = Param('line', 'float_list', (), label='Line', unit='m',
                     help='x0, y0, x1, y1 in m (numbers or parameter expressions): the profile runs from (x0, y0) to '
                          '(x1, y1); 3D models also x0, y0, z0, x1, y1, z1: a straight path in any direction through '
-                         'the volume (then no cut height; every snapshot stores its profile)')
+                         'the volume (then no cut height; every snapshot stores its profile)',
+                    tip='Start and end of the line in metres, as numbers or expressions of parameters: x0, y0, x1, '
+                        'y1.\n\n'
+                        '3D models: these four for a line in a horizontal cut, or x0, y0, z0, x1, y1, z1 for a '
+                        'straight line in any direction through the volume.')
 _CURVE_PLANE = Param('plane', 'float', None, label='Cut height (z)', unit='m', optional=True,
                      help='3D models: height of the horizontal cut the line lies in; empty = the cut plane chosen in '
                           'the Results panel')
@@ -203,8 +213,8 @@ _DERIVED_CURVE_INPUTS_TIP = ("One input per line: a name, '=', then the result a
                              "The first input that is a curve sets the horizontal axis; later curves are interpolated "
                              "onto it. A single number, such as a table total, enters as a constant.")
 _CURVE_TARGET_HINTS = {   # target kind -> what its expression may use besides the parameters
-    'timeseries': 't = time [s]; iteration = sample number from 1 when every sample has the same time (stationary '
-                  'iterations); with series fft: frequency [Hz], drawn on the probe FFT plot',
+    'timeseries': 't = time [s]; iteration = sample number from 1 when every sample has the same time (iterations '
+                  'of a stationary study); with Series fft: frequency [Hz], drawn on the probe spectrum plot',
     'flux_spectrum': 'wavelength [m]',
     'far_field': 'angle [rad from +x], wavelength [m] of the shown frequency (normalised to its peak)',
     'xy': 'x in the x unit of the result (wavelength [m] for results versus wavelength)',
@@ -406,9 +416,9 @@ class ResultsFormMixin:
                        _DERIVED_TOLERANCE]
             ctx = self._context(expression_names=frozenset(sample_names or ()) | earlier_names)
             hint = ('Sample names: ' + ', '.join(sample_names) if sample_names is not None else
-                    'Sample names: x (xy) or row (table), the xy series and numeric table columns by name and the '
-                    'numeric extras of the result (see the feature description); a missing name gives NaN. A name '
-                    'such as abs without "(" is the sample, with "(" the function')
+                    'Sample names: x (curves) or row (tables), each series or number column by its name and the '
+                    "other numbers of the result (see its description); an unknown name gives NaN (not a number). A "
+                    'name such as abs without "(" is the sample, with "(" the function')
         values_form = ParamForm(params, self._derived_values(name), ctx, partial(self._set_derived_attribute, name))
         layout.addWidget(_group('Value', values_form))
         self._refreshers.append(lambda: values_form.refresh(self._derived_values(name)))

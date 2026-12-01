@@ -39,9 +39,10 @@ _PARAMS = (
                "port frees its plane from that block's PEC pinning; the build refuses an open back or a plane the "
                'mesh does not follow).'),
     Param('face', 'choice', 'x_lo', label='Port face', choices=FACES_3D, visible_if=_OUTER,
-          choice_labels=tuple((face, f'Domain face {face}') for face in FACES_3D),
-          tip='Outer face of the domain the port lies on. Its boundary setting must be "Perfect magnetic conductor"; '
-              'the port replaces it.',
+          choice_labels=tuple((face, f"{'Lower' if face.endswith('_lo') else 'Upper'} {face[0]} face")
+                              for face in FACES_3D),
+          tip='Outer face of the domain the port lies on. Its boundary setting must be "Perfect magnetic wall"; the '
+              'port replaces it.',
           help=f'Outer face carrying the port; its bc_<face> must be {PORT_FACE_TYPE} (the port condition replaces '
                'that natural one: pec would pin the port, cpml absorb it). The mode travels into the domain.'),
     Param('normal', 'choice', 'x', label='Plane normal', choices=AXES, visible_if=_INTERIOR,
@@ -66,7 +67,8 @@ _PARAMS = (
                "flat faces of a box object; gmsh meshes do not mesh a rectangle on the face: use whole_face with "
                'pec_domain objects around the guide). ' + _PLANE_HELP),
     *(Param(name, 'float', 0.0, label=label, unit='m', visible_if=(('extent', ('rectangle',)),),
-            tip='Corner of the port rectangle on the face, in metres along the in-plane axis.',
+            tip='Corner of the port rectangle in metres. u and v are the in-plane axes: y, z on an x face; z, x on a '
+                'y face; x, y on a z face.',
             help=f'Port rectangle bound. {_PLANE_HELP} A side not on a domain edge is a PEC wall of the mode solve: '
                  'put the outline on conductors.')
       for name, label in zip(_RECTANGLE_PARAMS, ('Rectangle lower u', 'Rectangle lower v', 'Rectangle upper u',
@@ -78,7 +80,8 @@ _PARAMS = (
                'decaying evanescent ones); each is one S column (labels <port> / <port>:1, :2 ...). Unmodelled modes '
                'see a natural (PMC-like) condition: place ports where they have decayed.'),
     Param('n_eff_guess', 'float', 0.0, label='Effective index guess', unit='1', min=0.0,
-          tip='Effective index near which the modes are searched; 0 picks the largest refractive index on the port.',
+          tip='Effective refractive index of the mode near which the modes are searched; 0 starts from the largest '
+              'refractive index on the port.',
           help='Shift of the port mode solve (k0 n_eff_guess)^2; 0 = the largest Re sqrt(eps mu) on the port face '
                '(fem_modes default). Below cutoff modes have n_eff^2 < 0.'),
     Param('reference_shift', 'float', 0.0, label='Reference plane shift', unit='m',
@@ -87,7 +90,7 @@ _PARAMS = (
           help='De-embedding distance d: a > 0 moves the reference plane into the model (S_ij x e^{j beta_i d_i + j '
                'beta_j d_j}, beta complex: lossy and evanescent modes are amplified accordingly).'),
     Param('impedance', 'choice', 'none', label='Impedance definition', choices=IMPEDANCE_DEFINITIONS,
-          choice_labels=(('none', 'None (modal power waves)'), ('power_voltage', 'Power and voltage line'),
+          choice_labels=(('none', 'None (modes carry 1 W)'), ('power_voltage', 'Power and voltage line'),
                          ('power_current', 'Power and current loop')),
           tip='How the port impedance is defined: from the voltage along a line, or from the current around a loop. '
               'The line also fixes the sign of the mode.',
@@ -96,8 +99,8 @@ _PARAMS = (
                'dl around the rectangle with corners (line_u0, line_v0), (line_u1, line_v1). P = 1 W; the line '
                'integral is made real positive (fixes the mode sign / phase); evanescent modes: NaN.'),
     *(Param(name, 'float', 0.0, label=label, unit='m', visible_if=_WITH_LINE,
-            tip='End point (voltage line) or corner (current loop) on the port face, in metres along the in-plane '
-                'axis.',
+            tip='End point (voltage line) or corner (current loop) on the port face, in metres. u and v are the '
+                'in-plane axes: y, z on an x face; z, x on a y face; x, y on a z face.',
             help=f'Impedance line / loop coordinate. {_PLANE_HELP}')
       for name, label in zip(_LINE_PARAMS, ('Line start u', 'Line start v', 'Line end u', 'Line end v'))),
     Param('reference_impedance', 'float', 0.0, label='Reference impedance', unit='ohm', min=0.0, visible_if=_WITH_LINE,
@@ -421,8 +424,8 @@ def _memory_estimate(values, n_selected_cells, mesh):
 
 WAVE_PORT_FEATURES = (
     FeatureType(WAVE_PORT, 'Wave port', 'source', None, params=_PARAMS, result_kind='xy', description=_DESCRIPTION,
-                summary='A waveguide port on an outer face: launches its guided modes into the model and measures the '
-                        'scattering parameters, per frequency.',
+                summary='A waveguide port on an outer face or a metal-backed inner plane: launches its guided modes '
+                        'into the model and measures the scattering parameters, per frequency.',
                 apply=_apply_wave_port, result=object_result(wave_port_result, with_solver=True),
                 validate=_validate_wave_port, memory_estimate=_memory_estimate, grids=(TETRAHEDRON_MESH,)),
 )

@@ -19,7 +19,7 @@
     {"name": "x_flux_down", "expression": "6.71*um", "description": "x of the downstream flux monitor [m] (cell 335 centre): transmitted power"},
     {"name": "x_probe", "expression": "x_slab0 + dx_cell/2", "description": "x of the temperature probe [m]: the first slab cell centre"},
     {"name": "steps_half_period", "expression": 56, "description": "EM time steps per half optical period (sets the time step)"},
-    {"name": "courant_em", "expression": "lambda0*sqrt(2)/(2*steps_half_period*dx_cell)", "description": "Courant factor giving dt = T / 112 (0.979 of the 2D CFL limit)"},
+    {"name": "courant_em", "expression": "lambda0*sqrt(2)/(2*steps_half_period*dx_cell)", "description": "Courant factor giving dt = T / 112 (0.979 of the 2D stability limit)"},
     {"name": "dt_em", "expression": "lambda0/(2*steps_half_period*c_const)", "description": "EM time step [s] (46.2 as)"},
     {"name": "heat_every", "expression": 1008, "description": "EM steps per heat step = 18 half periods (must equal the heat physics' every setting)"},
     {"name": "n_heat_steps", "expression": 64, "description": "number K of heat steps in the run"},

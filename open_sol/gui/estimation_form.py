@@ -18,7 +18,7 @@ from .forms import (CommitLineEdit, CommitTextEdit, ExpressionEdit, IntSpinBox, 
                     rich_tooltip, tip_label)
 from .helpers import remember_directory, start_directory
 
-ESTIMATION_METHOD_LABELS = {'least_squares': 'Least squares (trust region, finite-difference derivatives)',
+ESTIMATION_METHOD_LABELS = {'least_squares': 'Least squares (finite-difference derivatives)',
                             'nelder_mead': 'Nelder-Mead (no derivatives, for noisy results)'}
 ESTIMATION_TIP = ('Adjusts model parameters until the results match measured values and curves (industry-standard '
                   'parameter estimation). Each try is a full build and run of the study; the search ends with a run at '
@@ -53,8 +53,8 @@ _CURVES_TIP = ('Measured curves compared with a result curve or a derived curve.
 _SOURCE_TIP = ('Model curve compared with the data: the name of a derived curve, or "physics.feature:sample" of a '
                'result, for example "heat.probe1:values" (a probe trace versus time) or "em.flux1:power" (a spectrum '
                'versus wavelength).\n\n'
-               'The measured x must be in the unit of its abscissa: t in s, wavelength in m, x in the unit of an xy '
-               'result, the x of a derived curve.')
+               'The measured x must be in the unit of the curve\'s horizontal axis: time in s, wavelength in m, '
+               'otherwise the unit of the result\'s or derived curve\'s x.')
 _DATA_TIP = ('Measured samples, one per line: "x, y", or "x, y, sigma" with an uncertainty per sample. Commas, tabs '
              'or spaces separate the numbers; lines starting with # are ignored. Load… reads such a text or CSV file '
              '(header lines are skipped).')

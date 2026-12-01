@@ -161,7 +161,7 @@ class SpectraTabsMixin:
         self._remove_mean_check.toggled.connect(lambda checked: self._fft_view.request_redraw())
         self._fft_view = self._plot_view(
             self._fft_plots, overlays=self._fft_overlays,
-            note=lambda name, xy: ('FFT of a decimated live series: available after the run'
+            note=lambda name, xy: ('Spectrum of the thinned-out live preview: available after the run'
                                    if self._probes_decimated() else ''),
             export_stem=lambda name: 'probe_spectra', leading_widgets=(self._remove_mean_check,), downsample=True)
         layout.addWidget(self._probe_list)

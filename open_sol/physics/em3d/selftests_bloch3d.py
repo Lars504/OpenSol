@@ -269,8 +269,8 @@ def photonic_crystal_slab_bands_spec():
 SLAB_BANDS_TEMPLATE = (SLAB_BANDS_TEMPLATE_KEY, SLAB_BANDS_LABEL, SLAB_BANDS_DESCRIPTION,
                        photonic_crystal_slab_bands_spec,
                        'Band diagram of a photonic crystal slab with air holes: one unit cell, the phase step between '
-                       'cells swept from the centre to the edge of the first zone, and the resonance finder listing '
-                       'the band frequencies and their quality factors at each step.')
+                       'neighbouring cells swept from zero to half a cycle, and a resonance finder listing the band '
+                       'frequencies and their quality factors at each step.')
 
 
 BLOCH_3D_CASES = (
