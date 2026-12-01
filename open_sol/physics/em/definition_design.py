@@ -54,7 +54,7 @@ _DESCRIPTION = (
     'without a projection: J changes by about eta_sensitivity x d eta when the fabricated design erodes, d eta > 0, '
     'or dilates, d eta < 0) and note (non-empty outside an optimization study: iteration 0, objective NaN).')
 _SUMMARY = ('Marks an area whose material an optimization study may change cell by cell, between two permittivities, '
-            'to improve the optimisation objectives.')
+            "to improve the 'Optimization objective' features.")
 
 
 def _line_in_mask(vctx, shape, mask, extent):

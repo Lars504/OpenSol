@@ -60,7 +60,7 @@ DISK_EIGENMODES_DESCRIPTION = (
     'with wavelength, Q and field shape per resonance; derived lambda_1 and Q_1 of the nearest one. The same modes as '
     'the FDTD disk_resonator template (ring-down), without a source or a long run.')
 DISK_EIGENMODES_SUMMARY = ('Finds the resonances of a silicon disk in air near 1550 nm directly, without a light pulse: '
-                           'wavelength, quality factor and field pattern of each whispering-gallery mode.')
+                           'wavelength, quality factor and field pattern of each mode circling along the rim.')
 _DISK_RADIUS = 1e-6                            # m
 _DISK_DOMAIN = 4e-6                            # m, square
 _DISK_EPS_R = 12.11

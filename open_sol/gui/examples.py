@@ -24,8 +24,8 @@ EXAMPLE_SPACES = {'1D': 'One-dimensional models (a line along x).',
                   '3D': 'Three-dimensional models.',
                   AXISYMMETRIC_LABEL: 'Cylinder symmetry: the drawing is the (r, z) half-plane, rotated about its '
                                       'left edge.',
-                  SPHERICAL_LABEL: "Spherical grid: the drawing is the (r, theta) half disc (domain coordinates "
-                                   "'spherical'), rotated about the polar axis."}
+                  SPHERICAL_LABEL: "Spherical grid: the drawing is the (r, theta) half disc (Grid: Spherical in the domain "
+                                   "settings), rotated about the polar axis."}
 _FOLDER_LABELS = {'acoustics': 'Acoustics', 'em': 'Electromagnetics',
                   'fluid': 'Fluid flow', 'heat': 'Heat transfer', 'magnetic': 'Magnetic fields',
                   'mechanics': 'Solid mechanics', 'multiphysics': 'Multiphysics', 'potential': 'Electric potential',

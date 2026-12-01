@@ -384,7 +384,7 @@ _OPTIMIZATION_PARAMS = (
                'projection_beta x beta_growth^(s - n), so the last uses the design_region value. 1 = none; '
                'projection_beta 0 regions stay unprojected. Typical 3-5 with a final beta 8-32.',
           tip='Number of rounds in which the design is pushed step by step toward empty or filled cells. 1 uses the '
-              'projection sharpness of the design regions from the start.'),
+              "'Projection sharpness' of the design regions from the start."),
     Param('beta_growth', 'float', 2.0, label='Sharpening growth', unit='1', min=1.0, min_exclusive=True,
           help='Projection beta factor between consecutive continuation stages; typical 1.5-2.',
           tip='How much sharper each round is than the one before; 2 doubles it. Unused with one stage.'),
@@ -394,8 +394,8 @@ _OPTIMIZATION_PARAMS = (
           tip='The optimisation stops when an update improves the objective by less than this fraction. 0 always '
               'runs the maximum number of iterations.'),
     Param('robust', 'choice', 'none', label='Robust design', choices=ROBUST_CHOICES,
-          choice_labels=(('none', 'Off (nominal design only)'), ('mean', 'Mean of eroded, nominal and dilated'),
-                         ('worst', 'Worst of eroded, nominal and dilated')),
+          choice_labels=(('none', 'Off (nominal design only)'), ('mean', 'Average of thinner, nominal and thicker'),
+                         ('worst', 'Worst of thinner, nominal and thicker')),
           help="Fabrication-robust objective over projection thresholds (Wang, Lazarov, Sigmund 2011): 'none' "
                "optimises the nominal design; 'mean' and 'worst' solve each evaluation three times, at "
                'projection_eta + robust_eta_shift (eroded), - shift (dilated) and the nominal eta, and maximise the '
@@ -406,8 +406,8 @@ _OPTIMIZATION_PARAMS = (
                'gives the three J of the last evaluation.',
           tip='Makes the design tolerate fabrication errors: every step also checks slightly thinner and slightly '
               'thicker versions of the design and improves their average or the worst of them. Costs three solves '
-              'per step and needs projection sharpness above 0.'),
-    Param('robust_eta_shift', 'float', 0.1, label='Erosion / dilation threshold shift', unit='1', min=0.0,
+              "per step and needs 'Projection sharpness' above 0."),
+    Param('robust_eta_shift', 'float', 0.1, label='Thinner / thicker shift', unit='1', min=0.0,
           max=0.5, visible_if=(('robust', ('mean', 'worst')),),
           help='Shift d eta of the eroded (eta + d eta) and dilated (eta - d eta) designs. With a conic filter of '
                'radius R and a sharp projection an edge moves by roughly R d eta to 2 R d eta; typical 0.05-0.2 '

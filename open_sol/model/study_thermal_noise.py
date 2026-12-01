@@ -105,7 +105,7 @@ _THERMAL_NOISE_PARAMS = (
     Param('n_frequencies', 'int', 31, label='Number of frequencies', min=1,
           help='Both ends included, spaced as log_spacing selects (1 = the geometric or arithmetic mean). Each costs '
                'one sparse factorisation per axial sample of every thermorefractive_noise feature.',
-          tip='Number of frequencies between the start and stop frequency.\n\nEach costs one sparse solve per '
+          tip='Number of frequencies between the start and stop frequency.\n\nEach costs one full solve per '
               'noise feature.'),
     Param('log_spacing', 'bool', True, label='Logarithmic spacing',
           help='true: evenly in log f (spectra spanning decades); false: evenly in f.',

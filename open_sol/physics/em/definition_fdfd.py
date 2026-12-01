@@ -158,7 +158,8 @@ _HZ_MATERIAL_PROPERTIES = em_material_params('hz', {
          'em_fdtd_hz and em_modes have no eps_xy.',
     tip='Cross term of the permittivity of a crystal whose axes are turned in the plane: an electric field along x '
         'then also polarises the material along y. Usually empty.\n\n'
-        "Keep it smaller than both the x and y values. Coupled effects (acousto-optic, Pockels) add to it."), Param(
+        'Keep it smaller than both the x and y values. The acousto-optic and Pockels couplings, where sound or a '
+        'voltage changes the crystal, add to it.'), Param(
     GYRATION_Z, 'float', 0.0, label='Gyration, z (magneto-optic)', unit='1', field_dependent=True,
     expands_to=(GYRATION_Z,),
     help='Gyration g (real) of a magneto-optic material magnetised along z: in-plane eps = [[eps_xx, eps_xy + j g], '
@@ -401,7 +402,7 @@ _FOCUSED_BEAM_DESCRIPTION = (
     f'power. {FOCUSED_BEAM_SCAN_TEXT} Tensor meshes only. The line covers {SPAN_CELLS}.')
 _FOCUSED_BEAM_SUMMARY = ('Sends a focused light beam from a straight line in one direction, like light focused by a '
                          'microscope objective, with a set power and its focus at a chosen point. Nothing is sent '
-                         'backward. It is the illumination of Brillouin scattering spectra.')
+                         "backward. It lights the 'Brillouin scattering spectrum' monitor (light scattered by sound).")
 
 
 def _mode_source_description(polarization):
@@ -554,8 +555,8 @@ _PHYSICS_SUMMARIES = {
     'ez': ('Light in 2D, solved directly in its steady state, one wavelength at a time. The electric field points out '
            'of the plane: suits narrow resonances, wavelength sweeps and coupled heating of dielectric structures.'),
     'hz': ('Light in 2D, solved directly in its steady state, one wavelength at a time. The magnetic field points out '
-           'of the plane and the electric field lies in it: choose it for metals, plasmonics and light polarised in '
-           'the plane.'),
+           'of the plane and the electric field lies in it: choose it for metals, light bound to metal surfaces '
+           '(plasmonics) and light polarised in the plane.'),
 }
 
 

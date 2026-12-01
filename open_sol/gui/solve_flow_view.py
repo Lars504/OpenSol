@@ -49,7 +49,7 @@ _KIND_TAGS = {'model': 'MODEL', 'mesh': 'MESH', 'materials': 'MATERIALS', 'solve
 _LINK_COLOR = '#8a4fbf'
 _LOOP_COLOR = '#7a5c2e'
 _INTRO = ('Every step of a run of this model, top to bottom: the build (mesh, materials, solver jobs, physics, '
-          'couplings), the study and the results. Each box shows the memory and run time the estimates book at it '
+          'couplings), the study and the results. Each box shows its estimated memory and run time '
           '(blue bar: share of the memory items, orange bar: share of the run time); click a box for the items and '
           'what they are computed from. Brackets on the right are repetitions (sweeps, sectors, refinement levels). '
           'After a Build / Compute of this model the measured values appear next to the estimates (green). The chart '
@@ -552,11 +552,11 @@ def _overview_html(flow, measured_note='') -> str:
         parts.append(f'<p style="color:{_MEASURED_COLOR}">{html.escape(measured_note)}</p>')
     if flow.notes:
         parts.append('<h4>Notes</h4><ul>' + ''.join(f'<li>{html.escape(note)}</li>' for note in flow.notes) + '</ul>')
-    parts.append('<p class="note">Memory items are the arrays each step\'s estimator counts from the code '
-                 '(meshing.estimate_memory); time items are one study run priced on this computer\'s profile '
-                 '(model.time_estimate, python -m open_sol profile). The whole-study time also counts every sweep '
-                 'value, sector and estimation run. Measured: the build\'s memory ledger (pool change and wall time '
-                 'per build stage) and the run summary\'s time check. Click a box for its items.</p>')
+    parts.append('<p class="note">Memory items are the arrays each step stores, counted from the model; time items '
+                 'are one study run priced with the speed measured on this computer (python -m open_sol profile). '
+                 'The whole-study time also counts every sweep value, sector and estimation run. Measured: the '
+                 'memory and time each build stage took, and the run times the study recorded. Click a box for its '
+                 'items.</p>')
     return ''.join(parts)
 
 
@@ -606,12 +606,12 @@ def _memory_html(flow, step) -> str:
                     + f'<td><span class="small">{html.escape(group)}</span></td></tr>')
     if flow.measured:   # the ledger measures each build stage's pool change: comparable with the kept items only
         measured = step.measured_bytes
-        rows.append(f'<tr><td><b>Kept from the build</b><br><span class="small">the items the build ledger measures '
-                    f'(pool change of this step\'s build stages)</span></td>'
+        rows.append(f'<tr><td><b>Kept from the build</b><br><span class="small">the items still held after the build '
+                    f'(memory change of this step\'s build stages)</span></td>'
                     f'<td class="number"><b>{format_bytes(step.kept_bytes)}</b></td>'
                     + _measured_cell(f'<b>{format_bytes(measured)}</b>' if measured is not None else '—')
                     + '<td></td></tr>')
-    note = ('<p class="note">On the cpu backend the device arrays live in processor memory.</p>'
+    note = ('<p class="note">The model runs on the processor: these arrays are in main memory.</p>'
             if flow.backend == 'cpu' else '')
     header = ('<tr><th>Item</th><th>Estimated</th>' + ('<th>Measured</th>' if flow.measured else '')
               + '<th>Kind</th></tr>')
@@ -634,7 +634,7 @@ def _stages_html(flow, step) -> str:
                  + (' (the study time no solver timer covers)' if step.kind == 'study' else '') + '</span></td>'
                  + _measured_cell('—') + _measured_cell(format_seconds(step.measured_study_seconds)) + '</tr>')
     return ('<h4>Measured</h4><table class="items" width="100%" cellspacing="0">'
-            '<tr><th>Build stage / timer</th><th>Pool change</th><th>Wall time</th></tr>' + rows + '</table>')
+            '<tr><th>Build stage / timer</th><th>Memory change</th><th>Time taken</th></tr>' + rows + '</table>')
 
 
 def _time_html(flow, step) -> str:
