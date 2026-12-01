@@ -665,8 +665,7 @@ def _step_text(polarization):
             'mean and each side\'s flux is the em_fdfd_hz x-face eps = the mean of the two cells); plus an em_eme '
             'model run (continuum, n_modes 0) whose transmission_1 / _3 and port-table reflection must equal the CPU '
             f'continuum interface within {_STEP_MODEL_TOLERANCE:g} (float32 cell widths; default backend, skipped '
-            'without a usable GPU). error = the largest deviation in units of its allowance, tolerance 1. Not yet '
-            'run with the FDFD runs on the cpu backend.')
+            'without a usable GPU). error = the largest deviation in units of its allowance, tolerance 1.')
 
 
 EME_SELFTEST_CASES = (
@@ -704,8 +703,7 @@ EME_SELFTEST_CASES = (
                     'times the 3-point Gauss cell mean of |E|^2 along x) must equal the absorbed fraction 1 - '
                     '|S11|^2 - |S21|^2 of the 1 W/m input (Poynting: the lossless ports carry the rest) within '
                     f'{_LOSSY_TOLERANCE:g} (float32 q storage; the Gauss rule is exact to (k dx)^6). error = the '
-                    'largest item in its own tolerance units, tolerance 1. Not yet run with the merged lossless-stack '
-                    f'items (S entries at {_MODEL_TOLERANCE:g} on the lossy stack).',
+                    'largest item in its own tolerance units, tolerance 1.',
         specs=lambda: {'ez': _film_model_spec('ez', lossy=True), 'hz': _film_model_spec('hz', lossy=True)},
         check=_check_lossy_film),
     SelfTestCase(

@@ -22,9 +22,9 @@ _SURFACE_CELLS = 6                # Kuhn cells per side of the surface mesh
 _SOURCE_OFFSET = (0.03e-6, -0.02e-6, 0.01e-6)   # dipole off the box centre [m]
 _HEIGHT = 0.25e-6                 # dipole height over the PEC mirror z = 0 (lambda / 4)
 _GRID = (37, 72)                  # (n_theta, n_phi)
-_FIELD_RTOL = 1e-3                # far field from the surface integral vs the closed form / max |E_far| (estimate)
-_POWER_RTOL = 1e-3                # surface flux and pattern integral vs eta0 k^2 (I l)^2 / (12 pi) (estimate)
-_DIRECTIVITY_RTOL = 5e-3          # directivity maximum vs 1.5 (37 x 72 grid; estimate)
+_FIELD_RTOL = 1e-3                # far field from the surface integral vs the closed form / max |E_far|
+_POWER_RTOL = 1e-3                # surface flux and pattern integral vs eta0 k^2 (I l)^2 / (12 pi)
+_DIRECTIVITY_RTOL = 5e-3          # directivity maximum vs 1.5 (37 x 72 grid)
 # ---- em3d_fem_far_field_model (gpu, model layer) ----
 _BOX_SIDE = 1.2e-6
 _BOX_CELLS = 7
@@ -210,8 +210,8 @@ FEM_FAR_FIELD_3D_CASES = (
                     '(1e-3), surface flux vs eta0 k^2 (I l)^2 / (12 pi) (1e-3), pattern integral (5e-3), directivity '
                     '1.5 (5e-3); PEC half-space: the z >= 0 half box without its mirror faces, the dipole at lambda / '
                     '4 and its image, an antisymmetric z mirror: the two-dipole far field (1e-3) and the unfolded '
-                    'surface flux vs the array pattern integral (5e-3). Tolerances are estimates, not yet run. error = '
-                    'number of failed sub-checks, tolerance 0.',
+                    'surface flux vs the array pattern integral (5e-3). error = number of failed sub-checks, '
+                    'tolerance 0.',
         specs=lambda: {},
         check=_check_surface,
         max_wall_time=60.0),

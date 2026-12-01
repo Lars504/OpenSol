@@ -699,7 +699,7 @@ _PROBE_ROW = 1
 _UNIFORM_EPS_R = 2.25               # n = 1.5, non-dispersive
 _SHG_SLAB_CELLS = 65                # (K_2w + 2 K_w) h 65 / 2 ~ 7.9 rad: backward SH near a maximum, ~13 % of forward
 _LN_D33 = 25e-12                    # m/V
-_SH_TOLERANCE = 2e-3                # relative complex phasor (PML floor not measured yet)
+_SH_TOLERANCE = 2e-3                # relative complex phasor
 _MIXED_ROTATION = 45.0              # deg, -43m crystal axes about z: P_z = eps0 d14 (E_y^2 - E_x^2)
 
 
@@ -946,7 +946,7 @@ _DEPLETED_RUNS = {'high': ('high', 'picard'), 'low': ('low', 'picard'),   # run 
                   'high_newton': ('high', 'newton'), 'low_newton': ('low', 'newton')}
 _ITERATION_METHODS = ('picard', 'newton')
 _NEWTON_STEPS = 30                  # max_iterations of the Newton runs
-_DEPLETED_TOLERANCE = 1e-2          # relative, coupled-mode accuracy (Gamma / K, backward waves); not yet measured
+_DEPLETED_TOLERANCE = 1e-2          # relative, coupled-mode accuracy (Gamma / K, backward waves)
 _SPM_CHI3 = 1e-19                   # m^2/V^2
 _SPM_DELTA_EPS = 2e-3               # (3/4) chi3 |E|^2 in the slab (ripple ~1e-3: do not raise further at 2e-3 tol)
 _SPM_SLAB_CELLS = 10000             # 100 um: nonlinear phase ~0.41 rad
@@ -1164,8 +1164,8 @@ NLFD_GPU_SELFTESTS = (
                     'sech(Gamma L) and the forward SH vs a0 sqrt(kappa_sh / kappa_p) tanh(Gamma L), Gamma = a0 '
                     'sqrt(kappa_p kappa_sh) from the lattice coupled-mode coefficients (k_eff = sin(K h) / h, the hz '
                     'centre factor cos^2(K h / 2)), a0 = the pump probed in the first slab cell; and convergence. '
-                    f'measured = worst relative error / {_DEPLETED_TOLERANCE:g} (coupled-mode accuracy, not yet '
-                    'measured). Pins the back-action term, the Gauss-Seidel / Anderson loop, the Newton-Krylov solve '
+                    f'measured = worst relative error / {_DEPLETED_TOLERANCE:g} (coupled-mode accuracy). '
+                    'Pins the back-action term, the Gauss-Seidel / Anderson loop, the Newton-Krylov solve '
                     'and energy exchange.',
         specs=_depleted_specs,
         check=_check_depleted),
@@ -1179,7 +1179,7 @@ NLFD_GPU_SELFTESTS = (
                     'phase of E(last slab cell) / E(first) vs the lattice wave of eps 1 + delta (from the probed |E|), '
                     f'as a fraction of the nonlinear phase (~0.4 rad), tolerance {_SPM_TOLERANCE:g} (budget: the '
                     'slab-end Fabry-Perot ripple ~delta / 2); |ratio| = 1 within the same tolerance; convergence. '
-                    'Slab 10000 cells at delta 2e-3 (was 20000 at 1e-3): not yet confirmed by a run.',
+                    'Slab 10000 cells at delta 2e-3.',
         specs=_spm_specs,
         check=_check_spm),
     SelfTestCase(   # cpu backend (the spec), listed with the strip cases

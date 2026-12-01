@@ -392,15 +392,14 @@ CASCADE_ADJOINT_SELFTESTS = (
                     'chi2 slab (eps 2.25 .. 4, initial density 0.5, no filter or projection) in an optimization study '
                     f'({_OPTIMIZATION_ITERATIONS} L-BFGS-B iterations, tolerance 0): every accepted iterate lowers -J, '
                     'so the run must accept at least one iteration and end with objective_final > objective_initial '
-                    '(1 + 1e-6). error = the number of failed checks, tolerance 0; measured = J_final / J_initial. '
-                    'Iterations 2 (was 3): not yet confirmed by a run.',
+                    '(1 + 1e-6). error = the number of failed checks, tolerance 0; measured = J_final / J_initial.',
         specs=_optimization_specs,
         check=_check_optimization),
     SelfTestCase(
         name='nlfd_depleted_adjoint_gradient',
         label='NLFD pump-depleted adjoint sensitivity vs finite difference',
         description='The strip of nlfd_cascade_adjoint_gradient (block, objective line and central difference alike) '
-                    'in coupling_mode pump_depleted (forward tolerance 1e-9; was 1e-11, not yet confirmed by a run): '
+                    'in coupling_mode pump_depleted (forward tolerance 1e-9): '
                     'depleted_shg = ez -> ez SHG with a '
                     'fictitious d33 = 10 nm/V (|E_2w| ~ 0.2 |E_w|: back-action and pump depletion matter), picard, J = '
                     'flux(sh) + 0.5 flux(p); depleted_kerr = one ez channel in a chi3 slab ((3/4) chi3 |E|^2 = 0.05: '
@@ -421,7 +420,7 @@ CASCADE_ADJOINT_SELFTESTS = (
                     'flux(p); carriers = one E_z channel in the chi3 slab of nlfd_depleted_adjoint_gradient with '
                     'two-photon absorption (chi3_imag = -0.2 chi3_real) and free carriers (lifetime '
                     f'{_CARRIER_LIFETIME:g} s), newton, J = flux(p); pump-depleted forward tolerance '
-                    f'{_DEPLETED_SETTINGS["tolerance"]:g} (not yet confirmed by a run). The gradient back-propagates '
+                    f'{_DEPLETED_SETTINGS["tolerance"]:g}. The gradient back-propagates '
                     'through the site transposes (sheets.sheet_cotangents) and the carrier transpose '
                     '(adjoint.carrier_cotangents). measured = error = max |adjoint / finite difference - 1| / 2e-3 '
                     '(inf when a forward solve did not converge), tolerance 1.',

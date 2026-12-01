@@ -546,7 +546,7 @@ _AXI_SENSOR = (5e-5, 1e-4, 2.5e-5)                      # m, sensor radius, gap 
 _AXI_PERMEABILITY = 100.0
 _AXI_TURNS, _AXI_CURRENT = 100, 0.1                     # -, A
 _AXI_CELLS = {'3d': 2.5e-5, '2d': 1.25e-5}              # m, 3D band cells / 2D uniform cells
-_AXI_TOLERANCE = 0.02                                   # staircase core and winding in 3D (first estimate)
+_AXI_TOLERANCE = 0.02                                   # staircase core and winding in 3D
 
 
 def _axi_ranges():
@@ -744,7 +744,7 @@ SELFTEST_CASES_3D = (
                      'ring takes u = -B . r at its faces toward the free cells, so u is linear and B = B_ext, H = '
                      'B_ext / mu0, phi_m = -B_ext . r / mu0 are exact in every free cell (the ring excluded) on any '
                      f'widths. measured = largest deviation relative to |B_ext| (phi_m: to max |phi_m|), tolerance '
-                     f'{_TOLERANCE:g}, float64 CG 1e-12. Not run yet.'),
+                     f'{_TOLERANCE:g}, float64 CG 1e-12.'),
         specs=_uniform_runs, check=_check_uniform),
     SelfTestCase(
         name='magnet3d_layered_slab',
@@ -760,7 +760,7 @@ SELFTEST_CASES_3D = (
                      'sum, phi_m from the partial sums, B, H = 0 in the held layer). measured = largest deviation of '
                      'B and H per component (relative to max B_d / max H_d) and of phi_m (relative to Omega_0), '
                      f'tolerance {_TOLERANCE:g}. Pins c = mu_dc per axis (no xx / yy swap), the ideal-iron held '
-                     'value mu0 Omega, the symmetry face on every axis and B from the face fluxes. Not run yet.'),
+                     'value mu0 Omega, the symmetry face on every axis and B from the face fluxes.'),
         specs=_slab_runs, check=_check_slabs),
     SelfTestCase(
         name='magnet3d_saturating_slab',
@@ -777,7 +777,7 @@ SELFTEST_CASES_3D = (
                      'component, phi_m (as magnet3d_layered_slab) and of mu_eff / (B / (mu0 H)) - 1 in the free iron '
                      f'cells; tolerance {_TOLERANCE:g}; loop tolerance {_SATURATION_SETTINGS["nonlinear_tolerance"]:g} '
                      '(default Anderson). Pins the 3D saturation loop, the H-based J_s and table proposals, add_bh_curve '
-                     'on 3D region masks and mu_eff. Not run yet.'),
+                     'on 3D region masks and mu_eff.'),
         specs=_saturating_runs, check=_check_saturating),
     SelfTestCase(
         name='magnet3d_permeable_sphere',
@@ -819,7 +819,7 @@ SELFTEST_CASES_3D = (
                      'run), so half_z reports the full energy, while insulation is none, so half_y reports half of it '
                      f'(relative); tolerance {_TOLERANCE:g}. Pins the face kinds behind '
                      'core.mirror.FACE_FEATURE_SIGNS and the window mirror factor of the energy; the unfold of a '
-                     'model mirror plane itself is not exercised. Not run yet.'),
+                     'model mirror plane itself is not exercised.'),
         specs=_parity_runs, check=_check_parity),
     SelfTestCase(
         name='magnet3d_cpu_gpu',
@@ -831,7 +831,7 @@ SELFTEST_CASES_3D = (
                      'Lambda I / 2), and uniform_oblique / slab_normal_z / coil_energy also on the gpu (exact pcg '
                      'node): max |B_abs| difference relative to the gpu maximum. The check raises unless each cpu run '
                      'recorded a cpu sparse_direct linear solver. Without a usable GPU the gpu runs are skipped. '
-                     f'tolerance {_TOLERANCE:g}. Not run yet.'),
+                     f'tolerance {_TOLERANCE:g}.'),
         specs=_backend_runs, check=_check_backends),
     SelfTestCase(
         name='magnet3d_solenoid_axis',
@@ -847,7 +847,7 @@ SELFTEST_CASES_3D = (
                      'insulated box); Ampere: J_y summed over the half plane y = y_c, x > x_c (uniform cells) against '
                      f"turns * current (tolerance {_SOLENOID_TOLERANCES['ampere']:g}). error = the largest error over "
                      'its tolerance; tolerance 1. Pins the coil T (hole fill, distance ramp, axial length), the face '
-                     'drive of T and J = curl T. Not run yet.'),
+                     'drive of T and J = curl T.'),
         specs=lambda: {'run': _solenoid_spec()}, check=_check_solenoid),
     SelfTestCase(
         name='magnet3d_coil_energy_identity',
@@ -861,7 +861,7 @@ SELFTEST_CASES_3D = (
                      '/ 2 of the face-flow linkage exactly, and L = Lambda / I (relative, tolerance '
                      f"{_IDENTITY_TOLERANCES['identity']:g}, float64 scalars); Ampere: J_z over the half plane z = "
                      f"z_c, y > y_c against turns * current (tolerance {_IDENTITY_TOLERANCES['ampere']:g}). error = "
-                     'the largest error over its tolerance; tolerance 1. Not run yet.'),
+                     'the largest error over its tolerance; tolerance 1.'),
         specs=lambda: {'run': _coil_energy_spec()}, check=_check_coil_energy),
     SelfTestCase(
         name='magnet3d_vs_axisymmetric',
@@ -875,8 +875,8 @@ SELFTEST_CASES_3D = (
                      f'{_AXI_RADIUS * 1e3:g} mm, uniform {_AXI_CELLS["2d"] * 1e6:g} um cells): the coil inductance '
                      f'and the mean axial B over a sensor of radius {_AXI_SENSOR[0] * 1e6:g} um, '
                      f'{_AXI_SENSOR[1] * 1e6:g} um below the core tip; multigrid pcg. error = the largest relative '
-                     f'difference over {_AXI_TOLERANCE:g} (staircased core and winding, box vs cylinder outer face; '
-                     'first estimate); tolerance 1. Not run yet.'),
+                     f'difference over {_AXI_TOLERANCE:g} (staircased core and winding, box vs cylinder outer face); '
+                     'tolerance 1.'),
         specs=lambda: {'3d': _axi_3d_spec(), '2d': _axi_2d_spec()}, check=_check_vs_axisymmetric),
 )
 

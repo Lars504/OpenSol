@@ -18,7 +18,7 @@ from .selftests import (_AREAL_DENSITY, _FILM, _GUIDE_FORCE, _GUIDE_WIDTH, _MEMB
 # pi / W)^2, so mode 1 propagates with beta = (pi / W) sqrt(1.25), its bending partner Q- = -3.25 (pi / W)^2 and mode 3
 # are evanescent (< 1e-4 of mode 1 at the first probe). Fit w = A exp(-j beta x) + B exp(+j beta x) on the centre line
 # with beta free: |B / A| < 1e-2 and beta vs the analytic root 1e-3 (C0 interior penalty: O((k h)^2) dispersion error,
-# k h = 0.15 at h = W / 32; first-estimate tolerances).
+# k h = 0.15 at h = W / 32).
 _PLATE_GUIDE_RIGIDITY = float32_value(_TENSION * (_GUIDE_WIDTH / math.pi) ** 2)   # N m
 _PLATE_GUIDE_H = _GUIDE_WIDTH / 32.0
 _PLATE_GUIDE_PML_CELLS = 24
@@ -119,7 +119,7 @@ MEMBRANE_PLATE_PML_CASES = (
         'pi / W)^2 (mode 1 propagates, its bending partner and mode 3 evanescent), quadratic triangles h = W / 32: a '
         'two-wave least-squares fit of seven centre-line probes with beta free, |B / A| below '
         f'{_PLATE_GUIDE_REFLECTION_LIMIT:g}, beta against the analytic plate root to {_PLATE_GUIDE_BETA_TOLERANCE:g} '
-        f'and the fit residual below {_PLATE_GUIDE_RESIDUAL_LIMIT:g} (first estimates).',
+        f'and the fit residual below {_PLATE_GUIDE_RESIDUAL_LIMIT:g}.',
         _plate_guide_specs, _check_plate_guide),
     SelfTestCase(
         'membrane_pml_stretch_derivatives', 'Membrane: PML stretch derivative ds / dx (fem.pml)',

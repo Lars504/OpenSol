@@ -17,7 +17,7 @@ from .selftests_3d import (_HELD_POTENTIAL, _SATURATING_CURVES, _SATURATING_MATE
                            _slab_axes, _slab_errors, _slab_parts, _volume)
 
 _MAGNETIC = 'magnetic'
-_TOLERANCE = 1e-6   # exact FEM solutions, float32 sample storage (first estimate)
+_TOLERANCE = 1e-6   # exact FEM solutions, float32 sample storage
 _AXES = 'xyz'
 _ORDERS = ('quadratic', 'linear')
 
@@ -256,7 +256,7 @@ _IDENTITY_BOXES = {   # name: ((low cells), (high cells))
 }
 _IDENTITY_PERMEABILITY = {'core': 50.0, 'block': 5.0}
 _IDENTITY_TURNS, _IDENTITY_CURRENT = 50, 0.2            # -, A
-_IDENTITY_TOLERANCE = 1e-9                              # float64 quadrature of one direct solve (first estimate)
+_IDENTITY_TOLERANCE = 1e-9                              # float64 quadrature of one direct solve
 
 
 def _identity_spec(order, backend='cpu'):
@@ -295,7 +295,7 @@ _SPHERE_BOX = 12.0 * _SPHERE_RADIUS                     # m: far-boundary error 
 _SPHERE_PERMEABILITY = 1000.0
 _SPHERE_FIELD = 1e-3                                    # T, applied B_z
 _SPHERE_SIZES = (2.0 * _SPHERE_RADIUS, _SPHERE_RADIUS / 3.0)   # m: maximum element size, on the sphere
-_SPHERE_TOLERANCE = 0.03                                # faceted sphere, far boundary, P2 (first estimate)
+_SPHERE_TOLERANCE = 0.03                                # faceted sphere, far boundary, P2
 
 
 def _sphere_runs():
@@ -361,7 +361,7 @@ FEM_3D_SELFTEST_CASES = (
                      'integrals of T per ampere summed along the node line through the hole centre give turns (the '
                      'Ampere circulation, exact for s = 1 in the hole and the axial clipping), along a line outside '
                      'the winding 0, and s = integral / (turns / h * dz) lies in [0, 1] on the z edges within the '
-                     f'winding extent. error = the largest error over {_DRIVE_TOLERANCE:g}; tolerance 1. Not run yet.'),
+                     f'winding extent. error = the largest error over {_DRIVE_TOLERANCE:g}; tolerance 1.'),
         specs=lambda: {}, check=_check_coil_drive),
     SelfTestCase(
         name='magnet3d_fem_uniform_field',
@@ -371,8 +371,7 @@ FEM_3D_SELFTEST_CASES = (
                      'quadratic and linear elements, external_field along z and oblique: phi_m = -B . r / mu0 on '
                      'the window-face dofs is in the element space, so B, mu0 H (element means) and phi_m are exact on '
                      'the sample lattice, and the B_abs probe at the centre. measured = largest deviation relative to '
-                     f'|B_ext| (phi_m: to max |phi_m|), tolerance {_TOLERANCE:g} (float32 samples; first estimate). '
-                     'Not run yet.'),
+                     f'|B_ext| (phi_m: to max |phi_m|), tolerance {_TOLERANCE:g} (float32 samples).'),
         specs=lambda: {run: _uniform_spec(*settings) for run, settings in _UNIFORM_RUNS.items()},
         check=_check_uniform),
     SelfTestCase(
@@ -384,8 +383,7 @@ FEM_3D_SELFTEST_CASES = (
                      'holds the continuous solution exactly: normal B = mu0 Omega_0 / sum of length / mu over the free '
                      'length, tangential H = Omega_0 / (L - layer); phi_m piecewise linear, B, H = 0 and phi_m = '
                      'Omega_0 in the held layer. measured = largest deviation of B, H per component (relative to their '
-                     f'maxima) and phi_m (relative to Omega_0) on the sample lattice, tolerance {_TOLERANCE:g} (first '
-                     'estimate). Not run yet.'),
+                     f'maxima) and phi_m (relative to Omega_0) on the sample lattice, tolerance {_TOLERANCE:g}.'),
         specs=_layered_runs, check=_check_layered, heavy=True),
     SelfTestCase(
         name='magnet3d_fem_saturating_slab',
@@ -397,7 +395,7 @@ FEM_3D_SELFTEST_CASES = (
                      'continuous solutions exactly once the per-element secant loop converged (loop tolerance '
                      f'{_SATURATION_SETTINGS["nonlinear_tolerance"]:g}, Anderson). measured = largest deviation of B, '
                      'H, phi_m (as magnet3d_fem_layered_slab) and of mu_eff / (B / (mu0 H)) - 1 in the free iron, '
-                     f'tolerance {_TOLERANCE:g} (first estimate). Not run yet.'),
+                     f'tolerance {_TOLERANCE:g}.'),
         specs=_saturating_runs, check=_check_saturating),
     SelfTestCase(
         name='magnet3d_fem_coil_energy_identity',
@@ -409,8 +407,7 @@ FEM_3D_SELFTEST_CASES = (
                      f"{_IDENTITY_PERMEABILITY['block']:g}, every face insulation (the corner anchor dof, no held "
                      'boundary term). Galerkin orthogonality with exact quadrature makes the energy int B^2 / (2 mu0 '
                      'mu) equal Lambda I / 2 of the linkage int T . B / I; L = Lambda / I. measured = the largest '
-                     f'relative error (coil table result), tolerance {_IDENTITY_TOLERANCE:g} (first estimate). Not run '
-                     'yet.'),
+                     f'relative error (coil table result), tolerance {_IDENTITY_TOLERANCE:g}.'),
         specs=lambda: {order: _identity_spec(order) for order in _ORDERS}, check=_check_identity),
     SelfTestCase(
         name='magnet3d_fem_permeable_sphere',
@@ -420,8 +417,7 @@ FEM_3D_SELFTEST_CASES = (
                      f'{_SPHERE_FIELD:g} T (external field on the window faces), quadratic elements on gmsh tetrahedra '
                      f'({_SPHERE_SIZES[0] * 1e3:g} mm maximum, {_SPHERE_SIZES[1] * 1e3:.3g} mm on the sphere, growth '
                      '1.3): B_abs probes at the centre and at z = a / 2 against B_in = 3 mu_r / (mu_r + 2) B_0. '
-                     f'Tolerance {_SPHERE_TOLERANCE:g} (faceted sphere, far boundary ~(1/6)^3; first estimate). Not '
-                     'run yet.'),
+                     f'Tolerance {_SPHERE_TOLERANCE:g} (faceted sphere, far boundary ~(1/6)^3).'),
         specs=_sphere_runs, check=_check_sphere),
     SelfTestCase(
         name='magnet3d_fem_cpu_gpu',
@@ -430,6 +426,6 @@ FEM_3D_SELFTEST_CASES = (
                      'solver_defaults.backend cpu (Automatic host SuperLU) and gpu (Automatic sparse_direct: a double '
                      'cuDSS Cholesky with nvmath-python, else SuperLU; the gpu run keeps the state on the device): the '
                      'cpu runs against their exact values, max |B_abs| difference relative to the gpu '
-                     f'maximum. Without a usable GPU the gpu runs are skipped. Tolerance {_TOLERANCE:g}. Not run yet.'),
+                     f'maximum. Without a usable GPU the gpu runs are skipped. Tolerance {_TOLERANCE:g}.'),
         specs=_backend_runs, check=_check_backends, backends=('cpu', 'gpu')),
 )

@@ -797,7 +797,7 @@ FDFD_3D_CASES = (
                     f'twice: E_x and E_y) nearest the target within {_RUN_TOLERANCE:g}, 1/Q below it; those discrete '
                     'bands vs the continuum transfer-matrix bands (cos(k a) = cos(phi_a) cos(phi_b) - (n_a / n_b + n_b '
                     f'/ n_a) / 2 sin(phi_a) sin(phi_b)) within {_BRAGG_CONTINUUM_TOLERANCE:g} (Yee dispersion). error = '
-                    'number of failed sub-checks, tolerance 0. Not yet run.',
+                    'number of failed sub-checks, tolerance 0.',
         specs=lambda: {'sweep': _bragg_spec()},
         check=_check_bragg),
     SelfTestCase(
@@ -808,8 +808,7 @@ FDFD_3D_CASES = (
                     'resonance_monitor E_z, band 1.0-2.2 um) and em_fdfd_3d eigenfrequencies '
                     f'({_RING_RESONANCES} nearest 1.5 um), both on the gpu backend. Every FDTD frequency equals the '
                     'leap-frog frequency asin(dt omega / 2) / (pi dt) of the nearest FDFD omega within '
-                    f'{_RING_TOLERANCE:g} (the same E faces, face means and walls; at least two FDTD modes). Not '
-                    'yet run.',
+                    f'{_RING_TOLERANCE:g} (the same E faces, face means and walls; at least two FDTD modes).',
         specs=_ring_specs,
         check=_check_ring),
     SelfTestCase(
@@ -822,8 +821,7 @@ FDFD_3D_CASES = (
                     '(operators3d.nested_dissection_ordering, permc_spec NATURAL): both residuals ||A x - b|| / ||b|| '
                     f'within {_ORDERING_RESIDUAL:g} and the nested-dissection L + U at most {_ORDERING_FILL_RATIO:g} x '
                     'the minimum-degree one; factor / solve seconds and the speed-up in the details. error = number '
-                    'of failed sub-checks, tolerance 0. Measured at 24^3 cells: fill ratio 0.84, speed-up 2.0; not yet '
-                    'run at this size.',
+                    'of failed sub-checks, tolerance 0. Measured at 24^3 cells: fill ratio 0.84, speed-up 2.0.',
         specs=dict,
         check=_check_ordering,
         heavy=True),

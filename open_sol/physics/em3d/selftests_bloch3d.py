@@ -287,8 +287,7 @@ BLOCH_3D_CASES = (
                     'lossless Yee dispersion sin(omega dt / 2) = (C0 dt / 2) kappa, kappa^2 = sum (2/d)^2 sin^2(K_i d '
                     '/ 2), and Q = inf. error = the worst of |f / f_exact - 1| and 1/Q, tolerance 1e-3 (a missing wrap '
                     'phase moves the bands to the k = 0 lattice, tens of percent; H and E wraps of inconsistent sign '
-                    'break the dispersion). The +-k sign itself is not seen here (time reversal: equal bands). Not yet '
-                    'run with the single three-axis k and the shorter ring-down.',
+                    'break the dispersion). The +-k sign itself is not seen here (time reversal: equal bands).',
         specs=lambda: {run: _lattice_spec(bloch_k) for run, bloch_k in _RUNS.items()},
         check=_check_lattice),
     SelfTestCase(
@@ -304,7 +303,7 @@ BLOCH_3D_CASES = (
                     'term the layer would show the standing wave of +-K_t); the power flows along +k (F(x + L) = F(x) '
                     'e^{-j k L} with exp(+j omega t): S_z > 0, S_x and S_y > 1e-2 S_z for +k_x, S_x < 0 for -k_x). '
                     f'error = the largest relative deviation (a wrong direction: inf), tolerance 1e-3. '
-                    f'{_ARRAY_DURATION * 1e15:g} fs runs, not yet run at that duration.',
+                    f'{_ARRAY_DURATION * 1e15:g} fs runs.',
         specs=lambda: {run: _array_spec(sign) for run, sign in _ARRAY_RUNS.items()},
         check=_check_array),
     SelfTestCase(
