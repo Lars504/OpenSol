@@ -8,10 +8,12 @@ threshold."""
 #  * result tables: the host feature-result dicts of the run (every sweep value, else the final ones): EME port S-matrix
 #    (reciprocity, passivity), mode-monitor power fractions (passivity), terminal / contact currents (Kirchhoff) and
 #    resonance tables (Q > 0 of a passive model).
-# Every residual is relative (dimensionless, >= 0): what should be zero divided by the sum of the magnitudes of the
-# terms it balances. Above warn_above it is a run warning, above fail_above (None: never) the run status is 'failed'
-# (api.run_pipeline). A check that cannot judge a configuration is listed under 'skipped' with its reason, never a
-# guessed residual.
+# Every residual is relative (dimensionless, >= 0). A balance (power, heat, terminal sum) divides what should be zero
+# by the gross throughput, the sum of the magnitudes of the per-cell / per-face / per-carrier pieces its totals are made
+# of (so it is <= 1): net totals are no scale, since a flow through the model (held walls on both sides, TFSF without a
+# scatterer, opposed carrier currents) has totals that cancel to roundoff. Above warn_above it is a run warning, above
+# fail_above (None: never) the run status is 'failed' (api.run_pipeline). A check that cannot judge a configuration is
+# listed under 'skipped' with its reason, never a guessed residual.
 import math
 
 import numpy as np
@@ -44,6 +46,7 @@ _NON_INJECTING_POTENTIAL_FEATURES = frozenset({'voltage', 'terminal', 'potential
 _POTENTIAL_TERMINAL_FEATURES = frozenset({'voltage', 'terminal'})
 _CONTACT_FEATURES = frozenset({'ohmic_contact'})   # drift_diffusion: gates carry no steady current
 _TERMINAL_COLUMNS = ('current', 'charge')
+_CARRIER_COLUMNS = ('electron_current', 'hole_current')   # drift_diffusion contact parts of 'current'
 
 
 def conservation_record(session, spec, results, sweep_results=()) -> dict:
@@ -137,18 +140,6 @@ def _plain(value):
 def _terms_text(terms):
     return ', '.join(f'{key} {value:.6g}' if isinstance(value, float) else f'{key} {value}'
                      for key, value in terms.items())
-
-
-def relative_residual(imbalance, *terms):
-    """|imbalance| / sum |terms| (0 when every term and the imbalance are 0; ValueError for an imbalance without
-    terms, which no balance can produce)."""
-    scale = sum(abs(float(term)) for term in terms)
-    imbalance = abs(float(imbalance))
-    if scale == 0.0:
-        if imbalance == 0.0:
-            return 0.0
-        raise ValueError(f'imbalance {imbalance!r} with every balanced term 0')
-    return imbalance / scale
 
 
 # ---- checks on the result dicts ----
@@ -285,9 +276,9 @@ def _float_cell(value):
 
 
 def _terminal_record(spec, physics_spec, features):
-    """terminal_current_sum of one physics over the current (charge) column of its terminal results, or None when the
-    physics has none / the check does not apply: stationary studies only, no mirror planes (each terminal's value is
-    scaled by its own mirror factor), electric_currents / electrostatics without injecting features or couplings."""
+    """terminal_current_sum of one physics: |sum of the terminal currents (charges)| / their gross (a result's
+    current_gross, else electron + hole parts, else |value|), or None / skipped where it does not apply: stationary
+    studies, no mirror planes, electric_currents / electrostatics without injecting features or couplings."""
     if physics_spec.type in _POTENTIAL_TYPES:
         terminal_types = _POTENTIAL_TERMINAL_FEATURES
     elif physics_spec.type == 'drift_diffusion':
@@ -310,7 +301,7 @@ def _terminal_record(spec, physics_spec, features):
             return {'check': check, 'skipped': f"features {', '.join(injecting)} inject current / charge"}
         if any(coupling.enabled and coupling.target == physics_spec.name for coupling in spec.couplings):
             return {'check': check, 'skipped': 'a coupling writes into this physics'}
-    currents = []
+    currents, gross_parts = [], []
     for name in terminal_names:
         result = features.get(name)
         if result is None:
@@ -319,11 +310,23 @@ def _terminal_record(spec, physics_spec, features):
         column = next((column for column in _TERMINAL_COLUMNS if column in columns), None)
         if column is None or not result.get('rows'):
             return {'check': check, 'skipped': f"terminal {name!r} result has no current / charge column"}
-        value = _float_cell(result['rows'][0][columns.index(column)])
+        row = result['rows'][0]
+        value = _float_cell(row[columns.index(column)])
         if value is None:
             return {'check': check, 'skipped': f"terminal {name!r} has no finite {column}"}
         currents.append(value)
+        # drift_diffusion: the SG drift + diffusion magnitudes the net current cancels from (near equilibrium the net
+        # is roundoff of them); else the carrier parts, else the value itself
+        gross = _float_cell(result.get('current_gross'))
+        if gross is None:
+            carriers = [_float_cell(row[columns.index(part)]) for part in _CARRIER_COLUMNS if part in columns]
+            gross = sum(abs(part) for part in carriers if part is not None) or abs(value)
+        gross_parts.append(gross)
     total = float(sum(currents))
+    gross = float(sum(gross_parts))
     terms = {f'{name}': value for name, value in zip(terminal_names, currents)}
     terms['sum'] = total
-    return {'check': check, 'residual': relative_residual(total, *currents), 'terms': terms}
+    terms['gross_current'] = gross
+    if gross == 0.0:
+        return {'check': check, 'skipped': 'every terminal current is 0'}
+    return {'check': check, 'residual': abs(total) / gross, 'terms': terms}

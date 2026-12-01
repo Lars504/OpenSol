@@ -295,8 +295,9 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     pattern = (2 * INT32_BYTES + 3 * INT32_BYTES * entries_per_row) * cells
     operators = 2 * entries_per_row * value_bytes * cells   # operator_full and A_solve data (shared indices)
     # inverse diagonal, free, rhs_offset, fixed_values, rhs_drive, 2 face conductances, assembled c_xx / c_yy, the
-    # conduction diagonal (+ C/dt); the loss-anchor mask (bool); the kept c_xy quad coefficients and their bool mask
-    assembly = ((10 + (1 if transient else 0) + (1 if azimuthal else 0) + (1 if cross_term else 0)) * value_bytes
+    # conduction diagonal (+ C/dt and the step's source rhs_source); the loss-anchor mask (bool); the kept c_xy quad
+    # coefficients and their bool mask
+    assembly = ((10 + (2 if transient else 0) + (1 if azimuthal else 0) + (1 if cross_term else 0)) * value_bytes
                 + (2 if cross_term else 1) * BOOL_BYTES) * cells
     # pattern build (slot mask, int64 flatnonzero), dense slot array (+ 2 phi-wrap slots), assembly temporaries (the
     # kept polar r_c dphi lengths among them), anchor check at 2x resolution (link image, int32 labels and their copy)
@@ -311,7 +312,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
         pattern = (2 * INT32_BYTES + 3 * INT32_BYTES * entries_per_row) * cells   # slot_positions instead of csr_order
         operators = 2 * entries_per_row * value_bytes * cells
         # as 2D with 3 face conductances and c_zz
-        assembly = (12 + (1 if transient else 0)) * value_bytes * cells + BOOL_BYTES * cells
+        assembly = (12 + (2 if transient else 0)) * value_bytes * cells + BOOL_BYTES * cells
         # pattern build (slot mask, int64 flatnonzero), dense slot array, anchor check at 2x resolution (link image,
         # int32 labels and their copy)
         n_slots = 9 if wrap else entries_per_row   # fv_diffusion_3d._SlotLayout

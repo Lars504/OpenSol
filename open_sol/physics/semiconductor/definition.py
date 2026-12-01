@@ -167,9 +167,11 @@ def _contact_result(session, solver, region, feature_spec, options):
     current = electron + hole
     unit = solver.current_unit
     voltage = solver.contact_voltage(region)
+    # current_gross: the drift + diffusion magnitudes the net current cancels from (model.conservation's scale)
     return {'kind': 'table', 'columns': ['feature', 'voltage', 'current', 'electron_current', 'hole_current'],
             'units': ['', 'V', unit, unit, unit], 'rows': [[region.name, voltage, current, electron, hole]],
-            'voltage': voltage, 'current': current, 'electron_current': electron, 'hole_current': hole}
+            'voltage': voltage, 'current': current, 'electron_current': electron, 'hole_current': hole,
+            'current_gross': solver.contact_current_gross(region)}
 
 
 def _gate_result(session, solver, region, feature_spec, options):

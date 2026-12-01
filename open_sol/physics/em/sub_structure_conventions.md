@@ -223,7 +223,8 @@ type's vocabulary and refusals are in its help texts and validation.
   +(omega mu0 I / 4) H0^(2)(k r), H_z = +(omega eps0 K_m / 4) H0^(2)(k r) (em_fdfd_line_current_hankel).
 - Power balance (`fdfd_power_balance`, summary.json conservation em_power_balance): `_solve` takes P_src from the rhs
   (overwriting it: its last use) and, with record_monitors, the rest after the monitors; the worst solve is kept
-  (`conservation_records`). It is the discrete Yee Poynting identity of the window cells (module header): a new
+  (`conservation_records`). Each term also returns its gross (sum |per-cell / per-face piece|), the residual scale:
+  TFSF without a scatterer nets every term to roundoff. It is the discrete Yee Poynting identity of the window cells (module header): a new
   operator term (a loss, a face weight, a source written outside the rhs) must keep it exact or join the skip
   reasons, else every run of it warns / fails. A source that also writes the physical E on faces (hz face currents)
   needs `face_currents`, so the balance takes the equivalent-M E.

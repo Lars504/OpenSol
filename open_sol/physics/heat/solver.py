@@ -239,17 +239,18 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
         reason = system.balance_skip_reason()
         if reason is not None:
             return [{'check': 'heat_balance', 'skipped': reason}]
-        terms = system.balance_terms(self._Q_window, self._applied_source_window)
-        scale = sum(abs(terms[name]) for name in ('source', 'boundary_inflow', 'losses', 'azimuthal', 'stored'))
-        if scale == 0.0:
-            return [{'check': 'heat_balance', 'skipped': 'no heat flows in the last solve'}]
-        return [{'check': 'heat_balance', 'residual': abs(terms['imbalance']) / scale,
+        terms = system.balance_terms()
+        gross, noise = terms['gross'], terms['noise']
+        if gross <= noise:   # |imbalance| <= gross: nothing above the solve's own precision to judge
+            return [{'check': 'heat_balance', 'skipped': 'no heat flow above the solve precision in the last solve'}]
+        return [{'check': 'heat_balance', 'residual': max(0.0, abs(terms['imbalance']) - noise) / gross,
                  'label': 'transient step' if system.capacity_over_dt is not None else 'steady solve',
                  'terms': {'heat_input': terms['source'], 'boundary_inflow': terms['boundary_inflow'],
                            'losses': terms['losses'], 'azimuthal_sink': terms['azimuthal'],
-                           'stored_rate': terms['stored'], 'imbalance': terms['imbalance']},
+                           'stored_rate': terms['stored'], 'imbalance': terms['imbalance'], 'gross_flow': gross,
+                           'noise_allowance': noise},
                  'note': 'W (2D planar: per metre of depth; axisymmetric: whole ring); boundary_inflow includes held '
-                         'cells and outer faces'}]
+                         'cells and outer faces; residual = (|imbalance| - noise_allowance) / gross_flow'}]
 
     def reset_records(self) -> None:
         """RerunSolver (reused sweep build): clear the probe series; the next run re-solves from the last field."""

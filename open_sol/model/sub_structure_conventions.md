@@ -377,7 +377,8 @@ templates, describe. Current state, no changelog.
   build, `estimate_time` still every value's run.
 - Conservation checks (`conservation.py`; summary.json 'conservation', api.run_pipeline `_conservation`): run after
   every finished run on the live session (`solver_hooks.ConservationSolver`) and the host result dicts (each sweep
-  value). A residual is relative (imbalance / sum of the balanced magnitudes); CHECKS holds every threshold (a new
+  value). A balance residual is imbalance / gross throughput (sum of the per-cell / per-face / per-carrier
+  magnitudes, never of the net totals: a flow through the model nets to roundoff); CHECKS holds every threshold (a new
   check is a CHECKS entry, an unknown name or a non-finite residual raises); fail_above turns completed / partial
   runs 'failed', so a fail threshold stays far above solver precision and is None where a legitimate configuration
   exceeds it (resonance_q_positive: PML artefacts; mode_fraction_passivity: monitors inside a resonator). A

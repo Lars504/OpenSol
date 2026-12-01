@@ -73,21 +73,24 @@ class _Window:
 
 
 def harmonic_source_power(physics, system, rhs):
-    """Device 0-d float64 P_src [W/m] of the solve A u = rhs just written to physics.solution; rhs (complex128 (nx,
-    ny), fixed rows zeroed) is overwritten (its last use: no extra full-grid array)."""
+    """Device 0-d float64 (P_src [W/m], its gross sum |per-cell power|) of the solve A u = rhs just written to
+    physics.solution; rhs (complex128 (nx, ny), fixed rows zeroed) is overwritten (its last use)."""
     xp = physics.xp
     window = _Window(physics)
     xp.conjugate(rhs, out=rhs)
     rhs *= physics.solution
     scale = 1.0 / (2.0 * float(system.omega) * (MU0 if system.polarization == 'ez' else EPS0))
-    return xp.sum(rhs[window.slices].imag * window.area) * scale
+    cell_power = rhs[window.slices].imag * window.area
+    return xp.sum(cell_power) * scale, xp.sum(xp.abs(cell_power)) * scale
 
 
 def harmonic_power_balance(physics, system, source_power, q_abs, face_fields, plain_face_fields=None):
-    """Record {check, residual, label, terms, note} (or {check, skipped}) of the solve in physics.solution whose P_src
-    is source_power (harmonic_source_power), absorbed density q_abs (float32 (nx, ny) [W/m^3], conducting sheets
-    included) and face fields face_fields ((hi-y, hi-x): ez H_x, H_y; hz E_x, E_y with the face currents); hz
-    plain_face_fields: those without the face currents when a source has some (else None)."""
+    """Record {check, residual, label, terms, note} (or {check, skipped}) of the solve in physics.solution whose
+    (P_src, gross) is source_power (harmonic_source_power), absorbed density q_abs (float32 (nx, ny) [W/m^3],
+    conducting sheets included) and face fields face_fields ((hi-y, hi-x): ez H_x, H_y; hz E_x, E_y with the face
+    currents); hz plain_face_fields: those without the face currents when a source has some (else None). The residual
+    is |imbalance| / the gross of every term (sum |per-cell / per-face piece|): TFSF without a scatterer or a flux
+    crossing the window has net terms that cancel to roundoff."""
     xp = physics.xp
     window = _Window(physics)
     sx, sy = window.slices
@@ -97,85 +100,100 @@ def harmonic_power_balance(physics, system, source_power, q_abs, face_fields, pl
     omega = float(system.omega)
     field = physics.solution
     y_faces, x_faces = face_fields
-    out = 0.0
+    source, source_gross = source_power
+    out = out_gross = 0.0
     if system.polarization == 'ez':
-        absorbed = xp.sum(q_abs[window.slices].astype(xp.float64) * window.area)
-        magnetic = _ez_interior_magnetic_loss(xp, field, y_faces, x_faces, window)
+        cell_absorbed = q_abs[window.slices].astype(xp.float64) * window.area
+        absorbed, absorbed_gross = xp.sum(cell_absorbed), xp.sum(xp.abs(cell_absorbed))
+        del cell_absorbed
+        magnetic, magnetic_gross = _ez_interior_magnetic_loss(xp, field, y_faces, x_faces, window)
         x_edge = _edge_terms(xp, field, x_faces, 0, (i0, i1), sy, window.dy, nx, periodic_x,
                              physics.lower_wrap_factors[0], -0.5)
         y_edge = _edge_terms(xp, field, y_faces, 1, (j0, j1), sx, window.dx, ny, periodic_y,
                              physics.lower_wrap_factors[1], 0.5)
-        for edge, periodic in ((x_edge, periodic_x), (y_edge, periodic_y)):
+        for (edge, edge_gross), periodic in ((x_edge, periodic_x), (y_edge, periodic_y)):
             if periodic:   # the wrap face lies between window cells: its (flux-form) term is magnetic loss
-                magnetic = magnetic + edge
+                magnetic, magnetic_gross = magnetic + edge, magnetic_gross + edge_gross
             else:
-                out = out + edge
+                out, out_gross = out + edge, out_gross + edge_gross
     else:
-        absorbed = 0.0
+        absorbed = absorbed_gross = 0.0
         if physics.conducting_sheets:   # their loss: q_abs minus its sheet-free part (both with the physical E)
             absorbed = (xp.sum(q_abs[window.slices].astype(xp.float64) * window.area)
                         - _absorbed_total(system, y_faces, x_faces, window))
+            absorbed_gross = xp.abs(absorbed)
         if plain_face_fields is not None:   # the equivalent-M form: its E (no face currents)
             y_faces, x_faces = plain_face_fields
-        absorbed = absorbed + _hz_interior_face_loss(xp, system, y_faces, x_faces, window, periodic_x, periodic_y,
-                                                     omega)
+        face_loss, face_loss_gross = _hz_interior_face_loss(xp, system, y_faces, x_faces, window, periodic_x,
+                                                            periodic_y, omega)
+        absorbed, absorbed_gross = absorbed + face_loss, absorbed_gross + face_loss_gross
         mu_imag = xp.asarray(system.cell_mu)[window.slices].imag
-        magnetic = (-0.5 * omega * MU0) * xp.sum(mu_imag * xp.abs(field[window.slices]) ** 2 * window.area)
-        if not periodic_x:
-            out = out + _edge_terms(xp, field, x_faces, 0, (i0, i1), sy, window.dy, nx, False, 1.0, 0.5)
-        if not periodic_y:
-            out = out + _edge_terms(xp, field, y_faces, 1, (j0, j1), sx, window.dx, ny, False, 1.0, -0.5)
-    source, absorbed, magnetic, out = (float(value) for value in (source_power, absorbed, magnetic, out))
+        cell_magnetic = (-0.5 * omega * MU0) * mu_imag * xp.abs(field[window.slices]) ** 2 * window.area
+        magnetic, magnetic_gross = xp.sum(cell_magnetic), xp.sum(xp.abs(cell_magnetic))
+        del cell_magnetic
+        for edge_axis, periodic, faces, span, other, widths, n_axis, sign in (
+                (0, periodic_x, x_faces, (i0, i1), sy, window.dy, nx, 0.5),
+                (1, periodic_y, y_faces, (j0, j1), sx, window.dx, ny, -0.5)):
+            if not periodic:
+                edge, edge_gross = _edge_terms(xp, field, faces, edge_axis, span, other, widths, n_axis, False, 1.0,
+                                               sign)
+                out, out_gross = out + edge, out_gross + edge_gross
+    source, absorbed, magnetic, out = (float(value) for value in (source, absorbed, magnetic, out))
+    gross = sum(float(value) for value in (source_gross, absorbed_gross, magnetic_gross, out_gross))
     imbalance = source - absorbed - magnetic - out
-    scale = abs(source) + abs(absorbed) + abs(magnetic) + abs(out)
     wavelength = 2.0 * math.pi * C0 / omega
-    if scale == 0.0:
+    if gross == 0.0:
         return {'check': CHECK, 'skipped': f'no power in the solve at wavelength {wavelength:.6g} m'}
-    return {'check': CHECK, 'residual': abs(imbalance) / scale, 'label': f'wavelength {wavelength:.6g} m',
+    return {'check': CHECK, 'residual': abs(imbalance) / gross, 'label': f'wavelength {wavelength:.6g} m',
             'terms': {'source_power': source, 'absorbed_power': absorbed, 'magnetic_loss': magnetic,
-                      'power_out': out, 'imbalance': imbalance, 'wavelength': wavelength},
-            'note': 'W/m (2D); power_out = flux through the inner edge of the absorbing layers'}
+                      'power_out': out, 'imbalance': imbalance, 'gross_power': gross, 'wavelength': wavelength},
+            'note': 'W/m (2D); power_out = flux through the inner edge of the absorbing layers; gross_power = sum of '
+                    'the per-cell / per-face magnitudes (the residual scale)'}
 
 
 def _edge_terms(xp, field, faces, axis, span, other, other_widths, n_axis, periodic, wrap_factor, sign):
-    """Device 0-d float64 sum of the two edge terms of one axis: sign Re(conj(field[hi cell]) faces[hi cell]) w -
-    sign Re(conj(field[lo cell]) faces[lo cell - 1]) w over the other axis' window cells (widths w); the lo face of
-    cell 0 is the wrapped last face times wrap_factor on a periodic axis, else absent (0)."""
+    """Device 0-d float64 (sum, gross sum |per-face term|) of the two edge terms of one axis: sign Re(conj(field[hi
+    cell]) faces[hi cell]) w - sign Re(conj(field[lo cell]) faces[lo cell - 1]) w over the other axis' window cells
+    (widths w); the lo face of cell 0 is the wrapped last face times wrap_factor on a periodic axis, else absent (0)."""
     lo, hi = span
 
     def line(array, index):
         return array[index, other] if axis == 0 else array[other, index]
 
-    total = sign * xp.sum((xp.conj(line(field, hi - 1)) * line(faces, hi - 1)).real * other_widths)
+    upper = (xp.conj(line(field, hi - 1)) * line(faces, hi - 1)).real * other_widths
+    total, gross = sign * xp.sum(upper), abs(sign) * xp.sum(xp.abs(upper))
     if lo > 0:
         lower = line(faces, lo - 1)
     elif periodic:
         lower = line(faces, n_axis - 1) * wrap_factor
     else:
-        return total
-    return total - sign * xp.sum((xp.conj(line(field, lo)) * lower).real * other_widths)
+        return total, gross
+    lower = (xp.conj(line(field, lo)) * lower).real * other_widths
+    return total - sign * xp.sum(lower), gross + abs(sign) * xp.sum(xp.abs(lower))
 
 
 def _ez_interior_magnetic_loss(xp, field, y_faces, x_faces, window):
-    """ez: 1/2 Re sum conj(dE_x) H_y dy - 1/2 Re sum conj(dE_y) H_x dx over the faces between window cells (the wrap
-    face of a periodic axis: _edge_terms)."""
+    """ez: (sum, gross sum |per-face term|) of 1/2 Re sum conj(dE_x) H_y dy - 1/2 Re sum conj(dE_y) H_x dx over the
+    faces between window cells (the wrap face of a periodic axis: _edge_terms)."""
     sx, sy = window.slices
     i0, i1, j0, j1 = sx.start, sx.stop, sy.start, sy.stop
-    total = 0.0
+    total = gross = 0.0
     if i1 - i0 > 1:
         difference = field[i0 + 1:i1, sy] - field[i0:i1 - 1, sy]
-        total = total + 0.5 * xp.sum((xp.conj(difference) * x_faces[i0:i1 - 1, sy]).real * window.dy[None, :])
+        face_terms = 0.5 * (xp.conj(difference) * x_faces[i0:i1 - 1, sy]).real * window.dy[None, :]
+        total, gross = total + xp.sum(face_terms), gross + xp.sum(xp.abs(face_terms))
     if j1 - j0 > 1:
         difference = field[sx, j0 + 1:j1] - field[sx, j0:j1 - 1]
-        total = total - 0.5 * xp.sum((xp.conj(difference) * y_faces[sx, j0:j1 - 1]).real * window.dx[:, None])
-    return total
+        face_terms = -0.5 * (xp.conj(difference) * y_faces[sx, j0:j1 - 1]).real * window.dx[:, None]
+        total, gross = total + xp.sum(face_terms), gross + xp.sum(xp.abs(face_terms))
+    return total, gross
 
 
 def _hz_interior_face_loss(xp, system, ex_faces, ey_faces, window, periodic_x, periodic_y, omega):
-    """hz: device 0-d [W/m] -1/2 omega eps0 sum Im(eps_face) |E_face|^2 x dual area over the faces between window
-    cells (a periodic axis: every face, its wrap face included), with the operator's face eps."""
+    """hz: device 0-d [W/m] (sum, gross sum |per-face term|) of -1/2 omega eps0 Im(eps_face) |E_face|^2 x dual area
+    over the faces between window cells (a periodic axis: every face, its wrap face included), operator face eps."""
     sx, sy = window.slices
-    total = 0.0
+    total = gross = 0.0
     for faces, eps_faces, widths, axis, periodic in ((ey_faces, system.eps_hi_x_faces, window.dx_full, 0, periodic_x),
                                                      (ex_faces, system.eps_hi_y_faces, window.dy_full, 1, periodic_y)):
         lo, hi = (sx.start, sx.stop) if axis == 0 else (sy.start, sy.stop)
@@ -190,8 +208,10 @@ def _hz_interior_face_loss(xp, system, ex_faces, ey_faces, window, periodic_x, p
             selected = (sx, slice(lo, stop))
             weights = window.dx[:, None] * dual[None, :]
         eps_imag = xp.asarray(eps_faces)[selected].imag
-        total = total + xp.sum(eps_imag * xp.abs(faces[selected]) ** 2 * weights)
-    return (-0.5 * omega * EPS0) * total
+        face_terms = eps_imag * xp.abs(faces[selected]) ** 2 * weights
+        total, gross = total + xp.sum(face_terms), gross + xp.sum(xp.abs(face_terms))
+    factor = -0.5 * omega * EPS0
+    return factor * total, abs(factor) * gross
 
 
 def _absorbed_total(system, ex_faces, ey_faces, window):
