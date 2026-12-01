@@ -1,11 +1,12 @@
 {
   "title": "Dielectric cylinder scattering",
+  "description": "A broadband Gaussian pulse from a line source scattering off a high-index dielectric cylinder in FDTD (E_z): probe traces and DFT maps; no reference.\n\n### Model\n- Physics `em_fdtd_ez` in an 8 um square vacuum domain; a cylinder of radius 1 um and eps = 4 at its centre.\n- A gaussian line source (`source`: 550 nm, bandwidth 0.3) a quarter of the way across, level with the cylinder centre.\n- `transmission_probe` behind the cylinder (three quarters of the width), `reflection_probe` on the far side of the source (0.15 of the width).\n- Cells of lambda0 / (20 sqrt(eps)), 20 per wavelength inside the cylinder; run 3 L / c with field snapshots every 2.5 fs.\n\n### Field tab\nThe pulse front crossing and scattering off the cylinder, snapshot by snapshot.\n\n### Probes tab\nThe time traces of `transmission_probe` and `reflection_probe`.\n\n### DFT tab\n`near_field`: the field over the whole domain at 500, 550 and 600 nm.",
   "version": 1,
   "parameters": [
-    {"name": "lambda0", "expression": "550*nm", "description": "source centre wavelength"},
-    {"name": "L", "expression": "8*um", "description": "domain side length"},
-    {"name": "r_cylinder", "expression": "1*um", "description": "cylinder radius"},
-    {"name": "eps_cylinder", "expression": 4.0, "description": "cylinder relative permittivity"}
+    {"name": "lambda0", "expression": "550*nm", "description": "centre vacuum wavelength of the source pulse [m]"},
+    {"name": "L", "expression": "8*um", "description": "side length of the square domain [m]"},
+    {"name": "r_cylinder", "expression": "1*um", "description": "cylinder radius [m]"},
+    {"name": "eps_cylinder", "expression": 4.0, "description": "relative permittivity of the cylinder"}
   ],
   "domain": {"size_x": "L", "size_y": "L"},
   "geometry": [

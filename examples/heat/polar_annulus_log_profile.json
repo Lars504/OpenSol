@@ -1,21 +1,21 @@
 {
   "title": "Polar grid: annulus between two held arcs (log profile, analytic)",
-  "description": "Steady conduction in a quarter annulus a < r < b on a polar (r, phi) domain (coordinates 'polar', radius_min = a, angle span pi/2): the inner arc x_lo is held at T_i, the outer arc x_hi at T_o, the rays y_lo / y_hi are insulated, so the problem is radial. The conductor is a circle about the origin (radius b + 1 mm), painted at the mapped cell centres; the arcs are coordinate lines, so nothing staircases.\nAnalytic: T(r) = T_i + (T_o - T_i) ln(r / a) / ln(b / a); heat flow through the quarter q' / 4 = (pi / 2) k (T_i - T_o) / ln(b / a).\nDerived values tab: theta_probe (probe at a cell-centre radius on the diagonal: the point mapping), T_mean (area mean over the sector cells: the exact sector areas), q_quarter (integral of the heat_flux_abs magnitude over the sector / (b - a) = q' / 4). Expect < 1e-3 (second order: the arithmetic r_f / dr faces, cell-centre fluxes).\nLine profile tab: T_diagonal (log profile along phi = pi/4; the field is a containing-cell image of the polar cells, so expect ~1 % of the rise).",
+  "description": "Steady radial conduction in a quarter annulus on a polar (r, phi) grid, where the held arcs are coordinate lines; checked against the log profile.\n\n### Model\n- Quarter annulus a < r < b: coordinates `polar`, `radius_min` = a, angle span pi/2.\n- `inner_arc`: the inner arc (`x_lo`) held at `T_i`; `outer_arc`: the outer arc (`x_hi`) at `T_o`. The rays `y_lo` / `y_hi` are insulated, so the problem is radial.\n- The conductor (`k_ring`) is a circle `disk` about the origin (radius b + 1 mm), painted at the mapped cell centres; the arcs are coordinate lines, so nothing staircases.\n- Radial cell size `dx_mesh`.\n\n### Analytic\n- T(r) = T_i + (T_o - T_i) ln(r / a) / ln(b / a)\n- heat flow through the quarter q' / 4 = (pi / 2) k (T_i - T_o) / ln(b / a)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `theta_probe` | T - T_o at a cell-centre radius on the diagonal: checks the point mapping | < 1e-3 (second order: arithmetic r_f / dr faces, cell-centre fluxes) |\n| `T_mean` | area mean over the sector cells: checks the exact sector areas | < 1e-3 |\n| `q_quarter` | integral of `heat_flux_abs` over the sector / (b - a) = q' / 4 | < 1e-3 |\n\n### Line profile tab\n`T_diagonal`: the log profile along phi = pi/4. The field is a containing-cell image of the polar cells, so expect ~1 % of the rise.",
   "version": 2,
   "parameters": [
-    {"name": "T_i", "expression": 373.15, "description": "inner arc temperature in K"},
-    {"name": "T_o", "expression": 293.15, "description": "outer arc temperature in K"},
-    {"name": "k_ring", "expression": 1.5, "description": "thermal conductivity in W/(m K)"},
-    {"name": "a_inner", "expression": "1*mm", "description": "inner radius (radius_min)"},
-    {"name": "b_outer", "expression": "3*mm", "description": "outer radius"},
-    {"name": "dx_mesh", "expression": "0.02*mm", "description": "radial cell size (also the cell length along the outer arc)"},
-    {"name": "r_probe", "expression": "a_inner + 50.5*dx_mesh", "description": "probe radius: a cell centre"},
+    {"name": "T_i", "expression": 373.15, "description": "inner arc temperature [K]"},
+    {"name": "T_o", "expression": 293.15, "description": "outer arc temperature [K]"},
+    {"name": "k_ring", "expression": 1.5, "description": "thermal conductivity of the annulus [W/(m K)]"},
+    {"name": "a_inner", "expression": "1*mm", "description": "inner radius [m] (domain radius_min)"},
+    {"name": "b_outer", "expression": "3*mm", "description": "outer radius [m]"},
+    {"name": "dx_mesh", "expression": "0.02*mm", "description": "radial cell size [m]; also the cell length along the outer arc"},
+    {"name": "r_probe", "expression": "a_inner + 50.5*dx_mesh", "description": "probe radius [m]; a cell centre"},
     {"name": "log_ratio", "expression": "log(b_outer/a_inner)", "description": "ln(b / a)"},
     {"name": "q_quarter_ref", "expression": "pi/2*k_ring*(T_i - T_o)/log_ratio",
-     "description": "analytic heat flow through the quarter annulus in W/m"},
+     "description": "analytic heat flow through the quarter annulus per metre of depth [W/m]"},
     {"name": "T_mean_ref",
      "expression": "T_i + (T_o - T_i)/log_ratio*(b_outer**2/2*log_ratio - (b_outer**2 - a_inner**2)/4)/((b_outer**2 - a_inner**2)/2)",
-     "description": "analytic area mean of T over the annulus in K"}
+     "description": "analytic area mean of T over the annulus [K]"}
   ],
   "domain": {"size_x": "b_outer - a_inner", "size_y": "pi/2", "coordinates": "polar", "radius_min": "a_inner"},
   "geometry": [
