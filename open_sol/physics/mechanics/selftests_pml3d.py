@@ -82,8 +82,8 @@ def _check_operator(_):
 # holds, so the free sides of the shell match the window's rollers): cavity A (E 100 GPa) on x < 1 um clamped at x_lo,
 # then material B (E 400 GPa, so the impedance ratio r = Z_A / Z_B = 1 / 2) to 2 um and on into a 16-layer PML on x_hi
 # (pml_reflection 1e-4). An outgoing wave in B gives tan(k_A L) = j r: omega_n = (c_A / L) (n pi + j atanh(r)), f_n = n
-# c_A / (2 L), Q_n = n pi / (2 atanh r) (n = 1: 2.86, n = 2: 5.73). Rollers on the y / z window faces. Tolerances first
-# estimates: f 2e-3, Q 3e-2.
+# c_A / (2 L), Q_n = n pi / (2 atanh r) (n = 1: 2.86, n = 2: 5.73). Rollers on the y / z window faces. Tolerances: f
+# 2e-3, Q 3e-2.
 _BAR_STEP = 0.05 * UM
 _BAR_CAVITY = 1.0 * UM
 _BAR_LENGTH = 2.0 * UM
@@ -158,8 +158,8 @@ PML_3D_CASES = (
                      '0.1 x 0.1 um bar, nu 0: a 1 um cavity (E 100 GPa) clamped at x_lo, then E 400 GPa (impedance '
                      'ratio 1 / 2) to 2 um and into a 16-layer elastic PML on x_hi: the two lowest leaky modes against '
                      'omega_n = (c_A / L) (n pi + j atanh(1 / 2)): f_n = n c_A / (2 L) within '
-                     f'{_FREQUENCY_TOLERANCE:g}, Q_n = n pi / (2 atanh(1 / 2)) within {_Q_TOLERANCE:g} (first '
-                     'estimates, not yet run). Pins the stretched pencil, the clamped shell, eigs_shifted with a '
+                     f'{_FREQUENCY_TOLERANCE:g}, Q_n = n pi / (2 atanh(1 / 2)) within {_Q_TOLERANCE:g}. Pins the '
+                     'stretched pencil, the clamped shell, eigs_shifted with a '
                      'complex mass and the PML-mode filter. measured = error = the worst deviation in tolerance units, '
                      'tolerance 1.'),
         specs=lambda: {'bar': _bar_spec()}, check=lambda results_by_name: _check_bar(results_by_name['bar'])),

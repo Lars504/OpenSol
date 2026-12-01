@@ -106,7 +106,7 @@ def _check_operator(_):
 # the ring match the window's rollers): cavity A (E 100 GPa) on x < 1 um clamped at x_lo, then B (E 400 GPa: Z_A / Z_B =
 # 1 / 2) to 2 um and into a 16-layer elastic PML ring on x_hi (pml_cells 16, MeshSpec pml_layers 16, pml_reflection
 # 1e-4). tan(k_A L) = j r: omega_n = (c_A / L) (n pi + j atanh(r)), f_n = n c_A / (2 L), Q_n = n pi / (2 atanh r).
-# Bar constants, tolerances (first estimates: f 2e-3, Q 3e-2) and _bar_expected: selftests_pml3d's.
+# Bar constants, tolerances (f 2e-3, Q 3e-2) and _bar_expected: selftests_pml3d's.
 
 
 def _rectangle(name, x0, x1, y1):
@@ -167,7 +167,7 @@ _WAVE_FACTORS = (1.0, 1.5)     # x target_frequency
 _WAVE_PROBES = 10              # s = 0.1, 0.3, ..., 1.9 um at mid width
 _WAVE_RUNS = (('planar', False, 'displacement'), ('planar_mixed', False, 'mixed'),
               ('axisymmetric', True, 'displacement'), ('axisymmetric_mixed', True, 'mixed'))
-# first estimates: beta above the P2 dispersion ~(k h)^4 / 2880; a reflected wave of r raises |W - W_0| / |W_0| to ~2 r
+# Tolerances: beta above the P2 dispersion ~(k h)^4 / 2880; a reflected wave of r raises |W - W_0| / |W_0| to ~2 r
 _WAVE_TOLERANCES = {'reflection': 1e-2, 'wavenumber': 1e-3, 'forward amplitude': 1e-2, 'work': 2e-2}
 
 
@@ -267,7 +267,7 @@ def _check_wave(results_by_name):
 # uniaxial sigma_xx = T, so strain_energy_density = T^2 / (2 E) everywhere (exact in P2) and kinetic 0 (probes, 1e-5).
 # 'modes': the orthotropic roller box of solid_fem_roller_box_modes, mode 1 live after the study: its time-averaged
 # strain and kinetic energies are equal (u^T K u = omega^2 u^T M u); compared as the means of the live display fields
-# over the window raster (nodal recovery and raster sampling, first estimate 1e-2).
+# over the window raster (nodal recovery and raster sampling, tolerance 1e-2).
 _STATIC_SIZE = (10e-3, 1e-3)
 _STATIC_H = 0.25e-3
 _STATIC_MATERIAL = (100e9, 0.25)
@@ -332,7 +332,7 @@ PML_2D_CASES = (
                      'symmetric (planar, axisymmetric with r~, azimuthal order 2), the window-only block real, a unit '
                      'stretch equal to the plain K, s = 1 at the window side and 1 - j beta at the outer side (beta = '
                      '3 ln(1 / R) c / (2 omega w)), the ring-only dofs off the window, within '
-                     f'{_OPERATOR_TOLERANCE:g} (first estimate, not yet run).'),
+                     f'{_OPERATOR_TOLERANCE:g}.'),
         specs=dict, check=_check_operator),
     SelfTestCase(
         name='solid_fem_pml_bar_radiation', label='Solid mechanics on triangles: PML radiation Q of a leaky bar',
@@ -340,8 +340,8 @@ PML_2D_CASES = (
                      'um strip: a 1 um cavity (E 100 GPa) clamped at x_lo, then E 400 GPa (impedance ratio 1 / 2) into '
                      'a 16-layer elastic PML ring on x_hi: the two lowest leaky modes against omega_n = (c_A / L) (n pi '
                      f'+ j atanh(1 / 2)): f_n within {_FREQUENCY_TOLERANCE:g}, Q_n = n pi / (2 atanh(1 / 2)) within '
-                     f'{_Q_TOLERANCE:g} (the 3D case solid_fem3d_pml_bar_radiation in 2D; first estimates, not yet '
-                     'run). measured = error in tolerance units, tolerance 1.'),
+                     f'{_Q_TOLERANCE:g} (the 3D case solid_fem3d_pml_bar_radiation in 2D). measured = error in '
+                     'tolerance units, tolerance 1.'),
         specs=lambda: {'bar': _bar_spec()}, check=lambda results_by_name: _check_bar(results_by_name['bar'])),
     SelfTestCase(
         name='solid_fem_pml_frequency_response',
@@ -357,7 +357,7 @@ PML_2D_CASES = (
                      f"{_WAVE_TOLERANCES['wavenumber']:g}, forward amplitude / U0 - 1 within "
                      f"{_WAVE_TOLERANCES['forward amplitude']:g}; the drive's reaction work W against j omega rho c A "
                      f"U0^2 (the radiated power omega Im W / 2) within {_WAVE_TOLERANCES['work']:g} (relative). "
-                     'measured = error in tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'measured = error in tolerance units, tolerance 1.'),
         specs=_wave_specs, check=_check_wave),
     SelfTestCase(
         name='solid_fem_energy_density', label='Solid mechanics on triangles: strain and kinetic energy densities',
@@ -365,6 +365,6 @@ PML_2D_CASES = (
                      f'and kinetic_energy_density = 0 within {_STATIC_TOLERANCE:g}; the orthotropic roller box mode 1 '
                      '(live after the eigenfrequency study): the window means of the time-averaged strain and kinetic '
                      f'energy densities equal within {_VIRIAL_TOLERANCE:g}. measured = error in tolerance units, '
-                     'tolerance 1 (first estimates, not yet run).'),
+                     'tolerance 1.'),
         specs=_energy_specs, check=_check_energy),
 )

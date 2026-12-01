@@ -368,7 +368,7 @@ EIGENFREQUENCY_3D_CASES = (
                     'names type block_eigen with eigen_solves >= 1 and eigen_unconverged 0. measured = error = the '
                     "worst deviation in tolerance units, tolerance 1. Variant 'double': the block_eigen node at "
                     'precision double (float64 throughout), same tolerance. Its CPU run: '
-                    'solid_mechanics_3d_block_eigen_cpu. Written, not run.',
+                    'solid_mechanics_3d_block_eigen_cpu.',
         specs=_box_3d_block_eigen_specs,
         check=_check_box_3d_block_eigen,
         variants=(SelfTestVariant('double', tolerance=1.0, precision='double', roles=('eigen',)),)),
@@ -385,7 +385,7 @@ EIGENFREQUENCY_3D_CASES = (
                     'each (the *_rows kernels, multigrid3d.BlockCycle); its table frequencies must match the Lanczos '
                     f"run's in order (relative {_FREQUENCY_TOLERANCE:g}) and the summary solvers record of its eigen "
                     'role names type block_eigen with eigen_solves >= 1 and eigen_unconverged 0. measured = error = '
-                    'the worst deviation in tolerance units, tolerance 1. Written, not run.',
+                    'the worst deviation in tolerance units, tolerance 1.',
         specs=_box_3d_fine_specs,
         check=_check_box_3d_fine),
 )
@@ -414,8 +414,7 @@ EIGENFREQUENCY_CASES = (
                     'the homogeneous supports, the shift-invert map, the ranking, the peak normalisation and that a '
                     'piezo entry leaves the purely elastic modes alone (it holds the former '
                     'solid_orthotropic_roller_box_modes and the piezoelectric-off check of the former unstiffened run '
-                    'of solid_piezo_bar_modes). Not yet run with the orthotropic material, nor with the host float64 '
-                    'K / M of the frequency response as the modal pencil.',
+                    'of solid_piezo_bar_modes).',
         specs=_box_specs,
         check=_check_box),
 )

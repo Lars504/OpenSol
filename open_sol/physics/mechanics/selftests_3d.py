@@ -582,8 +582,7 @@ SELFTEST_CASES_3D = (
                      f'{_EXTRUDED_DEPTH * 1e6:g} um with rollers on z_lo and z_hi (u_z = 0: plane strain); the '
                      'mid-height cut must reproduce the 2D closed forms (u_z, sigma_xz, sigma_yz = 0; exact at any '
                      'length or depth) and the pull / left reactions are the 2D ones times the depth [N]. '
-                     f'{_BUDGET_TEXT}. This pins the z rollers and the plane-strain limit of the 3D law. Not yet run '
-                     'on the shorter, thinner strip.'),
+                     f'{_BUDGET_TEXT}. This pins the z rollers and the plane-strain limit of the 3D law.'),
         specs=_extruded_bilayer_specs, check=_check_extruded_bilayer),
     SelfTestCase(
         name='solid_3d_multigrid', label='Solid mechanics 3D: geometric multigrid preconditioner',
@@ -617,8 +616,7 @@ SELFTEST_CASES_3D = (
                      'runs end unconverged at the floor and the guard must not count that stall as a fallback. '
                      'Measured 18 Nov: void pins injected (mid-plane layer only) 64 multigrid + 398 Jacobi '
                      'iterations; stencil rule 18 iterations (double; Jacobi 208), coarsest 720 kept, condition '
-                     '7.5e5; mixed 22 multigrid iterations to the floor (Jacobi 2080). Not yet run with the stall '
-                     'rule of the guard.'),
+                     '7.5e5; mixed 22 multigrid iterations to the floor (Jacobi 2080).'),
         specs=_void_plate_specs, check=_check_void_plate, variants=_MIXED_VARIANTS),
     SelfTestCase(
         name='solid_3d_column_z_expressions',
@@ -637,8 +635,7 @@ SELFTEST_CASES_3D = (
                      f'{_BUDGET_TEXT}. This pins the z traction (tributary areas), the lumped body force, 3D probes, '
                      'the z reaction and the z-dependent eval_field values (BoxValues on a partial and on the full box) '
                      'of body_force and temperature_change (the former solid_3d_confined_column, a constant body force '
-                     f'on all, is contained). {_MIXED_TEXT} Not yet run with the strain_zz / von Mises items or the '
-                     'mixed variant.'),
+                     f'on all, is contained). {_MIXED_TEXT}'),
         specs=_z_expression_specs, check=_check_z_expressions, variants=_MIXED_VARIANTS),
     SelfTestCase(
         name='heat_solid_thermal_expansion_3d', label='Heat -> solid mechanics 3D: heated box, free and confined',
@@ -651,8 +648,7 @@ SELFTEST_CASES_3D = (
                      'faces): u = 0, strain_zz = 0, sigma_ii = -beta_i dT with beta_i = 2 mu alpha_ii + lambda '
                      '(alpha_xx + alpha_yy + alpha_zz), von Mises of these normal stresses, elastic_strain_zz = '
                      f'-alpha_zz dT, face reactions sigma_ii times the face area [N]. {_BUDGET_TEXT}. This pins beta_x '
-                     '/ y / z, the 3D coupling buffer and alpha_zz as an ordinary strain. Not yet run with the '
-                     'strain_zz / von Mises items.'),
+                     '/ y / z, the 3D coupling buffer and alpha_zz as an ordinary strain.'),
         specs=_thermal_specs, check=_check_thermal),
     SelfTestCase(
         name='solid_3d_rigid_mode_check', label='Solid mechanics 3D: rigid-mode rank check',

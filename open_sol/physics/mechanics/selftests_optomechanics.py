@@ -627,8 +627,7 @@ OPTOMECHANICS_CASES = (
                     'operators hold diagonal eps only; the shear term: om_photoelastic_shear_rotation). Both are exact '
                     'first-order perturbations of their discrete operators (symmetric ez pencil; the TE slab line '
                     'operator with E_x = (k0 / beta) eta0 H_x), so only the central difference (max |alpha Delta '
-                    f'eps / eps| = {_FD_STEP:g}) and the eigen-solve round-off remain: relative {_HF_TOLERANCE:g}. '
-                    'Not yet run on the 20 x 16 cavity (was 30 x 22).',
+                    f'eps / eps| = {_FD_STEP:g}) and the eigen-solve round-off remain: relative {_HF_TOLERANCE:g}.',
         specs=no_runs, check=_check_hellmann_feynman),
     SelfTestCase(
         name='om_moving_boundary_convergence',

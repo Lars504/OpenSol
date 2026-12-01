@@ -643,8 +643,8 @@ FORMULATION_CASES = (
                      'R free; runs coarse (50 um) and fine (25 um cells). Closed form u_r = -k r^3 / (8 L) + C r, C = (3 '
                      'L + lambda) k R^2 / (16 L (lambda + mu)), sigma_rr / sigma_tt from it; not in the element space. '
                      f'Passes when the worst fine error (u_r, sigma_rr, hoop stress at the cell centres) is below '
-                     f'{_SHAFT_TOLERANCE:g} and the observed order of the worst error is >= {_SHAFT_MIN_ORDER:g}; '
-                     'tolerances are estimates. This pins the ring-weighted body force and the near-axis hoop terms.'),
+                     f'{_SHAFT_TOLERANCE:g} and the observed order of the worst error is >= {_SHAFT_MIN_ORDER:g}. '
+                     'This pins the ring-weighted body force and the near-axis hoop terms.'),
         specs=_shaft_specs, check=_check_shaft),
     SelfTestCase(
         name='solid_axisymmetric_breathing_modes', label='Solid mechanics: radial breathing modes (axisymmetric)',
@@ -655,7 +655,6 @@ FORMULATION_CASES = (
                      f'{_MODES_COUNT} modes are the radial breathing modes u_r = J1(k r) of the free surface, roots of '
                      '(lambda + 2 mu) x J0(x) = 2 mu J1(x), f = x c_L / (2 pi R). error = the worst relative frequency '
                      f'error; tolerance {_MODES_TOLERANCE:g} (an estimate of the Q1 dispersion error, set by dr). This '
-                     'pins the whole-ring mass and the axisymmetric stiffness in the modal solve. Not yet run with one '
-                     'cell over the height (was 8).'),
+                     'pins the whole-ring mass and the axisymmetric stiffness in the modal solve.'),
         specs=_modes_specs, check=_check_modes),
 )

@@ -34,7 +34,7 @@ _BAND_MARGIN = 0.02                    # x f_short (10 linewidths) below the res
                                        # (was 201 points / 0.05: BVD k_eff^2 error 1e-4, 35 s of factorisations)
 _TRACTION = 1e6                        # Pa on z_hi (elastic run)
 _ELASTIC_FACTOR = 1.6                  # x the lowest elastic thickness mode (between modes 1 and 2)
-_ADMITTANCE_TOLERANCE = 1e-3           # |dY| / max(|Y|, omega C0) per frequency (continuum reference; first estimate)
+_ADMITTANCE_TOLERANCE = 1e-3           # |dY| / max(|Y|, omega C0) per frequency (continuum reference)
 _FIELD_TOLERANCE = 1e-3                # elastic cut: relative to the peak |u_z|; P2 between nodes ~(k h)^3 / 16 ~ 2e-4
 _BVD_FREQUENCY_TOLERANCE = 5e-3        # as the 2D bar: a single-mode BVD of a distributed resonator
 _BVD_COUPLING_TOLERANCE = 5e-2
@@ -160,7 +160,7 @@ def _check_bar(results_by_name):
 _CUDSS_CELL = 2.0 * _MODES_CELL
 _CUDSS_LOSS_FACTOR = 1e-3
 _CUDSS_FACTORS = (0.5, 0.99, 1.0005, 1.01, 1.5)   # x the lowest continuum roller-box frequency
-_CUDSS_TOLERANCE = 1e-9                           # relative max |dx| (both double; first estimate)
+_CUDSS_TOLERANCE = 1e-9                           # relative max |dx| (both double)
 
 
 def _check_cudss(_):
@@ -228,8 +228,8 @@ FREQUENCY_RESPONSE_3D_CASES = (
                      f'({_BVD_COUPLING_TOLERANCE:g}), kappa_e = load_impedance / L1. elastic (piezoelectric off): a '
                      f'{_TRACTION:g} Pa traction on z_hi at {_ELASTIC_FACTOR:g} x the lowest thickness mode: Re u_z and '
                      f'u_abs on the y = W / 2 cut against the continuum within {_FIELD_TOLERANCE:g} of the peak. '
-                     'measured = error = the worst deviation in tolerance units, tolerance 1 (first estimates, not yet '
-                     'run). Pins the 3D harmonic pencil (losses, coupled mass), the electrode charge, the 3D admittance '
+                     'measured = error = the worst deviation in tolerance units, tolerance 1. Pins the 3D harmonic '
+                     'pencil (losses, coupled mass), the electrode charge, the 3D admittance '
                      'units and the harmonic outputs.'),
         specs=lambda: {run: _bar_spec(run) for run in _BAR_RUNS}, check=_check_bar),
     SelfTestCase(

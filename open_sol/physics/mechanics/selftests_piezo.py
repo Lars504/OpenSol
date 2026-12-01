@@ -265,8 +265,7 @@ PIEZO_CASES = (
                     f'electric_potential = (e / eps) u_x within {_FIELD_TOLERANCE:g} of its peak. measured = error = '
                     'the worst deviation in tolerance units, tolerance 1: this pins the coupled pencil with its '
                     'massless potential rows, the short / open electrode rules and the mode potential; details give '
-                    'the measured k_eff^2 of mode 1 and the continuum values. Not yet run without the unstiffened '
-                    'run.',
+                    'the measured k_eff^2 of mode 1 and the continuum values.',
         specs=_modal_specs,
         check=_check_modal),
 )

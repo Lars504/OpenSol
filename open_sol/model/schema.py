@@ -1636,7 +1636,7 @@ MESH_PARAMS = (
           tip='Largest size ratio between neighbouring cells of a graded or automatic mesh, or between '
               'neighbouring triangles or tetrahedra.\n\n'
               '1.1 to 1.3 is typical. Smaller values grade more smoothly, with fewer reflections, but need more '
-              'cells. Empty: 1.15 for rectangular cells, 1.3 for triangles.',
+              'cells. Empty: 1.15 for rectangular cells, 1.3 for triangles and tetrahedra.',
           help='Largest size ratio of neighbouring cells, or the element growth rate on triangles / tetrahedra; '
                'typically 1.1-1.3 (smaller: less numerical reflection, more cells). null = 1.15 (tensor), 1.3 '
                '(triangles).'),

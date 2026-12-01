@@ -29,7 +29,7 @@ _BAR_CELL = 0.125 * UM
 _BAR_MATERIAL = (100e9, 0.0, 2000.0)   # E [Pa], nu, rho [kg/m^3]
 _BAR_MODES = 6
 _TARGET_FRACTION = 0.25                # target_frequency / f_L
-_FREQUENCY_TOLERANCE = 2e-4            # relative frequency of the longitudinal mode (first estimate)
+_FREQUENCY_TOLERANCE = 2e-4            # relative frequency of the longitudinal mode
 _OVERLAP_TOLERANCE = 1e-3              # 1 - mass-weighted overlap of the identified mode with cos(pi x / L)
 _RIGID_FLOOR = 1e-2                    # every kept mode above this x f_L (no rigid-body mode left in the table)
 _CLUSTER_WIDTH = 1e-2                  # relative frequency band of the modes whose span the overlap measures
@@ -164,7 +164,6 @@ FREE_MODES_3D_CASES = (
                      f'elastic ones, cos(pi x / L) lies in the span of the kept modes within {_CLUSTER_WIDTH:g} of the '
                      f'best-overlapping one (mass-weighted overlap within {_OVERLAP_TOLERANCE:g} of 1) and that mode '
                      f'within {_FREQUENCY_TOLERANCE:g} of the exact f_L = sqrt(E / rho) / (2 L) (exact for nu = 0). '
-                     'measured = error = the worst deviation in tolerance units, tolerance 1 (first estimates; the merged '
-                     'case not yet run).'),
+                     'measured = error = the worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {'free': _free_bar_spec()}, check=_check_free_bar),
 )

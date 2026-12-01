@@ -17,7 +17,7 @@ _FILM_TYPE = 'squeeze_film_damping'
 # on the four side faces: u = (0, 0, sin(pi z / (2 Lz))) is an exact continuum mode (lateral strains 0, no shear), f1 =
 # c_L / (4 Lz), c_L = sqrt((lambda + 2 mu) / rho) (~968 MHz; the lowest: modes varying across the 1 um width start near
 # c_T / (2 Lx) ~ 2.2 GHz). Its top face z_hi moves as a rigid piston of peak 1 m (w = -1), m_eff = rho Lx Ly Lz / 2.
-# The discrete mode is near-uniform on the top face (P2, k h ~ 0.1); the deviations below are first estimates.
+# The discrete mode is near-uniform on the top face (P2, k h ~ 0.1).
 _COLUMN_SIZE = (1.0 * UM, 0.5 * UM, 2.0 * UM)
 _CELL = 0.125 * UM
 _MATERIAL = (100e9, 0.25, 2000.0)      # E [Pa], nu, rho [kg/m^3]
@@ -166,6 +166,6 @@ SQUEEZE_FILM_MODEL_CASES = (
                      f'b / (pi^5 a)) sum tanh(n pi a / 2 b) / n^5) within {_PLATE_TOLERANCE:g}; gamma_gas = c / m_eff, '
                      'q_gas = omega m_eff / c and the Resonance table columns gas_damping / gas_stiffness / gamma_gas / '
                      f'q_gas = the totals of the three films within {_IDENTITY_TOLERANCE:g}. measured = error = the '
-                     'worst deviation in tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {'column': _column_spec()}, check=_check_column),
 )

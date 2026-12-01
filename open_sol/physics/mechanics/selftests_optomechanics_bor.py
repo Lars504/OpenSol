@@ -33,7 +33,7 @@ _SPHERE_ORDER = 52
 _SPHERE_WAVELENGTH = 1558.7502e-9      # TE l = m = 52, radial order 1 (exact Mie pole)
 _SPHERE_G_OM = -2.0 * math.pi * 19.233e18   # rad/s/m: -omega / R at the pole (19.233 GHz/nm)
 _SPHERE_G_TOLERANCE = 5e-3             # relative
-_SPHERE_WAVELENGTH_TOLERANCE = 0.1e-9  # m (the reference's 0.02 nm needs a finer mesh; first estimate)
+_SPHERE_WAVELENGTH_TOLERANCE = 0.1e-9  # m (the reference's 0.02 nm needs a finer mesh)
 _PML_SETTINGS = {'pml_cells': 8, 'pml_kappa_max': 1.0}
 
 # ---- B-E8: silica disk (R = 4 um, t = 1 um) centred on the window centre line z = 3 um, mesh mirrored there
@@ -187,7 +187,7 @@ OPTOMECHANICS_BOR_CASES = (
             'on the sphere surface. Expected: the moving-boundary rate prescribed_g_om = d omega / dR = -omega / R (one '
             f'length scale) = -2 pi x 19.233 GHz/nm, both within {_SPHERE_G_TOLERANCE:g} relative (tests the E_par / '
             'D_n splitting on the curved interface and the 2 pi r weights), the resonance wavelength within '
-            f'{_SPHERE_WAVELENGTH_TOLERANCE * 1e9:g} nm (first estimate; the plan asks 0.02 nm). Written, not run.'),
+            f'{_SPHERE_WAVELENGTH_TOLERANCE * 1e9:g} nm (the plan asks 0.02 nm).'),
         specs=_sphere_specs, check=_check_sphere, heavy=True, max_wall_time=1800.0),
     SelfTestCase(
         name='om_bor_disk_symmetry_zeros',
@@ -201,6 +201,6 @@ OPTOMECHANICS_BOR_CASES = (
             'flap: the lowest (umbrella) mode, odd in z, whose moving boundary cancels between the faces against the '
             f'z-even |E|^2; crown: the lowest mode of azimuthal_order {_DISK_CROWN_ORDER}, whose cos(2 phi) averages '
             f'out against the travelling resonance. Expected |g_om| / reference <= {_SYMMETRY_TOLERANCE:g} for flap '
-            'and crown, and a finite non-zero reference. Written, not run.'),
+            'and crown, and a finite non-zero reference.'),
         specs=_disk_specs, check=_check_disk, heavy=True, max_wall_time=1800.0),
 )
