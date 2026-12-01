@@ -239,12 +239,14 @@ def _check_lamb(results_by_name):
 # normal): period L = 1 um at k = pi / (2 L), substrate 8 um deep with a Fixed bottom (D_n = 0 there), Q1 cells of L /
 # 16, piezoelectric, no electrode (k != 0 excludes a constant potential). Runs free (3 um of void dielectric eps0 above
 # the surface: the open surface) and metallised (an electrode at 0 V on the surface y_hi). Reference: the literature
-# YZ LN SAW speeds v_free = 3488 m/s, v_metal = 3404 m/s (the crystal data are transcribed: a sanity check, tolerance
-# 2e-2; measured +0.5 % / +0.3 %); details also K^2 = 2 (v_free - v_metal) / v_free (literature ~4.8 %). Run grating:
+# YZ LN SAW speeds v_free = 3488 m/s, v_metal = 3404 m/s (the crystal set is Warner 1967 with the measured density, not
+# the set behind those speeds: a sanity check, tolerance 2e-2; measured +0.5 % / +0.3 % with the former density 4700
+# kg/m^3, the density 4642.8 adds ~0.6 % to every speed); details also K^2 = 2 (v_free - v_metal) / v_free (literature
+# ~4.8 %). Run grating:
 # one IDT-like period p = L of a shorted strip (electrode_domain at 0 V on the top cell row, metallisation 0.5, no mass),
 # 6 um deep, at the zone edge k = pi / p (real phase -1): the two lowest modes are the stopband edges v = 2 p f; no
 # closed form here, so the check is a band: both edges within [0.98 v_metal, 1.02 v_free] of the references and a
-# relative gap in (0.1 %, 5 %) (measured 3404.5 / 3441.8 m/s, gap 1.1 %).
+# relative gap in (0.1 %, 5 %) (measured 3404.5 / 3441.8 m/s, gap 1.1 %, with the former density 4700 kg/m^3).
 _SAW_DEPTH = 8.0 * UM
 _SAW_VACUUM = 3.0 * UM
 _SAW_STEP = _SLAB_PERIOD / 16.0

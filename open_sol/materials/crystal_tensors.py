@@ -74,50 +74,52 @@ class CrystalData:
 # products c14 e22 (3m) are convention independent, e15, e31, e33 are not affected.
 CRYSTALS = {
     'lithium_niobate': CrystalData(
-        '3m', 4700.0,
+        '3m', 4642.8,
         {'c11': 2.03e11, 'c12': 0.53e11, 'c13': 0.75e11, 'c14': 0.09e11, 'c33': 2.45e11, 'c44': 0.60e11},
         {'e15': 3.7, 'e22': 2.5, 'e31': 0.2, 'e33': 1.3}, (44.0, 29.0),
-        'Warner, Onoe and Coquin 1967 (c, e and eps^S as tabulated by Bouchy et al. 2022, Materials 15, 4716, Table '
-        '4; Kushibiki et al. 1999 is a newer set: c33 234.18 GPa, e33 1.894 C/m^2, eps33^S 26.7, rho 4642.8 kg/m^3), '
-        'IEEE 1949 axes: mirror normal to X, c14 > 0 with e22 > 0',
+        'c, e and eps^S: Warner, Onoe and Coquin 1967 (as tabulated by Bouchy et al. 2022, Materials 15, 4716, Table '
+        '4); rho: the measured 4642.8 kg/m^3 of Kushibiki et al. 1999 (suppliers 4640-4650; the 4700 often quoted is a '
+        'rounded value). Kushibiki 1999 is also a newer full set: c33 234.18 GPa, e33 1.894 C/m^2, eps33^S 26.7. IEEE '
+        '1949 axes: mirror normal to X, c14 > 0 with e22 > 0',
         photoelastic={'p11': -0.026, 'p12': 0.090, 'p13': 0.133, 'p14': -0.075, 'p31': 0.179, 'p33': 0.071,
                       'p41': -0.151, 'p44': 0.146},
         pockels={'r13': 8.6e-12, 'r22': 3.4e-12, 'r33': 30.8e-12, 'r51': 28.0e-12},
         optical_reference='p at 633 nm: Weis and Gaylord 1985 (Appl. Phys. A 37, 191), as tabulated by Zhu et al. '
-                          '2021 (Adv. Opt. Photon. 13, 242, Table 1). Clamped (strain-free) r^S at 633 nm: the values '
-                          'commonly quoted from Weis and Gaylord 1985, not checked against a primary table (Jazbinsek '
-                          'and Zgonik 2002, Appl. Phys. B 74, 407); the unclamped r^T are 9.6, 6.8, 30.9, 32.6 pm/V '
-                          '(r13, r22, r33, r51; Zhu et al. 2021). The signs of p14, p41 and r22 flip with the +Y '
-                          'choice like c14 / e22 and must share the axis setting of the elastic data'),
+                          '2021 (Adv. Opt. Photon. 13, 242, Table 1). Clamped (strain-free, high-frequency) r^S: '
+                          'the set quoted by waveguide reviews and crystal suppliers from Weis and Gaylord 1985 / '
+                          'Turner 1966, not checked against those primary tables; the unclamped r^T are 9.6, 6.8, '
+                          '30.9, 32.6 pm/V (r13, r22, r33, r51; Zhu et al. 2021). The signs of p14, p41 and r22 flip '
+                          'with the +Y choice like c14 / e22 and must share the axis setting of the elastic data'),
     'zinc_oxide': CrystalData(
         '6mm', 5680.0,
         {'c11': 2.097e11, 'c12': 1.211e11, 'c13': 1.051e11, 'c33': 2.109e11, 'c44': 0.4247e11},
         {'e15': -0.48, 'e31': -0.573, 'e33': 1.321}, (8.55, 10.2),
         'c: Bateman 1962 (ultrasonic); e: Smith and Stubblefield 1969 (both as tabulated by Morkoc and Ozgur, Zinc '
         'Oxide (2009) and Tanaka et al. 2008; e15 and e31 differ by 20-30 % between measurements); eps^S and rho 5680 '
-        'kg/m^3 from Auld, Acoustic Fields and Waves in Solids (1973), not rechecked (X-ray density 5606 kg/m^3); '
-        'wurtzite, +Z the Zn face',
+        'kg/m^3 as Auld, Acoustic Fields and Waves in Solids (1973), quoted by papers citing it (density tables give '
+        '5675 kg/m^3); wurtzite, +Z the Zn face',
         photoelastic={'p11': 0.222, 'p12': 0.099, 'p13': -0.111, 'p31': 0.088, 'p33': -0.235, 'p44': -0.0585},
         pockels={'r13': -1.4e-12, 'r33': 2.6e-12},
         optical_reference='p at 633 nm: p11 and p12 as Zhu et al. 2021 (Adv. Opt. Photon. 13, 242, Table 1); p13, '
-                          'p31, p33, p44 and r13 not confirmed by a source (check Landolt-Bornstein III/30 or '
-                          'Narasimhamurty 1981), signs least certain; r33 2.6 pm/V matches the single-crystal value of '
+                          'p31, p33, p44 and r13 not confirmed by a bulk source (film measurements differ from bulk; '
+                          'check Landolt-Bornstein III/30 or Narasimhamurty 1981), signs least certain; r33 2.6 pm/V '
+                          'matches the single-crystal value of '
                           'Zhu et al. 2021 (clamped or not not recorded); r51 not in the data set, 0'),
     'aluminum_nitride': CrystalData(
         '6mm', 3260.0,
         {'c11': 3.45e11, 'c12': 1.25e11, 'c13': 1.20e11, 'c33': 3.95e11, 'c44': 1.18e11},
         {'e15': -0.48, 'e31': -0.58, 'e33': 1.55}, (8.0, 9.5),
-        'Tsubouchi and Mikoshiba 1985 (sputtered c-axis films), wurtzite, +Z the Al face',
+        'Tsubouchi and Mikoshiba 1985 (sputtered c-axis films; not rechecked), wurtzite, +Z the Al face',
         optical_reference='no photoelastic or Pockels data entered'),
     'quartz': CrystalData(
         '32', 2648.0,
         {'c11': 0.8674e11, 'c12': 0.0699e11, 'c13': 0.1191e11, 'c14': -0.1791e11, 'c33': 1.0720e11,
          'c44': 0.5794e11},
-        {'e11': 0.171, 'e14': -0.0406}, (4.43, 4.63),
-        'Bechmann 1958 (Phys. Rev. 110, 1060; as tabulated in arXiv 2212.00284, Table II), IEEE 1949 axes (X the '
-        '2-fold axis), meant as right-handed alpha quartz; the handedness of these signs is not settled: right quartz '
-        'is also quoted with e11 = -0.171, e14 = +0.0406 C/m^2 (J. Appl. Phys. 39, 2316), so check the signs of c14, '
-        'e11, e14, p14, p41 before a model depends on them',
+        {'e11': -0.171, 'e14': 0.0406}, (4.43, 4.63),
+        'Bechmann 1958 (Phys. Rev. 110, 1060; as tabulated in arXiv 2212.00284, Table II), IRE 1949 axes (X the '
+        '2-fold axis), right-handed alpha quartz: c14 < 0, e11 < 0, e14 > 0 (as quoted in J. Appl. Phys. 39, 2316). '
+        'Left-handed quartz (1949) flips e11 and e14; c and p are the same for both hands. The IEEE 1978 axes flip '
+        'c14, e11, p14 and p41 against these (sign table: COMSOL Structural Mechanics guide)',
         photoelastic={'p11': 0.16, 'p12': 0.27, 'p13': 0.27, 'p14': -0.030, 'p31': 0.29, 'p33': 0.10, 'p41': -0.047,
                       'p44': -0.079},
         optical_reference='p at 589-633 nm as Zhu et al. 2021 (Adv. Opt. Photon. 13, 242, Table 1) (p14 / p41 signs '
@@ -131,7 +133,8 @@ CRYSTALS = {
         optical_reference='p at 1.15 um: Dixon 1967 (J. Appl. Phys. 38, 5149), as tabulated in arXiv 2611.24530 (p '
                           'depends strongly on wavelength near the 870 nm band edge); r41 1.43 pm/V as Zhu et al. '
                           '2021; the r41 sign relative to e14 depends on the axis convention (+1.43 and -1.5 pm/V '
-                          'are both quoted) and is not checked'),
+                          'are both quoted; measured magnitudes 1.3 unclamped, 1.9 clamped) and is not settled '
+                          '(Adachi 1985, J. Appl. Phys.)'),
 }
 _STIFFNESS_NAMES = {'3m': ('c11', 'c12', 'c13', 'c14', 'c33', 'c44'), '32': ('c11', 'c12', 'c13', 'c14', 'c33', 'c44'),
                     '6mm': ('c11', 'c12', 'c13', 'c33', 'c44'), '-43m': ('c11', 'c12', 'c44')}
