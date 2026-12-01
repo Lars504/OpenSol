@@ -213,8 +213,7 @@ ESTIMATION_SELFTEST_CASES = (
         name='estimation_heat_nelder_mead',
         label='Parameter estimation: conductivity of a 1D heat slab (Nelder-Mead)',
         description='The estimation_heat_conductivity fit with the bounded Nelder-Mead simplex (tolerance 1e-6, at '
-                    'most 60 runs). measured = |k_fit / 2.3 - 1|; tolerance 1e-3. Run count and wall time not yet '
-                    'confirmed by a run.',
+                    'most 60 runs). measured = |k_fit / 2.3 - 1|; tolerance 1e-3.',
         specs=lambda: {'fit': _slab_spec(_conductivity_estimation('nelder_mead', 60, 1e-6))},
         check=_fit_check({'k_fit': _K_TRUE}, _SIMPLEX_TOLERANCE)),
 )

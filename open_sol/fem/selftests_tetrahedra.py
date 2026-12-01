@@ -257,8 +257,7 @@ TETRAHEDRA_SELFTEST_CASES = (
                     'mass assembled until its slot map is kept equals COO -> CSR (pattern and values, 1e-12); '
                     'interface faces of the elements left of an inner grid plane '
                     'sum to the half-box surface, window faces of a mesh with an x_lo shell to the window face areas '
-                    '(1e-12). Tolerances are first estimates, not yet run. error = number of failed sub-checks, '
-                    'tolerance 0.',
+                    '(1e-12). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_lagrange,
         max_wall_time=120.0),

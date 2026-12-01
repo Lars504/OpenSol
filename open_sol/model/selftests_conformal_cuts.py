@@ -26,7 +26,7 @@ _DISC_OUTLINE_TOLERANCE = 1e-4           # 2 pi R from the refined chords (estim
 _FLUX = 1e8                              # W/m^2 into the conductor at r = a: rise q a ln(b / a) / k ~ 7.5 K at k = 1
 _TRANSFER = 1.0 / _INNER_RADIUS          # W/(m^2 K): Biot number h a / k = 1, so the h delta / k_n term matters
 _T_FLUID = 400.0                         # K
-_OUTLINE_HEAT_TOLERANCE = 1e-2           # far band: the total flux (exact) sets the profile; estimated, not measured
+_OUTLINE_HEAT_TOLERANCE = 1e-2           # far band: the total flux (exact) sets the profile
 _WALL_RING_CELLS = 2.0                   # the two cell rings next to the wall: first order (cut-cell unknowns at centres)
 _FAR_CELLS = 5.0                         # beyond: the dipole tails of flux entering a cell off the wall (~2.6 % of the
 #                                          rise at 2 cells, measured) have decayed
@@ -46,7 +46,7 @@ _PIPE_MODES = 3                          # TE11 pair, TM01 (the TE21 pair, n_eff
 # 4.4e-2 TE11 / 2.4e-2 TM01; the k(T) switch ends at the insulated ring's 5.7e-2
 _PIPE_GUESS = 0.95                       # n_eff shift above TE11 (sqrt(1 - (1.8412 / 3.5)^2) = 0.851)
 _PIPE_N_EFF_COLUMN = 1                   # mode_table rows: mode_number, n_eff, ...
-_PIPE_TOLERANCE = {'TE11': 5e-3, 'TM01': 3e-3}   # k_c R vs the Bessel zero; estimated, not measured
+_PIPE_TOLERANCE = {'TE11': 5e-3, 'TM01': 3e-3}   # k_c R vs the Bessel zero
 
 
 # ---- outline geometry ----
@@ -294,7 +294,7 @@ CONFORMAL_CUT_SELFTEST_CASES = (
                     'centres, orphaned outline pieces feeding their open neighbour; measured 0.11 vs 0.04-0.06 '
                     f'staircased), the near band to {_FAR_CELLS:g} cells reported (the dipole tails of flux entering '
                     f'a cell off the wall: measured 0.026), the far band within {_OUTLINE_HEAT_TOLERANCE:g} '
-                    '(estimated, not measured: the exact total flux sets it; its fitted flux ratio in the details; '
+                    '(the exact total flux sets it; its fitted flux ratio in the details; '
                     'staircase 1.8e-2 / 2.6e-2). error = number of failed sub-checks, tolerance 0.',
         specs=_outline_specs,
         check=_check_outline_heat),
@@ -310,8 +310,7 @@ CONFORMAL_CUT_SELFTEST_CASES = (
                     'cold skin (walls located at its outer circle), the hot skin then stops conducting and the walls '
                     'are re-located to the ring circle. Both: the cells a < r < b against T = T_a + Q (a^2 - r^2) / '
                     f'(4 k) + Q b^2 ln(r / a) / (2 k), relative to the rise, within {_INSULATED_TOLERANCE:g} (measured '
-                    '4.2e-3 for both; staircase 5.7e-2). error = number of failed sub-checks, tolerance 0. Not yet '
-                    'confirmed by a run as one case.',
+                    '4.2e-3 for both; staircase 5.7e-2). error = number of failed sub-checks, tolerance 0.',
         specs=_switch_specs,
         check=_check_switch),
     SelfTestCase(
@@ -321,8 +320,7 @@ CONFORMAL_CUT_SELFTEST_CASES = (
                     '(0.31, 0.17) cells off a cell centre) cut out of a pec_domain block, k0 R = 3.5, '
                     f'{_PIPE_MODES} modes, conformal_boundaries on (Dey-Mittra dual-cell cuts): k_c R = k0 R sqrt(1 - '
                     f'n_eff^2) of TE11 / TM01 within {_PIPE_TOLERANCE["TE11"]:g} / {_PIPE_TOLERANCE["TM01"]:g} of '
-                    '1.8412 / 2.4048 (estimated, not measured; staircase 4.4e-2 / 2.4e-2). error = number of failed '
-                    'sub-checks, tolerance 0. 3 modes not yet confirmed by a run.',
+                    '1.8412 / 2.4048 (staircase 4.4e-2 / 2.4e-2). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {'on': _pipe_spec()},
         check=_check_pipe),
 )

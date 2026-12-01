@@ -9,7 +9,7 @@ from ..model.selftest_helpers import SubChecks, max_relative_error
 from .selftests_elasticity3d import _voigt_strain, graded_box_mesh
 
 _LENGTH = 1e-6         # mesh scale [m]
-_RTOL = 1e-10          # exact identities in float64 (first estimates)
+_RTOL = 1e-10          # exact identities in float64
 _FD_RTOL = 1e-6        # central difference of the internal force against the tangent
 _STRING_RTOL = 1e-3    # P2 string frequencies, 16 cells (dispersion error ~1e-4 at n = 3)
 _DENSITY = 2300.0      # kg/m^3
@@ -400,7 +400,7 @@ PRESTRESS_SELFTEST_CASES = (
                     'a displacement = from its constant stress; uniform complex stretch s: K_sigma(s) = s K_sigma; '
                     'Green-Lagrange strain and internal force of a finite rotation 0; internal force at rest = - '
                     'initial-stress force; tangent at rest = K + K_sigma(s0); central difference of the internal '
-                    'force = tangent (1e-6) and tangent symmetry. Others 1e-10 (first estimates, not yet run). '
+                    'force = tangent (1e-6) and tangent symmetry. Others 1e-10. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_identities,
@@ -413,8 +413,8 @@ PRESTRESS_SELFTEST_CASES = (
                     'and an axisymmetric tube (u_r = v(z)), the transverse field tied to a function of the axial '
                     'coordinate (so the pencil is the 1D P2 string exactly; the other stress rows must not enter). '
                     '(K_sigma, M) gives sqrt(sigma / rho); (K + K_sigma, M) with an isotropic K gives sqrt((sigma + '
-                    'mu) / rho) (the shear strain v\'). 1e-3 relative (P2 dispersion ~1e-4; first estimate, not yet '
-                    'run). error = number of failed sub-checks, tolerance 0.',
+                    'mu) / rho) (the shear strain v\'). 1e-3 relative (P2 dispersion ~1e-4). error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_strings,
         max_wall_time=60.0),

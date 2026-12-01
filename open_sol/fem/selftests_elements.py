@@ -296,8 +296,7 @@ ELEMENT_SELFTEST_CASES = (
                     'Dirichlet Laplacian, both isoparametric at a / h = 10 (h 0.06 um; relative 1e-6, expected errors '
                     '~7e-8 / ~3e-7 from the h^4 scaling of the a / h = 16 run, a straight boundary ~1e-3); Nedelec '
                     'degree 1 (straight elements) TE11 converges with order >= 1.75 (h 0.12 / 0.06 um). error = '
-                    'number of failed sub-checks, tolerance 0. a / h 16 -> 10 on 2026-10-20 (margin 20x -> ~3x), '
-                    'not yet run at that size.',
+                    'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_pipe,
         max_wall_time=600.0),
@@ -309,8 +308,7 @@ ELEMENT_SELFTEST_CASES = (
                     'the window integral (1e-12) and leave the ring / padding at 0; interpolation of a linear field '
                     'is exact both ways and triangles -> triangles (1e-10); triangles -> triangles conservative '
                     '(h 0.12 um source onto the non-nested h 0.2 um disc mesh) keeps the total to quadrature accuracy '
-                    '(1e-3); float32 arrays stay float32. error = number of failed sub-checks, tolerance 0. Target '
-                    'h 0.09 -> 0.2 um on 2026-10-20, not yet run with that target.',
+                    '(1e-3); float32 arrays stay float32. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_transfers,
         max_wall_time=300.0),

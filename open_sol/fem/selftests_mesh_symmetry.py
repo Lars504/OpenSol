@@ -1,6 +1,6 @@
 """Self-tests of mirror-symmetric triangle meshes (CPU, specs() empty, check({}) meshes directly):
 node / element / ring / curved-edge invariance under the mirror, tags, the MeshSpec path, the material symmetry check
-and the em_fdfd_ez parity selection rule on a mirrored mesh. Written, not run: tolerances are first estimates."""
+and the em_fdfd_ez parity selection rule on a mirrored mesh."""
 import math
 
 import numpy as np
@@ -235,8 +235,7 @@ MESH_SYMMETRY_SELFTEST_CASES = (
             'line tag length, point tags at exact coordinates. mirror_x + mirror_y (the geometry is not y-symmetric: '
             'the quarter mesh conforms to the images too): invariant under both mirrors. MeshSpec path: '
             'triangle_sizing gives mirror_axes (x, y); mirror_mismatch is None for symmetric materials and names '
-            'left_disc when only it and the centre disc carry the material. error = failed sub-checks, tolerance 0. '
-            'Written, not run.'),
+            'left_disc when only it and the centre disc carry the material. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_mirror_mesh,
         max_wall_time=300.0),
@@ -248,8 +247,8 @@ MESH_SYMMETRY_SELFTEST_CASES = (
             'the three discs, vacuum elsewhere, a cpml ring (kappa_max 1) on every face, quadratic, lambda 1 um, h '
             '50 nm, mirror_x mesh, one SuperLU factor. A point current on the mirror line (even drive) and a +I / -I '
             'pair at mirror images (odd drive): the opposite-parity part of E_z over 20 sample pairs (x, 2 um - x) / '
-            f'the largest |E_z| <= {_PARITY_TOLERANCE:g} (rounding only; first estimate). The same ratios on the '
-            'unmirrored mesh are recorded in details (the mesh asymmetry, ~1e-3 expected). Written, not run.'),
+            f'the largest |E_z| <= {_PARITY_TOLERANCE:g} (rounding only). The same ratios on the '
+            'unmirrored mesh are recorded in details (the mesh asymmetry, ~1e-3 expected).'),
         specs=lambda: {},
         check=_check_parity,
         max_wall_time=300.0),

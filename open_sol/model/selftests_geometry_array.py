@@ -1,6 +1,6 @@
 """Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters
 against the union of the copies, validation messages, 3D copies, and a 3 x 2 array of circles meshed like the same six
-circles written out (same mesh digest). Written, not run: tolerances are first estimates."""
+circles written out (same mesh digest)."""
 import math
 
 import numpy as np
@@ -293,7 +293,7 @@ GEOMETRY_ARRAY_SELFTEST_CASES = (
             'pitch 0, no base, a point base, nz in 2D, a base used twice refused, overlapping copies warned. 3D: a '
             '3 x 3 x 2 post array (z extent, point tests bucketed along z equal the copies, rasterize_box vs '
             f'contains_points_3d share <= {_SECTION_MISMATCH:g}) and an open-ended bar array; one gmsh solid per '
-            'copy. error = failed sub-checks, tolerance 0. Written, not run.'),
+            'copy. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_geometry,
         max_wall_time=300.0),
@@ -304,7 +304,7 @@ GEOMETRY_ARRAY_SELFTEST_CASES = (
             'CPU: triangulate (h 0.08 um, built-in mesher, no ring) of a 3 x 2 array of circles and of the same six '
             'circles written out: the same mesh digest (the meshers see every copy outline in the same order), the '
             'array is one region whose element area equals the six circle regions, as many outline edges, six '
-            'curves, element masks equal. error = failed sub-checks, tolerance 0. Written, not run.'),
+            'curves, element masks equal. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_triangle_mesh,
         max_wall_time=300.0),

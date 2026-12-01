@@ -243,6 +243,7 @@ FEM_3D_SELFTEST_CASES = (
                      'linear V; '
                      f"{BAR_TOLERANCES['current']:g}), the current_left scalar output read by a derived value, and the "
                      f'derived integral of q_joule against V I_left (element dissipation densities, float32; '
-                     f"{BAR_TOLERANCES['joule']:g}). error = the largest relative error over its tolerance; tolerance 1."),
+                     f"{BAR_TOLERANCES['joule']:g}). error = the largest relative error over its tolerance; "
+                     'tolerance 1.'),
         specs=lambda: {run: resistor_spec(*settings) for run, settings in BAR_RUNS.items()}, check=_check_resistor),
 )

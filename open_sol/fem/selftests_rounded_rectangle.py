@@ -1,6 +1,6 @@
 """Self-tests of the rounded_rectangle geometry kind and fem.mesh.Curve arc pieces (CPU, specs()
 empty, check({}) directly): rasters, outlines, sections and 3D rules against closed forms, the arc PSLG, triangle meshes
-following the corner arcs (P2 area) and the tetrahedra solids. Written, not run: tolerances are first estimates."""
+following the corner arcs (P2 area) and the tetrahedra solids."""
 import math
 
 import numpy as np
@@ -379,7 +379,7 @@ ROUNDED_RECTANGLE_SELFTEST_CASES = (
             'collapsed, larger outward) and the per-point offset test equals the offset shape; flat-side snap faces '
             '(none along a stadium\'s round ends). 3D: rasterize_box vs contains_points_3d of a 15 deg taper whose '
             f'corners end sharp and of an x extrusion (mismatch share <= {_SECTION_MISMATCH:g}), surface faces of '
-            'tapers, a collapsing taper refused. error = failed sub-checks, tolerance 0. Written, not run.'),
+            'tapers, a collapsing taper refused. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_geometry,
         max_wall_time=120.0),
@@ -394,7 +394,7 @@ ROUNDED_RECTANGLE_SELFTEST_CASES = (
             'rounded into a circle: outline midside nodes on the exact boundary (1e-12 x side), curved edges on 4 / '
             f'2 / 1 merged curves, P1 area below the exact one and P2 area within {_P2_AREA_RTOL:g}; a mirror_x mesh '
             'of a centred rounded rectangle: the same checks and equal curved edges per side. error = failed '
-            'sub-checks, tolerance 0. Written, not run.'),
+            'sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_triangle_mesh,
         max_wall_time=300.0),
@@ -407,7 +407,7 @@ ROUNDED_RECTANGLE_SELFTEST_CASES = (
             'taper one prism loft; the union of Solid.contains equals contains_points_3d at 20000 random points each '
             f'(the taper within {_TAPER_MISMATCH:g} of the points: sampled arcs); with gmsh the member elements of '
             f'a meshed prism hold its exact volume within {_GMSH_VOLUME_RTOL:g} (skipped without gmsh). error = '
-            'failed sub-checks, tolerance 0. Written, not run.'),
+            'failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_tetrahedra,
         max_wall_time=300.0),

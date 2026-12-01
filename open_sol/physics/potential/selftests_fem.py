@@ -274,6 +274,7 @@ FEM_SELFTEST_CASES = (
                      '+ int rho_ion = 0 and, on the field rasters, c_ion_1 + c_ion_2 = 2 c and e 1000 N_A (c_ion_1 - '
                      'c_ion_2) = rho_ion (exact up to float32 element storage, '
                      f"{SLIT_TOLERANCES['identity']:g}); the debye_length / ionic_strength scalars "
-                     f"({SLIT_TOLERANCES['scalar']:g}). error = largest relative error over its tolerance; tolerance 1."),
+                     f"({SLIT_TOLERANCES['scalar']:g}). error = largest relative error over its tolerance; "
+                     'tolerance 1.'),
         specs=_electrolyte_runs, check=_check_electrolyte_slit),
 )

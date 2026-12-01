@@ -488,7 +488,7 @@ TIME_SELFTEST_CASES = (
                     'element_meshes_kept: the same mesh object reused for a changed unused parameter, a new mesh for '
                     'a changed w, nested blocks keep it on, the previous state restored after; api.check time_estimate '
                     'build lists the mesher (when a stored profile exists). error = number of failed sub-checks, '
-                    'tolerance 0. Not yet confirmed by a run.',
+                    'tolerance 0.',
         specs=lambda: {},
         check=_check_build_estimate,
         max_wall_time=120.0),

@@ -409,7 +409,7 @@ SWEEP_SELFTEST_CASES = (
                     f'u_z of every value agree within {_WARM_DERIVED_TOLERANCE:g} relative (float32 outputs), the last '
                     'value (seeded by the displacement extrapolated from the first two) takes fewer Newton iterations '
                     'than its cold solve (summary solvers counters), no value fails. error = the largest relative '
-                    'difference / tolerance + the number of failed checks, tolerance 1 (first estimate, not yet run).',
+                    'difference / tolerance + the number of failed checks, tolerance 1.',
         specs=_string_sweep_specs, check=_check_string_warm_start),
     SelfTestCase(
         name='sweep_reuse_build_parity',
@@ -420,8 +420,7 @@ SWEEP_SELFTEST_CASES = (
                     'with reuse_build on and off: every derived value (mean / max u_z, mean u_x) agrees within '
                     f'{_REUSE_DERIVED_TOLERANCE:g} relative (Newton to 1e-10 from other starts, float32 outputs) and '
                     'changes from value to value, the sweep table counts 1 and 3 builds, no value fails. error = the '
-                    'largest relative difference / tolerance + the number of failed checks, tolerance 1 (first '
-                    'estimate, not yet run).',
+                    'largest relative difference / tolerance + the number of failed checks, tolerance 1.',
         specs=_reuse_sweep_specs, check=_check_reuse_parity),
     SelfTestCase(
         name='sweep_reuse_blockers',

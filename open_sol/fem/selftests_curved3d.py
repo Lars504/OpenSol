@@ -14,7 +14,7 @@ _BALL_CELLS = (4, 8)               # octant-split Kuhn cells per side of the cub
 _BALL_RADIUS = 1.0
 _STRAIGHT_ORDER = 1.8              # observed volume convergence orders (asymptotic 2 / >= 3; estimates)
 _CURVED_ORDER = 2.8
-_CURVED_GAIN = 20.0                # straight / curved volume error on the finer ball (estimate)
+_CURVED_GAIN = 20.0                # straight / curved volume error on the finer ball
 _SEED = 9
 
 
@@ -156,8 +156,8 @@ CURVED_3D_SELFTEST_CASES = (
         description='CPU: a graded Kuhn box with chord midpoints as P2 geometry: not curved, P2 Jacobians / inverses '
                     'equal the affine ones, curved_nedelec_blocks (degree 1 and 2, per-element eps and a complex '
                     'callable stretch) equal the affine nedelec_blocks_3d, owner traces equal the face-only traces of '
-                    'the box surface (1e-12), the Newton inverse map round-trips 50 random points (1e-10). Tolerances '
-                    'are estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'the box surface (1e-12), the Newton inverse map round-trips 50 random points (1e-10). error = '
+                    'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_equivalence,
         max_wall_time=60.0),

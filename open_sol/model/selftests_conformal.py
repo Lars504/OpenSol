@@ -55,7 +55,7 @@ _ANNULUS_TOLERANCE = 5e-3              # cut cells: second order (Shortley-Welle
 # ---- insulated ring: the same held disc, uniformly heated conductor up to the outer circle, k = 0 beyond ----
 _SOURCE_DENSITY = 1e15                 # W/m^3: rise Q b^2 ln(b / a) / (2 k) - Q (b^2 - a^2) / (4 k) ~ 10 K at k = 1
 _INSULATED_TOLERANCE = 5e-3            # apertures + merged volumes: measured 4.2e-3; staircase 5.7e-2 (no longer run)
-_MERGED_AREA_TOLERANCE = 2e-3          # CPU: free area kept by the merged volume fractions around the disc (estimated)
+_MERGED_AREA_TOLERANCE = 2e-3          # CPU: free area kept by the merged volume fractions around the disc
 
 
 # ---- cut geometry ----

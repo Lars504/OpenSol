@@ -19,7 +19,7 @@ _PER_SHIFT = 4
 _MAX_RESONANCES = 100
 _LOSS = 1e-3                 # lossy band: K (1 + j eta), complex symmetric (no inertia count)
 _TARGET_FACTORS = ((5, 1.01), (6, 0.99))   # targets: f_k x factor
-_FREQUENCY_TOLERANCE = 1e-8  # relative, every resonance against the closed form (first estimate)
+_FREQUENCY_TOLERANCE = 1e-8  # relative, every resonance against the closed form
 
 
 def _string_frequencies(tension):
@@ -119,7 +119,7 @@ RESONANCE_SEARCH_SELFTEST_CASES = (
                     'inertia count equals the pair count; the same band of the lossy pencil K (1 + j '
                     f'{_LOSS:g}) returns Re of the complex frequencies without a count; targets 1.01 f_5 and 0.99 f_6 '
                     f'return the union of the {_PER_SHIFT} nearest of each (shared modes once). error = number of '
-                    'failed sub-checks, tolerance 0 (first estimates, not yet run).',
+                    'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_search,
     ),

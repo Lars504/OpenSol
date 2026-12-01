@@ -24,7 +24,7 @@ _LAYER = 0.05 * _UM
 _PLATE = {'x0': 0.5 * _UM, 'y0': 0.5 * _UM, 'z0': 0.2 * _UM, 'x1': 2.5 * _UM, 'y1': 2.0 * _UM, 'z1': 0.4 * _UM}
 _DISC = {'cx': 3.2 * _UM, 'cy': 2.2 * _UM, 'r': 0.5 * _UM, 'z0': 0.0, 'z1': _SIZE[2]}   # the whole height
 _BALL = {'cx': 1.5 * _UM, 'cy': 2.5 * _UM, 'cz': 0.3 * _UM, 'r': 0.25 * _UM}
-_ESTIMATE_RTOL = 0.3            # estimated vs built elements (the 2D TRIANGLE_FILL; first estimate)
+_ESTIMATE_RTOL = 0.3            # estimated vs built elements (the 2D TRIANGLE_FILL)
 _DISC_RTOL = 0.03               # disc membership volume vs pi r^2 h (faceted outline at curvature_factor 0.3)
 _BALL_RTOL = 0.35               # sphere tagged per element (staircase of 0.25 um prisms)
 
@@ -231,7 +231,7 @@ SWEPT_PRISMS_SELFTEST_CASES = (
             f'surface, all on its sides ({_EXACT_RTOL:g}: conforming); a random order key still conforms; a '
             'prism repeating a key is refused; P2 diffusion (k = 1) reproduces u = x^2 + 2 y^2 - 3 z^2 + x y + y z '
             f'from its boundary values within {_EXACT_RTOL:g}; with periodic_order_key on x and y the Lagrange P2 '
-            'periodic partners exist on x, y and z. error = failed sub-checks, tolerance 0 (not yet run).'),
+            'periodic partners exist on x, y and z. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_split,
         max_wall_time=120.0),
@@ -246,7 +246,7 @@ SWEPT_PRISMS_SELFTEST_CASES = (
             f'surface (1e-9: conforming walls and layers); disc volume within {_DISC_RTOL:g} of pi r^2 h, the '
             f'sphere (tagged per element) within {_BALL_RTOL:g}; the element-mesh key changes with sweep_axis; '
             'size_points, x axes options, dx_x unlike dx, an x_lo face size and where edges are refused, z face '
-            'sizes and a z axis accepted. error = failed sub-checks, tolerance 0 (first estimates, not yet run).'),
+            'sizes and a z axis accepted. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_model,
         max_wall_time=180.0),
