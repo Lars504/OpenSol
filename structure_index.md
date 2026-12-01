@@ -13,23 +13,23 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/io/: lines 235-239
 - open_sol/materials/: lines 241-259
 - open_sol/mesh_study/: lines 261-271
-- open_sol/model/: lines 273-346
-- open_sol/physics/: lines 348-350
-- open_sol/physics/acoustics/: lines 352-370
-- open_sol/physics/em/: lines 372-491
-- open_sol/physics/em/solvers/: lines 493-517
-- open_sol/physics/em3d/: lines 519-571
-- open_sol/physics/eme/: lines 573-590
-- open_sol/physics/fluid/: lines 592-603
-- open_sol/physics/heat/: lines 605-630
-- open_sol/physics/magnetic/: lines 632-663
-- open_sol/physics/mechanics/: lines 665-760
-- open_sol/physics/membrane/: lines 762-780
-- open_sol/physics/nlfd/: lines 782-801
-- open_sol/physics/potential/: lines 803-820
-- open_sol/physics/semiconductor/: lines 822-835
-- open_sol/solvers/: lines 837-856
-- open_sol/viz/: lines 858-869
+- open_sol/model/: lines 273-347
+- open_sol/physics/: lines 349-351
+- open_sol/physics/acoustics/: lines 353-371
+- open_sol/physics/em/: lines 373-493
+- open_sol/physics/em/solvers/: lines 495-519
+- open_sol/physics/em3d/: lines 521-573
+- open_sol/physics/eme/: lines 575-592
+- open_sol/physics/fluid/: lines 594-605
+- open_sol/physics/heat/: lines 607-632
+- open_sol/physics/magnetic/: lines 634-665
+- open_sol/physics/mechanics/: lines 667-762
+- open_sol/physics/membrane/: lines 764-782
+- open_sol/physics/nlfd/: lines 784-803
+- open_sol/physics/potential/: lines 805-822
+- open_sol/physics/semiconductor/: lines 824-837
+- open_sol/solvers/: lines 839-858
+- open_sol/viz/: lines 860-871
 
 ## open_sol/
 
@@ -277,6 +277,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `boundary_locator.py`: Point-membership tests of the drawn geometry for solver_defaults.conformal_boundaries: host numpy callables handed to the honouring solvers by the builder (2D inside(x, y), 3D inside(x, y, z)), plus their CPU memory estimate.
 - `build_masks.py`: MeshMasks: the grid-kind part of a BuildContext (domain-object masks, coordinates of field expressions, boundary and point lookups), one class per kind: Cartesian / mapped 2D windows, 3D tensor boxes / sectors, triangles, tetrahedra.
 - `builder.py`: Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`).
+- `conservation.py`: Per-run conservation residuals for summary.json: EM power balance, S-parameter reciprocity and passivity, terminal currents summing to zero, heat balance and passive resonances with Q > 0, each against a warning and a failure threshold.
 - `definition_diffusion_design.py`: Feature types 'design_region' and 'adjoint_objective' of the DiffusionSystem physics (heat, electric_currents, electrostatics: core.fv_adjoint) for the optimization study, and their run-time count rule.
 - `definition_helpers.py`: Validate / apply helpers shared by the physics definition.py modules (point features, outer-face and held-object conflicts, parameter-evaluable predicates, the xy-tensor bound, the study duration, the wavelength-range check, the solver ...
 - `definition_resonance.py`: Shared 'resonance_monitor' feature row of the time-stepped physics with a point probe (em_fdtd_ez / _hz / _3d, elastic_waves): band / start Params, apply / result / validate callbacks over a physics' ResonanceProbe declaration, and the ...
@@ -408,6 +409,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `fdfd_line_block.py`: Line-block layout of the 2D FDFD Helmholtz operator (solvers/line_block in the 'linear' role of em_fdfd_ez / _hz): block axis rule, layout, the wavelength batch plan of every line-block physics (WavelengthBatchPlan) and CPU byte counts; ...
 - `fdfd_monitors.py`: Harmonic monitors of the FDFD physics: record(physics, system) after every solve keeps one value per omega (a repeated omega overwrites); the result functions list the recorded wavelengths in ascending order.
 - `fdfd_ports.py`: Slab-mode ports of the FDFD physics (A4b-3): the one-sided ModeSourcePhasor, the HarmonicModeMonitor and their results; port geometry, mode selection, warnings and the mode table are shared with the FDTD ports (mode_ports).
+- `fdfd_power_balance.py`: Power balance of the driven 2D FDFD solves (em_fdfd_ez / _hz, tensor grids): source power from the right-hand side = Poynting flux out of the window + absorbed and magnetic loss, by the discrete Yee Poynting theorem.
 - `fdfd_sources.py`: Phasor sources of the FDFD physics: add_to_rhs(rhs, physics, system) adds one feature's current at system.omega to the complex128 (nx, ny) right-hand side of the run backend; glyph attributes as the FDTD sources (the Visualizer draws them).
 - `fdtd_bor.py`: Body-of-revolution FDTD: leap-frog stepping of one azimuthal order m on the (r, z) half plane with the em_fdfd_bor finite-integration curl (body_of_revolution, real metric), CPML (cylindrical along r), Drude / Lorentz poles, current ...
 - `fdtd_bor_ports.py`: Mode ports of the body-of-revolution FDTD (em_fdtd_bor, symmetry 2.3): the bor_ports line modes launched through a one-sided TFSF interface in time and measured by DFT on two slices, with their results; host numpy / scipy.

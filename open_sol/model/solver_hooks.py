@@ -183,6 +183,14 @@ class ErrorIndicatorSolver(Protocol):
 
 
 @runtime_checkable
+class ConservationSolver(Protocol):
+    """Optional (every run, model.conservation): conservation_records() -> list of {check (a conservation.CHECKS
+    name), residual (relative, >= 0), terms {name: number}, label, note} or {check, skipped: reason} of the solver's
+    own balances (worst over its solves since the build); read once after the study, cheap (no solve)."""
+    def conservation_records(self): ...
+
+
+@runtime_checkable
 class ScatteringSolver(Protocol):
     """Optional (StudySpec.adaptation delta_s): scattering_results() -> the S matrices of the last study, one record per
     solved frequency with .frequency [Hz], .labels and .s (n, n) complex (em3d fem_driven_terms3d.ScatteringResult3D);

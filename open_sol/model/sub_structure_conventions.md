@@ -375,6 +375,16 @@ templates, describe. Current state, no changelog.
   value (material values are, by their Param): flag only unbounded params, or check the bounds in the setter (EME
   wavelength, AC frequency > 0, doping >= 0: a ValueError fails that value). `estimate_overheads` prices the one
   build, `estimate_time` still every value's run.
+- Conservation checks (`conservation.py`; summary.json 'conservation', api.run_pipeline `_conservation`): run after
+  every finished run on the live session (`solver_hooks.ConservationSolver`) and the host result dicts (each sweep
+  value). A balance residual is imbalance / gross throughput (sum of the per-cell / per-face / per-carrier
+  magnitudes, never of the net totals: a flow through the model nets to roundoff); CHECKS holds every threshold (a new
+  check is a CHECKS entry, an unknown name or a non-finite residual raises); fail_above turns completed / partial
+  runs 'failed', so a fail threshold stays far above solver precision and is None where a legitimate configuration
+  exceeds it (resonance_q_positive: PML artefacts; mode_fraction_passivity: monitors inside a resonator). A
+  configuration a check cannot judge returns {check, skipped: reason}, never a guessed residual. Result checks key on
+  result content (`s_matrix_*` extras, normalised xy `fraction_*` series, a `q_factor` column, the terminal current /
+  charge column), so a new result reusing those names is checked too. Solver balances cover the last build only.
 - Study catalogue: `study.register` registers time_dependent, stationary, frequency_domain and mode_analysis, then the
   `study_*.py` modules in registry order; which physics types run a study is `PhysicsType.supported_studies`
   (api_reference per type), what a study does its `StudyType.description` and the module docstrings. frequency_domain

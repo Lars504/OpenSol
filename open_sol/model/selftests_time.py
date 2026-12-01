@@ -305,7 +305,7 @@ def _time_check_checks(add, te):
     extra_steps = te.time_check_warnings(te.time_check(estimate, summary(3.2, 120, 60, 1.2)))
     add('time_check_exact_count', len(extra_steps) == 1 and 'ran 120' in extra_steps[0], extra_steps)
     slow = te.time_check_warnings(te.time_check(estimate, summary(14.0, 100, 60, 12.0)))
-    add('time_check_slow_group', len(slow) == 1 and 'slower' in slow[0] and 'CG iterations' in slow[0], slow)
+    add('time_check_slow_group', len(slow) == 1 and 'CG iterations took' in slow[0] and 'x)' in slow[0], slow)
     noise = te.time_check_warnings(te.time_check(estimate, summary(0.3, 100, 500, 0.01)))
     add('time_check_below_noise', not noise, noise)
 

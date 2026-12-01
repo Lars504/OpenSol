@@ -221,6 +221,13 @@ type's vocabulary and refusals are in its help texts and validation.
   keeps the FDTD amplitude meanings: phase 0 = FDTD DFT / S(omega)); u at cell centres on the A1 flat index, assembly /
   solve / `solution` complex128; FDTD sin carrier = phase -90, `phase` [deg] 0 = cos. A line current gives E_z =
   +(omega mu0 I / 4) H0^(2)(k r), H_z = +(omega eps0 K_m / 4) H0^(2)(k r) (em_fdfd_line_current_hankel).
+- Power balance (`fdfd_power_balance`, summary.json conservation em_power_balance): `_solve` takes P_src from the rhs
+  (overwriting it: its last use) and, with record_monitors, the rest after the monitors; the worst solve is kept
+  (`conservation_records`). Each term also returns its gross (sum |per-cell / per-face piece|), the residual scale:
+  TFSF without a scatterer nets every term to roundoff. It is the discrete Yee Poynting identity of the window cells (module header): a new
+  operator term (a loss, a face weight, a source written outside the rhs) must keep it exact or join the skip
+  reasons, else every run of it warns / fails. A source that also writes the physical E on faces (hz face currents)
+  needs `face_currents`, so the balance takes the equivalent-M E.
 - Reduced wavelength sweeps (`start_reduced_wavelengths`, solvers sub file "reduced_basis"): `_solve` routes the driven
   solution through `_driven_solution`, so every driven-solve path that should honour the sweep calls `_solve`; the NLFD
   iterates and `solve_moved_beam` do not (no sweep runs there). `plan_harmonic_frequencies` plans no line-block batch
