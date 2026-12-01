@@ -447,7 +447,8 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
                'generalized plane strain.',
           tip='On: large deflections and rotations are followed exactly, for example the stiffening of a string or a '
               'membrane under a large transverse load, or a released film that bends.\n\nThe static solve is repeated '
-              'a few times (Newton iterations) and costs several times a linear solve. Triangle and tetrahedron meshes only.'),
+              'a few times (Newton iterations) and costs several times a linear solve. Triangle and tetrahedron meshes '
+              'only.'),
     Param('load_steps', 'int', 1, label='Load steps', min=1, visible_if=_NONLINEAR_VISIBLE,
           help='Geometric nonlinearity: loads and prescribed displacements ramp in this many equal steps, each '
                'Newton-converged from the previous (raise it when a large load does not converge; initial stress and '
@@ -462,7 +463,7 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
           visible_if=_NONLINEAR_VISIBLE,
           help='Geometric nonlinearity: Newton iterations per load step; then a warning, and the next step continues '
                'from the damped state.',
-          tip='Most Newton iterations per load step.'),
+          tip='Most Newton iterations per load step; when they run out a warning is shown and the next step goes on.'),
     Param('tangent_update', 'choice', 'when_slow', label='Tangent update', choices=TANGENT_UPDATES,
           choice_labels=(('every_iteration', 'Every iteration (full Newton)'),
                          ('when_slow', 'Only when convergence slows (modified Newton)')),
@@ -473,8 +474,8 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
                'into the next load step when that ended fast; saves factorisations on large 3D meshes at the price of '
                'linear convergence near the end (remaining error at most ~1/3 of the nonlinear_tolerance correction). '
                'Counters tangent_factorizations / tangent_reuses.',
-          tip='How often the Newton stiffness matrix is rebuilt and factorised. Rebuilding only when convergence slows '
-              'saves time on large models; every iteration is the most robust choice.'),
+          tip='How often the stiffness matrix of the Newton iterations is rebuilt. Rebuilding only when convergence '
+              'slows saves time on large models; every iteration is the most robust choice.'),
 )
 
 

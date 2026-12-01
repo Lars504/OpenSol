@@ -59,7 +59,8 @@ _SETTINGS = (
     Param('max_iterations', 'int', 50, label='Newton iteration limit', min=1,
           help='Newton iterations per continuation step (and the equilibrium start); a step that does not converge '
                'is halved, down to 1/64, then the run fails.',
-          tip='Largest number of Newton steps per continuation step; a step that fails is retried smaller.'),
+          tip='Largest number of Newton iterations per voltage step; a step that does not converge is retried with '
+              'half the voltage change.'),
     Param('max_bias_step', 'float', 0.1, label='Largest bias step', unit='V', min=0.0, min_exclusive=True,
           help='Largest change of any contact or gate voltage per continuation step; about 4 V_T keeps Newton safe '
                'for forward-biased junctions.',
@@ -553,10 +554,12 @@ def _time_estimate(settings_values, mesh, context):
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     """GUI text of the discretisation on mesh_kind (no extra problems: validation covers the linear solver)."""
     if mesh_kind == TRIANGLE_MESH:
-        return ('Control volumes around the corners of the triangles, with exponentially fitted currents along every '
-                'triangle edge (linear elements; curved outlines become straight segments between nodes). Every '
-                'setting and feature works here; the linear solver must be the host direct solver or GPU cuDSS.', [])
-    return 'Finite volumes on rectangular cells, with exponentially fitted currents across every cell face.', []
+        return ('Charge and current balance in small cells around the triangle corners, with currents along every '
+                'triangle edge that stay accurate across steep density changes (linear elements; curved outlines '
+                'become straight segments between nodes). Every setting and feature works here; the linear solver '
+                'must be the direct solver on the CPU or cuDSS on the GPU.', [])
+    return ('Charge and current balance in each rectangular cell, with face currents that stay accurate across steep '
+            'density changes.', [])
 
 
 # ---- texts ----
@@ -645,11 +648,12 @@ def _features():
                                        'not the Fermi level: the flat-band voltage (= the textbook work-function '
                                        'difference) is phi_ms + V_bulk, V_bulk = V_T asinh(net doping / 2 n_i) '
                                        '(p-type silicon at N_A = 1e23 1/m^3: -0.42 V).',
-                                  tip='Difference between the gate metal and the semiconductor work functions; '
-                                      'zero for a mid-gap gate.')),
+                                  tip='Work function of the gate minus that of the undoped semiconductor; zero for '
+                                      'a gate whose Fermi level lies mid-gap, about -0.56 V for n-type polysilicon '
+                                      'on silicon.')),
                     result_kind='table',
                     summary='Turns the selected insulating domains into a gate electrode at a fixed voltage and reports '
-                            'its charge, as in a capacitor or MOS modulator.',
+                            'its charge, as in a metal-oxide-semiconductor capacitor or modulator.',
                     description='Holds every selected cell at V = voltage - work_function_difference (an ideal '
                                 'conductor: the value sits on its faces). The cells must be insulating (n_intrinsic '
                                 '0; run error otherwise): put the gate on an oxide. No current flows into a gate. '

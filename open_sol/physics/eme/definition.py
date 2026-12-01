@@ -239,7 +239,7 @@ def periodic_params(axis_text):
               tip='How many times the drawn period repeats. The output part of the drawing follows the last one.'),
         Param('n_bloch_modes', 'int', 4, label='Reported Bloch modes', min=1,
               help='Forward Bloch modes listed in the result table.',
-              tip='How many Bloch modes of the period are listed in the results.'))
+              tip='How many Bloch modes, the waves the repeated structure carries, are listed in the results.'))
 
 
 PERIODIC_DESCRIPTION = (
@@ -256,7 +256,7 @@ PERIODIC_DESCRIPTION = (
     'period [deg, in (-180, 180]], dominant_mode (the cell mode carrying most of it). Extras wavelength, period [m], '
     'n_periods, first_section / last_section (section table rows). At most one per physics.')
 _PERIODIC_SUMMARY = ('A grating or other repeated structure drawn as one period: repeats it many times at almost no '
-                     'cost and lists its Bloch modes (band gaps).')
+                     'cost and lists the waves it carries and where they are blocked (band gaps).')
 
 
 def apply_periodic(ctx, solver, feature_spec, values, selection):

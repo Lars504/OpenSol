@@ -197,7 +197,8 @@ def _pml_params():
               'frequency_imag) in the Resonance table, shapes shown as real part and |u|; modes with over half their '
               '|u|^2 in the shell are dropped. beta is frequency independent, so absorption weakens far below the '
               'target. Supports and loads stay off this face.'),
-        tip=(f'Absorbs vibrations leaving through {face}, as if the solid continued forever there.\n\nGives each '
+        tip=(f'Adds a perfectly matched layer (PML) on {face}: an absorbing layer, as if the solid continued forever '
+             'there.\n\nGives each '
              'resonance a radiation quality factor. Only for an eigenfrequency study on a tetrahedron mesh.'))
         for face in FACES_3D)
     cells = Param('pml_cells', 'int', DEFAULT_PML_CELLS, label='PML element layers', min=1, max=100,
@@ -210,7 +211,8 @@ def _pml_params():
                        help='Round-trip reflection of the elastic PML for the fastest wave at the target frequency '
                             '(beta = 3 ln(1 / R) c / (2 omega_t w)); slower waves are absorbed more. Too small a value '
                             'steepens the profile, which the discretisation reflects: 1e-4 to 1e-8 typical.',
-                       tip='How strongly the absorbing layer damps a wave crossing it and back.\n\n1e-6 is typical.')
+                       tip='Fraction of a wave that returns after crossing the absorbing layer and back: smaller absorbs '
+                           'better, but too small a value reflects at the layer itself.\n\n1e-6 is typical.')
     return faces + (cells, reflection)
 
 

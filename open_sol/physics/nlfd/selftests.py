@@ -1592,7 +1592,7 @@ NLFD_TEMPLATES = (   # (key, label, description, factory, summary) for registry.
      'harmonic power leaving forward and backward against the pump wavelength.'),
     ('shg_saturation_tanh', SHG_SATURATION_LABEL, SHG_SATURATION_DESCRIPTION, shg_saturation_tanh_spec,
      'Second-harmonic generation driven into saturation: the harmonic grows and the pump is used up as the pump '
-     'gets stronger, compared with the textbook tanh and sech curves.'),
+     'gets stronger, compared with the textbook curves for perfect phase matching.'),
     ('silicon_fwm_waveguide', SI_FWM_LABEL, SI_FWM_DESCRIPTION, silicon_fwm_waveguide_spec,
      'Four-wave mixing in a silicon waveguide: a new wavelength generated from a pump and a signal, limited at high '
      'power by two-photon and free-carrier absorption.'),
