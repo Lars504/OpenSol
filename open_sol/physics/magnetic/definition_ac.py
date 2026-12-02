@@ -7,8 +7,8 @@ from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
-                                     window_cell_count)
+                                     MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes, solver_item,
+                                     solver_items, window_cell_count)
 from ...fem.diffusion import FEM_FILL_FACTOR, cudss_back_end, lagrange_entries_per_dof
 from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
@@ -255,8 +255,9 @@ def _cudss_estimate(context, n_unknowns, entries) -> MemoryEstimate:
     """The 'linear' cuDSS LDL^T of the complex symmetric host system (RecycledFactor: factorize_host at the first
     solve, so run items; refactorised on its plan when the operator follows a state: index maps kept, refresh peak
     transient), its solve vectors (transient) and the factor outside the pool; nothing on another back end."""
-    from ...solvers.direct_estimates import (factor_device_bytes, index_map_bytes, operator_copy_bytes,
-                                             refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
+    from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
+                                             index_map_bytes, operator_copy_bytes, refresh_peak_bytes,
+                                             solve_buffer_bytes, solve_peak_bytes)
     back_end = cudss_back_end(context.solvers)
     if back_end is None:
         return MemoryEstimate()
@@ -264,16 +265,18 @@ def _cudss_estimate(context, n_unknowns, entries) -> MemoryEstimate:
     run_items = [('cuDSS lower-triangle CSR copies (complex128)',
                   operator_copy_bytes(n_unknowns, entries, COMPLEX128_BYTES, symmetric=True, mixed=mixed)),
                  ('cuDSS rhs buffer and row scale', solve_buffer_bytes(n_unknowns, COMPLEX128_BYTES, mixed))]
-    transient_items = [('linear solve', 'cuDSS solve vectors (complex128; mixed: the GMRES basis)',
+    transient_items = [(CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (complex128; mixed: the GMRES basis)',
                         solve_peak_bytes(n_unknowns, COMPLEX128_BYTES, mixed))]
     if material_follows_state(context, _OPERATOR_PROPERTY_NAMES):   # refactorize on the plan: the device route
         run_items.append(('cuDSS index maps of the refactorisations', index_map_bytes(n_unknowns, entries)))
-        transient_items.append(('refactorisation', 'cuDSS refactorisation (uploaded values, refresh or probe peak)',
+        transient_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (uploaded values, refresh or probe peak)',
                                 refresh_peak_bytes(entries, COMPLEX128_BYTES, symmetry_check=True,
                                                    n_unknowns=n_unknowns, mixed=mixed)))
     permanent, extra = factor_device_bytes(n_unknowns, entries, COMPLEX128_BYTES, 2, mixed)
-    return MemoryEstimate.from_items(run_items=run_items, transient_items=transient_items,
-                                     external_items=(('cuDSS factor (outside the cupy pool)', permanent),),
+    factor = f"cuDSS LDL^T factor (complex128, {'mixed' if mixed else 'double'})"
+    return MemoryEstimate.from_items(run_items=solver_items('linear', run_items),
+                                     transient_items=solver_items('linear', transient_items),
+                                     external_items=((solver_item('linear', factor), permanent),),
                                      external_extra=extra)
 
 

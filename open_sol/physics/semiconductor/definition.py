@@ -9,7 +9,8 @@ from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     MemoryEstimate, combine, host_lu_bytes, phase_before_items, window_cell_count)
+                                     MemoryEstimate, combine, host_lu_bytes, phase_before_items, solver_items,
+                                     window_cell_count)
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, axisymmetric_issues,
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
                                          host_direct_back_end, is_axisymmetric, linear_solver_cudss,
@@ -18,8 +19,9 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                               resolve_values)
-from ...solvers.direct_estimates import (CUDSS_SOLVE_PHASE, factor_device_bytes, index_map_bytes, operator_copy_bytes,
-                                         refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
+from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
+                                         index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
+                                         solve_peak_bytes)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from .drift_diffusion import COMPONENTS
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
@@ -323,17 +325,19 @@ def _cudss_estimate(context, unknowns, csr_entries, poisson_unknowns, poisson_en
     # the cold start's Poisson LU is released before the coupled one is planned: its whole life is one phase before
     poisson = held_bytes(poisson_unknowns, poisson_entries) + refactor_bytes(poisson_unknowns, poisson_entries)
     permanent, extra = factor_device_bytes(unknowns, csr_entries, FLOAT64_BYTES, 2, mixed, symmetric=False)
-    return MemoryEstimate.from_items(
-        run_items=(('cuDSS coupled operator copies, rhs buffer, row scale and index maps', coupled),),
-        transient_items=(('Poisson cold start', 'cuDSS Poisson LU (copies, maps, refresh), before the coupled one',
-                          phase_before_items(poisson, coupled)),
-                         ('refactorisation', 'cuDSS refactorisation per Newton step (refresh or probe peak)',
-                          refactor_bytes(unknowns, csr_entries)),
-                         (CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (one solve or probe)',
-                          solve_peak_bytes(unknowns, FLOAT64_BYTES, mixed))),
+    return MemoryEstimate.from_items(   # the 'linear' job's LUs of the Newton systems; the host Jacobian the physics'
+        run_items=solver_items('linear', (('cuDSS coupled operator copies, rhs buffer, row scale and index maps',
+                                           coupled),)),
+        transient_items=solver_items('linear', (
+            ('Poisson cold start', 'cuDSS Poisson LU (copies, maps, refresh), before the coupled one',
+             phase_before_items(poisson, coupled)),
+            (CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation per Newton step (refresh or probe peak)',
+             refactor_bytes(unknowns, csr_entries)),
+            (CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (one solve or probe)',
+             solve_peak_bytes(unknowns, FLOAT64_BYTES, mixed)))),
         host_items=(('host CSR and its equilibrated copy (float64)', 2 * (FLOAT64_BYTES + 4) * csr_entries),),
-        external_items=(('cuDSS coupled LU factor (outside the cupy pool; the Poisson one is freed before it)',
-                         permanent),), external_extra=extra)
+        external_items=solver_items('linear', (('cuDSS coupled LU factor (outside the cupy pool; the Poisson one is '
+                                                'freed before it)', permanent),)), external_extra=extra)
 
 
 def _triangle_memory_estimate(mesh, context):

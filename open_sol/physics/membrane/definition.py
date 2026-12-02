@@ -12,8 +12,8 @@ from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import harmonic_probe_result, phasor_series
 from ...core.mirror import mirror_faces
-from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, MemoryEstimate,
-                                     host_lu_bytes, window_cell_count)
+from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES,
+                                     MemoryEstimate, host_lu_bytes, window_cell_count)
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...fem.harmonic_resonances import resonance_table
 from ...fem.mesher import window_inset
@@ -1237,7 +1237,7 @@ def _memory_estimate(settings_values, mesh, context):
     return MemoryEstimate.from_items(
         ((f'element state and coupled slots ({_N_DEVICE_FIELDS} x float32)', _N_DEVICE_FIELDS * FLOAT32_BYTES
           * elements),), host_items=tuple(host_items), run_items=tuple(run_items),
-        transient_items=tuple(('eigen solve', label, size) for label, size in eigen_items), **cudss_external(factors))
+        transient_items=tuple((EIGEN_SOLVE_PHASE, label, size) for label, size in eigen_items), **cudss_external(factors))
 
 
 def _build_items(settings_values, mesh, context, nnz) -> tuple:

@@ -219,6 +219,14 @@ class SpecEstimates:
             return {}
         return estimates.run_overheads()[0]
 
+    def study_time_overheads(self) -> dict:
+        """ModelEstimates.study_overheads of the whole study (every sweep value / sector build), as time_overheads;
+        {} when a mesh estimate fails."""
+        estimates = self.model_estimates()
+        if not estimates.meshes_ok:
+            return {}
+        return estimates.study_overheads()[0] or {}
+
     def issues(self) -> list:
         """validate(spec) findings (Issue list) on the cached model estimates (mesh failures and memory estimate
         included), checking against the last known GPU budget and available host RAM."""

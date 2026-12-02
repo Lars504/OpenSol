@@ -375,7 +375,11 @@ first bring the background physics (those without the study's hook) to a station
   build temporaries are the part's build_extra). Factors outside the pools: cuDSS an external item from
   `direct_estimates.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
   MUMPS / PARDISO a host item from `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus
-  `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring.
+  `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring. An item a solver
+  job holds (factor, its copies, Krylov / Arnoldi vectors, preconditioner) is labelled
+  `memory_estimate.solver_item(role, ...)` (the solve flow shows it at that job beside the job's time items, tagged by
+  `TimeContext.solver_work`: model sub file "Solve flow"); a job's memory and time items name the object they act on
+  in the same words, and a phase of the same work is one shared constant.
   A new physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:
   machine-independent op counts, never seconds; iteration counts derived a priori, never fitted to run counters: a
   count deviation is a lead on the solver; a kernel bound by arithmetic also counts its `Elementwise.flops`, since

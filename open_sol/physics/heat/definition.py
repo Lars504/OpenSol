@@ -6,7 +6,7 @@ from dataclasses import replace
 from ...core.backend import to_host
 from ...core.constants import FREE_MESH_KINDS, N_A, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
-                                     diffusion_system_estimate, host_lu_bytes, window_cell_count)
+                                     diffusion_system_estimate, host_lu_bytes, solver_item, window_cell_count)
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
 from ...core.time_estimate import (HeldValues, HostStream, TimeEstimate, TimeItem, Transfer, combine as combine_time,
@@ -1091,10 +1091,11 @@ def _line_block_noise_estimate(mesh, context):
     # fit (as the FDFD wavelength batch books one)
     chunk = min(MAX_CHUNK_SHIFTS, max(n_frequencies * samples, 1))
     return MemoryEstimate.from_items(
-        run_items=(('thermal noise line_block operator', line_block_operator_bytes(n_blocks, block_size, cells, entries,
-                                                                                   2, precision)),),
-        transient_items=(('thermal noise chunk', f'thermal noise line_block chunk (1 of up to {chunk} shifts, sized to '
-                          'the free memory at run time)',
+        run_items=((solver_item('shifted', 'thermal noise line-block operator'),
+                    line_block_operator_bytes(n_blocks, block_size, cells, entries, 2, precision)),),
+        transient_items=(('thermal noise chunk',
+                          solver_item('shifted', f'thermal noise line-block chunk (1 of up to {chunk} shifts, sized to '
+                                                 'the free memory at run time)'),
                           line_block_shift_bytes(n_blocks, block_size, cells, n_rhs, precision)),))
 
 

@@ -5,7 +5,8 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
-                                     FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_lu_bytes)
+                                     FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_lu_bytes,
+                                     solver_item)
 from ...model.definition_helpers import eigen_factorization, eigen_role, eigen_subspace_size
 from ...model.expressions import referenced_names
 from ...model.geometry import expand_entities
@@ -294,7 +295,7 @@ def _memory_estimate(settings_values, mesh, context):
     # eigen mumps / pardiso: a host LU (not complex symmetric) at the SuperLU heuristic x superlu_bytes_scale
     factor_items = () if on_device else tuple(host_factor_items(
         eigen_factorization(context.solvers), 'cross-section SuperLU L + U factors (heuristic)',
-        host_lu_bytes(unknowns), unknowns, entries, symmetric=False, eigen=True))
+        host_lu_bytes(unknowns), unknowns, entries, symmetric=False, eigen=True, role='eigen'))
     # one mode solve at a time (cross_section_modes.solve_prepared_modes: the factor is local, freed on return), so its
     # device vectors are one transient phase. cuDSS general LU in double (the transverse-H operator is not complex
     # symmetric): the equilibrated complex128 CSR copy, rhs / equilibration / solution / applied vectors and the
@@ -310,7 +311,7 @@ def _memory_estimate(settings_values, mesh, context):
                        + INT32_BYTES * (unknowns + 1))]
         permanent, external_extra = factor_device_bytes(unknowns, entries, COMPLEX128_BYTES, dimensions=2,
                                                         symmetric=False)
-        external_items = (('cuDSS cross-section LU factor (one section at a time)', permanent),)
+        external_items = ((solver_item('eigen', 'cuDSS cross-section LU factor (one section at a time)'), permanent),)
     # the device Krylov-Schur basis (gpu backend, eigs' size rule) lives for one mode solve, host ARPACK's is host
     basis_on_device, basis_bytes = arnoldi_basis_bytes(unknowns, arnoldi_vectors, solver_backend(context.spec),
                                                        device_matvec=on_device)
@@ -319,8 +320,8 @@ def _memory_estimate(settings_values, mesh, context):
                            basis_bytes))
     # host: the operators, the mode-set cache with the start shells (capped), per slice 8 N^2 of partial cascades and
     # interfaces (every z slice taken as a section: an upper figure), the reconstruction / absorbed-power blocks
-    host_items = factor_items + (() if basis_on_device else ((f'Arnoldi basis ({arnoldi_vectors} vectors)',
-                                                             basis_bytes),)) + (
+    host_items = factor_items + (() if basis_on_device else ((solver_item('eigen', f'Arnoldi basis ({arnoldi_vectors} '
+                                                                                   'vectors)'), basis_bytes),)) + (
         ('cross-section operators A, B (sparse complex128)', 2 * 9 * COMPLEX128_CSR_ENTRY_BYTES * unknowns),
         ('mode-set cache (capped)', min(max(slices, 1) * mode_set_bytes, MODE_CACHE_BYTES)),
         ('partial cascades and interfaces (8 N^2 per section)', 8 * COMPLEX128_BYTES * n_modes ** 2 * slices),
@@ -329,7 +330,8 @@ def _memory_estimate(settings_values, mesh, context):
     )
     # _reconstruct uploads one complex64 component block and one float32 q_abs block at a time (freed after the copy)
     block_slices = max(min(FIELD_BLOCK_SLICES, slices), 1)
-    transient_items = [('section mode solve', label, size) for label, size in mode_solve] + [
+    # the mode solve's arrays are all the 'eigen' job's (factor copies, its B upload, the Krylov basis)
+    transient_items = [('section mode solve', solver_item('eigen', label), size) for label, size in mode_solve] + [
         ('field reconstruction', 'field block upload (complex64)', COMPLEX64_BYTES * block_slices * points),
         ('field reconstruction', 'absorbed power block upload (float32)',
          FLOAT32_BYTES * max(min(FIELD_BLOCK_SLICES // 3, slices), 1) * points)]

@@ -22,6 +22,25 @@ LU_3D_ENTRIES_PER_UNKNOWN_4_3 = 30.0
 # (uncalibrated guess: compare with the eigen solve's factor_host_bytes in the study log)
 LU_VECTOR_3D_ENTRIES_PER_UNKNOWN_4_3 = 60.0
 FLOAT64_CSR_ENTRY_BYTES = FLOAT64_BYTES + INT32_BYTES
+# Run phases (transient_items) the studies measure around their hook calls (model.study.measured_phase): an estimator
+# naming one of these must book exactly the arrays of that hook call (eigen solve: solve_eigenfrequencies* /
+# solve_modes; select resonance: select_resonance)
+EIGEN_SOLVE_PHASE = 'eigen solve'
+SELECT_RESONANCE_PHASE = 'select resonance'
+# Label tag of an item a solver job (PhysicsType.solver_roles key) holds: its factor, Krylov / Arnoldi work, preconditioner
+# (solver_item); the solve flow books tagged items at that job's box (model sub file "Solve flow")
+SOLVER_ITEM_PREFIX = "solver '{role}': "
+
+
+def solver_item(role, label) -> str:
+    """Label of a memory item held by the solver job `role` of the estimated physics."""
+    return SOLVER_ITEM_PREFIX.format(role=role) + label
+
+
+def solver_items(role, items) -> list:
+    """(label, bytes) or (phase, label, bytes) items with their labels tagged by solver_item(role, ...)."""
+    return [(solver_item(role, item[0]), item[1]) if len(item) == 2 else (item[0], solver_item(role, item[1]), item[2])
+            for item in items]
 
 
 def phase_before_items(phase_bytes, later_bytes) -> int:
@@ -50,7 +69,8 @@ class MemoryEstimate:
     transient_items ((phase, label, bytes): freed when the phase ends; phases never overlap), never seen by the build
     ledger), device outside the pool (gpu_external: cuDSS factors alive through the run, external_transient_items:
     factors alive only in one run phase, + external_extra: the largest factorisation's peak on top), host (CPU
-    factorisations, analyses); items / host_items / run_items / external_items = ((label, bytes), ...)."""
+    factorisations, analyses); items / host_items / run_items / external_items = ((label, bytes), ...); a label of
+    memory a solver job holds carries solver_item's tag."""
     gpu_steady: int = 0
     gpu_build_peak: int = 0
     host: int = 0
@@ -269,7 +289,7 @@ _FACTORIZE_ALIVE_MASKS = 3
 def diffusion_system_estimate(window_cells, precision, cross_term=False, transient=False,
                               dimensions=2, mixed=False, multigrid=False, direct=False,
                               azimuthal=False, wrap=False, flux=False, dissipation=False,
-                              backend=None) -> MemoryEstimate:
+                              backend=None, role='linear') -> MemoryEstimate:
     """DiffusionSystem (core.fv_diffusion) on window_cells (3D: all window voxels, dimensions=3): prepare buffers, CSR
     pattern, assembled operators and vectors (steady; azimuthal: the kept azimuthal diagonal of an (r, z) order
     m != 0); build extra: the larger of the pattern build + anchor check and (multigrid) the setup while assemble's
@@ -283,7 +303,8 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     (solver_host_bytes) instead (a cuDSS one: the caller adds fem.diffusion.cudss_diffusion_estimate). wrap (phi wrap
     of a polar window or a cylindrical sector, symmetry 2.21): 2 more slots in the dense build array; its CSR entries stay within
     the 5 / 7 per row. flux (a caller computing flux_at_centres after its solves): its temporaries, transient phase
-    'flux post-processing'; dissipation (2D dissipation_density): the share arrays it keeps (run items)."""
+    'flux post-processing'; dissipation (2D dissipation_density): the share arrays it keeps (run items). The CG,
+    multigrid and direct-factor items are tagged as the solver job `role`'s (solver_item)."""
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
     entries_per_row = 9 if cross_term else 5
     cells = int(window_cells)
@@ -322,12 +343,12 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
              ('assembly vectors', assembly)]
     if mixed:
         from ..solvers.pcg import mixed_extra_bytes   # numpy only (the fv_diffusion exception of the core rule)
-        items.append(('mixed-precision CG (float32 operator copy, refinement vectors)',
+        items.append((solver_item(role, 'mixed-precision CG (float32 operator copy, refinement vectors)'),
                       mixed_extra_bytes(cells, entries_per_row * cells)))
     host_items = []
     if multigrid:
         from ..solvers import multigrid as amg   # numpy only (the fv_diffusion exception of the core rule)
-        items.append(('multigrid hierarchy (operators, prolongations, vectors)',
+        items.append((solver_item(role, 'multigrid hierarchy (operators, prolongations, vectors)'),
                       amg.hierarchy_bytes(cells, value_bytes, entries_per_row)))
         alive = (_FACTORIZE_ALIVE_VALUE_ARRAYS * value_bytes + _FACTORIZE_ALIVE_MASKS * BOOL_BYTES) * cells
         build_extra = max(build_extra, alive + amg.setup_extra_bytes(cells, value_bytes, entries_per_row))
@@ -349,6 +370,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
             host_items.append(('host SuperLU factor L + U (float64)', host_real_lu_bytes(cells, dimensions)))
             host_items.append(('host CSC copy of the operator (float64)',
                                FLOAT64_CSR_ENTRY_BYTES * entries_per_row * cells + INT32_BYTES * cells))
+    host_items = solver_items(role, host_items)   # multigrid aggregation, direct factor: all the linear solver's
     run_items, transient_items = [], []
     if flux:   # freed when the caller's post-processing returns
         n_flux = _FLUX_ARRAYS[3 if dimensions == 3 else 2] + (_CROSS_FLUX_ARRAYS if cross_term else 0)

@@ -1363,8 +1363,8 @@ def time_estimate(values, work):
         factorization = 'cudss'   # S5c: a model runtime factors small operators in double
     on_device = factorization in CUDSS_FACTORIZATIONS and not work.product_ops
     if on_device and work.dimensions not in (2, 3):
-        return te.TimeEstimate(not_estimated=(f"{work.role} solver (arpack_shift_invert factorization "
-                                              f"'{factorization}', {work.dimensions}D)",))
+        return te.TimeEstimate(not_estimated=(f"arpack_shift_invert factorization '{factorization}' "
+                                              f"({work.dimensions}D)",))
     n_unknowns = float(work.unknowns)
     basis = arnoldi_basis_size(max(work.eigenpairs, 1), max(int(n_unknowns), 1), int(values.get('subspace_size', 0)),
                                work.default_basis)

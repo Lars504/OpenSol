@@ -208,6 +208,7 @@ def device_pencil_bytes(entries, term_value_bytes, symmetric=False) -> int:
 
 
 CUDSS_SOLVE_PHASE = 'cuDSS solve'   # transient phase of one solve or probe: solve_peak_bytes
+CUDSS_REFACTOR_PHASE = 'cuDSS refactorisation'   # transient phase of a refactorisation on the plan: refresh_peak_bytes
 CUDSS_DOUBLE_SOLVE_VECTORS = 4      # rhs copy, equilibrated rhs, cuDSS's solution, the rescaled one returned
 CUDSS_MIXED_SOLVE_VECTORS = 2 * GMRES_RESTART + 10   # + the GMRES basis and directions, residual, product temporaries
 
@@ -398,8 +399,7 @@ def time_estimate(values, work):
     if back_end in CUDSS_BACK_ENDS and work.dimensions in (2, 3):
         return te.TimeEstimate(_cudss_time_items(back_end, work))
     if back_end not in HOST_FACTOR_BACK_ENDS:
-        return te.TimeEstimate(not_estimated=(f"{work.role} solver (sparse_direct back_end '{back_end}', "
-                                              f"{work.dimensions}D)",))
+        return te.TimeEstimate(not_estimated=(f"sparse_direct back_end '{back_end}' ({work.dimensions}D)",))
     host_direct = back_end in HOST_DIRECT_BACK_ENDS
     pardiso_curves = back_end == 'pardiso'   # double PARDISO: its own profile curves
     label = factor_label(back_end)   # 'SuperLU' for scipy_splu

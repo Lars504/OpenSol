@@ -3,8 +3,8 @@ tetrahedra): the 'linear' K_ff / tangent factor items and their fill, the ModalP
 kept HarmonicSystem's cuDSS pencil items, the MUMPS / PARDISO host factor items, the host assembly prices and the
 pattern_sum stream; imported by both definitions at module level (mechanics sub file "Memory estimates")."""
 from ...core import time_estimate as te
-from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES,
-                                     host_counted_lu_bytes)
+from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT64_BYTES,
+                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, host_counted_lu_bytes)
 from ...model.definition_helpers import eigen_factorization, eigen_subspace_size, host_direct_back_end
 from ...model.schema import solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
@@ -99,7 +99,7 @@ _SYMMETRY_CHECK_BYTES = 32
 # Arnoldi solve with the factor, the mass product and (eigs) the device Krylov-Schur basis
 EIGEN_SETUP_PHASE = 'eigen pencil set-up'
 EIGEN_FACTOR_PHASE = 'eigen factorisation'
-EIGEN_PHASE = 'eigen solve'
+EIGEN_PHASE = EIGEN_SOLVE_PHASE
 
 
 def eigen_device_items(context, dofs, entries, value_bytes, terms=2, term_bytes=None, symmetric=True, checked=False,

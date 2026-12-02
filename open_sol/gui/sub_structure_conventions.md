@@ -190,6 +190,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   (`_mesh_axis_at` / `_mesh_axis_item`: KeyError -> rebuild).
 - Solve flow window (`solve_flow_view.py`): GUI thread, nothing run: it draws `model.solve_flow` from the document's
   cached estimates; measured values (`bridge.last_build_summary` / `last_study_summary`) only while
-  `document.results_current(bridge.results_spec)` (the Results panel's out-of-date rule). A Compute's results_spec is
+  `document.results_current(bridge.results_spec)` (the Results panel's out-of-date rule). A box's estimate and
+  measured lines come from `_box_lines` alone, in the same terms (model sub file "Solve flow"), and are elided to the
+  box: the tooltip repeats them in full, so a longer line needs no wider box. A Compute's results_spec is
   `with_gui_run_features` of the model, which results_current also accepts: a new GUI-only run change of the spec
   joins that comparison, or every result of such a run reads as out of date.

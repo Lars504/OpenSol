@@ -1450,18 +1450,19 @@ def time_estimate(values, work):
         warm_replacements = max(1, math.ceil(WARM_START_ITERATION_FRACTION * cold_replacements))
         replacements = cold_solves * cold_replacements + (solves - cold_solves) * warm_replacements
         per_solve_limit = limit // check_interval(preconditioner, work.backend) + 1
-        items.append(te.TimeItem('mixed CG refinements', 'refinement', replacements, 'guess',
+        items.append(te.TimeItem('mixed-precision CG refinements', 'refinement', replacements, 'guess',
                                  refinement, limit=solves * per_solve_limit, per_step=work.per_step,
                                  counter=work.counter('refinements'), seconds_counter=work.counter('solve_seconds')))
+    # the setup's label names what it builds, as the memory items of that preconditioner do
     if work.setup_ops:   # a caller-built preconditioner's setup (solid_mechanics_3d geometric multigrid)
-        setup = work.setup_ops
+        setup, built = work.setup_ops, 'preconditioner'
     elif multigrid:
         from .multigrid import setup_ops
-        setup = setup_ops(n_unknowns, work.nnz, item_bytes, work.backend)
+        setup, built = setup_ops(n_unknowns, work.nnz, item_bytes, work.backend), 'multigrid hierarchy'
     else:
-        setup = (te.elementwise(n_unknowns, 1, 1, item_bytes),)
+        setup, built = (te.elementwise(n_unknowns, 1, 1, item_bytes),), 'Jacobi diagonal'
     count_name, seconds_name = work.setup_counters or ('factorizations', 'factorize_seconds')
-    items.append(te.TimeItem('CG setup', 'setup', float(work.factorizations), work.factorizations_kind, setup,
-                             per_step=work.factor_per_step, counter=work.counter(count_name),
+    items.append(te.TimeItem(f'CG setup ({built})', 'setup', float(work.factorizations), work.factorizations_kind,
+                             setup, per_step=work.factor_per_step, counter=work.counter(count_name),
                              seconds_counter=work.counter(seconds_name)))
     return te.TimeEstimate(tuple(items))

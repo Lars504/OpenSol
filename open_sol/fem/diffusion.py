@@ -14,7 +14,7 @@ from ..core.backend import array_module, sparse_module, to_host
 from ..core.constants import DTYPE, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.fv_diffusion import BCSide
 from ..core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
-                                    combine, host_real_lu_bytes)
+                                    combine, host_real_lu_bytes, solver_item, solver_items)
 from ..core.monitors import FieldProbe
 from ..core.solver_base import PhysicsSolver
 from .assembly import (_element_groups, _lagrange_at, _weights, assemble_edge_load, assemble_edge_mass, assemble_load,
@@ -955,7 +955,8 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
     refactorizes: per change; host_direct: the MUMPS / PARDISO back end of direct_factor (its own arrays beside the
     library factor, host_direct.solver_host_bytes) or None; kept_terms: the system keeps its terms and slot maps across
     re-assemblies (FEMDiffusionSystem[3D]; False for a caller's own system class); precision / mixed: the pcg's dtype
-    name and whether it runs 'mixed' (as diffusion_system_estimate; its workspace from solvers.pcg.workspace_bytes)."""
+    name and whether it runs 'mixed' (as diffusion_system_estimate; its workspace from solvers.pcg.workspace_bytes).
+    The factor, its solver copies and the multigrid hierarchy are tagged as the 'linear' job's (solver_item)."""
     n_active = active_dofs(n_dofs, active_fraction)
     entries = int(round(float(entries_per_dof) * n_active))
     csr_bytes = FLOAT64_CSR_ENTRY_BYTES * entries + INT32_BYTES * (n_active + 1)
@@ -977,10 +978,11 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
     build_extra, transient_items = 0, []
     if direct_factor is not None:   # DiffusionDirectSolver: the run-backend copy goes to the host and is dropped
         items.append(('FEM solution vector (run backend)', FLOAT64_BYTES * n_active))
-        host_items.append(direct_factor)
+        host_items.append((solver_item('linear', direct_factor[0]), direct_factor[1]))
         if host_direct is not None:
             from ..solvers.host_direct import host_direct_precision, solver_host_bytes
-            host_items.append(('host direct solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
+            host_items.append((solver_item('linear', 'host direct solver copies (equilibrated operator, row scale; '
+                                                     'mixed: GMRES vectors)'),
                                solver_host_bytes(n_active, entries, complex_values=False, symmetric=True,
                                                  mixed=host_direct_precision(host_direct) == 'mixed')))
         build_extra = refactor_extra = csr_bytes
@@ -998,7 +1000,7 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
         refactor_extra = device_csr
         if multigrid:
             from ..solvers import multigrid as amg
-            items.append(('multigrid hierarchy (operators, prolongations, vectors)',
+            items.append((solver_item('linear', 'multigrid hierarchy (operators, prolongations, vectors)'),
                           amg.hierarchy_bytes(n_active, value_bytes, entries_per_dof)))
             build_extra = amg.setup_extra_bytes(n_active, value_bytes, entries_per_dof)
             refactor_extra += build_extra
@@ -1020,12 +1022,13 @@ def cudss_back_end(solvers):
 
 
 def cudss_diffusion_estimate(n_unknowns, entries, dimensions, back_end='cudss', input_copy=True,
-                             refactorizes=False) -> MemoryEstimate:
+                             refactorizes=False, role='linear') -> MemoryEstimate:
     """DiffusionDirectSolver on cuDSS (real Cholesky of a device CSR, factorize_device_csr): pool copies, index maps and
     vectors (kept), the plan's peak (build extra; input_copy: the device CSR is a caller temporary), solve /
-    refactorisation peaks (transient), the factor outside the pool (dimensions 2 / 3)."""
-    from ..solvers.direct_estimates import (factor_device_bytes, index_map_bytes, operator_copy_bytes,
-                                            refresh_peak_bytes, solve_peak_bytes)
+    refactorisation peaks (transient), the factor outside the pool (dimensions 2 / 3); every item the solver job
+    `role`'s (solver_item)."""
+    from ..solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
+                                            index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_peak_bytes)
     n_unknowns, entries = int(n_unknowns), int(entries)
     mixed = back_end == 'cudss_mixed'
     lower = (entries + n_unknowns) // 2
@@ -1045,15 +1048,17 @@ def cudss_diffusion_estimate(n_unknowns, entries, dimensions, back_end='cudss', 
     # copy), diagonal and rhs buffer come after it
     plan_peak = (refresh - 4 * entries - FLOAT64_BYTES * (lower + n_unknowns) - rhs_buffer
                  - (FLOAT32_BYTES * lower if mixed else 0))
-    transient_items = [('linear solve', 'cuDSS solve vectors (mixed: the GMRES basis)',
+    transient_items = [(CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (mixed: the GMRES basis)',
                         solve_peak_bytes(n_unknowns, FLOAT64_BYTES, mixed))]
     if refactorizes:   # a refresh, or its probe solve on the uploaded / equilibrated values, whichever is larger
-        transient_items.append(('refactorisation', 'cuDSS refactorisation (input CSR, refresh or probe peak)',
+        transient_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (input CSR, refresh or probe peak)',
                                 refresh_peak_bytes(entries, FLOAT64_BYTES, symmetry_check=True, n_unknowns=n_unknowns,
                                                    mixed=mixed) + input_bytes))
     permanent, extra = factor_device_bytes(n_unknowns, entries, FLOAT64_BYTES, dimensions, mixed)
-    return MemoryEstimate.from_items(items, build_extra=plan_peak, transient_items=transient_items,
-                                     external_items=(('cuDSS factor (outside the cupy pool)', permanent),),
+    factor = f"cuDSS Cholesky factor ({'mixed' if mixed else 'double'})"
+    return MemoryEstimate.from_items(solver_items(role, items), build_extra=plan_peak,
+                                     transient_items=solver_items(role, transient_items),
+                                     external_items=((solver_item(role, factor), permanent),),
                                      external_extra=extra)
 
 

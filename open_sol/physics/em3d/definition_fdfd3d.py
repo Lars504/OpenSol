@@ -12,7 +12,8 @@ from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import C0, FACE_LABELS_3D, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
-                                     INT32_BYTES, MemoryEstimate, host_counted_lu_bytes, host_lu_bytes)
+                                     INT32_BYTES, SELECT_RESONANCE_PHASE, MemoryEstimate, host_counted_lu_bytes,
+                                     host_lu_bytes, solver_item, solver_items)
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_subspace_size, element_order, host_direct_back_end,
@@ -54,7 +55,7 @@ from .fem_solver3d import FEMResonancePhysics3D
 from .renderer_fdfd3d import FDFDRenderer3D
 
 TYPE_NAME = 'em_fdfd_3d'
-_SELECT_PHASE = 'select resonance'          # run phase (MemoryEstimate.transient_items) of select_resonance's upload
+_SELECT_PHASE = SELECT_RESONANCE_PHASE      # run phase (MemoryEstimate.transient_items) of select_resonance's upload
 _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # PhysicsType / FeatureType.grids: tetrahedra = FEMResonancePhysics3D (T4b)
 _DRIVEN_GRIDS = (TETRAHEDRON_MESH,)        # the driven (frequency_domain) solve and its features: tetrahedra only
 # 'linear' of the driven solve (frequency_domain on tetrahedra only; the Yee path stays eigen-only): host SuperLU,
@@ -583,7 +584,7 @@ def _memory_estimate(settings_values, mesh, context):
     factor_items = () if factorization in CUDSS_FACTORIZATIONS else tuple(host_factor_items(
         factorization, 'eigen SuperLU L + U factors (3D curl-curl, counted box nested dissection)',
         host_counted_lu_bytes(counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=not general,
-        eigen=True))
+        eigen=True, role='eigen'))
     from ...solvers.direct_estimates import FactorFill
     cudss_items, external_items, external_extra = _cudss_eigen_items(factorization, unknowns, _ROW_ENTRIES * unknowns,
                                                                      general, 'the curl-curl operator',
@@ -659,17 +660,18 @@ def _arnoldi_sizes(context, unknowns):
 
 def _cudss_eigen_items(factorization, unknowns, entries, general, label, fill=3):
     """(EIGEN_PHASE items, external items, external extra) of solve_resonances' own cuDSS factor (freed after the
-    solve): CSR copies (LDL^T lower triangle; Bloch: the whole LU matrix) and solve vectors; nothing without cuDSS.
-    fill: the 3D growth law (3) or a counted direct_estimates.FactorFill."""
+    solve; the 'eigen' job's): CSR copies (LDL^T lower triangle; Bloch: the whole LU matrix) and solve vectors; nothing
+    without cuDSS. fill: the 3D growth law (3) or a counted direct_estimates.FactorFill."""
     if factorization not in CUDSS_FACTORIZATIONS:
         return (), [], 0
     mixed = eigen_mixed(factorization, unknowns)
     vector_bytes = COMPLEX128_BYTES * unknowns
-    items = ((EIGEN_PHASE, 'cuDSS operator copies, rhs buffer, row scale and one solve\'s vectors',
-              cudss_own_factor_bytes(unknowns, entries, mixed, symmetric=not general)),
-             (EIGEN_PHASE, 'eigen B diagonal and applied vector (complex128)', 2 * vector_bytes))
+    items = tuple(solver_items('eigen', (
+        (EIGEN_PHASE, 'cuDSS operator copies, rhs buffer, row scale and one solve\'s vectors',
+         cudss_own_factor_bytes(unknowns, entries, mixed, symmetric=not general)),
+        (EIGEN_PHASE, 'eigen B diagonal and applied vector (complex128)', 2 * vector_bytes))))
     external_items, external_extra = cudss_factor_items(label, unknowns, entries, dimensions=fill, mixed=mixed,
-                                                        general=general)
+                                                        general=general, role='eigen')
     return items, external_items, external_extra
 
 
@@ -746,31 +748,35 @@ def _driven_memory_estimate(settings_values, mesh, context):
     back_end = host_direct_back_end(context.solvers) or 'superlu'
     krylov = _linear_krylov(context.solvers, context.spec.study.type)
     if krylov is not None:   # solvers.nedelec_krylov: the degree-1 coarse factor and the Krylov work instead
-        factor_items, krylov_run = krylov_memory_items(krylov.values, unknowns, mesh.n_edges,
-                                                       solver_backend(context.spec), pml_shell_fraction(mesh))
+        factor_items, krylov_run = (tuple(solver_items('linear', items)) for items in krylov_memory_items(
+            krylov.values, unknowns, mesh.n_edges, solver_backend(context.spec), pml_shell_fraction(mesh)))
         on_device = False
     elif on_device:
         factor_items = ()
     elif counted is not None:
         factor_items = tuple(host_factor_items(
             back_end, 'SuperLU L + U factors of the driven operator (counted on the built mesh: nested dissection of '
-            'the Nedelec dof sites)', host_counted_lu_bytes(counted, unknowns), unknowns, entries, symmetric=symmetric))
+            'the Nedelec dof sites)', host_counted_lu_bytes(counted, unknowns), unknowns, entries, symmetric=symmetric,
+            role='linear'))
     else:
         factor_items = tuple(host_factor_items(
             back_end, 'SuperLU L + U factors of the driven operator (3D heuristic at the Yee-equivalent unknowns)',
             host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3), unknowns, entries,
-            symmetric=symmetric))
+            symmetric=symmetric, role='linear'))
     run_items, transient_items, external_items, external_extra = [], [], [], 0
     if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factor)
         from ...solvers.direct_estimates import FactorFill
         mixed = resolved_back_end(context.solvers) == 'cudss_mixed'
-        kept_cudss_items(run_items, transient_items, unknowns, entries, mixed, later_factorisations(context))
+        kept_cudss_items(run_items, transient_items, unknowns, entries, mixed, later_factorisations(context),
+                         role='linear')
         if columns > 1 and not mixed:   # cudss_factor "Batched solves": the block on the device
-            transient_items.append((CUDSS_SOLVE_PHASE, f'cuDSS batched solve buffers ({columns} columns: upload, '
-                                    'equilibrated, solution, result; complex128)', 4 * columns * vector_bytes))
+            transient_items.append((CUDSS_SOLVE_PHASE, solver_item('linear', f'cuDSS batched solve buffers ({columns} '
+                                                                             'columns: upload, equilibrated, solution, '
+                                                                             'result; complex128)'),
+                                    4 * columns * vector_bytes))
         external_items, external_extra = cudss_factor_items(
             'the Nedelec driven operator', unknowns, entries, dimensions=3 if counted is None else FactorFill(counted),
-            mixed=mixed, general=not symmetric)
+            mixed=mixed, general=not symmetric, role='linear')
     host_items = factor_items + (
         (f'element assembly blocks ({n_local} x {n_local} per element: rows, columns, K and M)',
          n_elements * n_local * n_local * (2 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES)),   # int64 indices
@@ -813,12 +819,12 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         factor_items = tuple(host_factor_items(
             factorization, 'eigen SuperLU L + U factors (counted on the built mesh: nested dissection of the Nedelec '
             'dof sites)', host_counted_lu_bytes(counted, unknowns), unknowns, row_entries * unknowns,
-            symmetric=symmetric, eigen=True))
+            symmetric=symmetric, eigen=True, role='eigen'))
     else:
         factor_items = tuple(host_factor_items(
             factorization, 'eigen SuperLU L + U factors (3D heuristic at the Yee-equivalent unknowns)',
             host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3), unknowns,
-            row_entries * unknowns, symmetric=symmetric, eigen=True))
+            row_entries * unknowns, symmetric=symmetric, eigen=True, role='eigen'))
     fill = 3
     if counted is not None:
         from ...solvers.direct_estimates import FactorFill

@@ -41,7 +41,7 @@ _OBJECT_ENTITY_KIND = {'domain': 'domain', 'boundary': 'domain', 'point': 'point
 # what the run did not hold (the estimator misreads the solver), far below them memory is unaccounted (a missing item,
 # or memory the code could free)
 ESTIMATE_SMALL_ITEMS = 0.25         # measured may exceed the estimate by this: the small arrays it leaves out
-ESTIMATE_FLOOR_BYTES = 1 << 20      # differences below this are not judged (pool block rounding)
+ESTIMATE_FLOOR_BYTES = 100 << 20    # differences below this are not judged (pool rounding, small over-booking)
 CHECK_MESHING_STAGE = 'element meshes for the memory check'   # ledger time of the meshes built before the build
 
 

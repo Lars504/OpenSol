@@ -1,26 +1,49 @@
 """Solve flow of a model (GUI Solvers > Show solve flow): its build and study steps in run order, the solver every
 physics role resolves to and the memory / run-time estimate items each step books. CPU only, GUI-thread safe.
 
-Steps sit on rows (ROW_KINDS order; study steps take one row each) and over lanes: one lane slot per resolved solver
-role of a physics (at least one), physics grouped by mesh, so a mesh / materials step spans its physics' lanes and the
-model / couplings / study / output steps span every lane. Estimate items are matched to steps by their labels
+Steps sit on rows (ROW_KINDS order; study steps take one row each, the physics at work a row right below the study
+step that runs them and their solver jobs a row below that: _study_steps' job classes) and over lanes: one lane slot
+per resolved solver role of a physics (at least one), physics grouped by mesh, so a mesh / materials step spans its
+physics' lanes and the model / couplings / study / output steps span every lane. A physics and each of its jobs have
+two boxes, so a cost sits where it happens: the set-up in the build (the ledger's stages and the 'kept' items held
+from the build on; a physics' processor memory too, which no item dates) and the work in the study (study memory, run
+time, timers). Estimate items are matched to steps by their labels
 (meshing.estimate_memory / model.time_estimate prefixes: "[mesh '<m>': ]physics '<p>': ", "feature '<p>.<f>': ",
-"model: ", "subpixel smoothing: ", "conformal boundaries: ", "grid transfer ", "snapshots on mesh '<m>': ") and solver
-time items to their role by the summary.json counter path ('solvers', physics, 'roles', role, ...). An item no rule
-places goes to the 'unplaced' step, never dropped: a new label prefix needs a rule in _memory_step / _time_step.
+"model: ", "subpixel smoothing: ", "conformal boundaries: ", "grid transfer ", "snapshots on mesh '<m>': "). A
+solver job's box holds what the job keeps in memory and the work done with it: time items by TimeItem.role (the job
+whose recipe priced them), else by a seconds counter of the job ('solvers', physics, 'roles', role, ...: timed as the
+job's work), never by a count counter (a physics' assembly may be counted by its job's factorisations); memory items
+by the "solver '<role>': " tag after the physics prefix (core.memory_estimate.solver_item). A run phase is one
+measured unit, so it is never split: a phase in which exactly one job has items sits whole at that job's work box
+(the physics' own arrays of the phase labelled with the physics), any other phase at the physics' work box (job items
+labelled with their job): place_memory. The physics' work box keeps the physics' own study arrays and work (operator
+assembly, right-hand sides, field updates). An item no rule places goes to the 'unplaced' step, never dropped: a new
+label prefix needs a rule in _memory_step / _time_step.
+
+A box's memory figures are one basis, estimated and measured alike (FlowStep.pool_bytes / factor_bytes and their
+measured_pool_bytes / reported_factor_bytes): the graphics card arrays at the step's peak (kept + study-long + the
+largest run phase) and the direct-solver factors beside them, never a sum over phases or over card and processor.
 
 Measured values (after a run of the same model): the build's memory ledger stages (BuildSummary gpu_breakdown /
 stage_seconds, owners as model.builder tracks them) go to their step by owner (_ledger_step); the run summary's
-time_check items to the time entry of the same label (a multi-run check: the last run's '<run>: <label>' record) and
-its seconds groups to the step of their counter path ('study' = the rest of the study: the first study step). The
+time_check items to the time entry of the same label and its seconds groups to the step of their counter path
+('study' = the rest of the study: the first study step). Times are the whole run's: a study repeated within the run
+(sweep values, sectors, evaluations, levels: _repeat_noun) sums every pass, estimated (the whole-study estimates,
+'<pass>: <label>' items: place_repeats) and measured (time_check '<pass>: <label>' items and 'runs', summary
+build_stage_seconds_total), each pass kept as a part; memory stays one build (the last). The
 build and output overhead items are measured as groups the same way (place_measured_overheads: ledger stage seconds
 per mesh step and for the rest of the build; the run's wall time outside its builds and study). Memory items are only
-measured per step (the ledger's pool change), not one by one."""
+measured per step, not one by one: the kept items by the ledger's pool change (a physics and the jobs whose kept items
+its build stages allocate together: SolveFlow.kept_together), a run phase by the study's record of it at the one step
+holding the phase. The study's pool high-water mark and the
+cuDSS factors are whole-model figures (SolveFlow.model_memory, never split over steps); the cuDSS bytes are cuDSS's
+own plan figures, so they are 'reported', never shown as measured."""
 import math
 import re
 from dataclasses import dataclass, fields, replace
 
 from ..core.constants import TENSOR_MESH
+from ..core.memory_estimate import SOLVER_ITEM_PREFIX, solver_item
 from ..solvers.roles import BACKENDS, PRECISIONS, SOLVER_ROLES, resolved_precision
 from .builder import CHECK_MESHING_STAGE
 from .definition_helpers import PHYSICS_DRIVE_FEATURES
@@ -34,20 +57,25 @@ from .time_estimate import estimation_runs, study_counts
 _MESH_KIND_LABELS = dict(next(param.choice_labels for param in MESH_PARAMS if param.name == 'kind'))
 
 # row kind -> row label (left margin of the chart); study rows are 'study' too, one per study step
-ROW_KINDS = {'model': 'Model', 'mesh': 'Meshes', 'materials': 'Materials', 'solver': 'Solver jobs',
-             'physics': 'Physics', 'couplings': 'Couplings', 'study': 'Study', 'output': 'Results',
-             'unplaced': 'Unplaced'}
-# MemoryEntry.group -> what the bytes are (details panel)
+ROW_KINDS = {'model': 'Model', 'mesh': 'Meshes', 'materials': 'Materials', 'solver_setup': 'Solver set-up',
+             'physics': 'Physics set-up', 'couplings': 'Couplings', 'study': 'Study',
+             'physics_work': 'Physics at work', 'solver': 'Solver jobs', 'output': 'Results', 'unplaced': 'Unplaced'}
+_STUDY_ROW_KINDS = ('study', 'physics_work', 'solver')   # a row per use: one study step after the other
+# MemoryEntry.group -> heading of its block in the details panel's items table, in table order ({phase}: the
+# entries' phase; phases never overlap, the estimate counts the largest)
 MEMORY_GROUPS = {
-    'kept': 'device, kept from the build on',
-    'run': 'device, allocated by the study and kept',
-    'transient': 'device, freed when its phase ends (phases never overlap: the largest counts)',
-    'external': 'device outside the memory pool (factors kept by a direct solver), whole run',
-    'external_transient': 'device outside the memory pool (factors kept by a direct solver), one phase',
-    'host': 'processor memory',
+    'kept': 'Graphics card, held from the build on',
+    'run': 'Graphics card, allocated during the study and held to its end',
+    'transient': "Graphics card, during phase '{phase}' only",
+    'external': 'Graphics card, direct-solver factors held through the run',
+    'external_transient': "Graphics card, direct-solver factors during phase '{phase}' only",
+    'host': 'Processor memory',
 }
+# work counters of cuDSS's permanent device bytes (its plan figure of the kept factor): sparse_direct runtimes, the
+# eigen solvers' private runtime (arpack_shift_invert _EIGEN_CUDSS_COUNTERS)
+_CUDSS_PERMANENT_COUNTERS = ('cudss_permanent_bytes', 'eigen_permanent_bytes')
 # TimeEntry.source -> where the item comes from
-TIME_SOURCES = {'run': 'one study run', 'build': 'build overhead (generic guess)', 'output': 'output overhead'}
+TIME_SOURCES = {'run': 'study work', 'build': 'build overhead (generic guess)', 'output': 'output overhead'}
 
 # node names are identifiers (no quotes, no dots); the rest of a physics label: ': <item>' or ' (<reason>)'
 _MESH_PREFIX = re.compile(r"^mesh '([^']+)': (.*)$", re.S)
@@ -56,6 +84,9 @@ _FEATURE_PREFIX = re.compile(r"^feature '([^'.]+)\.([^']+)': (.*)$", re.S)
 _SNAPSHOT_PREFIX = re.compile(r"^snapshots on mesh '([^']+)': (.*)$", re.S)
 _COUPLING_PREFIX = re.compile(r"^coupling '([^']+)'", re.S)
 _MODEL_PREFIXES = ('model: ', 'subpixel smoothing: ', 'conformal boundaries: ')
+# a physics memory item a solver job holds (core.memory_estimate.SOLVER_ITEM_PREFIX after the physics prefix)
+_SOLVER_TAG = re.compile('^' + SOLVER_ITEM_PREFIX.format(role="([^']+)") + '(.*)$', re.S)
+_PHASE_GROUPS = ('transient', 'external_transient')   # MemoryEntry groups of run phases (measured whole)
 
 _EXPLANATIONS = {
     'model': 'The model is checked, the parameters are evaluated, the geometry is resolved and the memory estimate '
@@ -65,11 +96,26 @@ _EXPLANATIONS = {
     'materials': 'The material values are written into the arrays of the physics on this mesh; arrays for materials '
                  'that change during the run, for data passed between coupled physics and for the treatment of '
                  'curved interfaces are allocated here.',
-    'solver': 'The solver for this job is set up before its physics and handed to it. Its run-time items are '
-              'counted here, but the work runs in the study steps below.',
-    'physics': 'The physics is created on its mesh with the solvers above, its features (sources, boundaries, '
+    'solver_setup': 'The solver for this job is set up before its physics and handed to it. Arrays it keeps from the '
+                    'build on (allocated while the physics is built, so measured together with the physics) are listed '
+                    'here; the memory it uses in the study and its work are in its box in the study.',
+    'solver': "The solver of this job at work in the study step '{step}' above (set up in the build, before its "
+              'physics): the memory it holds during the study (its factors, Krylov or Arnoldi vectors) and the work '
+              'done with it (factorisations, solves, iterations), also work it does already during the build (a '
+              'factorisation when the physics is finalized: the estimate does not separate it). A phase of the run in '
+              'which this job is the only solver at work is listed here whole, with the arrays the physics itself '
+              'holds meanwhile (labelled with the physics): the memory of a phase is measured as one.',
+    'physics': 'The physics is created on its mesh with the solvers set up above, its features (sources, boundaries, '
                'monitors) are applied, materials that follow other fields are updated once, and its equations are '
-               'assembled into matrices (some solvers do their expensive preparation here).',
+               'assembled into matrices (some solvers do their expensive preparation here). Listed here: the arrays '
+               'it keeps from the build on and its processor memory. What it allocates and computes during the study '
+               'is in its box in the study.',
+    'physics_work': "The physics' own work in the study step '{step}' above: assembling its equations, right-hand "
+                    'sides, field updates and post-processing, with the graphics card memory it allocates for that '
+                    'during the study (released when a phase ends, or held to the end of the study). The estimate '
+                    'lists this work here also where the code does part of it while the physics is built. Its solver '
+                    'jobs are the boxes below; a phase of the run in which one solver job works is listed whole at '
+                    'that job.',
     'couplings': 'The couplings are added, the run is prepared and temporary build data is released; the model is '
                  'then ready for the study.',
     'output': 'Snapshots of the stored fields, derived values and feature results are collected; a saved run writes '
@@ -90,13 +136,22 @@ class MemoryEntry:
 
 @dataclass(frozen=True)
 class TimeEntry:
-    """One priced run-time item of a step (core.time_estimate.TimeItem), its label without the step's prefix, its
-    source (TIME_SOURCES key), its guess seconds and, after a run, its time_check item record (measured)."""
+    """One priced run-time item of a step: the TimeItem of one pass of the study (ops, unit, count kind), its label
+    without the step's prefix, its source (TIME_SOURCES key), its guess seconds over the whole run (every sweep value,
+    sector or evaluation), the parts of a repeated study ((repeat label, count, seconds) per pass; () when the study
+    runs once) and, after a run, its measured record (a time_check item record; repeated: the passes' records summed,
+    with 'measured_seconds' and 'repeats' (label, measured count, seconds))."""
     label: str
     item: object
     source: str
     seconds: float
     measured: dict | None = None
+    repeats: tuple = ()
+
+    @property
+    def count(self) -> float:
+        """Estimated units over the whole run (the repeats' sum, else the item's guess count)."""
+        return sum(count for _label, count, _seconds in self.repeats) if self.repeats else self.item.counts()[1]
 
     @property
     def measured_count(self):
@@ -105,8 +160,13 @@ class TimeEntry:
     @property
     def measured_seconds(self):
         """Measured count (else the predicted one) x the measured seconds per unit of its timer group (the group's
-        measured / estimated ratio applied to the item: items are not timed one by one); None without a measurement."""
-        if self.measured is None or self.measured.get('measured_seconds_per_unit') is None:
+        measured / estimated ratio applied to the item: items are not timed one by one), summed over the repeats;
+        None without a measurement."""
+        if self.measured is None:
+            return None
+        if 'measured_seconds' in self.measured:
+            return self.measured['measured_seconds']
+        if self.measured.get('measured_seconds_per_unit') is None:
             return None
         count = self.measured.get('measured_count')
         count = self.measured.get('predicted_count', 0.0) if count is None else count
@@ -139,18 +199,79 @@ class FlowStep:
     time: tuple = ()
     not_estimated: tuple = ()
     measured_stages: tuple = ()          # MeasuredStage of the build ledger
-    measured_study_seconds: float | None = None   # time_check seconds groups booked here (None: none)
+    measured_study_seconds: float | None = None   # time_check seconds groups booked here, whole run (None: none)
+    measured_study_repeats: tuple = ()   # (repeat label, seconds) of those groups per pass of a repeated study
+    timed_estimate_seconds: float | None = None   # those groups' estimate at the measured counts (time_check)
+    measured_phases: tuple = ()          # (phase, summary phase_memory record) of the measured run phases it holds
+    reported_factors: tuple = ()         # cuDSS permanent bytes of each factor its physics' solvers keep (reported)
+    kept_measured_at: str = ''           # a solver set-up: the physics step whose build stages allocate its 'kept' items
+
+    def measured_phase(self, phase):
+        """The summary phase_memory record of run phase `phase` (MemoryEntry.phase) of this step, None when the run
+        did not measure it."""
+        return dict(self.measured_phases).get(phase)
 
     @property
     def kept_bytes(self) -> int:
         """Bytes of its 'kept' entries: what the build ledger's pool change of the step measures."""
         return sum(entry.bytes for entry in self.memory if entry.group == 'kept')
 
+    def _largest_phase(self) -> tuple:
+        """(pool bytes, factor bytes) of its run phase holding the most graphics card memory ((0, 0) without one):
+        phases never overlap, so a peak counts one."""
+        phases = {}
+        for entry in self.memory:
+            if entry.group in _PHASE_GROUPS:
+                sizes = phases.setdefault(entry.phase, [0, 0])
+                sizes[1 if entry.group == 'external_transient' else 0] += entry.bytes
+        return tuple(max(phases.values(), key=sum, default=(0, 0)))
+
+    @property
+    def pool_bytes(self) -> int:
+        """Graphics card arrays it holds at its peak: its kept and study-long entries + those of its largest phase."""
+        return sum(entry.bytes for entry in self.memory if entry.group in ('kept', 'run')) + self._largest_phase()[0]
+
+    @property
+    def factor_bytes(self) -> int:
+        """Direct-solver factors on the graphics card at its peak: the run-long ones + those of its largest phase."""
+        return sum(entry.bytes for entry in self.memory if entry.group == 'external') + self._largest_phase()[1]
+
+    @property
+    def host_bytes(self) -> int:
+        """Bytes of its processor memory entries."""
+        return sum(entry.bytes for entry in self.memory if entry.group == 'host')
+
+    @property
+    def peak_bytes(self) -> int:
+        """Memory it holds at its peak, graphics card and processor together (the size of its memory bar)."""
+        return self.pool_bytes + self.factor_bytes + self.host_bytes
+
     @property
     def measured_bytes(self):
         """Pool used-bytes change of its build stages, None when no stage recorded one."""
         sizes = [stage.bytes for stage in self.measured_stages if stage.bytes is not None]
         return sum(sizes) if sizes else None
+
+    @property
+    def measured_pool_bytes(self):
+        """Measured counterpart of pool_bytes: the pool change of its build stages + the largest measured run phase
+        (study-long entries outside a phase are not measured per step); None when neither was measured."""
+        phases = [int(record['measured_bytes']) for _phase, record in self.measured_phases]
+        sizes = ([] if self.measured_bytes is None else [self.measured_bytes]) + ([max(phases)] if phases else [])
+        return sum(sizes) if sizes else None
+
+    @property
+    def reported_factor_bytes(self):
+        """cuDSS's own figure beside factor_bytes: the most its phase-bound factors took in a measured phase, else
+        the factors its solvers keep (reported_factors); None when it books no factor or none was reported."""
+        phases = {entry.phase for entry in self.memory if entry.group == 'external_transient'}
+        if phases:   # run-long factors report in those phases too
+            sizes = [int(record['reported_external_bytes']) for phase, record in self.measured_phases
+                     if phase in phases]
+            return max(sizes) if sizes else None
+        if self.reported_factors and any(entry.group == 'external' for entry in self.memory):
+            return sum(self.reported_factors)
+        return None
 
     @property
     def measured_seconds(self):
@@ -161,13 +282,21 @@ class FlowStep:
         return sum(seconds) if seconds else None
 
     @property
-    def memory_bytes(self) -> int:
-        """Bytes of its entries (every group summed: a size indicator, not a peak)."""
-        return sum(entry.bytes for entry in self.memory)
-
-    @property
     def time_seconds(self) -> float:
         return sum(entry.seconds for entry in self.time)
+
+
+@dataclass(frozen=True)
+class ModelMemory:
+    """A whole-model GPU memory figure, shown at the steps booking entries of its groups (MemoryEntry.group): title,
+    source text, the model's estimate bytes and, after a run, measured bytes (the pool's own counters) or reported
+    bytes (a library's figure, not measured by open_sol); None when absent."""
+    groups: tuple
+    title: str
+    text: str
+    estimated: int
+    measured: int | None = None
+    reported: int | None = None
 
 
 @dataclass(frozen=True)
@@ -181,7 +310,8 @@ class FlowLoop:
 
 @dataclass(frozen=True)
 class FlowLink:
-    """An enabled coupling between two physics steps (keys)."""
+    """An enabled coupling from the source physics to the target physics, drawn between their first solver jobs in
+    the study (where the data passes), or their work boxes in the study when they have none (step keys)."""
     source: str
     target: str
     label: str
@@ -190,8 +320,10 @@ class FlowLink:
 @dataclass(frozen=True)
 class SolveFlow:
     """The chart: steps, row labels (index = FlowStep.row), lane count, loops, coupling links, totals ((name,
-    estimate text, measured text or None)), notes (missing estimates, resolution failures) and whether measured values
-    of a run were given."""
+    estimate text, measured text or None, reported text or None)), notes (missing estimates, resolution failures),
+    whether measured values of a run were given, the whole-model GPU figures (ModelMemory) steps refer to and, for a
+    study repeated within the run, the name of one pass ('sweep value', ...; '' when it runs once) and the pass labels
+    (times are the whole run's, every pass summed)."""
     steps: tuple
     rows: tuple
     lanes: float
@@ -201,6 +333,9 @@ class SolveFlow:
     notes: tuple = ()
     backend: str = 'gpu'
     measured: bool = False
+    model_memory: tuple = ()
+    repeat_noun: str = ''
+    repeat_labels: tuple = ()
 
     def step(self, key):
         """The step `key`; KeyError when the chart has none."""
@@ -209,15 +344,29 @@ class SolveFlow:
                 return step
         raise KeyError(f"solve flow has no step '{key}'")
 
+    def kept_together(self, step):
+        """(physics step, its solver job steps) whose 'kept' items the physics' build stages allocate together
+        (FlowStep.kept_measured_at), for that physics or one of those jobs; None otherwise or when no job keeps any."""
+        physics_key = step.kept_measured_at or (step.key if step.kind == 'physics' else '')
+        jobs = tuple(other for other in self.steps if physics_key and other.kept_measured_at == physics_key)
+        return (self.step(physics_key), jobs) if jobs else None
+
+    def largest_memory(self, count=8) -> list:
+        """[(step, MemoryEntry)] of the `count` largest memory items of the chart, largest first."""
+        entries = [(step, entry) for step in self.steps for entry in step.memory]
+        return sorted(entries, key=lambda pair: -pair[1].bytes)[:count]
+
 
 def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=frozenset(), run_time=None,
-               overheads=None, study_time=None, time_message='', build_record=None, study_summary=None) -> SolveFlow:
+               overheads=None, study_time=None, time_message='', build_record=None, study_summary=None,
+               study_overheads=None) -> SolveFlow:
     """SolveFlow of the spec: meshes {used mesh name: estimate or None}; memory the (fitted) MemoryEstimate or None;
     plain_roles of meshing.fitted_memory_estimate; run_time the priced per_run TimeEstimate (counters kept: solver items
-    go to their role) or None; overheads estimate_overheads(per_run=True) ({} / None without a profile); study_time the
-    whole-study TimeEstimate (totals only); time_message why run_time is None. build_record (a BuildSummary or its
-    dict) and study_summary (the run summary dict): measured values of a run of this same model (the caller checks
-    that), None before a run."""
+    go to their role; the items' ops and units) or None; overheads estimate_overheads(per_run=True) ({} / None without
+    a profile); study_time / study_overheads the whole-study TimeEstimate / estimate_overheads (a repeated study: the
+    entries' seconds over every pass); time_message why run_time is None. build_record (a BuildSummary or its dict)
+    and study_summary (the run summary dict): measured values of a run of this same model (the caller checks that),
+    None before a run."""
     backend = solver_backend(spec)
     notes = []
     builder = _Builder(spec, registry)
@@ -239,6 +388,8 @@ def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=froz
         builder.add_mesh_steps(mesh_name, meshes.get(mesh_name), first, lane)
     lanes = max(lane, 1.0)
     builder.steps['model']['lane_end'] = lanes   # added before the lanes were known
+    if any(roles for _start, _end, roles in physics_lanes.values()):
+        builder._row('solver_setup')   # the set-up row above the physics row, whichever physics has the first job
     for mesh_name in used:
         for physics_spec in spec.physics_on(mesh_name):
             start, end, roles = physics_lanes[physics_spec.name]
@@ -262,21 +413,30 @@ def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=froz
         if estimate is not None:
             builder.place_time(estimate.items, source)
             builder.place_not_estimated(estimate.not_estimated)
+    noun = _repeat_noun(spec)
+    if noun[0]:   # a repeated study: every time entry over the whole run, its passes as parts
+        notes += builder.place_repeats(study_time, (study_overheads or {}).get('build'), noun)
     measured = build_record is not None or study_summary is not None
     if measured:
-        notes += builder.place_measured(build_record, study_summary, used)
-        notes += builder.place_measured_overheads(build_record, study_summary, used, _several_runs(spec))
+        notes += builder.place_measured(build_record, study_summary, used, noun)
+        notes += builder.place_measured_overheads(build_record, study_summary, used, bool(noun[0]))
+        notes += builder.place_measured_phases(study_summary)
+        builder.place_reported_factors(study_summary)
     builder.add_unplaced_step(lanes)
     if builder.bad_times:
         notes.append('Time items with a non-finite estimate (an estimate bug; counted as 0 s here): '
                      + '; '.join(builder.bad_times))
-    links = tuple(FlowLink(f'physics:{coupling.source}', f'physics:{coupling.target}', coupling.name)
+    def link_end(name):   # the data passes between the solves: the physics' first solver job, else its work box
+        return next((key for (physics, _role), key in builder.solver_keys.items() if physics == name),
+                    builder.work_keys[name])
+    links = tuple(FlowLink(link_end(coupling.source), link_end(coupling.target), coupling.name)
                   for coupling in spec.couplings if coupling.enabled
                   and coupling.source in physics_lanes and coupling.target in physics_lanes)
     loops = _loops(spec, builder)
-    totals = _totals(spec, backend, memory, run_time, overheads, study_time, build_record, study_summary)
+    totals = _totals(spec, backend, memory, run_time, overheads, study_time, build_record, study_summary,
+                     study_overheads, noun)
     return SolveFlow(builder.finished_steps(), tuple(builder.rows), lanes, loops, links, totals, tuple(notes), backend,
-                     measured)
+                     measured, _model_memory(backend, memory, study_summary), noun[0], builder.repeat_labels)
 
 
 def op_text(op) -> str:
@@ -306,11 +466,18 @@ class _Builder:
         self.steps = {}         # key -> dict of FlowStep fields (entries appended until finished_steps)
         self.order = []
         self.mesh_of_physics = {}
-        self.solver_keys = {}   # (physics, role) -> step key
+        self.solver_keys = {}   # (physics, role) -> its job's work step key (in the study)
+        self.setup_keys = {}    # (physics, role) -> its job's set-up step key (in the build, before the physics)
+        self.job_of_key = {}    # work step key -> (physics, role)
+        self.work_keys = {}     # physics -> its work step key (in the study; every physics has one)
+        self.pending_jobs = []  # solver job boxes (_add kwargs + 'physics', 'role'), placed in the study (add_study_steps)
+        self.pending_work = []  # physics work boxes (_add kwargs + 'physics', 'roles'), placed in the study
+        self.study_tail = ('couplings',)   # the last study step, or the last boxes below it
         self.bad_times = []     # labels of time items whose seconds are not finite (an estimate bug)
+        self.repeat_labels = ()   # pass labels of a repeated study (place_repeats, then the measured ones)
 
     def _row(self, kind, label=None):
-        if kind not in self.row_of_kind or kind == 'study':
+        if kind not in self.row_of_kind or kind in _STUDY_ROW_KINDS:
             self.row_of_kind.setdefault(kind, len(self.rows))
             self.rows.append(label or ROW_KINDS[kind])
             return len(self.rows) - 1
@@ -323,14 +490,17 @@ class _Builder:
                            'lane_end': float(lanes[1]), 'title': title, 'subtitle': subtitle, 'facts': tuple(facts),
                            'explanation': _EXPLANATIONS.get(kind, '') if explanation is None else explanation,
                            'after': tuple(after), 'memory': [], 'time': [], 'not_estimated': [],
-                           'measured_stages': [], 'measured_study_seconds': None}
+                           'measured_stages': [], 'measured_study_seconds': None, 'timed_estimate_seconds': None,
+                           'measured_study_repeats': [], 'measured_phases': (), 'reported_factors': (),
+                           'kept_measured_at': ''}
         self.order.append(key)
 
     def finished_steps(self):
         return tuple(FlowStep(**{**self.steps[key], 'memory': tuple(self.steps[key]['memory']),
                                  'time': tuple(self.steps[key]['time']),
                                  'not_estimated': tuple(self.steps[key]['not_estimated']),
-                                 'measured_stages': tuple(self.steps[key]['measured_stages'])})
+                                 'measured_stages': tuple(self.steps[key]['measured_stages']),
+                                 'measured_study_repeats': tuple(self.steps[key]['measured_study_repeats'])})
                      for key in self.order)
 
     # steps
@@ -359,13 +529,16 @@ class _Builder:
     def add_physics_steps(self, physics_spec, mesh_name, start, end, roles, plain_roles):
         name = physics_spec.name
         self.mesh_of_physics[name] = mesh_name
-        solver_row = self._row('solver')
+        setup_row = self._row('solver_setup') if roles else None   # solve_flow made it before the physics row
         physics_row = self._row('physics')
-        solver_keys = []
+        setup_keys = []
         for index, (role, resolved) in enumerate(roles.items()):
             key = f'solver:{name}:{role}'
             self.solver_keys[(name, role)] = key
-            solver_keys.append(key)
+            self.job_of_key[key] = (name, role)
+            setup_key = f'setup:{name}:{role}'
+            self.setup_keys[(name, role)] = setup_key
+            setup_keys.append(setup_key)
             solver_type = resolved.solver_type
             precision = resolved_precision(solver_type, resolved.values)
             facts = [('Physics', name), ('Job', SOLVER_ROLES.get(role, role)),
@@ -378,9 +551,12 @@ class _Builder:
                 facts.append(('Note', "the direct solver's stored factors for this study do not fit in memory, so "
                                       'the Automatic solver of the other studies runs instead'))
             facts += _settings_facts(solver_type, resolved.values)
-            self._add(key, 'solver', solver_row, (start + index, start + index + 1), solver_type.label,
-                      f"{name} · {SOLVER_ROLES.get(role, role).lower()}"
-                      + ('' if resolved.node else ' · Automatic'), facts, after=(f'materials:{mesh_name}',))
+            subtitle = f"{name} · {SOLVER_ROLES.get(role, role).lower()}" + ('' if resolved.node else ' · Automatic')
+            lanes = (start + index, start + index + 1)
+            self._add(setup_key, 'solver_setup', setup_row, lanes, solver_type.label, subtitle, facts,
+                      after=(f'materials:{mesh_name}',))
+            self.pending_jobs.append({'key': key, 'physics': physics_spec, 'role': role, 'lanes': lanes,
+                                      'title': solver_type.label, 'subtitle': subtitle, 'facts': facts})
         physics_type = self._physics_type(physics_spec)
         features = [feature for feature in physics_spec.features if feature.enabled]
         facts = [('Type', self._physics_label(physics_spec)), ('Mesh', mesh_name),
@@ -391,11 +567,16 @@ class _Builder:
         disabled = [feature.name for feature in physics_spec.features if not feature.enabled]
         if disabled:
             facts.append(('Disabled features', ', '.join(disabled)))
-        if not self.spec.study.solves(name):
-            facts.append(('Study role', 'background physics (not in the solved physics list)'))
+        background = ([] if self.spec.study.solves(name) else
+                      [('Study role', 'background physics (not in the solved physics list)')])
         self._add(f'physics:{name}', 'physics', physics_row, (start, end), f'{name}',
-                  f'{self._physics_label(physics_spec)} · {len(features)} features', facts,
-                  after=tuple(solver_keys) or (f'materials:{mesh_name}',))
+                  f'{self._physics_label(physics_spec)} · {len(features)} features', facts + background,
+                  after=tuple(setup_keys) or (f'materials:{mesh_name}',))
+        self.pending_work.append({'physics': physics_spec, 'roles': tuple(roles), 'lanes': (start, end),
+                                  'subtitle': f'{self._physics_label(physics_spec)} · work in the study',
+                                  'facts': [('Physics', name), ('Type', self._physics_label(physics_spec)),
+                                            ('Solver jobs', ', '.join(SOLVER_ROLES.get(role, role) for role in roles)
+                                             or 'none')] + background})
 
     def add_couplings_step(self, lanes, physics_keys):
         couplings = [coupling for coupling in self.spec.couplings if coupling.enabled]
@@ -421,17 +602,60 @@ class _Builder:
                        for name, value in sorted((counts.counts if counts is not None else {}).items())]
         steps = _study_steps(spec, study_type, counts, run_time, self.registry)
         if problem:
-            steps = [(label, '', f'The study cannot be described: {problem}', [])]
-        previous = 'couplings'
-        for index, (title, subtitle, explanation, facts) in enumerate(steps):
+            steps = [(label, '', f'The study cannot be described: {problem}', [], _ALL_JOBS)]
+        # each solver job below the step that runs it (the first step running its class; else the first step running
+        # the solved physics' jobs, else the last step); each physics' work box in a row between that step and the
+        # jobs, at the first step one of its jobs runs in (without jobs: where a job of its own would)
+        fallback = next((index for index, step in enumerate(steps) if 'solve' in step[4]), len(steps) - 1)
+        background_step = any(step is _BACKGROUND for step in steps)
+
+        def step_index(physics_spec, role):
+            job_class = self._job_class(physics_spec, role, study_type, background_step)
+            return next((index for index, step in enumerate(steps) if job_class in step[4]), fallback)
+        jobs_at, work_at = {}, {}
+        for job in self.pending_jobs:
+            jobs_at.setdefault(step_index(job['physics'], job['role']), []).append(job)
+        for work in self.pending_work:
+            indices = [step_index(work['physics'], role) for role in work['roles'] or ('',)]
+            work_at.setdefault(min(indices), []).append(work)
+        previous = ('couplings',)
+        for index, (title, subtitle, explanation, facts, _classes) in enumerate(steps):
             key = f'study:{index}'
             all_facts = list(facts) + ([('Study', label)] if index == 0 else [])
             if index == 0:
                 all_facts += [(f'count: {name}', text) for name, text in count_facts]
             self._add(key, 'study', self._row('study', 'Study' if index == 0 else ''), (0.0, lanes), title, subtitle,
-                      all_facts, after=(previous,), explanation=explanation)
-            previous = key
-        self.last_study = previous
+                      all_facts, after=previous, explanation=explanation)
+            work_here = {}   # physics -> its work box of this step
+            if index in work_at:
+                row = self._row('physics_work')
+                for work in work_at[index]:
+                    name = work['physics'].name
+                    work_here[name] = self.work_keys[name] = f'work:{name}'
+                    self._add(work_here[name], 'physics_work', row, work['lanes'], name, work['subtitle'],
+                              [('Runs in', title)] + work['facts'], after=(key,),
+                              explanation=_EXPLANATIONS['physics_work'].format(step=title))
+            ends = dict.fromkeys(work_here.values())   # the last boxes of this step (a job replaces its physics' box)
+            if index in jobs_at:
+                row = self._row('solver')
+                for job in jobs_at[index]:
+                    above = work_here.get(job['physics'].name)   # None: its physics works in an earlier step
+                    self._add(job['key'], 'solver', row, job['lanes'], job['title'], job['subtitle'],
+                              [('Runs in', title)] + job['facts'], after=(above or key,),
+                              explanation=_EXPLANATIONS['solver'].format(step=title))
+                    ends.pop(above, None)
+                    ends[job['key']] = None
+            previous = tuple(ends) or (key,)
+        self.study_tail = previous
+
+    def _job_class(self, physics_spec, role, study_type, background_step) -> str:
+        """Class of a solver job (_ALL_JOBS): 'background' for a background physics' job when the study has a
+        background stage, 'stepper' for a time stepper, else 'solve'."""
+        physics_type = self._physics_type(physics_spec)
+        if (background_step and study_type is not None and physics_type is not None
+                and _is_background(self.spec, physics_spec, physics_type, study_type.name)):
+            return 'background'
+        return 'stepper' if role == 'stepper' else 'solve'
 
     def add_output_step(self, lanes):
         study = self.spec.study
@@ -440,7 +664,7 @@ class _Builder:
                  ('Analytic curves', str(len(self.spec.analytic_curves))),
                  ('Derived curves', str(len(self.spec.derived_curves)))]
         self._add('output', 'output', self._row('output'), (0.0, lanes), 'Results', 'snapshots, derived values, files',
-                  facts, after=(self.last_study,))
+                  facts, after=self.study_tail)
 
     def add_unplaced_step(self, lanes):
         """The 'unplaced' step only when an entry landed there (filled by _target before)."""
@@ -453,6 +677,13 @@ class _Builder:
     # estimate placement
 
     def place_memory(self, memory):
+        """Book every memory item at its step. A physics' items: 'kept' and processor memory at its build box, the
+        rest (study-long, run phases, factors) at its work box in the study. An item tagged as a solver job's
+        (core.memory_estimate.solver_item): 'kept' at the job's set-up box (allocated in the build, before the
+        physics), which names the physics (kept_measured_at) whose build stages the ledger measures it in; the rest at
+        the job's work box. A run phase is measured whole, so it is never split: a phase in which exactly one job has
+        items goes whole to that job's work box (the physics' own items labelled with the physics), any other phase
+        to the physics' work box (job items keep the tag in their label)."""
         groups = (('kept', ((label, size, '') for label, size in memory.items)),
                   ('run', ((label, size, '') for label, size in memory.run_items)),
                   ('transient', ((label, size, phase) for phase, label, size in memory.transient_items)),
@@ -460,11 +691,43 @@ class _Builder:
                   ('external_transient', ((label, size, phase)
                                           for phase, label, size in memory.external_transient_items)),
                   ('host', ((label, size, '') for label, size in memory.host_items)))
-        for group, entries in groups:
-            for label, size, phase in entries:
+        entries = []   # (step key, group, label, bytes, phase as labelled, solver (key, label) or None)
+        for group, items in groups:
+            for label, size, phase in items:
                 key, short = self._memory_step(label)
-                self._target(key)['memory'].append(MemoryEntry(group, short, int(size),
-                                                               self._memory_step(phase)[1] if phase else ''))
+                entries.append((key, group, short, int(size), phase, self._solver_entry(key, short)))
+        phase_jobs = {}   # (physics step key, phase) -> work step keys of the jobs with items in the phase
+        for key, group, _short, _size, phase, solver in entries:
+            if group in _PHASE_GROUPS:
+                phase_jobs.setdefault((key, phase), set()).update([solver[0]] if solver else [])
+        for key, group, short, size, phase, solver in entries:
+            physics = key.split(':', 1)[1] if key.startswith('physics:') else None
+            if physics is not None and group in _PHASE_GROUPS:
+                jobs = phase_jobs[(key, phase)]
+                if len(jobs) == 1:   # one job at work in the phase: whole at that job
+                    key = next(iter(jobs))
+                    short = solver[1] if solver is not None else f"physics '{physics}': {short}"
+                else:
+                    key = self.work_keys[physics]
+            elif solver is not None:
+                if group == 'kept':   # allocated in the build: the job's set-up box, measured with its physics
+                    setup_key = self.setup_keys[self.job_of_key[solver[0]]]
+                    self.steps[setup_key]['kept_measured_at'] = key
+                    solver = (setup_key, solver[1])
+                key, short = solver
+            elif physics is not None and group not in ('kept', 'host'):
+                key = self.work_keys[physics]
+            self._target(key)['memory'].append(MemoryEntry(group, short, size,
+                                                           self._memory_step(phase)[1] if phase else ''))
+
+    def _solver_entry(self, key, label):
+        """(solver step key, label without the tag) of a physics step's memory label carrying a solver job's tag, None
+        when untagged or that job has no step (not resolved in this study)."""
+        match = _SOLVER_TAG.match(label) if key.startswith('physics:') else None
+        if match is None:
+            return None
+        solver_key = self.solver_keys.get((key.split(':', 1)[1], match.group(1)))
+        return None if solver_key is None else (solver_key, match.group(2))
 
     def place_time(self, items, source):
         for item in items:
@@ -480,65 +743,134 @@ class _Builder:
             match = _PHYSICS_PREFIX.match(label)
             coupling = _COUPLING_PREFIX.match(label)
             if match and f'physics:{match.group(1)}' in self.steps:
-                key, short = f'physics:{match.group(1)}', _physics_rest(match, label)
+                short = _physics_rest(match, label)
+                # a job's work without a recipe (TimeContext.solver_work), else the physics' own study work
+                job = self._solver_entry(f'physics:{match.group(1)}', short)
+                key, short = job if job is not None else (self.work_keys[match.group(1)], short)
             elif coupling:
                 key, short = 'couplings', label
             else:
                 key, short = 'unplaced', label
             self._target(key)['not_estimated'].append(short)
 
-    def place_measured(self, build_record, study_summary, used) -> list:
-        """Book the build ledger stages and the time_check of a run; returns notes on what could not be matched."""
+    def place_repeats(self, study_time, study_build, noun) -> list:
+        """A repeated study (noun: (one pass, passes), e.g. sweep values): the 'run' / 'build' entries take their
+        seconds over the whole run from the whole-study estimates (items '<pass label>: <item label>'), each pass a
+        repeat part; a pass item of no entry (work the one-pass estimate lacks: a kept mesh meshed by the first value)
+        becomes an entry, an entry no pass has keeps 0 s. Returns notes."""
         notes = []
+        for source, estimate in (('run', study_time), ('build', study_build)):
+            if estimate is None:
+                notes.append(f'No whole-run estimate of the {"study" if source == "run" else "build"} items: they '
+                             f'show one {noun[0]} only.')
+                continue
+            places = {entry.item.label: (key, index) for key, step in self.steps.items()
+                      for index, entry in enumerate(step['time']) if entry.source == source}
+            parts = {}
+            for item in estimate.items:
+                seconds = item.counts()[1] * (item.seconds_per_unit or 0.0)
+                if not math.isfinite(seconds):   # listed in the notes; kept out of the step sums
+                    self.bad_times.append(f'{item.label}: {item.count!r} x {item.seconds_per_unit!r} s')
+                    seconds = 0.0
+                label = _matched_label(item.label, places)
+                if label is None:   # placed by its label without the pass prefix
+                    pass_label, _, label = item.label.partition(': ')
+                    if not label:
+                        pass_label, label = '', item.label
+                    if label not in places:
+                        key, short = self._time_step(replace(item, label=label), source)
+                        self._target(key)['time'].append(TimeEntry(short, replace(item, label=label), source, 0.0))
+                        places[label] = (key, len(self.steps[key]['time']) - 1)
+                else:
+                    pass_label = _pass_label(item.label, label)
+                parts.setdefault(places[label], []).append((pass_label, item.counts()[1], seconds))
+            for key, index in places.values():
+                found = parts.get((key, index), [])
+                self.steps[key]['time'][index] = replace(
+                    self.steps[key]['time'][index], seconds=sum(seconds for *_, seconds in found),
+                    repeats=tuple(found) if any(pass_label for pass_label, *_ in found) else ())
+            if source == 'run':
+                self.repeat_labels = tuple(dict.fromkeys(pass_label for found in parts.values()
+                                                         for pass_label, *_ in found if pass_label))
+        return notes
+
+    def place_measured(self, build_record, study_summary, used, noun=('', '')) -> list:
+        """Book the build ledger stages and the time_check of a run (a repeated study: every pass summed, its parts
+        kept per entry and step); returns notes on what could not be matched."""
+        notes = []
+        summary = study_summary if isinstance(study_summary, dict) else {}
         stages = {}
         for owner, size in _record_value(build_record, 'gpu_breakdown') or ():
             stages.setdefault(str(owner), [None, None])[0] = int(size)
-        for owner, seconds in _record_value(build_record, 'stage_seconds') or ():
-            stages.setdefault(str(owner), [None, None])[1] = float(seconds)
+        stage_seconds, note = _stage_seconds(build_record, study_summary, noun)
+        notes += [note] if note else []
+        for owner, seconds in stage_seconds.items():
+            stages.setdefault(owner, [None, None])[1] = seconds
         for owner, (size, seconds) in stages.items():
             self._target(self._ledger_step(owner, used))['measured_stages'].append(MeasuredStage(owner, size, seconds))
-        record = (study_summary or {}).get('time_check') if isinstance(study_summary, dict) else None
+        record = summary.get('time_check')
         if not record:
             if study_summary is not None:
                 notes.append('The run recorded no time check (there was no machine speed profile when it ran): no '
                              'measured study times.')
             return notes
-        by_label = {}
-        for item in record.get('items') or ():
-            by_label[item['label']] = item   # a multi-run check lists each run: the last run's record wins
-        multi_run = False
-        for step in self.steps.values():
-            for index, entry in enumerate(step['time']):
-                if entry.source != 'run':
-                    continue
-                found = by_label.get(entry.item.label)
-                if found is None:
-                    suffix = ': ' + entry.item.label
-                    found = next((item for label, item in reversed(by_label.items()) if label.endswith(suffix)), None)
-                    multi_run = multi_run or found is not None
-                if found is not None:
-                    step['time'][index] = replace(entry, measured=found)
-        for group in record.get('groups') or ():
-            seconds = group.get('measured_seconds')
-            if seconds is None:
-                continue
-            target = self._target(self._group_step(group.get('group', 'study')))
-            target['measured_study_seconds'] = (target['measured_study_seconds'] or 0.0) + float(seconds)
-        if multi_run:
-            notes.append('The study ran several times (sweep values, symmetry sectors or refinement levels): measured '
-                         "counts are the last run's, measured study seconds per step add up every run.")
+        places = {entry.item.label: (key, index) for key, step in self.steps.items()
+                  for index, entry in enumerate(step['time']) if entry.source == 'run'}
+        found = {}
+        for item_record in record.get('items') or ():   # a repeated study lists each pass: '<pass>: <label>'
+            label = _matched_label(item_record['label'], places)
+            if label is not None:
+                found.setdefault(label, []).append((_pass_label(item_record['label'], label), item_record))
+        for label, records in found.items():
+            key, index = places[label]
+            single = len(records) == 1 and not records[0][0]
+            self.steps[key]['time'][index] = replace(self.steps[key]['time'][index],
+                                                     measured=records[0][1] if single else _summed_record(records))
+        self._book_groups(record.get('groups'))
+        runs = record.get('runs') or ()
+        for run in runs:
+            self._book_groups(run['groups'], str(run['label']))
+        if runs:
+            labels = tuple(str(run['label']) for run in runs)
+            if self.repeat_labels and labels != self.repeat_labels:
+                notes.append(f"The run measured {len(labels)} {noun[1] or 'passes'} ({', '.join(labels)}), the "
+                             f"estimate counts {len(self.repeat_labels)} ({', '.join(self.repeat_labels)}): a failed "
+                             'or cancelled pass is missing from the measured times.')
+            self.repeat_labels = labels
+        elif noun[0] and found:
+            notes.append(f'This run summary keeps no per-{noun[0]} records (written before they were kept): Compute '
+                         'again for the measured times per pass.')
+        if self.spec.study.adaptation is not None:
+            notes.append('The estimate counts the first refinement level only; the measured times add up every level.')
         return notes
 
-    def place_measured_overheads(self, build_record, study_summary, used, several_runs) -> list:
+    def _book_groups(self, groups, repeat_label=None):
+        """Add the measured seconds of time_check seconds groups to their steps (repeat_label None: the whole run's
+        measured_study_seconds, else one pass part of measured_study_repeats)."""
+        per_step = {}   # step key -> [measured seconds, their estimate at the measured counts]
+        for group in groups or ():
+            seconds = group.get('measured_seconds')
+            if seconds is not None:
+                sums = per_step.setdefault(self._group_step(group.get('group', 'study')), [0.0, 0.0])
+                sums[0] += float(seconds)
+                sums[1] += float(group.get('estimated_seconds') or 0.0)
+        for key, (seconds, estimated) in per_step.items():
+            target = self._target(key)
+            if repeat_label is None:
+                target['measured_study_seconds'] = (target['measured_study_seconds'] or 0.0) + seconds
+                target['timed_estimate_seconds'] = (target['timed_estimate_seconds'] or 0.0) + estimated
+            else:
+                target['measured_study_repeats'].append((repeat_label, seconds))
+
+    def place_measured_overheads(self, build_record, study_summary, used, repeated) -> list:
         """Measure the 'build' and 'output' time entries as groups (each item gets its group's measured / estimated
         ratio, as time_check does for the run items): a mesh step's build items by the ledger's domain stage of that
         mesh (plus the element meshing for the memory check when only that mesh has build items), the model step's
         by the rest of the build's stage seconds (less the solver-timed work at build, which the run items price);
-        the output items by the run's wall time outside its builds and study (one run only). Returns notes."""
+        the output items by the run's wall time outside its builds and study. A repeated study: every build's stage
+        seconds summed (summary build_stage_seconds_total), as the entries' seconds count every build. Returns notes."""
         notes = []
-        stage_seconds = {}
-        for owner, seconds in _record_value(build_record, 'stage_seconds') or ():
-            stage_seconds[str(owner)] = stage_seconds.get(str(owner), 0.0) + float(seconds)
+        stage_seconds, _note = _stage_seconds(build_record, study_summary, ('x', 'x') if repeated else ('', ''))
         summary = study_summary if isinstance(study_summary, dict) else {}
         if stage_seconds:
             mesh_keys = [f'mesh:{name}' for name in used
@@ -558,20 +890,72 @@ class _Builder:
                              "in the model step's build items, the meshes' own build items measure their domain "
                              'stages only.')
             rest = sum(stage_seconds.values()) - sum(mesh_seconds.values())
-            check = summary.get('time_check') or {}
-            if check.get('seconds_at_build') is not None and not several_runs:
-                rest -= float(check['seconds_at_build'])
+            at_build = _seconds_at_build(self.spec, summary.get('time_check') or {}, repeated)
+            if at_build is not None:
+                rest -= at_build
             elif any(entry.source == 'build' for entry in self.steps['model']['time']):
                 notes.append("The model step's measured build items include the solver work done at build "
                              '(factorisations in finalize), which the solver steps also count: only the summary of a '
-                             'Compute of one run separates it.')
+                             'Compute separates it.')
             self._measure_group('model', 'build', max(rest, 0.0))
-        output_seconds = None if several_runs else _output_seconds(summary)
+        output_seconds = _output_seconds(summary)
         if output_seconds is not None and 'output' in self.steps:
             self._measure_group('output', 'output', output_seconds)
             self.steps['output']['measured_stages'].append(
                 MeasuredStage('run time outside the build and the study', None, output_seconds))
         return notes
+
+    def place_measured_phases(self, study_summary) -> list:
+        """Book the run's measured phases (summary phase_memory {physics: {phase: record}}, study.measured_phase) on
+        the step booking that phase's entries: the physics' work box or, for a phase one solver job works in
+        (place_memory), that job's; a phase no transient entry of those steps names is a note (the estimator and the
+        study disagree on the phase name). Returns notes."""
+        notes = []
+        summary = study_summary if isinstance(study_summary, dict) else {}
+        for physics, phases in (summary.get('phase_memory') or {}).items():
+            if physics not in self.work_keys:
+                notes.append(f"Measured run phases of physics '{physics}', which this chart does not show: "
+                             + ', '.join(phases))
+                continue
+            keys = [self.work_keys[physics]] + [solver_key for (owner, _role), solver_key in self.solver_keys.items()
+                                                if owner == physics]
+            booked = {}   # phase -> step key (place_memory keeps a phase on one step)
+            for step_key in keys:
+                for entry in self.steps[step_key]['memory']:
+                    if entry.group in _PHASE_GROUPS:
+                        booked[entry.phase] = step_key
+            unmatched = [phase for phase in phases if phase not in booked]
+            if unmatched:
+                notes.append(f"Physics '{physics}': the run measured phase(s) {', '.join(unmatched)}, which its memory "
+                             'estimate books no item in (an estimator phase name to fix).')
+            for step_key in keys:
+                self.steps[step_key]['measured_phases'] = tuple(
+                    (phase, record) for phase, record in phases.items() if booked.get(phase) == step_key)
+        return notes
+
+    def place_reported_factors(self, study_summary):
+        """Book the cuDSS permanent device bytes (the factor cuDSS keeps, its plan figure: last plan) every solver of a
+        physics reports in the run summary's 'solvers' counters (role runtimes and the physics' own:
+        _CUDSS_PERMANENT_COUNTERS), one value per solver that planned a factor: a role's on its job's step when that
+        step books the external factor items (place_memory), else on the physics' work step."""
+        summary = study_summary if isinstance(study_summary, dict) else {}
+        for physics, record in (summary.get('solvers') or {}).items():
+            key = self.work_keys.get(physics)
+            if key is None or not isinstance(record, dict):
+                continue
+            owners = [(key, record.get('counters') or {})]
+            for role, role_record in (record.get('roles') or {}).items():
+                solver_key = self.solver_keys.get((physics, role))
+                factors_there = solver_key is not None and any(
+                    entry.group == 'external' for entry in self.steps[solver_key]['memory'])
+                owners.append((solver_key if factors_there else key, (role_record or {}).get('counters') or {}))
+            reported = {}
+            for step_key, counters in owners:
+                reported.setdefault(step_key, []).extend(
+                    int(counters[name]) for name in _CUDSS_PERMANENT_COUNTERS
+                    if isinstance(counters.get(name), (int, float)) and counters[name] > 0)
+            for step_key, values in reported.items():
+                self.steps[step_key]['reported_factors'] = tuple(values)
 
     def _measure_group(self, key, source, seconds):
         """Book measured `seconds` on the `source` time entries of step `key` (a group: each entry is scaled by the
@@ -585,12 +969,12 @@ class _Builder:
             if entry.source != source:
                 continue
             item = entry.item
-            count = item.counts()[1]
-            entries[index] = replace(entry, measured={
-                'label': item.label, 'unit': item.unit, 'count_kind': item.count_kind, 'predicted_count': count,
+            entries[index] = replace(entry, measured={   # entry.seconds: the whole run (every pass of a repeated study)
+                'label': item.label, 'unit': item.unit, 'count_kind': item.count_kind, 'predicted_count': entry.count,
                 'measured_count': None, 'count_ratio': None, 'predicted_seconds_per_unit': item.seconds_per_unit,
                 'unit_ratio': ratio, 'group': f'{source}: {key}',
-                'measured_seconds_per_unit': (item.seconds_per_unit or 0.0) * ratio})
+                'measured_seconds_per_unit': (item.seconds_per_unit or 0.0) * ratio,
+                'measured_seconds': entry.seconds * ratio})
 
     def _ledger_step(self, owner, used):
         """Step key of a build memory-ledger owner (model.builder: per-mesh owners end in ' <mesh>' with several
@@ -607,8 +991,8 @@ class _Builder:
                 and f'materials:{mesh}' in self.steps):
             return f'materials:{mesh}'
         match = re.match(r"^solver '([^'.]+)\.([^']+)'$", owner)
-        if match:
-            key = self.solver_keys.get((match.group(1), match.group(2)))
+        if match:   # the job's set-up stage (before its physics), else the physics
+            key = self.setup_keys.get((match.group(1), match.group(2)))
             if key is not None:
                 return key
             if f'physics:{match.group(1)}' in self.steps:
@@ -630,8 +1014,8 @@ class _Builder:
         if len(path) >= 2 and path[0] == 'solvers':
             if len(path) >= 4 and path[2] == 'roles' and (path[1], path[3]) in self.solver_keys:
                 return self.solver_keys[(path[1], path[3])]
-            if f'physics:{path[1]}' in self.steps:
-                return f'physics:{path[1]}'
+            if path[1] in self.work_keys:   # the physics' own timer: its work in the study
+                return self.work_keys[path[1]]
         return 'unplaced'
 
     def _target(self, key):
@@ -679,12 +1063,16 @@ class _Builder:
         match = _PHYSICS_PREFIX.match(label)
         if match and f'physics:{match.group(1)}' in self.steps:
             physics, short = match.group(1), _physics_rest(match, label)
-            path = tuple(item.counter or item.seconds_counter or ())
-            if len(path) >= 4 and path[0] == 'solvers' and path[2] == 'roles' and path[1] == physics:
-                key = self.solver_keys.get((physics, path[3]))
-                if key is not None:
-                    return key, short
-            return f'physics:{physics}', short
+            role = item.role   # priced by the job's recipe, else timed by the job's timer (its seconds counter)
+            path = tuple(item.seconds_counter or ())
+            if not role and len(path) >= 4 and path[0] == 'solvers' and path[2] == 'roles' and path[1] == physics:
+                role = path[3]
+            key = self.solver_keys.get((physics, role)) if role else None
+            if key is not None:
+                return key, short
+            # the physics' own study work; a job without a box: there too, labelled with the job as its memory items
+            # are (SOLVER_ITEM_PREFIX)
+            return self.work_keys[physics], solver_item(role, short) if item.role else short
         return 'unplaced', label
 
     def _default_mesh(self):
@@ -701,13 +1089,94 @@ class _Builder:
         return physics_type.label if physics_type is not None else str(physics_spec.type)
 
 
-def _several_runs(spec) -> bool:
-    """True when a study builds and runs more than once (sweep, estimation, refinement levels, parity sectors): its run
-    summary sums the runs, so per-run estimates are not compared with it."""
+def _repeat_noun(spec) -> tuple:
+    """(one pass, passes) of a study the run repeats (sweep values, symmetry sectors, evaluations, refinement levels),
+    ('', '') when it runs once."""
     study = spec.study
     settings = study.settings if isinstance(study.settings, dict) else {}
-    return (study.sweep is not None or study.estimation is not None or study.adaptation is not None
-            or bool(settings.get('parity_sectors')))
+    sectors = bool(settings.get('parity_sectors'))
+    if study.sweep is not None:
+        return ('sweep value / sector', 'sweep values / sectors') if sectors else ('sweep value', 'sweep values')
+    if sectors:
+        return 'symmetry sector', 'symmetry sectors'
+    if study.estimation is not None:
+        return 'evaluation', 'evaluations'
+    if study.adaptation is not None:
+        return 'refinement level', 'refinement levels'
+    return '', ''
+
+
+def _matched_label(label, known):
+    """The longest known item label that `label` is ('<label>') or ends with ('<pass>: <label>'), None when none."""
+    best = None
+    for candidate in ([label] if label in known else []) + [label[index + 2:] for index in range(len(label))
+                                                             if label.startswith(': ', index)]:
+        if candidate in known and (best is None or len(candidate) > len(best)):
+            best = candidate
+    return best
+
+
+def _pass_label(label, item_label):
+    """The pass prefix of '<pass>: <item label>' ('' for the item label itself)."""
+    return '' if label == item_label else label[:-len(item_label) - 2]
+
+
+def _summed_record(records):
+    """One measured record of a repeated study's pass records [(pass label, time_check item record)]: counts and
+    seconds summed (None when a pass lacks one), the count ratio against the passes' predictions and the time per unit
+    ratio against their pricing at the measured counts; 'repeats' (pass label, measured count, seconds)."""
+    counts, seconds, predicted, priced, repeats = [], [], 0.0, 0.0, []
+    for pass_label, record in records:
+        measured = record.get('measured_count')
+        used = float(record.get('predicted_count') or 0.0) if measured is None else float(measured)
+        per_unit = record.get('measured_seconds_per_unit')
+        counts.append(measured)
+        seconds.append(None if per_unit is None else used * float(per_unit))
+        predicted += float(record.get('predicted_count') or 0.0)
+        priced += used * float(record.get('predicted_seconds_per_unit') or 0.0)
+        repeats.append((pass_label, measured, seconds[-1]))
+    count = None if any(value is None for value in counts) else float(sum(counts))
+    total = None if any(value is None for value in seconds) else float(sum(seconds))
+    first = records[0][1]
+    return {'label': first.get('label'), 'unit': first.get('unit'), 'count_kind': first.get('count_kind'),
+            'predicted_count': predicted, 'measured_count': count,
+            'count_ratio': count / predicted if count is not None and predicted > 0 else None,
+            'unit_ratio': total / priced if total is not None and priced > 0 else None,
+            'measured_seconds': total, 'repeats': tuple(repeats)}
+
+
+def _stage_seconds(build_record, study_summary, noun) -> tuple:
+    """({build ledger stage: wall seconds}, note): one build's (the build record) when the study runs once, every
+    build's summed (summary build_stage_seconds_total) when it repeats; {} and why when a repeated study has no sum
+    (a Build only, or a summary from before the sum was kept)."""
+    if not noun[0]:
+        pairs = _record_value(build_record, 'stage_seconds') or ()
+    else:
+        pairs = (study_summary or {}).get('build_stage_seconds_total') if isinstance(study_summary, dict) else None
+        if pairs is None:
+            return {}, (f'Build times are not shown: the estimate counts the builds of every {noun[0]}, and '
+                        + ('a Build makes one (Compute to measure them all).' if study_summary is None else
+                           'this run summary keeps the last build only (Compute again).'))
+    seconds = {}
+    for owner, value in pairs:
+        seconds[str(owner)] = seconds.get(str(owner), 0.0) + float(value)
+    return seconds, ''
+
+
+def _seconds_at_build(spec, check, repeated):
+    """time_check seconds_at_build (counter-timed study work done at build) of the builds the measured build seconds
+    count: the check's own (a repeated study: every pass summed; one reused sweep build: its first pass), None when a
+    repeated check keeps no per-pass records."""
+    runs = check.get('runs') or ()
+    if not repeated:
+        seconds = check.get('seconds_at_build')
+    elif not runs:
+        seconds = None
+    elif spec.study.sweep is not None and getattr(spec.study.sweep, 'reuse_build', False) is True:
+        seconds = runs[0].get('seconds_at_build')
+    else:
+        seconds = check.get('seconds_at_build')
+    return float(seconds) if isinstance(seconds, (int, float)) else None
 
 
 def _output_seconds(summary):
@@ -728,6 +1197,29 @@ def _build_stage_seconds(build_record):
         return sum(float(seconds) for _owner, seconds in stages)
     seconds = _record_value(build_record, 'build_seconds')
     return float(seconds) if isinstance(seconds, (int, float)) else None
+
+
+def _model_memory(backend, memory, study_summary) -> tuple:
+    """ModelMemory figures of a gpu run (none on the cpu backend or without an estimate): the pool at the study's peak
+    against the summary run_memory (the pool's reserved high-water mark of the study above the baseline: measured), the
+    factors outside the pool against the summary external_memory (cuDSS's own plan memory estimates: reported)."""
+    if memory is None or backend == 'cpu':
+        return ()
+    summary = study_summary if isinstance(study_summary, dict) else {}
+    run_bytes = (summary.get('run_memory') or {}).get('measured_bytes')
+    external_bytes = (summary.get('external_memory') or {}).get('measured_bytes')
+    figures = [ModelMemory(('run', 'transient'), 'Graphics card arrays at their peak during the study',
+                           "every step's arrays, the largest phase counted, the direct-solver factors not included",
+                           memory.gpu_steady + memory.gpu_run,
+                           measured=int(run_bytes) if isinstance(run_bytes, (int, float)) else None)]
+    if memory.external_peak or isinstance(external_bytes, (int, float)):
+        figures.append(ModelMemory(('external', 'external_transient'),
+                                   'Direct-solver factors at their peak',
+                                   "every step's factors, the largest phase counted; reported by cuDSS (its "
+                                   'factorisation plans), which allocates them itself',
+                                   memory.external_peak,
+                                   reported=int(external_bytes) if isinstance(external_bytes, (int, float)) else None))
+    return tuple(figures)
 
 
 def _record_value(record, name):
@@ -822,20 +1314,25 @@ def _mesh_facts(estimate):
 
 # --- study steps ----------------------------------------------------------------------------------------------------
 
+# solver job classes (_Builder._job_class) a study step runs: the jobs of background physics, time steppers, the
+# other jobs of the solved physics; the jobs of a step are drawn in a row right below it
+_ALL_JOBS = ('background', 'stepper', 'solve')
+_SOLVED_JOBS = ('stepper', 'solve')
 _BACKGROUND = ('Background stage', 'stationary solve of the physics the study does not solve itself',
                'Physics the study does not solve itself are solved first as steady-state (stationary) problems, then '
-               'every coupling from them applies once.', [])
+               'every coupling from them applies once.', [], ('background',))
 _PHYSICS_DRIVES = ('Optical drives', 'drives built from the solved optics, one per scan position',
                    'After the background stage and the static states, the drives of every solved physics are built '
                    'from the solved optics (Brillouin scattering: one more optical solve per scan position, reusing '
                    'the prepared solver, and the optical forces on the solid from it). The run-time and memory items '
-                   'of the drives are listed at the solid physics, the scan solves at the optics.', [])
+                   'of the drives are listed at the solid physics, the scan solves at the optics.', [], ())
 
 
 def _study_steps(spec, study_type, counts, run_time, registry):
-    """[(title, subtitle, explanation, facts)] of the study run (the study module's own order)."""
+    """[(title, subtitle, explanation, facts, job classes run there)] of the study run (the study module's own
+    order)."""
     if study_type is None:
-        return [(str(spec.study.type), '', 'Unknown study type.', [])]
+        return [(str(spec.study.type), '', 'Unknown study type.', [], _ALL_JOBS)]
     name = study_type.name
     values = counts.counts if counts is not None else {}
     background = [_BACKGROUND] if study_type.background_study and _has_background(spec, registry, name) else []
@@ -848,59 +1345,60 @@ def _study_steps(spec, study_type, counts, run_time, registry):
                  'Runs in chunks of about 0.1 s of real time. In each time step the couplings apply, every physics '
                  'advances (a physics with "every n" on every n-th step; steady-state physics re-solve when their '
                  'inputs change), probes record, and snapshots are taken at the output times.',
-                 [('Duration', f'{duration:.6g} s')] if duration else []),
+                 [('Duration', f'{duration:.6g} s')] if duration else [], _ALL_JOBS),
                 ('Flush', 'steady-state physics solve once more',
-                 'Steady-state solves still pending run once at the end, also after a cancel.', [])]
+                 'Steady-state solves still pending run once at the end, also after a cancel.', [], ())]
     if name == STATIONARY_STUDY:
         return [('Stationary solve', 'every physics, repeated until consistent',
                  'Every physics solves in order and the couplings apply; when the couplings form a loop, the solves '
-                 'repeat until the relative change falls below the tolerance.', [])]
+                 'repeat until the relative change falls below the tolerance.', [], _ALL_JOBS)]
     if name == FREQUENCY_DOMAIN_STUDY:
         points = values.get('harmonic_points')
         return background + [
             ('Pulsed harmonic physics', 'time-stepped physics only, if any',
              'Time-harmonic physics solved by time stepping run one short broadband pulse until the energy in the '
-             'domain has decayed; no coupling applies during the pulse.', []),
+             'domain has decayed; no coupling applies during the pulse.', [], ('stepper',)),
             ('Wavelength loop', f'{points} wavelengths' if points else '',
              'For each wavelength every time-harmonic physics solves in order and one snapshot '
              "'lambda = <nm> nm' is kept; the last wavelength stays loaded. When a coupling reads a time-harmonic "
-             'physics, every physics re-solves per wavelength instead.', [])]
+             'physics, every physics re-solves per wavelength instead.', [], ('solve',))]
     if name == MODE_ANALYSIS_STUDY:
         return background + [('Mode solve', '', 'Every mode physics finds its modes, then one snapshot per mode '
-                                                "('mode k: n_eff = ...').", [])]
+                                                "('mode k: n_eff = ...').", [], _SOLVED_JOBS)]
     if name == EIGENFREQUENCY_STUDY:
         pairs = values.get('eigenpairs')
         return background + [
             ('Eigen solve', f'{pairs} resonances' if pairs else '',
              'An optional prestress solve, then the search for the requested resonances (a number of them, near a '
              'target or in a band): the eigenvalue solver prepares the system once around the target frequency, '
-             'then iterates until the resonances converge.', []),
+             'then iterates until the resonances converge.', [], _SOLVED_JOBS),
             ('Resonance snapshots', '', "One snapshot per resonance ('resonance k: lambda = ..., Q = ...'); "
-                                        'resonance 1 stays loaded.', [])]
+                                        'resonance 1 stays loaded.', [], ())]
     if name == FREQUENCY_RESPONSE_STUDY:
         points = values.get('harmonic_points')
         drives = [_PHYSICS_DRIVES] if _has_physics_drives(spec) else []
         return background + drives + [('Frequency loop', f'{points} frequencies' if points else '',
                               'One driven solve per frequency (or a faster reduced or modal sweep where chosen) and '
-                              'one snapshot per frequency.', [])]
+                              'one snapshot per frequency.', [], _SOLVED_JOBS)]
     if name == OPTIMIZATION_STUDY:
         iterations = values.get('iterations')
         return [('Optimization loop', f'up to {iterations} iterations' if iterations else '',
                  'A gradient-based optimiser (L-BFGS-B) changes the material densities of the design region: each '
                  'evaluation writes them into the permittivity, solves every frequency-domain optics physics and gets '
-                 'the gradient from one extra (adjoint) solve; one snapshot per accepted iteration.', [])]
+                 'the gradient from one extra (adjoint) solve; one snapshot per accepted iteration.', [], _ALL_JOBS)]
     if name == OPTOMECHANICS_STUDY:
         return background + [('Mechanical and optical solves', '',
                               'Mechanical resonances and the optical modes or resonances of the physics the coupling '
-                              'feature names, then the optomechanical coupling strength g0 of each pair.', [])]
+                              'feature names, then the optomechanical coupling strength g0 of each pair.', [],
+                              _SOLVED_JOBS)]
     if name == THERMAL_NOISE_STUDY:
         return background + [('Thermal noise', '', 'Mode solve of the optics and the heat response that weighs the '
-                                                   'thermal fluctuations into the noise spectra.', [])]
+                                                   'thermal fluctuations into the noise spectra.', [], _SOLVED_JOBS)]
     if name == NONLINEAR_STUDY:
         return background + [('Harmonic balance', '', "Newton's method on the coupled frequency components until "
-                                                      'the remaining error is below the tolerance.', [])]
+                                                      'the remaining error is below the tolerance.', [], _SOLVED_JOBS)]
     return background + [(study_type.label, '', (study_type.summary or study_type.description)
-                          + ' (The solve flow has no detailed step list for this study type.)', [])]
+                          + ' (The solve flow has no detailed step list for this study type.)', [], _SOLVED_JOBS)]
 
 
 def _has_physics_drives(spec):
@@ -912,10 +1410,13 @@ def _has_physics_drives(spec):
 
 def _has_background(spec, registry, study_name):
     """True when a physics runs as background in the study (not listed as solved, or its type does not list it)."""
-    for physics_spec, physics_type in known_physics(spec, registry):
-        if not spec.study.solves(physics_spec.name) or study_name not in physics_type.supported_studies:
-            return True
-    return False
+    return any(_is_background(spec, physics_spec, physics_type, study_name)
+               for physics_spec, physics_type in known_physics(spec, registry))
+
+
+def _is_background(spec, physics_spec, physics_type, study_name) -> bool:
+    """True when the physics runs as background in the study (not listed as solved, or its type does not list it)."""
+    return not spec.study.solves(physics_spec.name) or study_name not in physics_type.supported_studies
 
 
 # --- loops and totals -----------------------------------------------------------------------------------------------
@@ -925,7 +1426,7 @@ def _loops(spec, builder):
     study = spec.study
     first_build = builder.row_of_kind.get('mesh', builder.row_of_kind['couplings'])
     first_study = builder.row_of_kind['study']
-    last_study = builder.steps[builder.last_study]['row']
+    last_study = max(step['row'] for step in builder.steps.values() if step['kind'] in _STUDY_ROW_KINDS)
     loops = []
     settings = study.settings if isinstance(study.settings, dict) else {}
     if settings.get('parity_sectors'):
@@ -950,9 +1451,12 @@ def _loops(spec, builder):
     return tuple(loops)
 
 
-def _totals(spec, backend, memory, run_time, overheads, study_time, build_record=None, study_summary=None):
-    """(name, estimate text, measured text or None) rows of the totals; measured from the build record (BuildSummary
-    or dict) and the run summary (run_memory, external_memory, time_check, study_seconds)."""
+def _totals(spec, backend, memory, run_time, overheads, study_time, build_record=None, study_summary=None,
+            study_overheads=None, noun=('', '')):
+    """(name, estimate text, measured text or None, reported text or None) rows of the totals (leading spaces of a
+    name: its indent under the row it is a part of); measured from the build record (BuildSummary or dict) and the run
+    summary (run_memory, external_memory, time_check, study_seconds, build stage sums, wall_time). Times are the whole
+    run's (noun: _repeat_noun), plus one pass of a repeated study."""
     from ..core.gpu_memory import format_bytes   # GUI-thread safe (the only gpu_memory function the GUI calls)
     from ..core.time_estimate import format_seconds
     summary = study_summary if isinstance(study_summary, dict) else {}
@@ -970,21 +1474,35 @@ def _totals(spec, backend, memory, run_time, overheads, study_time, build_record
             totals.append(('Processor memory at the peak', format_bytes(memory.gpu_peak + memory.host)
                            + ' (device arrays live in processor memory on the cpu backend)', None))
         else:
+            # the peak = the arrays (the pool: measured, build or study, whichever is larger) + the direct-solver
+            # factors outside the pool (cuDSS's own figures: reported), each column the sum of the rows below it
             build_peak = _record_value(build_record, 'gpu_peak_bytes')
-            # after a run: the pool's high-water mark (build or run, whichever is larger) + the factors outside it
-            device_peak = (None if not isinstance(run_memory, (int, float))
-                           else max(int(run_memory), int(build_peak or 0)) + int(external or 0))
-            totals.append(('Graphics card memory at the peak', format_bytes(memory.device_peak),
-                           measured_bytes(device_peak)))
-            totals.append(('  kept from the build', format_bytes(memory.gpu_steady),
+            pool_peak = (None if not isinstance(run_memory, (int, float))
+                         else max(int(run_memory), int(build_peak or 0)))
+            factors = bool(memory.external_peak or external)
+            reported = int(external) if isinstance(external, (int, float)) else None
+            peak_name = 'Graphics card memory at the peak' + (' (arrays + direct-solver factors)' if factors else '')
+            if memory.device_peak != memory.gpu_peak + memory.external_peak:
+                peak_name += '; the arrays and the factors peak at different times, so less than their sum'
+            if pool_peak is None or not factors:
+                peak_measured = measured_bytes(pool_peak)
+            elif reported is None:
+                peak_measured = f'{format_bytes(pool_peak)} (arrays only: no factor reported)'
+            else:
+                peak_measured = f'{format_bytes(pool_peak + reported)} (measured arrays + reported factors)'
+            totals.append((peak_name, format_bytes(memory.device_peak), peak_measured,
+                           measured_bytes(reported) if pool_peak is not None else None))
+            totals.append(('  arrays at their peak (the build or the study, whichever is larger)',
+                           format_bytes(memory.gpu_peak), measured_bytes(pool_peak)))
+            totals.append(('    kept from the build', format_bytes(memory.gpu_steady),
                            measured_bytes(_record_value(build_record, 'session_gpu_bytes'))))
-            totals.append(('  build high-water mark', format_bytes(memory.gpu_build_peak),
-                           measured_bytes(_record_value(build_record, 'gpu_peak_bytes'))))
-            totals.append(('  kept + added by the study', format_bytes(memory.gpu_steady + memory.gpu_run),
+            totals.append(('    build high-water mark', format_bytes(memory.gpu_build_peak),
+                           measured_bytes(build_peak)))
+            totals.append(('    kept + added by the study', format_bytes(memory.gpu_steady + memory.gpu_run),
                            measured_bytes(run_memory)))
-            if memory.external_peak or external:
-                totals.append(('  direct-solver factors (outside the memory pool)', format_bytes(memory.external_peak),
-                               measured_bytes(external)))
+            if factors:
+                totals.append(('  direct-solver factors at their peak', format_bytes(memory.external_peak),
+                               None, measured_bytes(reported)))   # cuDSS's plan figures: reported, not measured
             if memory.host:
                 totals.append(('Processor memory', format_bytes(memory.host), None))
 
@@ -994,19 +1512,34 @@ def _totals(spec, backend, memory, run_time, overheads, study_time, build_record
             text += f' ({format_seconds(estimate.seconds_low)} - {format_seconds(estimate.seconds_high)})'
         return text + estimate.outdated_text()
     check = summary.get('time_check') or {}
-    several_runs = _several_runs(spec)
-    if run_time is not None:
-        totals.append(('Run time of one study run', span(run_time),
-                       None if several_runs else measured_seconds(check.get('study_seconds', summary.get('study_seconds')))))
-    if study_time is not None:   # every sweep value / sector / estimation run (equals one run otherwise)
-        totals.append(('Run time of the whole study', span(study_time), measured_seconds(summary.get('study_seconds'))))
-    # one build / one run's output, like the estimates (several runs: the last build; output only for one run)
-    for source, label, measured in (('build', 'Build of one run (generic guesses)', _build_stage_seconds(build_record)),
-                                    ('output', 'Output overhead',
-                                     None if several_runs else _output_seconds(summary))):
-        estimate = (overheads or {}).get(source)
+    repeated = bool(noun[0])
+    # the whole run first (what the steps show: every pass of a repeated study), then one pass of it
+    study_measured = check.get('study_seconds', summary.get('study_seconds'))   # with the solver work done at build
+    whole_study = study_time if study_time is not None else (None if repeated else run_time)
+    if whole_study is not None:
+        totals.append(('Study time of the whole run' + (f' (every {noun[0]})' if repeated else ''), span(whole_study),
+                       measured_seconds(study_measured)))
+    if repeated and run_time is not None:
+        pass_seconds = [float(run['study_seconds']) for run in check.get('runs') or ()]
+        if len(pass_seconds) > 8:   # a long sweep: the range (the boxes list each value)
+            pass_text = (f'{format_seconds(min(pass_seconds))} - {format_seconds(max(pass_seconds))} over '
+                         f'{len(pass_seconds)} {noun[1]}')
+        else:
+            pass_text = ' / '.join(format_seconds(seconds) for seconds in pass_seconds) or None
+        totals.append((f'Study time of one {noun[0]} (estimate: the base parameter values; measured: each {noun[0]})',
+                       span(run_time), pass_text))
+    stage_seconds, _note = _stage_seconds(build_record, study_summary, noun)
+    build_measured = (sum(stage_seconds.values()) if stage_seconds
+                      else None if repeated else _build_stage_seconds(build_record))
+    builds = summary.get('builds')
+    build_estimate = ((study_overheads if repeated else overheads) or {}).get('build')
+    output_estimate = (overheads or {}).get('output')
+    for label, estimate, measured in (
+            ('Build time (generic guesses)' + (f', every build ({builds})' if repeated and builds else
+                                               ', every build' if repeated else ''), build_estimate, build_measured),
+            ('Output overhead (outside the builds and the study)', output_estimate, _output_seconds(summary))):
         if estimate is not None or measured is not None:
             totals.append((label, span(estimate) if estimate is not None else '—', measured_seconds(measured)))
-    if several_runs and summary.get('build_seconds_total') is not None:
-        totals.append(('Build time of every build of the study', '—', measured_seconds(summary['build_seconds_total'])))
-    return tuple(totals)
+    if isinstance(summary.get('wall_time'), (int, float)):
+        totals.append(('Wall time of the whole run (builds, study, output)', '—', measured_seconds(summary['wall_time'])))
+    return tuple(row if len(row) == 4 else row + (None,) for row in totals)   # (name, estimate, measured, reported)

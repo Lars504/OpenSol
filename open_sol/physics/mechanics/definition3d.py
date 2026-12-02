@@ -10,8 +10,8 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
-from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES,
-                                     MemoryEstimate, combine, host_real_lu_bytes)
+from ...core.memory_estimate import (BOOL_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES,
+                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, combine, host_real_lu_bytes)
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...core.kernels import numba_available
 from ...fem.elasticity3d import (TANGENT_DEVICE_GRADIENT_CACHE_BYTES, TANGENT_GRADIENT_CACHE_BYTES,
@@ -1710,13 +1710,13 @@ def _memory_estimate(settings_values, mesh, context):
                 eigen_bytes += hierarchy_bytes(_window_shape(mesh), FLOAT32_BYTES)
                 host_items = (('multigrid coarsest build (float64, transient)',
                                coarsest_host_bytes(_window_shape(mesh))),)
-        transient_items.append(('eigen solve', 'block eigen solve (search block, products, copies)', eigen_bytes))
+        transient_items.append((EIGEN_SOLVE_PHASE, 'block eigen solve (search block, products, copies)', eigen_bytes))
         host_items = tuple(host_items) + (
             (f'eigenvectors ({n_wanted} x float64)', n_wanted * FLOAT64_BYTES * dofs),
             (f'mode shapes ({modal_kept_count(context)} x float64)', modal_kept_count(context) * FLOAT64_BYTES * dofs))
     elif context.spec.study.type == EIGENFREQUENCY_STUDY:
         # density copy + masked copy, massless mask; free-dof index (int64), Lanczos vector, per-step gathers
-        transient_items.append(('eigen solve', 'eigen solve vectors', (2 * FLOAT64_BYTES + BOOL_BYTES) * elements
+        transient_items.append((EIGEN_SOLVE_PHASE, 'eigen solve vectors', (2 * FLOAT64_BYTES + BOOL_BYTES) * elements
                                 + 4 * FLOAT64_BYTES * dofs))
         host_items = _eigen_host_items(context, dofs)
     if multigrid:

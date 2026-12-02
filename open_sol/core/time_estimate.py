@@ -482,7 +482,8 @@ class TimeItem:
     count_kind 'exact' (fixed by the model), 'bounded' (an upper bound) or 'guess' (heuristic, below `limit`).
     per_step: count is per physics time step (estimate_time multiplies it by the steps). counter / seconds_counter:
     summary.json paths of the measured count (x counter_scale) and of the measured seconds of this item's group (()
-    = the part of study_seconds no counter measures)."""
+    = the part of study_seconds no counter measures). role: the solver job whose recipe priced the item ('' = the
+    physics' own work; set by model.time_estimate.TimeContext.solver_work, the solve flow places the item by it)."""
     label: str
     unit: str
     count: float
@@ -494,6 +495,7 @@ class TimeItem:
     counter_scale: float = 1.0
     seconds_counter: tuple = ()
     seconds_per_unit: float | None = None
+    role: str = ''
 
     def __post_init__(self):
         if self.count_kind not in COUNT_KINDS:
@@ -707,7 +709,8 @@ def time_check(estimate, summary) -> dict:
 
 def merge_time_checks(labelled_records):
     """One time_check of several runs [(run label, record or None)] (sweep values, refinement levels, parity sectors):
-    seconds and seconds groups summed, items per run labelled '<run label>: <item>'; None without a record."""
+    seconds and seconds groups summed, items per run labelled '<run label>: <item>', 'runs' each run's own {label,
+    study_seconds, seconds_at_build, groups} in run order; None without a record."""
     pairs = [(label, record) for label, record in labelled_records if record]
     if not pairs:
         return None
@@ -733,7 +736,18 @@ def merge_time_checks(labelled_records):
             'not_estimated': list(dict.fromkeys(label for _, record in pairs for label in record['not_estimated'])),
             'groups': list(groups.values()),
             'items': [dict(item, label=f"{label}: {item['label']}") for label, record in pairs
-                      for item in record['items']]}
+                      for item in record['items']],
+            'runs': [run for label, record in pairs for run in _single_runs(label, record)]}
+
+
+def _single_runs(label, record):
+    """The 'runs' entries of one record of merge_time_checks: an already merged record (sectors inside a sweep value)
+    gives its own runs, labelled '<label>: <run>' like its items."""
+    if record.get('runs'):
+        return [dict(run, label=f"{label}: {run['label']}") for run in record['runs']]
+    return [{'label': label, 'study_seconds': record['study_seconds'],
+             'seconds_at_build': record.get('seconds_at_build') or 0.0,
+             'groups': [dict(group) for group in record['groups']]}]
 
 
 def time_check_warnings(record) -> list:
