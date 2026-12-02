@@ -8,7 +8,8 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, M
                                      window_cell_count)
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.monitors import probe_result
-from ...core.time_estimate import TimeEstimate, explicit_step_estimate
+from ...core.solve_method import MethodStep, SolveMethod
+from ...core.time_estimate import TimeEstimate, explicit_step_estimate, explicit_step_label
 from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, evaluates_to, face_conflicts,
                                          mirror_feature_issues, optional_material_param, own_mirror_face_conflicts,
                                          plain_number, point_cells, reports_model_checks, resolved_stepper_precision,
@@ -496,26 +497,21 @@ def _slowest_shear_rate(window_shape, face_kinds) -> float:
     return min(rates) if rates else (math.pi / min(window_shape)) ** 2
 
 
-def _time_estimate(settings_values, mesh, context):
-    """Lattice steps streaming the populations: transient = one per runner step of dt_lbm (the most viscous fluid's
-    relaxation time); steady = a march per solve: tau ln(1 / tolerance) of the slowest shear mode (_slowest_shear_rate,
-    the mean lattice viscosity of the fluids) on the solver's growing check intervals (solver.march_steps_estimate), +
-    one confirming check, at least 3 checks, below the resolved step limit. Counted by the physics' lattice_steps."""
-    fluids = fluid_materials(context)
-    kinematic = _kinematic_viscosities(context, fluids)
+_LATTICE = 'lattice'   # explicit_step_estimate label of the lattice step
+LATTICE_STEP_ITEM = explicit_step_label(_LATTICE)   # its run-time item
+
+
+def _march_plan(settings_values, mesh, context):
+    """Lattice sizes of a time / memory estimate context (spec, physics_spec, parameters): window_shape, dt_lattice [s]
+    (relaxation_time on the most viscous fluid), the steady march's first / largest check interval, step limit and
+    expected steps (march_steps). None without a fluid with numeric viscosity and density."""
+    kinematic = _kinematic_viscosities(context, fluid_materials(context))
     if mesh.kind != TENSOR_MESH or not kinematic:
-        return TimeEstimate(not_estimated=('no fluid with numeric viscosity and density',))
+        return None
     dx = _window_dx(mesh)
     offset = settings_values['relaxation_time'] - 0.5
-    counter = ('solvers', context.name, 'counters', 'lattice_steps')
-    transient = context.time_dependent and settings_values['time_mode'] == 'transient'
-    if transient:
-        dt_lbm = offset * dx * dx / (3.0 * max(kinematic))
-        # per runner step: the lattice step (lattice_to_physical fused into it), ring copies, probe samples
-        return explicit_step_estimate(context, 'lattice', dt_lbm, launches=3, counter=counter)
     window_shape = tuple(max(count, 1) for count in mesh.window_axis_cells[:2])
     face_kinds = _face_kinds(context)
-    solves, kind, limit = context.static_solves()
     periodic_axes = tuple(face_kinds[f'{axis}_lo'] == 'periodic' for axis in 'xy')
     first_interval, largest_interval, max_steps = steady_march_steps(
         window_shape, _shear_free_counts(face_kinds), periodic_axes, settings_values['relaxation_time'],
@@ -525,10 +521,68 @@ def _time_estimate(settings_values, mesh, context):
     mean_lattice_viscosity = offset / 3.0 * (sum(kinematic) / len(kinematic)) / max(kinematic)
     decay_steps = 1.0 / (mean_lattice_viscosity * _slowest_shear_rate(window_shape, face_kinds))
     decay_times = max(math.log(1.0 / min(float(settings_values['tolerance']), 0.5)), 1.0)
-    guess = float(march_steps_estimate(decay_steps, decay_times, first_interval, largest_interval, max_steps))
+    return {'window_shape': window_shape, 'dt_lattice': offset * dx * dx / (3.0 * max(kinematic)),
+            'first_interval': first_interval, 'largest_interval': largest_interval, 'max_steps': max_steps,
+            'march_steps': march_steps_estimate(decay_steps, decay_times, first_interval, largest_interval,
+                                                max_steps)}
+
+
+def _time_estimate(settings_values, mesh, context):
+    """Lattice steps streaming the populations: transient = one per runner step of dt_lbm (the most viscous fluid's
+    relaxation time); steady = a march per solve: tau ln(1 / tolerance) of the slowest shear mode (_slowest_shear_rate,
+    the mean lattice viscosity of the fluids) on the solver's growing check intervals (solver.march_steps_estimate), +
+    one confirming check, at least 3 checks, below the resolved step limit. Counted by the physics' lattice_steps."""
+    plan = _march_plan(settings_values, mesh, context)
+    if plan is None:
+        return TimeEstimate(not_estimated=('no fluid with numeric viscosity and density',))
+    counter = ('solvers', context.name, 'counters', 'lattice_steps')
+    transient = context.time_dependent and settings_values['time_mode'] == 'transient'
+    if transient:
+        # per runner step: the lattice step (lattice_to_physical fused into it), ring copies, probe samples
+        return explicit_step_estimate(context, _LATTICE, plan['dt_lattice'], launches=3, counter=counter)
+    solves, kind, limit = context.static_solves()
     # a march step is one kernel launch (on the gpu fewer: solver.GRAPH_STEPS steps per CUDA graph replay)
-    return explicit_step_estimate(context, 'lattice', None, launches=1, counter=counter).with_steps(
-        solves * guess, 'guess', steps_limit=solves * max_steps, measured_by_ticks=False)
+    return explicit_step_estimate(context, _LATTICE, None, launches=1, counter=counter).with_steps(
+        solves * float(plan['march_steps']), 'guess', steps_limit=solves * plan['max_steps'], measured_by_ticks=False)
+
+
+def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> SolveMethod:
+    """SolveMethod of FluidPhysics.step in the model's study: a steady march (stationary time_mode; repeated in a
+    time_dependent study whenever forces, faces or materials changed) or transient lattice steps."""
+    wx, wy = plan['window_shape']
+    lattice = (f'Every lattice step moves the {N_DIRECTIONS} populations of each of the {wx * wy:,} cells to its '
+               'neighbours and relaxes them towards the local flow.')
+    shown = MethodStep('fields', 'Write the fields back to the mesh',
+                       'The lattice velocity and density become the velocity and pressure in SI units on the mesh: '
+                       'the result you plot. The vorticity is computed when it is first shown.',
+                       creates=(vorticity_label,))
+    if context.spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient':
+        steps = (
+            MethodStep('step', 'Advance the flow in lattice steps (lattice Boltzmann)',
+                       f"Each study time step is split into lattice steps of {plan['dt_lattice']:.3g} s, set by the "
+                       f'relaxation time and the most viscous fluid. {lattice}', terms=('lattice_boltzmann',),
+                       work=(LATTICE_STEP_ITEM,)),
+            MethodStep('check', 'Check the flow for divergence',
+                       f"Every {plan['first_interval']:,} lattice steps the velocity is checked: the run stops on "
+                       'NaN values or a speed too close to the lattice sound speed.'),
+            shown)
+    else:
+        repeat = (' In a time-dependent study the march repeats only when a coupling or a value of t changed the '
+                  'forces, faces or materials.' if context.spec.study.type == TIME_DEPENDENT_STUDY else '')
+        steps = (
+            MethodStep('march', 'March the flow to a steady state (lattice Boltzmann)',
+                       f"{lattice} About {plan['march_steps']:,} steps are expected, at most {plan['max_steps']:,}.",
+                       terms=('lattice_boltzmann',), work=(LATTICE_STEP_ITEM,)),
+            MethodStep('check', 'Check whether the flow still changes',
+                       f"Every {plan['first_interval']:,} steps (later up to {plan['largest_interval']:,}) the "
+                       'velocity is compared with the last check. The march stops when the remaining change is below '
+                       f"{float(settings_values['tolerance']):g} of the peak speed on two checks in a row." + repeat),
+            shown)
+    set_up = (f'The flow lives on the {wx} x {wy} uniform cells of the window, {N_DIRECTIONS} populations per cell. '
+              'The build marks the fluid cells and sets the relaxation rates and the lattice time step'
+              + (', and places walls that cut through cells at their true position' if conformal else '')
+              + '; no matrix is built: the flow is stepped, not solved.')
+    return SolveMethod(steps, set_up=set_up)
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -542,14 +596,16 @@ def _memory_estimate(settings_values, mesh, context):
     conformal = getattr(context.spec.solver_defaults, 'conformal_boundaries', False) is True
     fields = MemoryEstimate.from_items((('fields u, u_abs, pressure, body forces (8 x float32)',
                                          8 * FLOAT32_BYTES * int(mesh.n_cells)),))
+    vorticity_item = ('vorticity (float32)', FLOAT32_BYTES * window_cells)
+    plan = _march_plan(settings_values, mesh, context)
     lattice = MemoryEstimate.from_items(
         ((f"populations (2 x {N_DIRECTIONS} x {'float16' if half else 'float32'})",
           2 * N_DIRECTIONS * population_bytes * window_cells),
          ('lattice macros, rates, forces (10 x float32 + bool)', (10 * FLOAT32_BYTES + BOOL_BYTES) * window_cells),
          ('kinematic viscosity (float64)', FLOAT64_BYTES * window_cells),
          ('Bouzidi wall rows (int32)', 4 * window_cells if conformal else 0)),
-        build_extra=6 * FLOAT64_BYTES * window_cells,
-        run_items=(('vorticity (float32)', FLOAT32_BYTES * window_cells),))
+        build_extra=6 * FLOAT64_BYTES * window_cells, run_items=(vorticity_item,),
+        methods=() if plan is None else (_flow_method(settings_values, context, plan, conformal, vorticity_item[0]),))
     return combine((fields, lattice))
 
 

@@ -776,12 +776,13 @@ def reduced_sweep_time_items(sweep, unknowns) -> tuple:
     """core.time_estimate TimeItems of a reduced sweep (frequency_sweep_counts) on `unknowns` free unknowns: building
     the basis products once and V y per field frequency; () for 'direct'."""
     from ..core.time_estimate import HostStream, PythonCalls, TimeItem
+    from ..solvers.solve_steps import REDUCED_BASIS_ITEM, REDUCED_FIELDS_ITEM
     if sweep['method'] == 'direct':
         return ()
     vector_bytes = _COMPLEX_BYTES * float(unknowns) * sweep['basis']
-    return (TimeItem('reduced model basis and projections', 'solve', 1.0, 'bounded',
+    return (TimeItem(REDUCED_BASIS_ITEM, 'solve', 1.0, 'bounded',
                      (HostStream(_REDUCED_BUILD_PASSES * vector_bytes), PythonCalls(200))),
-            TimeItem('reduced model fields (V y)', 'frequency', sweep['field_points'], 'bounded',
+            TimeItem(REDUCED_FIELDS_ITEM, 'frequency', sweep['field_points'], 'bounded',
                      (HostStream(vector_bytes), PythonCalls(20))))
 
 

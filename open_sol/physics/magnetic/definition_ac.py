@@ -3,12 +3,15 @@ tensor or triangle meshes: settings, coils with solid conductors, material vocab
 plus its template
 and selftests; shares the face / held-region features, mu_dc Params and validate_magnetic_common with
 definition_magnetostatics. Imports no cupy at module level."""
+from dataclasses import replace
+
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes, solver_item,
                                      solver_items, window_cell_count)
+from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, cudss_back_end, lagrange_entries_per_dof
 from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
@@ -20,6 +23,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.host_direct import factor_label, solver_host_bytes, superlu_bytes_scale
 from ...solvers.direct_estimates import size_issue
+from ...solvers.solve_steps import direct_solve_steps
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
 from .circuit import COIL_RESULT_KEYS, CONDUCTORS, DRIVES, triangle_size_issue
 from .definition_magnetostatics import (_BOTH_GRIDS, _FEATURES as _DC_FEATURES, _GEOMETRY_PARAM,
@@ -251,33 +255,99 @@ _FEM_POINT_VALUES = 12
 _FEM_CSR_COPIES = 6
 
 
-def _cudss_estimate(context, n_unknowns, entries) -> MemoryEstimate:
-    """The 'linear' cuDSS LDL^T of the complex symmetric host system (RecycledFactor: factorize_host at the first
-    solve, so run items; refactorised on its plan when the operator follows a state: index maps kept, refresh peak
-    transient), its solve vectors (transient) and the factor outside the pool; nothing on another back end."""
+def _cudss_items(context, n_unknowns, entries) -> dict:
+    """from_items groups of the 'linear' cuDSS LDL^T of the complex symmetric host system (RecycledFactor:
+    factorize_host at the first solve, so run items; refactorised on its plan when the operator follows a state: index
+    maps kept, refresh peak transient), its solve vectors (transient) and the factor outside the pool, with the labels
+    of its solve-method steps ('factor', 'solve'); empty groups on another back end."""
     from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                              index_map_bytes, operator_copy_bytes, refresh_peak_bytes,
                                              solve_buffer_bytes, solve_peak_bytes)
     back_end = cudss_back_end(context.solvers)
     if back_end is None:
-        return MemoryEstimate()
+        return {'run_items': [], 'transient_items': [], 'external_items': [], 'external_extra': 0, 'factor': [],
+                'solve': []}
     mixed = back_end == 'cudss_mixed'
     run_items = [('cuDSS lower-triangle CSR copies (complex128)',
                   operator_copy_bytes(n_unknowns, entries, COMPLEX128_BYTES, symmetric=True, mixed=mixed)),
                  ('cuDSS rhs buffer and row scale', solve_buffer_bytes(n_unknowns, COMPLEX128_BYTES, mixed))]
-    transient_items = [(CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (complex128; mixed: the GMRES basis)',
-                        solve_peak_bytes(n_unknowns, COMPLEX128_BYTES, mixed))]
+    solve_items = [(CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (complex128; mixed: the GMRES basis)',
+                    solve_peak_bytes(n_unknowns, COMPLEX128_BYTES, mixed))]
+    refactor_items = []
     if material_follows_state(context, _OPERATOR_PROPERTY_NAMES):   # refactorize on the plan: the device route
         run_items.append(('cuDSS index maps of the refactorisations', index_map_bytes(n_unknowns, entries)))
-        transient_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (uploaded values, refresh or probe peak)',
-                                refresh_peak_bytes(entries, COMPLEX128_BYTES, symmetry_check=True,
-                                                   n_unknowns=n_unknowns, mixed=mixed)))
+        refactor_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (uploaded values, refresh or probe peak)',
+                               refresh_peak_bytes(entries, COMPLEX128_BYTES, symmetry_check=True,
+                                                  n_unknowns=n_unknowns, mixed=mixed)))
     permanent, extra = factor_device_bytes(n_unknowns, entries, COMPLEX128_BYTES, 2, mixed)
-    factor = f"cuDSS LDL^T factor (complex128, {'mixed' if mixed else 'double'})"
-    return MemoryEstimate.from_items(run_items=solver_items('linear', run_items),
-                                     transient_items=solver_items('linear', transient_items),
-                                     external_items=((solver_item('linear', factor), permanent),),
-                                     external_extra=extra)
+    run_items, solve_items, refactor_items = (solver_items('linear', group)
+                                              for group in (run_items, solve_items, refactor_items))
+    external_items = [(solver_item('linear', f"cuDSS LDL^T factor (complex128, {'mixed' if mixed else 'double'})"),
+                       permanent)]
+    return {'run_items': run_items, 'transient_items': solve_items + refactor_items, 'external_items': external_items,
+            'external_extra': extra,
+            'factor': ([label for label, _ in run_items + external_items]
+                       + [HeldObject(label, until='factorise') for _, label, _ in refactor_items]),
+            'solve': [HeldObject(label, until='solve') for _, label, _ in solve_items]}
+
+
+# run-time item labels of _time_estimate (the solve method names them)
+_HOST_BUILD_ITEM = 'window assembly and host build'
+_FIELD_UPDATE_ITEM = 'source and field update'
+_REBUILD_ITEM = 'operator rebuild'
+_RECYCLED_ITEM = 'recycled-factor GMRES iterations'
+
+
+def _harmonic_method(settings_values, context, sites, rows, labels, triangles) -> SolveMethod:
+    """SolveMethod of a magnetic_fields_ac re-solve (MagneticACPhysics on the tensor window: the host system built in
+    the study; MagneticACFEMPhysics on triangles: built by finalize, run time of the 'linear' job only), mirroring
+    RecycledFactor: one complex factor, re-solves on it; an operator following a state rebuilds the system and solves by
+    GMRES on the old factor (cuDSS: refactorises on its plan). sites = (count, where the unknowns sit), labels: the
+    memory labels per step ('assembled', 'factor', 'solve', 'fields')."""
+    count, where = sites
+    frequency = float(settings_values['frequency'])
+    from ...model.schema import solver_backend
+    from ...solvers.sparse_direct import expected_back_end
+    linear = context.solvers.get('linear')   # 'auto' as the runtime resolves it (run backend, size)
+    back_end = ('scipy_splu' if linear is None else
+                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                                  n_unknowns=int(count) + int(rows)))
+    rebuilds = material_follows_state(context, _OPERATOR_PROPERTY_NAMES)
+    on_cudss = linear_solver_cudss(context.solvers)
+    circuit = f' plus {rows} circuit row(s) for the solid conductors' if rows else ''
+    built = (f"Ampere's law with the eddy currents at {frequency:.6g} Hz links each of the {int(count):,} unknowns to "
+             f'its neighbours: one complex matrix{circuit}.')
+    factorise, solved = direct_solve_steps(
+        'linear', back_end, symmetric=True,
+        factorised='whenever a material changes' if rebuilds and on_cudss else 'once',
+        solution='One solve gives the vector potential with its phase everywhere; a new source only needs another '
+                 'solve.',
+        factor=(() if not triangles else tuple(labels['assembled'])) + tuple(labels['factor']),
+        solve=labels['solve'])
+    steps = [] if triangles else [MethodStep('assemble', 'Turn the equations into one matrix', built,
+                                             creates=tuple(labels['assembled']), work=(_HOST_BUILD_ITEM,))]
+    steps += [factorise, solved]
+    if rebuilds and not on_cudss:
+        steps.append(MethodStep(
+            'recycle', 'Re-solve after a material change (GMRES on the old factors)',
+            'When a material follows another physics, the matrix is rebuilt and solved by a few iterations that use '
+            'the old factors as a guide; only when those fail is it factorised again.',
+            role='linear', terms=('gmres',), work=() if triangles else (_REBUILD_ITEM, _RECYCLED_ITEM)))
+    elif rebuilds and not triangles:
+        steps[0] = replace(steps[0], also_work=(_REBUILD_ITEM,))
+    steps.append(MethodStep('fields', 'Write the fields back to the mesh',
+                            'B, H, the eddy currents and the losses become the fields on the mesh; the coil currents, '
+                            'voltages and impedances are summed.',
+                            creates=tuple(labels['fields']), work=() if triangles else (_FIELD_UPDATE_ITEM,)))
+    if triangles:
+        set_up = (f'The vector potential is one complex unknown on each of the {int(count):,} {where}{circuit}. '
+                  f'The build already turns the equations at {frequency:.6g} Hz into one complex matrix; it is '
+                  'factorised at the first solve.')
+    else:
+        set_up = (f'The vector potential is one complex unknown in each of the {int(count):,} {where}. The build '
+                  'checks the permeabilities and the held cells on a real copy of the equations; the complex matrix '
+                  'is built in the study.')
+    return SolveMethod(tuple(steps), set_up=set_up)
 
 
 def _host_factor_items(context, superlu_label, superlu_bytes, n_unknowns, entries) -> tuple:
@@ -309,16 +379,22 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
     factor_items = _host_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
                                       FEM_FILL_FACTOR * host_lu_bytes(unknowns), unknowns, entries)
-    own = MemoryEstimate.from_items(
-        ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),),
-        host_items=factor_items + (
-                    ('host matrices (complex128 CSR copies)', _FEM_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
-                    ('nodal A, B and loads (complex128)', 5 * COMPLEX128_BYTES * dofs),
-                    ('curl quadrature cache (float64)', (2 * local + 3) * points * FLOAT64_BYTES * elements),
-                    ('quadrature point values of one post-processing (complex128)',
-                     _FEM_POINT_VALUES * points * COMPLEX128_BYTES * elements),
-                    ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)))
-    return combine((own, _cudss_estimate(context, unknowns, entries)))
+    built_items = (('host matrices (complex128 CSR copies)', _FEM_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+                   ('nodal A, B and loads (complex128)', 5 * COMPLEX128_BYTES * dofs),
+                   ('curl quadrature cache (float64)', (2 * local + 3) * points * FLOAT64_BYTES * elements),
+                   ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements))
+    shown_item = ('quadrature point values of one post-processing (complex128)',
+                  _FEM_POINT_VALUES * points * COMPLEX128_BYTES * elements)
+    cudss = _cudss_items(context, unknowns, entries)
+    method = _harmonic_method(settings_values, context, (dofs, 'mesh nodes' + (' and edges' if order == 2 else '')),
+                              _circuit_rows(context.physics_spec),
+                              {'assembled': [label for label, _ in built_items],
+                               'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
+                               'solve': cudss.pop('solve'), 'fields': [shown_item[0]]}, triangles=True)
+    return MemoryEstimate.from_items(((f'element fields ({_N_FIELDS} x float32)',
+                                       _N_FIELDS * FLOAT32_BYTES * elements),),
+                                     host_items=factor_items + built_items + (shown_item,), methods=(method,),
+                                     **cudss)
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -331,16 +407,21 @@ def _memory_estimate(settings_values, mesh, context):
     n_rows = _circuit_rows(context.physics_spec)
     factor_items = _host_factor_items(context, 'SuperLU L + U factors (heuristic)',
                                       host_lu_bytes(window_cells + n_rows), window_cells + n_rows, 5 * window_cells)
+    built_items = (('host matrices (kept stencil, operator, eliminated, bordered; complex128)',
+                    4 * 5 * COMPLEX128_CSR_ENTRY_BYTES * window_cells),
+                   ('host window arrays (complex128)', _HOST_WINDOW_ARRAYS * COMPLEX128_BYTES * window_cells))
+    transfer_item = ('field transfer buffer (window float32)', FLOAT32_BYTES * window_cells)
+    cudss = _cudss_items(context, window_cells + n_rows, 5 * window_cells)
+    method = _harmonic_method(settings_values, context, (window_cells, 'window cells'), n_rows,
+                              {'assembled': [label for label, _ in built_items],
+                               'factor': [label for label, _ in factor_items] + cudss.pop('factor'),
+                               'solve': cudss.pop('solve'), 'fields': [transfer_item[0]]}, triangles=False)
+    run_items = [transfer_item] + cudss.pop('run_items')
     own = MemoryEstimate.from_items(
         ((f'fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * int(mesh.n_cells)),
          ('reluctivities nu_xx / nu_yy (window)', 2 * FLOAT64_BYTES * window_cells)),
-        host_items=factor_items + (
-                    ('host matrices (kept stencil, operator, eliminated, bordered; complex128)',
-                     4 * 5 * COMPLEX128_CSR_ENTRY_BYTES * window_cells),
-                    ('host window arrays (complex128)', _HOST_WINDOW_ARRAYS * COMPLEX128_BYTES * window_cells)),
-        run_items=(('field transfer buffer (window float32)', FLOAT32_BYTES * window_cells),))
-    return combine((own, diffusion_system_estimate(window_cells, 'float64'),
-                    _cudss_estimate(context, window_cells + n_rows, 5 * window_cells)))
+        host_items=factor_items + built_items, run_items=run_items, methods=(method,), **cudss)
+    return combine((own, diffusion_system_estimate(window_cells, 'float64')))
 
 
 # run-time estimate guess: GMRES iterations of one recycled-factor solve after an operator change (sigma_dc / mu_dc
@@ -405,19 +486,19 @@ def _time_estimate(settings_values, mesh, context):
     update_ops = (te.HostStream(2 * _HOST_WINDOW_ARRAYS * COMPLEX128_BYTES * cells
                                 + 2 * COMPLEX128_CSR_ENTRY_BYTES * nnz),
                   te.Transfer(_N_FIELDS * FLOAT32_BYTES * cells), te.PythonCalls(80))
-    items = [te.TimeItem('window assembly and host build', 'build', 1.0, 'exact', build_ops)]
-    items.append(te.TimeItem('source and field update', 'solve', 1.0 if per_step else 1.0 + later, kind, update_ops,
+    items = [te.TimeItem(_HOST_BUILD_ITEM, 'build', 1.0, 'exact', build_ops)]
+    items.append(te.TimeItem(_FIELD_UPDATE_ITEM, 'solve', 1.0 if per_step else 1.0 + later, kind, update_ops,
                              per_step=per_step, counter=('solvers', context.name, 'counters', 'solves')))
     linear = linear_work(unknowns, nnz)
     if rebuilds and later > 0 and on_cudss:
-        items.append(te.TimeItem('operator rebuild', 'build', later, kind, build_ops, per_step=per_step))
+        items.append(te.TimeItem(_REBUILD_ITEM, 'build', later, kind, build_ops, per_step=per_step))
     elif rebuilds and later > 0:
         gmres_ops = (te.HostSolve(unknowns, 2, True),
                      te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * nnz + 4 * COMPLEX128_BYTES * unknowns),
                      # complex Gram-Schmidt against half the Krylov basis on average
                      te.DenseFlops(8.0 * unknowns * 0.5 * RECYCLED_GMRES_ITERATIONS_GUESS, host=True))
-        items += [te.TimeItem('operator rebuild', 'build', later, kind, build_ops, per_step=per_step),
-                  te.TimeItem('recycled-factor GMRES iterations', 'iteration', later * RECYCLED_GMRES_ITERATIONS_GUESS,
+        items += [te.TimeItem(_REBUILD_ITEM, 'build', later, kind, build_ops, per_step=per_step),
+                  te.TimeItem(_RECYCLED_ITEM, 'iteration', later * RECYCLED_GMRES_ITERATIONS_GUESS,
                               'guess', gmres_ops, limit=later * RECYCLE_MAX_ITERATIONS, per_step=per_step,
                               counter=('solvers', context.name, 'roles', 'linear', 'counters', 'gmres_iterations'))]
     return te.combine((te.TimeEstimate(tuple(items)), linear))

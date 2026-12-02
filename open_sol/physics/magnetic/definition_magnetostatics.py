@@ -2,12 +2,16 @@
 memory estimate, scalars) plus its templates and selftests; registered through definition.py. Its face / held-region
 features, material Params and validate_magnetic_common are shared with definition_ac. On a 'triangles' mesh the
 create builds MagneticFEMPhysics (stage 5, solver_fem.py). Imports no cupy at module level."""
+from dataclasses import replace
+
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
-                                     diffusion_system_estimate, window_cell_count)
+                                     diffusion_system_estimate, solver_item, window_cell_count)
 from ...core.mirror import feature_mirror_faces, mirror_faces
-from ...core.time_estimate import HeldValues, diffusion_time_estimate
-from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate, fem_diffusion_estimate, fem_time_system
+from ...core.solve_method import HeldObject, MethodStep
+from ...core.time_estimate import HeldValues, diffusion_probe_count, diffusion_time_estimate
+from ...fem.diffusion import (DiffusionWords, cudss_back_end, cudss_diffusion_estimate, diffusion_solve_method,
+                              fem_diffusion_estimate, fem_time_system, lagrange_entries_per_dof)
 from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
@@ -663,15 +667,16 @@ def _memory_estimate(settings_values, mesh, context):
     saturation_arrays = _SATURATION_WINDOW_ARRAYS + (
         2 * _ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0) + (
         _CURVE_PROPOSAL_ARRAYS if n_curves else 0)
+    remanence_item = ('remanence face terms and rhs (window)', 3 * value_bytes * window_cells * int(remanence))
+    loop_item = ('saturation state, J_s, proposal and Anderson history (float64 window)',
+                 saturation_arrays * FLOAT64_BYTES * window_cells * int(saturation))
     own = MemoryEstimate.from_items(
         ((f'fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * int(mesh.n_cells)),
          ('reluctivities, permeabilities and |B| (window)', 5 * value_bytes * window_cells),
          ('B-H curve masks (bool window)', BOOL_BYTES * window_cells * n_curves)),
-        run_items=(('remanence face terms and rhs (window)', 3 * value_bytes * window_cells * int(remanence)),
-                   ('saturation state, J_s, proposal and Anderson history (float64 window)',
-                    saturation_arrays * FLOAT64_BYTES * window_cells * int(saturation)),
-                   ('kept preconditioner of the saturation loop',
-                    kept_preconditioner_bytes(window_cells, 5, value_bytes, context, saturation))))
+        run_items=(remanence_item, loop_item,
+                   (KEPT_PRECONDITIONER_ITEM, kept_preconditioner_bytes(window_cells, 5, value_bytes, context,
+                                                                        saturation))))
     from ...model.schema import solver_backend   # where a multigrid setup aggregates
     parts = [own, diffusion_system_estimate(window_cells, precision, mixed=linear_solver_mixed(context),
                                             multigrid=linear_solver_multigrid(context),
@@ -681,7 +686,80 @@ def _memory_estimate(settings_values, mesh, context):
     if cudss:   # DiffusionDirectSolver on the kept A_solve, refactorised per saturation iteration
         parts.append(cudss_diffusion_estimate(window_cells, 5 * window_cells, 2, cudss, input_copy=False,
                                               refactorizes=bool(saturation)))
-    return combine(parts)
+    estimate = combine(parts)
+    axisymmetric = is_axisymmetric(settings_values)
+    return with_solve_method(estimate, magnetostatics_solve_method(
+        estimate, settings_values, context, words=_words_2d(axisymmetric), unknowns=window_cells,
+        unknowns_text='one number in each window cell', row_entries=5, newton=False,
+        sources=(remanence_item[0],), loop=(loop_item[0],)))
+
+
+# the kept preconditioner of a tensor saturation loop: the 'linear' job's (shared by magnetostatics_3d)
+KEPT_PRECONDITIONER_ITEM = solver_item('linear', 'kept preconditioner of the saturation loop')
+
+
+def _words_2d(axisymmetric) -> DiffusionWords:
+    """DiffusionWords of the 2D magnetostatics solve (A_z planar, r A_phi / A_phi axisymmetric)."""
+    potential = 'the magnetic vector potential' + (' around the axis' if axisymmetric else '')
+    return DiffusionWords(
+        field=potential, equations="Ampere's law with the permeability of each cell",
+        sources_title='Add the currents and magnets',
+        sources='Coil currents, current densities, magnet remanence and the applied field become the right-hand side.',
+        solution='One solve gives the vector potential everywhere: its field lines are the lines of B.',
+        fields='B, H and the energy density follow from the potential on the mesh; the coil flux linkages and '
+               'inductances are summed.')
+
+
+def with_solve_method(estimate, method) -> MemoryEstimate:
+    """`estimate` carrying `method` as well (None: unchanged); like from_items, its steps keep only the labels the
+    estimate books (combine has already dropped the zero-byte items)."""
+    return estimate if method is None else estimate.with_methods((method,))
+
+
+def magnetostatics_solve_method(estimate, settings_values, context, *, words, unknowns, unknowns_text, row_entries,
+                                newton, sources=(), loop=(), fields=()):
+    """SolveMethod of a magnetostatics / magnetostatics_3d solve (fem.diffusion.diffusion_solve_method over the
+    estimate) with the saturation loop when a material saturates: tensor / tetrahedra a fixed point on ln nu
+    (saturation.run_saturation_loop, Anderson or damped Picard), triangles Newton (newton=True); each round assembles,
+    prepares the solver and solves again, the fields once after it. sources / loop / fields: labels of the estimate's
+    own items the drive, the loop and the post-processing create (diffusion_item_groups places them by kind only)."""
+    from ...model.schema import solver_backend
+    iterations = saturation_iterations(settings_values, context)
+    method = diffusion_solve_method(
+        estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
+        unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=iterations is not None,
+        probes=diffusion_probe_count(context.physics_spec))
+    if method is None:
+        return None
+    moved = {label: key for key, labels in (('sources', sources), ('saturate', loop), ('fields', fields))
+             for label in labels}
+    steps = []
+    for step in method.steps:
+        kept = tuple(held for held in step.creates if held.label not in moved)
+        steps.append(replace(step, creates=kept + tuple(HeldObject(label) for label, key in moved.items()
+                                                        if key == step.key)))
+    if iterations is not None:
+        guess, limit = iterations
+        tolerance = float(settings_values['nonlinear_tolerance'])
+        if newton:
+            title = 'Correct the permeabilities and solve again (Newton)'
+            text = (f'Each Newton step assembles the matrix of the latest field, with how the permeabilities change '
+                    f'with it, and solves for a correction: at most {limit} steps, about {guess} expected, until the '
+                    f'correction is below {tolerance:g}.')
+            terms = ('newton',)
+        else:
+            anderson = settings_values.get('nonlinear_method') in ('auto', 'anderson')
+            title = ('Update the permeabilities and solve again '
+                     + ('(Anderson mixing)' if anderson else '(damped fixed point)'))
+            text = (f'The flux density of the saturating cells gives new permeabilities from their curves; the matrix '
+                    f'is assembled and solved again, at most {limit} times (about {guess} expected), until no '
+                    f'permeability changes by more than {tolerance:g}.')
+            terms = ('anderson',) if anderson else ('damped_fixed_point',)
+        saturate = MethodStep('saturate', title, text + ' The fields are written once, after the last round.',
+                              terms=terms, creates=tuple(HeldObject(label) for label, key in moved.items()
+                                                         if key == 'saturate'))
+        steps.insert([step.key for step in steps].index('fields'), saturate)
+    return replace(method, steps=tuple(steps))
 
 
 def kept_preconditioner_bytes(window_cells, entries_per_row, value_bytes, context, saturation) -> int:
@@ -751,10 +829,17 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                                     cudss=cudss_back_end(context.solvers), refactorizes=bool(saturation),
                                     kept_terms=False, precision=linear_solver_precision(context),
                                     mixed=linear_solver_mixed(context))
+    point_state = ('quadrature point state of one evaluation (float64)',
+                   _FEM_POINT_STATE * points * FLOAT64_BYTES * elements)
     own = MemoryEstimate.from_items(host_items=(
-        ('curl quadrature cache (float64)', (2 * local + 3) * points * FLOAT64_BYTES * elements),
-        ('quadrature point state of one evaluation (float64)', _FEM_POINT_STATE * points * FLOAT64_BYTES * elements)))
-    return combine((own, system))
+        ('curl quadrature cache (float64)', (2 * local + 3) * points * FLOAT64_BYTES * elements), point_state))
+    estimate = combine((own, system))
+    dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    return with_solve_method(estimate, magnetostatics_solve_method(
+        estimate, settings_values, context, words=_words_2d(is_axisymmetric(settings_values)), unknowns=dofs,
+        unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
+        row_entries=lagrange_entries_per_dof(mesh, order), newton=True,
+        loop=(point_state[0],) if saturation else (), fields=() if saturation else (point_state[0],)))
 
 
 def _scalar_outputs(settings_values, physics_spec):

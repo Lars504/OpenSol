@@ -29,8 +29,14 @@ from .definition_common import (FREQUENCY_DOMAIN_STUDY, _q_accum_referenced, _st
                                 brillouin_scan_solves, eigen_solved)
 from .eigenfrequency import (FILTER_BLOCK_COLUMNS, FILTER_ITEM, MAX_WIDENINGS, MIXED_ARPACK_TOLERANCE,
                              PML_RESONANCE_FRACTION)
+from .fdtd_solve_methods import YEE_2D_STEP_ITEM, fdtd_solve_method
 from .focused_beam import wave_count
 from .materials import GYRATION_Z
+from .mode_methods import (CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM, FEM_MODE_ASSEMBLY_ITEM,
+                           MODE_ASSEMBLY_ITEM, conical_driven_method, conical_resonance_method,
+                           cross_section_mode_method, eigen_back_end, resonance_search_sizes, study_wavelengths)
+from .solve_methods_fdfd import (FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM, BOR_ASSEMBLY_ITEM,
+                                 BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM, driven_direct_method, factorised_when)
 
 # FDFD kept Helmholtz term plan (operators._HelmholtzPlan): per cell 9 terms (4 per x / y product + the cell term) into
 # 5 operator entries; kept int32: 3 per product term, the first term of each entry, (entry, term) of the other terms
@@ -190,7 +196,7 @@ def resonance_search_parts(backend, unknowns, n_wanted, n_basis, own_cudss, filt
 def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wavelength, n_resonances, n_wanted,
                             n_basis, basis_setting, tolerance_setting, tolerance_floor, factorization, general,
                             spectral_map, search, assembled, assembly_work, factor, applied, kept_vectors, shown=(),
-                            operator_term='curl_curl') -> SolveMethod:
+                            operator_term='curl_curl', polished=None, field='electric field') -> SolveMethod:
     """SolveMethod of an eigenfrequency.solve_resonances search with its own factor, mirroring that function's
     branches: unknowns of the operator (unknowns_text: where the field's numbers sit on the mesh, completing 'The
     electric field is ...'; row_entries: stored entries per matrix row), target_wavelength [m], the resonances asked
@@ -198,10 +204,12 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
     and the caller's tolerance_floor, the eigen factorization (general: an LU, no symmetric form), spectral_map
     (eigenfrequency.SPECTRAL_MAPS), search = resonance_search_parts, and the labels of the memory items the estimate
     books for the assembly (assembled; assembly_work: its run-time item labels), the factor, one operator application
-    (applied), the kept resonance vectors and showing a resonance (shown)."""
+    (applied), the kept resonance vectors and showing a resonance (shown); operator_term None: no TERMS entry for the
+    matrix; polished: the caller's Rayleigh polish (None = an own LDL^T's rule below); field: what the unknowns are."""
     mixed = factorization in MIXED_FACTORIZATIONS and int(unknowns) >= MIXED_EIGEN_MIN_UNKNOWNS
     symmetric = factorization in LDLT_FACTORIZATIONS and not general
-    polished = symmetric and (mixed or float(tolerance_floor) > 0.0)   # solve_resonances: polish (a complex A)
+    if polished is None:   # solve_resonances: polish (a complex A)
+        polished = symmetric and (mixed or float(tolerance_floor) > 0.0)
     cayley = spectral_map == 'squared_cayley'
     quotients = cayley or polished
     tolerance = (max(float(tolerance_setting), MIXED_ARPACK_TOLERANCE if polished else float(tolerance_floor))
@@ -228,7 +236,8 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
                    f"Maxwell's equations link each of the {int(unknowns):,} unknowns to its neighbours, which gives "
                    f'one large, mostly empty matrix (about {row_entries} entries per row), filled with the material '
                    f'values at {wavelength}.',
-                   terms=(operator_term,), creates=tuple(assembled), work=tuple(assembly_work)),
+                   terms=() if operator_term is None else (operator_term,), creates=tuple(assembled),
+                   work=tuple(assembly_work)),
         MethodStep('transform', f'What is searched: resonances near {wavelength}', searched, role='eigen',
                    terms=('eigenvector', 'shift_invert') + (('squared_cayley',) if cayley else ())),
         MethodStep('factorise', f'Factorise the matrix once ({kind}, {library})',
@@ -264,17 +273,15 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
     if not float(tolerance_setting):
         resolved.append(('eigen', 'tolerance', f'{tolerance:.3g}'
                          + (', then a Rayleigh quotient per eigenvalue' if polished else '')))
-    set_up = (f'The electric field is {unknowns_text}: {int(unknowns):,} unknowns. No matrix is built yet: that is '
+    set_up = (f'The {field} is {unknowns_text}: {int(unknowns):,} unknowns. No matrix is built yet: that is '
               'the first step of the study.')
     return SolveMethod(steps, resolved=tuple(resolved), set_up=set_up)
 
 
 def _resonance_search(context, n_resonances, unknowns, own_cudss, filter_entries, basis_per_wanted=0,
                       scaled_block=None):
-    """resonance_search_items on the run backend of a search for n_resonances: 2 n_resonances + 10 wanted (within 1 ..
-    unknowns - 2), the Arnoldi basis of the eigen subspace_size, else basis_per_wanted x wanted, else scipy's."""
-    n_wanted = max(min(2 * n_resonances + 10, unknowns - 2), 1)
-    n_basis = arnoldi_basis_size(n_wanted, unknowns, eigen_subspace_size(context.solvers), basis_per_wanted * n_wanted)
+    """resonance_search_items on the run backend of a search for n_resonances (mode_methods.resonance_search_sizes)."""
+    n_wanted, n_basis = resonance_search_sizes(context, n_resonances, unknowns, basis_per_wanted)
     return resonance_search_items(solver_backend(context.spec), unknowns, n_wanted, n_basis, own_cudss=own_cudss,
                                   filter_entries=filter_entries, scaled_block=scaled_block)
 
@@ -490,21 +497,29 @@ def fdtd_memory_estimate(polarization):
             items.append((FDTD_BLOCH_ITEM, 3 * real_bytes * n_cells
                           + _cpml_psi_bytes(mesh, settings_values, real_bytes) + imaginary_pole_bytes))
         trace_items, run_items, host_items = _point_trace_items(context, mesh)
-        transient_items = []
+        traces = ([label for label, _ in run_items], [label for label, _ in host_items])   # the solve method's
+        transient_items, absorption, harmonic = [], ('', ''), ''
         if q_accum:   # fdtd_2d_base: reset_q_accum keeps last_q_accum (lazy); take_absorbed_power returns a new array
-            run_items.append(('last absorption window (last_q_accum, float32)', FLOAT32_BYTES * n_cells))
-            transient_items.append(('absorbed power transfer', 'mean power density of one transfer (float32)',
-                                    FLOAT32_BYTES * n_cells))
+            absorption = ('last absorption window (last_q_accum, float32)',
+                          'mean power density of one transfer (float32)')
+            run_items.append((absorption[0], FLOAT32_BYTES * n_cells))
+            transient_items.append(('absorbed power transfer', absorption[1], FLOAT32_BYTES * n_cells))
         n_wavelengths = _harmonic_wavelength_count(context)
         if n_wavelengths:   # harmonic_fdtd.HarmonicAccumulator (attach_harmonic in the study): a window DFTMonitor
             n_spectra = _DFT_SPECTRA[polarization]
-            run_items.append((f'harmonic accumulators ({n_spectra} x {n_wavelengths} wavelengths x complex64)',
-                              n_spectra * n_wavelengths * COMPLEX64_BYTES * window_cell_count(mesh)))
+            harmonic = f'harmonic accumulators ({n_spectra} x {n_wavelengths} wavelengths x complex64)'
+            run_items.append((harmonic, n_spectra * n_wavelengths * COMPLEX64_BYTES * window_cell_count(mesh)))
+        method = fdtd_solve_method(
+            context, settings_values, mesh, study_values=_study_values(context), step_item=YEE_2D_STEP_ITEM,
+            coefficients_text='computes the update coefficients of every cell from its materials', traces=traces,
+            absorption=absorption, harmonic=harmonic, poles=bool(regions),
+            bloch=bool(bloch_active_axes(settings_values)))
         # finalize's float32 Courant check (requirement, ratio; hz min(eps)) and two pole weight temporaries (field
         # dtype: the cell weight and its face average)
         return MemoryEstimate.from_items(items + trace_items,
                                          build_extra=(3 * FLOAT32_BYTES + 2 * real_bytes) * n_cells,
-                                         host_items=host_items, run_items=run_items, transient_items=transient_items)
+                                         host_items=host_items, run_items=run_items, transient_items=transient_items,
+                                         methods=(method,))
     return estimate
 
 
@@ -523,13 +538,17 @@ def fdfd_memory_estimate(polarization):
                  ('dispersive pole masks', sum((n_drude + n_lorentz) * BOOL_BYTES * box_cells
                                                for box_cells, n_drude, n_lorentz in _pole_regions(context)))]
         solution_bytes = 3 * COMPLEX128_BYTES * n_cells
-        run_items = [('solution and face fields (3 x complex128)', solution_bytes),
-                     ('Yee operators (4 sparse complex128) and their kept kron entry maps (int32)',
-                      4 * (2 * (COMPLEX128_CSR_ENTRY_BYTES + INT32_BYTES) + sparse_row) * n_cells),
-                     ('kept Helmholtz term plan (int32; polar grids have none)', _FDFD_PLAN_BYTES * n_cells),
-                     ('Helmholtz operator (sparse complex128)',
-                      (5 * COMPLEX128_CSR_ENTRY_BYTES + sparse_row) * n_cells),
-                     (f'system arrays ({n_system_arrays} x complex128)', n_system_arrays * COMPLEX128_BYTES * n_cells)]
+        solution_item = ('solution and face fields (3 x complex128)', solution_bytes)
+        system_items = [('Yee operators (4 sparse complex128) and their kept kron entry maps (int32)',
+                         4 * (2 * (COMPLEX128_CSR_ENTRY_BYTES + INT32_BYTES) + sparse_row) * n_cells),
+                        ('kept Helmholtz term plan (int32; polar grids have none)', _FDFD_PLAN_BYTES * n_cells),
+                        ('Helmholtz operator (sparse complex128)',
+                         (5 * COMPLEX128_CSR_ENTRY_BYTES + sparse_row) * n_cells),
+                        (f'system arrays ({n_system_arrays} x complex128)',
+                         n_system_arrays * COMPLEX128_BYTES * n_cells)]
+        run_items = [solution_item, *system_items]
+        # the solve method's labels per step (_fdfd_method): factor, one solve, a transposed (adjoint) factor
+        factor_labels, solve_labels, adjoint_labels, eigen_parts = [], [], [], None
         # _assemble: the old system is dropped first; a single solve assembles before its solution and factor exist
         assembly_bytes = _FDFD_ASSEMBLY_BYTES * n_cells
         single_solve = not later_factorisations(context)
@@ -545,7 +564,7 @@ def fdfd_memory_estimate(polarization):
         back_end = resolved_back_end(context.solvers)
         superlu_host = False   # host items with a SuperLU factor: the eps_xy fill below adds to them
         if eigen_solved(context.spec, context.physics_spec.name):   # no driven solve: the shift-invert factor instead
-            host_items, eigen_transient, external_items, external_extra = _eigen_items(
+            host_items, eigen_transient, external_items, external_extra, eigen_parts = _eigen_items(
                 context, n_cells, sparse_row, superlu=not line_block_items)
             superlu_host = not line_block_items and eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS
             transient_items += eigen_transient
@@ -556,6 +575,7 @@ def fdfd_memory_estimate(polarization):
                                              n_cells, entries, symmetric=not bloch_active_axes(settings_values),
                                              role='linear'),
                           ('host operator copy', operator_copy)]
+            factor_labels = [label for label, _ in host_items]
             superlu_host = True
         elif back_end in CUDSS_BACK_ENDS:   # kept between solves (_factorization, _cudss_previous)
             mixed = back_end == 'cudss_mixed'
@@ -563,28 +583,38 @@ def fdfd_memory_estimate(polarization):
             # the asymmetry check (an LDL^T, one plan: em_fdfd_adjoint_cpu_gpu xy runs, 2026-11)
             general = bool(bloch_active_axes(settings_values))
             kept = cudss_kept_bytes(n_cells, entries, mixed, symmetric=not general)
-            run_items.append((solver_item('linear', 'cuDSS operator copies, rhs buffer and row scale'), kept))
+            kept_item = (solver_item('linear', 'cuDSS operator copies, rhs buffer and row scale'), kept)
+            run_items.append(kept_item)
             later_bytes += kept
-            transient_items.append((CUDSS_SOLVE_PHASE, solver_item('linear', 'cuDSS solve vectors (one solve or probe)'),
-                                    solve_peak_bytes(n_cells, COMPLEX128_BYTES, mixed)))
+            solve_item = (CUDSS_SOLVE_PHASE, solver_item('linear', 'cuDSS solve vectors (one solve or probe)'),
+                          solve_peak_bytes(n_cells, COMPLEX128_BYTES, mixed))
+            transient_items.append(solve_item)
+            solve_labels = [HeldObject(solve_item[1], until='solve')]
             external_items, external_extra = cudss_factor_items('the Helmholtz operator', n_cells, entries,
                                                                 mixed=mixed, general=general, role='linear')
+            factor_labels = [kept_item[0]] + [label for label, _ in external_items]
             if general and _has_adjoint_objective(context):   # _transposed_solve: a second factor, kept per system
                 transposed_kept = cudss_kept_bytes(n_cells, entries, mixed, symmetric=False)
-                run_items.append((solver_item('linear', 'cuDSS operator copies of the transposed (adjoint) LU'),
-                                  transposed_kept))
+                transposed_item = (solver_item('linear', 'cuDSS operator copies of the transposed (adjoint) LU'),
+                                   transposed_kept)
+                run_items.append(transposed_item)
                 later_bytes += transposed_kept
                 transposed, _ = cudss_factor_items('the transposed operator (adjoint)', n_cells, entries, mixed=mixed,
                                                    general=True, role='linear')
                 external_items += transposed
+                adjoint_labels = [transposed_item[0]] + [label for label, _ in transposed]
             if not single_solve:   # _cudss_previous refactorised in place at the next system
-                run_items.append((solver_item('linear', 'cuDSS index maps of the refactorisations'),
-                                  index_map_bytes(n_cells, entries)))
-                transient_items.append((REFACTOR_PHASE, solver_item('linear', 'cuDSS refactorisation on the planned '
-                                                                              'pattern (refresh peak)'),
-                                        refresh_peak_bytes(entries, n_unknowns=n_cells, mixed=mixed)))
+                maps_item = (solver_item('linear', 'cuDSS index maps of the refactorisations'),
+                             index_map_bytes(n_cells, entries))
+                refresh_item = (REFACTOR_PHASE, solver_item('linear', 'cuDSS refactorisation on the planned pattern '
+                                                                      '(refresh peak)'),
+                                refresh_peak_bytes(entries, n_unknowns=n_cells, mixed=mixed))
+                run_items.append(maps_item)
+                transient_items.append(refresh_item)
+                factor_labels += [maps_item[0], HeldObject(refresh_item[1], until='factorise')]
             host_items = [(solver_item('linear', 'host operator copies of the cuDSS factorisation (equilibration, '
                                                  'symmetry check)'), 2 * operator_copy)]
+            factor_labels += [label for label, _ in host_items]
         else:
             run_items += line_block_items
         run_items += off_diagonal_run
@@ -599,18 +629,83 @@ def fdfd_memory_estimate(polarization):
             rhs_vectors=4, drive_field_vectors=2)
         host_items += drive_host
         transient_items += drive_transient
-        transient_items.append((ASSEMBLY_PHASE, 'Helmholtz assembly (term plan build sort / term buffer)'
-                                + (' before the solution and factor exist' if single_solve else ''),
-                                phase_before_items(assembly_bytes, later_bytes if single_solve else 0)))
+        assembly_item = (ASSEMBLY_PHASE, 'Helmholtz assembly (term plan build sort / term buffer)'
+                         + (' before the solution and factor exist' if single_solve else ''),
+                         phase_before_items(assembly_bytes, later_bytes if single_solve else 0))
+        transient_items.append(assembly_item)
         reduced = _reduced_sweep_bytes(context, n_cells)
+        reduced_labels = []
         if reduced is not None:   # solvers.reduced_basis: kept columns, and per tried wavelength A V, Q, R, vectors
-            run_items.append(('reduced wavelength sweep basis (complex128 columns)', reduced['basis']))
-            transient_items.append((_REDUCED_PHASE, 'reduced solve temporaries (A V, Q: complex128)',
-                                    reduced['solve']))
+            basis_item = ('reduced wavelength sweep basis (complex128 columns)', reduced['basis'])
+            tries_item = (_REDUCED_PHASE, 'reduced solve temporaries (A V, Q: complex128)', reduced['solve'])
+            run_items.append(basis_item)
+            transient_items.append(tries_item)
+            reduced_labels = [basis_item[0], HeldObject(tries_item[1], until='reduced')]
+        methods = ()
+        if context.physics_spec.type == f'em_fdfd_{polarization}' and not line_block_items:   # nlfd reuses it: none
+            labels = {'system': [label for label, _ in system_items + off_diagonal_run],
+                      'assembly': HeldObject(assembly_item[1], until='assemble'), 'solution': solution_item[0],
+                      'factor': factor_labels + ([label for label, _ in off_diagonal_host] if superlu_host else []),
+                      'off_diagonal': bool(off_diagonal_run),
+                      'solve': solve_labels, 'adjoint': adjoint_labels, 'reduced': reduced_labels,
+                      'scan': [label for label, _ in drive_host]
+                      + [HeldObject(label, until='scan') for _, label, _ in drive_transient]}
+            method = _fdfd_method(settings_values, context, polarization, n_cells, entries // n_cells, back_end,
+                                  labels, eigen_parts)
+            methods = () if method is None else (method,)
         return MemoryEstimate.from_items(items, host_items=host_items, run_items=run_items,
                                          transient_items=transient_items, external_items=external_items,
-                                         external_extra=external_extra)
+                                         external_extra=external_extra, methods=methods)
     return estimate
+
+
+def _fdfd_complex_operator(settings_values, context) -> bool:
+    """Whether em_fdfd's Helmholtz operator has an imaginary part (a cpml face, a Bloch phase, sigma_e / sigma_m or a
+    dispersion pole): the eigen solve then Rayleigh-polishes a symmetrizable one (fdfd_2d.solve_eigenfrequencies)."""
+    if any(value == 'cpml' for name, value in settings_values.items() if name.startswith('bc_')):
+        return True
+    if bloch_active_axes(settings_values) or context.material_sets('sigma_e') or context.material_sets('sigma_m'):
+        return True
+    return any(poles for _, _, poles in spec_merged_materials(context.spec))
+
+
+def _fdfd_method(settings_values, context, polarization, n_cells, row_entries, back_end, labels, eigen_parts):
+    """SolveMethod of a tensor em_fdfd_<polarization> solve over the estimate's labels (fdfd_memory_estimate): the
+    eigen search (eigen_parts of _eigen_items: resonance_search_method as solve_eigenfrequencies calls
+    solve_resonances) or the driven solve on the 'linear' sparse direct factor; None for another linear solver."""
+    field = 'electric field E_z' if polarization == 'ez' else 'magnetic field H_z'
+    # no D makes D A symmetric with a Bloch phase or gyration_z (FDFDPhysics._symmetrizer): a general LU
+    general = bool(bloch_active_axes(settings_values)) or bool(context.material_sets(GYRATION_Z))
+    assembled = labels['system'] + [labels['assembly']]
+    if eigen_parts is not None:
+        factorization = eigen_parts['factorization']
+        symmetric = factorization in LDLT_FACTORIZATIONS and not general
+        mixed = eigen_mixed(factorization, n_cells)
+        # E2: an off-diagonal-free (no eps_xy), non-general D A gets the Rayleigh polish on any factor when A is complex
+        rayleigh = not general and not labels['off_diagonal'] and _fdfd_complex_operator(settings_values, context)
+        eigen = (context.solvers or {}).get('eigen')
+        return resonance_search_method(
+            unknowns=n_cells, unknowns_text='one number per cell', row_entries=5,
+            target_wavelength=settings_values['wavelength'], n_resonances=eigen_parts['n_resonances'],
+            n_wanted=eigen_parts['n_wanted'], n_basis=eigen_parts['n_basis'],
+            basis_setting=eigen_subspace_size(context.solvers),
+            tolerance_setting=0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)),
+            tolerance_floor=0.0, factorization=factorization, general=general, spectral_map='shift_invert',
+            search=eigen_parts['search'], assembled=assembled, assembly_work=(HELMHOLTZ_ASSEMBLY_ITEM,),
+            factor=eigen_parts['factor'] + labels['factor'], applied=eigen_parts['applied'],
+            kept_vectors=eigen_parts['kept'],
+            shown=(labels['solution'],), operator_term=None, polished=(symmetric and mixed) or rayleigh, field=field)
+    if back_end not in HOST_FACTOR_BACK_ENDS + CUDSS_BACK_ENDS:
+        return None
+    wavelengths = study_wavelengths(settings_values, context)
+    adjoint = labels['adjoint'] if _has_adjoint_objective(context) else None
+    return driven_direct_method(
+        field=field, unknowns=n_cells, unknowns_text='one number per cell', row_entries=row_entries,
+        wavelengths=wavelengths, factorised=factorised_when(context, len(wavelengths), bool(labels['reduced'])),
+        role='linear', back_end=back_end, symmetric=not general, assembled=assembled, factor=labels['factor'],
+        solve=labels['solve'], solution=(labels['solution'],), assembly_work=(HELMHOLTZ_ASSEMBLY_ITEM,),
+        reduced=labels['reduced'], reduced_basis=int(_study_values(context).get('rom_max_basis') or 20),
+        adjoint=adjoint, adjoint_factored=bool(labels['adjoint']), scan=labels['scan'])
 
 
 def _reduced_sweep_bytes(context, n_cells):
@@ -645,35 +740,85 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
     vector_bytes = COMPLEX128_BYTES * unknowns
     # MUMPS / PARDISO: the LDL^T of the complex symmetric pencil (driven: kept and refactorised in place, one factor)
     role = 'eigen' if eigen else 'linear'
-    host_items = ([] if on_device else host_factor_items(
+    factor_items = [] if on_device else host_factor_items(
         factorization, 'SuperLU L + U factors (scalar FEM fill, heuristic)', fem_fdfd_lu_bytes(unknowns, order),
-        unknowns, entries, symmetric=True, eigen=eigen, role=role)) + [
-        ('assembled K, M, energy matrix and operator (sparse, rough)', 4 * entries * COMPLEX128_CSR_ENTRY_BYTES),
-        ('solution, rhs and dof vectors (complex128)', 4 * vector_bytes),
-        ('nodal display fields (3 complex128 + float64 parts)', 8 * FLOAT64_BYTES * unknowns)]
-    transient_items = []
+        unknowns, entries, symmetric=True, eigen=eigen, role=role)
+    blocks_item = ('assembled K, M, energy matrix and operator (sparse, rough)',
+                   4 * entries * COMPLEX128_CSR_ENTRY_BYTES)
+    shown_items = [('solution, rhs and dof vectors (complex128)', 4 * vector_bytes),
+                   ('nodal display fields (3 complex128 + float64 parts)', 8 * FLOAT64_BYTES * unknowns)]
+    host_items = factor_items + [blocks_item, *shown_items]
+    transient_items, eigen_items = [], {}
     if eigen:   # eigenfrequency.solve_resonances
         n_resonances = int(_study_values(context).get('n_resonances') or 1)
         search_host, transient_items = _resonance_search(context, n_resonances, unknowns, on_device,
                                                          3 * entries)   # A, B, W
-        host_items += [*search_host,
-                       (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes),
-                       ('shifted operator copy (sparse complex128)', entries * COMPLEX128_CSR_ENTRY_BYTES)]
+        eigen_items = {'n_resonances': n_resonances,
+                       'vectors': (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes),
+                       'shifted': ('shifted operator copy (sparse complex128)', entries * COMPLEX128_CSR_ENTRY_BYTES)}
+        host_items += [*search_host, eigen_items['vectors'], eigen_items['shifted']]
     run_items, external_items, external_extra = [], [], 0
+    own_items = []
     if on_device:   # cuDSS LDL^T: the lower-triangle CSR copies, solve vectors; the factor outside the pool
         mixed = eigen_mixed(factorization, unknowns) if eigen else factorization == 'cudss_mixed'
         if eigen:   # solve_resonances' own factor lives for the eigen solve
-            transient_items.append((EIGEN_PHASE, solver_item('eigen', 'cuDSS operator copies and solve vectors'),
-                                    cudss_own_factor_bytes(unknowns, entries, mixed)))
+            own_items = [(EIGEN_PHASE, solver_item('eigen', 'cuDSS operator copies and solve vectors'),
+                          cudss_own_factor_bytes(unknowns, entries, mixed))]
+            transient_items += own_items
         else:       # the driven factor is kept and refactorised in place (fdfd_2d_fem previous=)
             kept_cudss_items(run_items, transient_items, unknowns, entries, mixed, later_factorisations(context),
                              role='linear')
         external_items, external_extra = cudss_factor_items('the FEM operator', unknowns, entries, mixed=mixed,
                                                             role=role)
+    methods = ()
+    if context.physics_spec.type in ('em_fdfd_ez', 'em_fdfd_hz'):   # nlfd channels reuse this estimate: none
+        # the factor (host, or cuDSS: its pool copies and the factor outside the pool) as the estimate books it
+        factor = ([label for label, _ in factor_items + run_items + external_items]
+                  + [label for _, label, _ in own_items])
+        methods = (_fdfd_fem_method(settings_values, context, order, unknowns, factorization, blocks_item[0],
+                                    [label for label, _ in shown_items], factor, transient_items, eigen_items),)
     return MemoryEstimate.from_items((('state re / im / q_abs (3 x float32 per element)',
                                        3 * FLOAT32_BYTES * n_elements),), host_items=host_items, run_items=run_items,
                                      transient_items=transient_items, external_items=external_items,
-                                     external_extra=external_extra)
+                                     external_extra=external_extra, methods=methods)
+
+
+def _fdfd_fem_method(settings_values, context, order, unknowns, factorization, assembled, shown, factor,
+                     transient_items, eigen_items):
+    """SolveMethod of em_fdfd_* on triangles over _fdfd_fem_memory_estimate's labels: the driven solve on the 'linear'
+    factor (kept, refactorised in place) or, with eigen_items, the eigen search (fem_fdfd.solve_fem_resonances:
+    solve_resonances of the complex symmetric pencil, its own LDL^T)."""
+    from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW
+    field = 'electric field E_z' if context.physics_spec.type == 'em_fdfd_ez' else 'magnetic field H_z'
+    where = 'one number per mesh node' + (' and per edge' if order == 2 else '')
+    row_entries = FEM_FDFD_ENTRIES_PER_ROW[order]
+    if not eigen_items:
+        wavelengths = study_wavelengths(settings_values, context)
+        return driven_direct_method(
+            field=field, unknowns=unknowns, unknowns_text=where, row_entries=row_entries, wavelengths=wavelengths,
+            factorised=factorised_when(context, len(wavelengths)), role='linear', back_end=factorization,
+            symmetric=True, assembled=(assembled,),
+            factor=factor + [HeldObject(label, until='factorise') for phase, label, _ in transient_items
+                             if phase == REFACTOR_PHASE],
+            solve=[HeldObject(label, until='solve') for phase, label, _ in transient_items
+                   if phase == CUDSS_SOLVE_PHASE],
+            solution=tuple(shown), assembly_work=(FEM_HELMHOLTZ_ASSEMBLY_ITEM,),
+            assembly_lead="Maxwell's equations on the triangles link",
+            solve_text=f'The sources give the right-hand side: one solve gives the {field} at every node.')
+    n_resonances = eigen_items['n_resonances']
+    n_wanted, n_basis = resonance_search_sizes(context, n_resonances, unknowns)
+    search = resonance_search_parts(solver_backend(context.spec), unknowns, n_wanted, n_basis,
+                                    factorization in CUDSS_FACTORIZATIONS, 3 * row_entries * unknowns)
+    eigen = (context.solvers or {}).get('eigen')
+    return resonance_search_method(
+        unknowns=unknowns, unknowns_text=where, row_entries=row_entries,
+        target_wavelength=settings_values['wavelength'], n_resonances=n_resonances, n_wanted=n_wanted,
+        n_basis=n_basis, basis_setting=eigen_subspace_size(context.solvers),
+        tolerance_setting=0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)), tolerance_floor=0.0,
+        factorization=factorization, general=False, spectral_map='shift_invert', search=search,
+        assembled=(assembled,), assembly_work=(FEM_HELMHOLTZ_ASSEMBLY_ITEM,),
+        factor=[eigen_items['shifted'][0]] + factor, applied=(), kept_vectors=eigen_items['vectors'][0],
+        shown=tuple(shown), operator_term=None, field=field)
 
 
 def _line_block_run_items(settings_values, mesh, context, polarization):
@@ -693,9 +838,10 @@ def _line_block_run_items(settings_values, mesh, context, polarization):
 
 
 def _eigen_items(context, n_cells, sparse_row, superlu=True):
-    """(host items, EIGEN_PHASE items, external items, external extra) of eigenfrequency.solve_resonances: its own
-    factor (superlu: no line_block solver; SuperLU on the host, a cudss eigen factorization outside the pool with its
-    pool copies), the operator copy, the Arnoldi work (resonance_search_items), the resonance fields and vectors."""
+    """(host items, EIGEN_PHASE items, external items, external extra, parts) of eigenfrequency.solve_resonances: its
+    own factor (superlu: no line_block solver; SuperLU on the host, a cudss eigen factorization outside the pool with
+    its pool copies), the operator copy, the Arnoldi work (resonance_search_items), the resonance fields and vectors;
+    parts: what resonance_search_method takes (sizes, factorization, resonance_search_parts and the item labels)."""
     values = _study_values(context)
     n_resonances = int(values.get('n_resonances', values.get('n_optical_resonances')) or 1)
     vector_bytes = COMPLEX128_BYTES * n_cells
@@ -708,18 +854,28 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True):
     # any factor may be Rayleigh-polished (E2: a complex A with a measured symmetrizer): the D v block booked always
     search_host, transient_items = _resonance_search(context, n_resonances, n_cells, own_cudss, 5 * n_cells,
                                                      scaled_block=True)
+    n_wanted, n_basis = resonance_search_sizes(context, n_resonances, n_cells)
     external_items, external_extra = [], 0
+    own_items = []
     if own_cudss:
         mixed = eigen_mixed(factorization, n_cells)
-        transient_items.append((EIGEN_PHASE, solver_item('eigen', 'eigen cuDSS operator copies and solve vectors'),
-                                cudss_own_factor_bytes(n_cells, 5 * n_cells, mixed)))
+        own_items = [(EIGEN_PHASE, solver_item('eigen', 'eigen cuDSS operator copies and solve vectors'),
+                      cudss_own_factor_bytes(n_cells, 5 * n_cells, mixed))]
+        transient_items += own_items
         external_items, external_extra = cudss_factor_items('the shifted operator (eigen)', n_cells, 5 * n_cells,
                                                             mixed=mixed, role='eigen')
-    host_items = factor + [
-        ('eigen host operator copy', (5 * COMPLEX128_CSR_ENTRY_BYTES + sparse_row) * n_cells), *search_host,
-        (f'resonance fields ({n_resonances} x complex128)', n_resonances * vector_bytes),
-        ('eigen solve vectors', _EIGEN_HOST_VECTORS * vector_bytes)]
-    return host_items, transient_items, external_items, external_extra
+    operator_item = ('eigen host operator copy', (5 * COMPLEX128_CSR_ENTRY_BYTES + sparse_row) * n_cells)
+    vectors_item = (f'resonance fields ({n_resonances} x complex128)', n_resonances * vector_bytes)
+    work_item = ('eigen solve vectors', _EIGEN_HOST_VECTORS * vector_bytes)
+    host_items = factor + [operator_item, *search_host, vectors_item, work_item]
+    # the shifted operator copy and the factor live through the search; mass, start vector and weights per round
+    parts = {'factorization': factorization, 'n_resonances': n_resonances, 'n_wanted': n_wanted, 'n_basis': n_basis,
+             'search': resonance_search_parts(solver_backend(context.spec), n_cells, n_wanted, n_basis, own_cudss,
+                                              5 * n_cells, scaled_block=True),
+             'factor': [operator_item[0]] + [label for label, _ in factor] + [label for _, label, _ in own_items]
+             + [label for label, _ in external_items],
+             'applied': [work_item[0]], 'kept': vectors_item[0]}
+    return host_items, transient_items, external_items, external_extra, parts
 
 
 def modes_memory_estimate(settings_values, mesh, context):
@@ -737,8 +893,9 @@ def modes_memory_estimate(settings_values, mesh, context):
     factorization = eigen_factorization(context.solvers)
     on_device = factorization in CUDSS_FACTORIZATIONS
     operator_bytes = 2 * 9 * COMPLEX128_CSR_ENTRY_BYTES * unknowns
-    host_items = [('operators A, B (sparse complex128)', operator_bytes),
-                  (f'mode fields ({n_modes} modes x 6 components)', 6 * n_modes * COMPLEX128_BYTES * n_cells)]
+    operators_item = ('operators A, B (sparse complex128)', operator_bytes)
+    modes_item = (f'mode fields ({n_modes} modes x 6 components)', 6 * n_modes * COMPLEX128_BYTES * n_cells)
+    host_items = [operators_item, modes_item]
     run_items, external_items, external_extra = [], [], 0
     # ModePhysics._cross_section_materials: device eps / mu cells per solve before to_host (BOR books the same); the
     # mode solve after them (Krylov basis, an own cuDSS factor) never overlaps
@@ -748,13 +905,18 @@ def modes_memory_estimate(settings_values, mesh, context):
     line_block = shifted is not None and shifted.solver_type.name == 'line_block'
     # E1: an own factor of a real operator is float64 and host ARPACK runs real (float64 basis)
     real = not line_block and real_cross_section_operator(settings_values, context)
+    n_transient = len(transient_items)
     _arnoldi_item(host_items, transient_items, unknowns, arnoldi_vectors, context, on_device, real=real)
+    basis_on_device = len(transient_items) > n_transient
+    basis_label = transient_items[-1][1] if basis_on_device else host_items[-1][0]
+    factor_labels = []
     if on_device:   # cross_section_modes.solve_prepared_modes: an own LU per solve (no plan reuse), dropped after it
         mixed = eigen_mixed(factorization, unknowns)
         transient_items.append((EIGEN_PHASE, solver_item('eigen', 'cuDSS operator copy and solve vectors'),
                                 cudss_own_factor_bytes(unknowns, 9 * unknowns, mixed, symmetric=False)))
         external_items, external_extra = cudss_factor_items('the shifted mode operator', unknowns, 9 * unknowns,
                                                             mixed=mixed, general=True, role='eigen')
+        factor_labels += [transient_items[-1][1]] + [label for label, _ in external_items]
     if line_block:   # ModePhysics line-block batches
         from .cross_section_modes import line_block_bytes
         from .fdfd_line_block import MAX_BATCH_WAVELENGTHS
@@ -767,16 +929,37 @@ def modes_memory_estimate(settings_values, mesh, context):
                                            settings_values['bc_y_lo'] == 'periodic', precision, n_operators)))
         host_items.append((solver_item('shifted', f'kept problems of the batch ({n_operators} x operators A - shift '
                                                   'B, A)'), (n_operators - 1) * operator_bytes))
+        factor_labels += [run_items[-1][0], host_items[-1][0]]
     elif not on_device:   # MUMPS / PARDISO: an LU (the Yee cross-section operator is not complex symmetric)
         from ...core.memory_estimate import host_real_lu_bytes
         real_superlu = real and factorization not in HOST_DIRECT_FACTORIZATIONS   # host direct: kept complex (scaled)
-        host_items[:0] = host_factor_items(factorization, 'SuperLU L + U factors (float64, heuristic)' if real_superlu
-                                           else 'SuperLU L + U factors (heuristic)',
-                                           host_real_lu_bytes(unknowns) if real_superlu else host_lu_bytes(unknowns),
-                                           unknowns, 9 * unknowns, symmetric=False, eigen=True, role='eigen')
+        factor_items = host_factor_items(factorization, 'SuperLU L + U factors (float64, heuristic)' if real_superlu
+                                         else 'SuperLU L + U factors (heuristic)',
+                                         host_real_lu_bytes(unknowns) if real_superlu else host_lu_bytes(unknowns),
+                                         unknowns, 9 * unknowns, symmetric=False, eigen=True, role='eigen')
+        host_items[:0] = factor_items
+        factor_labels += [label for label, _ in factor_items]
+    from .cross_section_modes import GROUP_RELATIVE_STEP, MODE_ARPACK_TOLERANCE_FLOOR
+    eigen = (context.solvers or {}).get('eigen')
+    detached = any(feature.enabled and feature.type in ('shg_overlap', 'bend_overlap')
+                   for feature in context.physics_spec.features)
+    method = cross_section_mode_method(
+        unknowns=unknowns, unknowns_text='two numbers per cell (the magnetic field across the guide, H_x and H_y)',
+        row_entries=9, wavelengths=study_wavelengths(settings_values, context), n_modes=n_modes,
+        mode_index=settings_values.get('mode_index', 1), n_wanted=n_eigen, n_basis=arnoldi_vectors,
+        basis_setting=eigen_subspace_size(context.solvers),
+        tolerance=max(0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)),
+                      MODE_ARPACK_TOLERANCE_FLOOR),
+        n_eff_guess=settings_values.get('n_eff_guess'), factorization=factorization, symmetric=False,
+        krylov_schur=basis_on_device, basis_on_device=basis_on_device,
+        assembled=[HeldObject(transient_items[0][1], until='assemble'), operators_item[0]],
+        assembly_work=(MODE_ASSEMBLY_ITEM,), factor=factor_labels, basis=basis_label, candidates=[modes_item[0]],
+        group_index=bool(settings_values.get('group_index')), group_step=GROUP_RELATIVE_STEP,
+        real=real and not on_device and factorization not in HOST_DIRECT_FACTORIZATIONS,   # the float64 SuperLU
+        line_block=(precision, n_operators) if line_block else None, detached=detached)
     return MemoryEstimate.from_items((('mode fields (9 x float32)', 9 * FLOAT32_BYTES * n_cells),),
                                      host_items=host_items, run_items=run_items, transient_items=transient_items,
-                                     external_items=external_items, external_extra=external_extra)
+                                     external_items=external_items, external_extra=external_extra, methods=(method,))
 
 
 def _modes_fem_memory_estimate(settings_values, mesh, context):
@@ -788,7 +971,7 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     n_elements = int(mesh.n_elements)
     unknowns = estimated_unknowns(n_elements, int(mesh.n_edges), int(mesh.n_nodes), order)
     n_modes = int(settings_values.get('n_modes', 4))
-    from .cross_section_modes import mode_eigen_count
+    from .cross_section_modes import GROUP_RELATIVE_STEP, mode_eigen_count
     n_eigen = max(mode_eigen_count(n_modes, unknowns), 1)   # fem_modes.solve_fem_modes asks the wide 2 n + 10 too
     arnoldi_vectors = arnoldi_basis_size(n_eigen, unknowns, eigen_subspace_size(context.solvers))
     # candidates of one solve are built as modes before the PML / rank selection: coefficients + 4 sample fields
@@ -806,16 +989,36 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
                                                          FEM_ENTRIES_PER_ROW[order] * unknowns, mixed=mixed,
                                                          role='eigen')
                                       if on_device else ([], 0))
-    host_items = factor_items + [
-        ('assembled blocks and shifted operator (sparse complex128)', operator_bytes(unknowns, order)),
-        ('quadrature-point bases', sample_basis_bytes(n_elements, order)),
-        (f'mode candidates ({n_eigen})', n_eigen * mode_bytes),
-        ('nodal display fields (10 x float64)',
-         10 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))]
+    blocks_item = ('assembled blocks and shifted operator (sparse complex128)', operator_bytes(unknowns, order))
+    bases_item = ('quadrature-point bases', sample_basis_bytes(n_elements, order))   # the layout's, kept
+    candidates_item = (f'mode candidates ({n_eigen})', n_eigen * mode_bytes)
+    display_item = ('nodal display fields (10 x float64)',
+                    10 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))
+    host_items = factor_items + [blocks_item, bases_item, candidates_item, display_item]
+    n_transient = len(transient_items)
     _arnoldi_item(host_items, transient_items, unknowns, arnoldi_vectors, context, on_device)
+    basis_on_device = len(transient_items) > n_transient
+    eigen = (context.solvers or {}).get('eigen')
+    polish = eigen_back_end(factorization, unknowns) in MIXED_FACTORIZATIONS   # fem_modes.solve_fem_modes
+    method = cross_section_mode_method(
+        unknowns=unknowns, row_entries=FEM_ENTRIES_PER_ROW[order],
+        unknowns_text='numbers on the edges and nodes of the triangles (E across and along the guide)',
+        wavelengths=study_wavelengths(settings_values, context), n_modes=n_modes,
+        mode_index=settings_values.get('mode_index', 1), n_wanted=n_eigen, n_basis=arnoldi_vectors,
+        basis_setting=eigen_subspace_size(context.solvers),
+        tolerance=max(0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)),
+                      MIXED_ARPACK_TOLERANCE if polish else 0.0),
+        n_eff_guess=settings_values.get('n_eff_guess'), factorization=factorization, symmetric=True,
+        krylov_schur=basis_on_device, basis_on_device=basis_on_device,
+        assembled=[blocks_item[0], HeldObject(bases_item[0])], assembly_work=(FEM_MODE_ASSEMBLY_ITEM,),
+        factor=[label for label, _ in factor_items] + [label for _, label, _ in transient_items[:n_transient]]
+        + [label for label, _ in external_items],
+        basis=transient_items[-1][1] if basis_on_device else host_items[-1][0], candidates=[candidates_item[0]],
+        shown=[display_item[0]], group_index=bool(settings_values.get('group_index')),
+        group_step=GROUP_RELATIVE_STEP, triangles=True)
     return MemoryEstimate.from_items((('mode state fields (2 x float32 per element)', 2 * FLOAT32_BYTES * n_elements),),
                                      host_items=host_items, transient_items=transient_items,
-                                     external_items=external_items, external_extra=external_extra)
+                                     external_items=external_items, external_extra=external_extra, methods=(method,))
 
 
 # ---- features ----
@@ -960,60 +1163,103 @@ def conical_memory_estimate(settings_values, mesh, context):
     on_device = factorization in CUDSS_FACTORIZATIONS
     role = 'eigen' if eigen else 'linear'
     # MUMPS / PARDISO: the LDL^T of D A (an LU with a Bloch phase) at the SuperLU heuristic x superlu_bytes_scale
+    general = bool(bloch_active_axes(settings_values))
     host_items = ([] if on_device else
                   host_factor_items(factorization, 'SuperLU L + U factors (heuristic, x2 for the curl-curl fill)',
                                     2 * host_lu_bytes(unknowns), unknowns, 13 * unknowns,
-                                    symmetric=not bloch_active_axes(settings_values), eigen=eigen, role=role))
-    host_items += [('curl E, curl H, curl-curl and system matrix (sparse complex128, rough)',
-                    30 * COMPLEX128_CSR_ENTRY_BYTES * unknowns),
-                   ('cross-section operator parts of the assembly (sparse complex128, rough)',
-                    36 * COMPLEX128_CSR_ENTRY_BYTES * n_cells),
-                   ('kept materials (eps_xx, eps_yy, eps_zz, mu complex128, pec), Yee fields and centre phasors',
-                    (4 + 6 + 6) * COMPLEX128_BYTES * n_cells + n_cells),
-                   ('solution and rhs (complex128)', 2 * COMPLEX128_BYTES * unknowns)]
+                                    symmetric=not general, eigen=eigen, role=role))
+    factor_labels = [label for label, _ in host_items]
+    assembled_items = [('curl E, curl H, curl-curl and system matrix (sparse complex128, rough)',
+                        30 * COMPLEX128_CSR_ENTRY_BYTES * unknowns),
+                       ('cross-section operator parts of the assembly (sparse complex128, rough)',
+                        36 * COMPLEX128_CSR_ENTRY_BYTES * n_cells),
+                       ('kept materials (eps_xx, eps_yy, eps_zz, mu complex128, pec), Yee fields and centre phasors',
+                        (4 + 6 + 6) * COMPLEX128_BYTES * n_cells + n_cells)]
+    # the driven solve's vectors (ConicalPhysics._solve); an eigen study never runs a driven solve
+    solution_items = [] if eigen else [('solution and rhs (complex128)', 2 * COMPLEX128_BYTES * unknowns)]
+    host_items += assembled_items + solution_items
     transient_items = [(SOLVE_PHASE, 'material temporaries per solve (one eps component at a time, mu: 3 x '
                                      'complex128)', 3 * COMPLEX128_BYTES * n_cells)]
+    assembled = [HeldObject(transient_items[0][1], until='assemble')] + [label for label, _ in assembled_items]
     if eigen:   # conical.solve_conical_resonances
         n_resonances = int(_study_values(context).get('n_resonances') or 1)
         search_host, search_transient = _resonance_search(context, n_resonances, unknowns, on_device, 13 * unknowns)
         transient_items += search_transient
-        host_items += [*search_host,
-                       (f'resonance fields ({n_resonances} x 6 components complex128)',
-                        6 * n_resonances * COMPLEX128_BYTES * n_cells),
-                       ('shifted / symmetrized operator copies (sparse complex128, rough)',
-                        2 * 13 * COMPLEX128_CSR_ENTRY_BYTES * unknowns)]
+        vectors_item = (f'resonance fields ({n_resonances} x 6 components complex128)',
+                        6 * n_resonances * COMPLEX128_BYTES * n_cells)
+        copies_item = ('shifted / symmetrized operator copies (sparse complex128, rough)',
+                       2 * 13 * COMPLEX128_CSR_ENTRY_BYTES * unknowns)
+        host_items += [*search_host, vectors_item, copies_item]
+        factor_labels.append(copies_item[0])
     run_items, external_items, external_extra = [], [], 0
+    solve_labels = [label for label, _ in solution_items]
     if on_device:   # cuDSS LDL^T (~13 entries per row): the lower-triangle CSR copies, vectors
         mixed = eigen_mixed(factorization, unknowns) if eigen else factorization == 'cudss_mixed'
         if eigen:   # the resonance search's own factor
             transient_items.append((EIGEN_PHASE, solver_item('eigen', 'cuDSS lower-triangle copies and solve vectors'),
                                     cudss_own_factor_bytes(unknowns, 13 * unknowns, mixed)))
+            factor_labels.append(transient_items[-1][1])
         else:       # host_fdfd keeps the driven factor (_cudss_previous) and refactorises it in place
+            n_run, n_transient = len(run_items), len(transient_items)
             kept_cudss_items(run_items, transient_items, unknowns, 13 * unknowns, mixed, later_factorisations(context),
                              role='linear')
+            factor_labels += [label for label, _ in run_items[n_run:]] + [
+                label for phase, label, _ in transient_items[n_transient:] if phase != CUDSS_SOLVE_PHASE]
+            solve_labels += [label for phase, label, _ in transient_items[n_transient:] if phase == CUDSS_SOLVE_PHASE]
         external_items, external_extra = cudss_factor_items('the conical curl-curl operator', unknowns, 13 * unknowns,
                                                             mixed=mixed, role=role)
+        factor_labels += [label for label, _ in external_items]
+    if eigen:
+        from .conical import _ARPACK_TOLERANCE_FLOOR as conical_tolerance_floor   # solve_conical_resonances' floor
+        n_wanted, n_basis = resonance_search_sizes(context, n_resonances, unknowns)
+        method = conical_resonance_method(
+            settings_values, context, unknowns=unknowns, unknowns_text='three numbers per cell (E_x, E_y, E_z)',
+            row_entries=13, n_resonances=n_resonances, tolerance_floor=conical_tolerance_floor,
+            general=general, assembly_work=(CONICAL_ASSEMBLY_ITEM,), factorization=factorization, n_wanted=n_wanted,
+            n_basis=n_basis, search=resonance_search_parts(solver_backend(context.spec), unknowns, n_wanted, n_basis,
+                                                           on_device, 13 * unknowns),
+            assembled=assembled, factor=factor_labels, kept_vectors=vectors_item[0])
+    else:   # the 'linear' recipe's back end (cpu: host matrix on either backend), as definition_conical prices it
+        from ...solvers.sparse_direct import expected_back_end
+        linear = (context.solvers or {}).get('linear')
+        method = conical_driven_method(
+            unknowns=unknowns, row_entries=13, wavelengths=study_wavelengths(settings_values, context),
+            k_z=settings_values['k_z'], symmetric=not general,
+            back_end=expected_back_end(linear.values.get('back_end', 'auto') if linear is not None else 'auto', 'cpu',
+                                       n_unknowns=unknowns),
+            assembled=assembled, assembly_work=(CONICAL_ASSEMBLY_ITEM,), factor=factor_labels, solve=solve_labels,
+            shown=())
     return MemoryEstimate.from_items((('centre fields (16 x float32)', 16 * FLOAT32_BYTES * n_cells),),
                                      host_items=host_items, run_items=run_items, transient_items=transient_items,
-                                     external_items=external_items, external_extra=external_extra)
+                                     external_items=external_items, external_extra=external_extra, methods=(method,))
 
 
 def _conical_fem_memory_estimate(settings_values, mesh, context):
     """em_fdfd_conical on a triangles mesh (solvers/fdfd_conical_fem, fem_conical; eigenfrequency):
     _fem_resonance_memory_estimate of one search (the resonance search's own cuDSS factor) with the quadrature-point
     bases."""
-    return _fem_resonance_memory_estimate(settings_values, mesh, context,
-                                          int(_study_values(context).get('n_resonances') or 1), None,
+    from .fem_modes import FEM_ENTRIES_PER_ROW
+    n_resonances = int(_study_values(context).get('n_resonances') or 1)
+
+    def method(*, unknowns, order, **parts):   # fem_conical.solve_fem_conical_resonances: complex symmetric, no floor
+        return conical_resonance_method(
+            settings_values, context, unknowns=unknowns, row_entries=FEM_ENTRIES_PER_ROW[order],
+            unknowns_text='numbers on the edges and nodes of the triangles (E across and along the guide)',
+            n_resonances=n_resonances, tolerance_floor=0.0, general=False, assembly_work=(FEM_CONICAL_ASSEMBLY_ITEM,),
+            **parts)
+    return _fem_resonance_memory_estimate(settings_values, mesh, context, n_resonances, None,
                                           'assembled blocks K / M / W and the restricted operator (sparse, rough)',
-                                          'the conical FEM operator', sample_bases=True)
+                                          'the conical FEM operator', sample_bases=True, method=method)
 
 
 def _fem_resonance_memory_estimate(settings_values, mesh, context, n_resonances, n_orders, blocks_label,
-                                   operator_label, basis_per_wanted=0, sample_bases=False):
+                                   operator_label, basis_per_wanted=0, sample_bases=False, method=None):
     """Eigen-solved FEM type on a triangles mesh (fem_modes unknowns; em_fdfd_conical, em_fdfd_bor): 2 float32 state
     fields per element; host SuperLU (or a cuDSS LDL^T: external), blocks, Arnoldi work, resonance vectors (n_orders
     x n_resonances; None: one search, unlabelled), the quadrature-point bases (sample_bases), display fields; one
-    order's search and its own factor at a time."""
+    order's search and its own factor at a time. method(**parts) -> SolveMethod of the search (None: none): parts =
+    unknowns, order, factorization, n_wanted, n_basis, search (resonance_search_parts) and the labels of the items
+    as booked (assembled, factor, kept_vectors, shown)."""
     from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, cudss_operator_bytes, estimated_unknowns,
                             fem_lu_bytes, operator_bytes, sample_basis_bytes)
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
@@ -1026,18 +1272,19 @@ def _fem_resonance_memory_estimate(settings_values, mesh, context, n_resonances,
         basis_per_wanted)
     vectors_label, n_vectors = (f'{n_resonances}', n_resonances) if n_orders is None else (
         f'{n_orders} x {n_resonances}', n_orders * n_resonances)
-    host_items = ([] if on_device else host_factor_items(
+    factor_items = [] if on_device else host_factor_items(
         factorization, 'SuperLU L + U factors (FEM fill, heuristic)', fem_lu_bytes(unknowns), unknowns,
-        FEM_ENTRIES_PER_ROW[order] * unknowns, symmetric=True, eigen=True, role='eigen')) + [
-        (blocks_label, 2 * operator_bytes(unknowns, order)),
-        *search_host,
-        (f'resonance vectors ({vectors_label} x complex128)', n_vectors * COMPLEX128_BYTES * unknowns),
-        *([('quadrature-point bases', sample_basis_bytes(n_elements, order))] if sample_bases else []),
-        ('nodal display fields (6 complex128 + 16 float64)',
-         28 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))]
+        FEM_ENTRIES_PER_ROW[order] * unknowns, symmetric=True, eigen=True, role='eigen')
+    blocks_item = (blocks_label, 2 * operator_bytes(unknowns, order))
+    vectors_item = (f'resonance vectors ({vectors_label} x complex128)', n_vectors * COMPLEX128_BYTES * unknowns)
+    bases_items = [('quadrature-point bases', sample_basis_bytes(n_elements, order))] if sample_bases else []
+    display_item = ('nodal display fields (6 complex128 + 16 float64)',
+                    28 * FLOAT64_BYTES * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)))
+    host_items = factor_items + [blocks_item, *search_host, vectors_item, *bases_items, display_item]
     transient_items = [(SOLVE_PHASE, 'material temporaries per solve (one eps component at a time, mu: 3 x '
                                      'complex128 per element)', 3 * COMPLEX128_BYTES * n_elements), *search_transient]
     external_items, external_extra = [], 0
+    factor_labels = [label for label, _ in factor_items]
     if on_device:
         mixed = eigen_mixed(factorization, unknowns)
         transient_items.append((EIGEN_PHASE, solver_item('eigen', 'cuDSS operator copies and solve vectors'),
@@ -1045,10 +1292,21 @@ def _fem_resonance_memory_estimate(settings_values, mesh, context, n_resonances,
         external_items, external_extra = cudss_factor_items(operator_label, unknowns,
                                                             FEM_ENTRIES_PER_ROW[order] * unknowns, mixed=mixed,
                                                             role='eigen')
+        factor_labels += [transient_items[-1][1]] + [label for label, _ in external_items]
+    methods = ()
+    if method is not None:
+        n_wanted, n_basis = resonance_search_sizes(context, n_resonances, unknowns, basis_per_wanted)
+        methods = (method(
+            unknowns=unknowns, order=order, factorization=factorization, n_wanted=n_wanted, n_basis=n_basis,
+            search=resonance_search_parts(solver_backend(context.spec), unknowns, n_wanted, n_basis, on_device,
+                                          3 * operator_bytes(unknowns, order) // COMPLEX128_CSR_ENTRY_BYTES),
+            assembled=[HeldObject(transient_items[0][1], until='assemble'), blocks_item[0]]
+            + [label for label, _ in bases_items],
+            factor=factor_labels, kept_vectors=vectors_item[0], shown=(display_item[0],)),)
     return MemoryEstimate.from_items((('resonance state fields (2 x float32 per element)',
                                        2 * FLOAT32_BYTES * n_elements),), host_items=host_items,
                                      transient_items=transient_items, external_items=external_items,
-                                     external_extra=external_extra)
+                                     external_extra=external_extra, methods=methods)
 
 
 def bor_memory_estimate(settings_values, mesh, context):
@@ -1070,18 +1328,19 @@ def bor_memory_estimate(settings_values, mesh, context):
     # MUMPS / PARDISO (not under a line_block shifted solver): the LDL^T of the complex symmetric operator; under
     # line_block the SuperLU heuristic is no one job's factor (untagged)
     role = 'eigen' if eigen else 'linear'
-    host_items = ([] if on_device else
-                  host_factor_items(factorization if not line_block else 'superlu',
-                                    'SuperLU L + U factors (heuristic, x2 for the curl-curl fill)',
-                                    2 * host_lu_bytes(unknowns), unknowns, entries, symmetric=True, eigen=eigen,
-                                    role=None if line_block else role))
-    host_items += [('curl, operator and assembly transients (sparse complex128, rough)',
-                    30 * COMPLEX128_CSR_ENTRY_BYTES * unknowns),
-                   ('kept BORAssembly (curl split C0 / C1, K0 / K1 / K2 of the axis class; sparse complex128, rough)',
-                    40 * COMPLEX128_CSR_ENTRY_BYTES * unknowns),
-                   ('solution, rhs and centre phasors (complex128)', (4 * 3 + 6) * COMPLEX128_BYTES * n_cells),
-                   ('kept materials (eps_rr, eps_phiphi, eps_zz, mu complex128, pec) and Yee fields of the driven solve',
-                    (4 + 6) * COMPLEX128_BYTES * n_cells + n_cells)]
+    factor_items = ([] if on_device else
+                    host_factor_items(factorization if not line_block else 'superlu',
+                                      'SuperLU L + U factors (heuristic, x2 for the curl-curl fill)',
+                                      2 * host_lu_bytes(unknowns), unknowns, entries, symmetric=True, eigen=eigen,
+                                      role=None if line_block else role))
+    assembled_items = [('curl, operator and assembly transients (sparse complex128, rough)',
+                        30 * COMPLEX128_CSR_ENTRY_BYTES * unknowns),
+                       ('kept BORAssembly (curl split C0 / C1, K0 / K1 / K2 of the axis class; sparse complex128, '
+                        'rough)', 40 * COMPLEX128_CSR_ENTRY_BYTES * unknowns)]
+    solution_item = ('solution, rhs and centre phasors (complex128)', (4 * 3 + 6) * COMPLEX128_BYTES * n_cells)
+    materials_item = ('kept materials (eps_rr, eps_phiphi, eps_zz, mu complex128, pec) and Yee fields of the driven '
+                      'solve', (4 + 6) * COMPLEX128_BYTES * n_cells + n_cells)
+    host_items = factor_items + assembled_items + [solution_item, materials_item]
     # brillouin_scattering reads / scan solves (fdfd_bor solve_moved_beam, all on the host): the rhs sum and a focused
     # beam's TFSF temporaries (bor_ports.slice_tfsf_rhs: incident vector, two operator products, the masked product and
     # the difference); drive_fields of a moved solution: its E on the Yee points (yee_e_fields: the full E vector and
@@ -1092,11 +1351,14 @@ def bor_memory_estimate(settings_values, mesh, context):
     n_listed = len(settings_values.get('azimuthal_orders') or ())
     order_sum = bool(n_listed) and not eigen   # the driven order sum (also as a background physics)
     n_orders = max(n_listed, 1) if eigen or order_sum else 1
+    order_sum_items = []
     if order_sum:   # solvers/fdfd_bor._solve_order_sum: one order's factor at a time (the item above)
-        host_items.append(('driven order sum: Yee fields of the +m / -m terms and their phi = 0 sum (complex128), '
-                           'phi-mean |E|^2 (float64)', 3 * 6 * COMPLEX128_BYTES * n_cells + 3 * 8 * n_cells))
-    transient_items = [(SOLVE_PHASE, 'material temporaries per solve (one eps component at a time, mu: 3 x '
-                                     'complex128)', 3 * COMPLEX128_BYTES * n_cells)]
+        order_sum_items = [('driven order sum: Yee fields of the +m / -m terms and their phi = 0 sum (complex128), '
+                            'phi-mean |E|^2 (float64)', 3 * 6 * COMPLEX128_BYTES * n_cells + 3 * 8 * n_cells)]
+        host_items += order_sum_items
+    temporaries_item = (SOLVE_PHASE, 'material temporaries per solve (one eps component at a time, mu: 3 x '
+                                     'complex128)', 3 * COMPLEX128_BYTES * n_cells)
+    transient_items = [temporaries_item]
     if eigen:   # body_of_revolution.solve_bor_resonances, one per order of azimuthal_orders
         n_resonances = int(_study_values(context).get('n_resonances') or 1)
         search_host, search_transient = _resonance_search(   # one order's search at a time
@@ -1134,9 +1396,51 @@ def bor_memory_estimate(settings_values, mesh, context):
         run_items.append((solver_item('shifted', label),
                           driven_line_block_bytes((int(mesh.nx), int(mesh.ny)), shifted.values['precision'],
                                                   n_operators, entries)))
+    methods = ()
+    if not eigen and not line_block:   # the driven solve on the 'linear' factor (fdfd_bor._solve, _solve_order_sum)
+        factor = ([label for label, _ in factor_items + run_items + external_items]
+                  + [HeldObject(label, until='factorise') for phase, label, _ in transient_items
+                     if phase == REFACTOR_PHASE])
+        assembled = ([label for label, _ in assembled_items]
+                     + [materials_item[0], HeldObject(temporaries_item[1], until='assemble')])
+        methods = (_bor_driven_method(
+            settings_values, context, unknowns, entries / unknowns, factorization,
+            sorted(set(orders)) if n_listed else None, assembled=assembled, factor=factor,
+            solve=[HeldObject(label, until='solve') for phase, label, _ in transient_items
+                   if phase == CUDSS_SOLVE_PHASE],
+            solution=[solution_item[0]] + [label for label, _ in order_sum_items],
+            scan=[label for label, _ in drive_host]),)
     return MemoryEstimate.from_items((('centre fields (15 x float32)', 15 * FLOAT32_BYTES * n_cells),),
                                      host_items=host_items, run_items=run_items, transient_items=transient_items,
-                                     external_items=external_items, external_extra=external_extra)
+                                     external_items=external_items, external_extra=external_extra, methods=methods)
+
+
+def _bor_driven_method(settings_values, context, unknowns, row_entries, factorization, summed_orders, *, assembled,
+                       factor, solve, solution, scan):
+    """SolveMethod of em_fdfd_bor's driven solve over bor_memory_estimate's labels: one azimuthal order, or the order
+    sum of summed_orders (one factor per order, the +m / -m terms of each source, summed at phi = 0)."""
+    wavelengths = study_wavelengths(settings_values, context)
+    if summed_orders:
+        orders = ', '.join(str(order) for order in summed_orders)
+        lead = f"For each azimuthal order ({orders}), Maxwell's equations link"
+        factorised = 'once per azimuthal order' + (' and wavelength' if len(wavelengths) > 1 else '')
+        solve_text = ("Per order, one solve per sign of the order (+m and -m) gives that order's electric field in "
+                      'every cell.')
+        fields_text = ('The orders are added into the field at the drawn plane (phi = 0), and the absorbed power is '
+                       'averaged around the axis: the result you plot.')
+    else:
+        order = abs(int(settings_values.get('azimuthal_order') or 0))
+        lead = f"For azimuthal order {order}, Maxwell's equations link"
+        factorised = factorised_when(context, len(wavelengths))
+        solve_text, fields_text = '', ''
+    return driven_direct_method(
+        field='electric field', unknowns=unknowns,
+        unknowns_text='three numbers per cell (its radial, azimuthal and axial parts)',
+        row_entries=round(row_entries, 1), wavelengths=wavelengths, factorised=factorised, role='linear',
+        back_end=factorization, symmetric=True,
+        assembled=assembled, factor=factor, solve=solve, solution=solution, assembly_work=(BOR_ASSEMBLY_ITEM,),
+        assembly_extra=(BOR_PORT_MODES_ITEM, BOR_FOCUSED_BEAM_ITEM), assembly_lead=lead,
+        assembly_terms=('azimuthal_order',), scan=scan, solve_text=solve_text, fields_text=fields_text)
 
 
 def _bor_fem_memory_estimate(settings_values, mesh, context):

@@ -31,6 +31,7 @@ from .definition_resonance import resonance_monitor_feature
 from .definition_bloch import bloch_active_axes, bloch_params, fdtd_domain_requirements, with_bloch_validation
 from .definition_effective_index import effective_index_feature
 from .definition_nonlinear import gain_medium_feature, nonlinear_medium_feature
+from .fdtd_solve_methods import YEE_2D_RECIPE
 from .definition_phase_change import phase_change_medium_feature
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import (FDTD_NUMBA_STREAMED_ITEMS, dft_monitor_memory_estimate, far_field_memory_estimate,
@@ -522,7 +523,7 @@ def fdtd_time_step_estimate(polarization, settings_values, mesh, context):
     launches = field_launches + n_sets * per_set + 2 * len(eager_features)
     # cpu: only the H / E Yee kernels have numba twins (fdtd_*_2d_kernels); CPML psi, poles, gain, loss and monitors
     # run numpy twins
-    return explicit_step_estimate(context, 'Yee', mesh.dt, launches=launches, numba_items=_numba_stepped,
+    return explicit_step_estimate(context, YEE_2D_RECIPE, mesh.dt, launches=launches, numba_items=_numba_stepped,
                                   numba_launches=numba_launches)
 
 

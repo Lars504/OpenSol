@@ -25,6 +25,13 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   outer face is already insulating, the exact even mirror of the FV cells and of the box method. Covered by
   examples/semiconductor/analytic_photoconductor_gain.
 
+- Solve method (`definition._newton_method`, built by `_newton_estimate` for both mesh kinds): its steps mirror
+  `DriftDiffusionCore.solve` (equilibrium Poisson Newton, voltage ramp, coupled assemble / factorise / solve with chord
+  steps, outputs); the run-time labels are `_time_estimate`'s part prefixes (`_EQUILIBRIUM_NEWTON`, `_NEWTON`,
+  `_NEWTON_RAMP`, `_NEWTON_RE_SOLVE`) and item constants: a renamed or new Newton part changes both. The equilibrium
+  work is `also_work` (a continued sweep value skips it); triangles and cusolver_qr name no run-time items (not
+  estimated).
+
 ## Self-tests
 - Tensor-mesh physics is checked by the examples (examples/semiconductor, examples/multiphysics); cases cover only what
   no example does. Self-tests needing SuperLU pin a scipy_splu node (Automatic is cuDSS on the gpu). Solve cost grows

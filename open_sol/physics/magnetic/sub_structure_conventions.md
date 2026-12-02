@@ -38,6 +38,14 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Memory: magnetostatics / magnetostatics_3d add a cuDSS 'linear' factor through
   `fem.diffusion.cudss_diffusion_estimate` (refactorises when a material saturates); a saturating tensor model adds
   `kept_preconditioner_bytes`. The time recipe still prices one setup / factorisation per saturation iteration (an over-estimate since the kept preconditioner).
+- Solve methods (model sub file "Solve methods"): magnetostatics / magnetostatics_3d (every mesh kind) through
+  `definition_magnetostatics.magnetostatics_solve_method` = `fem.diffusion.diffusion_solve_method` + a 'saturate' step
+  before 'fields'; `diffusion_item_groups` places items by kind only, so the estimator names its own drive / loop /
+  post-processing items (sources / loop / fields) and the method moves them; a new own item that is not assembly goes
+  into one of those. The kept preconditioner is the 'linear' job's item (`KEPT_PRECONDITIONER_ITEM`).
+  magnetic_fields_ac: `definition_ac._harmonic_method` mirrors RecycledFactor (tensor: host system built in the study;
+  triangles: in finalize, run time of the 'linear' job only); its run-time labels are definition_ac's `_*_ITEM`
+  constants.
 
 ## MagneticPhysics (2D tensor)
 - Axisymmetric unknown psi = r A_phi on the PLANAR DiffusionSystem (`axisymmetric=False`, c = nu / r_c): never the

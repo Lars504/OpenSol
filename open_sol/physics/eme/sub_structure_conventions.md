@@ -38,6 +38,10 @@ vocabulary, studies and refusals are in their help texts and validation, the met
   `_layer_loss`).
 - Memory estimates: adjoint_objective has no estimate of its own: the physics estimators book the one
   EpsSensitivity per physics (`EMEBase._sensitivity`) when any adjoint_objective is enabled.
+- Solve methods (model sub file "Solve methods"): one builder for both types, `eme_solve_methods.eme_method`, over the
+  `EMEBase._solve` order (sections, mode sets, interfaces + cascade, reconstruction, adjoint); 3D's per-section
+  shift-invert takes `solvers.solve_steps.shift_invert_steps`. The labels of `shared_time_estimate` /
+  `adjoint_time_estimate` are its constants: a new phase of `_solve` or a new estimate item joins a step there.
 
 ## Meshes and cuDSS: decision (nothing implemented)
 - em_eme: tensor only (`grids = (TENSOR_MESH,)`): a 2D section is a 1D line solve, so a triangle mesh has no line to

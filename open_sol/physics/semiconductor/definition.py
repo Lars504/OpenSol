@@ -9,8 +9,9 @@ from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     MemoryEstimate, combine, host_lu_bytes, phase_before_items, solver_items,
+                                     MemoryEstimate, host_lu_bytes, phase_before_items, solver_items,
                                      window_cell_count)
+from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, axisymmetric_issues,
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
                                          host_direct_back_end, is_axisymmetric, linear_solver_cudss,
@@ -18,11 +19,13 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
                                          numpy_calls, reports_model_checks, resolved_back_end)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                              resolve_values)
+                              resolve_values, solver_backend)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                          index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
-                                         solve_peak_bytes)
+                                         solve_peak_bytes, time_item_labels)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
+from ...solvers.solve_steps import direct_solve_steps
+from ...solvers.sparse_direct import expected_back_end
 from .drift_diffusion import COMPONENTS
 from .renderer import SEMICONDUCTOR_FIELD_INFOS
 from .selftests import PN_DIODE_DESCRIPTION, PN_DIODE_LABEL, PN_DIODE_SUMMARY, silicon_pn_photodiode_spec
@@ -306,9 +309,10 @@ _TRIANGLE_HOST_ARRAYS_PER_ELEMENT = 42   # float64 gradients, weights, least-squ
 _REAL_LU_SCALE = FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
 
 
-def _cudss_estimate(context, unknowns, csr_entries, poisson_unknowns, poisson_entries) -> MemoryEstimate:
-    """cuDSS 'linear' LUs of the Newton systems (made in the study: run items): the coupled one (unknowns, csr_entries)
-    and the cold start's Poisson one (released after it); refresh peaks / solve vectors transient, factors external."""
+def _cudss_items(context, unknowns, csr_entries, poisson_unknowns, poisson_entries) -> dict:
+    """from_items groups of the cuDSS 'linear' LUs of the Newton systems (made in the study: run items): the coupled one
+    (unknowns, csr_entries) and the cold start's Poisson one (released after it); refresh peaks / solve vectors
+    transient, factors external; the host CSR the physics'. Keys: _newton_estimate's."""
     mixed = resolved_back_end(context.solvers) == 'cudss_mixed'
 
     def held_bytes(rows, entries):
@@ -325,40 +329,150 @@ def _cudss_estimate(context, unknowns, csr_entries, poisson_unknowns, poisson_en
     # the cold start's Poisson LU is released before the coupled one is planned: its whole life is one phase before
     poisson = held_bytes(poisson_unknowns, poisson_entries) + refactor_bytes(poisson_unknowns, poisson_entries)
     permanent, extra = factor_device_bytes(unknowns, csr_entries, FLOAT64_BYTES, 2, mixed, symmetric=False)
-    return MemoryEstimate.from_items(   # the 'linear' job's LUs of the Newton systems; the host Jacobian the physics'
-        run_items=solver_items('linear', (('cuDSS coupled operator copies, rhs buffer, row scale and index maps',
-                                           coupled),)),
-        transient_items=solver_items('linear', (
-            ('Poisson cold start', 'cuDSS Poisson LU (copies, maps, refresh), before the coupled one',
-             phase_before_items(poisson, coupled)),
-            (CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation per Newton step (refresh or probe peak)',
-             refactor_bytes(unknowns, csr_entries)),
-            (CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (one solve or probe)',
-             solve_peak_bytes(unknowns, FLOAT64_BYTES, mixed)))),
-        host_items=(('host CSR and its equilibrated copy (float64)', 2 * (FLOAT64_BYTES + 4) * csr_entries),),
-        external_items=solver_items('linear', (('cuDSS coupled LU factor (outside the cupy pool; the Poisson one is '
-                                                'freed before it)', permanent),)), external_extra=extra)
+    poisson_item, refactor_item, solve_item = solver_items('linear', (
+        ('Poisson cold start', 'cuDSS Poisson LU (copies, maps, refresh), before the coupled one',
+         phase_before_items(poisson, coupled)),
+        (CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation per Newton step (refresh or probe peak)',
+         refactor_bytes(unknowns, csr_entries)),
+        (CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (one solve or probe)',
+         solve_peak_bytes(unknowns, FLOAT64_BYTES, mixed))))
+    copies_item, = solver_items('linear', (('cuDSS coupled operator copies, rhs buffer, row scale and index maps',
+                                            coupled),))
+    factor_item, = solver_items('linear', (('cuDSS coupled LU factor (outside the cupy pool; the Poisson one is freed '
+                                            'before it)', permanent),))
+    # the 'linear' job's LUs of the Newton systems; the host Jacobian the physics'
+    return {'run_items': [copies_item], 'transient_items': [poisson_item, refactor_item, solve_item],
+            'host_items': [('host CSR and its equilibrated copy (float64)', 2 * (FLOAT64_BYTES + 4) * csr_entries)],
+            'external_items': [factor_item], 'external_extra': extra,
+            # solve-method steps (_newton_method): the Poisson LU lives through the cold start, the phases one step
+            'poisson': [HeldObject(poisson_item[1], until='equilibrium')],
+            'factor': [copies_item[0], HeldObject(refactor_item[1], until='factorise'), factor_item[0]],
+            'solve': [HeldObject(solve_item[1], until='solve')]}
 
 
-def _triangle_memory_estimate(mesh, context):
+def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sites, priced, sizes) -> MemoryEstimate:
+    """MemoryEstimate of a Newton solve over `items` (the device fields), the host COO arrays and per-site arrays
+    (inputs_item) and the 'linear' job's factor, with its solve method (_newton_method; sites = (count, 'cells' / 'mesh
+    nodes'), priced: _time_estimate prices it). sizes: unknowns, coo_entries, csr_entries (cuDSS / cusolver_qr),
+    poisson_unknowns / _entries (cuDSS cold start), superlu_label / _bytes and factor_entries (host LU)."""
+    host_items = [coo_item, inputs_item]
+    groups = {'run_items': [], 'transient_items': [], 'external_items': [], 'external_extra': 0}
+    labels = {'poisson': [], 'factor': [], 'solve': [], 'assembled': [coo_item[0]], 'inputs': [inputs_item[0]]}
+    # as the runtime resolves 'auto' (the run backend, the size: PARDISO on the cpu from its size rule)
+    linear = context.solvers.get('linear')
+    back_end = ('scipy_splu' if linear is None else
+                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                                  n_unknowns=sizes['unknowns']))
+    if linear_solver_cudss(context.solvers):
+        cudss = _cudss_items(context, sizes['unknowns'], sizes['csr_entries'], sizes['poisson_unknowns'],
+                             sizes['poisson_entries'])
+        csr_items = cudss.pop('host_items')
+        host_items += csr_items
+        labels['assembled'] += [label for label, _ in csr_items]
+        labels.update((key, cudss.pop(key)) for key in ('poisson', 'factor', 'solve'))
+        groups.update(cudss)
+    elif back_end == 'cusolver_qr':   # QR on the device: its operator a device item, not estimated in run time
+        items = list(items) + [('cusolver_qr operator (float64 CSR)',
+                                2 * FLOAT64_CSR_ENTRY_BYTES * sizes['coo_entries'])]
+        priced = False
+    else:
+        factor_items = _host_factor_items(context, sizes['superlu_label'], sizes['superlu_bytes'], sizes['unknowns'],
+                                          sizes['factor_entries'])
+        matrix_item = ('host sparse matrix (float64)', FLOAT64_CSR_ENTRY_BYTES * sizes['coo_entries'])
+        host_items += factor_items + [matrix_item]
+        labels['factor'] = [label for label, _ in factor_items]
+        labels['assembled'].append(matrix_item[0])
+    method = _newton_method(settings_values, context, sites, back_end, labels, priced)
+    return MemoryEstimate.from_items(items, host_items=host_items, methods=(method,), **groups)
+
+
+def _newton_method(settings_values, context, sites, back_end, labels, priced) -> SolveMethod:
+    """SolveMethod of DriftDiffusionCore.solve in the model's study: the equilibrium Poisson Newton (cold start), the
+    voltage ramp of coupled Newton steps (assembly, a factorisation unless a chord step, a solve) and the outputs; the
+    run-time items of _time_estimate when priced (not on triangles). labels: memory item labels by step."""
+    count, where = sites
+    unknowns = COMPONENTS * int(count)
+    ramp = _ramp_steps(settings_values, context) or 1
+    time_dependent = context.spec.study.type == TIME_DEPENDENT_STUDY
+    driven = (any(coupling.enabled and coupling.target == context.physics_spec.name
+                  for coupling in context.spec.couplings)
+              or material_follows_state(context, _MATERIAL_PROPERTY_NAMES))
+    # _time_estimate's Newton parts (labelled TimeEstimates): per study step when driven in a time_dependent study
+    newton_parts = (_NEWTON_RAMP, _NEWTON_RE_SOLVE) if time_dependent and driven else (_NEWTON,)
+    time_labels = time_item_labels(back_end)
+
+    def work(key, parts=newton_parts):
+        """Run-time labels of the Newton parts' item(s) `key` (_JACOBIAN_ASSEMBLY, time_item_labels entries)."""
+        names = (key,) if isinstance(key, str) else tuple(key)
+        return tuple(f'{part}: {name}' for part in parts for name in names) if priced else ()
+
+    equilibrium_work = (work(_JACOBIAN_ASSEMBLY, (_EQUILIBRIUM_NEWTON,))
+                        + work((time_labels['factorisations'], time_labels['solves']) + time_labels['factor_extras'],
+                               (_EQUILIBRIUM_NEWTON,)))
+    tolerance = float(settings_values['tolerance'])
+    again = ''
+    if driven:
+        again = (' In a time-dependent study every time step whose generation or materials changed re-solves from the '
+                 'last solution, usually in a few Newton steps.' if time_dependent else
+                 ' Each round of the coupled solve re-solves from the last solution.')
+    factorise, solved = direct_solve_steps(
+        'linear', back_end, symmetric=False, factorised='at every Newton step',
+        solution=('Each solve gives the Newton update of the potential and both carrier densities. Close to the '
+                  'solution a few steps reuse the last factors instead of new ones (chord steps).'),
+        factor=labels['factor'], solve=labels['solve'],
+        factor_work=work(time_labels['factorisations']), solve_work=work(time_labels['solves']))
+    factorise = replace(factorise, terms=factorise.terms + ('chord_step',),
+                        also_work=work(time_labels['factor_extras']))
+    steps = (
+        # skipped by a sweep value continuing the previous value's state (_time_estimate: continued): also_work
+        MethodStep('equilibrium', 'Find the potential at zero bias (Newton)',
+                   f'With no voltage applied the carriers follow the potential, so only the potential of the '
+                   f'{int(count):,} {where} is solved, starting from charge neutrality. Each Newton step factorises '
+                   'its own, smaller matrix.',
+                   role='linear', terms=('newton',),
+                   creates=tuple(labels['inputs']) + tuple(labels['poisson']),
+                   also_work=equilibrium_work),
+        MethodStep('ramp', 'Raise the voltages in steps (continuation)',
+                   f'The contact and gate voltages rise from 0 to their values in {ramp} step(s) of at most '
+                   f"{float(settings_values['max_bias_step']):g} V. Each step runs Newton from the last solution until "
+                   f'the updates are below {tolerance:g}.' + again,
+                   terms=('continuation', 'newton')),
+        MethodStep('assemble', 'Turn the equations into one matrix',
+                   f'Poisson\'s equation and the electron and hole currents link the {COMPONENTS} unknowns of each of '
+                   f'the {int(count):,} {where} to their neighbours: one matrix of {unknowns:,} rows, rebuilt at every '
+                   'Newton step from the latest solution.',
+                   creates=tuple(HeldObject(label, since='equilibrium') for label in labels['assembled']),
+                   work=work(_JACOBIAN_ASSEMBLY)),
+        factorise, solved,
+        MethodStep('fields', 'Write the fields back to the mesh',
+                   'The potential, the carrier densities and the currents become the fields on the mesh; the '
+                   'contact currents and gate charges are summed over their contacts.',
+                   work=(_INPUTS_OUTPUTS,) if priced else ()))
+    set_up = (f'The potential and the electron and hole densities are {COMPONENTS} unknowns on each of the '
+              f'{int(count):,} {where}: {unknowns:,} unknowns. The build places doping, contacts and gates; no matrix '
+              'is built yet.')
+    return SolveMethod(steps, set_up=set_up)
+
+
+def _triangle_memory_estimate(settings_values, mesh, context):
     """FEMDriftDiffusionPhysics: float32 per-element fields on the run backend; host Newton COO arrays, float64
-    matrix and SuperLU factor of 3 unknowns per P1 node (cuDSS: _cudss_estimate), nodal and element float64 arrays
+    matrix and SuperLU factor of 3 unknowns per P1 node (cuDSS: _cudss_items), nodal and element float64 arrays
     (uncalibrated)."""
     nodes, edges, elements = int(mesh.n_nodes), int(mesh.n_edges), int(mesh.n_elements)
     entries = _COO_ENTRIES_PER_EDGE * edges + _COO_ENTRIES_PER_NODE * nodes
     items = [(f'element fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
               len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * elements)]
-    host_items = [('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries),
-                  ('nodal and element arrays (float64)', FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes
-                                                                          + _TRIANGLE_HOST_ARRAYS_PER_ELEMENT * elements))]
-    if linear_solver_cudss(context.solvers):   # COO entries bound the coupled CSR; Poisson: the P1 node graph
-        return combine((MemoryEstimate.from_items(items, host_items=host_items),
-                        _cudss_estimate(context, COMPONENTS * nodes, entries, nodes, 2 * edges + nodes)))
-    host_items += _host_factor_items(context, 'SuperLU L + U factors (heuristic, uncalibrated on triangles)',
-                                     _TRIANGLE_LU_FILL * _REAL_LU_SCALE * host_lu_bytes(COMPONENTS * nodes),
-                                     COMPONENTS * nodes, entries)
-    host_items.append(('host sparse matrix (float64)', FLOAT64_CSR_ENTRY_BYTES * entries))
-    return MemoryEstimate.from_items(items, host_items=host_items)
+    coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
+    inputs_item = ('nodal and element arrays (float64)',
+                   FLOAT64_BYTES * (_TRIANGLE_HOST_ARRAYS_PER_NODE * nodes
+                                    + _TRIANGLE_HOST_ARRAYS_PER_ELEMENT * elements))
+    # COO entries bound the coupled CSR; cuDSS Poisson: the P1 node graph; run time not estimated on triangles
+    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (nodes, 'mesh nodes'), False,
+                            {'unknowns': COMPONENTS * nodes, 'coo_entries': entries, 'csr_entries': entries,
+                             'poisson_unknowns': nodes, 'poisson_entries': 2 * edges + nodes,
+                             'superlu_label': 'SuperLU L + U factors (heuristic, uncalibrated on triangles)',
+                             'superlu_bytes': _TRIANGLE_LU_FILL * _REAL_LU_SCALE * host_lu_bytes(COMPONENTS * nodes),
+                             'factor_entries': entries})
 
 
 def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries) -> list:
@@ -379,30 +493,25 @@ def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries)
 def _memory_estimate(settings_values, mesh, context):
     """Device: the float32 full-grid fields (+ the cusolver_qr operator); host: the Newton COO arrays, the float64
     sparse matrix, the SuperLU factor of 3 unknowns per window cell (scipy_splu) and the float64 state arrays; cuDSS:
-    _cudss_estimate instead of the SuperLU ones; triangle meshes: _triangle_memory_estimate."""
+    _cudss_items instead of the SuperLU ones; triangle meshes: _triangle_memory_estimate. With the solve method."""
     if mesh.kind == TRIANGLE_MESH:
-        return _triangle_memory_estimate(mesh, context)
+        return _triangle_memory_estimate(settings_values, mesh, context)
     window_cells = window_cell_count(mesh)
     unknowns = COMPONENTS * window_cells
     entries = _COO_ENTRIES_PER_CELL * window_cells
     items = [(f'fields ({len(SEMICONDUCTOR_FIELD_INFOS)} x float32)',
               len(SEMICONDUCTOR_FIELD_INFOS) * FLOAT32_BYTES * int(mesh.n_cells))]
-    host_items = [('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries),
-                  ('state, inputs and face arrays (float64)', _SOLVE_HOST_ARRAYS * FLOAT64_BYTES * window_cells)]
-    if linear_solver_cudss(context.solvers):   # Poisson: the 5-point window system
-        return combine((MemoryEstimate.from_items(items, host_items=host_items),
-                        _cudss_estimate(context, unknowns, _CSR_ENTRIES_PER_CELL * window_cells, window_cells,
-                                        5 * window_cells)))
-    if resolved_back_end(context.solvers) == 'cusolver_qr':
-        items.append(('cusolver_qr operator (float64 CSR)', 2 * FLOAT64_CSR_ENTRY_BYTES * entries))
-    else:
-        # dense 3 x 3 cell blocks: ~9 entries per scalar fill entry of the window grid, i.e. ~3x the scalar heuristic
-        # at 3 unknowns per cell
-        host_items += _host_factor_items(context, 'SuperLU L + U factors (heuristic)',
-                                         3 * _REAL_LU_SCALE * host_lu_bytes(unknowns), unknowns,
-                                         _CSR_ENTRIES_PER_CELL * window_cells)
-        host_items.append(('host sparse matrix (float64)', FLOAT64_CSR_ENTRY_BYTES * entries))
-    return MemoryEstimate.from_items(items, host_items=host_items)
+    coo_item = ('Newton COO arrays', _COO_ARRAYS * FLOAT64_BYTES * entries)
+    inputs_item = ('state, inputs and face arrays (float64)', _SOLVE_HOST_ARRAYS * FLOAT64_BYTES * window_cells)
+    # cuDSS Poisson: the 5-point window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar fill entry of
+    # the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell
+    return _newton_estimate(settings_values, context, items, coo_item, inputs_item, (window_cells, 'cells'), True,
+                            {'unknowns': unknowns, 'coo_entries': entries,
+                             'csr_entries': _CSR_ENTRIES_PER_CELL * window_cells,
+                             'poisson_unknowns': window_cells, 'poisson_entries': 5 * window_cells,
+                             'superlu_label': 'SuperLU L + U factors (heuristic)',
+                             'superlu_bytes': 3 * _REAL_LU_SCALE * host_lu_bytes(unknowns),
+                             'factor_entries': _CSR_ENTRIES_PER_CELL * window_cells})
 
 
 # run-time estimate guesses (calibrate from the summary physics counters newton_iterations / continuation_steps /
@@ -427,6 +536,11 @@ _POISSON_COO_ENTRIES_PER_CELL = 9   # 4 per interior face (2 faces per cell) + t
 _COUPLED_NEWTON_NUMPY_CALLS = 270
 _POISSON_NEWTON_NUMPY_CALLS = 75
 _SOLVE_HOST_ARRAYS = 44             # float64 window arrays of set_inputs / outputs per solve (the memory estimate's)
+# run-time item labels (_time_estimate's Newton parts prefix theirs '<part>: '; the solve method names them)
+_EQUILIBRIUM_NEWTON, _NEWTON, _NEWTON_RAMP, _NEWTON_RE_SOLVE = ('equilibrium Newton', 'Newton', 'Newton ramp',
+                                                                'Newton re-solve')
+_JACOBIAN_ASSEMBLY = 'Jacobian assembly'
+_INPUTS_OUTPUTS = 'inputs and outputs'
 _MATERIAL_PROPERTY_NAMES = tuple(param.name for param in _MATERIAL_PROPERTIES)
 
 
@@ -474,7 +588,7 @@ def _newton_part(context, label, cells, components, iterations, chord_steps, lim
     coo_entries = (_COO_ENTRIES_PER_CELL if coupled else _POISSON_COO_ENTRIES_PER_CELL) * cells
     factorizations = max(iterations - chord_steps, min(iterations, 1.0))
     factorized_share = factorizations / iterations if iterations > 0.0 else 1.0
-    assembly = te.TimeItem('Jacobian assembly', 'iteration', factorizations, 'guess',
+    assembly = te.TimeItem(_JACOBIAN_ASSEMBLY, 'iteration', factorizations, 'guess',
                            (te.HostStream(NEWTON_ASSEMBLY_BYTES_PER_ENTRY * coo_entries),
                             numpy_calls(_COUPLED_NEWTON_NUMPY_CALLS if coupled else _POISSON_NEWTON_NUMPY_CALLS)),
                            limit=limit, per_step=per_step, counter=counter, counter_scale=factorized_share)
@@ -539,20 +653,20 @@ def _time_estimate(settings_values, mesh, context):
               te.Transfer((len(SEMICONDUCTOR_FIELD_INFOS) + len(SEMICONDUCTOR_SCHEMA)) * FLOAT32_BYTES * cells),
               te.PythonCalls(150))
     parts = [] if continued else [
-        _newton_part(context, 'equilibrium Newton', cells, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
+        _newton_part(context, _EQUILIBRIUM_NEWTON, cells, 1, float(EQUILIBRIUM_NEWTON_ITERATIONS_GUESS),
                      float(EQUILIBRIUM_CHORD_STEPS_GUESS), newton_limit, False, ())]
     if per_step:   # newton_iterations then counts the cold and the per-step iterations together: no counter
-        parts += [_newton_part(context, 'Newton ramp', cells, COMPONENTS, float(cold), float(cold_chord),
+        parts += [_newton_part(context, _NEWTON_RAMP, cells, COMPONENTS, float(cold), float(cold_chord),
                                ramp * newton_limit, False, ()),
-                  _newton_part(context, 'Newton re-solve', cells, COMPONENTS, float(NEWTON_ITERATIONS_PER_STEP_GUESS),
+                  _newton_part(context, _NEWTON_RE_SOLVE, cells, COMPONENTS, float(NEWTON_ITERATIONS_PER_STEP_GUESS),
                                float(CHORD_STEPS_PER_STEP_GUESS), newton_limit, True, (), plans=False),
-                  te.TimeEstimate((te.TimeItem('inputs and outputs', 'solve', 1.0, 'bounded', io_ops, per_step=True),))]
+                  te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0, 'bounded', io_ops, per_step=True),))]
     else:
         iterations = cold + re_solves * NEWTON_ITERATIONS_PER_STEP_GUESS
         chord_steps = cold_chord + re_solves * CHORD_STEPS_PER_STEP_GUESS
-        parts += [_newton_part(context, 'Newton', cells, COMPONENTS, float(iterations), float(chord_steps),
+        parts += [_newton_part(context, _NEWTON, cells, COMPONENTS, float(iterations), float(chord_steps),
                                (ramp + re_solves) * newton_limit, False, newton_counter),
-                  te.TimeEstimate((te.TimeItem('inputs and outputs', 'solve', 1.0 + re_solves,
+                  te.TimeEstimate((te.TimeItem(_INPUTS_OUTPUTS, 'solve', 1.0 + re_solves,
                                                'exact' if re_solves == 0 else 'guess', io_ops),))]
     return te.combine(parts)
 

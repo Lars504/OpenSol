@@ -30,6 +30,10 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   physics' planes.
 - Help texts are shared by both kinds and formatted per kind (`_KIND_NAMES`, `_COMMON_DESCRIPTION`, `_XY_HELP_TEXTS`,
   ...): an edit must read right for both (electrostatics has no q_joule and every cell conducts).
+- Solve method (`definition._with_potential_method` over `fem.diffusion.diffusion_solve_method`): what repeats mirrors
+  `PotentialPhysics._re_solve` / `_step_driven` (nonlinear electrolyte: damped Newton; coefficient following a state:
+  re-assembly; coupled source only: re-solve on the same matrix; driven terminals: basis solves, superposed per
+  step). A change of those branches changes the repeat text; optimization studies declare no method yet.
 
 ## Element meshes
 - Tetrahedra: a voltage on an object that touches the window also holds the object's faces on the window planes, so

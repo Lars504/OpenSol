@@ -538,7 +538,8 @@ templates, describe. Current state, no changelog.
   (set by `TimeContext.solver_work` on every item of the role's recipe), else by a role seconds counter, never by a
   count counter (heat's assembly is counted by the role's factorisations but is the physics' work). A job's item with
   no job box stays at the physics' work box with the "solver '<role>': " tag, as memory items do. Untagged memory
-  estimators (mechanics, acoustics, membrane, nlfd) still book everything at the physics' boxes. Phase names of the same work are one
+  estimators (solid mechanics, elastic_waves) still book everything at the physics' boxes; a tag may follow the
+  prefixes of the physics' own parts (nlfd: "channel <name>: solver 'linear': ...", `_SOLVER_TAG`). Phase names of the same work are one
   constant (`direct_estimates.CUDSS_SOLVE_PHASE` / `CUDSS_REFACTOR_PHASE`), never a local spelling; a job's memory and
   time items name what they act on in the same words (multigrid hierarchy, line-block, mixed-precision CG). Summary external_memory comes from cuDSS's plan memory estimates (`cudss_factor._track_external`), so it is
   'reported', never 'measured'; so are the whole-run factor rows, from each physics' solver counters
@@ -565,8 +566,16 @@ templates, describe. Current state, no changelog.
   step of the list". Step texts are for a user who knows the mesh, the materials and the physics but not the
   numerics: a title in their words, one or two short sentences on what happens to the model with its numbers
   (unknowns, matrix, candidates), no theory. Method names (Krylov-Schur, LDL^T, ...) go in the title's brackets and
-  are explained once, in a sentence or two, in `solve_method.TERMS` (the step lists the keys). Declared so far: the `solve_resonances` search of em_fdfd_3d
-  (`em.memory_estimates.resonance_search_method`); a physics without one keeps the plain item tables.
+  are explained once, in a sentence or two, in `solve_method.TERMS` (the step lists the keys). The steps of a solver job are worded once, in
+  `solvers.solve_steps` (direct, pcg, banded, line-block, shift-invert, nedelec_krylov, frequency sweeps): an
+  estimator puts them between its own steps and never rewrites them. A run-time item the recipe prices only in
+  some runs (plans, transfers) goes in `MethodStep.also_work` (no note when absent). An estimate combined from
+  parts takes its method by `MemoryEstimate.with_methods`. Memory a feature books is no step's (a physics method
+  cannot name it): the flow lists it apart (`FlowMethod.feature_memory`), and only the physics' own unnamed items
+  (`stepless_memory`) mean a step list to complete. Declared for every physics type x study the example models
+  use (each physics sub file names its builders); still without one, so on the plain item tables: optimization
+  studies of heat / potential, em_fdtd_bor, em_fdfd_bor eigenfrequency and the FEM BOR resonance search, line_block
+  FDFD / BOR solves, the couplings.
 - Measured run phases: `study.measured_phase(session, physics, phase)` wraps a hook call (each phase_start returns
   the pool's cached blocks: keep it off per-step / per-solve loops) and records it under the phase name its estimator
   books, a `core.memory_estimate.*_PHASE` constant both sides import (eigen solve: the solve hooks of

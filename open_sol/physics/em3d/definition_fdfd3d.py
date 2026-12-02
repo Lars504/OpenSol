@@ -14,6 +14,7 @@ from ...core.constants import C0, FACE_LABELS_3D, FACES_3D, TENSOR_MESH, TETRAHE
 from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
                                      INT32_BYTES, SELECT_RESONANCE_PHASE, MemoryEstimate, host_counted_lu_bytes,
                                      host_lu_bytes, solver_item, solver_items)
+from ...core.solve_method import HeldObject
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_subspace_size, element_order, host_direct_back_end,
@@ -22,11 +23,15 @@ from ...model.schema import (FREQUENCY_DOMAIN_STUDY, DomainRequirements, Feature
                              SolverRole, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
-from ...solvers.direct_estimates import CUDSS_SOLVE_PHASE, vector_3d_size_issue
+from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, vector_3d_size_issue
+from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
+from ...solvers.nedelec_krylov import COARSE_FACTOR_ITEM as KRYLOV_COARSE_FACTOR_ITEM
+from ...solvers.nedelec_krylov import GMRES_BASIS_ITEM, SMOOTHER_VECTORS_ITEM
 from ...solvers.nedelec_krylov import coarse_back_end as krylov_coarse_back_end
 from ...solvers.nedelec_krylov import coarse_unknowns as krylov_coarse_unknowns
 from ...solvers.nedelec_krylov import coarse_yee_unknowns as krylov_coarse_yee_unknowns
-from ...solvers.sparse_direct import SparseDirectSolver
+from ...solvers.solve_steps import nedelec_krylov_steps
+from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver, expected_back_end
 from ...solvers.nedelec_krylov import memory_items as krylov_memory_items
 from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY, POINT_SOURCE_SIGN,
                                     _refractive_index, all_solved_wavelengths, boundary_settings_params,
@@ -41,6 +46,8 @@ from ..em.memory_estimates import (EIGEN_PHASE, _reduced_sweep_bytes, _study_val
                                    cudss_own_factor_bytes, eigen_mixed,
                                    host_factor_items, kept_cudss_items, later_factorisations, resonance_search_items,
                                    resonance_search_method, resonance_search_parts)
+from ..em.mode_methods import study_wavelengths
+from ..em.solve_methods_fdfd import driven_direct_method, factorised_when
 from .boundaries3d import AXES, FACE_TYPES_3D, MIRROR_TYPES_3D
 from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_PROPERTIES, _MATERIAL_SCHEMA,
                          _OPTIONAL_MATERIAL_SCHEMA, _PML_VISIBLE_3D, _SLOT_ARRAYS, _apply_pec, _boundary_config,
@@ -58,6 +65,7 @@ from .renderer_fdfd3d import FDFDRenderer3D
 TYPE_NAME = 'em_fdfd_3d'
 _SELECT_PHASE = SELECT_RESONANCE_PHASE      # run phase (MemoryEstimate.transient_items) of select_resonance's upload
 _ASSEMBLY_ITEM = 'curl-curl assembly'       # label of the eigen assembly's run-time item (the solve method names it)
+_DRIVEN_ASSEMBLY_ITEM = 'Nedelec driven assembly'   # the driven solve's assembly run-time item (its method names it)
 _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # PhysicsType / FeatureType.grids: tetrahedra = FEMResonancePhysics3D (T4b)
 _DRIVEN_GRIDS = (TETRAHEDRON_MESH,)        # the driven (frequency_domain) solve and its features: tetrahedra only
 # 'linear' of the driven solve (frequency_domain on tetrahedra only; the Yee path stays eigen-only): host SuperLU,
@@ -781,9 +789,12 @@ def _driven_memory_estimate(settings_values, mesh, context):
     on_device = linear_solver_cudss(context.solvers)
     back_end = host_direct_back_end(context.solvers) or 'superlu'
     krylov = _linear_krylov(context.solvers, context.spec.study.type)
+    krylov_kinds = {}   # nedelec_krylov: tagged label -> its raw label (the solve method sorts them by it)
     if krylov is not None:   # solvers.nedelec_krylov: the degree-1 coarse factor and the Krylov work instead
-        factor_items, krylov_run = (tuple(solver_items('linear', items)) for items in krylov_memory_items(
-            krylov.values, unknowns, mesh.n_edges, solver_backend(context.spec), pml_shell_fraction(mesh)))
+        raw_host, raw_run = krylov_memory_items(krylov.values, unknowns, mesh.n_edges, solver_backend(context.spec),
+                                                pml_shell_fraction(mesh))
+        factor_items, krylov_run = tuple(solver_items('linear', raw_host)), tuple(solver_items('linear', raw_run))
+        krylov_kinds = {tagged: raw for (raw, _), (tagged, _) in zip(raw_host + raw_run, factor_items + krylov_run)}
         on_device = False
     elif on_device:
         factor_items = ()
@@ -811,23 +822,110 @@ def _driven_memory_estimate(settings_values, mesh, context):
         external_items, external_extra = cudss_factor_items(
             'the Nedelec driven operator', unknowns, entries, dimensions=3 if counted is None else FactorFill(counted),
             mixed=mixed, general=not symmetric, role='linear')
-    host_items = factor_items + (
+    assembled_items = (
         (f'element assembly blocks ({n_local} x {n_local} per element: rows, columns, K and M)',
          n_elements * n_local * n_local * (2 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES)),   # int64 indices
         (f'driven operator, K, M and their free-dof slices (~{row_entries} entries per row)', 5 * matrix_bytes),
-        (f'column loads and solutions ({columns} column(s), complex128: loads, free rhs, free and full solutions)',
-         4 * columns * vector_bytes),
         ('system vectors (row scale, diagonals, dof indices)', 4 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
     ) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
+    columns_item = (f'column loads and solutions ({columns} column(s), complex128: loads, free rhs, free and full '
+                    'solutions)', 4 * columns * vector_bytes)
+    host_items = factor_items + assembled_items + (columns_item,)
     reduced = _reduced_sweep_bytes(context, unknowns)
+    reduced_items = ()
     if reduced is not None:   # solvers.reduced_basis on the host: kept columns, per wavelength A V, Q, R, vectors
-        host_items += (('reduced wavelength sweep basis (complex128 columns)', reduced['basis']),
-                       ('reduced solve temporaries (A V, Q: complex128)', reduced['solve']))
+        reduced_items = (('reduced wavelength sweep basis (complex128 columns)', reduced['basis']),
+                         ('reduced solve temporaries (A V, Q: complex128)', reduced['solve']))
+        host_items += reduced_items
     if krylov is not None:
         run_items = list(run_items) + list(krylov_run)
+    method = _driven_method(settings_values, context, mesh, unknowns, row_entries, symmetric, krylov, {
+        'assembled': [label for label, _ in assembled_items], 'factor': factor_items, 'run': run_items,
+        'transient': transient_items, 'external': external_items, 'krylov': krylov_kinds, 'columns': columns_item[0],
+        'reduced': [label for label, _ in reduced_items]})
     return MemoryEstimate.from_items((), host_items=host_items, run_items=run_items, transient_items=transient_items,
-                                     external_items=external_items, external_extra=external_extra)
+                                     external_items=external_items, external_extra=external_extra, methods=(method,))
+
+
+def _driven_method(settings_values, context, mesh, unknowns, row_entries, symmetric, krylov, items):
+    """SolveMethod of the driven frequency_domain solve on tetrahedra (FEMPhysics3D.solve_driven over
+    fem_driven3d.solve_driven_3d) over _driven_memory_estimate's items: assembly with the boundary terms, a reduced
+    sweep's tries, one factorisation per wavelength by the 'linear' back end (or nedelec_krylov's coarse factor and
+    GMRES: krylov = its ResolvedSolver) shared by every right-hand side, the shown column. items: 'assembled' labels,
+    'factor' / 'run' / 'external' (label, bytes) and 'transient' (phase, label, bytes) items, 'krylov' {tagged label:
+    raw label} of nedelec_krylov's items, the 'columns' label, the 'reduced' labels (basis, then temporaries)."""
+    backend = solver_backend(context.spec)
+    wavelengths = study_wavelengths(settings_values, context)
+    enabled = [feature.type for feature in context.physics_spec.features if feature.enabled]
+    volume = any(name in _VOLUME_SOURCE_TYPES for name in enabled)
+    excitations = _driven_columns(context) - int(volume)
+    if volume and excitations:
+        solution = (f'The dipoles and currents together give one right-hand side and each of the {excitations} port '
+                    'excitations one more, all solved on the same factors in one call: each gives the electric field '
+                    'everywhere.')
+    elif excitations:
+        solution = (f'Each of the {excitations} port excitations gives one right-hand side, all solved on the same '
+                    'factors in one call: each gives the electric field everywhere.' if excitations > 1 else
+                    'The port excitation gives one right-hand side: one solve gives the electric field everywhere.')
+    else:
+        solution = ('The dipoles and currents together give one right-hand side: one solve gives the electric field '
+                    'everywhere.')
+    boundary_terms = {feature.name for feature in WAVE_PORT_FEATURES + SURFACE_FEATURES}
+    lead = ("Maxwell's equations, with the terms of the ports and walls on the boundary, link"
+            if any(name in boundary_terms for name in enabled) else "Maxwell's equations link")
+    unknowns_text = ('a few numbers on the edges and faces of every tetrahedron' if element_order(settings_values) == 2
+                     else 'one number on every edge of the tetrahedra')
+    factorised = factorised_when(context, len(wavelengths), bool(items['reduced']))
+    columns = HeldObject(items['columns'], since='assemble')   # loads formed with the assembly, solutions kept
+    common = dict(
+        field='electric field', unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries,
+        wavelengths=wavelengths, factorised=factorised, role='linear', symmetric=symmetric,
+        assembled=items['assembled'], assembly_work=(_DRIVEN_ASSEMBLY_ITEM,), assembly_lead=lead,
+        assembly_terms=('curl_curl',),
+        reduced=items['reduced'][:1] + [HeldObject(label, until='reduced') for label in items['reduced'][1:]],
+        reduced_basis=int(_study_values(context).get('rom_max_basis') or 20), solve_text=solution,
+        fields_text='The first right-hand side (the sources, else the first port excitation) becomes the electric '
+                    'and magnetic field you plot; the S matrix and the power each source delivers are recorded at '
+                    'every wavelength.')
+    if krylov is None:
+        linear = (context.solvers or {}).get('linear')
+        back_end = expected_back_end('auto' if linear is None else linear.values.get('back_end', 'auto'), backend,
+                                     n_unknowns=unknowns)   # the runtime's 'auto' rule on the operator rows
+        # FEMPhysics3D._kept_factor keeps a cuDSS / MUMPS / PARDISO factor across the wavelengths (refactorised in
+        # place); a SuperLU factor lives through its solves only
+        kept = back_end in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
+        factor = [label if kept else HeldObject(label, until='solve')
+                  for group in ('factor', 'run', 'external') for label, _ in items[group]]
+        factor += [HeldObject(label, until='factorise') for phase, label, _ in items['transient']
+                   if phase == CUDSS_REFACTOR_PHASE]
+        solve = [HeldObject(label, until='solve') for phase, label, _ in items['transient']
+                 if phase == CUDSS_SOLVE_PHASE]
+        return driven_direct_method(**common, back_end=back_end, factor=factor, solve=solve + [columns])
+    # nedelec_krylov: its coarse factor (kept across the wavelengths on cuDSS / MUMPS / PARDISO) and GMRES in place of
+    # the direct factorise / solve steps; the equilibrated copies and Krylov vectors live through one wavelength's solve
+    coarse_kept = (krylov_coarse_back_end(krylov.values.get('coarse_back_end', 'auto'), backend)
+                   in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS)
+    prepare, iterate = [], [columns]
+    for tagged, raw in items['krylov'].items():
+        if raw.startswith((GMRES_BASIS_ITEM, SMOOTHER_VECTORS_ITEM)):
+            iterate.append(HeldObject(tagged, until='iterate'))
+        else:
+            prepare.append(tagged if coarse_kept and raw.startswith(KRYLOV_COARSE_FACTOR_ITEM)
+                           else HeldObject(tagged, until='iterate'))
+    shell = pml_shell_fraction(mesh)
+    steps = nedelec_krylov_steps(
+        'linear', krylov.values, backend=backend, coarse_unknowns=krylov_coarse_unknowns(mesh.n_edges, unknowns, shell),
+        columns=_driven_columns(context), solution=solution, symmetric=symmetric, shell=shell > 0.0, prepare=prepare,
+        iterate=iterate, prepared=factorised)
+    method = driven_direct_method(**common, back_end='scipy_splu', factor=(), solve=())   # steps replaced below
+    replaced = []
+    for step in method.steps:
+        if step.key == 'factorise':
+            replaced.extend(steps)
+        elif step.key != 'solve':
+            replaced.append(step)
+    return replace(method, steps=tuple(replaced))
 
 
 def _tetrahedra_memory_estimate(settings_values, mesh, context):
@@ -948,10 +1046,12 @@ def _driven_time_estimate(settings_values, mesh, context):
     factor_scale = (CURL_CURL_LU_SCALE
                     * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT)
     curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
-    assembly = te.TimeItem('Nedelec driven assembly', 'assembly', points, 'exact',
+    assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points, 'exact',
                            (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor), te.PythonCalls(200)),
                            counter=physics_counter(context, 'assemblies'))
     cudss = linear_solver_cudss(context.solvers)
+    # nedelec_krylov runs its GMRES (and an 'auto' coarse cuDSS factor) on the run backend: no host-only pricing
+    krylov = _linear_krylov(context.solvers, context.study.type) is not None
     # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
     reduced = context.study.values.get('sweep_method') == 'reduced'
     return te.combine((te.TimeEstimate((assembly,), not_estimated=(
@@ -960,7 +1060,8 @@ def _driven_time_estimate(settings_values, mesh, context):
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
                                            dimensions=3, solves=points * columns, factorizations=points,
                                            factor_scale=factor_scale,
-                                           **({'device_values': True} if cudss else {'backend': 'cpu'}))))
+                                           **({'device_values': True} if cudss else {} if krylov
+                                              else {'backend': 'cpu'}))))
 
 
 # ---- type ----

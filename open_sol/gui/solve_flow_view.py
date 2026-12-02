@@ -867,11 +867,14 @@ def _method_grid_html(flow, method) -> str:
                                 f'{format_bytes(box_step.reported_factor_bytes)} '
                                 f'(estimated {format_bytes(box_step.factor_bytes)}).')
     loose = ''
-    if method.unclaimed:
-        loose += ('<p class="note">Also booked for this physics, in no step of the list (not in the grid):</p><ul>'
-                  + ''.join(f'<li>{html.escape(entry.label)}: {format_bytes(entry.bytes)}, '
-                            f'{html.escape(_held_where(flow, entry))}</li>' for _box, entry in method.unclaimed)
-                  + '</ul>')
+    for title, entries in (('Memory of the features of this physics (not in the grid):', method.feature_memory),
+                           ('Also booked for this physics, in no step of the list (not in the grid):',
+                            method.stepless_memory)):
+        if entries:
+            loose += (f'<p class="note">{title}</p><ul>'
+                      + ''.join(f'<li>{html.escape(entry.label)}: {format_bytes(entry.bytes)}, '
+                                f'{html.escape(_held_where(flow, entry))}</li>' for _box, entry in entries)
+                      + '</ul>')
     if method.unclaimed_time:
         loose += ('<p class="note">Run-time items of this physics in no step of the list:</p><ul>'
                   + ''.join(f'<li>{html.escape(entry.label)}: {format_seconds(entry.seconds)}</li>'

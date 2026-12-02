@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate
+from ...core.solve_method import HeldObject
 from ...model.definition_helpers import optimization_evaluations, spec_merged_materials
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, known_physics)
@@ -18,8 +19,12 @@ from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY,
 from ..em.definition_design import design_region_feature
 from ..em.memory_estimates import pec_memory_estimate
 from ..em.materials import EM_MATERIAL_SCHEMAS
+from ..em.mode_methods import study_wavelengths
 from ..em.slab_modes import DENSE_COMPLEX_MAX_CELLS
 from .adjoint import EME_OBJECTIVE_QUANTITIES, objective_result
+from .eme_solve_methods import (ADJOINT_GRADIENTS_ITEM, EME_SOLVES_ITEM, FIELD_RESOLVES_ITEM, INTERFACES_ITEM,
+                                LENGTH_SWEEP_ITEM, LENGTH_SWEEP_LINKS_ITEM, PERIODIC_LINK_ITEM, SECTION_CASCADE_ITEM,
+                                SECTION_MODES_ITEM, eme_method)
 from .renderer import EME_FIELD_INFOS
 from .selftests import EME_TEMPLATES
 from .solver import (LENGTH_SWEEP_LIVE_BLOCKS, MODE_CACHE_BYTES, EME_PERMITTIVITY_ARRAYS, EME_PERMITTIVITY_SLOTS,
@@ -606,19 +611,21 @@ def _memory_estimate(settings_values, mesh, context):
     mode_set_bytes = COMPLEX128_BYTES * (3 * n_modes * line_cells + line_cells + 2 * n_modes)
     # host: mode-set cache (capped), per section 4 N^2 partial cascades + 4 N^2 interfaces (every slice taken as a
     # section: an upper figure), the material stack, the reconstructed field and the q_abs inputs
-    host_items = (
-        ('mode-set cache (capped)', min(slices * mode_set_bytes, MODE_CACHE_BYTES)),
-        ('partial cascades and interfaces (8 N^2 per section)', 8 * COMPLEX128_BYTES * n_modes ** 2 * slices),
-        ('host material stack', _MATERIAL_ROWS * FLOAT64_BYTES * n_cells),
-        ('reconstructed field (complex u, in-plane |field|^2)', (COMPLEX128_BYTES + FLOAT64_BYTES) * n_cells),
-        ('absorbed power inputs (Gauss mean |E|^2, loss)', 2 * FLOAT64_BYTES * n_cells),
-    )
+    cache_item = ('mode-set cache (capped)', min(slices * mode_set_bytes, MODE_CACHE_BYTES))
+    cascade_item = ('partial cascades and interfaces (8 N^2 per section)', 8 * COMPLEX128_BYTES * n_modes ** 2 * slices)
+    stack_item = ('host material stack', _MATERIAL_ROWS * FLOAT64_BYTES * n_cells)
+    field_items = (('reconstructed field (complex u, in-plane |field|^2)',
+                    (COMPLEX128_BYTES + FLOAT64_BYTES) * n_cells),
+                   ('absorbed power inputs (Gauss mean |E|^2, loss)', 2 * FLOAT64_BYTES * n_cells))
+    host_items = (cache_item, cascade_item, stack_item, *field_items)
     run_items = []
     # _reconstruct uploads one float32 full grid at a time (field arrays, q_abs) and frees it after the copy
     transient_items = [('field reconstruction', 'field upload (float32, one array at a time)',
                         FLOAT32_BYTES * n_cells)]
+    fields = [label for label, _ in field_items] + [HeldObject(transient_items[0][1], until='fields')]
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     adjoint = any(feature.type == 'adjoint_objective' for feature in features)
+    adjoint_labels = []
     if adjoint:   # one EpsSensitivity per physics (EMEBase._sensitivity), however many objectives
         n_gradients = 1 if settings_values['polarization'] == 'ez' else 2   # ez eps_r; hz eps_xx, eps_yy
         run_items.append((f'adjoint sensitivity cache ({n_gradients} x float64 + float32)',
@@ -627,14 +634,31 @@ def _memory_estimate(settings_values, mesh, context):
                                 f'({_SENSITIVITY_TEMPORARIES} x float64)',
                                 _SENSITIVITY_TEMPORARIES * FLOAT64_BYTES * n_cells))
         host_items += ((f'host adjoint gradients ({n_gradients} x float64)', n_gradients * FLOAT64_BYTES * n_cells),)
+        adjoint_labels += [run_items[-1][0], HeldObject(transient_items[-1][1], until='adjoint'), host_items[-1][0]]
     periods = [feature.params.get('n_periods', _DEFAULT_PERIODS) for feature in features
                if feature.type == 'eme_periodic' and isinstance(feature.params, dict)]
     if adjoint and periods and isinstance(periods[0], int) and periods[0] > 1:
         host_items += (('periodic adjoint: partial cascades between the periods (2 N^2 each)',
                         2 * COMPLEX128_BYTES * n_modes ** 2 * periods[0]),)
-    host_items += length_sweep_host_items(features, n_modes)
+        adjoint_labels.append(host_items[-1][0])
+    sweep_items = length_sweep_host_items(features, n_modes)
+    host_items += sweep_items
+    method = eme_method(
+        axis=settings_values['propagation_axis'], slices=slices, line_cells=line_cells,
+        section_text=f'the line of {line_cells} cells across it', n_modes=n_modes,
+        wavelengths=study_wavelengths(settings_values, context), repeats=optimization_repeats(context),
+        cache_bytes=MODE_CACHE_BYTES, stack=(stack_item[0],), modes_cache=(cache_item[0],),
+        cascade=(cascade_item[0], *(label for label, _ in sweep_items)), fields=fields, adjoint=adjoint_labels)
     return MemoryEstimate.from_items((('EME fields and q_abs (6 x float32)', 6 * FLOAT32_BYTES * n_cells),),
-                                     host_items=host_items, run_items=run_items, transient_items=transient_items)
+                                     host_items=host_items, run_items=run_items, transient_items=transient_items,
+                                     methods=(method,))
+
+
+def optimization_repeats(context) -> str:
+    """The solve method's sentence on what repeats the steps in an optimization study ('' elsewhere: the wavelengths
+    say it)."""
+    return (' Every step repeats for each design the optimizer tries.'
+            if context.spec.study.type == OPTIMIZATION_STUDY else '')
 
 
 # ---- run-time estimate (shared with definition3d) ----
@@ -696,18 +720,18 @@ def shared_time_estimate(context, slices, n_modes, transverse_points, solve_ops,
     star = te.DenseFlops(_star_flops(n_modes), host=True)
     interface = (te.DenseFlops(8.0 * (2.0 * n_modes ** 2 * transverse_points + 10.0 * n_modes ** 3), host=True),
                  te.PythonCalls(20))   # two overlaps, two reflections, transmissions, defects
-    items = [te.TimeItem('EME solves (sections search, field reconstruction)', 'solve', solves, kind, solve_ops,
+    items = [te.TimeItem(EME_SOLVES_ITEM, 'solve', solves, kind, solve_ops,
                          limit=limit, counter=physics_counter(context, 'solves'), seconds_counter=seconds),
-             te.TimeItem('section mode solves', 'section', sections, 'guess', mode_ops, limit=section_limit,
+             te.TimeItem(SECTION_MODES_ITEM, 'section', sections, 'guess', mode_ops, limit=section_limit,
                          counter=physics_counter(context, 'mode_solves'), seconds_counter=seconds),
-             te.TimeItem('section cascade (partial cascades, amplitudes)', 'section', sections, 'guess',
+             te.TimeItem(SECTION_CASCADE_ITEM, 'section', sections, 'guess',
                          ((1.0, star), te.PythonCalls(30)), limit=section_limit,   # two half stars per section
                          counter=physics_counter(context, 'sections'), seconds_counter=seconds),
-             te.TimeItem('interface S-matrices', 'interface', solves * (per_solve - 1.0), 'guess', interface,
+             te.TimeItem(INTERFACES_ITEM, 'interface', solves * (per_solve - 1.0), 'guess', interface,
                          limit=None if bound is None else bound * max(slices - 1, 0),
                          counter=physics_counter(context, 'interfaces'), seconds_counter=seconds)]
     if resolves > 0:
-        items.append(te.TimeItem('field re-solves (beyond the mode cache)', 'section', resolves, 'guess', mode_ops,
+        items.append(te.TimeItem(FIELD_RESOLVES_ITEM, 'section', resolves, 'guess', mode_ops,
                                  limit=resolve_limit, counter=physics_counter(context, 'mode_resolves'),
                                  seconds_counter=seconds))
     features = [feature for feature in context.physics_spec.features
@@ -721,16 +745,16 @@ def shared_time_estimate(context, slices, n_modes, transverse_points, solve_ops,
     # unit cell, star powers by squaring, link (assemble_total rebuilds it for every stretch factor too)
     link_stars = 2 * math.ceil(math.log2(max(periods[0], 2))) + 2 if periodic else 0
     if factors:
-        items.append(te.TimeItem('length-sweep re-cascades', 'section', sections * factors, 'guess', (star,),
+        items.append(te.TimeItem(LENGTH_SWEEP_ITEM, 'section', sections * factors, 'guess', (star,),
                                  limit=None if section_limit is None else section_limit * factors,
                                  seconds_counter=seconds))
         if link_stars:
-            items.append(te.TimeItem('length-sweep periodic links', 'solve', solves * factors, kind,
+            items.append(te.TimeItem(LENGTH_SWEEP_LINKS_ITEM, 'solve', solves * factors, kind,
                                      ((link_stars, star),), limit=None if limit is None else limit * factors,
                                      seconds_counter=seconds))
     if periodic:
         bloch = te.DenseFlops(3.0 * COMPLEX_LINE_EIG_FLOPS * (2.0 * n_modes) ** 3, host=True)   # generalised eig
-        items.append(te.TimeItem('periodic link and Bloch modes', 'solve', solves, kind, ((link_stars, star), bloch),
+        items.append(te.TimeItem(PERIODIC_LINK_ITEM, 'solve', solves, kind, ((link_stars, star), bloch),
                                  limit=limit, seconds_counter=seconds))
     mode_limit = None if section_limit is None else section_limit + resolve_limit
     return te.TimeEstimate(tuple(items)), (sections + resolves, mode_limit)
@@ -743,7 +767,7 @@ def adjoint_time_estimate(context, n_modes, n_cells):
         ops = (te.DenseFlops(8.0 * 24.0 * n_modes * n_cells, host=True), te.HostStream(6.0 * FLOAT64_BYTES * n_cells),
                te.Transfer(2.0 * FLOAT64_BYTES * n_cells), te.PythonCalls(100))
         evaluations, kind, limit = optimization_evaluations(context)
-        return te.TimeEstimate((te.TimeItem('cascade adjoint gradients', 'gradient', evaluations, kind, ops,
+        return te.TimeEstimate((te.TimeItem(ADJOINT_GRADIENTS_ITEM, 'gradient', evaluations, kind, ops,
                                             limit=limit),))
     if any(feature.enabled and feature.type == 'adjoint_objective' for feature in context.physics_spec.features):
         return te.TimeEstimate(not_estimated=('adjoint sensitivity (computed when eps_sensitivity is read)',))

@@ -111,6 +111,12 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   factor (`_krylov_issues`), and the direct size rule's text points to it for quadratic models. Its coarse level
   keeps the PML shell at degree 2 (`FEMPhysics3D._krylov_preconditioner`: identity columns for the dofs no window
   element reaches), so the coarse factor grows with the shell (`pml_shell_fraction` in the estimates).
+- Solve methods: the driven one (`_driven_method`: em's `driven_direct_method`, its factorise / solve swapped for
+  `solve_steps.nedelec_krylov_steps` with nedelec_krylov) and the resonance search (`_resonance_method`, tensor and
+  tetrahedra alike: both call solve_resonances on the squared Cayley map) are fed by the estimators with the labels
+  they book. Factor lifetimes follow `FEMPhysics3D._kept_factor` (cuDSS / MUMPS / PARDISO kept across wavelengths,
+  SuperLU per solve); the Krylov items are sorted by nedelec_krylov's label constants. Boundary-term features book
+  their own memory, which no physics step can name (from_items checks the physics' own items).
 - Optional hooks: a term's `claimed_dofs(fem)` (dofs PEC elements touch that must stay free: interior ports; removed
   from the PEC-element pinning only) and `DrivenMonitor3D` outputs attached by `add_driven_monitor` (record(fem,
   solve) after each driven solve: far fields).
@@ -284,6 +290,8 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   refusal in physics3d gets its validate twin.
 - A new per-step kernel, feature kernel or numpy-twin pass updates the run-time counts in `definition`
   (`_step_launches`, `_FEATURE_LAUNCHES`, `_NUMPY_FIELD_PASSES` / `_NUMPY_CPML_PASSES`).
+- Solve method: the 2D FDTD one (`em.fdtd_solve_methods`, em sub file "FDTD and shared EM"), fed by `_memory_estimate`
+  with the labels it books; a new study item of the estimator joins its call.
 - em_fdtd_3d self-tests reuse the helpers of `selftests.py` (courant, time step, dipole spec, flux errors). Durations
   sit just above the validation bound 2 t0 + diagonal x n_max / C0 (warning only); templates keep longer ones.
 - Metal-guide mode ports: keep the pulse spectrum off the mode cutoff (zero group velocity rings ~t^-1/2, truncating

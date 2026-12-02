@@ -385,6 +385,19 @@ def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELL
     return total
 
 
+CUDSS_PLANS_ITEM = 'cuDSS plans'
+CUDSS_CHECKS_ITEM = 'cuDSS deferred accuracy checks'
+
+
+def time_item_labels(back_end) -> dict:
+    """Labels of time_estimate's items for a resolved back end (the solve methods name them): 'factorisations' and
+    'solves' (always priced) and 'factor_extras' (plans, checks, operator transfers: priced in some runs only)."""
+    library = factor_label(back_end)
+    extras = ((CUDSS_PLANS_ITEM, CUDSS_CHECKS_ITEM) if back_end in CUDSS_BACK_ENDS
+              else (f'{library} operator transfers',))
+    return {'factorisations': f'{library} factorisations', 'solves': f'{library} solves', 'factor_extras': extras}
+
+
 def time_estimate(values, work):
     """Run-time recipe of a sparse_direct role (core.time_estimate.SolverWork): host SuperLU factorisations (+ the
     CSR transfer on the gpu) and triangular solves (+ rhs / solution transfers), the grid curves times
@@ -414,11 +427,12 @@ def time_estimate(values, work):
         (te.Transfer(2.0 * work.unknowns * work.value_bytes * work.rhs),) if gpu else ())
     factor = te.HostLU(work.unknowns, work.dimensions, work.complex, scale=factor_scale, library=library,
                        analysis_share=1.0 / max(float(work.factorizations), 1.0))
-    items = [te.TimeItem(f'{label} factorisations', 'factorisation', float(work.factorizations),
+    labels = time_item_labels(back_end)
+    items = [te.TimeItem(labels['factorisations'], 'factorisation', float(work.factorizations),
                          work.factorizations_kind, (factor,),
                          per_step=work.factor_per_step, counter=work.counter('factorizations'),
                          seconds_counter=work.counter('factor_seconds')),   # timed around the factorisation only
-             te.TimeItem(f'{label} solves', 'solve', float(work.solves), work.solves_kind, solve,
+             te.TimeItem(labels['solves'], 'solve', float(work.solves), work.solves_kind, solve,
                          per_step=work.per_step)]
     if gpu:
         items.append(te.TimeItem(f'{label} operator transfers', 'factorisation', float(work.factorizations),
@@ -461,13 +475,13 @@ def _cudss_time_items(back_end, work):
     factorizations = float(work.factorizations)
     checks = ()
     if work.device_values and not mixed and factorizations > 1.0:   # R3: a refreshed double factor's first solve
-        checks = (te.TimeItem('cuDSS deferred accuracy checks', 'factorisation', factorizations - 1.0,
+        checks = (te.TimeItem(CUDSS_CHECKS_ITEM, 'factorisation', factorizations - 1.0,
                               work.factorizations_kind, (te.Spmv(n_unknowns, work.nnz, work.value_bytes),
                                                          (2.0, te.Reduction(n_unknowns, work.value_bytes, True))),
                               per_step=work.factor_per_step),)
     if work.dimensions == 2:
         plan, factor, solve = cudss_2d_ops(mixed, work)
-        return (te.TimeItem('cuDSS plans', 'plan', 1.0 if factorizations else 0.0, 'guess', (plan,),
+        return (te.TimeItem(CUDSS_PLANS_ITEM, 'plan', 1.0 if factorizations else 0.0, 'guess', (plan,),
                             counter=work.counter('cudss_plans'), seconds_counter=work.counter('factor_seconds')),
                 te.TimeItem('cuDSS factorisations', 'factorisation', factorizations, work.factorizations_kind,
                             (factor,), per_step=work.factor_per_step, counter=work.counter('factorizations'),
@@ -486,7 +500,7 @@ def _cudss_time_items(back_end, work):
     # a refactorisation moves the values only: none from device values (DevicePencil, device CSR), one upload on the
     # host route's planned pattern (H1); the plan's full upload is in the plan item
     upload = () if work.device_values else (te.Transfer(work.nnz * work.value_bytes),)
-    return (te.TimeItem('cuDSS plans', 'plan', 1.0 if factorizations else 0.0, 'guess',
+    return (te.TimeItem(CUDSS_PLANS_ITEM, 'plan', 1.0 if factorizations else 0.0, 'guess',
                         (te.HostStream(fit.CUDSS_PLAN_HOST_BYTES * n_unknowns * cudss_plan_fraction(work)),
                          te.Transfer(work.nnz * (work.value_bytes + 4))),
                         counter=work.counter('cudss_plans'),

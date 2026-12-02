@@ -26,7 +26,8 @@ from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _
                                     spectral_params, steps_in_time, waveform_params)
 from ..em.definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harmonic_fdtd
 from ..em.definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
-from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items
+from ..em.fdtd_solve_methods import YEE_3D_RECIPE, YEE_3D_STEP_ITEM, fdtd_solve_method
+from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items, _study_values
 from .boundaries3d import AXES, FACE_TYPES_3D, BoundaryConfig3D, cpml_psi_bytes
 from .definition_sources3d import (SOURCE_FEATURES, box_corners, box_edge_issues, box_face_spectra_memory,
                                    domain_sizes, face_types, nearest_window_edge, plane_cells, plane_edge_message,
@@ -643,7 +644,7 @@ def _time_estimate(settings_values, mesh, context):
     n_sets = 2 if _bloch_active(settings_values) else 1
     launches, numba_launches = _step_launches(settings_values, context, n_sets)
     numpy_twins = context.backend == 'cpu' and not numba_available()
-    estimate = explicit_step_estimate(context, 'Yee 3D', mesh.dt, launches=launches, numba=not numpy_twins,
+    estimate = explicit_step_estimate(context, YEE_3D_RECIPE, mesh.dt, launches=launches, numba=not numpy_twins,
                                       numba_items=_numba_stepped, numba_launches=numba_launches)
     if not numpy_twins:
         return estimate
@@ -678,21 +679,27 @@ def _memory_estimate(settings_values, mesh, context):
     if q_accum:
         items.append(('absorption accumulator (q_accum, float32)', FLOAT32_BYTES * n_cells))
     trace_items, run_items, host_items = _point_trace_items(context, mesh)
-    transient_items = []
+    traces = ([label for label, _ in run_items], [label for label, _ in host_items])   # the solve method's
+    transient_items, absorption, harmonic = [], ('', ''), ''
     if q_accum:   # reset_q_accum allocates the last window lazily; take_absorbed_power returns a new array per transfer
-        run_items.append(('last absorption window (float32)', FLOAT32_BYTES * n_cells))
-        transient_items.append(('absorbed power transfer', 'mean power density of one transfer (float32)',
-                                FLOAT32_BYTES * n_cells))
+        absorption = ('last absorption window (float32)', 'mean power density of one transfer (float32)')
+        run_items.append((absorption[0], FLOAT32_BYTES * n_cells))
+        transient_items.append(('absorbed power transfer', absorption[1], FLOAT32_BYTES * n_cells))
     n_wavelengths = _harmonic_wavelength_count(context)
     if n_wavelengths:
         window = math.prod(mesh.window_axis_cells)
-        run_items.append((f'harmonic accumulators (3 x {n_wavelengths} wavelengths x complex64)',
-                          3 * n_wavelengths * COMPLEX64_BYTES * window))
+        harmonic = f'harmonic accumulators (3 x {n_wavelengths} wavelengths x complex64)'
+        run_items.append((harmonic, 3 * n_wavelengths * COMPLEX64_BYTES * window))
     index_bytes_per_cell = (_INDEX_VARYING_BYTES_PER_CELL if _materials_vary(context, n_cells)
                             else _INDEX_UNIFORM_BYTES_PER_CELL)
+    method = fdtd_solve_method(
+        context, settings_values, mesh, study_values=_study_values(context), step_item=YEE_3D_STEP_ITEM,
+        coefficients_text='gives every cell a material number pointing to its update coefficients', traces=traces,
+        absorption=absorption, harmonic=harmonic, poles=pole_bytes > 0, bloch=n_sets == 2)
     return MemoryEstimate.from_items(items + trace_items,
                                      build_extra=index_bytes_per_cell * min(n_cells, _INDEX_CHUNK_CELLS),
-                                     host_items=host_items, run_items=run_items, transient_items=transient_items)
+                                     host_items=host_items, run_items=run_items, transient_items=transient_items,
+                                     methods=(method,))
 
 
 EM_FDTD_3D = PhysicsType(

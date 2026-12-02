@@ -489,7 +489,7 @@ def viscoelastic_memory_items(counts, *, elements, local, scalar_dofs, matrix_ro
             ('mixed Schur row scale (B embedded over every unknown and its squared free-dof reduction, float64 CSR; '
              'the per-frequency inverse diagonal and proxy)',
              (csr + FLOAT64_CSR_ENTRY_BYTES) * coupling + index * (n_total + n_free + 2) + 2 * FLOAT64_BYTES * n_free),
-            ('mixed shown pressure (complex), its nodal display fields and point values',
+            (_SHOWN_PRESSURE_ITEM,
              COMPLEX128_BYTES * (n_p + elements * (local + 1)) + (COMPLEX128_BYTES + 2 * FLOAT64_BYTES) * scalar_dofs),
             ('mixed padded load and held values (float64)', 2 * FLOAT64_BYTES * n_total)])
         if counts.column_map:   # m = 1: block_diag(axis ties (the system prolongation), free pressure selection)
@@ -498,8 +498,7 @@ def viscoelastic_memory_items(counts, *, elements, local, scalar_dofs, matrix_ro
         if back_end not in CUDSS_BACK_ENDS and back_end not in HOST_DIRECT_BACK_ENDS:
             # host SuperLU factors the equilibrated R A R (sparse_direct._equilibrated_host): its complex values beside
             # A's, and the numpy gathers of scaled_values (int64 rows, float64 column scales)
-            host.append(('mixed equilibrated saddle point of the SuperLU route (complex128 values, scaling gathers)',
-                         (COMPLEX128_BYTES + _INT64_BYTES + FLOAT64_BYTES) * counts.entries))
+            host.append((_EQUILIBRATED_ITEM, (COMPLEX128_BYTES + _INT64_BYTES + FLOAT64_BYTES) * counts.entries))
     if counts.terms:
         terms, term_entries, entries = counts.terms, counts.term_entries, counts.entries
         reduced = (2 if counts.column_map else 1) * term_entries   # a congruence (m = 1) holds its product too
@@ -519,9 +518,37 @@ def viscoelastic_memory_items(counts, *, elements, local, scalar_dofs, matrix_ro
                          (_INT64_BYTES + _INT64_BYTES + value + COMPLEX128_BYTES) * union
                          + 2 * _INT64_BYTES * entries))
             if back_end in CUDSS_BACK_ENDS:   # factorize_pencil(extra=) uploads both per factorisation
-                run.append(('frequency response per-frequency term values and slots (device)',
-                            (_INT64_BYTES + COMPLEX128_BYTES) * union))
+                run.append((_TERM_VALUES_ITEM, (_INT64_BYTES + COMPLEX128_BYTES) * union))
     return host, run
+
+
+# labels of viscoelastic_memory_items held by a factorisation or by the shown fields (the rest are the matrices the
+# sweep assembles once): split_viscoelastic_items
+_SHOWN_PRESSURE_ITEM = 'mixed shown pressure (complex), its nodal display fields and point values'
+_EQUILIBRATED_ITEM = 'mixed equilibrated saddle point of the SuperLU route (complex128 values, scaling gathers)'
+_TERM_VALUES_ITEM = 'frequency response per-frequency term values and slots (device)'
+# labels of viscoelastic_time_items by the solve step their work belongs to (each priced only in some runs)
+STRESS_OUTPUTS_ITEM = 'complex stress outputs (storage and loss moduli)'
+GROUP_ASSEMBLY_ITEM = 'viscoelastic group stiffness assembly'
+MIXED_ASSEMBLY_ITEM = 'mixed pressure coupling and mass assembly'
+MIXED_BLOCKS_ITEM = 'mixed saddle-point blocks (embedding, scaled copies, pattern sums; once)'
+TERM_POSITIONS_ITEM = 'harmonic frequency terms on the summed pattern (positions, slots; once)'
+TERM_VALUES_TIME_ITEM = 'harmonic per-frequency terms and row scales'
+PRESSURE_OUTPUTS_ITEM = 'mixed pressure outputs'
+VISCOELASTIC_WORK = {'assemble': (GROUP_ASSEMBLY_ITEM, MIXED_ASSEMBLY_ITEM, MIXED_BLOCKS_ITEM, TERM_POSITIONS_ITEM),
+                     'factorise': (TERM_VALUES_TIME_ITEM,), 'fields': (STRESS_OUTPUTS_ITEM, PRESSURE_OUTPUTS_ITEM)}
+
+
+def split_viscoelastic_items(items) -> dict:
+    """{'assemble' / 'factorise' / 'fields': labels} of viscoelastic_memory_items' host and run items by the solve step
+    that allocates them: the shown pressure with the outputs, the SuperLU route's equilibrated copy and the device term
+    values with each factorisation, the moduli, group matrices and mixed blocks with the assembly."""
+    steps = {'assemble': [], 'factorise': [], 'fields': []}
+    for label, _ in items:
+        key = ('fields' if label == _SHOWN_PRESSURE_ITEM
+               else 'factorise' if label in (_EQUILIBRATED_ITEM, _TERM_VALUES_ITEM) else 'assemble')
+        steps[key].append(label)
+    return steps
 
 
 def viscoelastic_time_items(counts, *, local, factorizations, kind, field_points, back_end, assembly_bytes_per_coo,
@@ -540,7 +567,7 @@ def viscoelastic_time_items(counts, *, local, factorizations, kind, field_points
     from ...solvers.sparse_direct import CUDSS_BACK_ENDS
     items = []
     if field_points and output_ops and (counts.active or loss):   # the caller's outputs priced its real-moduli pass
-        items.append(te.TimeItem('complex stress outputs (storage and loss moduli)', 'frequency', 0.5 * field_points,
+        items.append(te.TimeItem(STRESS_OUTPUTS_ITEM, 'frequency', 0.5 * field_points,
                                  'exact', tuple(output_ops)))
     if not counts.active:
         return tuple(items)
@@ -548,16 +575,15 @@ def viscoelastic_time_items(counts, *, local, factorizations, kind, field_points
     if counts.group_matrices:
         parts = counts.group_matrices // max(counts.groups, 1)
         single = counts.group_coo / max(parts, 1)   # B and the weights once per chunk, the material product per part
-        items.append(te.TimeItem('viscoelastic group stiffness assembly', 'assembly', 1.0, 'exact', (
+        items.append(te.TimeItem(GROUP_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', (
             te.HostStream(assembly_bytes_per_coo * single * (1.0 + 0.5 * (parts - 1))),
             te.PythonCalls(assembly_calls + 20 * counts.group_matrices))))
     if counts.mixed:
         blocks = 2 * counts.coupling_entries + counts.group_entries + counts.pressure_entries
-        items += [te.TimeItem('mixed pressure coupling and mass assembly', 'assembly', 1.0, 'exact', (
+        items += [te.TimeItem(MIXED_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', (
                       te.HostStream(assembly_bytes_per_coo * counts.pressure_coo),
                       te.PythonCalls(assembly_calls + 10 * counts.groups))),
-                  te.TimeItem('mixed saddle-point blocks (embedding, scaled copies, pattern sums; once)', 'assembly',
-                              1.0, 'exact', (pattern_sum_stream(2, FLOAT64_BYTES, blocks),
+                  te.TimeItem(MIXED_BLOCKS_ITEM, 'assembly', 1.0, 'exact', (pattern_sum_stream(2, FLOAT64_BYTES, blocks),
                                              te.HostStream(4 * FLOAT64_CSR_ENTRY_BYTES * blocks),
                                              te.PythonCalls(20 * counts.groups + 20)))]
     per_factor = []
@@ -571,8 +597,7 @@ def viscoelastic_time_items(counts, *, local, factorizations, kind, field_points
                 te.PythonCalls(10 * counts.terms)]
         if pencil or back_end in HOST_DIRECT_BACK_ENDS:   # the pencil route maps the slots once
             once.append(te.HostStream(2 * _INT64_BYTES * entries + 6 * _INT64_BYTES * term_entries))
-        items.append(te.TimeItem('harmonic frequency terms on the summed pattern (positions, slots; once)', 'assembly',
-                                 1.0, 'exact', tuple(once)))
+        items.append(te.TimeItem(TERM_POSITIONS_ITEM, 'assembly', 1.0, 'exact', tuple(once)))
         per_factor += [te.HostStream(_TERM_VALUE_BYTES * union
                                      + (3 * COMPLEX128_BYTES + 3 * FLOAT64_BYTES) * n_free * counts.terms),
                        te.PythonCalls(10 * counts.terms)]
@@ -588,10 +613,9 @@ def viscoelastic_time_items(counts, *, local, factorizations, kind, field_points
             per_factor.append(te.HostStream(2 * (COMPLEX128_BYTES + FLOAT64_BYTES) * counts.entries
                                             + _INT64_BYTES * counts.entries))
     if per_factor:
-        items.append(te.TimeItem('harmonic per-frequency terms and row scales', 'factorisation', factorizations, kind,
-                                 tuple(per_factor)))
+        items.append(te.TimeItem(TERM_VALUES_TIME_ITEM, 'factorisation', factorizations, kind, tuple(per_factor)))
     if field_points and counts.mixed:   # nodal_pressure and pressure_at of every output pass (complex)
-        items.append(te.TimeItem('mixed pressure outputs', 'frequency', field_points, 'exact', (
+        items.append(te.TimeItem(PRESSURE_OUTPUTS_ITEM, 'frequency', field_points, 'exact', (
             te.HostStream(4 * COMPLEX128_BYTES * (counts.pressure_dofs + counts.grouped_elements * (local + 1))),
             te.PythonCalls(20))))
     return tuple(items)

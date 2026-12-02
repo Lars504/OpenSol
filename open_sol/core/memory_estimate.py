@@ -157,6 +157,21 @@ class MemoryEstimate:
         run = self.gpu_steady + sum(size for _, size in self.run_items) + run_phase
         return max(self.gpu_build_peak, run) + self.gpu_external + self.external_extra
 
+    def with_methods(self, methods, given=None):
+        """Copy with the solve methods added, for an estimate combined from parts (which no single from_items
+        checks): their steps keep only the labels booked here; with `given` (the labels of the zero-byte items the
+        parts dropped), a step naming a label neither booked nor given raises."""
+        booked = ({label for group in (self.items, self.host_items, self.run_items, self.external_items)
+                   for label, _ in group}
+                  | {label for group in (self.transient_items, self.external_transient_items) for _, label, _ in group})
+        if given is not None:
+            allowed = booked | {str(label) for label in given}
+            unknown = [label for method in methods for label in method.labels() if label not in allowed]
+            if unknown:
+                raise ValueError('solve method: its steps name memory items the estimate does not book: '
+                                 + '; '.join(unknown))
+        return replace(self, methods=self.methods + tuple(method.with_items(booked) for method in methods))
+
     def labelled(self, prefix):
         """Copy with every item label (and transient phase) prefixed by '<prefix>: ', its methods' owner alike."""
         def prefixed(group):

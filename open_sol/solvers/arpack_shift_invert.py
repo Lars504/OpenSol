@@ -60,6 +60,8 @@ from .sparse_direct import SparseDirectSolver
 # (core.solve_method.MethodStep.work)
 APPLICATIONS_ITEM = 'Arnoldi operator applications'
 FACTORISATIONS_ITEM = 'shift-invert factorisations'
+PENCIL_SETUP_ITEM = 'shift pencil set-up (terms on one pattern)'   # a FEM pencil's ShiftPencil (priced in some runs)
+PLAN_ITEM = 'cuDSS plan'                                           # an own cuDSS factor's plan (priced in some runs)
 # a count shift on an eigenvalue (singular factor) is retried once at sigma (1 + this)
 COUNT_SHIFT_NUDGE = 1e-9
 # ShiftPencils with fewer stored entries keep the host route on cuDSS too (factorize_host: host equilibration,
@@ -1482,10 +1484,10 @@ def time_estimate(values, work):
                                      launches=2 * int(terms)),
                       te.Elementwise((6.0 * 8.0 + key_search) * entries, (value_bytes + te.INDEX_BYTES) * entries,
                                      launches=10))
-        items.append(te.TimeItem('shift pencil set-up (terms on one pattern)', 'assembly', 1.0, 'exact', setup))
+        items.append(te.TimeItem(PENCIL_SETUP_ITEM, 'assembly', 1.0, 'exact', setup))
     if not work.product_ops and work.factorizations:
         if plan:
-            items.append(te.TimeItem('cuDSS plan', 'plan', 1.0, 'exact', plan))
+            items.append(te.TimeItem(PLAN_ITEM, 'plan', 1.0, 'exact', plan))
         items.append(te.TimeItem(FACTORISATIONS_ITEM, 'factorisation', float(work.factorizations),
                                  work.factorizations_kind, factorisation,
                                  per_step=work.factor_per_step, counter=work.counter('eigen_factorizations'),

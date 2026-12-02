@@ -46,6 +46,7 @@ from .focused_beam import MIN_SPAN_CELLS, NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import bor_focused_beam_memory_estimate, bor_memory_estimate, pec_memory_estimate
+from .solve_methods_fdfd import BOR_ASSEMBLY_ITEM, BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM
 from .renderer_bor import BORRenderer
 from .selftests_bor import MICRODISK_DESCRIPTION, MICRODISK_LABEL, MICRODISK_SUMMARY, microdisk_bor_eigenmodes_spec
 from .solvers.fdfd_bor import (BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS, BOR_PERMITTIVITY_SLOTS, BORPhysics,
@@ -934,7 +935,7 @@ def _port_mode_estimate(mesh, context, assemblies, kind):
            te.HostLU(pencil, 2, True),
            (applications, te.HostSolve(pencil, 2, True)),
            (applications, te.DenseFlops(16.0 * pencil * basis, host=True)))
-    return te.TimeEstimate((te.TimeItem('port line mode solves (per port and assembly)', 'solve',
+    return te.TimeEstimate((te.TimeItem(BOR_PORT_MODES_ITEM, 'solve',
                                         float(len(ports)) * assemblies, 'guess' if kind == 'exact' else kind, ops),))
 
 
@@ -959,7 +960,7 @@ def _time_estimate(settings_values, mesh, context):
                     (n_orders, te.HostStream(4.0 * _CSR_ENTRY_BYTES * nnz)))
     if eigen_solved(context.spec, context.name):
         eigenpairs = resonance_eigenpairs(context)
-        assembly = te.TimeEstimate((te.TimeItem('BOR assembly', 'assembly', 1.0, 'exact', assembly_ops),
+        assembly = te.TimeEstimate((te.TimeItem(BOR_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                                     resonance_filter_time_item(context.backend, unknowns, nnz,
                                                                eigenpairs * n_orders)))   # one search per order
         common = dict(unknowns=unknowns, nnz=nnz, value_bytes=16, solves=n_orders, eigenpairs=eigenpairs)
@@ -981,7 +982,7 @@ def _time_estimate(settings_values, mesh, context):
     solves, kind, limit = context.static_solves()
     assemblies = points * solves
     solves_per_assembly = float(sum(_order_solves(order, context.physics_spec) for order in listed)) if listed else 1.0
-    assembly = te.TimeEstimate((te.TimeItem('BOR assembly', 'solve', assemblies, kind, assembly_ops,
+    assembly = te.TimeEstimate((te.TimeItem(BOR_ASSEMBLY_ITEM, 'solve', assemblies, kind, assembly_ops,
                                             limit=None if limit is None else points * limit,
                                             counter=physics_counter(context, 'solves')),))
     ports = _port_mode_estimate(mesh, context, assemblies, kind)
@@ -1028,7 +1029,7 @@ def _focused_beam_time_estimate(settings_values, mesh, context, nnz, builds):
         values += keys * nodes
     ops = (te.DenseFlops(QUADRATURE_FLOPS_PER_VALUE * values, host=True),
            te.HostStream(3.0 * float(len(beams)) * _CSR_ENTRY_BYTES * float(nnz)), te.PythonCalls(80 * len(beams)))
-    return te.TimeEstimate((te.TimeItem('focused beam incident fields (Debye quadrature) and right-hand sides',
+    return te.TimeEstimate((te.TimeItem(BOR_FOCUSED_BEAM_ITEM,
                                         'solve', float(builds), 'exact', ops),))
 
 

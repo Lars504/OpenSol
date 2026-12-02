@@ -92,8 +92,11 @@ _FEATURE_PREFIX = re.compile(r"^feature '([^'.]+)\.([^']+)': (.*)$", re.S)
 _SNAPSHOT_PREFIX = re.compile(r"^snapshots on mesh '([^']+)': (.*)$", re.S)
 _COUPLING_PREFIX = re.compile(r"^coupling '([^']+)'", re.S)
 _MODEL_PREFIXES = ('model: ', 'subpixel smoothing: ', 'conformal boundaries: ')
-# a physics memory item a solver job holds (core.memory_estimate.SOLVER_ITEM_PREFIX after the physics prefix)
-_SOLVER_TAG = re.compile('^' + SOLVER_ITEM_PREFIX.format(role="([^']+)") + '(.*)$', re.S)
+# a physics memory item a solver job holds (core.memory_estimate.SOLVER_ITEM_PREFIX after the physics prefix, or
+# after the prefixes of the physics' own parts: nlfd's 'channel <name>: ')
+_SOLVER_TAG = re.compile(r"^((?:[^':]+: )*)" + SOLVER_ITEM_PREFIX.format(role="([^']+)") + '(.*)$', re.S)
+# MemoryEntry.source of a feature's item at its physics' boxes (_Builder._memory_step)
+_FEATURE_SOURCE = re.compile(r'^feature [^:]+: ')
 _PHASE_GROUPS = ('transient', 'external_transient')   # MemoryEntry groups of run phases (measured whole)
 _FACTOR_GROUPS = ('external', 'external_transient')   # MemoryEntry groups of direct-solver factors outside the pool
 
@@ -364,13 +367,24 @@ class FlowMethod:
     """The solve method of one physics (MemoryEstimate.methods) joined with the chart: the study boxes of the physics
     it is shown in (its work box and its jobs'), its steps, every object of the lifetime grid (those the steps create
     and the arrays held from the build) and what the physics' study boxes book that no step names (unclaimed memory
-    entries and run-time entries, each (box key, entry)): a step list to complete."""
+    entries and run-time entries, each (box key, entry)): a step list to complete, but for the memory of the
+    physics' features (feature_memory), which a feature books itself and no step of the physics can name."""
     physics: str
     boxes: tuple
     steps: tuple
     objects: tuple
     unclaimed: tuple = ()
     unclaimed_time: tuple = ()
+
+    @property
+    def feature_memory(self) -> tuple:
+        """The unclaimed memory entries the physics' features book."""
+        return tuple((box, entry) for box, entry in self.unclaimed if _FEATURE_SOURCE.match(entry.source))
+
+    @property
+    def stepless_memory(self) -> tuple:
+        """The unclaimed memory entries of the physics itself: items its step list should name."""
+        return tuple((box, entry) for box, entry in self.unclaimed if not _FEATURE_SOURCE.match(entry.source))
 
     def held_bytes(self, index) -> tuple:
         """(graphics card arrays, direct-solver factors, processor memory) bytes held during step `index`."""
@@ -836,8 +850,8 @@ class _Builder:
         match = _SOLVER_TAG.match(label) if key.startswith('physics:') else None
         if match is None:
             return None
-        solver_key = self.solver_keys.get((key.split(':', 1)[1], match.group(1)))
-        return None if solver_key is None else (solver_key, match.group(2))
+        solver_key = self.solver_keys.get((key.split(':', 1)[1], match.group(2)))
+        return None if solver_key is None else (solver_key, match.group(1) + match.group(3))
 
     def place_methods(self, memory) -> tuple:
         """(FlowMethods, notes) of the estimate's solve methods (MemoryEstimate.methods), joined with the entries the
@@ -872,9 +886,9 @@ class _Builder:
                         created.append(MethodObject(box, entry, keys.index(held.since) if held.since else index,
                                                     keys.index(held.until) if held.until else len(keys) - 1))
                 work = []
-                for label in step.work:
+                for label in step.work + step.also_work:
                     found = [(box, entry) for box, entry in timed if _recipe_label(entry.item.label) == label]
-                    if not found and self.has_run_time:
+                    if not found and self.has_run_time and label in step.work:
                         notes.append(f"Physics '{physics}', solve step '{step.title}': the run-time estimate has no "
                                      f"item '{label}'.")
                     claimed.update(id(entry) for _box, entry in found)
