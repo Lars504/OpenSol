@@ -192,6 +192,10 @@ class SolverWork:
     factor_scale: float = 1.0      # HostLU / 2D DevicePlan / DeviceFactor scale (operators off the 5- / 7-point curve)
     solve_scale: float = 1.0       # HostSolve / 2D DeviceSolve scale of the solves on those factors
     applications_per_basis: float = 0.0   # eigen role: operator applications per Arnoldi vector (0: the solver's guess)
+    restarts: float | None = None  # eigen role, instead of applications_per_basis: restarts of a Krylov-Schur search
+                                   # per eigen solve (arpack_shift_invert.krylov_schur_applications counts from them)
+    operator_rows: float = 0.0     # eigen role: rows of the factored operator where `unknowns` is an equivalent size
+                                   # (0: unknowns): the runtime's *_mixed size rule reads the rows
     factorizations_per_step: bool | None = None   # None: as per_step (a transient system factorises once: False)
     plan_reused: bool = False      # cuDSS factorisations after the first keep its plan (previous=): one plan priced
     device_values: bool = False    # 2D cuDSS refactorisations refresh device values (factorize_pencil): the device curve

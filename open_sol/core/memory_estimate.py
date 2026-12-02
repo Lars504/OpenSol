@@ -70,7 +70,8 @@ class MemoryEstimate:
     ledger), device outside the pool (gpu_external: cuDSS factors alive through the run, external_transient_items:
     factors alive only in one run phase, + external_extra: the largest factorisation's peak on top), host (CPU
     factorisations, analyses); items / host_items / run_items / external_items = ((label, bytes), ...); a label of
-    memory a solver job holds carries solver_item's tag."""
+    memory a solver job holds carries solver_item's tag. methods: the core.solve_method.SolveMethod of each physics
+    that declares its solve steps (from_items checks their item labels; the solve flow draws them)."""
     gpu_steady: int = 0
     gpu_build_peak: int = 0
     host: int = 0
@@ -83,8 +84,10 @@ class MemoryEstimate:
     external_extra: int = 0
     external_items: tuple = ()
     external_transient_items: tuple = ()
+    methods: tuple = ()
 
     def __post_init__(self):
+        object.__setattr__(self, 'methods', tuple(self.methods))
         object.__setattr__(self, 'gpu_steady', int(self.gpu_steady))
         object.__setattr__(self, 'gpu_build_peak', max(int(self.gpu_build_peak), int(self.gpu_steady)))
         for name in ('host', 'gpu_run', 'gpu_external', 'external_extra'):
@@ -97,23 +100,34 @@ class MemoryEstimate:
 
     @classmethod
     def from_items(cls, items=(), build_extra=0, host_items=(), run_items=(), transient_items=(), external_items=(),
-                   external_extra=0, external_transient_items=()):
+                   external_extra=0, external_transient_items=(), methods=()):
         """Estimate whose gpu_steady / host / gpu_external are the sums of the items (zero-byte items dropped), gpu_run
         = run_items + the largest transient phase; gpu_build_peak = gpu_steady + build_extra, the transient device bytes
         of this part's own build step; external_extra = the transient cuDSS bytes of its largest factorisation;
         external_transient_items ((phase, label, bytes)): factors alive only in that run phase (a factor alive in
-        several phases is listed once per phase)."""
+        several phases is listed once per phase). methods (core.solve_method.SolveMethod): the solve steps over these
+        items; a step naming a label no item here has raises, zero-byte items leave the steps too."""
+        groups = [list(group) for group in (items, host_items, run_items, external_items)]
+        phase_groups = [list(group) for group in (transient_items, external_transient_items)]
+        given = ({str(label) for group in groups for label, _ in group}
+                 | {str(label) for group in phase_groups for _, label, _ in group})
+        for method in methods:
+            unknown = [label for label in method.labels() if label not in given]
+            if unknown:
+                raise ValueError('solve method: its steps name memory items the estimate does not book: '
+                                 + '; '.join(unknown))
         items, host_items, run_items, external_items = (
-            tuple((label, int(size)) for label, size in group if int(size) > 0)
-            for group in (items, host_items, run_items, external_items))
+            tuple((label, int(size)) for label, size in group if int(size) > 0) for group in groups)
         transient_items, external_transient_items = (
             tuple((phase, label, int(size)) for phase, label, size in group if int(size) > 0)
-            for group in (transient_items, external_transient_items))
+            for group in phase_groups)
+        kept = ({str(label) for group in (items, host_items, run_items, external_items) for label, _ in group}
+                | {str(label) for group in (transient_items, external_transient_items) for _, label, _ in group})
         steady = sum(size for _, size in items)
         return cls(steady, steady + max(int(build_extra), 0), sum(size for _, size in host_items), items, host_items,
                    sum(size for _, size in run_items) + largest_phase(transient_items)[1], run_items, transient_items,
                    sum(size for _, size in external_items), max(int(external_extra), 0), external_items,
-                   external_transient_items)
+                   external_transient_items, tuple(method.with_items(kept) for method in methods))
 
     @property
     def build_extra(self) -> int:
@@ -144,7 +158,7 @@ class MemoryEstimate:
         return max(self.gpu_build_peak, run) + self.gpu_external + self.external_extra
 
     def labelled(self, prefix):
-        """Copy with every item label (and transient phase) prefixed by '<prefix>: '."""
+        """Copy with every item label (and transient phase) prefixed by '<prefix>: ', its methods' owner alike."""
         def prefixed(group):
             return tuple((f'{prefix}: {label}', size) for label, size in group)
 
@@ -153,7 +167,8 @@ class MemoryEstimate:
         return replace(self, items=prefixed(self.items), host_items=prefixed(self.host_items),
                        run_items=prefixed(self.run_items), external_items=prefixed(self.external_items),
                        transient_items=phased(self.transient_items),
-                       external_transient_items=phased(self.external_transient_items))
+                       external_transient_items=phased(self.external_transient_items),
+                       methods=tuple(method.labelled(prefix) for method in self.methods))
 
     def largest_items(self, count=3, host=False, run=False, external=False):
         """The `count` largest (label, bytes) items (host / run (transient items included) / external items with host
@@ -202,7 +217,7 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
     """Sum of parts built one after another: steady, host, run, external and items add; the build peak = total steady +
     the build caches alive during the whole build (build_cache_bytes) + the largest transient extra of a single part;
     transient run phases (pool and phase-bound factors) and the external factorisation extra: the largest of all parts
-    (they never overlap)."""
+    (they never overlap); the parts' solve methods are kept."""
     estimates = list(estimates)
     steady = sum(estimate.gpu_steady for estimate in estimates)
     largest_extra = max((estimate.build_extra for estimate in estimates), default=0)
@@ -217,7 +232,8 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
                           run_items, transient_items,
                           sum(size for _, size in external_items),
                           max((estimate.external_extra for estimate in estimates), default=0), external_items,
-                          tuple(item for estimate in estimates for item in estimate.external_transient_items))
+                          tuple(item for estimate in estimates for item in estimate.external_transient_items),
+                          tuple(method for estimate in estimates for method in estimate.methods))
 
 
 def grid_transfer_estimate(source_edges, target_edges, kind) -> tuple:

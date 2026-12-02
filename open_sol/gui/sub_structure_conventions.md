@@ -192,6 +192,11 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   cached estimates; measured values (`bridge.last_build_summary` / `last_study_summary`) only while
   `document.results_current(bridge.results_spec)` (the Results panel's out-of-date rule). A box's estimate and
   measured lines come from `_box_lines` alone, in the same terms (model sub file "Solve flow"), and are elided to the
-  box: the tooltip repeats them in full, so a longer line needs no wider box. A Compute's results_spec is
+  box: the tooltip repeats them in full, so a longer line needs no wider box. A physics with a solve method
+  (`SolveFlow.method_of`, model sub file "Solve methods") shows its steps in the study boxes of that physics
+  (sizes, work and the lifetime grid), a set-up box its "What is done here" list (`FlowStep.actions`); always above
+  the box's own explanation and facts ("About this box"), and as one mesh-to-results list at the top of the overview.
+  Study steps are not boxes and are not drawn: the work box names its step, and the overview lists them all. In the
+  details HTML never put a table right after a list (Qt draws it over the list's text): text or a heading between. A Compute's results_spec is
   `with_gui_run_features` of the model, which results_current also accepts: a new GUI-only run change of the spec
   joins that comparison, or every result of such a run reads as out of date.

@@ -8,13 +8,15 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
                                      EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate,
                                      host_lu_bytes, phase_before_items, solver_item, solver_items, window_cell_count)
+from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import (eigen_factorization, eigen_subspace_size, host_direct_back_end,
                                          linear_solver_cudss, resolved_back_end, resolved_stepper_precision,
                                          spec_merged_materials)
 from ...model.definition_resonance import point_trace_items
 from ...model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, resolve_values, solver_backend
-from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
-                                            arnoldi_basis_size, device_arnoldi_fits)
+from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
+                                            LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS,
+                                            arnoldi_basis_bytes, arnoldi_basis_size, device_arnoldi_fits)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, FactorFill, factor_device_bytes,
                                          index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
                                          solve_peak_bytes)
@@ -25,7 +27,8 @@ from .bor_focused_beam import CHUNK_VALUES as _DEBYE_CHUNK_VALUES, QUADRATURE_BY
 from .definition_bloch import bloch_active_axes
 from .definition_common import (FREQUENCY_DOMAIN_STUDY, _q_accum_referenced, _study_wavelengths, brillouin_reads,
                                 brillouin_scan_solves, eigen_solved)
-from .eigenfrequency import FILTER_BLOCK_COLUMNS
+from .eigenfrequency import (FILTER_BLOCK_COLUMNS, FILTER_ITEM, MAX_WIDENINGS, MIXED_ARPACK_TOLERANCE,
+                             PML_RESONANCE_FRACTION)
 from .focused_beam import wave_count
 from .materials import GYRATION_Z
 
@@ -149,25 +152,121 @@ def resonance_search_items(backend, unknowns, n_wanted, n_basis, own_cudss, filt
     """(host items, EIGEN_PHASE transient items) of eigenfrequency.solve_resonances: the device Krylov-Schur basis
     (first pass; no widening reserve) or ARPACK's host basis, the host eigenvectors (those three the 'eigen' job's), on
     the gpu the resonance filter's copies (scaled_block: the D v block of a polished search, None = own_cudss)."""
+    parts = resonance_search_parts(backend, unknowns, n_wanted, n_basis, own_cudss, filter_entries, scaled_block)
+    host_items = [parts['eigenvectors']]
+    transient_items = []
+    if parts['basis_on_device']:
+        transient_items.append((EIGEN_PHASE, *parts['basis']))
+    else:
+        host_items.append(parts['basis'])
+    if parts['filter'] is not None:
+        transient_items.append((EIGEN_PHASE, *parts['filter']))
+    return host_items, transient_items
+
+
+def resonance_search_parts(backend, unknowns, n_wanted, n_basis, own_cudss, filter_entries, scaled_block=None) -> dict:
+    """The (label, bytes) items of resonance_search_items by what they are (the solve method names them):
+    'eigenvectors' (host), 'basis' (device EIGEN_PHASE when 'basis_on_device', else host) and 'filter' (device
+    EIGEN_PHASE; None on the cpu backend)."""
     gpu = backend == 'gpu'
     vector_bytes = COMPLEX128_BYTES * int(unknowns)
-    host_items = [(solver_item('eigen', f'eigenvectors ({n_wanted} x complex128)'), n_wanted * vector_bytes)]
-    transient_items = []
-    if gpu and device_arnoldi_fits(unknowns, n_basis, host_matvec=not own_cudss):
+    parts = {'eigenvectors': (solver_item('eigen', f'eigenvectors ({n_wanted} x complex128)'), n_wanted * vector_bytes),
+             'basis_on_device': gpu and device_arnoldi_fits(unknowns, n_basis, host_matvec=not own_cudss),
+             'filter': None}
+    if parts['basis_on_device']:
         rows = int(n_basis) + 1   # the first pass only: a widening is checked against the pool room when it happens
-        transient_items.append((EIGEN_PHASE, solver_item('eigen', f'device Krylov-Schur basis ({rows} complex128 rows '
-                                                                  '+ 2 work vectors; a widened search needs about '
-                                                                  'twice as much)'),
-                                (rows + 2) * vector_bytes))
+        parts['basis'] = (solver_item('eigen', f'device Krylov-Schur basis ({rows} complex128 rows + 2 work vectors; a '
+                                               'widened search needs about twice as much)'), (rows + 2) * vector_bytes)
     else:
-        host_items.append((solver_item('eigen', f'Arnoldi basis ({n_basis} vectors)'), n_basis * vector_bytes))
+        parts['basis'] = (solver_item('eigen', f'Arnoldi basis ({n_basis} vectors)'), n_basis * vector_bytes)
     if gpu:   # sparse A, B / W copies; column blocks of at most n_wanted Ritz vectors (+ D v of an own cuDSS factor)
         columns = min(FILTER_BLOCK_COLUMNS, max(int(n_wanted), 1))
         blocks = _FILTER_BLOCKS + (1 if (own_cudss if scaled_block is None else scaled_block) else 0)
-        transient_items.append((EIGEN_PHASE, f'resonance filter: device operator copies (sparse complex128) and '
-                                             f'{blocks} column blocks', int(filter_entries) * COMPLEX128_CSR_ENTRY_BYTES
-                                + blocks * columns * vector_bytes))
-    return host_items, transient_items
+        parts['filter'] = (f'resonance filter: device operator copies (sparse complex128) and {blocks} column blocks',
+                           int(filter_entries) * COMPLEX128_CSR_ENTRY_BYTES + blocks * columns * vector_bytes)
+    return parts
+
+
+def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wavelength, n_resonances, n_wanted,
+                            n_basis, basis_setting, tolerance_setting, tolerance_floor, factorization, general,
+                            spectral_map, search, assembled, assembly_work, factor, applied, kept_vectors, shown=(),
+                            operator_term='curl_curl') -> SolveMethod:
+    """SolveMethod of an eigenfrequency.solve_resonances search with its own factor, mirroring that function's
+    branches: unknowns of the operator (unknowns_text: where the field's numbers sit on the mesh, completing 'The
+    electric field is ...'; row_entries: stored entries per matrix row), target_wavelength [m], the resonances asked
+    for, the eigenpairs wanted and the basis of the first pass, the eigen node's subspace_size / tolerance (0 = auto)
+    and the caller's tolerance_floor, the eigen factorization (general: an LU, no symmetric form), spectral_map
+    (eigenfrequency.SPECTRAL_MAPS), search = resonance_search_parts, and the labels of the memory items the estimate
+    books for the assembly (assembled; assembly_work: its run-time item labels), the factor, one operator application
+    (applied), the kept resonance vectors and showing a resonance (shown)."""
+    mixed = factorization in MIXED_FACTORIZATIONS and int(unknowns) >= MIXED_EIGEN_MIN_UNKNOWNS
+    symmetric = factorization in LDLT_FACTORIZATIONS and not general
+    polished = symmetric and (mixed or float(tolerance_floor) > 0.0)   # solve_resonances: polish (a complex A)
+    cayley = spectral_map == 'squared_cayley'
+    quotients = cayley or polished
+    tolerance = (max(float(tolerance_setting), MIXED_ARPACK_TOLERANCE if polished else float(tolerance_floor))
+                 or 2.220446049250313e-16)
+    on_device = factorization in CUDSS_FACTORIZATIONS
+    library = factor_label(factorization)
+    where = 'on the graphics card' if on_device else 'on the processor'
+    kind = 'LDL^T' if symmetric else 'LU'
+    krylov_schur = search['basis_on_device'] or device_arnoldi_fits(unknowns, n_basis)
+    basis_where = 'on the graphics card' if search['basis_on_device'] else 'on the processor'
+    wavelength = f'{float(target_wavelength) * 1e9:.6g} nm'
+    # texts: one or two short sentences on what happens to the model, with its numbers; the names are TERMS
+    searched = f'A resonance is a field the matrix only rescales. Asked for: the {n_resonances} nearest {wavelength}.'
+    if int(n_wanted) > int(n_resonances):
+        searched += (f' The solver looks for {n_wanted} candidates, because the absorbing layers add false ones that '
+                     'are sorted out afterwards.')
+    checked = ('The frequency of each candidate is recomputed accurately from its field. ' if quotients else '')
+    checked += (f'Candidates with more than {PML_RESONANCE_FRACTION:.0%} of their energy in the absorbing layers are '
+                f'dropped. If fewer than {n_resonances} are left, the search continues with twice as many candidates '
+                f'(at most {MAX_WIDENINGS} times).')
+    last = 'filter'
+    steps = (
+        MethodStep('assemble', 'Turn the equations into one matrix',
+                   f"Maxwell's equations link each of the {int(unknowns):,} unknowns to its neighbours, which gives "
+                   f'one large, mostly empty matrix (about {row_entries} entries per row), filled with the material '
+                   f'values at {wavelength}.',
+                   terms=(operator_term,), creates=tuple(assembled), work=tuple(assembly_work)),
+        MethodStep('transform', f'What is searched: resonances near {wavelength}', searched, role='eigen',
+                   terms=('eigenvector', 'shift_invert') + (('squared_cayley',) if cayley else ())),
+        MethodStep('factorise', f'Factorise the matrix once ({kind}, {library})',
+                   f'The matrix is split into triangular factors {where}, so that every later solve is quick. The '
+                   'factors are the largest object of the solve.',
+                   role='eigen',
+                   terms=('ldlt' if symmetric else 'lu',) + (('nested_dissection',) if on_device else ())
+                   + (('mixed_precision',) if mixed else ()),
+                   creates=tuple(HeldObject(label, until=last) for label in factor), work=(FACTORISATIONS_ITEM,)),
+        MethodStep('iterate', ('Iterate towards the resonances (Krylov-Schur)' if krylov_schur
+                               else 'Iterate towards the resonances (Arnoldi, ARPACK)'),
+                   'Start from a random field and solve with the factors, again and again '
+                   f"({'two solves' if cayley else 'one solve'} per round): each round brings the resonances out more "
+                   f'clearly. Up to {n_basis} fields are kept {basis_where} as the basis. It stops when the '
+                   f'{n_wanted} candidates are accurate to {tolerance:.3g}.',
+                   role='eigen', terms=('krylov_schur' if krylov_schur else 'arnoldi',),
+                   creates=tuple(HeldObject(label, until=last) for label in (*applied, search['basis'][0])),
+                   work=(APPLICATIONS_ITEM,)),
+        MethodStep('filter', 'Check the candidates', checked, role='eigen',
+                   terms=(('rayleigh_quotient',) if quotients else ()) + ('pml',),
+                   creates=((() if search['filter'] is None else
+                             (HeldObject(search['filter'][0], until=last, since='iterate'),))
+                            + (HeldObject(search['eigenvectors'][0], until='fields'),)),
+                   work=(FILTER_ITEM,)),
+        MethodStep('fields', 'Write the fields back to the mesh',
+                   'The chosen resonance becomes the electric and magnetic field on the mesh: the result you plot. '
+                   'Choosing another resonance repeats only this step.',
+                   creates=(HeldObject(kept_vectors),) + tuple(HeldObject(label, until='fields') for label in shown)),
+    )
+    resolved = []
+    if not int(basis_setting):
+        resolved.append(('eigen', 'subspace_size', f'{n_basis} vectors for the {n_wanted} eigenpairs asked for'))
+    if not float(tolerance_setting):
+        resolved.append(('eigen', 'tolerance', f'{tolerance:.3g}'
+                         + (', then a Rayleigh quotient per eigenvalue' if polished else '')))
+    set_up = (f'The electric field is {unknowns_text}: {int(unknowns):,} unknowns. No matrix is built yet: that is '
+              'the first step of the study.')
+    return SolveMethod(steps, resolved=tuple(resolved), set_up=set_up)
 
 
 def _resonance_search(context, n_resonances, unknowns, own_cudss, filter_entries, basis_per_wanted=0,

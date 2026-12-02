@@ -511,8 +511,9 @@ templates, describe. Current state, no changelog.
   recipes' `work.counter(...)` paths and the builder's `ledger.track` owner names are its interface. A new label
   prefix needs a rule in `_Builder._memory_step` / `_time_step`, a new or renamed owner one in `_ledger_step`, a new
   study type its steps in `_study_steps` with the solver job classes each runs (else a generic step with a note).
-  Costs sit where they happen: a physics and each of its jobs have a set-up box in the build (ledger stages, 'kept'
-  items; a physics' processor memory too, which no item dates) and a work box below the study step where they work
+  Costs sit where they happen: a physics has one set-up box in the build (key 'physics:<name>', kind 'setup': the
+  ledger stages of its solvers, itself, its features and its finalize; its and its jobs' 'kept' items; its processor
+  memory, which no item dates), the physics and each of its jobs a work box in the rows of the study step they work in
   (study memory, run time, timers; keys 'work:<physics>', 'solver:<physics>:<role>'), so nothing of the study is
   booked at a build box. A box's memory figures are one basis, estimated and measured alike (`FlowStep.pool_bytes` /
   `factor_bytes` against `measured_pool_bytes` / `reported_factor_bytes`: the arrays at the step's peak = kept +
@@ -532,8 +533,8 @@ templates, describe. Current state, no changelog.
   job holds with `core.memory_estimate.solver_item(role, ...)`; place_memory books it at the job's box. A run phase is
   measured whole, so it is never split over boxes: a phase in which exactly one job has items sits whole at that job's
   work box (the physics' own arrays of the phase labelled with the physics), any other phase at the physics' work box
-  (job items labelled with their job), and the measured phase record follows it. A job's 'kept' items are allocated in its physics' build stages: the ledger measures them
-  only together with the physics (`SolveFlow.kept_together`, one combined row). Solver time: placed by `TimeItem.role`
+  (job items labelled with their job), and the measured phase record follows it. A job's 'kept' items are allocated in its physics' build stages, so they
+  sit in the physics' set-up box (label with the job's tag), where the ledger measures them with the physics. Solver time: placed by `TimeItem.role`
   (set by `TimeContext.solver_work` on every item of the role's recipe), else by a role seconds counter, never by a
   count counter (heat's assembly is counted by the role's factorisations but is the physics' work). A job's item with
   no job box stays at the physics' work box with the "solver '<role>': " tag, as memory items do. Untagged memory
@@ -543,6 +544,29 @@ templates, describe. Current state, no changelog.
   'reported', never 'measured'; so are the whole-run factor rows, from each physics' solver counters
   (`solve_flow._CUDSS_PERMANENT_COUNTERS`: a new cuDSS runtime's permanent-bytes counter joins that tuple), shown
   only on a step booking no phase-bound factors (those report the same counters).
+- Solve flow boxes: a box is a place where something is done or held, so the couplings box exists only for a model
+  with coupling nodes (`_Builder.build_tail`: what the study follows); without it the run set-up's ledger stages
+  (runner prepare, build temporaries freed, untracked) go to the model step, as the rest of the build. A study step
+  has no box either: it is a `FlowStage` (title, explanation, the study's facts on the first) naming the physics
+  work / solver job boxes at work in it, and the work box carries its name (subtitle, first sentence of its
+  explanation); a step with no such box (Flush, Resonance snapshots) shows in the overview only. A set-up box says
+  what is done in it (`FlowStep.actions`, `_Builder.place_set_up_actions`: solvers chosen, physics placed on its
+  mesh, features applied), never the solve steps of the study: what the build already fixes or computes for a
+  solve is the estimator's `SolveMethod.set_up` sentence (em_fdfd_3d: finalize builds no matrix), and a physics
+  without one gets the generic "may already assemble here" line. The measured study time no solver timer covers (time_check group 'study') is no step's: with one
+  physics it shows at that physics' work box (`FlowStep.study_rest`), else in the overview (`SolveFlow.study_rest`).
+- Solve methods (`core.solve_method`; drawn by the solve flow as the steps table and the "in memory at the same
+  time" grid of a physics' study boxes): a memory estimator returns the steps of its solve with its estimate
+  (`MemoryEstimate.from_items(methods=)`), built from the same resolved values as its items, so the texts and
+  lifetimes mirror the solver's branches like the bytes do. A step names the memory items it creates by their exact
+  estimator labels (take them from the item tuples, never retype a label; `from_items` raises on a label it does
+  not book) and its run-time items by the recipe's label constant (`arpack_shift_invert.APPLICATIONS_ITEM`, ...: a
+  missing one is a flow note). Every item of the physics belongs to a step: what no step names shows under "in no
+  step of the list". Step texts are for a user who knows the mesh, the materials and the physics but not the
+  numerics: a title in their words, one or two short sentences on what happens to the model with its numbers
+  (unknowns, matrix, candidates), no theory. Method names (Krylov-Schur, LDL^T, ...) go in the title's brackets and
+  are explained once, in a sentence or two, in `solve_method.TERMS` (the step lists the keys). Declared so far: the `solve_resonances` search of em_fdfd_3d
+  (`em.memory_estimates.resonance_search_method`); a physics without one keeps the plain item tables.
 - Measured run phases: `study.measured_phase(session, physics, phase)` wraps a hook call (each phase_start returns
   the pool's cached blocks: keep it off per-step / per-solve loops) and records it under the phase name its estimator
   books, a `core.memory_estimate.*_PHASE` constant both sides import (eigen solve: the solve hooks of

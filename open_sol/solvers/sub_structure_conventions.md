@@ -294,6 +294,14 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
   factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever the mesh gives one). Refit the
   factor rule from cudss_permanent_bytes / eigen_permanent_bytes and *_lu_entries, never from *_factor_device_bytes
   (those include the pool copies the estimators book as items: counted twice).
+- Run-time application count: a caller whose search is a Krylov-Schur run (`solve_resonances`: device or host twin)
+  passes `SolverWork.restarts`; the recipe counts with `krylov_schur_applications`, the function of the code's own
+  `krylov_schur_keep`, so only the restarts are a guess (a PML widening is never in the central count: known only
+  from the run). `applications_per_basis` is for host ARPACK / Lanczos; passing both raises. Converted so far: the
+  polished search of em_fdfd_3d; the other `solve_resonances` callers still price per basis.
+- A recipe caller that sizes its work at an equivalent `unknowns` (em_fdfd_3d on tetrahedra: Yee-equivalent) also
+  passes `SolverWork.operator_rows`: the `*_mixed` size rule (MIXED_EIGEN_MIN_UNKNOWNS) reads the factored rows in the
+  runtime, so the estimate must too.
 
 ## block_eigen (`BlockEigenSolver`; role 'eigen', opt-in)
 Layout, iteration, mixed phases, stall rules, the dense path and the callback contract: block_eigen.py header,

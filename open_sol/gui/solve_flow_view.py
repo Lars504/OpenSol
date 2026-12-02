@@ -8,6 +8,7 @@ import traceback
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.gpu_memory import format_bytes
+from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
 from ..model.solve_flow import MEMORY_GROUPS, TIME_SOURCES, op_text, solve_flow
 from .forms import hint_label, rich_tooltip
@@ -30,9 +31,8 @@ _MEASURED_LINE = 16.0     # extra box height for the measured line once a run of
 _WHEEL_ZOOM_BASE = 1.0015 # zoom factor per wheel angle unit (120 units = one notch: about 20 %)
 _CHART_MAX_SHARE = 0.5    # opening chart pane: the chart's width at 100 %, at most this share of the window
 # box fills per step kind (light: the box text is always dark, whatever the application theme)
-_KIND_COLORS = {'model': '#dbe7f6', 'mesh': '#d5eee8', 'materials': '#e4efd0', 'solver_setup': '#fdeedd',
-                'solver': '#fbe1c4',
-                'physics': '#e2f2df', 'physics_work': '#c6e6c0', 'couplings': '#e5dcf3', 'study': '#e1d8f4',
+_KIND_COLORS = {'model': '#dbe7f6', 'mesh': '#d5eee8', 'materials': '#e4efd0', 'setup': '#e2f2df',
+                'physics_work': '#c6e6c0', 'solver': '#fbe1c4', 'couplings': '#e5dcf3',
                 'output': '#e6e6e6', 'unplaced': '#f6cccc'}
 _BORDER_COLOR = '#5a6470'
 _SELECTED_COLOR = '#1d5fbf'
@@ -44,17 +44,20 @@ _BAR_TRACK_COLOR = QtGui.QColor(0, 0, 0, 22)
 _TAG_COLOR = '#6b7480'
 _MEASURED_COLOR = '#22663a'
 # row kind shown in the corner of each box
-_KIND_TAGS = {'model': 'MODEL', 'mesh': 'MESH', 'materials': 'MATERIALS', 'solver_setup': 'SOLVER SET-UP',
-              'solver': 'SOLVER JOB',
-              'physics': 'PHYSICS SET-UP', 'physics_work': 'PHYSICS WORK', 'couplings': 'COUPLINGS', 'study': 'STUDY',
+_KIND_TAGS = {'model': 'MODEL', 'mesh': 'MESH', 'materials': 'MATERIALS', 'setup': 'SET-UP',
+              'physics_work': 'PHYSICS WORK', 'solver': 'SOLVER JOB', 'couplings': 'COUPLINGS',
               'output': 'RESULTS', 'unplaced': 'UNPLACED'}
+_OTHER_BOX_COLOR = '#7a828c'   # solve steps another box does (details panel)
+# lifetime grid fills: graphics card arrays, direct-solver factors, processor (main) memory
+_GRID_COLORS = ('#8fbbe6', '#f0b46e', '#c3c9d1')
 _LINK_COLOR = '#8a4fbf'
 _LOOP_COLOR = '#7a5c2e'
-_INTRO = ('Every step of a run of this model, top to bottom: the build (mesh, materials, solver and physics set-up, '
-          'couplings), the study, and the results. A physics and each of its solvers have two boxes: the set-up in '
-          'the build, with what it keeps in memory from then on, and the work in the study, right below the study '
-          'step it works in, with what it allocates and computes there. Each box shows the graphics card memory it '
-          'holds at its peak (arrays, plus the stored factors of a direct solver) and its run time, on a model run '
+_INTRO = ('Every step of a run of this model, top to bottom: the build (mesh, materials, the set-up of each physics, '
+          'couplings), the study, and the results. A physics has a set-up box in the build (it and its solvers are '
+          'created, with what they keep in memory from then on) and a work box in the study, which names the study '
+          'step; each of its solvers has a box below that, with what it allocates and computes. Each box shows the '
+          'graphics card memory it holds at its peak (arrays, plus the stored factors of a direct solver) and its '
+          'run time, on a model run '
           'on the processor its main memory (blue bar: share of the memory, orange bar: share of the run time); '
           'click a box for the items and what they are computed from. Totals lists the largest arrays of the run, '
           'when they are held and the work at their box. Brackets on the right are repetitions (sweeps, sectors, '
@@ -590,6 +593,7 @@ table.items { margin-top: 2px; }
 table.items th { background-color: #e9edf2; color: #1b1f24; padding: 4px 8px; text-align: left; }
 table.items td { padding: 4px 8px; border-bottom: 1px solid #d8dde3; vertical-align: top; }
 td.number { text-align: right; white-space: nowrap; }
+td.grid { text-align: right; white-space: nowrap; font-size: small; border-left: 1px solid #d8dde3; }
 td.list { text-align: right; }
 span.small { color: gray; font-size: small; }
 code { font-family: monospace; font-size: small; }
@@ -604,9 +608,49 @@ def _units(count, unit) -> str:
     return f'{count:.4g} {plural}'
 
 
+def _story_html(flow) -> str:
+    """The run from the user's side, one line per stage in run order: the meshes, the materials, the set-up of each
+    physics, per study step the solve steps of the physics at work in it (their FlowMethod; without one: what the
+    study step does) and the results."""
+    several = sum(1 for step in flow.steps if step.kind == 'setup') > 1
+
+    def box_line(step):
+        return f'<b>{html.escape(step.title)}</b>: {html.escape(step.subtitle)}'
+
+    lines = [box_line(step) for step in flow.steps if step.kind in ('mesh', 'materials', 'setup')]
+    for stage in flow.stages:   # the study's steps: the solve steps of the physics at work, else what the step does
+        name = stage.title + (f' ({stage.subtitle})' if stage.subtitle else '')
+        works = [flow.step(key) for key in stage.boxes if flow.step(key).kind == 'physics_work']
+        listed = False
+        for work in works:
+            method = flow.method_of(work)
+            if method is None:
+                continue
+            listed = True
+            prefix = f'{html.escape(work.title)}: ' if several else ''
+            lines += [f'<b>{prefix}{html.escape(item.step.title)}</b><br>{html.escape(item.step.text)}'
+                      for item in method.steps]
+        unlisted = [work.title for work in works if flow.method_of(work) is None]
+        if unlisted and listed:
+            lines.append(f"<b>{html.escape(name)}</b>: also {html.escape(', '.join(unlisted))} (solve steps not "
+                         'listed yet)')
+        elif not listed:
+            lines.append(f'<b>{html.escape(name)}</b><br>{html.escape(stage.explanation)}')
+    lines += [box_line(step) for step in flow.steps if step.kind == 'output']
+    if not lines:
+        return ''
+    return '<h3>How this model is solved</h3><ol>' + ''.join(f'<li>{line}</li>' for line in lines) + '</ol>'
+
+
 def _overview_html(flow, measured_note='') -> str:
-    parts = ['<h3>Solve flow totals</h3>', _totals_table(flow) if flow.totals else '<p>No estimates.</p>',
-             _largest_html(flow)]
+    parts = [_story_html(flow), '<h3>Solve flow totals</h3>',
+             _totals_table(flow) if flow.totals else '<p>No estimates.</p>', _largest_html(flow)]
+    if flow.study_rest is not None and not any(step.study_rest is not None for step in flow.steps):
+        # several physics: the untimed study time is no single box's
+        parts.append('<h4>Measured study time outside the solver timers</h4>'
+                     '<table class="items" width="100%" cellspacing="0">'
+                     '<tr><th>Timer</th><th>Memory change</th><th>Time taken</th></tr>'
+                     + _study_rest_row(flow, flow.study_rest) + '</table>')
     if measured_note:
         parts.append(f'<p style="color:{_MEASURED_COLOR}">{html.escape(measured_note)}</p>')
     if flow.notes:
@@ -660,8 +704,8 @@ def _largest_html(flow, count=8, work_items=2) -> str:
         work_text = '<br>'.join(f'{html.escape(time_entry.label)} '
                                 f'<span class="small">{format_seconds(time_entry.seconds)}</span>'
                                 for time_entry in work) or '—'
-        where = (step.title + (f' · {step.subtitle}' if step.kind in ('solver', 'solver_setup') and step.subtitle
-                               else '') + f' ({_KIND_TAGS.get(step.kind, step.kind).lower()})')
+        where = (step.title + (f' · {step.subtitle}' if step.kind == 'solver' and step.subtitle else '')
+                 + f' ({_KIND_TAGS.get(step.kind, step.kind).lower()})')
         rows.append(f'<tr><td>{html.escape(entry.label)}<br><span class="small">'
                     f'{html.escape(MEMORY_GROUPS.get(entry.group, entry.group).format(phase=entry.phase))}</span></td>'
                     f'<td>{html.escape(where)}</td><td class="number">{format_bytes(entry.bytes)}</td>'
@@ -676,8 +720,22 @@ def _step_html(flow, step) -> str:
     parts = [f'<h3>{html.escape(step.title)}</h3>']
     if step.subtitle:
         parts.append(f'<p class="sub">{html.escape(step.subtitle)}</p>')
+    method = flow.method_of(step)
+    # first what the user looks for: what is done (a set-up box), how the physics is solved (its study boxes); the
+    # box's bookkeeping below
+    if step.actions:
+        parts.append('<h4>What is done here</h4><ol>'
+                     + ''.join(f'<li><b>{html.escape(title)}</b><br>{html.escape(text)}</li>'
+                               for title, text in step.actions) + '</ol>')
+    if method is not None:
+        parts.append(_method_steps_html(flow, step, method))
+        parts.append(_method_grid_html(flow, method))
+    told = bool(step.actions) or method is not None
+    if told:
+        parts.append('<h4>About this box</h4>')
     if step.explanation:
-        parts.append(f'<p>{html.escape(step.explanation)}</p>')
+        parts.append(f'<p class="note">{html.escape(step.explanation)}</p>' if told
+                     else f'<p>{html.escape(step.explanation)}</p>')
     if step.facts:
         parts.append(_table(step.facts))
     parts.append(_memory_html(flow, step))
@@ -694,11 +752,139 @@ def _measured_cell(text, number=True) -> str:
     return f'<td{align} style="color:{_MEASURED_COLOR}">{text}</td>'
 
 
+def _held_where(flow, entry) -> str:
+    """Where a memory entry lives, in a few words."""
+    if flow.backend == 'cpu':
+        return 'main memory'
+    return {'host': 'processor', 'external': 'graphics card, factor',
+            'external_transient': 'graphics card, factor'}.get(entry.group, 'graphics card')
+
+
+def _method_steps_html(flow, step, method) -> str:
+    """The solve steps of the box's physics in run order (model.solve_flow.FlowMethod): the method's name, what
+    happens, the names it uses (each explained at its first step), the memory the step creates and its work; the
+    steps other boxes do are grey."""
+    last = len(method.steps) - 1
+    rows, explained = [], set()
+    for index, flow_step in enumerate(method.steps):
+        color = '' if flow_step.box == step.key else f' style="color:{_OTHER_BOX_COLOR}"'
+        doer = flow.step(flow_step.box)
+        who = ('this box' if flow_step.box == step.key else
+               f'{doer.title} ({_KIND_TAGS.get(doer.kind, doer.kind).lower()})')
+        text = (f'<b>{html.escape(flow_step.step.title)}</b> <span class="small">{html.escape(who)}</span><br>'
+                + html.escape(flow_step.step.text))
+        for name in flow_step.step.terms:
+            if name not in explained:
+                explained.add(name)
+                term = TERMS[name]
+                text += f'<br><span class="small"><b>{html.escape(term.name)}</b>: {html.escape(term.text)}</span>'
+        created = []
+        for held in flow_step.creates:
+            until = 'the end' if held.last >= last else f'step {held.last + 1}'
+            early = f', allocated before step {held.first + 1}' if held.first < index else ''
+            created.append(f'{html.escape(held.entry.label)} <b>{format_bytes(held.entry.bytes)}</b><br>'
+                           f'<span class="small">{html.escape(_held_where(flow, held.entry))}, held to '
+                           f'{until}{early}</span>')
+        work = []
+        for _box, entry in flow_step.time:
+            count = entry.count if entry.repeats else entry.item.counts()[1]
+            per_unit = (entry.seconds / entry.count if entry.repeats and entry.count > 0
+                        else entry.item.seconds_per_unit or 0.0)
+            line = (f'{html.escape(entry.label)} <b>{format_seconds(entry.seconds)}</b><br><span class="small">'
+                    f'{html.escape(_units(count, entry.item.unit))} x {format_seconds(per_unit)}</span>')
+            if flow.measured:
+                line += (f'<br><span style="color:{_MEASURED_COLOR}">measured: '
+                         f'{_measured_time_text(entry, flow.repeat_noun).replace("<br>", ", ")}</span>')
+            work.append(line)
+        rows.append(f'<tr><td{color}>{index + 1}</td><td{color}>{text}</td>'
+                    f'<td{color}>{"<br>".join(created) or "—"}</td><td{color}>{"<br>".join(work) or "—"}</td></tr>')
+    physics = html.escape(method.physics)
+    note = 'Black: the steps of this box. Grey: steps of the other boxes of this physics.'
+    header = '<tr><th></th><th width="50%">Step</th><th>Creates in memory</th><th>Work</th></tr>'
+    return (f"<h4>How '{physics}' is solved on its mesh</h4><p class=\"note\">{note}</p>"
+            '<table class="items" width="100%" cellspacing="0">' + header + ''.join(rows) + '</table>')
+
+
+def _method_grid_html(flow, method) -> str:
+    """What is in memory at the same time: one row per object of the method (largest first), one column per step,
+    filled while the object is held; below, the sums per step with the peak step bold, how they compare with what the
+    estimate books per run phase, the run's measured figures and what no step names."""
+    count = len(method.steps)
+    if not method.objects or not count:
+        return ''
+    cpu = flow.backend == 'cpu'
+    peak = method.peak_step()
+
+    def number_cell(index, text):
+        return f'<td class="grid">{f"<b>{text}</b>" if index == peak else text}</td>'
+
+    rows = []
+    for held in sorted(method.objects, key=lambda held: -held.entry.bytes):
+        column = 2 if held.entry.group == 'host' else 1 if held.entry.group.startswith('external') else 0
+        fill = _GRID_COLORS[2 if cpu else column]
+        cells = ''.join(f'<td class="grid" bgcolor="{fill}"></td>' if held.first <= index <= held.last
+                        else '<td class="grid"></td>' for index in range(count))
+        since = ', held from the build' if held.first < 0 else ''
+        rows.append(f'<tr><td>{html.escape(held.entry.label)}<br><span class="small">'
+                    f'{html.escape(_held_where(flow, held.entry))}{since}</span></td>'
+                    f'<td class="number">{format_bytes(held.entry.bytes)}</td>{cells}</tr>')
+    sizes = [method.held_bytes(index) for index in range(count)]
+    if cpu:
+        sums = [('Main memory', [sum(size) for size in sizes])]
+    else:
+        sums = [('Graphics card arrays', [size[0] for size in sizes])]
+        if any(size[1] for size in sizes):
+            sums += [('Direct-solver factors', [size[1] for size in sizes]),
+                     ('Graphics card together', [size[0] + size[1] for size in sizes])]
+        sums.append(('Processor memory', [size[2] for size in sizes]))
+    for label, values in sums:
+        rows.append(f'<tr><td colspan="2"><b>{html.escape(label)}</b></td>'
+                    + ''.join(number_cell(index, format_bytes(value) if value else '')
+                              for index, value in enumerate(values)) + '</tr>')
+    header = ('<tr><th>Object</th><th>Size</th>'
+              + ''.join(f'<th>{index + 1}</th>' for index in range(count)) + '</tr>')
+    peak_title = method.steps[peak].step.title
+    notes = ['A filled cell: the object is in memory during that step (the step numbers of the table above). The '
+             f'most is held in step {peak + 1}, {html.escape(peak_title)} (bold). The sizes are estimates; objects '
+             'are not measured one by one.']
+    for phase, booked, at_once in method.phase_checks():
+        if at_once < booked:
+            notes.append(f"The estimate books {format_bytes(booked)} of graphics card arrays for the phase "
+                         f"'{html.escape(phase)}' (the sum of its items); by these steps at most "
+                         f'{format_bytes(at_once)} are held at once.')
+    measured = []
+    if flow.measured:
+        booked = {phase: size for phase, size, _at_once in method.phase_checks()}
+        for box in method.boxes:
+            box_step = flow.step(box)
+            for phase, record in box_step.measured_phases:
+                if phase in booked:
+                    measured.append(f"Measured in the run, phase '{html.escape(phase)}': it added at most "
+                                    f"{format_bytes(record['measured_bytes'])} of graphics card arrays at once "
+                                    f'(estimated {format_bytes(booked[phase])}).')
+            if box_step.kind == 'solver' and box_step.reported_factor_bytes is not None:
+                measured.append(f"Reported by the direct solver for the factors of '{html.escape(box_step.title)}': "
+                                f'{format_bytes(box_step.reported_factor_bytes)} '
+                                f'(estimated {format_bytes(box_step.factor_bytes)}).')
+    loose = ''
+    if method.unclaimed:
+        loose += ('<p class="note">Also booked for this physics, in no step of the list (not in the grid):</p><ul>'
+                  + ''.join(f'<li>{html.escape(entry.label)}: {format_bytes(entry.bytes)}, '
+                            f'{html.escape(_held_where(flow, entry))}</li>' for _box, entry in method.unclaimed)
+                  + '</ul>')
+    if method.unclaimed_time:
+        loose += ('<p class="note">Run-time items of this physics in no step of the list:</p><ul>'
+                  + ''.join(f'<li>{html.escape(entry.label)}: {format_seconds(entry.seconds)}</li>'
+                            for _box, entry in method.unclaimed_time) + '</ul>')
+    return ('<h4>In memory at the same time</h4><table class="items" width="100%" cellspacing="0">' + header
+            + ''.join(rows) + '</table>' + ''.join(f'<p class="note">{note}</p>' for note in notes)
+            + ''.join(f'<p style="color:{_MEASURED_COLOR}">{note}</p>' for note in measured) + loose)
+
+
 def _memory_html(flow, step) -> str:
     """Items table grouped in blocks by kind (and phase), each with its sum; after a run Measured / Reported cells on
-    the rows a counter matches: the held-from-the-build sum (this step's build stages; a physics and its solver jobs
-    together: SolveFlow.kept_together), the sums of the phases the study measured (FlowStep.measured_phases) and the
-    whole-model rows."""
+    the rows a counter matches: the held-from-the-build sum (this step's build stages), the sums of the phases the
+    study measured (FlowStep.measured_phases) and the whole-model rows."""
     if not step.memory:
         return ''
     columns = 4 if flow.measured else 2
@@ -735,17 +921,6 @@ def _memory_html(flow, step) -> str:
             if factors and not single:
                 reported = sum(factors)
                 small = f'reported: the memory cuDSS says its {len(factors)} factors keep'
-            together = flow.kept_together(step) if group == 'kept' else None
-            if together is not None:   # a physics and its jobs: their kept items are allocated in the same stages
-                physics, jobs = together
-                sizes = [other.measured_bytes for other in (physics, *jobs) if other.measured_bytes is not None]
-                row('Sum', sum(entry.bytes for entry in block), bold=True)
-                row(f"Held from the build by physics '{physics.title}' and its solver set-ups",
-                    physics.kept_bytes + sum(job.kept_bytes for job in jobs),
-                    measured=sum(sizes) if sizes else None, bold=True,
-                    small=('measured: the memory change of their build stages; the jobs\' arrays are allocated while '
-                           'the physics is built, so only the sum is measured'))
-                continue
             if group == 'kept':   # the build ledger: this step's pool change, comparable with this sum only
                 measured = step.measured_bytes
                 small = "measured: the memory change of this step's build stages" if measured is not None else ''
@@ -789,20 +964,34 @@ def _memory_html(flow, step) -> str:
             + note)
 
 
+def _study_rest_row(flow, rest) -> str:
+    """Row (name, memory change, time taken) of the measured study time no solver timer covers
+    (model.solve_flow _Builder.place_study_rest)."""
+    seconds, estimated, repeats = rest
+    why = ('the study time no solver timer covers: what the run-time items without a timer of their own are '
+           "measured against (the physics' work in the study, the results)")
+    if estimated:
+        why += f'; estimated for the counts of this run: {format_seconds(estimated)}'
+    if flow.repeat_noun and repeats:
+        why += (f'; every {flow.repeat_noun}: '
+                + ' / '.join(format_seconds(part) for _label, part in repeats))
+    return (f'<tr><td>Rest of the study<br><span class="small">{html.escape(why)}</span></td>'
+            + _measured_cell('—') + _measured_cell(format_seconds(seconds)) + '</tr>')
+
+
 def _stages_html(flow, step) -> str:
     """Build stages of the memory ledger booked at the step (after a build of this model)."""
-    if not flow.measured or not (step.measured_stages or step.measured_study_seconds is not None):
+    if not flow.measured or not (step.measured_stages or step.measured_study_seconds is not None
+                                 or step.study_rest is not None):
         return ''
     rows = ''.join(f'<tr><td>{html.escape(stage.owner)}</td>'
                    + _measured_cell(format_bytes(stage.bytes) if stage.bytes is not None else '—')
                    + _measured_cell(format_seconds(stage.seconds) if stage.seconds is not None else '—') + '</tr>'
                    for stage in step.measured_stages)
     if step.measured_study_seconds is not None:
-        what = {'study': 'Rest of the study', 'solver': "This job's solver timer",
+        what = {'solver': "This job's solver timer",
                 'physics_work': "This physics' own timers"}.get(step.kind, 'Timers of this step')
-        why = ('the study time no solver timer covers: what the run-time items without a timer of their own are '
-               'measured against (the physics\' work in the study, the results)' if step.kind == 'study'
-               else 'what the run-time items below are measured against')
+        why = 'what the run-time items below are measured against'
         if step.timed_estimate_seconds:
             why += f'; estimated for the counts of this run: {format_seconds(step.timed_estimate_seconds)}'
         if flow.repeat_noun and step.measured_study_repeats:
@@ -810,6 +999,8 @@ def _stages_html(flow, step) -> str:
                     + ' / '.join(format_seconds(seconds) for _label, seconds in step.measured_study_repeats))
         rows += (f'<tr><td>{html.escape(what)}<br><span class="small">{html.escape(why)}</span></td>'
                  + _measured_cell('—') + _measured_cell(format_seconds(step.measured_study_seconds)) + '</tr>')
+    if step.study_rest is not None:
+        rows += _study_rest_row(flow, step.study_rest)
     note = (f'<p class="note">Times: the whole run, every {html.escape(flow.repeat_noun)} built and run '
             f'({html.escape(", ".join(flow.repeat_labels))}). Memory change: one build (the last).</p>'
             if flow.repeat_noun else '')
