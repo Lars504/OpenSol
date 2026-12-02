@@ -12,28 +12,32 @@ from ...core.constants import (FACES, FACES_3D, FACE_LABELS, FREE_MESH_KINDS, TE
                                TRIANGLE_MESH)
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     MemoryEstimate, host_lu_bytes)
+                                     MemoryEstimate, host_lu_bytes, solver_item)
 from ...core.mirror import feature_mirror_faces, mirror_faces
+from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
 from ...fem.pml import DEFAULT_PML_REFLECTION
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS,
                                          DISCRETIZATION_PARAM, KEPT_SOLUTION_BYTES_PER_DOF, axisymmetric_issues,
                                          cudss_external, dof_map_bytes, element_order, element_term_ops,
-                                         face_conflicts, frequency_sweep_counts, geometry_param,
+                                         face_conflicts, frequency_response_values, frequency_sweep_counts,
+                                         geometry_param,
                                          harmonic_frequency_items, host_direct_back_end, is_axisymmetric,
                                          mirror_face_issues, mirror_feature_issues, numpy_calls,
                                          own_mirror_face_conflicts, plain_number, reduced_sweep_memory_items,
                                          reduced_sweep_time_items,
                                          reports_model_checks, resolved_back_end, scalar_harmonic_build_items,
                                          scalar_harmonic_build_items_3d, selected_material_data,
-                                         shell_element_fraction, study_frequency_band, validate_points_inside)
+                                         shell_element_fraction, study_frequencies, study_frequency_band,
+                                         validate_points_inside)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import expand_entities, point_z
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.direct_estimates import device_pencil_bytes
+from ...solvers.solve_steps import frequency_sweep_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
 from .definition import ELASTIC_WAVES
@@ -750,47 +754,134 @@ def _memory_estimate(settings_values, mesh, context):
     cudss = back_end in CUDSS_BACK_ENDS
     # the HarmonicSystem's factor, refreshed per frequency on one plan and kept for the session (no CSR copies in the
     # pool beside the DevicePencil: pressure_acoustics_rigid_disk measured within 4 %)
-    factors = ((('cuDSS factor of K + j omega C - omega^2 M', dofs, entries, COMPLEX128_BYTES, 3 if three_d else 2,
-                 back_end == 'cudss_mixed'),) if cudss else ())
+    factors = (((solver_item('linear', 'cuDSS factor of K + j omega C - omega^2 M'), dofs, entries, COMPLEX128_BYTES,
+                 3 if three_d else 2, back_end == 'cudss_mixed'),) if cudss else ())
     local = _LOCAL_DOFS[(3 if three_d else 2, order)]
     factor = 0 if cudss else int(fill * host_lu_bytes(dofs, dimensions=3 if three_d else 2))
     # a MUMPS / PARDISO back end: the complex symmetric LDL^T at the SuperLU heuristic x superlu_bytes_scale + its own
     # copies (uncalibrated; refactorised per frequency on its analysis, fem.harmonic previous=)
     host_direct = host_direct_back_end(context.solvers)
-    factor_items = [('complex SuperLU factor (FEM heuristic, uncalibrated)', factor)]
+    factor_items = [(solver_item('linear', 'complex SuperLU factor (FEM heuristic, uncalibrated)'), factor)]
+    pencil_items = []   # the job's copies of the K, C, M values the factorisations combine per frequency
     if host_direct is not None:
         label = factor_label(host_direct)
-        factor_items = [(f'complex {label} LDL^T factor (SuperLU FEM heuristic scaled, uncalibrated)',
+        factor_items = [(solver_item('linear', f'complex {label} LDL^T factor (SuperLU FEM heuristic scaled, '
+                                               'uncalibrated)'),
                          int(factor * superlu_bytes_scale(host_direct, symmetric=True, complex_values=True))),
-                        (f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
+                        (solver_item('linear', f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES '
+                                               'vectors)'),
                          solver_host_bytes(dofs, entries, complex_values=True, symmetric=True,
-                                           mixed=host_direct_precision(host_direct) == 'mixed')),
-                        # fem.harmonic's sparse_direct.HostPencil: the reduced K, C, M values (as the device item)
-                        (f'{label} host pencil terms (K, C, M values on the free pattern)',
+                                           mixed=host_direct_precision(host_direct) == 'mixed'))]
+        # fem.harmonic's sparse_direct.HostPencil: the reduced K, C, M values (as the device item)
+        pencil_items = [(solver_item('linear', f'{label} host pencil terms (K, C, M values on the free pattern)'),
                          3 * COMPLEX128_BYTES * entries)]
     # fem.harmonic on a cuDSS back end keeps the reduced K, C, M values on the device (sparse_direct.DevicePencil)
     # and keeps a direct solve's solution there (R6): complex128 full-numbering values, int64 free / fixed / system ids
-    run_items = []
+    shown_items = []
     if cudss:
-        physics_spec = getattr(context, 'physics_spec', None)
-        background = physics_spec is not None and any(
-            feature.enabled and feature.type == 'background_pressure_field' for feature in physics_spec.features)
-        run_items = [('device pencil terms, index maps and per-frequency transients',
-                      device_pencil_bytes(entries, (COMPLEX128_BYTES,) * 3, symmetric=True)),
-                     ('kept device solution (complex128 + int64 ids per full dof)', KEPT_SOLUTION_BYTES_PER_DOF * dofs),
-                     # the device publish (R6): int64 element dofs, active dof / element masks, the centroid basis
-                     ('device publish maps (element dofs, active masks, centroid basis)',
-                      _INT64_BYTES * local * elements + dofs + elements + FLOAT64_BYTES * local)]
-        if background:   # p_b at the dof points, uploaded per shown frequency
-            run_items.append(('device background nodal values (complex128)', COMPLEX128_BYTES * dofs))
+        pencil_items = [(solver_item('linear', 'device pencil terms, index maps and per-frequency transients'),
+                         device_pencil_bytes(entries, (COMPLEX128_BYTES,) * 3, symmetric=True))]
+        shown_items = [('kept device solution (complex128 + int64 ids per full dof)',
+                        KEPT_SOLUTION_BYTES_PER_DOF * dofs),
+                       # the device publish (R6): int64 element dofs, active dof / element masks, the centroid basis
+                       ('device publish maps (element dofs, active masks, centroid basis)',
+                        _INT64_BYTES * local * elements + dofs + elements + FLOAT64_BYTES * local)]
+        if _enabled(context, 'background_pressure_field'):   # p_b at the dof points, uploaded per shown frequency
+            shown_items.append(('device background nodal values (complex128)', COMPLEX128_BYTES * dofs))
+    assembled = [('complex pencil copies (CSR)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+                 ('full-numbering complex vectors', _HOST_VECTORS_PER_DOF * COMPLEX128_BYTES * dofs)]
+    assembly = ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)
+    reduced = reduced_sweep_memory_items(context, dofs, entries)   # basis, adjoint copies, sketch (+ modal basis)
+    labels = {'factor': [label for label, _ in factor_items], 'pencil': [label for label, _ in pencil_items],
+              'shown': [label for label, _ in shown_items], 'assembled': [label for label, _ in assembled],
+              'assembly': assembly[0], 'reduced': [label for label, _ in reduced[:3]],
+              'modes': [label for label, _ in reduced[3:]]}
+    host_items = (*factor_items, *(pencil_items if host_direct is not None else ()), *assembled, assembly, *reduced)
+    run_items = (*(pencil_items if cudss else ()), *shown_items)
     return MemoryEstimate.from_items(
         ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * elements),),
-        host_items=(*factor_items,
-                    ('complex pencil copies (CSR)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
-                    ('full-numbering complex vectors', _HOST_VECTORS_PER_DOF * COMPLEX128_BYTES * dofs),
-                    ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements),
-                    *reduced_sweep_memory_items(context, dofs, entries)), run_items=run_items,
-        **cudss_external(factors))
+        host_items=host_items, run_items=run_items, **cudss_external(factors),
+        methods=(_sweep_method(settings_values, mesh, context, back_end or 'superlu', labels, factors),))
+
+
+def _enabled(context, *types) -> int:
+    """Enabled features of these types of the estimated physics (0 without its physics_spec)."""
+    physics_spec = getattr(context, 'physics_spec', None)
+    return 0 if physics_spec is None else sum(feature.enabled and feature.type in types
+                                              for feature in physics_spec.features)
+
+
+def _sweep_method(settings_values, mesh, context, back_end, labels, factors) -> SolveMethod:
+    """SolveMethod of the frequency_response sweep (solve_frequency_response / plan_frequency_response on fem.harmonic)
+    over _memory_estimate's labels; the run-time labels are those its time recipe books for this mesh and sweep."""
+    order, three_d, dofs, entries = _counts(settings_values, mesh)
+    study = frequency_response_values(context.spec, context.registry, context.parameters) or {}
+    method = study.get('sweep_method', 'direct')
+    cudss = back_end in CUDSS_BACK_ENDS
+    pml = bool(_pml_faces(settings_values, three_d))
+    background = bool(_enabled(context, 'background_pressure_field'))
+    build, per_frequency = _host_item_labels(settings_values, mesh, method, cudss, background,
+                                             records=bool(_enabled(context, 'frequency_probe', 'surface_pressure')))
+    frequencies = study_frequencies(study) if study else []
+    centre = 0.5 * (min(frequencies) + max(frequencies)) if frequencies else None
+    element = f"{'quadratic' if order == 2 else 'linear'} {'tetrahedra' if three_d else 'triangles'}"
+    assemble = MethodStep(
+        'assemble', 'Turn the equations into matrices',
+        f'Once, when the model is built: the {element} link each of the {dofs:,} pressure unknowns to its neighbours '
+        f'(about {entries / max(dofs, 1):.0f} entries per row), which gives a stiffness and a mass matrix'
+        + (', complex in the absorbing layers' if pml else '') + '. Each frequency only combines them.',
+        creates=(HeldObject(labels['assembly'], until='assemble'), *labels['assembled']), work=build)
+    combine = MethodStep(
+        'combine', 'Combine the matrices at each frequency',
+        ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
+         'for its frequency.' if cudss else
+         'Each factorisation first combines stiffness and mass into the one matrix of its frequency.')
+        + (' The sources and the incoming wave give the right-hand side of that frequency.'
+           if method == 'direct' else ''),
+        creates=tuple(labels['pencil']), work=per_frequency['combine'])
+    solver_steps = frequency_sweep_steps(
+        'linear', back_end, study=study, symmetric=True, centre=centre,
+        solution='One solve gives the complex sound pressure at every unknown for that frequency.',
+        factor=tuple(labels['factor']) + tuple(label for label, *_ in factors), reduced=tuple(labels['reduced']),
+        modes=tuple(labels['modes']))
+    fields = MethodStep(
+        'fields', 'Write the fields back to the mesh',
+        'The pressure of a shown frequency becomes the pressure and velocity on the elements: the result you plot. '
+        'The probes and surface results record every frequency.',
+        creates=tuple(labels['shown']), work=per_frequency['fields'])
+    set_up = (f'The sound pressure is solved for at the {dofs:,} nodes and edge midpoints of the {element}'
+              if order == 2 else f'The sound pressure is solved for at the {dofs:,} nodes of the {element}')
+    set_up += ('. The build already assembles the stiffness and mass matrices once'
+               + (' and the source terms of the incoming wave' if background else '') + '.')
+    return SolveMethod((assemble, combine, *solver_steps, fields), set_up=set_up)
+
+
+def _host_item_labels(settings_values, mesh, method, cudss, background, records) -> tuple:
+    """(build labels, {'combine': labels, 'fields': labels}) of the run-time items _time_estimate books besides the
+    'linear' role for this mesh and sweep method (records: probes or surface monitors enabled), taken from the recipe
+    functions themselves."""
+    order, three_d, dofs, entries = _counts(settings_values, mesh)
+    elements = int(mesh.n_elements)
+    sweep = {'method': method, 'solves': 1.0, 'solves_kind': 'exact', 'factorizations': 1.0,
+             'factorizations_kind': 'exact'}
+    pml = bool(_pml_faces(settings_values, three_d))
+    if three_d:
+        build = scalar_harmonic_build_items_3d(mesh, order, elements=elements, dofs=dofs, stored_entries=entries,
+                                               pml_elements=float(elements) if pml else 0.0)
+    else:
+        build = scalar_harmonic_build_items(mesh, order, elements=elements, dofs=dofs, stored_entries=entries,
+                                            axisymmetric=is_axisymmetric(settings_values), pml=pml)
+    build = tuple(item.label for item in build) + ((_BACKGROUND_OPERATORS_ITEM,) if background and not three_d else ())
+    # harmonic_frequency_items: the direct sweep's solve bookkeeping first, then the pencil set-up / reduction
+    frequency = [item.label for item in harmonic_frequency_items(dofs, entries, sweep, device_pencil=cudss,
+                                                                 term_value_bytes=(8, 8))]
+    bookkeeping = frequency[:1] if method == 'direct' else []
+    combine = tuple(frequency[len(bookkeeping):])
+    fields = tuple(bookkeeping)
+    if method == 'direct' and not three_d:
+        combine += (_LOADS_ITEM,)
+        fields += (_SHOWN_ITEM,) + ((_RECORDS_ITEM,) if records else ())
+    return build, {'combine': combine, 'fields': fields}
 
 
 # run-time recipe of the triangle host work beside definition_helpers' shared harmonic counts, counted from
@@ -808,6 +899,11 @@ _DOF_POINT_BYTES = 80
 _EDGE_LOAD_NUMPY_CALLS = 30   # one assemble_edge_load / precomputed edge quadrature (background faces, impedances)
 _PROBE_NUMPY_CALLS = 15
 _SURFACE_NUMPY_CALLS = 40
+# labels of the triangle host items (_triangle_host_items), named by the solve method's steps
+_BACKGROUND_OPERATORS_ITEM = 'background source operators (bounded: every element)'
+_LOADS_ITEM = 'frequency loads and background (per frequency)'
+_SHOWN_ITEM = 'shown fields (per field frequency)'
+_RECORDS_ITEM = 'probe and surface records (per frequency)'
 
 
 def _triangle_host_items(settings_values, mesh, context, order, dofs, entries, sweep, cudss) -> tuple:
@@ -831,7 +927,7 @@ def _triangle_host_items(settings_values, mesh, context, order, dofs, entries, s
         local, axis = (3 if order == 1 else 6), int(axisymmetric)
         term = dict(elements=elements, dofs=dofs, order=order, pml=False, axisymmetric=axisymmetric, value_bytes=8)
         items.append(te.TimeItem(
-            'background source operators (bounded: every element)', 'setup', 1.0, 'bounded',
+            _BACKGROUND_OPERATORS_ITEM, 'setup', 1.0, 'bounded',
             (te.HostStream(dof_map_bytes(elements * local, order) + _DOF_POINT_BYTES * dofs),
              *element_term_ops(degree=max(2 * order - 2 + axis, 2), kind='stiffness', **term),
              *element_term_ops(degree=2 * order + axis, kind='mass', **term)), seconds_counter=seconds))
@@ -847,17 +943,17 @@ def _triangle_host_items(settings_values, mesh, context, order, dofs, entries, s
         open_faces = [face for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')
                       if face not in pml_faces and not (axisymmetric and face == 'x_lo')]
         edge_loads = len(open_faces) + enabled('impedance')
-    items.append(te.TimeItem('frequency loads and background (per frequency)', 'solve', sweep['solves'],
+    items.append(te.TimeItem(_LOADS_ITEM, 'solve', sweep['solves'],
                              sweep['solves_kind'], (te.HostStream(stream),
                                                     numpy_calls(10 + 5 * loads + _EDGE_LOAD_NUMPY_CALLS * edge_loads))))
     local = 3 if order == 1 else 6
-    items.append(te.TimeItem('shown fields (per field frequency)', 'frequency', sweep['field_points'], 'bounded', (
+    items.append(te.TimeItem(_SHOWN_ITEM, 'frequency', sweep['field_points'], 'bounded', (
         te.HostStream(_SHOW_BYTES_PER_DOF * float(dofs)
                       + (_SHOW_BYTES_PER_LOCAL * local + _SHOW_BYTES_PER_ELEMENT) * float(elements)),
         te.Transfer(3.0 * FLOAT32_BYTES * elements), numpy_calls(25))))
     probes, surfaces = enabled('frequency_probe'), enabled('surface_pressure')
     if probes or surfaces:
-        items.append(te.TimeItem('probe and surface records (per frequency)', 'solve', sweep['solves'],
+        items.append(te.TimeItem(_RECORDS_ITEM, 'solve', sweep['solves'],
                                  sweep['solves_kind'],
                                  (numpy_calls(_PROBE_NUMPY_CALLS * probes + _SURFACE_NUMPY_CALLS * surfaces),)))
     return tuple(items)

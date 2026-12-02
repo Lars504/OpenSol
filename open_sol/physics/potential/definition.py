@@ -1,7 +1,7 @@
 """Model-layer definitions of the potential physics types 'electric_currents' and 'electrostatics' (one factory:
 settings, features, material vocabulary, validation) plus their template and selftests. Loaded lazily by the
 registry (physics/potential/__init__.py must not import it)."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
@@ -9,8 +9,8 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, M
                                      diffusion_system_estimate, window_cell_count)
 from ...core import time_estimate as te
 from ...core.time_estimate import diffusion_time_estimate
-from ...fem.diffusion import (cudss_back_end, cudss_diffusion_estimate, fem_diffusion_estimate, fem_time_system,
-                              painted_fraction)
+from ...fem.diffusion import (DiffusionWords, active_dofs, cudss_back_end, cudss_diffusion_estimate,
+                              diffusion_solve_method, fem_diffusion_estimate, fem_time_system, painted_fraction)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE,
                                          DISCRETIZATION_PARAM,
@@ -890,11 +890,15 @@ def _make_memory_estimate(kind):
         if mesh.kind in FREE_MESH_KINDS:   # FEMPotentialPhysics[3D]: the fields per element + FEM system
             triangles = mesh.kind == TRIANGLE_MESH
             estimator = fem_diffusion_estimate if triangles else fem_diffusion_estimate_3d
-            return estimator(mesh, element_order(settings_values), element_fields=n_fields + (0 if triangles else 2),
-                             direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
-                             cudss=cudss, refactorizes=refactorizes,
-                             active_fraction=_active_fraction(context, mesh, kind),
-                             precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
+            order = element_order(settings_values)
+            fraction = _active_fraction(context, mesh, kind)
+            fem_estimate = estimator(mesh, order, element_fields=n_fields + (0 if triangles else 2),
+                                     direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
+                                     cudss=cudss, refactorizes=refactorizes, active_fraction=fraction,
+                                     precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
+            n_dofs, entries = fem_time_system(mesh, order)
+            return _with_potential_method(fem_estimate, kind, settings_values, context, refactorizes,
+                                          active_dofs(n_dofs, fraction), _FEM_UNKNOWNS_TEXTS[order], entries)
         if context.spec.is_3d:
             return MemoryEstimate()
         n_waveforms = _driven_waveform_count(context.physics_spec) if spec.with_ions else 0
@@ -917,8 +921,77 @@ def _make_memory_estimate(kind):
         if cudss:   # DiffusionDirectSolver factorises the kept A_solve
             parts.append(cudss_diffusion_estimate(window_cells, (9 if cross_term else 5) * window_cells, 2, cudss,
                                                   input_copy=False, refactorizes=refactorizes))
-        return combine(parts)
+        return _with_potential_method(combine(parts), kind, settings_values, context, refactorizes, window_cells,
+                                      'one value per cell of the window', 9 if cross_term else 5,
+                                      driven_waveforms=n_waveforms)
     return estimate
+
+
+_FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
+# kind -> DiffusionWords of its solve method (fem.diffusion.diffusion_solve_method)
+_POTENTIAL_WORDS = {
+    'currents': DiffusionWords(
+        field='the potential', equations='Charge conservation in each cell (as much current leaves as enters)',
+        sources_title='Add the current sources',
+        sources='The current sources, the held voltages and the boundary conditions become the right-hand side of '
+                'the equations.',
+        solution='One solve gives the potential everywhere.',
+        fields='The solution becomes the potential of every cell, and from it the electric field, the current '
+               'density and the Joule heat: the result you plot.'),
+    'electrostatics': DiffusionWords(
+        field='the potential', equations="Gauss's law in each cell (the charge inside equals the flux of D out)",
+        sources_title='Add the charges',
+        sources='The free charges, the held voltages and the boundary conditions become the right-hand side of the '
+                'equations.',
+        solution='One solve gives the potential everywhere.',
+        fields='The solution becomes the potential of every cell, and from it the electric field and the '
+               'displacement field D: the result you plot.'),
+}
+
+
+def _with_potential_method(estimate, kind, settings_values, context, refactorizes, unknowns, unknowns_text,
+                           row_entries, driven_waveforms=0):
+    """The estimate with the solve method of a potential physics (fem.diffusion.diffusion_solve_method) as
+    PotentialPhysics.step runs it: one solve, re-done only when the operator or a source changed (a nonlinear
+    electrolyte: damped Newton rounds; driven terminals: one basis solve per waveform and the DC one, superposed at
+    every step). An optimization study (forward and adjoint solves per design) declares none yet."""
+    from ...model.schema import solver_backend
+    if context.spec.study.type == OPTIMIZATION_STUDY:
+        return estimate
+    words = _POTENTIAL_WORDS[kind]
+    solve_text = ''
+    nonlinear = _has_nonlinear_electrolyte(context.physics_spec)
+    coupled = any(coupling.enabled and coupling.target == context.physics_spec.name
+                  for coupling in context.spec.couplings)
+    if driven_waveforms:
+        solve_text = (f'One solve per driving waveform ({driven_waveforms}) and one for the fixed voltages and '
+                      'sources give the basis fields; they are solved again only when the matrix changes.')
+        words = replace(words, fields=words.fields.replace(': the result you plot.', '') + '. At each time they are '
+                        'the fixed-voltage fields plus each waveform value times its basis field.')
+    if nonlinear:
+        tolerance = float(settings_values['nonlinear_tolerance'])
+        repeat = ('Repeat until the potential settles (damped Newton)',
+                  'The ion charge of the electrolyte depends on the potential: each round linearises it at the last '
+                  'potential, rebuilds the diagonal of the matrix and solves again, until a round changes the '
+                  f'potential by less than {tolerance:.3g} of the thermal voltage (at most '
+                  f"{int(settings_values['nonlinear_max_iterations'])} rounds).")
+    elif refactorizes:
+        repeat = ('Repeat until the coupled fields settle',
+                  'A material value follows the solved fields of another physics: the matrix is rebuilt with the new '
+                  'values and the steps repeat until the fields stop changing.')
+    elif coupled:
+        repeat = ('Solve again when a coupled source changes',
+                  "A coupling changes the sources: the sources, the solve and the write-back repeat with the same "
+                  'matrix, only when the coupled physics change them.')
+    else:
+        repeat = None
+    method = diffusion_solve_method(
+        estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
+        unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes,
+        repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text)
+    if method is not None and nonlinear:   # the Newton rounds: named once, at the step that repeats
+        method = replace(method, steps=method.steps[:-1] + (replace(method.steps[-1], terms=('damped_newton',)),))
+    return estimate if method is None else replace(estimate, methods=(method,))
 
 
 def _has_nonlinear_electrolyte(physics_spec) -> bool:

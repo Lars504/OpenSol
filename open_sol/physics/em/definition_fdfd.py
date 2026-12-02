@@ -63,6 +63,7 @@ from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
 from .memory_estimates import fdfd_memory_estimate, focused_beam_memory_estimate, pec_memory_estimate
 from .placement import PERMITTIVITY_SLOTS
 from .renderer import FDFDRendererEz, FDFDRendererHz
+from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM
 from .solvers.fdfd_2d import FDFDPhysics
 from .solvers.fdfd_2d_fem import FEMFDFDPhysics
 
@@ -1025,7 +1026,8 @@ def _fdfd_time_estimate(settings_values, mesh, context):
     assembly_ops = (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(200))
     if eigen_solved(context.spec, context.name):
         eigenpairs = resonance_eigenpairs(context)
-        return te.combine((te.TimeEstimate((te.TimeItem('Helmholtz assembly', 'assembly', 1.0, 'exact', assembly_ops),
+        return te.combine((te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
+                                                        assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, eigenpairs=eigenpairs)))
@@ -1034,7 +1036,7 @@ def _fdfd_time_estimate(settings_values, mesh, context):
         (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve
     else:
         points, kind, limit = _driven_points(context)
-    assembly = te.TimeItem('Helmholtz assembly', 'assembly', points, kind, assembly_ops, limit=limit,
+    assembly = te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,
                            per_step=per_step)
     # the line_block block holds the runtime's block axis (the periodic one, else the cheaper)
     block_axis = fdfd_block_axis(int(mesh.nx), int(mesh.ny), settings_values['bc_x_lo'] == 'periodic',
@@ -1074,7 +1076,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
     if eigen_solved(context.spec, context.name):
         host = eigen_backend_kwargs(context)
         eigenpairs = resonance_eigenpairs(context)
-        return te.combine((te.TimeEstimate((te.TimeItem('FEM Helmholtz assembly', 'assembly', 1.0, 'exact',
+        return te.combine((te.TimeEstimate((te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                                         assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz,
                                                                        eigenpairs))),   # A, M and W
@@ -1083,7 +1085,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
                                                factor_scale=FEM_FDFD_LU_FILL[order], **host)))
     per_step = context.time_dependent
     points, kind, limit = _driven_points(context)
-    assembly = te.TimeItem('FEM Helmholtz assembly', 'assembly', points, kind, assembly_ops, limit=limit,
+    assembly = te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,
                            per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16,

@@ -26,7 +26,7 @@ coordinate rules stay in the root file.
   not budget - pool used: the budget never sees outside-pool memory (cuDSS factors of other physics). A mid-run release
   of the pool's cached blocks goes through `release_cached_blocks()` (also inside pool_room_bytes), never a bare
   `free_all_blocks()`: it keeps the reserved high water that the run memory measurement (`pool_high_water_bytes`)
-  reads. Between jobs: `release_all` (gc + cuFFT plan cache, cleared only when non-empty: cupy's `clear()` of an
+  and the open phase measurements (`phase_start` / `phase_end`, model.study.measured_phase) read. Between jobs: `release_all` (gc + cuFFT plan cache, cleared only when non-empty: cupy's `clear()` of an
   empty cache is a full `gc.collect`).
 - Outside the cupy pool: the cusolver_qr workspace (`direct_estimates.check_solver_size`), every cuDSS factor (its own
   plan estimate `direct_estimates.factor_device_bytes`; estimated as MemoryEstimate gpu_external) and MUMPS / PARDISO

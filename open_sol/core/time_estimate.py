@@ -192,6 +192,10 @@ class SolverWork:
     factor_scale: float = 1.0      # HostLU / 2D DevicePlan / DeviceFactor scale (operators off the 5- / 7-point curve)
     solve_scale: float = 1.0       # HostSolve / 2D DeviceSolve scale of the solves on those factors
     applications_per_basis: float = 0.0   # eigen role: operator applications per Arnoldi vector (0: the solver's guess)
+    restarts: float | None = None  # eigen role, instead of applications_per_basis: restarts of a Krylov-Schur search
+                                   # per eigen solve (arpack_shift_invert.krylov_schur_applications counts from them)
+    operator_rows: float = 0.0     # eigen role: rows of the factored operator where `unknowns` is an equivalent size
+                                   # (0: unknowns): the runtime's *_mixed size rule reads the rows
     factorizations_per_step: bool | None = None   # None: as per_step (a transient system factorises once: False)
     plan_reused: bool = False      # cuDSS factorisations after the first keep its plan (previous=): one plan priced
     device_values: bool = False    # 2D cuDSS refactorisations refresh device values (factorize_pencil): the device curve
@@ -266,9 +270,28 @@ def explicit_step_estimate(context, label, dt_limit, launches, write_fraction=0.
     if slow_steady + run > 0.0:
         ops.append(Elementwise(slow_steady + run, write_fraction * slow_steady + run,
                                max(launches - fast_launches, 1), False))
-    return TimeEstimate((TimeItem(f'{label} time step', 'step', 1.0, 'exact', tuple(ops), per_step=True,
+    return TimeEstimate((TimeItem(explicit_step_label(label), 'step', 1.0, 'exact', tuple(ops), per_step=True,
                                   counter=counter),),
                         dt_limit=float(dt_limit) if dt_limit else math.inf)
+
+
+def explicit_step_label(label) -> str:
+    """Label of explicit_step_estimate's run-time item for the recipe `label` (the solve methods name it)."""
+    return f'{label} time step'
+
+
+# run-time item labels of diffusion_time_estimate (the solve methods name them: fem.diffusion.diffusion_solve_method)
+DIFFUSION_ASSEMBLY_ITEM = 'assembly'
+DIFFUSION_RHS_ITEM = 'right-hand side'
+DIFFUSION_UPDATE_ITEM = 'solution update'
+DIFFUSION_PROBES_ITEM = 'probe samples ({probes} probes)'
+DIFFUSION_FACE_VALUES_ITEM = 'face value updates ({updates} values of t)'
+
+
+def diffusion_probe_count(physics_spec) -> int:
+    """Enabled probe features of a physics spec, as diffusion_time_estimate prices their samples."""
+    return sum(1 for feature in getattr(physics_spec, 'features', ())
+               if feature.enabled and feature.type.endswith('_probe'))
 
 
 def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=False, transient=False, time_step=None,
@@ -323,19 +346,18 @@ def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=Fals
     # DiffusionSystem.solve's w = u - u_fix and u = w + u_fix around the linear solve, then the physics' float32 field
     # from the unknown (heat: T from the rise); each probe stores one device scalar (index view + store)
     update = (Elementwise(5.0 * cells * value_bytes, cells * (2.0 * value_bytes + 4.0), launches=3), PythonCalls(10))
-    probes = sum(1 for feature in getattr(context.physics_spec, 'features', ())
-                 if feature.enabled and feature.type.endswith('_probe'))
+    probes = diffusion_probe_count(context.physics_spec)
     # measured by the linear role: every assembly (and diagonal / capacity refresh) factorises it once, every
     # right-hand side precedes one solve
     role_counter = ('solvers', context.name, 'roles', 'linear', 'counters')
-    items = (TimeItem('assembly', 'assembly', assemblies, kind, assembly, limit=limit, per_step=assemblies_per_step,
-                      counter=role_counter + ('factorizations',)),
-             TimeItem('right-hand side', 'solve', solves, kind, rhs, limit=limit, per_step=stepping,
+    items = (TimeItem(DIFFUSION_ASSEMBLY_ITEM, 'assembly', assemblies, kind, assembly, limit=limit,
+                      per_step=assemblies_per_step, counter=role_counter + ('factorizations',)),
+             TimeItem(DIFFUSION_RHS_ITEM, 'solve', solves, kind, rhs, limit=limit, per_step=stepping,
                       counter=role_counter + ('solves',)),
-             TimeItem('solution update', 'solve', solves, kind, update, limit=limit, per_step=stepping,
+             TimeItem(DIFFUSION_UPDATE_ITEM, 'solve', solves, kind, update, limit=limit, per_step=stepping,
                       counter=role_counter + ('solves',)))
     if probes:
-        items += (TimeItem(f'probe samples ({probes} probes)', 'solve', solves, kind,
+        items += (TimeItem(DIFFUSION_PROBES_ITEM.format(probes=probes), 'solve', solves, kind,
                            (Elementwise(8.0 * probes, 4.0 * probes, launches=2 * probes), PythonCalls(4 * probes)),
                            limit=limit, per_step=stepping, counter=role_counter + ('solves',)),)
     if face_value_updates and stepping:
@@ -343,7 +365,7 @@ def diffusion_time_estimate(context, window_cells, dimensions=2, cross_term=Fals
         # its difference, two scatters into rhs_drive / rhs_offset) on one face row
         face_cells = float(context.longest_axis())
         updates = int(face_value_updates)
-        items += (TimeItem(f'face value updates ({updates} values of t)', 'solve', solves, kind,
+        items += (TimeItem(DIFFUSION_FACE_VALUES_ITEM.format(updates=updates), 'solve', solves, kind,
                            (elementwise(face_cells, 5 * updates, 3 * updates, value_bytes, launches=6 * updates),
                             PythonCalls(FACE_VALUE_UPDATE_CALLS * updates)),
                            limit=limit, per_step=stepping, counter=role_counter + ('solves',)),)
@@ -482,7 +504,8 @@ class TimeItem:
     count_kind 'exact' (fixed by the model), 'bounded' (an upper bound) or 'guess' (heuristic, below `limit`).
     per_step: count is per physics time step (estimate_time multiplies it by the steps). counter / seconds_counter:
     summary.json paths of the measured count (x counter_scale) and of the measured seconds of this item's group (()
-    = the part of study_seconds no counter measures)."""
+    = the part of study_seconds no counter measures). role: the solver job whose recipe priced the item ('' = the
+    physics' own work; set by model.time_estimate.TimeContext.solver_work, the solve flow places the item by it)."""
     label: str
     unit: str
     count: float
@@ -494,6 +517,7 @@ class TimeItem:
     counter_scale: float = 1.0
     seconds_counter: tuple = ()
     seconds_per_unit: float | None = None
+    role: str = ''
 
     def __post_init__(self):
         if self.count_kind not in COUNT_KINDS:
@@ -707,7 +731,8 @@ def time_check(estimate, summary) -> dict:
 
 def merge_time_checks(labelled_records):
     """One time_check of several runs [(run label, record or None)] (sweep values, refinement levels, parity sectors):
-    seconds and seconds groups summed, items per run labelled '<run label>: <item>'; None without a record."""
+    seconds and seconds groups summed, items per run labelled '<run label>: <item>', 'runs' each run's own {label,
+    study_seconds, seconds_at_build, groups} in run order; None without a record."""
     pairs = [(label, record) for label, record in labelled_records if record]
     if not pairs:
         return None
@@ -733,7 +758,18 @@ def merge_time_checks(labelled_records):
             'not_estimated': list(dict.fromkeys(label for _, record in pairs for label in record['not_estimated'])),
             'groups': list(groups.values()),
             'items': [dict(item, label=f"{label}: {item['label']}") for label, record in pairs
-                      for item in record['items']]}
+                      for item in record['items']],
+            'runs': [run for label, record in pairs for run in _single_runs(label, record)]}
+
+
+def _single_runs(label, record):
+    """The 'runs' entries of one record of merge_time_checks: an already merged record (sectors inside a sweep value)
+    gives its own runs, labelled '<label>: <run>' like its items."""
+    if record.get('runs'):
+        return [dict(run, label=f"{label}: {run['label']}") for run in record['runs']]
+    return [{'label': label, 'study_seconds': record['study_seconds'],
+             'seconds_at_build': record.get('seconds_at_build') or 0.0,
+             'groups': [dict(group) for group in record['groups']]}]
 
 
 def time_check_warnings(record) -> list:

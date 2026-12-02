@@ -56,6 +56,12 @@ from .sparse_direct import SparseDirectSolver
 # Host Krylov-Schur (eigs_host, _HostKrylovSchur): the same algorithm on numpy rows for solve_resonances around a host-only
 # factor, so its widening resumes too (host ARPACK restarted from a new start: the PARDISO Mie run's pass 2 at basis 160
 # was the larger part of ~620 applications of 80 ms); CGS2 costs ~4 basis passes per application on the host BLAS.
+# labels of the recipe's run-time items (time_estimate), named by the solve methods whose steps they price
+# (core.solve_method.MethodStep.work)
+APPLICATIONS_ITEM = 'Arnoldi operator applications'
+FACTORISATIONS_ITEM = 'shift-invert factorisations'
+PENCIL_SETUP_ITEM = 'shift pencil set-up (terms on one pattern)'   # a FEM pencil's ShiftPencil (priced in some runs)
+PLAN_ITEM = 'cuDSS plan'                                           # an own cuDSS factor's plan (priced in some runs)
 # a count shift on an eigenvalue (singular factor) is retried once at sigma (1 + this)
 COUNT_SHIFT_NUDGE = 1e-9
 # ShiftPencils with fewer stored entries keep the host route on cuDSS too (factorize_host: host equilibration,
@@ -307,7 +313,9 @@ MAX_RESTARTS = 300
 # no offset scale is safe there (slender solids have lambda_1 / lambda_max ~ 1e-10), and the rigid checks keep K SPD.
 EIGSH_SHIFT_RELATIVE_OFFSET = 1e-4
 # run-time estimate guess: operator applications per eigen solve = this x the Arnoldi basis (shift-invert near the
-# wanted eigenvalues converges in a few restarts; calibrate from summary operator_applications / eigen_solves)
+# wanted eigenvalues converges in a few restarts; calibrate from summary operator_applications / eigen_solves). A
+# caller whose search is a Krylov-Schur run passes SolverWork.restarts instead: the count is then the code's own
+# (krylov_schur_applications) and only the restarts are guessed
 APPLICATIONS_PER_BASIS_GUESS = 2.5
 # a real symmetric pencil (eigsh, Lanczos) near the shift converges on its first pass: ~ basis + 1 applications
 # (om_bor_sphere_expansion solid: 21 at scipy's default basis 20)
@@ -427,6 +435,19 @@ def arnoldi_basis_size(n_wanted, n_unknowns, subspace_size=0, default_basis=0) -
     if subspace_size or default_basis:
         return int(min(n_unknowns, max(int(subspace_size or default_basis), int(n_wanted) + 2)))
     return int(min(n_unknowns, max(2 * int(n_wanted) + 1, SCIPY_DEFAULT_BASIS)))
+
+
+def krylov_schur_keep(n_wanted, basis_size) -> int:
+    """Schur vectors a Krylov-Schur restart keeps (_KrylovSchur and the time recipe): the wanted ones and half of the
+    rest, at least n_wanted + 1, at most basis_size - 1."""
+    n_wanted, basis_size = int(n_wanted), int(basis_size)
+    return min(basis_size - 1, max(n_wanted + (basis_size - n_wanted) // 2, n_wanted + 1))
+
+
+def krylov_schur_applications(n_wanted, basis_size, restarts) -> float:
+    """Operator applications of one Krylov-Schur pass from a start vector (eigs_device / eigs_host): the basis expanded
+    once, then its (basis - keep) dropped vectors again per restart."""
+    return float(basis_size) + float(restarts) * (int(basis_size) - krylov_schur_keep(n_wanted, basis_size))
 
 
 def _dense_eigs(matvec, n_unknowns, n_wanted, dtype):
@@ -1066,7 +1087,7 @@ class _KrylovSchur:
         self.n_unknowns = n_unknowns
         self.n_wanted = n_wanted
         self.basis_size = basis_size   # m: Arnoldi vectors before each restart (V holds m + 1 rows)
-        self.keep = min(basis_size - 1, max(n_wanted + (basis_size - n_wanted) // 2, n_wanted + 1))
+        self.keep = krylov_schur_keep(n_wanted, basis_size)
         self.tolerance = tolerance
         self.applications = 0
         self.hessenberg = np.zeros((basis_size + 1, basis_size), dtype=np.complex128)
@@ -1261,7 +1282,7 @@ class _HostKrylovSchur(_KrylovSchur):
         self.n_unknowns = n_unknowns
         self.n_wanted = n_wanted
         self.basis_size = basis_size
-        self.keep = min(basis_size - 1, max(n_wanted + (basis_size - n_wanted) // 2, n_wanted + 1))
+        self.keep = krylov_schur_keep(n_wanted, basis_size)
         self.tolerance = tolerance
         self.applications = 0
         self.hessenberg = np.zeros((basis_size + 1, basis_size), dtype=np.complex128)
@@ -1354,19 +1375,24 @@ def time_estimate(values, work):
     (2D the profile's cudss curves, 3D the fitted recipe above), other dimensions not estimated. work.plan_reused
     marks a ShiftPencil caller (its set-up once, host M products, per-shift combination; work.nnz = the pencil's
     entries); the device Krylov-Schur wherever eigs runs it (gpu backend, device_arnoldi_fits; work.device_arnoldi
-    forces it: solve_resonances' own factor); cudss_mixed below MIXED_EIGEN_MIN_UNKNOWNS priced as cudss (S5c); the
-    host direct factorizations on the SuperLU items x direct_estimates.HOST_DIRECT_* (uncalibrated)."""
+    forces it: solve_resonances' own factor); cudss_mixed below MIXED_EIGEN_MIN_UNKNOWNS rows (work.operator_rows, else
+    work.unknowns) priced as cudss (S5c); the host direct factorizations on the SuperLU items x
+    direct_estimates.HOST_DIRECT_* (uncalibrated). Applications per eigen solve: work.restarts of a Krylov-Schur
+    search counted as the code runs it (krylov_schur_applications), else applications_per_basis x the basis."""
     from dataclasses import replace
     from ..core import time_estimate as te
     factorization = values.get('factorization')
-    if factorization == 'cudss_mixed' and float(work.unknowns) < MIXED_EIGEN_MIN_UNKNOWNS:
+    # the runtime's size rule reads the rows of the factored operator (factorization_for), not an equivalent size
+    mixed_rule_rows = float(work.operator_rows or work.unknowns)
+    if factorization == 'cudss_mixed' and mixed_rule_rows < MIXED_EIGEN_MIN_UNKNOWNS:
         factorization = 'cudss'   # S5c: a model runtime factors small operators in double
     on_device = factorization in CUDSS_FACTORIZATIONS and not work.product_ops
     if on_device and work.dimensions not in (2, 3):
-        return te.TimeEstimate(not_estimated=(f"{work.role} solver (arpack_shift_invert factorization "
-                                              f"'{factorization}', {work.dimensions}D)",))
+        return te.TimeEstimate(not_estimated=(f"arpack_shift_invert factorization '{factorization}' "
+                                              f"({work.dimensions}D)",))
     n_unknowns = float(work.unknowns)
-    basis = arnoldi_basis_size(max(work.eigenpairs, 1), max(int(n_unknowns), 1), int(values.get('subspace_size', 0)),
+    wanted = max(int(work.eigenpairs), 1)
+    basis = arnoldi_basis_size(wanted, max(int(n_unknowns), 1), int(values.get('subspace_size', 0)),
                                work.default_basis)
     complex_factor = 4.0 if work.complex else 1.0
     # plan_reused: a ShiftPencil caller (modal.ModalPencil): one M product per application (scipy mode 3 / eigs on
@@ -1400,7 +1426,7 @@ def time_estimate(values, work):
         factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct else 1.0)
         solve_scale = work.solve_scale * ((HOST_DIRECT_SOLVE_TIME * (CUDSS_MIXED_SOLVES_PER_SOLVE
                                                                      if factorization in MIXED_FACTORIZATIONS
-                                                                     and float(work.unknowns)
+                                                                     and mixed_rule_rows
                                                                      >= MIXED_EIGEN_MIN_UNKNOWNS else 1.0))
                                           if host_direct else 1.0)
         apply = work.product_ops or (te.HostSolve(n_unknowns, work.dimensions, work.complex, rhs=work.rhs,
@@ -1424,9 +1450,7 @@ def time_estimate(values, work):
         # between restarts), the restart product V Q amortised over the applications, ~9 launches, one packed host
         # read (E4, a device matvec: one read per expansion of m - keep steps); around a host SuperLU solve a
         # complex128 vector each way (a cuDSS solve_host curve holds its own)
-        wanted = max(int(work.eigenpairs), 1)
-        keep = min(basis - 1, max(wanted + (basis - wanted) // 2, wanted + 1))
-        reads = 1.0 / max(basis - keep, 1) if device_matvec else 1.0
+        reads = 1.0 / max(basis - krylov_schur_keep(wanted, basis), 1) if device_matvec else 1.0
         arnoldi = (te.Elementwise(3.0 * 16.0 * n_unknowns * basis, 3.0 * 16.0 * n_unknowns, launches=9),
                    te.DenseFlops(4.0 * complex_factor * n_unknowns * basis), te.Sync(reads))
         if not on_device:
@@ -1437,9 +1461,17 @@ def time_estimate(values, work):
                    te.DenseFlops(4.0 * complex_factor * n_unknowns * basis, host=True))
     application = apply + arnoldi
     solves = float(work.solves)
-    per_basis = work.applications_per_basis or APPLICATIONS_PER_BASIS_GUESS
-    items = [te.TimeItem('Arnoldi operator applications', 'application', solves * per_basis * basis,
-                         'guess', application, limit=solves * basis * MAX_RESTARTS, per_step=work.per_step,
+    if work.restarts is not None:   # a Krylov-Schur search (the caller knows its path): the count the code runs
+        if work.applications_per_basis:
+            raise ValueError(f"arpack_shift_invert time recipe of physics '{work.physics}': restarts (a Krylov-Schur "
+                             'search) and applications_per_basis (host ARPACK / Lanczos) are alternatives, got both')
+        per_solve = krylov_schur_applications(wanted, basis, work.restarts)
+        per_solve_limit = krylov_schur_applications(wanted, basis, MAX_RESTARTS)
+    else:
+        per_solve = (work.applications_per_basis or APPLICATIONS_PER_BASIS_GUESS) * basis
+        per_solve_limit = float(basis * MAX_RESTARTS)
+    items = [te.TimeItem(APPLICATIONS_ITEM, 'application', solves * per_solve,
+                         'guess', application, limit=solves * per_solve_limit, per_step=work.per_step,
                          counter=work.counter('operator_applications'), seconds_counter=work.counter('eigen_seconds'))]
     if pencil_caller and work.factorizations:   # ShiftPencil: the terms placed on K's pattern by a key search (FEM)
         key_search = 8.0 * math.log2(max(entries, 2.0))   # int64 keys of every term, searchsorted + scatter per non-K term
@@ -1452,11 +1484,11 @@ def time_estimate(values, work):
                                      launches=2 * int(terms)),
                       te.Elementwise((6.0 * 8.0 + key_search) * entries, (value_bytes + te.INDEX_BYTES) * entries,
                                      launches=10))
-        items.append(te.TimeItem('shift pencil set-up (terms on one pattern)', 'assembly', 1.0, 'exact', setup))
+        items.append(te.TimeItem(PENCIL_SETUP_ITEM, 'assembly', 1.0, 'exact', setup))
     if not work.product_ops and work.factorizations:
         if plan:
-            items.append(te.TimeItem('cuDSS plan', 'plan', 1.0, 'exact', plan))
-        items.append(te.TimeItem('shift-invert factorisations', 'factorisation', float(work.factorizations),
+            items.append(te.TimeItem(PLAN_ITEM, 'plan', 1.0, 'exact', plan))
+        items.append(te.TimeItem(FACTORISATIONS_ITEM, 'factorisation', float(work.factorizations),
                                  work.factorizations_kind, factorisation,
                                  per_step=work.factor_per_step, counter=work.counter('eigen_factorizations'),
                                  seconds_counter=work.counter('eigen_factor_seconds')))

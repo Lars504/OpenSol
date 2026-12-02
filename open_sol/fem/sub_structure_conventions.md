@@ -134,6 +134,15 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   triangles ~11.5, measured 11.2 on heat_fem_cpu_gpu), never a constant; time estimates take `fem_time_system` (real
   unknowns x entries per row), never inflated "equivalent cells" (LU costs grow ~n^1.5 / ~n^2). The cuDSS first plan
   peak was measured at ~39 B per entry (heat_fem_cpu_gpu).
+- Solve method of every diffusion physics, tensor (DiffusionSystem) and element meshes alike (`diffusion_solve_method`,
+  model sub file "Solve methods"): it places the estimate's items by `diffusion_item_groups` (no label is retyped:
+  host arrays -> assembly, the 'linear' tag -> solver set-up, `CUDSS_SOLVE_PHASE` -> solve, other run / phase items
+  -> write-back; untagged device arrays kept from the build belong to no step), so an estimator change keeps its item
+  in the right step only while it keeps that convention: a new host temporary ends its label with '(transient)', a
+  new solver array carries `solver_item('linear', ...)`, a re-assembly copy sits in `FEM_REFACTOR_PHASE`. The study
+  part (what repeats: time steps, fixed point, Newton) is the physics' `repeat`; the linear job's steps come from
+  `solvers.solve_steps` (`diffusion_solver_steps`: cuDSS / PARDISO double are Cholesky as DiffusionDirectSolver
+  factors them).
 
 ## Factor entry count (`dissection.py`)
 - Method and why: module header (cut at the elements wholly above the plane, never by centroid: a centroid split tears

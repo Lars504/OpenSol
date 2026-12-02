@@ -375,7 +375,14 @@ first bring the background physics (those without the study's hook) to a station
   build temporaries are the part's build_extra). Factors outside the pools: cuDSS an external item from
   `direct_estimates.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
   MUMPS / PARDISO a host item from `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus
-  `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring.
+  `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring. An item a solver
+  job holds (factor, its copies, Krylov / Arnoldi vectors, preconditioner) is labelled
+  `memory_estimate.solver_item(role, ...)` (the solve flow shows it at that job beside the job's time items, tagged by
+  `TimeContext.solver_work`: model sub file "Solve flow"); a job's memory and time items name the object they act on
+  in the same words, and a phase of the same work is one shared constant. An estimator that declares its solve steps
+  (`MemoryEstimate.methods`, `core.solve_method`: what the solve flow explains to the user, with what is in memory
+  at the same time) keeps them current with the solver: a changed branch, lifetime or item changes its step (model
+  sub file "Solve methods").
   A new physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:
   machine-independent op counts, never seconds; iteration counts derived a priori, never fitted to run counters: a
   count deviation is a lead on the solver; a kernel bound by arithmetic also counts its `Elementwise.flops`, since
@@ -520,7 +527,7 @@ first bring the background physics (those without the study's hook) to a station
   meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
   Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
   studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
-  estimation, run-time estimate rules, solve flow); registry / templates / describe; import contracts.
+  estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,

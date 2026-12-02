@@ -4,7 +4,7 @@ clamps, supports, loads, probes, ports, mode projections, the resonance table, P
 memory and run-time estimates) plus its template and selftest loader."""
 import cmath
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -12,30 +12,34 @@ from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import harmonic_probe_result, phasor_series
 from ...core.mirror import mirror_faces
-from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, MemoryEstimate,
-                                     host_lu_bytes, window_cell_count)
+from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES,
+                                     MemoryEstimate, host_lu_bytes, solver_item, window_cell_count)
+from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
-from ...fem.harmonic_resonances import resonance_table
+from ...fem.harmonic_resonances import PML_RESONANCE_FRACTION, resonance_table
 from ...fem.mesher import window_inset
 from ...fem.pml import DEFAULT_PML_REFLECTION
 from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_totals
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_SETTING,
                                          KEPT_SOLUTION_BYTES_PER_DOF, SQUEEZE_FILM_GAS_PARAMS, cudss_external,
-                                         eigen_factorization, eigen_role, eigen_search_counts, element_order,
-                                         evaluates_to, harmonic_frequency_items, host_direct_back_end,
+                                         eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
+                                         element_order, evaluates_to, harmonic_frequency_items, host_direct_back_end,
                                          merged_materials, on_triangles,
                                          scalar_harmonic_build_items, optional_material_param,
                                          reduced_sweep_memory_items, reports_model_checks, resolved_back_end,
-                                         selected_material_data, squeeze_film_gas_issues, validate_points_inside)
+                                         selected_material_data, squeeze_film_gas_issues, study_frequencies,
+                                         validate_points_inside)
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue,
                              Param, PhysicsType, SolverRole, feature_path, resolve_values, solver_backend)
-from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
-                                            arnoldi_basis_bytes, arnoldi_basis_size)
+from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES,
+                                            FACTORISATIONS_ITEM, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
+                                            arnoldi_basis_size)
 from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import (double_of, factor_label, host_direct_precision, solver_host_bytes,
                                     superlu_bytes_scale)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
+from ...solvers.solve_steps import frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (BENDING_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
@@ -1081,6 +1085,7 @@ PLATE_PORT_ENTRY_FACTOR = 4.0
 # bound (QZ does not reach the gemm rate)
 PLATE_STRIP_EIG_FLOPS = 4.0 * 66.0
 PLATE_STRIP_DTN_FLOPS = 4.0 * 8.0 / 3.0 + 8.0 + 16.0
+_PLATE_PORT_ITEM = 'plate port strip modes (per port and frequency)'   # run-time item label (solve method steps)
 
 
 def _plate(context) -> bool:
@@ -1166,7 +1171,11 @@ def _memory_estimate(settings_values, mesh, context):
     cudss = _cudss_factor(settings_values, context)
     study = context.spec.study.type
     complex_pencil = _complex_pencil(settings_values, context)
+    role = 'eigen' if study == EIGENFREQUENCY_STUDY else 'linear'   # the job holding the factor and its copies
     run_items, eigen_items, factors = [], [], ()
+    # labels by solve step: the factor and the job's copies, one solve's / operator application's vectors, the job's
+    # pencil copies (frequency_response), the eigen basis
+    names = {'factor': [], 'solve': [], 'pencil': [], 'basis': []}
     host_direct = _host_direct_factor(context) if triangles and cudss is None else None
     if host_direct is not None:   # MUMPS / PARDISO LDL^T: the SuperLU heuristic x superlu_bytes_scale (uncalibrated)
         label = factor_label(host_direct)
@@ -1175,51 +1184,69 @@ def _memory_estimate(settings_values, mesh, context):
         mixed = host_direct_precision(host_direct) == 'mixed' and not (
             study == EIGENFREQUENCY_STUDY and dofs < MIXED_EIGEN_MIN_UNKNOWNS)
         scaled = host_direct if mixed else double_of(host_direct)
-        host_items = [(f'{label} LDL^T factor (SuperLU heuristic scaled, uncalibrated)',
+        host_items = [(solver_item(role, f'{label} LDL^T factor (SuperLU heuristic scaled, uncalibrated)'),
                        int(factor_bytes * superlu_bytes_scale(scaled, symmetric=True, complex_values=complex_values))),
-                      (f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
+                      (solver_item(role, f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES '
+                                         'vectors)'),
                        solver_host_bytes(dofs, entries, complex_values=complex_values, mixed=mixed, symmetric=True))]
+        names['factor'] += [label for label, _ in host_items]
         if study == FREQUENCY_RESPONSE_STUDY:   # fem.harmonic's sparse_direct.HostPencil: K complex, C / M real
-            host_items.append((f'{label} host pencil terms (K, C, M values on the free pattern)',
+            host_items.append((solver_item(role, f'{label} host pencil terms (K, C, M values on the free pattern)'),
                                (COMPLEX128_BYTES + 8 + 8) * entries))
+            names['pencil'].append(host_items[-1][0])
     elif cudss is None:
-        host_items = [('complex factor L + U (heuristic, uncalibrated)', factor_bytes)]
+        host_items = [(solver_item(role, 'complex factor L + U (heuristic, uncalibrated)'), factor_bytes)]
+        names['factor'].append(host_items[0][0])
     else:   # cudss_factor.CudssFactorization (LDL^T): rhs / equilibration / solution vectors
         name, value_bytes = cudss
         # S5c (ArpackShiftInvertSolver.factorization_for): a small cudss_mixed pencil factors in double, host route
         switched = study == EIGENFREQUENCY_STUDY and name == 'cudss_mixed' and dofs < MIXED_EIGEN_MIN_UNKNOWNS
         mixed = name == 'cudss_mixed' and not switched
-        solve_vectors = ('cuDSS rhs buffer, row scale and one solve\'s vectors (mixed: the GMRES basis)',
+        solve_vectors = (solver_item(role, 'cuDSS rhs buffer, row scale and one solve\'s vectors (mixed: the GMRES '
+                                           'basis)'),
                          solve_buffer_bytes(dofs, value_bytes, mixed) + solve_peak_bytes(dofs, value_bytes, mixed))
-        factors = (('cuDSS factor', dofs, entries, value_bytes, 2, mixed),)
+        factors = ((solver_item(role, 'cuDSS factor'), dofs, entries, value_bytes, 2, mixed),)
+        names['factor'].append(factors[0][0])
+        names['solve'].append(solve_vectors[0])
         if study == FREQUENCY_RESPONSE_STUDY:
             # fem.harmonic keeps K (complex), C, M (real) as a DevicePencil whose maps / transients hold the factor's
             # planned values (no CSR copies on top: membrane_guide_pml measured) and a direct solve's solution (R6)
             run_items = [solve_vectors,
-                         ('device pencil terms, index maps and per-frequency transients',
+                         (solver_item(role, 'device pencil terms, index maps and per-frequency transients'),
                           device_pencil_bytes(entries, (COMPLEX128_BYTES, 8, 8), symmetric=True)),
                          ('kept device solution (complex128 + int64 ids per full dof)',
                           KEPT_SOLUTION_BYTES_PER_DOF * dofs)]
+            names['pencil'].append(run_items[1][0])
         elif not complex_pencil and not switched and entries >= DEVICE_PENCIL_MIN_ENTRIES:
             # eigsh_shifted's ShiftPencil: K, M as a lower-stored DevicePencil, M products on the device
             eigen_items = [solve_vectors,
-                           ('eigen DevicePencil terms, index maps and refresh transients',
+                           (solver_item(role, 'eigen DevicePencil terms, index maps and refresh transients'),
                             device_pencil_bytes(entries, (value_bytes, value_bytes), symmetric=True)),
-                           ('eigen device mass product (int32 indices, vectors)',
+                           (solver_item(role, 'eigen device mass product (int32 indices, vectors)'),
                             4 * (entries + dofs + 1) + 3 * value_bytes * dofs)]
+            names['factor'].append(eigen_items[1][0])
+            names['solve'].append(eigen_items[2][0])
         else:   # a factor of the host K - sigma M (eigen_solver.factorize_host): its CSR copies in the pool
             eigen_items = [solve_vectors,
-                           ('cuDSS lower-triangle CSR copies', operator_copy_bytes(dofs, entries, value_bytes,
-                                                                                   mixed=mixed))]
-        host_items = [('cuDSS host equilibration and symmetry-check copies (transient)',
+                           (solver_item(role, 'cuDSS lower-triangle CSR copies'),
+                            operator_copy_bytes(dofs, entries, value_bytes, mixed=mixed))]
+            names['factor'].append(eigen_items[1][0])
+        host_items = [(solver_item(role, 'cuDSS host equilibration and symmetry-check copies (transient)'),
                        2 * COMPLEX128_CSR_ENTRY_BYTES * entries)]
+        names['factor'].append(host_items[0][0])
         if study == EIGENFREQUENCY_STUDY:
-            host_items.append(('eigen shift pencil term values and diagonals', 2 * value_bytes * (entries + dofs)))
-    host_items += [('pencil CSR copies (complex128)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
-                   ('dof vectors (complex128)', _HOST_VECTORS * COMPLEX128_BYTES * dofs),
-                   ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)]
+            host_items.append((solver_item(role, 'eigen shift pencil term values and diagonals'),
+                               2 * value_bytes * (entries + dofs)))
+            names['factor'].append(host_items[-1][0])
+    assembled = [('pencil CSR copies (complex128)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+                 ('dof vectors (complex128)', _HOST_VECTORS * COMPLEX128_BYTES * dofs)]
+    assembly = ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)
+    host_items += [*assembled, assembly]
     if _periodic_axes(settings_values):
-        host_items.append(('Bloch prolongation and reduced pencil (complex128)', 3 * COMPLEX128_CSR_ENTRY_BYTES * entries))
+        assembled.append(('Bloch prolongation and reduced pencil (complex128)',
+                          3 * COMPLEX128_CSR_ENTRY_BYTES * entries))
+        host_items.append(assembled[-1])
+    search = None
     if study == EIGENFREQUENCY_STUDY:
         wanted = 2 * _requested_resonances(context) + 4
         basis = arnoldi_basis_size(wanted, dofs)
@@ -1228,24 +1255,167 @@ def _memory_estimate(settings_values, mesh, context):
                                   else arnoldi_basis_bytes(dofs, basis, solver_backend(context.spec),
                                                            device_matvec=cudss is not None))
         if on_device:
-            eigen_items.append((f'device Krylov-Schur basis ({basis + 1} complex128 rows + 2 work vectors)',
-                                basis_bytes))
+            eigen_items.append((solver_item(role, f'device Krylov-Schur basis ({basis + 1} complex128 rows + 2 work '
+                                                  'vectors)'), basis_bytes))
+            names['basis'].append(eigen_items[-1][0])
         else:
-            host_items.append(('ARPACK basis (complex128)', basis_bytes))
-    host_items.extend(reduced_sweep_memory_items(context, dofs, entries))
+            host_items.append((solver_item(role, 'ARPACK basis (complex128)'), basis_bytes))
+            names['basis'].append(host_items[-1][0])
+        search = {'n_wanted': wanted, 'n_basis': basis, 'basis_on_device': on_device}
+    reduced = reduced_sweep_memory_items(context, dofs, entries)   # basis, adjoint copies, sketch (+ modal basis)
+    host_items.extend(reduced)
+    names.update(assembled=[label for label, _ in assembled], assembly=assembly[0],
+                 shown=[label for label, _ in run_items[2:]], reduced=[label for label, _ in reduced[:3]],
+                 modes=[label for label, _ in reduced[3:]])
+    method = (_eigen_method(settings_values, mesh, context, names, search) if search is not None
+              else _response_method(settings_values, mesh, context, names) if study == FREQUENCY_RESPONSE_STUDY
+              else None)
     # fem.harmonic_resonances releases the shift factor after each solve (a search: its inertia factor too)
     return MemoryEstimate.from_items(
         ((f'element state and coupled slots ({_N_DEVICE_FIELDS} x float32)', _N_DEVICE_FIELDS * FLOAT32_BYTES
           * elements),), host_items=tuple(host_items), run_items=tuple(run_items),
-        transient_items=tuple(('eigen solve', label, size) for label, size in eigen_items), **cudss_external(factors))
+        transient_items=tuple((EIGEN_SOLVE_PHASE, label, size) for label, size in eigen_items),
+        **cudss_external(factors), methods=() if method is None else (method,))
+
+
+def _element_text(settings_values, mesh, context) -> str:
+    """The membrane's elements in the user's words ('quadratic triangles', 'line cells')."""
+    if mesh.kind != TRIANGLE_MESH:
+        return 'line cells'
+    return f"{'quadratic' if element_order(settings_values) == 2 else 'linear'} triangles"
+
+
+def _assemble_step(settings_values, mesh, context, names, when) -> MethodStep:
+    """The study's system build (MembraneBase._ready_system at the first solve, timed by _build_items) over
+    _memory_estimate's labels; when = when it runs ('At the first frequency')."""
+    dofs, _, entries, _, _ = _discretisation(settings_values, mesh, context)
+    periodic = bool(_periodic_axes(settings_values))
+    stiffness = 'the tension and bending stiffness' if _plate(context) else 'the tension'
+    return MethodStep(
+        'assemble', 'Turn the equations into matrices',
+        f'{when}, the {_element_text(settings_values, mesh, context)} link each of the {dofs:,} displacement unknowns '
+        f'to its neighbours (about {entries / max(dofs, 1):.0f} entries per row): a stiffness matrix from {stiffness}, '
+        'a mass matrix from the areal density.'
+        + (' The periodic faces fold them onto one cell with the Bloch phase.' if periodic else ''),
+        terms=('bloch',) if periodic else (),
+        creates=(HeldObject(names['assembly'], until='assemble'), *names['assembled']),
+        work=tuple(item.label for item in _build_items(settings_values, mesh, context, float(entries))))
+
+
+def _response_method(settings_values, mesh, context, names) -> SolveMethod:
+    """SolveMethod of the frequency_response sweep (MembraneBase.solve_frequency_response / plan_frequency_response on
+    fem.harmonic) over _memory_estimate's labels; run-time labels as _time_estimate books them."""
+    study = _study_values(context.spec, context.registry, context.parameters)
+    method = study.get('sweep_method', 'direct')
+    dofs, _, entries, _, triangles = _discretisation(settings_values, mesh, context)
+    back_end = resolved_back_end(context.solvers) or 'superlu'
+    cudss = back_end in CUDSS_BACK_ENDS
+    ports = _feature_count(context, 'port')
+    sweep = {'method': method, 'solves': 1.0, 'solves_kind': 'exact', 'factorizations': 1.0,
+             'factorizations_kind': 'exact'}
+    # harmonic_frequency_items: the direct sweep's solve bookkeeping first, then the pencil set-up / reduction
+    frequency = [item.label for item in harmonic_frequency_items(dofs, entries, sweep, device_pencil=cudss,
+                                                                 term_value_bytes=(8, 8), frequency_terms=bool(ports))]
+    bookkeeping = frequency[:1] if method == 'direct' else []
+    steps = [_assemble_step(settings_values, mesh, context, names, 'At the first frequency')]
+    if ports:
+        plate_ports = triangles and _plate(context)
+        steps.append(MethodStep(
+            'ports', 'Add the ports at each frequency',
+            f'Each of the {ports} port(s) adds the outgoing guide modes of its face at that frequency'
+            + (', found again on a thin strip of the plate' if plate_ports else '')
+            + ', so waves leave there without reflecting; an incident mode is the load.',
+            work=(_PLATE_PORT_ITEM,) if plate_ports else ()))
+    steps.append(MethodStep(
+        'combine', 'Combine the matrices at each frequency',
+        ('The stiffness and mass values are copied to the graphics card once; each factorisation combines them there '
+         'for its frequency.' if cudss else
+         'Each factorisation first combines stiffness and mass into the one matrix of its frequency.'),
+        creates=tuple(names['pencil']), work=tuple(frequency[len(bookkeeping):])))
+    frequencies = study_frequencies(study) if study else []
+    steps += frequency_sweep_steps(
+        'linear', back_end, study=study, symmetric=True,
+        centre=0.5 * (min(frequencies) + max(frequencies)) if frequencies else None,
+        solution='One solve gives the complex displacement of every unknown at that frequency.',
+        factor=tuple(names['factor']), solve=tuple(names['solve']), reduced=tuple(names['reduced']),
+        modes_role='eigen', modes=tuple(names['modes']),
+        modes_work=(FACTORISATIONS_ITEM, APPLICATIONS_ITEM) if method == 'modal' else ())
+    steps.append(MethodStep(
+        'fields', 'Write the fields back to the mesh',
+        'The displacement of a shown frequency becomes w on the elements: the result you plot. Probes, ports and mode '
+        'projections record every frequency.',
+        creates=tuple(names['shown']), work=tuple(bookkeeping)))
+    set_up = (f'The out-of-plane displacement is solved for at {dofs:,} unknowns of the '
+              f'{_element_text(settings_values, mesh, context)}. The build only reads the materials: the matrices '
+              'are assembled at the first frequency.')
+    return SolveMethod(tuple(steps), set_up=set_up)
+
+
+def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
+    """SolveMethod of the eigenfrequency study (MembraneBase.solve_eigenfrequencies* -> fem.harmonic_resonances on
+    the eigen job) over _memory_estimate's labels; search = its eigenpairs wanted, basis size and basis placement."""
+    study = _study_values(context.spec, context.registry, context.parameters)
+    dofs, _, _, _, _ = _discretisation(settings_values, mesh, context)
+    complex_pencil = _complex_pencil(settings_values, context)
+    pml = bool(_pml_faces(settings_values)) and mesh.kind == TRIANGLE_MESH
+    n_resonances = int(study.get('n_resonances') or 1)
+    kind, target = eigen_search(context.spec), float(settings_values['target_frequency'])
+    shifts = 1
+    if kind == 'targets':
+        targets = [float(value) for value in (study.get('target_frequencies') or [])] or [target]
+        shifts = len(targets)
+        asked = f"the {n_resonances} nearest each of the targets {', '.join(f'{value:.6g}' for value in targets)} Hz"
+    elif kind == 'band':
+        asked = (f"every resonance from {float(study.get('frequency_min', 0.0)):.6g} to "
+                 f"{float(study.get('frequency_max', 0.0)):.6g} Hz")
+    else:
+        asked = f'the {n_resonances} nearest {target:.6g} Hz' if target > 0.0 else f'the {n_resonances} lowest'
+    last = 'filter' if pml else 'iterate'
+    eigen = (context.solvers or {}).get('eigen')
+    factorise, iterate = shift_invert_steps(
+        'eigen', eigen_factorization(context.solvers), unknowns=dofs, symmetric=True,
+        wanted='the vibrations near the target', n_wanted=search['n_wanted'], n_basis=search['n_basis'],
+        lanczos=not complex_pencil, basis_on_device=search['basis_on_device'],
+        krylov_schur=search['basis_on_device'], tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0,
+        shifts=shifts, factor=tuple(names['factor']), applied=tuple(names['solve']), basis=tuple(names['basis']),
+        until=last)
+    searched = (f'A resonance is a vibration the matrices only rescale. Asked for: {asked}. The solver looks for '
+                f"{search['n_wanted']} candidates.")
+    if kind == 'band':
+        searched += (' The band is searched target by target; counting the resonances below each one tells where '
+                     'the next goes.')
+        factorise = replace(factorise, title=factorise.title.replace('once', 'at each target of the band', 1))
+    steps = [_assemble_step(settings_values, mesh, context, names, 'At the start of the study'),
+             MethodStep('transform', f'What is searched: {asked}', searched, role='eigen',
+                        terms=('eigenvector', 'shift_invert')),
+             factorise, iterate]
+    if pml:
+        steps.append(MethodStep('filter', 'Check the candidates',
+                                f'Candidates with more than {PML_RESONANCE_FRACTION:.0%} of their energy in the '
+                                'absorbing layers are dropped.',
+                                role='eigen', terms=('pml',)))
+    if _feature_count(context, _SQUEEZE_FILM) and mesh.kind == TRIANGLE_MESH:
+        steps.append(MethodStep(
+            'films', 'Damp each resonance with the gas film (squeeze film)',
+            'For each kept resonance the thin gas film is solved once at its frequency: its pressure gives the damping '
+            'and the frequency shift of that resonance.', work=(_FILM_SETUP_ITEM, _FILM_SOLVES_ITEM)))
+    steps.append(MethodStep(
+        'fields', 'Write the fields back to the mesh',
+        'The chosen resonance becomes the displacement w on the elements, scaled to 1 m at its peak: the result you '
+        'plot. Choosing another resonance repeats only this step.'))
+    set_up = (f'The out-of-plane displacement is solved for at {dofs:,} unknowns of the '
+              f'{_element_text(settings_values, mesh, context)}. The build only reads the materials: the matrices '
+              'are assembled when the study starts.')
+    return SolveMethod(tuple(steps), set_up=set_up)
 
 
 def _build_items(settings_values, mesh, context, nnz) -> tuple:
     """System build of a study (MembraneBase._ready_system, measured by its assembly_seconds counter): on triangles the
     ScalarHarmonicSystem build counted from the code (scalar_harmonic_build_items), the plate element term and
     interior-penalty edges, the port / mode projection set-up; a line: element assembly and pencil (CPU)."""
-    seconds = ('solvers', context.name, 'counters', 'assembly_seconds')
-    assemblies = ('solvers', context.name, 'counters', 'assemblies')
+    name = context.physics_spec.name   # a TimeContext's name, also read on a MemoryContext (the solve method's labels)
+    seconds = ('solvers', name, 'counters', 'assembly_seconds')
+    assemblies = ('solvers', name, 'counters', 'assemblies')
     order, plate = element_order(settings_values), _plate(context)
     if mesh.kind != TRIANGLE_MESH:
         local = 4 if plate else order + 1
@@ -1323,7 +1493,7 @@ def _time_estimate(settings_values, mesh, context):
         port_items = ()
         if triangles and _plate(context) and ports:   # dense strip pencil per port and frequency
             strip = 4.0 * math.sqrt(float(mesh.n_nodes))
-            port_items = (te.TimeItem('plate port strip modes (per port and frequency)', 'solve',
+            port_items = (te.TimeItem(_PLATE_PORT_ITEM, 'solve',
                                       ports * sweep['factorizations'], sweep['factorizations_kind'],
                                       (te.DenseFlops((PLATE_STRIP_EIG_FLOPS + PLATE_STRIP_DTN_FLOPS) * strip ** 3,
                                                      host=True), te.PythonCalls(60))),)
@@ -1370,6 +1540,8 @@ _FILM_LU_TIME_SCALE = 3.0
 _FILM_PYTHON_CALLS = 40      # load, solve and force per film and resonance
 _FILM_SETUP_CALLS = 200      # dof map, conditions and the mass matrix per film (once per footprint)
 _INT64_BYTES = 8
+_FILM_SETUP_ITEM = 'squeeze film set-up (per film)'                        # run-time item labels (solve method steps)
+_FILM_SOLVES_ITEM = 'squeeze film pressure solves (per film and resonance)'
 
 
 def _film_unknowns(mesh, n_selected_elements=None) -> int:
@@ -1391,10 +1563,10 @@ def _squeeze_film_time(settings_values, mesh, context):
     lu = (te.HostLU(unknowns, dimensions=2, complex=True, scale=_FILM_LU_TIME_SCALE),
           te.HostSolve(unknowns, dimensions=2, complex=True, scale=_FILM_LU_TIME_SCALE))
     return te.TimeEstimate((
-        te.TimeItem('squeeze film set-up (per film)', 'setup', float(films), 'exact',
+        te.TimeItem(_FILM_SETUP_ITEM, 'setup', float(films), 'exact',
                     (te.HostStream(_FILM_ENTRIES_PER_DOF * unknowns * (COMPLEX128_BYTES + _INT64_BYTES)),
                      te.PythonCalls(_FILM_SETUP_CALLS))),
-        te.TimeItem('squeeze film pressure solves (per film and resonance)', 'solve', solves, 'bounded',
+        te.TimeItem(_FILM_SOLVES_ITEM, 'solve', solves, 'bounded',
                     lu + (te.HostStream(_FILM_ENTRIES_PER_DOF * unknowns * COMPLEX128_BYTES),
                           te.PythonCalls(_FILM_PYTHON_CALLS)))))
 

@@ -3,8 +3,8 @@ tetrahedra): the 'linear' K_ff / tangent factor items and their fill, the ModalP
 kept HarmonicSystem's cuDSS pencil items, the MUMPS / PARDISO host factor items, the host assembly prices and the
 pattern_sum stream; imported by both definitions at module level (mechanics sub file "Memory estimates")."""
 from ...core import time_estimate as te
-from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES,
-                                     host_counted_lu_bytes)
+from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT64_BYTES,
+                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, host_counted_lu_bytes)
 from ...model.definition_helpers import eigen_factorization, eigen_subspace_size, host_direct_back_end
 from ...model.schema import solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
@@ -25,6 +25,21 @@ CSR_REBUILD_PASSES = 5
 
 
 LINEAR_STATIC_STATE_PHASE = 'static state'   # the 'linear' factor solve_static_state releases before the pencils
+# labels of the linear_factor_items one solve holds (the rest belong to the factor): split_linear_items
+_LINEAR_SOLUTION_ITEM = 'linear free-dof solution vector (float64)'
+_LINEAR_SOLVE_VECTORS_ITEM = 'linear cuDSS solve vectors (mixed: the GMRES basis)'
+
+
+def split_linear_items(items, factors=()) -> tuple:
+    """(factor labels, solve labels) of linear_factor_items' run / transient items and cuDSS factors, each label once:
+    a solve holds the solution vector and the cuDSS solve vectors, the factorisation the rest."""
+    factor, solve = [], []
+    for item in (*items, *factors):
+        label = item[1] if len(item) == 3 else item[0]
+        target = solve if label in (_LINEAR_SOLUTION_ITEM, _LINEAR_SOLVE_VECTORS_ITEM) else factor
+        if label not in target:
+            target.append(label)
+    return tuple(factor), tuple(solve)
 
 
 def factor_fill(mesh, order, unknowns, components, dimensions):
@@ -50,7 +65,7 @@ def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, 
                                              refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
     from ...solvers.sparse_direct import CUDSS_BACK_ENDS
     phase = 'static factorisation' if kept else LINEAR_STATIC_STATE_PHASE
-    solution = ('linear free-dof solution vector (float64)', FLOAT64_BYTES * dofs)
+    solution = (_LINEAR_SOLUTION_ITEM, FLOAT64_BYTES * dofs)
     if back_end not in CUDSS_BACK_ENDS:   # host SuperLU of a downloaded copy: _solve_free uploads the reduced K_ff CSR
         csr = ('reduced K_ff CSR uploaded for the factor (float64)',   # for the factorize call only
                FLOAT64_BYTES * entries + INT32_BYTES * (entries + dofs + 1))
@@ -66,7 +81,7 @@ def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, 
     values = ('linear cuDSS equilibrated lower-triangle CSR, diagonal, rhs buffer and row scale',
               operator_copy_bytes(dofs, entries, FLOAT64_BYTES, symmetric=True, mixed=mixed)
               + solve_buffer_bytes(dofs, FLOAT64_BYTES, mixed))
-    solving = ('linear cuDSS solve vectors (mixed: the GMRES basis)', solve_peak_bytes(dofs, FLOAT64_BYTES, mixed))
+    solving = (_LINEAR_SOLVE_VECTORS_ITEM, solve_peak_bytes(dofs, FLOAT64_BYTES, mixed))
     maps = ('linear cuDSS index maps of the refreshed pattern', index_map_bytes(dofs, entries, symmetry_check=False))
     refresh = ('linear cuDSS refactorisation (uploaded and equilibrated values)',
                refresh_peak_bytes(entries, FLOAT64_BYTES, symmetry_check=False, n_unknowns=dofs, mixed=mixed))
@@ -99,7 +114,24 @@ _SYMMETRY_CHECK_BYTES = 32
 # Arnoldi solve with the factor, the mass product and (eigs) the device Krylov-Schur basis
 EIGEN_SETUP_PHASE = 'eigen pencil set-up'
 EIGEN_FACTOR_PHASE = 'eigen factorisation'
-EIGEN_PHASE = 'eigen solve'
+EIGEN_PHASE = EIGEN_SOLVE_PHASE
+# labels of the eigen_device_items held by one operator application (the rest belong to the factor): split_eigen_items
+_SOLVE_VECTORS_ITEM = "eigen cuDSS one solve's vectors"
+_MASS_PRODUCT_ITEM = 'eigen device mass product (M on its own pattern: values, int32 indices, vectors)'
+_DEVICE_BASIS_ITEM = 'eigen device Krylov-Schur basis ({n_basis} + 3 x complex128)'
+
+
+def split_eigen_items(transient_items) -> tuple:
+    """(factor labels, application labels) of eigen_device_items' transient items, each label once: one operator
+    application holds the solve vectors, the device mass product and the device Krylov-Schur basis, the factor the
+    rest (pencil terms, uploads, index maps, values, buffers, CSR copies)."""
+    factor, applied = [], []
+    for _, label, _ in transient_items:
+        target = (applied if label in (_SOLVE_VECTORS_ITEM, _MASS_PRODUCT_ITEM)
+                  or label.startswith(_DEVICE_BASIS_ITEM.split('(')[0]) else factor)
+        if label not in target:
+            target.append(label)
+    return tuple(factor), tuple(applied)
 
 
 def eigen_device_items(context, dofs, entries, value_bytes, terms=2, term_bytes=None, symmetric=True, checked=False,
@@ -118,7 +150,7 @@ def eigen_device_items(context, dofs, entries, value_bytes, terms=2, term_bytes=
     switched = factorization == 'cudss_mixed' and dofs < MIXED_EIGEN_MIN_UNKNOWNS
     mixed = factorization == 'cudss_mixed' and not switched
     buffers = ('eigen cuDSS rhs buffer and row scale', solve_buffer_bytes(dofs, value_bytes, mixed))
-    solve_vectors = ('eigen cuDSS one solve\'s vectors', solve_peak_bytes(dofs, value_bytes, mixed))
+    solve_vectors = (_SOLVE_VECTORS_ITEM, solve_peak_bytes(dofs, value_bytes, mixed))
     factor_label = 'eigen cuDSS factor of K - sigma M'
     factors = ((factor_label, dofs, entries, value_bytes, dimensions, mixed),)
     host_items = (('eigen shift pencil term values and diagonals', terms * term_bytes * (entries + dofs)),)
@@ -153,11 +185,11 @@ def eigen_device_items(context, dofs, entries, value_bytes, terms=2, term_bytes=
     # ShiftPencil.device_mass: the host M uploaded on its own pattern (values of the pencil dtype, int32 indices /
     # indptr); the product vectors
     mass_entries = entries if mass_entries is None else int(mass_entries)
-    mass = ('eigen device mass product (M on its own pattern: values, int32 indices, vectors)',
+    mass = (_MASS_PRODUCT_ITEM,
             (value_bytes + INT32_BYTES) * mass_entries + INT32_BYTES * (dofs + 1) + 3 * value_bytes * dofs)
     basis_on_device, basis_bytes = (arnoldi_basis_bytes(dofs, n_basis, solver_backend(context.spec),
                                                         device_matvec=True) if complex_eigs else (False, 0))
-    basis = (f'eigen device Krylov-Schur basis ({n_basis} + 3 x complex128)', basis_bytes if basis_on_device else 0)
+    basis = (_DEVICE_BASIS_ITEM.format(n_basis=n_basis), basis_bytes if basis_on_device else 0)
     phases = {EIGEN_SETUP_PHASE: [stored, upload],
               EIGEN_PHASE: [stored, maps, values, buffers, solve_vectors, mass, basis]}
     factor_phases = [EIGEN_PHASE]

@@ -1,0 +1,279 @@
+"""Solve-method steps of the solver jobs (core.solve_method.MethodStep), worded once for every physics: a memory
+estimator puts them between its own steps (assembly before, fields after), so the same solver reads the same in every
+solve flow. Pure Python (CPU, GUI-thread safe); core is imported inside the functions, as every solvers module does."""
+from .direct_estimates import time_item_labels
+from .host_direct import factor_label
+from .sparse_direct import CUDSS_BACK_ENDS, MIXED_BACK_ENDS
+
+
+def _held(labels, until) -> tuple:
+    """HeldObjects of memory item labels held through step `until` ('' = beyond the last step); a HeldObject passes."""
+    from ..core.solve_method import HeldObject
+    return tuple(held if isinstance(held, HeldObject) else HeldObject(str(held), until=until) for held in labels)
+
+
+def direct_solve_steps(role, back_end, *, symmetric, solution, factor=(), solve=(), factorised='once', until='',
+                       factor_work=None, solve_work=None, keys=('factorise', 'solve')) -> tuple:
+    """(factorise, solve) MethodSteps of a sparse direct solve by the solver job `role` on the resolved `back_end`
+    (sparse_direct.BACK_ENDS, or an eigen factorization name): symmetric = an LDL^T where the library has one, solution
+    = the sentence on what one solve gives the model ('One solve gives the temperature in every cell.'), factor / solve
+    = the labels of the memory items the factorisation / one solve creates (held through step `until`), factorised =
+    how often, completing 'Factorise the matrix ...' ('once', 'at every wavelength'). The run-time items are those of
+    direct_estimates.time_estimate; a physics pricing the solve itself passes its own labels (factor_work / solve_work)."""
+    from ..core.solve_method import MethodStep
+    library = factor_label(back_end)
+    on_device = back_end in CUDSS_BACK_ENDS or back_end == 'cusolver_qr'
+    mixed = back_end in MIXED_BACK_ENDS
+    if back_end == 'cusolver_qr':
+        kind, term = 'QR', 'qr'
+    elif symmetric and library != 'SuperLU':
+        kind, term = 'LDL^T', 'ldlt'
+    else:
+        kind, term = 'LU', 'lu'
+    labels = time_item_labels(back_end)
+    where = 'on the graphics card' if on_device else 'on the processor'
+    factorise = MethodStep(
+        keys[0], f'Factorise the matrix {factorised} ({kind}, {library})',
+        f'The matrix is split into triangular factors {where}, so that every later solve is quick. The factors are '
+        'the largest object of the solve.',
+        role=role,
+        terms=(term,) + (('nested_dissection',) if back_end in CUDSS_BACK_ENDS else ())
+        + (('mixed_precision',) if mixed else ()),
+        creates=_held(factor, until),
+        work=(labels['factorisations'],) if factor_work is None else tuple(factor_work),
+        also_work=labels['factor_extras'] if factor_work is None else ())
+    solved = MethodStep(
+        keys[1], 'Solve with the factors',
+        str(solution) + (' Each solve is corrected with the double-precision matrix.' if mixed else ''),
+        role=role, creates=_held(solve, until),
+        work=(labels['solves'],) if solve_work is None else tuple(solve_work))
+    return factorise, solved
+
+
+# labels of a reduced sweep's run-time items (model.definition_helpers.reduced_sweep_time_items prices them)
+REDUCED_BASIS_ITEM = 'reduced model basis and projections'
+REDUCED_FIELDS_ITEM = 'reduced model fields (V y)'
+
+
+def sweep_frequency_count(study) -> int:
+    """Frequencies of a frequency_response study's resolved values (the list, else n_frequencies)."""
+    listed = study.get('frequencies')
+    return len(listed) if listed else int(study.get('n_frequencies') or 1)
+
+
+def frequency_sweep_steps(role, back_end, *, study, solution, factor=(), solve=(), reduced=(), symmetric=True,
+                          modes_role='', modes=(), modes_work=(), centre=None) -> tuple:
+    """MethodSteps of a fem.harmonic frequency_response sweep (study = the study's resolved values) whose complex
+    factorisations run on the solver job `role` (back_end, symmetric, factor / solve labels as direct_solve_steps;
+    solution: what one direct solve gives the model): 'direct' = factorise and solve at every frequency; 'adaptive' =
+    factorise and solve at the expansion frequencies, then the small model (reduced: its memory labels) and its
+    evaluation; 'modal' = the mode search at the band centre [Hz] (job modes_role, '' = a private shift-invert; modes /
+    modes_work: its memory and run-time labels), the static correction there, the small model and its evaluation."""
+    from ..core.solve_method import MethodStep
+    method = study.get('sweep_method', 'direct')
+    if method == 'direct':
+        return direct_solve_steps(role, back_end, symmetric=symmetric, solution=solution, factor=factor, solve=solve,
+                                  factorised='at every frequency')
+    count = sweep_frequency_count(study)
+    if method == 'adaptive':
+        moments = int(study.get('rom_moments', 4))
+        found = direct_solve_steps(
+            role, back_end, symmetric=symmetric, factor=factor, solve=solve, factorised='at a few frequencies',
+            solution=f'Each factor gives the response at its frequency and {moments} derivatives of it with '
+                     f'frequency: {moments + 1} fields.')
+        built = ('The fields found so far are the basis: every response in the band is taken as a mix of them. More '
+                 'frequencies are factorised (both ends and the middle first) where the small model is worst, until '
+                 f"it is accurate to {float(study.get('rom_tolerance', 1e-6)):g} (at most "
+                 f"{int(study.get('rom_max_points', 40))} frequencies).")
+    else:
+        modal_count = int(study.get('modal_count', 20))
+        where = 'the band centre' if centre is None else f'{float(centre):.6g} Hz'
+        search = MethodStep(
+            'modes', f'Find the {modal_count} modes nearest the band centre (shift-invert, ARPACK)',
+            f'The vibration modes of the model without damping nearest {where} are found: one factorisation '
+            'there, then repeated solves with it. Modes living in the absorbing layers are dropped.',
+            role=modes_role, terms=('eigenvector', 'shift_invert', 'arnoldi'), creates=_held(modes, 'modes'),
+            work=tuple(modes_work))
+        found = (search,) + direct_solve_steps(
+            role, back_end, symmetric=symmetric, factor=factor, solve=solve, factorised=f'once, at {where}',
+            solution='One solve per load there adds the part of the response the modes leave out.')
+        built = ('The modes and that correction are the basis: every response in the band is taken as a mix of '
+                 'them.')
+    reduce = MethodStep('reduce', 'Build a small model of the sweep (reduced model)',
+                        built + ' One more full solve, at the worst frequency, checks it.', terms=('reduced_model',),
+                        creates=_held(reduced, ''), work=(REDUCED_BASIS_ITEM,))
+    evaluate = MethodStep('evaluate', 'Evaluate the small model at every frequency',
+                          f'Each of the {count} frequencies is now a small dense solve, with no factorisation; fields '
+                          'are formed only for the frequencies shown.', work=(REDUCED_FIELDS_ITEM,))
+    return found + (reduce, evaluate)
+
+
+def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wanted, n_basis, lanczos,
+                       basis_on_device=False, krylov_schur=False, tolerance=0.0, shifts=1, factor=(), applied=(),
+                       basis=(), until='', keys=('factorise', 'iterate')) -> tuple:
+    """(factorise, iterate) MethodSteps of a shift-invert eigen search (arpack_shift_invert) by the solver job `role`
+    on its `factorization`, worded as em's resonance_search_method: unknowns of the shifted matrix, symmetric = a real
+    or Hermitian pencil (LDL^T where the library has one), wanted = what each round brings out ('the vibration modes
+    near 2.5 MHz'), n_wanted eigenpairs on n_basis basis vectors; lanczos = eigsh (ARPACK's symmetric iteration), else
+    eigs on the device Krylov-Schur (krylov_schur; basis_on_device) or host ARPACK; tolerance 0 = machine precision;
+    shifts: one factorisation per target; factor / applied / basis = labels of the memory items of the factor, of one
+    operator application and of the basis, held through step `until`."""
+    from ..core.solve_method import MethodStep
+    from .arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
+                                      LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS,
+                                      PENCIL_SETUP_ITEM, PLAN_ITEM)
+    library = factor_label(factorization)
+    mixed = factorization in MIXED_FACTORIZATIONS and int(unknowns) >= MIXED_EIGEN_MIN_UNKNOWNS
+    ldlt = symmetric and factorization in LDLT_FACTORIZATIONS
+    on_device = factorization in CUDSS_FACTORIZATIONS
+    where = 'on the graphics card' if on_device else 'on the processor'
+    shifts = max(int(shifts), 1)
+    factorise = MethodStep(
+        keys[0], f"Factorise the matrix {'once' if shifts == 1 else f'at each of the {shifts} targets'} "
+                 f"({'LDL^T' if ldlt else 'LU'}, {library})",
+        f'The matrix is split into triangular factors {where}, so that every later solve is quick. The factors are '
+        'the largest object of the solve.',
+        role=role, terms=('ldlt' if ldlt else 'lu',) + (('nested_dissection',) if on_device else ())
+        + (('mixed_precision',) if mixed else ()),
+        creates=_held(factor, until), work=(FACTORISATIONS_ITEM,), also_work=(PLAN_ITEM, PENCIL_SETUP_ITEM))
+    if lanczos:
+        method, term = 'Lanczos, ARPACK', 'lanczos'
+    elif krylov_schur:
+        method, term = 'Krylov-Schur', 'krylov_schur'
+    else:
+        method, term = 'Arnoldi, ARPACK', 'arnoldi'
+    accuracy = float(tolerance) or 2.220446049250313e-16
+    iterate = MethodStep(
+        keys[1], f'Iterate towards the eigenvalues ({method})',
+        f'Start from a random field and solve with the factors, again and again (one solve per round): each round '
+        f"brings {wanted} out more clearly. Up to {int(n_basis)} fields are kept "
+        f"{'on the graphics card' if basis_on_device else 'on the processor'} as the basis. It stops when the "
+        f'{int(n_wanted)} candidates are accurate to {accuracy:.3g}.',
+        role=role, terms=(term,), creates=_held(tuple(applied) + tuple(basis), until), work=(APPLICATIONS_ITEM,))
+    return factorise, iterate
+
+
+def _prefixed(prefix, label) -> str:
+    """A recipe label as a caller's labelled() estimate names it ('<prefix>: <label>'; no prefix: the label)."""
+    return f'{prefix}: {label}' if prefix else str(label)
+
+
+def pcg_solve_steps(role, values, *, unknowns, solution, setup=(), iterate=(), prepared='once', until='',
+                    reference='rhs', prefix='', keys=('prepare', 'iterate')) -> tuple:
+    """(prepare, iterate) MethodSteps of a pcg solve (solvers.pcg) by the solver job `role` with its resolved values
+    (preconditioner, precision, tolerance) on `unknowns`: prepare = the preconditioner (and the mixed float32 copy) set
+    up from the matrix, `prepared` completing 'Prepare the solver ...' ('once', 'for every new matrix'); iterate = the
+    CG rounds to the tolerance relative to `reference` ('rhs': the sources, 'initial_residual': a time step's change);
+    solution = what one solve gives the model; setup / iterate = labels of the memory items each creates (held through
+    `until`); prefix: the caller's labelled() prefix of the recipe items."""
+    from ..core.solve_method import MethodStep
+    from .pcg import FLOAT32_TOLERANCE_FLOOR, ITERATIONS_ITEM, REFINEMENTS_ITEM, SETUP_BUILT, SETUP_ITEM, SOLVES_ITEM
+    multigrid = values.get('preconditioner') == 'multigrid'
+    precision = values.get('precision', 'double')
+    mixed = precision == 'mixed'
+    tolerance = float(values.get('tolerance') or 1e-8)
+    if precision == 'single':
+        tolerance = max(tolerance, FLOAT32_TOLERANCE_FLOOR)
+    copy = ' A single-precision copy of the matrix is made for the rounds.' if mixed else ''
+    if multigrid:
+        prepare_text = (f'The {int(unknowns):,} unknowns are grouped into coarser and coarser copies of the problem '
+                        '(the levels), on which the slow, smooth part of the error is removed cheaply.' + copy)
+        # a small model solved once binds the Jacobi diagonal instead (pcg.MULTIGRID_MIN_UNKNOWNS): priced so
+        setup_work, setup_also = (SETUP_BUILT['multigrid'],), (SETUP_BUILT['jacobi'],)
+    else:
+        prepare_text = ('The diagonal of the matrix is kept: it scales every unknown by its own coupling to its '
+                        'neighbours.' + copy)
+        setup_work, setup_also = (SETUP_BUILT['jacobi'],), ()
+    name = 'multigrid' if multigrid else 'Jacobi'
+    preconditioner_term = 'multigrid' if multigrid else 'jacobi'
+    prepare = MethodStep(
+        keys[0], f'Prepare the solver {prepared} ({name})', prepare_text, role=role,
+        terms=(preconditioner_term,) + (('mixed_precision_cg',) if mixed else ()), creates=_held(setup, until),
+        work=tuple(_prefixed(prefix, SETUP_ITEM.format(built=built)) for built in setup_work),
+        also_work=tuple(_prefixed(prefix, SETUP_ITEM.format(built=built)) for built in setup_also))
+    measured = 'of the sources' if reference == 'rhs' else "of the step's change"
+    rounds = MethodStep(
+        keys[1], f"Solve by iteration ({'mixed-precision CG' if mixed else 'conjugate gradients'})",
+        f'Starting from the last result, each round improves all {int(unknowns):,} unknowns at once, until the '
+        f'remaining error is {tolerance:.3g} {measured}. ' + str(solution),
+        role=role, terms=('cg', preconditioner_term) + (('mixed_precision_cg',) if mixed else ()),
+        creates=_held(iterate, until),
+        work=tuple(_prefixed(prefix, label) for label in (ITERATIONS_ITEM, SOLVES_ITEM)
+                   + ((REFINEMENTS_ITEM,) if mixed else ())))
+    return prepare, rounds
+
+
+def banded_solve_steps(role, *, unknowns, solution, factor=(), solve=(), factorised='once', until='', prefix='',
+                       keys=('factorise', 'solve')) -> tuple:
+    """(factorise, solve) MethodSteps of the banded host Cholesky (solvers.banded, 1D models) by the solver job `role`
+    on `unknowns` along the line; arguments as direct_solve_steps (prefix: the caller's labelled() prefix)."""
+    from ..core.solve_method import MethodStep
+    from .banded import FACTORISATIONS_ITEM, SOLVES_ITEM
+    factorise = MethodStep(
+        keys[0], f'Factorise the matrix {factorised} (banded Cholesky)',
+        f'The {int(unknowns):,} unknowns lie on one line, so the matrix has only a few diagonals: it is split into '
+        'narrow triangular factors on the processor, which takes a moment.',
+        role=role, terms=('banded_cholesky',), creates=_held(factor, until),
+        work=(_prefixed(prefix, FACTORISATIONS_ITEM),))
+    solved = MethodStep(keys[1], 'Solve with the factors', str(solution), role=role, creates=_held(solve, until),
+                        work=(_prefixed(prefix, SOLVES_ITEM),))
+    return factorise, solved
+
+
+def line_block_solve_steps(role, *, shifts, unknowns, lines, line_cells, solution, operator=(), chunk=(), prefix='',
+                           what='frequencies', until='', keys=('lines', 'shifts')) -> tuple:
+    """(lines, shifts) MethodSteps of a line_block solve_shifted batch (solvers.line_block) by the solver job `role`:
+    the operator cut into `lines` blocks of `line_cells` cells (operator: its memory labels), then `shifts` shifted
+    solves (`what` they are: 'frequencies') in chunks of up to MAX_CHUNK_SHIFTS (chunk: one shift's memory labels);
+    solution = what one shift gives the model; prefix: the caller's labelled() prefix of the recipe items."""
+    from ..core.solve_method import MethodStep
+    from .line_block import FACTORISATIONS_ITEM, MAX_CHUNK_SHIFTS, SWEEPS_ITEM
+    cut = MethodStep(
+        keys[0], 'Cut the matrix into lines (line-block)',
+        f'The {int(unknowns):,} unknowns are taken line by line: {int(lines):,} lines of {int(line_cells):,} cells, '
+        'each line one dense block coupled only to its two neighbour lines.',
+        role=role, terms=('line_block',), creates=_held(operator, until))
+    solved = MethodStep(
+        keys[1], f'Solve all {int(shifts):,} {what} in batches (line-block)',
+        'Per shift the blocks are factorised line after line and solved in two sweeps, then corrected against the '
+        f'exact matrix; up to {MAX_CHUNK_SHIFTS} run together on the graphics card, as many as fit in its memory. '
+        + str(solution),
+        role=role, terms=('line_block',), creates=_held(chunk, until),
+        work=(_prefixed(prefix, FACTORISATIONS_ITEM), _prefixed(prefix, SWEEPS_ITEM)))
+    return cut, solved
+
+
+def nedelec_krylov_steps(role, values, *, backend, coarse_unknowns, columns, solution, symmetric=True, shell=False,
+                         prepare=(), iterate=(), prepared='once', until='', keys=('prepare', 'iterate')) -> tuple:
+    """(prepare, iterate) MethodSteps of a nedelec_krylov solve (solvers.nedelec_krylov) by the solver job `role` with
+    its resolved values on the run `backend`: prepare = the degree-1 coarse problem of coarse_unknowns rows (shell: a
+    PML shell kept at degree 2) factorised, `prepared` completing 'Factorise the linear-element problem ...'; iterate =
+    flexible GMRES of each of `columns` right-hand sides; solution = what one solve gives the model; prepare / iterate
+    = labels of the memory items each creates (held through `until`)."""
+    from ..core.solve_method import MethodStep
+    from .nedelec_krylov import ITERATIONS_ITEM, coarse_back_end
+    back_end = coarse_back_end(values.get('coarse_back_end', 'auto'), backend)
+    library = factor_label(back_end)
+    ldlt = symmetric and library != 'SuperLU'
+    labels = time_item_labels(back_end)
+    on_device = back_end in CUDSS_BACK_ENDS
+    kept = ', the absorbing shell kept quadratic' if shell else ''
+    kind = 'LDL^T' if ldlt else 'LU'
+    prepare_step = MethodStep(
+        keys[0], f'Factorise the linear-element problem {prepared} (p-multigrid, {kind}, {library})',
+        f'The same equations on linear elements, one number per edge ({int(coarse_unknowns):,} unknowns{kept}), are '
+        f"factorised {'on the graphics card' if on_device else 'on the processor'}: a much smaller problem than the "
+        'full one, which guides every round of the iteration.',
+        role=role, terms=('p_multigrid', 'ldlt' if ldlt else 'lu') + (('nested_dissection',) if on_device else ())
+        + (('mixed_precision',) if back_end in MIXED_BACK_ENDS else ()),
+        creates=_held(prepare, until), work=(labels['factorisations'],), also_work=labels['factor_extras'])
+    count = int(columns)
+    which = f'Each of the {count} right-hand sides is' if count > 1 else 'The right-hand side is'
+    rounds = MethodStep(
+        keys[1], 'Solve by iteration (flexible GMRES)',
+        f'{which} solved in rounds: smooth the error, correct it with the factorised linear-element problem, smooth '
+        f"again, until the remaining error is {float(values.get('tolerance', 1e-8)):.3g} of the sources. "
+        + str(solution),
+        role=role, terms=('flexible_gmres', 'p_multigrid'), creates=_held(iterate, until),
+        work=(ITERATIONS_ITEM, labels['solves']))
+    return prepare_step, rounds

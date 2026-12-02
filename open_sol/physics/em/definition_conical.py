@@ -27,6 +27,7 @@ from .definition_feature_validation import _line_cells, _selected_shapes, valida
 from .eigenfrequency import resonance_filter_time_item, resonance_table_result
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import conical_memory_estimate, host_factorization, pec_memory_estimate
+from .mode_methods import CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM
 from .renderer_conical import ConicalRenderer
 from .solvers.fdfd_conical import (CONICAL_MATERIAL_SCHEMA_KEY, CONICAL_PERMITTIVITY_ARRAYS,
                                    CONICAL_PERMITTIVITY_SLOTS, ConicalPhysics, conical_flux_result,
@@ -387,13 +388,13 @@ def _time_estimate(settings_values, mesh, context):
     if context.study.type == EIGENFREQUENCY_STUDY:
         host = eigen_backend_kwargs(context)
         eigenpairs = resonance_eigenpairs(context, optical=False)
-        return te.combine((te.TimeEstimate((te.TimeItem('conical assembly', 'assembly', 1.0, 'exact', assembly_ops),
+        return te.combine((te.TimeEstimate((te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, rhs=2, eigenpairs=eigenpairs, **host)))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
-    assembly = te.TimeItem('conical assembly', 'solve', points * solves, kind, assembly_ops,
+    assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'solve', points * solves, kind, assembly_ops,
                            limit=None if limit is None else points * limit, counter=physics_counter(context, 'solves'))
     # SuperLU: one factor per wavelength (GMRES on it after a material change); cuDSS refactorises per system change
     factorizations = points * solves if linear_solver_cudss(context.solvers) else points
@@ -411,7 +412,7 @@ FEM_CONICAL_ASSEMBLY_CALLS = 400
 
 def _triangle_time_estimate(settings_values, mesh, context):
     """em_fdfd_conical on a triangles mesh (eigenfrequency only): fem_resonance_time_estimate of one solve."""
-    return fem_resonance_time_estimate(settings_values, mesh, context, 'FEM conical assembly',
+    return fem_resonance_time_estimate(settings_values, mesh, context, FEM_CONICAL_ASSEMBLY_ITEM,
                                        FEM_CONICAL_ASSEMBLY_BYTES_PER_ENTRY, FEM_CONICAL_ASSEMBLY_CALLS,
                                        resonance_eigenpairs(context, optical=False))
 

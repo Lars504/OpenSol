@@ -18,7 +18,7 @@ from .backend import cp, cupy_installed
 
 __all__ = [
     'LEAK_TOLERANCE_BYTES', 'DEFAULT_BUDGET_FRACTION', 'DEFAULT_HEADROOM_BYTES', 'DeviceInfo', 'MemoryStatus',
-    'device_info', 'budget_device_info', 'memory_status', 'cpu_device_info', 'cpu_memory_status', 'pool_used_bytes', 'pool_reserved_bytes', 'set_budget', 'budget_bytes', 'pool_room_bytes', 'pool_high_water_bytes', 'release_cached_blocks', 'release_all',
+    'device_info', 'budget_device_info', 'memory_status', 'cpu_device_info', 'cpu_memory_status', 'pool_used_bytes', 'pool_reserved_bytes', 'set_budget', 'budget_bytes', 'pool_room_bytes', 'pool_high_water_bytes', 'release_cached_blocks', 'phase_start', 'phase_end', 'release_all',
     'is_out_of_memory', 'out_of_memory_message', 'drop_exception_frames', 'owned_bytes', 'format_bytes',
     'MemoryLedger', 'ledger_text',
 ]
@@ -223,8 +223,34 @@ def release_cached_blocks() -> None:
     plan, the cusolver_qr workspace), keeping the reserved bytes for pool_high_water_bytes; never a bare
     free_all_blocks, which would hide the run's earlier peak. No gc, no plan-cache clear (release_all between jobs)."""
     pool = cp.get_default_memory_pool()
-    _released['high_water'] = max(_released['high_water'], int(pool.total_bytes()))
+    reserved = int(pool.total_bytes())
+    _released['high_water'] = max(_released['high_water'], reserved)
+    for mark in _open_phases:   # the open phase measurements keep their peak too
+        mark['high_water'] = max(mark['high_water'], reserved)
     pool.free_all_blocks()
+
+
+_open_phases = []   # marks of the open phase_start measurements (release_cached_blocks updates their high water)
+
+
+def phase_start() -> dict:
+    """Start measuring one run phase's pool memory: cached blocks go back to the device (the reservation then holds the
+    live arrays and the free remainders of their chunks), returns the mark phase_end reads. GPU only."""
+    release_cached_blocks()
+    pool = cp.get_default_memory_pool()
+    reserved = int(pool.total_bytes())
+    mark = {'used': int(pool.used_bytes()), 'reserved': reserved, 'high_water': reserved}
+    _open_phases.append(mark)
+    return mark
+
+
+def phase_end(mark) -> tuple:
+    """(growth, unseen) of a phase_start mark: the pool's reserved high-water mark during the phase above its start
+    (the phase's peak of new arrays) and the free chunk remainders at the start, which the phase may have reused
+    unseen (the true peak lies in [growth, growth + unseen])."""
+    _open_phases.remove(mark)
+    high_water = max(mark['high_water'], int(cp.get_default_memory_pool().total_bytes()))
+    return high_water - mark['reserved'], mark['reserved'] - mark['used']
 
 
 def pool_high_water_bytes() -> int:

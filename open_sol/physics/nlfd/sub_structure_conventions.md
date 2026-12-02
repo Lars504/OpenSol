@@ -32,7 +32,15 @@ A new term (bulk, sheet or carrier-like) must:
 - add its exact tangent to `NewtonLinearization` (else Newton converges linearly, or not);
 - add its transpose to adjoint.py (`_channel_backward`; pump_depleted `depleted_cotangents`);
 - when lossy, add its density to absorption.py (`absorbed_power_density`: method independent);
-- add its buffers to `_memory_estimate` (run items vs phases: its comments).
+- add its buffers to `_memory_estimate` (run items vs phases: its comments) and their labels to the solve-method step
+  that makes them (`labels` there, `solve_method.nonlinear_method`).
+
+## Solve method
+- `solve_method.nonlinear_method` (core.solve_method) is fed by `_memory_estimate`; the channels' FDFD items are
+  sorted into its steps by what they hold (`_channel_step_labels`: the 'linear' tag, the run phase, and the solution
+  item found by `_CHANNEL_SOLUTION_ITEM`, which raises when em's fdfd estimator renames it). The em_fdfd estimator
+  gives a channel part no method of its own (it checks the physics type). A new branch of the iteration (iteration.py)
+  or a new run-time item of `_time_estimate` (label constants in solve_method.py) changes its step.
 
 Sheets: a `SheetMedium` lives in `solver.sheets`, never `solver.media` (poling_map, Miller, carriers and Kerr boxes
 iterate media). Its table entry is the host representative tensor (validation and build compute it alike); the values

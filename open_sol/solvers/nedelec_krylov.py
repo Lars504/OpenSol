@@ -59,6 +59,12 @@ COARSE_YEE_FRACTION = 0.08    # coarse factor size / the degree-2 operator's Yee
 DEGREE1_ROW_ENTRIES = 18      # stored entries per degree-1 Nedelec row (as definition_fdfd3d)
 DEGREE1_YEE_EQUIVALENT = 1.5  # Yee unknowns per degree-1 / degree-2 Nedelec unknown (fem3d YEE_EQUIVALENT_UNKNOWNS;
 DEGREE2_YEE_EQUIVALENT = 3.5  # runtimes import only solvers and core)
+# item labels (the solve method's steps name them): run-time recipe, memory items made per GMRES solve (the rest of
+# memory_items is made by prepare)
+ITERATIONS_ITEM = 'GMRES iterations (smoothing, products, Gram-Schmidt)'
+GMRES_BASIS_ITEM = 'GMRES basis and directions'
+SMOOTHER_VECTORS_ITEM = 'smoother vectors (diagonal, iterate, residuals)'
+COARSE_FACTOR_ITEM = 'coarse factor'
 
 
 def coarse_back_end(choice, backend) -> str:
@@ -398,17 +404,17 @@ def memory_items(values, unknowns, edges, backend, shell_fraction=0.0) -> tuple:
     vector_bytes = COMPLEX128_BYTES * int(unknowns)
     operator_bytes = 45 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)          # degree-2 rows (~45 entries)
     prolongation_bytes = 2 * 7 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)    # P and P^T (~7 entries per fine row)
-    krylov = ((f'GMRES basis and directions ({2 * restart + 1} complex128 vectors)', (2 * restart + 1) * vector_bytes),
+    krylov = ((f'{GMRES_BASIS_ITEM} ({2 * restart + 1} complex128 vectors)', (2 * restart + 1) * vector_bytes),
               ('equilibrated operator (+ its shifted twin of the V-cycle), prolongation / restriction copies',
                operator_bytes * (2 if float(values.get('shift', 0.0)) > 0.0 else 1) + prolongation_bytes),
-              ('smoother vectors (diagonal, iterate, residuals)', 4 * vector_bytes),
+              (SMOOTHER_VECTORS_ITEM, 4 * vector_bytes),
               # hybrid smoother: S^-1 G and its transpose (~4 entries per degree-2 row), A_phi on the P2 Lagrange dofs
               # (~1 / 3 of the Nedelec unknowns, ~27 entries per row)
               ('hybrid smoother potential space (S^-1 G, transpose, A_phi)',
                2 * 4 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns) + 9 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)))
     coarse_choice = coarse_back_end(values.get('coarse_back_end', 'auto'), backend)
-    coarse_item = ((f'coarse factor ({coarse_choice}, {coarse:,} unknowns: window degree 1, PML shell degree 2; 3D '
-                    'heuristic, uncalibrated)', factor_bytes),)
+    coarse_item = ((f'{COARSE_FACTOR_ITEM} ({coarse_choice}, {coarse:,} unknowns: window degree 1, PML shell degree '
+                    '2; 3D heuristic, uncalibrated)', factor_bytes),)
     coarse_matrix = (('coarse operator P^T A P', DEGREE1_ROW_ENTRIES * COMPLEX128_CSR_ENTRY_BYTES * coarse),)
     if backend == 'gpu':
         on_device = coarse_item if coarse_choice in ('cudss', 'cudss_mixed') else ()
@@ -437,7 +443,7 @@ def time_estimate(values, work):
     unknowns = float(work.unknowns)
     spmv = te.Spmv(unknowns, float(work.nnz), 16)
     orthogonal = te.Elementwise(16.0 * unknowns * restart, 16.0 * unknowns * restart / 2.0, launches=4)
-    iteration = te.TimeItem('GMRES iterations (smoothing, products, Gram-Schmidt)', 'iteration',
+    iteration = te.TimeItem(ITERATIONS_ITEM, 'iteration',
                             float(work.solves) * ITERATIONS_GUESS, 'guess',
                             tuple((1.0, spmv) for _ in range(2 * steps + 6)) + ((1.0, orthogonal),),
                             limit=float(work.solves) * int(values.get('max_iterations', 2000)), per_step=work.per_step)

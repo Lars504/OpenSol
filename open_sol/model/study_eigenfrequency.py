@@ -4,6 +4,7 @@ snapshot per
 resonance number."""
 import math
 
+from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, MultiShiftEigenSolver
 from .study import (_PARITY_SECTORS_PARAM, _background_fixed_point_params, _background_stage, _log_eigen_solve,
@@ -86,7 +87,8 @@ def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, co
         return [resonance.text() for resonance in eigen_solve.resonances]
 
     return _numbered_snapshots(session, solved, solve, lambda solver, number: solver.select_resonance(number),
-                               _reselect_first_resonance, 'resonance', 'eigen solve', recorder, live, emit, control, service)
+                               _reselect_first_resonance, 'resonance', 'eigen solve', recorder, live, emit, control, service,
+                               solve_phase=EIGEN_SOLVE_PHASE, select_phase=SELECT_RESONANCE_PHASE)
 
 
 def _validate_eigenfrequency(vctx, values):

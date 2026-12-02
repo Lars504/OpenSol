@@ -661,6 +661,23 @@ def reset_external_high_water() -> None:
     _external['high_water'] = _external['live']
 
 
+_external_phases = []   # marks of the open external_phase_start measurements (_track_external updates them)
+
+
+def external_phase_start() -> dict:
+    """Start following one run phase's cuDSS bytes (cuDSS's own plan figures, not measured): the mark
+    external_phase_end reads."""
+    mark = {'live': _external['live'], 'high_water': _external['live']}
+    _external_phases.append(mark)
+    return mark
+
+
+def external_phase_end(mark) -> int:
+    """cuDSS bytes reported above the live ones at the phase's start, at their high-water mark during the phase."""
+    _external_phases.remove(mark)
+    return max(mark['high_water'], _external['live']) - mark['live']
+
+
 def relative_asymmetry(matrix) -> float:
     """max |A - A^T| / max |A| of a host scipy sparse matrix (transpose, not conjugate: 0 = complex symmetric)."""
     csr = matrix.tocsr()
@@ -2280,7 +2297,10 @@ class CudssFactorization(ProbedFactor):
 
     def _track_external(self, permanent_bytes, peak_bytes) -> None:
         """Book a fresh plan in the process-wide outside-pool counters (external_live_bytes, its high-water mark)."""
-        _external['high_water'] = max(_external['high_water'], _external['live'] + max(permanent_bytes, peak_bytes))
+        peak = _external['live'] + max(permanent_bytes, peak_bytes)
+        _external['high_water'] = max(_external['high_water'], peak)
+        for mark in _external_phases:
+            mark['high_water'] = max(mark['high_water'], peak)
         _external['live'] += permanent_bytes
         self._tracked_bytes = permanent_bytes
 

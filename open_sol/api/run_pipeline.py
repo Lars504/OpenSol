@@ -591,6 +591,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'solvers': dict(study.get('solvers', {})),
         'run_memory': study.get('run_memory'),
         'external_memory': study.get('external_memory'),
+        'phase_memory': study.get('phase_memory'),
         'time_check': study.get('time_check'),
         'parameters': None if study_summary is None else _recorded_parameters(study_summary),
         'sweep_index': study.get('sweep_index'),

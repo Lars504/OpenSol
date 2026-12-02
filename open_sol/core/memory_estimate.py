@@ -22,6 +22,25 @@ LU_3D_ENTRIES_PER_UNKNOWN_4_3 = 30.0
 # (uncalibrated guess: compare with the eigen solve's factor_host_bytes in the study log)
 LU_VECTOR_3D_ENTRIES_PER_UNKNOWN_4_3 = 60.0
 FLOAT64_CSR_ENTRY_BYTES = FLOAT64_BYTES + INT32_BYTES
+# Run phases (transient_items) the studies measure around their hook calls (model.study.measured_phase): an estimator
+# naming one of these must book exactly the arrays of that hook call (eigen solve: solve_eigenfrequencies* /
+# solve_modes; select resonance: select_resonance)
+EIGEN_SOLVE_PHASE = 'eigen solve'
+SELECT_RESONANCE_PHASE = 'select resonance'
+# Label tag of an item a solver job (PhysicsType.solver_roles key) holds: its factor, Krylov / Arnoldi work, preconditioner
+# (solver_item); the solve flow books tagged items at that job's box (model sub file "Solve flow")
+SOLVER_ITEM_PREFIX = "solver '{role}': "
+
+
+def solver_item(role, label) -> str:
+    """Label of a memory item held by the solver job `role` of the estimated physics."""
+    return SOLVER_ITEM_PREFIX.format(role=role) + label
+
+
+def solver_items(role, items) -> list:
+    """(label, bytes) or (phase, label, bytes) items with their labels tagged by solver_item(role, ...)."""
+    return [(solver_item(role, item[0]), item[1]) if len(item) == 2 else (item[0], solver_item(role, item[1]), item[2])
+            for item in items]
 
 
 def phase_before_items(phase_bytes, later_bytes) -> int:
@@ -50,7 +69,9 @@ class MemoryEstimate:
     transient_items ((phase, label, bytes): freed when the phase ends; phases never overlap), never seen by the build
     ledger), device outside the pool (gpu_external: cuDSS factors alive through the run, external_transient_items:
     factors alive only in one run phase, + external_extra: the largest factorisation's peak on top), host (CPU
-    factorisations, analyses); items / host_items / run_items / external_items = ((label, bytes), ...)."""
+    factorisations, analyses); items / host_items / run_items / external_items = ((label, bytes), ...); a label of
+    memory a solver job holds carries solver_item's tag. methods: the core.solve_method.SolveMethod of each physics
+    that declares its solve steps (from_items checks their item labels; the solve flow draws them)."""
     gpu_steady: int = 0
     gpu_build_peak: int = 0
     host: int = 0
@@ -63,8 +84,10 @@ class MemoryEstimate:
     external_extra: int = 0
     external_items: tuple = ()
     external_transient_items: tuple = ()
+    methods: tuple = ()
 
     def __post_init__(self):
+        object.__setattr__(self, 'methods', tuple(self.methods))
         object.__setattr__(self, 'gpu_steady', int(self.gpu_steady))
         object.__setattr__(self, 'gpu_build_peak', max(int(self.gpu_build_peak), int(self.gpu_steady)))
         for name in ('host', 'gpu_run', 'gpu_external', 'external_extra'):
@@ -77,23 +100,34 @@ class MemoryEstimate:
 
     @classmethod
     def from_items(cls, items=(), build_extra=0, host_items=(), run_items=(), transient_items=(), external_items=(),
-                   external_extra=0, external_transient_items=()):
+                   external_extra=0, external_transient_items=(), methods=()):
         """Estimate whose gpu_steady / host / gpu_external are the sums of the items (zero-byte items dropped), gpu_run
         = run_items + the largest transient phase; gpu_build_peak = gpu_steady + build_extra, the transient device bytes
         of this part's own build step; external_extra = the transient cuDSS bytes of its largest factorisation;
         external_transient_items ((phase, label, bytes)): factors alive only in that run phase (a factor alive in
-        several phases is listed once per phase)."""
+        several phases is listed once per phase). methods (core.solve_method.SolveMethod): the solve steps over these
+        items; a step naming a label no item here has raises, zero-byte items leave the steps too."""
+        groups = [list(group) for group in (items, host_items, run_items, external_items)]
+        phase_groups = [list(group) for group in (transient_items, external_transient_items)]
+        given = ({str(label) for group in groups for label, _ in group}
+                 | {str(label) for group in phase_groups for _, label, _ in group})
+        for method in methods:
+            unknown = [label for label in method.labels() if label not in given]
+            if unknown:
+                raise ValueError('solve method: its steps name memory items the estimate does not book: '
+                                 + '; '.join(unknown))
         items, host_items, run_items, external_items = (
-            tuple((label, int(size)) for label, size in group if int(size) > 0)
-            for group in (items, host_items, run_items, external_items))
+            tuple((label, int(size)) for label, size in group if int(size) > 0) for group in groups)
         transient_items, external_transient_items = (
             tuple((phase, label, int(size)) for phase, label, size in group if int(size) > 0)
-            for group in (transient_items, external_transient_items))
+            for group in phase_groups)
+        kept = ({str(label) for group in (items, host_items, run_items, external_items) for label, _ in group}
+                | {str(label) for group in (transient_items, external_transient_items) for _, label, _ in group})
         steady = sum(size for _, size in items)
         return cls(steady, steady + max(int(build_extra), 0), sum(size for _, size in host_items), items, host_items,
                    sum(size for _, size in run_items) + largest_phase(transient_items)[1], run_items, transient_items,
                    sum(size for _, size in external_items), max(int(external_extra), 0), external_items,
-                   external_transient_items)
+                   external_transient_items, tuple(method.with_items(kept) for method in methods))
 
     @property
     def build_extra(self) -> int:
@@ -123,8 +157,23 @@ class MemoryEstimate:
         run = self.gpu_steady + sum(size for _, size in self.run_items) + run_phase
         return max(self.gpu_build_peak, run) + self.gpu_external + self.external_extra
 
+    def with_methods(self, methods, given=None):
+        """Copy with the solve methods added, for an estimate combined from parts (which no single from_items
+        checks): their steps keep only the labels booked here; with `given` (the labels of the zero-byte items the
+        parts dropped), a step naming a label neither booked nor given raises."""
+        booked = ({label for group in (self.items, self.host_items, self.run_items, self.external_items)
+                   for label, _ in group}
+                  | {label for group in (self.transient_items, self.external_transient_items) for _, label, _ in group})
+        if given is not None:
+            allowed = booked | {str(label) for label in given}
+            unknown = [label for method in methods for label in method.labels() if label not in allowed]
+            if unknown:
+                raise ValueError('solve method: its steps name memory items the estimate does not book: '
+                                 + '; '.join(unknown))
+        return replace(self, methods=self.methods + tuple(method.with_items(booked) for method in methods))
+
     def labelled(self, prefix):
-        """Copy with every item label (and transient phase) prefixed by '<prefix>: '."""
+        """Copy with every item label (and transient phase) prefixed by '<prefix>: ', its methods' owner alike."""
         def prefixed(group):
             return tuple((f'{prefix}: {label}', size) for label, size in group)
 
@@ -133,7 +182,8 @@ class MemoryEstimate:
         return replace(self, items=prefixed(self.items), host_items=prefixed(self.host_items),
                        run_items=prefixed(self.run_items), external_items=prefixed(self.external_items),
                        transient_items=phased(self.transient_items),
-                       external_transient_items=phased(self.external_transient_items))
+                       external_transient_items=phased(self.external_transient_items),
+                       methods=tuple(method.labelled(prefix) for method in self.methods))
 
     def largest_items(self, count=3, host=False, run=False, external=False):
         """The `count` largest (label, bytes) items (host / run (transient items included) / external items with host
@@ -182,7 +232,7 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
     """Sum of parts built one after another: steady, host, run, external and items add; the build peak = total steady +
     the build caches alive during the whole build (build_cache_bytes) + the largest transient extra of a single part;
     transient run phases (pool and phase-bound factors) and the external factorisation extra: the largest of all parts
-    (they never overlap)."""
+    (they never overlap); the parts' solve methods are kept."""
     estimates = list(estimates)
     steady = sum(estimate.gpu_steady for estimate in estimates)
     largest_extra = max((estimate.build_extra for estimate in estimates), default=0)
@@ -197,7 +247,8 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
                           run_items, transient_items,
                           sum(size for _, size in external_items),
                           max((estimate.external_extra for estimate in estimates), default=0), external_items,
-                          tuple(item for estimate in estimates for item in estimate.external_transient_items))
+                          tuple(item for estimate in estimates for item in estimate.external_transient_items),
+                          tuple(method for estimate in estimates for method in estimate.methods))
 
 
 def grid_transfer_estimate(source_edges, target_edges, kind) -> tuple:
@@ -269,7 +320,7 @@ _FACTORIZE_ALIVE_MASKS = 3
 def diffusion_system_estimate(window_cells, precision, cross_term=False, transient=False,
                               dimensions=2, mixed=False, multigrid=False, direct=False,
                               azimuthal=False, wrap=False, flux=False, dissipation=False,
-                              backend=None) -> MemoryEstimate:
+                              backend=None, role='linear') -> MemoryEstimate:
     """DiffusionSystem (core.fv_diffusion) on window_cells (3D: all window voxels, dimensions=3): prepare buffers, CSR
     pattern, assembled operators and vectors (steady; azimuthal: the kept azimuthal diagonal of an (r, z) order
     m != 0); build extra: the larger of the pattern build + anchor check and (multigrid) the setup while assemble's
@@ -283,7 +334,8 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     (solver_host_bytes) instead (a cuDSS one: the caller adds fem.diffusion.cudss_diffusion_estimate). wrap (phi wrap
     of a polar window or a cylindrical sector, symmetry 2.21): 2 more slots in the dense build array; its CSR entries stay within
     the 5 / 7 per row. flux (a caller computing flux_at_centres after its solves): its temporaries, transient phase
-    'flux post-processing'; dissipation (2D dissipation_density): the share arrays it keeps (run items)."""
+    'flux post-processing'; dissipation (2D dissipation_density): the share arrays it keeps (run items). The CG,
+    multigrid and direct-factor items are tagged as the solver job `role`'s (solver_item)."""
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
     entries_per_row = 9 if cross_term else 5
     cells = int(window_cells)
@@ -322,12 +374,12 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
              ('assembly vectors', assembly)]
     if mixed:
         from ..solvers.pcg import mixed_extra_bytes   # numpy only (the fv_diffusion exception of the core rule)
-        items.append(('mixed-precision CG (float32 operator copy, refinement vectors)',
+        items.append((solver_item(role, 'mixed-precision CG (float32 operator copy, refinement vectors)'),
                       mixed_extra_bytes(cells, entries_per_row * cells)))
     host_items = []
     if multigrid:
         from ..solvers import multigrid as amg   # numpy only (the fv_diffusion exception of the core rule)
-        items.append(('multigrid hierarchy (operators, prolongations, vectors)',
+        items.append((solver_item(role, 'multigrid hierarchy (operators, prolongations, vectors)'),
                       amg.hierarchy_bytes(cells, value_bytes, entries_per_row)))
         alive = (_FACTORIZE_ALIVE_VALUE_ARRAYS * value_bytes + _FACTORIZE_ALIVE_MASKS * BOOL_BYTES) * cells
         build_extra = max(build_extra, alive + amg.setup_extra_bytes(cells, value_bytes, entries_per_row))
@@ -349,6 +401,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
             host_items.append(('host SuperLU factor L + U (float64)', host_real_lu_bytes(cells, dimensions)))
             host_items.append(('host CSC copy of the operator (float64)',
                                FLOAT64_CSR_ENTRY_BYTES * entries_per_row * cells + INT32_BYTES * cells))
+    host_items = solver_items(role, host_items)   # multigrid aggregation, direct factor: all the linear solver's
     run_items, transient_items = [], []
     if flux:   # freed when the caller's post-processing returns
         n_flux = _FLUX_ARRAYS[3 if dimensions == 3 else 2] + (_CROSS_FLUX_ARRAYS if cross_term else 0)

@@ -179,6 +179,7 @@ class Session:
         self.pool_baseline_bytes = None     # pool used bytes before this build (set by study.build_session)
         self.pool_baseline_free_bytes = 0   # free pool bytes then (chunk remainders of open Results' arrays)
         self.external_baseline_bytes = None   # live cuDSS bytes outside the pool before this build (build_session)
+        self.phase_memory = {}              # physics -> run phase -> its measured record (study.measured_phase)
         self.build_memory = None            # builder memory record: MemoryLedger.as_record() + 'estimate' (or None)
         self.time_estimate = None           # core.time_estimate.TimeEstimate of one study run (None: no profile)
         self.closed = False
