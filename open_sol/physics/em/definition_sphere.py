@@ -13,7 +13,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
                                      host_counted_lu_bytes)
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, DIRECT_LINEAR_ROLE,
                                          GEOMETRY_SETTING, eigen_role)
-from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, resolve_values
+from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
 from .definition_common import (EIGENFREQUENCY_STUDY, EM_FAMILY, FREQUENCY_DOMAIN_STUDY, DEFAULT_WAVELENGTH,
                                 _complex_index, _em_physics_types, _material_issues, _permittivity_writer_issues,
@@ -28,11 +28,13 @@ from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import pec_memory_estimate
 from .mode_methods import study_wavelengths
 from .renderer_sphere import SphereRenderer
+from .optical_trap import force_evaluation_flops, trap_memory_items, trap_work_estimate
 from .solve_methods_fdfd import (SPHERE_REFINE_ITEM, SPHERE_TERM_ASSEMBLY_ITEM, SPHERE_TERM_EIGEN_ITEM,
-                                 SPHERE_TERM_SOLVE_ITEM, sphere_driven_method, sphere_resonance_method)
+                                 SPHERE_TERM_SOLVE_ITEM, SPHERE_TRAP_ITEM, sphere_driven_method,
+                                 sphere_resonance_method)
 from .solvers.fdfd_sphere import (SPHERE_MATERIAL_SCHEMA_KEY, SPHERE_PERMITTIVITY_ARRAYS, SPHERE_PERMITTIVITY_SLOTS,
-                                  SpherePhysics, sphere_dipole_result, sphere_plane_wave_result, sphere_probe_result,
-                                  sphere_resonance_table_result)
+                                  SpherePhysics, sphere_dipole_result, sphere_optical_trap_result,
+                                  sphere_plane_wave_result, sphere_probe_result, sphere_resonance_table_result)
 from .spherical_multipoles import DIPOLE_ORIENTATIONS, SPHERE_FAMILIES, SPHERE_FIELD_COMPONENTS
 
 _TYPE_NAME = 'em_fdfd_sphere'
@@ -166,6 +168,48 @@ _PROBE_PARAMS = (
                '(one order, one family), else NaN.',
           tip='Field recorded at the radius of the point; electric fields in V/m, magnetic fields in A/m.'),
 )
+_TRAP_PARAMS = (
+    Param('numerical_aperture', 'float', 1.2, label='Numerical aperture', unit='1', min=0.0, min_exclusive=True,
+          help='NA = n1 sin(theta_max) of the objective; below immersion_index and below the sample index (the last '
+               'radial cell; no total internal reflection at the interface).',
+          tip='Numerical aperture of the objective, e.g. 1.3 for an oil objective.'),
+    Param('fill_factor', 'float', 1.0, label='Pupil fill factor', unit='1', min=0.0, min_exclusive=True,
+          help='f0 = Gaussian beam waist / pupil radius: the pupil field is exp(-(sin theta / (f0 sin theta_max))^2); '
+               '1.05 = slightly overfilled.',
+          tip='Beam width over the back aperture of the objective: about 1 fills it, larger overfills it.'),
+    Param('immersion_index', 'float', 1.515, label='Immersion index', unit='1', min=1.0,
+          help='Refractive index n1 of the immersion oil and the coverslip (index matched); the sample medium is the '
+               "last radial cell (the plane wave's exterior).",
+          tip='Refractive index of the oil and the coverslip.'),
+    Param('power', 'float', 0.1, label='Beam power', unit='W', min=0.0, min_exclusive=True,
+          help='Power P [W] through the aperture in the immersion medium (before the interface; the transmission column '
+               'gives the share that enters the sample); forces and stiffnesses scale with it.',
+          tip='Laser power at the focus, in watts; the stiffness scales with it.'),
+    Param('focus_depths', 'float_list', [5e-6], label='Focus depths', unit='m',
+          help='Objective positions d [m]: how far the objective has moved past focusing on the coverslip surface '
+               '(the nominal focus in the immersion medium); the paraxial focus sits at d n2 / n1 in the sample. One '
+               'table row per depth and wavelength.',
+          tip='How far the objective is moved up from focusing on the coverslip surface, one value per row.'),
+    Param('lateral_range', 'float', 1e-6, label='Lateral range', unit='m', min=0.0, min_exclusive=True,
+          help='Half width [m] of the lateral force curves through the equilibrium (41 points each, along x and y).',
+          tip='How far the bead is moved sideways for the force curves.'),
+)
+_TRAP_DESCRIPTION = (
+    'Optical tweezers on the solved sphere: an x-polarised Gaussian pupil (fill factor f0) focused by an aplanatic '
+    'objective (numerical_aperture) from the immersion medium (immersion_index: oil and coverslip) through the planar '
+    "interface z = 0 into the sample medium (the last radial cell, the plane wave's exterior). The vector angular "
+    'spectrum (Richards-Wolf, Fresnel t_p / t_s at the interface, the depth aberration exp(i (k2 cos theta2 h - k1 cos '
+    'theta1 d))) is expanded in vector spherical waves about the bead centre, scattered with the Mie coefficients of '
+    'the plane_wave solve (needs one plane_wave, multipole_family both, multipole_orders 1..L) and the force is the '
+    'Maxwell stress on the sphere at the outer end of the radial line. Per focus depth d (objective moved d past '
+    'focusing on the interface): F_z along the axis from the bead touching the surface to past the paraxial focus d '
+    'n2 / n1, the stable equilibrium of lowest potential, stiffnesses k_x (along the polarisation), k_y, k_z there by '
+    "central differences and the lateral force curves. Result 'table', one row per wavelength and depth: wavelength, "
+    'focus_depth, height (bead centre above the interface, NaN = no stable trap: the bead stays on the coverslip), '
+    'paraxial_height, stiffness_x / _y / _z [N/m], transmission (interface power share), n_equilibria; extras per row '
+    'axial_heights / axial_force [m, N], lateral_offsets / lateral_force_x / lateral_force_y, stable_heights; '
+    'bead_radius, medium_index (per wavelength), power, numerical_aperture, fill_factor, immersion_index. Not modelled: '
+    'light reflected back by the interface after scattering (it matters within about a wavelength of the surface).')
 _RESONANCE_TABLE_DESCRIPTION = (
     "Resonances of the last eigenfrequency study solve, term by term (orders in list order, er before hr), nearest the "
     "target (the wavelength setting) first within each term. Result 'table', one row per resonance: resonance_number, "
@@ -183,6 +227,38 @@ def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
 def _validate_source(vctx, physics_spec, feature_spec, values):
     """Warning where the study eigen-solves the physics (sources play no part there)."""
     return eigen_only_feature_issues(vctx, physics_spec, feature_spec)
+
+
+def _validate_trap(vctx, physics_spec, feature_spec, values):
+    """Errors: no plane wave, a single family, orders not 1..L, NA not below the immersion index, no focus depth; the
+    eigen-study warning."""
+    issues = eigen_only_feature_issues(vctx, physics_spec, feature_spec)
+    path = feature_path(physics_spec, feature_spec)
+    settings = physics_spec.settings or {}
+    if not _enabled(physics_spec, ('plane_wave',)):
+        issues.append(Issue('error', path, 'optical_trap needs an enabled plane_wave on this physics (its Mie '
+                                           'coefficients scatter the focused beam)'))
+    if settings.get('multipole_family', 'both') != 'both':
+        issues.append(Issue('error', path, "optical_trap needs multipole_family 'both' (a focused beam excites both "
+                                           'families)'))
+    orders = settings.get('multipole_orders') or [settings.get('multipole_order', 1)]
+    if isinstance(orders, (list, tuple)) and all(isinstance(order, (int, float)) for order in orders):
+        if sorted(int(order) for order in orders) != list(range(1, len(orders) + 1)):
+            issues.append(Issue('error', path, f'optical_trap needs multipole_orders 1..L (every order up to the Mie '
+                                               f'limit), got {list(orders)}'))
+    aperture, immersion = values.get('numerical_aperture'), values.get('immersion_index')
+    if isinstance(aperture, (int, float)) and isinstance(immersion, (int, float)) and not aperture < immersion:
+        issues.append(Issue('error', path, f'numerical_aperture {aperture:g} must stay below immersion_index '
+                                           f'{immersion:g}'))
+    if not values.get('focus_depths'):
+        issues.append(Issue('error', path, 'focus_depths needs at least one objective position [m]'))
+    return issues
+
+
+def _apply_trap(ctx, solver, feature_spec, values, selection):
+    return solver.add_optical_trap(values['numerical_aperture'], fill_factor=values['fill_factor'],
+                                   immersion_index=values['immersion_index'], power=values['power'],
+                                   focus_depths=values['focus_depths'], lateral_range=values['lateral_range'])
 
 
 def _apply_plane_wave(ctx, solver, feature_spec, values, selection):
@@ -248,6 +324,11 @@ _FEATURES = (
                         'factor, multipole order and family.',
                 apply=apply_resonance_table, result=object_result(sphere_resonance_table_result, with_solver=True),
                 validate=_validate_resonance_table),
+    FeatureType('optical_trap', 'Optical trap', 'monitor', None, params=_TRAP_PARAMS, result_kind='table',
+                description=_TRAP_DESCRIPTION,
+                summary='Optical tweezers: where a microscope objective focusing through the coverslip holds the '
+                        'sphere, and how stiffly, for each objective position.',
+                apply=_apply_trap, result=object_result(sphere_optical_trap_result), validate=_validate_trap),
 )
 
 # ---- type ----
@@ -271,7 +352,8 @@ _DESCRIPTION = (
     'stationary (one driven solve at the wavelength setting; with heat through heat_em_thermo_optic / '
     'em_heat_joule: the heat physics should share the spherical domain, it gets the sphere-mean absorbed power), '
     'frequency_domain (one driven solve per wavelength), eigenfrequency. Features: plane_wave, dipole_source, '
-    'field_probe, pec_domain, resonance_table. Materials: isotropic eps_r, sigma_e, mu_r, sigma_m and dispersion '
+    'field_probe, pec_domain, resonance_table, optical_trap (optical tweezers: equilibrium and stiffness of the sphere '
+    'in a beam focused through a coverslip, from the plane-wave Mie coefficients). Materials: isotropic eps_r, sigma_e, mu_r, sigma_m and dispersion '
     'poles (no anisotropy), constant on every shell (a material varying along theta is a run error: draw circles '
     'about the origin). Cannot share a model with other EM types. heat_em_thermo_optic '
     "writes eps_r (slot eps_r_update). The instance is usually named 'em'.")
@@ -466,6 +548,31 @@ def _study_count(context, name, default):
         return default
 
 
+def _trap_order(settings_values) -> int:
+    """Expansion order of the optical trap: the last Mie order + its zero pad (optical_trap header)."""
+    return max(_orders(settings_values)) + 1
+
+
+def _trap_works(settings_values, context) -> list:
+    """optical_trap.trap_work_estimate (theta nodes, phi nodes, force evaluations) of every enabled optical_trap's
+    focus depth at each study wavelength (driven studies; [] otherwise or when its values do not resolve)."""
+    if eigen_solved(context.spec, context.physics_spec.name):
+        return []
+    trap_type = next(feature for feature in _FEATURES if feature.name == 'optical_trap')
+    max_order = _trap_order(settings_values)
+    wavelengths = study_wavelengths(settings_values, context)
+    works = []
+    for feature in _enabled(context.physics_spec, ('optical_trap',)):
+        try:
+            values = resolve_values(trap_type.params, feature.params or {}, context.parameters)
+            works += [trap_work_estimate(values['numerical_aperture'], values['immersion_index'], wavelength, depth,
+                                         values['lateral_range'], max_order)
+                      for wavelength in wavelengths for depth in values['focus_depths'] or ()]
+        except (KeyError, ValueError, TypeError):
+            continue
+    return works
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Display fields on the run backend (7 float32 radial profiles); host: one term's materials, tridiagonal
     operators and SuperLU factor, vectors and centre fields; eigenfrequency: the Arnoldi basis of one term's search and
@@ -497,10 +604,17 @@ def _memory_estimate(settings_values, mesh, context):
             shown=(solutions_item[0],))
     else:
         wavelengths = study_wavelengths(settings_values, context)
+        works = _trap_works(settings_values, context)
+        trap_items = ()
+        if works:   # one force evaluation at a time: the largest quadrature
+            n_theta, n_phi, _ = max(works, key=lambda work: work[0] * work[1])
+            trap_items = trap_memory_items(n_theta, n_phi, _trap_order(settings_values))
+            host_items += list(trap_items)
         method = sphere_driven_method(
             n_shells=n_cells, nodes=nodes, n_terms=n_terms, wavelengths=wavelengths,
             assembled=(assembly_item[0],), factor=(factor_item[0],), solutions=(solutions_item[0],),
-            factorised='at every wavelength' if len(wavelengths) > 1 else 'once')
+            factorised='at every wavelength' if len(wavelengths) > 1 else 'once',
+            trap=tuple(label for label, _ in trap_items), n_focus_depths=len(works) // max(len(wavelengths), 1))
     return MemoryEstimate.from_items((('display fields (7 x float32 per window cell)',
                                        7 * FLOAT32_BYTES * window_cells),),
                                      host_items=host_items, methods=(method,))
@@ -528,10 +642,19 @@ def _time_estimate(settings_values, mesh, context):
         return te.TimeEstimate(items)
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
-    return te.TimeEstimate((te.TimeItem(
+    items = [te.TimeItem(
         SPHERE_TERM_SOLVE_ITEM, 'solve', points * solves * n_terms, kind,
         assembly + factor_solve + ((float(_SOLVE_CLASSES), solve),),
-        limit=None if limit is None else points * limit * n_terms, counter=physics_counter(context, 'term_solves')),))
+        limit=None if limit is None else points * limit * n_terms, counter=physics_counter(context, 'term_solves'))]
+    works = _trap_works(settings_values, context)   # every wavelength of the study already
+    evaluations = float(sum(work[2] for work in works))
+    if evaluations > 0.0:
+        max_order = _trap_order(settings_values)
+        flops =sum(work[2] * force_evaluation_flops(work[0], work[1], max_order) for work in works) / evaluations
+        items.append(te.TimeItem(SPHERE_TRAP_ITEM, 'evaluation', solves * evaluations, 'guess',
+                                 (te.DenseFlops(flops, host=True), te.PythonCalls(36 * max_order + 50)),
+                                 counter=physics_counter(context, 'trap_force_evaluations')))
+    return te.TimeEstimate(tuple(items))
 
 
 EM_FDFD_SPHERE = PhysicsType(
@@ -569,9 +692,11 @@ EM_FDFD_SPHERE = PhysicsType(
 
 
 def _selftest_cases():
-    """The em_fdfd_sphere SelfTestCases (imported on the first registry.selftests(), not by get_registry)."""
+    """The em_fdfd_sphere SelfTestCases with the optical-trap ones (route A and the em_fdfd_bor optical_force cross
+    check; imported on the first registry.selftests(), not by get_registry)."""
+    from .selftests_optical_trap import TRAP_SELFTEST_CASES
     from .selftests_sphere import SPHERE_SELFTEST_CASES
-    return SPHERE_SELFTEST_CASES
+    return SPHERE_SELFTEST_CASES + TRAP_SELFTEST_CASES
 
 
 def register(registry):

@@ -56,7 +56,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...core.constants import C0, ETA0, MU0
+from ...core.constants import C0, EPS0, ETA0, MU0
 from .boundaries import BCType, cpml_axis_profiles
 from .eigenfrequency import EigenSolve, Resonance, solve_resonances
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
@@ -665,6 +665,88 @@ def box_flux(system, fields, r_cells, z_cells):
     if i0 > 0:
         power -= _r_face_power(system, fields, i0, i0, z_cells, z_weights)
     return power
+
+
+# ---- optical force: Maxwell stress on a closed (r, z) box in a lossless isotropic medium ----
+# F_z = int T_zj n_j dA with T = 1/2 Re(eps E E* + mu H H*) - 1/4 (eps |E|^2 + mu |H|^2) I: on the z faces T_zz = 1/4
+# [eps (|E_z|^2 - |E_r|^2 - |E_phi|^2) + mu (|H_z|^2 - |H_r|^2 - |H_phi|^2)] (dA = r dr dphi), on the cylinders T_zr =
+# 1/2 Re(eps E_z E_r* + mu H_z H_r*) (dA = r dphi dz). Every product of one exp(-j m phi) order is phi-independent
+# (2 pi); different orders do not mix in F_z (their products integrate to 0 over phi), F_x = F_y = 0 for one order. All
+# six components are sampled at common face points: (r centres, z edge) on z faces, (r edge, z centres) on cylinders,
+# by averaging edge values and interpolating centre values (second order).
+def _between(values, widths, axis):
+    """Linear interpolation of the two centre slices of `values` along `axis` (cells of `widths`) onto their edge."""
+    lower, upper = np.take(values, 0, axis=axis), np.take(values, 1, axis=axis)
+    return (lower * widths[1] + upper * widths[0]) / (widths[0] + widths[1])
+
+
+def _z_face_stress(system, fields, edge, cells, eps, mu):
+    """int T_zz r dr [N per radian] over r cells [lo, hi) on z-edge `edge` (eps, mu absolute)."""
+    lo, hi = cells
+    rows, widths = slice(edge - 1, edge + 1), system.z_axis.real_widths[edge - 1:edge + 1]
+    e_r = _between(0.5 * (fields['er'][lo:hi, rows] + fields['er'][lo + 1:hi + 1, rows]), widths, 1)
+    e_phi = _between(fields['ephi'][lo:hi, rows], widths, 1)
+    h_z = _between(0.5 * (fields['hz'][lo:hi, rows] + fields['hz'][lo + 1:hi + 1, rows]), widths, 1)
+    h_phi = 0.5 * (fields['hphi'][lo:hi, edge] + fields['hphi'][lo + 1:hi + 1, edge])
+    e_z, h_r = fields['ez'][lo:hi, edge], fields['hr'][lo:hi, edge]
+    density = 0.25 * (eps * (np.abs(e_z) ** 2 - np.abs(e_r) ** 2 - np.abs(e_phi) ** 2)
+                      + mu * (np.abs(h_z) ** 2 - np.abs(h_r) ** 2 - np.abs(h_phi) ** 2))
+    areas = system.r_axis.real_centres[lo:hi] * system.r_axis.real_widths[lo:hi]
+    return float(np.sum(areas * density))
+
+
+def _r_face_stress(system, fields, edge, cells, eps, mu):
+    """int T_zr r dz [N per radian] over z cells [lo, hi) on the cylinder at r-edge `edge` (eps, mu absolute)."""
+    lo, hi = cells
+    columns, widths = slice(edge - 1, edge + 1), system.r_axis.real_widths[edge - 1:edge + 1]
+    e_z =_between(0.5 * (fields['ez'][columns, lo:hi] + fields['ez'][columns, lo + 1:hi + 1]), widths, 0)
+    h_r = _between(0.5 * (fields['hr'][columns, lo:hi] + fields['hr'][columns, lo + 1:hi + 1]), widths, 0)
+    e_r, h_z = fields['er'][edge, lo:hi], fields['hz'][edge, lo:hi]
+    density = 0.5 * (eps * e_z * np.conj(e_r) + mu * h_z * np.conj(h_r)).real
+    radius = float(np.sum(system.r_axis.real_widths[:edge]))
+    return float(radius * np.sum(system.z_axis.real_widths[lo:hi] * density))
+
+
+def box_force_z(system, fields, r_cells, z_cells, eps_r, mu_r) -> float:
+    """Time-averaged F_z [N] on everything inside the cell box [r_lo, r_hi) x [z_lo, z_hi) of one travelling exp(-j m
+    phi) order (ring weight 2 pi, as box_flux) from the Maxwell stress on its faces in the medium eps_r, mu_r (real)."""
+    (i0, i1), (j0, j1) = r_cells, z_cells
+    nr, nz = system.shape
+    if not (0 <= i0 < i1 <= nr - 1 and 1 <= j0 < j1 <= nz - 1):
+        raise ValueError(f'force box cells [{i0}, {i1}) x [{j0}, {j1}) need one cell beyond r_hi, z_lo and z_hi '
+                         f'inside the {nr} x {nz} grid')
+    eps, mu = EPS0 * float(eps_r), MU0 * float(mu_r)
+    per_radian = (_z_face_stress(system, fields, j1, r_cells, eps, mu)
+                  - _z_face_stress(system, fields, j0, r_cells, eps, mu)
+                  + _r_face_stress(system, fields, i1, z_cells, eps, mu))
+    if i0 > 0:
+        per_radian -= _r_face_stress(system, fields, i0, z_cells, eps, mu)
+    return 2.0 * math.pi * per_radian
+
+
+def box_face_medium(materials, r_cells, z_cells) -> tuple:
+    """(eps_r, mu_r) real of the cells the faces of a force box sample (one cell either side of each face); ValueError
+    when they differ, are anisotropic, lossy or PEC: the stress needs one lossless isotropic medium around the box."""
+    (i0, i1), (j0, j1) = r_cells, z_cells
+    nr, nz = materials.eps.shape
+    shell = np.zeros((nr, nz), dtype=bool)
+    shell[max(i0 - 1, 0):i1 + 1, j0 - 1:j1 + 1] = True
+    shell[(i0 + 1 if i0 > 0 else 0):i1 - 1, j0 + 1:j1 - 1] = False
+    values = {'eps_phiphi': materials.component('phi')[shell], 'eps_rr': materials.component('r')[shell],
+              'eps_zz': materials.component('z')[shell], 'mu': np.asarray(materials.mu, dtype=np.complex128)[shell]}
+    if np.any(materials.pec[shell]):
+        raise ValueError('optical force box: its faces cross PEC cells; enlarge the box into the surrounding medium')
+    eps_ref, mu_ref = complex(values['eps_phiphi'][0]), complex(values['mu'][0])
+    for name, array in values.items():
+        reference = mu_ref if name == 'mu' else eps_ref
+        if np.any(np.abs(array - reference) > 1e-9 * abs(reference)):
+            raise ValueError(f'optical force box: {name} varies on the cells around its faces (from {reference:.6g}); '
+                             'the box must lie in one isotropic medium: enlarge or move it off interfaces')
+    for name, value in (('eps', eps_ref), ('mu', mu_ref)):
+        if abs(value.imag) > 1e-9 * abs(value.real) or value.real <= 0.0:
+            raise ValueError(f'optical force box: the medium around it must be lossless with positive {name}, got '
+                             f'{value:.6g}')
+    return eps_ref.real, mu_ref.real
 
 
 def source_power(system, solution, rhs):

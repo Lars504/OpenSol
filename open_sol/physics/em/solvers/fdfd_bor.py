@@ -11,7 +11,7 @@ from ....core.backend import to_host
 from ....core.constants import C0, EPS0, FACES
 from ....core.solver_base import PhysicsSolver
 from ..body_of_revolution import (BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, BORAssembly, BORMaterials, axis_class,
-                                  bor_row_scale, centre_fields, distinct_orders, far_field_power, far_field_samples,
+                                  bor_row_scale, box_face_medium, box_force_z, centre_fields, distinct_orders, far_field_power, far_field_samples,
                                   line_flux, merge_order_solves, order_pair_fields, order_sum_far_field,
                                   point_current_rhs, size_issue_for, solve_bor_resonances, yee_centres, yee_e_fields,
                                   yee_fields)
@@ -583,6 +583,17 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
         (r, z); a box bottom on a pec / pmc z_lo wall is mirrored."""
         return self._add_monitor(BORNearToFar(*bor_far_field_box(self.domain, self.boundary_config, x0, y0, x1, y1)))
 
+    def add_optical_force(self, x0, y0, x1, y1):
+        """Optical force monitor (BORForceMonitor) on the box of cells covering [x0, x1] x [y0, y1] (r, z): its faces
+        in one lossless isotropic medium, one window cell beyond r_hi, z_lo and z_hi."""
+        ix0, ix1, iy0, iy1 = box_cells(self.domain, x0, y0, x1, y1, 'Optical force box')
+        window_r, window_z = self.domain.physical_window()
+        if ix1 >= window_r.stop or iy1 >= window_z.stop or iy0 <= window_z.start:
+            raise ValueError(f'Optical force box cells [{ix0}, {ix1}) x [{iy0}, {iy1}) need one window cell beyond '
+                             f'r_hi, z_lo and z_hi (window [{window_r.start}, {window_r.stop}) x [{window_z.start}, '
+                             f'{window_z.stop}))')
+        return self._add_monitor(BORForceMonitor((ix0, ix1), (iy0, iy1)))
+
     def add_mode_monitor(self, position, span, mode_number=1):
         """Port monitor (bor_ports.BORModeMonitor) on the z = position line over r = span (from the axis, or annular)."""
         row, span_cells, label = port_cells(self.domain, 'x', position, span, 'Mode monitor')
@@ -769,6 +780,49 @@ class BORFluxMonitor:
         return records[0][0], np.array([record[1] for record in records], dtype=np.float64)
 
 
+class BORForceMonitor:
+    """Optical force F_z [N] on everything inside a closed (r, z) cell box per driven solve (body_of_revolution.
+    box_force_z): the physical beam's force, so a focused beam drive (the m = 1 standing wave) takes its ring weight
+    ring_angle(1) instead of the travelling wave's 2 pi; an order sum adds its signed orders."""
+
+    def __init__(self, r_cells, z_cells):
+        self.r_cells = (int(r_cells[0]), int(r_cells[1]))
+        self.z_cells = (int(z_cells[0]), int(z_cells[1]))
+        self._records = {}   # omega -> (F_z [N], medium index, focused beam power [W] or NaN)
+        self._pending = 0.0
+
+    def _medium(self, physics):
+        return box_face_medium(physics.last_materials, self.r_cells, self.z_cells)
+
+    def record_order(self, physics, system, terms):
+        """F_z of one order's terms (+m, -m) of a driven order sum; the first listed order starts a new sum."""
+        if abs(terms[0][0]) == physics.driven_orders[0]:
+            self._pending = 0.0
+        eps_r, mu_r = self._medium(physics)
+        self._pending += sum(box_force_z(system, fields, self.r_cells, self.z_cells, eps_r, mu_r)
+                             for _, fields in terms)
+
+    def record(self, physics):
+        from ....core.metric import ring_angle
+        eps_r, mu_r = self._medium(physics)
+        beams = [source for source in physics.sources if isinstance(source, BORFocusedBeam)]
+        beam_power = float(sum(beam.power for beam in beams)) if beams else math.nan
+        if physics.driven_orders:
+            force, self._pending = self._pending, 0.0
+        else:
+            system = physics.system
+            force = box_force_z(system, physics.yee(), self.r_cells, self.z_cells, eps_r, mu_r)
+            if beams:   # the linearly polarised beam is the standing wave of its order (bor_focused_beam "Power")
+                force *= ring_angle(system.azimuthal_order) / (2.0 * math.pi)
+        self._records[float(physics.solved_omega)] = (force, math.sqrt(eps_r * mu_r), beam_power)
+
+    def recorded(self):
+        """(omega float64 in ascending wavelength order, float64 (n, 3): F_z [N], medium index, beam power [W])."""
+        omegas, values = _ascending_wavelength(self._records, f'optical force box cells {self.r_cells} x '
+                                                              f'{self.z_cells}')
+        return omegas, np.array(values, dtype=np.float64).reshape(-1, 3)
+
+
 class BORNearToFar:
     """Equivalent-current samples of a closed (r, z) cell box per driven solve (body_of_revolution.far_field_samples)
     with the azimuthal order solved; mirror_sign +1 / -1 mirrors a box bottom on a pmc / pec z_lo wall."""
@@ -803,6 +857,21 @@ class BORNearToFar:
         """(omega float64 in ascending wavelength order, list of (azimuthal order, far_field_samples) or of an order
         sum (orders tuple, [(signed order, far_field_samples)])); ValueError before a solve."""
         return _ascending_wavelength(self._samples, f'far-field box cells {self.r_cells} x {self.z_cells}')
+
+
+def bor_optical_force_result(monitor) -> dict:
+    """'xy' of a BORForceMonitor vs ascending wavelength: series force_z [N] and, with a focused beam, q_z = F_z c / (n
+    P) (the trapping efficiency, n the medium index around the box, P the beam power); extras frequency, wavelength,
+    medium_index, beam_power (NaN without a focused beam), box cells."""
+    omegas, values = monitor.recorded()
+    frequency = omegas / (2.0 * math.pi)
+    wavelength = C0 / frequency
+    with np.errstate(divide='ignore', invalid='ignore'):
+        efficiency = values[:, 0] * C0 / (values[:, 1] * values[:, 2])
+    return {'kind': 'xy', 'x': wavelength, 'x_label': 'Wavelength', 'x_unit': 'm', 'y_label': 'Optical force',
+            'series': {'force_z': values[:, 0], 'q_z': efficiency}, 'series_units': {'force_z': 'N', 'q_z': '1'},
+            'frequency': frequency, 'wavelength': wavelength.copy(), 'medium_index': values[:, 1],
+            'beam_power': values[:, 2], 'r_cells': list(monitor.r_cells), 'z_cells': list(monitor.z_cells)}
 
 
 def bor_probe_result(probe) -> dict:

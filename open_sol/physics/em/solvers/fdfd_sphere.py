@@ -64,6 +64,10 @@ class SpherePlaneWave:
         """(omega float64 in ascending wavelength order, [{(family, order): (coefficient, C_sca, C_ext)}])."""
         return _ascending_wavelength(self._records, 'the plane wave')
 
+    def terms_at(self, omega) -> dict:
+        """{(family, order): (coefficient, C_sca, C_ext)} of the solve at omega [rad/s]; KeyError when not solved."""
+        return self._records[float(omega)]
+
 
 class SphereDipoleSource:
     """A SphereDipole and its emitted power per solve and term."""
@@ -118,6 +122,79 @@ class SphereFieldProbe:
         omegas, values = _ascending_wavelength(self._values, f'the field probe {self.field_component} at radial cell '
                                                              f'{self.ix}')
         return omegas, np.array(values, dtype=np.float64).reshape(-1, 2)
+
+
+class SphereOpticalTrap:
+    """Optical trap of the solved sphere (optical_trap module) in a beam focused through an interface: per driven solve
+    a TrapRecord per focus depth from the plane wave's Mie coefficients (every order 1..L of both families)."""
+
+    def __init__(self, numerical_aperture, fill_factor, immersion_index, power, focus_depths, lateral_range):
+        depths = tuple(float(depth) for depth in focus_depths)
+        if not depths or not all(math.isfinite(depth) for depth in depths):
+            raise ValueError(f'optical trap: focus_depths must be a non-empty list of finite depths [m], got '
+                             f'{focus_depths!r}')
+        lateral_range = float(lateral_range)
+        if not (math.isfinite(lateral_range) and lateral_range > 0.0):
+            raise ValueError(f'optical trap: lateral_range must be finite and > 0 [m], got {lateral_range!r}')
+        self.numerical_aperture, self.fill_factor = float(numerical_aperture), float(fill_factor)
+        self.immersion_index, self.power = float(immersion_index), float(power)
+        self.focus_depths, self.lateral_range = depths, lateral_range
+        self.force_evaluations = 0
+        self._records = {}   # omega -> (TrapRecord per focus depth)
+
+    def scatterer(self, physics):
+        """optical_trap.SphereScatterer of the last driven solve: B&H Mie coefficients (the plane wave's, conjugated),
+        bead radius (outer edge of the last shell unlike the exterior), stress radius (the outer end)."""
+        from ..optical_trap import SphereScatterer
+        plane_waves = [source for source in physics.sources if isinstance(source, SpherePlaneWave)]
+        if len(plane_waves) != 1:
+            raise ValueError(f'optical trap: needs exactly one plane_wave on its physics (its Mie coefficients), got '
+                             f'{len(plane_waves)}')
+        terms = plane_waves[0].terms_at(physics.solved_omega)
+        max_order = max(order for _, order in terms)
+        missing = [f'{family} l = {order}' for order in range(1, max_order + 1) for family in SPHERE_FAMILIES
+                   if (family, order) not in terms]
+        if missing:
+            raise ValueError(f'optical trap: needs every term 1..L of both families; missing {", ".join(missing[:6])} '
+                             '(multipole_family both, multipole_orders 1..L)')
+        electric = np.zeros(max_order + 2, dtype=np.complex128)   # + the zero pad of order L + 1 (optical_trap)
+        magnetic = np.zeros(max_order + 2, dtype=np.complex128)
+        for order in range(1, max_order + 1):
+            electric[order] = np.conj(terms[('er', order)][0])
+            magnetic[order] = np.conj(terms[('hr', order)][0])
+        materials = physics.host_materials(physics.solved_omega)
+        eps_ext, mu_ext = complex(materials.eps[-1]), complex(materials.mu[-1])
+        for name, value in (('eps', eps_ext), ('mu', mu_ext)):
+            if abs(value.imag) > 1e-9 * abs(value.real) or value.real <= 0.0:
+                raise ValueError(f'optical trap: the sample medium (the last radial cell) must be lossless with '
+                                 f'positive {name}, got {value:.6g}')
+        differs = ((np.abs(materials.eps - eps_ext) > 1e-9 * abs(eps_ext))
+                   | (np.abs(materials.mu - mu_ext) > 1e-9 * abs(mu_ext)) | materials.pec)
+        if not np.any(differs):
+            raise ValueError('optical trap: every radial cell holds the sample medium: there is no bead to trap')
+        edges = physics.grid.edges
+        return SphereScatterer(bead_radius=float(edges[int(np.flatnonzero(differs)[-1]) + 1]),
+                               stress_radius=float(edges[-1]), medium_eps=eps_ext.real, medium_mu=mu_ext.real,
+                               a=electric, b=magnetic)
+
+    def record(self, physics):
+        from ..optical_trap import TrapOptics, analyse_trap, stress_sphere
+        scatterer = self.scatterer(physics)
+        wavelength = 2.0 * math.pi * C0 / physics.solved_omega
+        optics = TrapOptics(numerical_aperture=self.numerical_aperture, fill_factor=self.fill_factor,
+                            immersion_index=self.immersion_index, medium_index=scatterer.medium_index,
+                            wavelength=wavelength, power=self.power)
+        sphere = stress_sphere(scatterer, wavelength)
+        records = []
+        for depth in self.focus_depths:
+            record = analyse_trap(optics, scatterer, sphere, depth, self.lateral_range)
+            self.force_evaluations += record.evaluations
+            records.append(record)
+        self._records[float(physics.solved_omega)] = (scatterer.bead_radius, scatterer.medium_index, tuple(records))
+
+    def recorded(self):
+        """(omega float64 in ascending wavelength order, [(bead radius, medium index, (TrapRecord per depth))])."""
+        return _ascending_wavelength(self._records, 'the optical trap')
 
 
 @dataclass(frozen=True, eq=False)
@@ -316,7 +393,9 @@ class SpherePhysics(PhysicsSolver):
         return wavelength_label(2.0 * math.pi * C0 / self.solved_omega)
 
     def work_counters(self):
-        counters = {'solves': self.n_solves, 'term_solves': self.n_term_solves}
+        counters = {'solves': self.n_solves, 'term_solves': self.n_term_solves,
+                    'trap_force_evaluations': sum(monitor.force_evaluations for monitor in self.monitors
+                                                  if isinstance(monitor, SphereOpticalTrap))}
         for solver in self._private_solvers:
             counters.update(solver.work_counters())
         return counters
@@ -371,6 +450,20 @@ class SpherePhysics(PhysicsSolver):
         probe = SphereFieldProbe(self.domain.pos_to_cell_x(x), field_component)
         self.monitors.append(probe)
         return probe
+
+    def add_optical_trap(self, numerical_aperture, fill_factor=1.0, immersion_index=1.515, power=1.0,
+                         focus_depths=(5e-6,), lateral_range=1e-6):
+        """Optical trap (SphereOpticalTrap) of the sphere in a beam focused from the immersion medium into the exterior
+        medium; needs one plane wave (its Mie coefficients) and both families of every order 1..L."""
+        if self.outer_face != 'radiation':
+            raise ValueError("an optical trap needs bc_x_hi 'radiation' (the bead sits in an open medium)")
+        if self.families != SPHERE_FAMILIES:
+            raise ValueError("an optical trap needs multipole_family 'both' (a focused beam excites both families)")
+        if tuple(sorted(self.orders)) != tuple(range(1, max(self.orders) + 1)):
+            raise ValueError(f'an optical trap needs every multipole order 1..L, got {list(self.orders)}')
+        trap = SphereOpticalTrap(numerical_aperture, fill_factor, immersion_index, power, focus_depths, lateral_range)
+        self.monitors.append(trap)
+        return trap
 
     def _add_source(self, source):
         self.sources.append(source)
@@ -639,6 +732,29 @@ def sphere_dipole_result(source) -> dict:
             'series_units': {'power': 'W', 'power_homogeneous': 'W', 'purcell': '1'},
             'frequency': frequency, 'wavelength': wavelength.copy(), 'radius': source.dipole.radius,
             'orientation': source.dipole.orientation, 'multipole_orders': orders, 'power_orders': power_orders}
+
+
+def sphere_optical_trap_result(trap) -> dict:
+    """'table' of a SphereOpticalTrap, one row per (ascending wavelength, focus depth) (optical_trap.TRAP_COLUMNS);
+    extras per row (lists): axial_heights / axial_force, lateral_offsets / lateral_force_x / lateral_force_y,
+    stable_heights; bead_radius, medium_index (per wavelength), power, numerical_aperture, fill_factor,
+    immersion_index."""
+    from ..optical_trap import TRAP_COLUMNS, TRAP_UNITS
+    omegas, entries = trap.recorded()
+    rows, curves = [], {name: [] for name in ('axial_heights', 'axial_force', 'lateral_offsets', 'lateral_force_x',
+                                              'lateral_force_y', 'stable_heights')}
+    for omega, (_, _, records) in zip(omegas, entries):
+        wavelength = 2.0 * math.pi * C0 / float(omega)
+        for record in records:
+            rows.append([wavelength, record.focus_depth, record.height, record.paraxial_height,
+                         *(float(value) for value in record.stiffness), record.transmission,
+                         len(record.stable_heights)])
+            for name in curves:
+                curves[name].append([float(value) for value in getattr(record, name)])
+    return {'kind': 'table', 'columns': list(TRAP_COLUMNS), 'units': list(TRAP_UNITS), 'rows': rows, **curves,
+            'bead_radius': [entry[0] for entry in entries], 'medium_index': [entry[1] for entry in entries],
+            'power': trap.power, 'numerical_aperture': trap.numerical_aperture, 'fill_factor': trap.fill_factor,
+            'immersion_index': trap.immersion_index}
 
 
 def sphere_resonance_table_result(table, physics) -> dict:

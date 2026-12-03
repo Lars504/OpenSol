@@ -571,6 +571,12 @@ type's vocabulary and refusals are in its help texts and validation.
   (0, dz))` on the kept factor, host active vector; `drive_fields` with components {'r', 'phi' = -j E_phi, 'z'} on
   their Yee points (E_r on the r edges from the axis, E_z on the z edges: `yee_e_fields`), what
   brillouin.azimuthal_parts reads). Self-tests em_bor_focused_beam_* (selftests_focused_beam), em_bor_cpu_gpu.
+- Optical force (feature optical_force, `BORForceMonitor`, `body_of_revolution.box_force_z`): Maxwell stress F_z on
+  a closed (r, z) box whose face cells hold one lossless isotropic medium (`box_face_medium`, a run error otherwise);
+  ring weight 2 pi for a travelling order, `ring_angle(1)` when a focused beam drives (the beam's physical force, its
+  power convention); an order sum adds its orders (cross terms vanish over phi). It sees the whole structure (the
+  coverslip interface and the bead's reflections included): the cross-check of the em_fdfd_sphere optical_trap,
+  self-test em_trap_bor_force (selftests_optical_trap).
 - 2D fill is mild (SuperLU copes to ~1e6 unknowns): cuDSS (unmeasured) buys host relief at the largest many-order
   grids. Not yet: the 2.16 metric layer, a measured line-block vs SuperLU crossover, line-block port mode solves.
 - Self-tests: selftests_bor, selftests_bor_orders, selftests_bor_backend; examples em/analytic_bor_*. SuperLU-only
@@ -632,8 +638,17 @@ type's vocabulary and refusals are in its help texts and validation.
 - The 'linear' role is DIRECT_LINEAR_ROLE (cusolver_qr refused), the tridiagonal operator factorised per term and
   wavelength, nothing kept. Not yet: anisotropic eps, a banded complex solver, coherent plane wave + dipole, off-axis
   sources, the true angular pattern on the half disc, a template.
-- Self-tests: selftests_sphere; examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC
-  cavity, whispering-gallery FSR, dipole normalisation).
+- Optical trap (feature optical_trap, `SphereOpticalTrap`, `optical_trap` module; formulation, conventions and what
+  is not modelled: its header): a monitor recorded after every driven solve, reading the plane wave's Mie
+  coefficients (conjugated to Bohren & Huffman; both families of every order 1..L, padded by a zero order L + 1 so the
+  stress force is exact for the truncated series) and the last cell's medium; bead radius = outer edge of the last
+  shell unlike it, stress radius = the outer end. The module works in exp(-i omega t) internally; only forces leave it.
+  Its cost is host numpy per force evaluation (counter trap_force_evaluations, time item SPHERE_TRAP_ITEM); the
+  estimates do not know the sample index before the run (`trap_work_estimate` bounds it). The interface reflection of
+  the scattered light is not modelled: em_fdfd_bor optical_force on the same layout includes it.
+- Self-tests: selftests_sphere, selftests_optical_trap (registered with em_fdfd_sphere's, the BOR force cross-check
+  included); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC cavity,
+  whispering-gallery FSR, dipole normalisation), em/optical_tweezers_* (the trap through a coverslip).
 
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)
 - Switch, honouring types and the no-MaterialGrid rule: root "Physics definitions"; formula, locations and kinds:
