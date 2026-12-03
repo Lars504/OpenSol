@@ -2,9 +2,9 @@
 axisymmetric (r, z) whole rings; small strain, isotropic or anisotropic (c_ij, stiffness.py) linear elastic cells,
 thermal strain from the temperature-rise slot, supports, tractions and body forces; one ElasticSystem solve per change;
 vibration modes for the eigenfrequency study (modal.solve_modes on the host, or 2.5D guided modes at k_z); the driven
-harmonic response of the frequency_response study (host complex SuperLU on a HarmonicSystem kept for the sweep; with
-physics drives, brillouin_scattering, also its functionals and drive columns); piezoelectric (setting): nodal potential
-and electrodes, host coupled solves (piezo.PiezoSystem)."""
+harmonic response of the frequency_response study (host SuperLU, real without a loss, on a HarmonicSystem kept per
+harmonic operators; with physics drives, brillouin_scattering, also its functionals and drive columns); piezoelectric
+(setting): nodal potential and electrodes, host coupled solves (piezo.PiezoSystem)."""
 import math
 from types import SimpleNamespace
 
@@ -168,6 +168,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         self._harmonic_counters = {'harmonic_factorizations': 0, 'harmonic_factor_host_bytes': 0}
         self.frequency_points = []   # frequency_response.FrequencyPoint per solved frequency, in solve order
         self._reduced_harmonic = None   # elastic frequency_response.HarmonicSystem of plan_frequency_response, or None
+        self._harmonic = None           # set again by prepare; here for a materials_changed before it
         self.reduced_sweep = None       # info of plan_frequency_response
         self._field_policy = None       # fem.reduced_outputs field policy of that plan
         self._unpublished_frequency = None   # [Hz] solved without showing its fields (field policy)
@@ -204,7 +205,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         super().prepare(domain)
         system = self.system
         xp = system.xp
-        self._applied_body_force = xp.zeros((2, *system.element_shape), dtype=system.dtype)   # [N/m^3] per element
+        self._applied_body_force = None   # (2, *element_shape) [N/m^3] per element: the first add_body_force
         self._held_axial = xp.zeros(system.node_shape, dtype=xp.bool_)   # u_z held at 0 in a guided modal solve
         self._axial_nodes = None   # nodal u_z amplitude [m] of the shown guided mode
         self._lame = None              # (lambda, mu) of the guided-mode coefficients (isotropic only)
@@ -226,7 +227,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         # bound physics drives: (None, n_dofs, ((drive, first column, count), ...), read-only W (k, n_dofs) complex: the
         # columns, also the HarmonicSystem functionals) of bind_physics_drives, None while unbound (PhysicsDriveHooks)
         self._drive_columns = None
-        # (harmonic operators, HarmonicSystem) of the elastic driven solves, with or without drives (_kept_harmonic)
+        # (harmonic operators, HarmonicSystem) of the elastic driven solves, with or without drives (_kept_harmonic):
+        # one per operators across a sweep, dropped wherever _harmonic_operators is (_drop_harmonic_operators)
         self._harmonic = None
         if self.piezoelectric:
             domain.materials.add_properties(PIEZO_DEFAULTS)   # no-op for the arrays a material allocated
@@ -292,7 +294,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
             self.system.operator_dirty = True
             self._loads_dirty = True
         if {*LOSS_ARRAYS, *DENSITY_SCHEMA} & set(names):
-            self._harmonic_operators = None
+            self._drop_harmonic_operators()
 
     @property
     def guided(self) -> bool:
@@ -398,6 +400,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         mask_window = system.window_mask(mask, 'body force')
         for component, value in ((0, f_x), (1, f_y)):
             density = system.window_values(value, 'body force density', system.dtype)
+            if self._applied_body_force is None:
+                self._applied_body_force = system.xp.zeros((2, *system.element_shape), dtype=system.dtype)
             self._applied_body_force[component] += system.xp.where(mask_window, density, 0.0)
         self._loads_dirty = True
 
@@ -677,6 +681,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         if self._harmonic is not None:
             self._harmonic[1].clear_reduced()
         self._drop_harmonic_factor()
+        if self._harmonic is not None and self._harmonic[0] is not self._harmonic_operators:
+            self._harmonic = None   # a planned system of operators dropped since (_drop_harmonic_operators)
 
     def _checked_harmonic_operators(self):
         """(operator, loss, mass) of a driven solve after its refusals (guided modes, generalized plane strain, Bloch
@@ -714,9 +720,11 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
 
     def _harmonic_solve(self, omega, fields=True):
         """(x, A x) at omega [rad/s]: the PiezoSystem's HarmonicSystem, the plan_frequency_response model (fields
-        False: exact only at the electrode rows), or one complex factor of the kept elastic HarmonicSystem
-        (_kept_harmonic: the private host SuperLU; A x is 0 there, never read; with physics drives also their
-        functionals)."""
+        False: exact only at the electrode rows), or one factor (real for a lossless pencil) of the kept elastic
+        HarmonicSystem (_kept_harmonic: the private host SuperLU, the free-dof reduction and summed pattern once per
+        operators, not per frequency; A x is 0 there, never read; with physics drives also their functionals). That
+        factor stays on the kept system for the drive columns of this frequency: every caller ends with
+        _drop_harmonic_factor (a private SuperLU reuses nothing: no factor kept between frequencies)."""
         operator, loss, mass, load, held = self._harmonic_inputs()
         if self.piezoelectric:
             return self._piezo_system.solve_harmonic(omega, mass, loss, load, held, self._piezo_counters, fields=fields)
@@ -770,9 +778,9 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
 
     def solve_frequency_response(self, frequency):
         """frequency_response study hook: the driven harmonic response at frequency [Hz] > 0 of every load, prescribed
-        displacement and electrode (amplitudes at phase 0) with the mechanical / dielectric losses (one complex host
-        SuperLU of the kept HarmonicSystem, or the plan_frequency_response model); appends a FrequencyPoint, records
-        every bound physics-drive column (the extra ones solved on the same factor), drops that factor
+        displacement and electrode (amplitudes at phase 0) with the mechanical / dielectric losses (one host SuperLU of
+        the kept HarmonicSystem, real without a loss, or the plan_frequency_response model); appends a FrequencyPoint,
+        records every bound physics-drive column (the extra ones solved on the same factor), drops that factor
         (_drop_harmonic_factor) and shows the response (real parts, u_abs = the amplitude |u|) where the field policy
         asks."""
         frequency = float(frequency)
@@ -812,6 +820,16 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         has no release(): dropping the reference frees it."""
         if self._harmonic is not None:
             self._harmonic[1].factor = None
+
+    def _drop_harmonic_operators(self) -> None:
+        """Mark the host harmonic operators stale and drop the HarmonicSystem kept on them (its reduced copies,
+        summed pattern and factor) with them, before the next assembly or operator build allocates: the kept pair
+        would otherwise hold the previous operators alive beside the new ones until the next driven solve. While a
+        reduced model of plan_frequency_response is planned on that system it stays (the plan holds it anyway and its
+        drive readouts read it: _record_drives) until reset_frequency_response."""
+        self._harmonic_operators = None
+        if self._harmonic is not None and self._harmonic[1] is not self._reduced_harmonic:
+            self._harmonic = None
 
     # --- physics drives (PhysicsDriveHooks: brillouin_scattering) ---
 
@@ -897,7 +915,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
 
     def _build_harmonic_operators(self):
         """Host float64 (stiffness or the coupled operator, loss operator or None, consistent mass) of the last
-        assembly for the frequency response: loss = eta K (+ tan delta K_phiphi with piezoelectric)."""
+        assembly for the frequency response: loss = eta K (+ tan delta K_phiphi with piezoelectric), None when every
+        loss value is 0."""
         import scipy.sparse
         system = self.system
         solid = self._solid
@@ -909,6 +928,10 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
                if eta_name in names else None)
         tan_delta = (to_host(materials.dielectric_loss_tangent[system.window]).astype(np.float64)
                      if tan_name in names and self.piezoelectric else None)
+        # lossless is read from the values, never from an allocated array (a material may set a loss of 0): an all-zero
+        # loss gives no loss operator, so the pencil and its factor stay real (HarmonicSystem; the estimators book a
+        # complex factor only for a loss a material sets != 0)
+        eta, tan_delta = (None if values is None or not values.any() else values for values in (eta, tan_delta))
         if self.piezoelectric:
             mass = coupled_mass(density, system.dx_window, system.dy_window)
             loss = None
@@ -987,7 +1010,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         self._stiffness = stiffness
         self._solid = stiffness.solid
         self._unit_axial_solve = None
-        self._harmonic_operators = None
+        self._drop_harmonic_operators()
         self._harmonic_load = None   # held / fixed values of the new assembly
         c11, c12, c22, c66, c16, c26 = operator_coefficients(stiffness, self.out_of_plane == PLANE_STRESS)
         if self._axisymmetric:
@@ -1148,7 +1171,9 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
 
         fields = self.fields
         for component, coupled in ((0, fields.body_force_x), (1, fields.body_force_y)):
-            density = coupled[window].astype(dtype) + self._applied_body_force[component]
+            density = coupled[window].astype(dtype)
+            if self._applied_body_force is not None:
+                density += self._applied_body_force[component]
             system.add_volume_load(load[..., component], xp.where(self._solid, density, 0.0))
         return load
 

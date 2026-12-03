@@ -111,7 +111,7 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
     elif real:
         factorise = replace(factorise, text=factorise.text + ' Without loss or absorbing layers the matrix is real, '
                                                              'which halves the factors.')
-    kept = (f'Candidates with more than half of their field in the absorbing layers are dropped'
+    kept = ('Candidates with more than half of their field in the absorbing layers are dropped'
             + (', as are the spurious solutions at zero effective index' if triangles else '')
             + f'. The {n_modes} with the highest effective index are kept, with all six field components.')
     select = MethodStep('select', 'Keep the guided modes',

@@ -16,6 +16,30 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
   through `_velocity_arguments` / `_stress_arguments`); the kernel's coefficient precedence and
   `definition._material_moduli`; `kernels.stability_stiffness` and `definition.stability_stiffness` /
   `piezo_stiffening`; the axisymmetric dt factor and `definition._cell_weights`.
+- Coefficient storage (`AcousticPhysics._set_storage`, mirrored by the memory estimate through `material_sets`): va_x /
+  va_y exist only while a cell has acoustic_damping (None: the '_lossless' velocity kernels imply va from vb != 0), and
+  c22 IS the c11 array while no cell sets c11 / c22. `_choose_storage` decides from the values at every
+  `_update_time_step` (build time), `materials_changed` only upgrades (no sync). A new reader of va / c22 checks the
+  layout (`va_x is None`, `c22 is c11`; the coefficients kernel writes neither then), and a new cached launch holding
+  c22 is dropped with `_launch_cache` / `_pulse_tables` when the layout changes. The rigid keep mask is bool.
+- Parked material arrays (model path, gpu: `definition._parked_material_arrays` under the shared rule, core sub file
+  `MaterialGrid.park`): the ten coefficient inputs, gruneisen unless a heat_pulse_source reads it every step, the
+  photoelastic / piezo arrays unless a coupling reads the physics; never c16 / c26 (monoclinic stress kernel). A
+  coupling into the physics stops the parking unless its type is in `definition._SLOT_COUPLINGS_IN` (slot-only
+  writers: photoacoustic keeps gruneisen, piezo the piezo arrays); a new coupling type into elastic_waves that writes
+  source slots only joins it with the arrays its slot readers take on the device. Arrays a coupling reads every
+  transfer (photoelastic, piezo) stay resident: a re-upload per transfer would save a few % of a peak set by the
+  FDFD factor / the coupled buffers. The
+  first `_update_time_step` (in create) parks them right after its device coefficient build, before its temporaries,
+  and the fields are allocated only after it, so the build peak never holds parked arrays, fields and step
+  temporaries together. Every later rebuild (finalize, add_rigid, a new runner dt, materials_changed) runs the numpy
+  twin on host copies and writes the device coefficients in place (`_rebuild_on_host`: host seconds on large grids,
+  so never per step); `_choose_storage` reads host copies, `_update_time_step` uploads rho. A device reader of a parked
+  array raises through `require_device_materials` (heating slot, heat pulse, piezo slots / bound charge, acousto-optic
+  transforms): a new reader of an acoustics MaterialGrid array calls it (or reads `device_array`) and the rule keeps
+  the array for its case. The estimate books the parked arrays (host items, build peak before the fields: meshing
+  leaves them out). Parked coefficients are the numpy twin's (the cpu backend's), so elastic_waves_cpu_gpu also grades
+  the parked gpu path against the unparked cpu one.
 - Adjoint pairs (energy conservation; their checks fail otherwise): the monoclinic corner / cell means
   (elastic_monoclinic_plane_waves Q = inf), the axisymmetric velocity / stress updates (ring-volume energy), the piezo
   stress / bound charge (coupling/selftests_piezo piezo_stiffened_bar_resonance Q = inf).
@@ -50,6 +74,17 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
   `integrand_factors`); entities on the plane count once. Point sources are not rescaled (the parity-sector
   convention: a source plus its images). Probe and surface results carry sector_rule 'linear'. Only check of
   `_mirror_factors`: pressure_acoustics_duct_mirror.
+
+## pressure_acoustics device memory (cuDSS, gpu)
+- A rebuild (`_build_system`: materials_changed, a new feature after a solve) or a prepare goes through
+  `_release_system` first: the old factor released (outside the pool), its reduced model cleared, the publish maps
+  dropped. A new cache keyed to the system is dropped there too, never left to the gc.
+- Device publish: one fused kernel (`_centroid_state_kernel`, gpu only: device values exist only after a cuDSS solve;
+  the host route `_centroid_values` must give the same state) writes the float32 fields; p_b is uploaded per publish,
+  not kept. Between frequencies the pool holds only the DevicePencil terms, the int32 ids / publish maps and the
+  element state (fem.harmonic drops the kept device values before each factorisation).
+- Estimates by term dtype (`definition_harmonic._pencil_terms`): K, M complex only with a PML, C only with an
+  impedance; a cuDSS / MUMPS / PARDISO factor of neither is real (two real rhs per solve), host SuperLU always complex.
 
 ## Couplings (types in coupling/definitions_acoustics.py / definitions_piezo.py, transforms in couplings.py)
 - Cadence: acoustics_em_acousto_optic inherits the FDFD's every k (after_source_step False), so it transfers on ticks

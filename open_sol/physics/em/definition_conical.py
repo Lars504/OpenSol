@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
-from ...model.definition_helpers import CUDSS_LINEAR_ROLE, eigen_role, linear_solver_cudss
+from ...model.definition_helpers import CUDSS_LINEAR_ROLE, eigen_factorization, eigen_role, linear_solver_cudss
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.sparse_direct import MIXED_BACK_ENDS
@@ -26,7 +26,8 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EI
 from .definition_feature_validation import _line_cells, _selected_shapes, validate_line_feature
 from .eigenfrequency import resonance_filter_time_item, resonance_table_result
 from .materials import EM_MATERIAL_SCHEMAS
-from .memory_estimates import conical_memory_estimate, host_factorization, pec_memory_estimate
+from .memory_estimates import (conical_memory_estimate, conical_search_flags, host_factorization, pec_memory_estimate,
+                               search_single_basis)
 from .mode_methods import CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM
 from .renderer_conical import ConicalRenderer
 from .solvers.fdfd_conical import (CONICAL_MATERIAL_SCHEMA_KEY, CONICAL_PERMITTIVITY_ARRAYS,
@@ -388,10 +389,15 @@ def _time_estimate(settings_values, mesh, context):
     if context.study.type == EIGENFREQUENCY_STUDY:
         host = eigen_backend_kwargs(context)
         eigenpairs = resonance_eigenpairs(context, optical=False)
+        factorization = eigen_factorization(context.solvers)
+        ldlt, polished, _ = conical_search_flags(settings_values, context, factorization, unknowns)   # the memory rule
+        single_basis = search_single_basis(factorization, unknowns, factorization in CUDSS_FACTORIZATIONS, ldlt,
+                                           polished, spectral_map='squared_cayley')
         return te.combine((te.TimeEstimate((te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
-                                               factorizations=1.0, rhs=2, eigenpairs=eigenpairs, **host)))
+                                               factorizations=1.0, rhs=2, eigenpairs=eigenpairs,
+                                               single_basis=single_basis, **host)))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
     assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'solve', points * solves, kind, assembly_ops,

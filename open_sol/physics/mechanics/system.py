@@ -103,7 +103,11 @@ class ElasticPattern:
         inside = ((neighbour_i >= 0) & (neighbour_i < nx_nodes) & (neighbour_j >= 0) & (neighbour_j < ny_nodes))
         inside = xp.broadcast_to(inside, layout).ravel()   # copies the broadcast view
         columns = xp.broadcast_to(components * (neighbour_i * ny_nodes + neighbour_j) + component, layout).ravel()
-        self.stencil_positions = xp.flatnonzero(inside)    # stencil slot of every CSR entry, in CSR order
+        # stencil slot of every CSR entry, in CSR order: int32 while the stencil has fewer slots than 2^31 (the largest
+        # pattern array: 4 B per entry less than flatnonzero's int64)
+        positions = xp.flatnonzero(inside)
+        self.stencil_positions = positions.astype(xp.int32) if inside.size < 2 ** 31 else positions
+        del positions
         self.indices = columns[self.stencil_positions].astype(xp.int32)
         del columns
         row_counts = inside.reshape(-1, row_length).sum(axis=1)
@@ -115,7 +119,8 @@ class ElasticPattern:
         block_slots = ((components * xp.arange(n_nodes, dtype=xp.int64)[:, None, None]
                         + xp.arange(components, dtype=xp.int64)[None, :, None]) * row_length
                        + _CENTRE_NEIGHBOUR * components + xp.arange(components, dtype=xp.int64)[None, None, :])
-        self.block_positions = xp.searchsorted(self.stencil_positions, block_slots)
+        self.block_positions = xp.searchsorted(self.stencil_positions,
+                                               block_slots.astype(self.stencil_positions.dtype))
 
     def matches(self, nx_nodes, ny_nodes):
         return self.node_shape == (nx_nodes, ny_nodes)
@@ -345,15 +350,15 @@ class ElasticSystem(ElasticSystemBase):
         self._solution = xp.zeros(self.n_dofs, dtype=dtype)              # CG unknown w = u - u_fix
 
         self.pattern = None
-        self.operator_full = None   # assembled stiffness, rows of held dofs included
+        self._held_rows = None      # (held dofs, float64 CSR of their K rows) of the last assembly (reactions)
         self.load_full = None       # nodal load of the last build_rhs (flat)
         self.A_solve = None
         self.free = None
         self.fixed_values = None    # prescribed values on held / pinned dofs, 0 on free ones (flat)
-        self.fixed_coupling = None  # operator_full . fixed_values
-        self.inverse_blocks = None  # (inverse_xx, inverse_xy, inverse_yy) per node
+        self.fixed_coupling = None  # K . fixed_values
+        self.inverse_blocks = None  # pcg (not mixed): (inverse_xx, inverse_xy, inverse_yy) per node, made by the bind
         self._single_products = None   # pcg 'mixed': (float64 apply, float32 apply, float32 inverse blocks)
-        self._factor_stale = False     # sparse_direct: A_solve changed since its factor (the next solve factorises)
+        self._binding_stale = False    # A_solve changed since the linear solver's binding (the next solve binds)
         self._rigid_signature = None
         self.operator_dirty = True
 
@@ -454,10 +459,11 @@ class ElasticSystem(ElasticSystemBase):
     def assemble(self, c11, c12, c22, c66, solid_elements, hoop=None, c16=None, c26=None) -> None:
         """Assemble the stiffness from element coefficients [Pa] (window-shaped, solve dtype; axisymmetric: hoop = (c_rt,
         c_zt, c_tt) too; planar: the monoclinic c16 / c26, None = 0), eliminate held and unconnected dofs, check
-        rigid-body modes per solid region, rebuild the block-Jacobi preconditioner."""
+        rigid-body modes per solid region; the linear solver binds A_solve at the next solve (_bind_if_stale)."""
         xp, sparse = self.xp, self.sparse
         dtype = self.dtype
         nx_nodes, ny_nodes = self.node_shape
+        self._release_binding()   # the old operator never lives beside the new one's assembly temporaries
         if self.pattern is None or not self.pattern.matches(nx_nodes, ny_nodes):
             self.pattern = ElasticPattern(nx_nodes, ny_nodes, xp=xp)
         pattern = self.pattern
@@ -488,45 +494,86 @@ class ElasticSystem(ElasticSystemBase):
         solve_data[diagonal_positions] += fixed.astype(dtype)
         self.A_solve = sparse.csr_matrix((solve_data, pattern.indices, pattern.indptr), shape=(n_dofs, n_dofs))
         self.fixed_coupling = operator.dot(fixed_values)
-
-        block_xx = solve_data[pattern.block_positions[:, 0, 0]]
-        block_xy = solve_data[pattern.block_positions[:, 0, 1]]
-        block_yy = solve_data[pattern.block_positions[:, 1, 1]]
-        determinant = block_xx * block_yy - block_xy * block_xy
-        invertible = determinant > 0
-        safe_determinant = xp.where(invertible, determinant, 1.0)
-        self.inverse_blocks = (xp.where(invertible, block_yy / safe_determinant, 1.0 / block_xx),
-                               xp.where(invertible, -block_xy / safe_determinant, 0.0),
-                               xp.where(invertible, block_xx / safe_determinant, 1.0 / block_yy))
+        # the full K is not kept beside A_solve (one value array per stored entry less): reactions read only the rows
+        # of the held dofs (held_rows)
+        self._held_rows = self._held_row_block(data, held)
+        del operator, data
 
         xp.copyto(self.unknown, fixed_values, where=fixed)
         self.fixed_values = fixed_values
         self.free = free
-        self.operator_full = operator
-        self._bind_linear_solver()
+        self._binding_stale = True
         self.operator_dirty = False
 
-    def _bind_linear_solver(self) -> None:
-        """Factorize the PCGSolver on the new A_solve with gpu check blocks captured as CUDA graphs (a factorize starts
-        new graphs); 'mixed': float32 copies of A_solve and the inverse blocks run the inner CG, the float64 A_solve
-        refreshes the outer residual. sparse_direct: the factor waits for the next solve (piezoelectric and modal
-        solves never ask), which refreshes the kept one on its plan."""
+    def _held_row_block(self, data, held) -> tuple:
+        """(int64 held dofs ascending, backend float64 CSR (n_held, n_dofs) of their K rows, or None without held dofs)
+        of an assembly's stiffness values: the reactions' rows (float64: K u - f cancels)."""
+        xp, pattern = self.xp, self.pattern
+        rows = xp.flatnonzero(held)
+        if not rows.size:
+            return rows, None
+        entries = xp.flatnonzero(held[pattern.entry_rows])   # CSR order: rows ascending, each row contiguous
+        counts = (pattern.indptr[1:] - pattern.indptr[:-1])[rows]
+        indptr = xp.zeros(rows.size + 1, dtype=pattern.indptr.dtype)
+        indptr[1:] = xp.cumsum(counts)
+        block = self.sparse.csr_matrix((data[entries].astype(np.float64), pattern.indices[entries], indptr),
+                                       shape=(int(rows.size), self.n_dofs))
+        return rows, block
+
+    def _release_binding(self) -> None:
+        """Drop the last assembly's A_solve and its pcg binding (inverse blocks, mixed float32 copies, the PCGSolver's
+        references and block graphs) before a re-assembly; a sparse_direct factor stays (its own copies: the next solve
+        refreshes it on its plan)."""
+        self._single_products = None
+        self.inverse_blocks = None
+        self.A_solve = None
+        self._binding_stale = False
+        if not self.direct:
+            self.linear_solver.release_operator()
+
+    def _bind_if_stale(self) -> None:
+        """Bind the linear solver to the A_solve of the last assembly at its first solve, so modal, frequency-response
+        and piezoelectric runs (which never solve here) hold no binding: sparse_direct factorises it (a kept cuDSS
+        factor refreshed on its plan; A_solve vouched symmetric); pcg gets the block-Jacobi inverse node blocks, its
+        workspace and gpu check blocks captured as CUDA graphs (a factorize starts new graphs); 'mixed': float32 copies
+        of A_solve and of the inverse blocks run the inner CG (no float64 blocks: the outer residual refresh is a
+        product only), the float64 A_solve refreshes the outer residual."""
+        if not self._binding_stale:
+            return
         solver = self.linear_solver
-        self._single_products = None   # free the previous float32 copies first
         if self.direct:
-            self._factor_stale = True
-            return
-        if solver.precision != 'mixed':
+            # D_free K D_free + D_fixed of the S^T C S stencil (C symmetric) is symmetric by construction (the 2 x 2
+            # Gauss stencil to rounding): no device symmetry check and no transpose map kept beside the cuDSS factor
+            solver.symmetric_known = True
+            solver.factorize(self.A_solve)
+        elif solver.precision != 'mixed':
+            self.inverse_blocks = self._inverse_node_blocks(self.dtype)
             solver.factorize(self.A_solve, self._precondition, capture_blocks=True)
-            return
-        matrix = self.A_solve
-        single = self.sparse.csr_matrix((matrix.data.astype(np.float32), matrix.indices, matrix.indptr),
-                                        shape=matrix.shape)
-        double_product, single_product = _CsrApply(matrix, self.backend), _CsrApply(single, self.backend)
-        single_blocks = tuple(block.astype(np.float32) for block in self.inverse_blocks)
-        self._single_products = (double_product, single_product, single_blocks)
-        solver.factorize(double_product, n_unknowns=self.n_dofs, single_operator=single_product,
-                         single_preconditioner=self._precondition_single, capture_blocks=True)
+        else:
+            matrix = self.A_solve
+            single = self.sparse.csr_matrix((matrix.data.astype(np.float32), matrix.indices, matrix.indptr),
+                                            shape=matrix.shape)
+            double_product, single_product = _CsrApply(matrix, self.backend), _CsrApply(single, self.backend)
+            self._single_products = (double_product, single_product, self._inverse_node_blocks(np.float32))
+            solver.factorize(double_product, n_unknowns=self.n_dofs, single_operator=single_product,
+                             single_preconditioner=self._precondition_single, capture_blocks=True)
+        self._binding_stale = False
+
+    def _inverse_node_blocks(self, dtype) -> tuple:
+        """(inverse_xx, inverse_xy, inverse_yy) per node of the diagonal 2 x 2 blocks of A_solve, formed in the solve
+        dtype and returned in dtype (1 / the diagonal where a block is not positive definite)."""
+        xp, positions = self.xp, self.pattern.block_positions
+        values = self.A_solve.data
+        block_xx = values[positions[:, 0, 0]]
+        block_xy = values[positions[:, 0, 1]]
+        block_yy = values[positions[:, 1, 1]]
+        determinant = block_xx * block_yy - block_xy * block_xy
+        invertible = determinant > 0
+        safe_determinant = xp.where(invertible, determinant, 1.0)
+        return tuple(block.astype(dtype, copy=False) for block in (
+            xp.where(invertible, block_yy / safe_determinant, 1.0 / block_xx),
+            xp.where(invertible, -block_xy / safe_determinant, 0.0),
+            xp.where(invertible, block_xx / safe_determinant, 1.0 / block_yy)))
 
     def _check_rigid_modes(self, solid_elements):
         """Raise ValueError when a solid region (elements with stiffness, joined through shared corners) admits a
@@ -629,16 +676,10 @@ class ElasticSystem(ElasticSystemBase):
     def _precondition_single(self, residual, preconditioned):
         _apply_inverse_blocks(self._single_products[2], residual, preconditioned)
 
-    def _factorize_if_stale(self) -> None:
-        """sparse_direct: factorise A_solve of the last assembly (a kept cuDSS factor is refreshed on its plan)."""
-        if self._factor_stale:
-            self.linear_solver.factorize(self.A_solve)
-            self._factor_stale = False
-
     def solve(self) -> None:
-        """The base solve (PCG, or the direct factor made first when stale)."""
+        """The base solve (PCG or the direct factor, bound first when stale)."""
         if self._solvable():
-            self._factorize_if_stale()
+            self._bind_if_stale()
         super().solve()
 
     def solve_homogeneous(self, load_nodes, solution) -> None:
@@ -646,7 +687,7 @@ class ElasticSystem(ElasticSystemBase):
         in, w out); the generalized plane-strain unit axial-strain solve."""
         if self.A_solve is None:
             raise RuntimeError('assemble before solve_homogeneous')
-        self._factorize_if_stale()
+        self._bind_if_stale()
         self.xp.multiply(solution, self.free, out=solution)
         self.linear_solver.solve(self.free * load_nodes.reshape(-1), solution)
 
@@ -658,13 +699,19 @@ class ElasticSystem(ElasticSystemBase):
         if self.load_full is None or self.n_solves == 0:
             raise RuntimeError(f'{self.label()}: reactions need a solve first')
         xp = self.xp
-        operator = self.operator_full   # K u - f cancels: a single-precision product would lose digits before the sum
-        if operator.dtype != np.float64:
-            operator = operator.astype(np.float64)
-        nodal_reaction = (operator.dot(self.unknown.astype(np.float64))
-                          - self.load_full.astype(np.float64)).reshape(*self.node_shape, 2)
-        masked = xp.where(xp.asarray(dof_mask), nodal_reaction, 0.0)
-        totals = to_host(masked.sum(axis=(0, 1)))
+        mask = xp.asarray(dof_mask).reshape(-1)
+        if bool(xp.any(mask & (self.free > 0))):   # only the held rows of K are kept (_held_row_block)
+            raise ValueError(f'{self.label()}: a reaction is read only at held dofs, the mask covers free dofs')
+        # K u - f cancels: float64 rows and vectors (a single-precision product would lose digits before the sum)
+        load = xp.where(mask, self.load_full.astype(np.float64), 0.0).reshape(-1, 2)
+        totals = -load.sum(axis=0)
+        rows, block = self._held_rows
+        if block is not None:
+            product = block.dot(self.unknown.astype(np.float64))
+            kept = mask[rows]
+            for component in (0, 1):
+                totals[component] += xp.where(kept & (rows % 2 == component), product, 0.0).sum()
+        totals = to_host(totals)
         return float(totals[0]), float(totals[1])
 
     def element_kinematics(self, nodes=None):

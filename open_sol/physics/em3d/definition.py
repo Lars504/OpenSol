@@ -6,12 +6,13 @@ from dataclasses import replace
 
 from ...core.constants import FACE_LABELS_3D, FACES_3D, TENSOR_MESH
 from ...core.domain import containing_cell
-from ...core.memory_estimate import COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, BOOL_BYTES, MemoryEstimate
+from ...core.memory_estimate import COMPLEX64_BYTES, FLOAT32_BYTES, BOOL_BYTES, MemoryEstimate
 from ...core.kernels import numba_available
-from ...core.time_estimate import Elementwise, PythonCalls, explicit_step_estimate
-from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, resolved_stepper_precision, selected_material_data,
-                                         validate_points_inside, wavelength_range_issues)
-from ...solvers.explicit_kernels import stepper_precision
+from ...core.time_estimate import Elementwise, HostStream, PythonCalls, TimeItem, Transfer, explicit_step_estimate
+from ...model.definition_helpers import (HALF_STORAGE_STEPPER_ROLE, parkable_material_arrays,
+                                         resolved_stepper_precision, selected_material_data, validate_points_inside,
+                                         wavelength_range_issues)
+from ...solvers.explicit_kernels import SPECTRUM_PRECISIONS, stepper_precision, stepper_spectrum_precision
 from ...model.definition_resonance import resonance_monitor_feature
 from ...model.expressions import ExpressionError, referenced_names
 from ...model.geometry import expand_entities
@@ -29,19 +30,21 @@ from ..em.definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
 from ..em.fdtd_solve_methods import YEE_3D_RECIPE, YEE_3D_STEP_ITEM, fdtd_solve_method
 from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items, _study_values
 from .boundaries3d import AXES, FACE_TYPES_3D, BoundaryConfig3D, cpml_psi_bytes
-from .definition_sources3d import (SOURCE_FEATURES, box_corners, box_edge_issues, box_face_spectra_memory,
-                                   domain_sizes, face_types, nearest_window_edge, plane_cells, plane_edge_message,
-                                   window_axes)
+from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_corners, box_edge_issues,
+                                   box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
+                                   nearest_window_edge, plane_cells, plane_edge_message, resolved_spectrum_precision,
+                                   spectra_memory, window_axes)
 from .engine3d import _INDEX_CHUNK_CELLS, COMPONENT_AXES, STEP_GRAPHS   # the chunk the estimate books
-from .monitors3d import DFT_PLANE_QUANTITY, dft_plane_result, flux_result
-from .physics3d import EMPhysics3D, PERMITTIVITY_SLOTS
+from .harmonic3d import ENERGY_CHUNK_CELLS
+from .monitors3d import DFT_PLANE_QUANTITY, SPECTRUM_BLOCK_SAMPLES, dft_plane_result, flux_result
+from .physics3d import EMPhysics3D, MATERIAL_ARRAYS, PERMITTIVITY_SLOTS
 from .renderer3d import EMRenderer3D
 
 TYPE_NAME = 'em_fdtd_3d'
 _SLOT_ARRAYS = dict(PERMITTIVITY_SLOTS)   # eps_xx_update / eps_yy_update only when those arrays are allocated
 _INDEX_UNIFORM_BYTES_PER_CELL = 12     # every array uniform: cp.unique's float32 copy, sort scratch and mask per chunk
 _INDEX_VARYING_BYTES_PER_CELL = 40     # int64 stage codes, bin numbers, searchsorted and unique temporaries per chunk
-_POLE_ITEM_LABEL = 'dispersive poles (weights, cb, J / P)'
+_POLE_ITEM_LABEL = 'dispersive poles (uint8 membership, J / P)'
 # run-time recipe (calibrate from the selftest time_check of em3d_fdtd_cpu_gpu*, em3d_conformal_pec_cavity): a field
 # kernel launch (~40 arguments) costs ~3 profile launches of host overhead (gpu ~20 us vs the 6.7 us fused floor)
 _FIELD_LAUNCH_WEIGHT = 3
@@ -50,7 +53,8 @@ _FIELD_LAUNCH_WEIGHT = 3
 _FEATURE_LAUNCHES = {'flux_plane': 5, 'flux_box': 30, 'far_field': 30, 'mode_monitor': 5, 'mode_source': 3,
                      'plane_wave_source': 10, 'dft_plane': 4, 'pec_domain': 0}
 _DEFAULT_FEATURE_LAUNCHES = 2
-_POLE_LAUNCHES = 6                     # per field set with poles: 3 drive + 3 correction kernels (one pole assumed)
+_POLE_LAUNCHES = 2                     # per field set with poles: one drive + one correction kernel per pole (three
+                                       # components each, kernels3d pole section; one pole assumed)
 # numpy field twins (cpu backend without numba), counted from kernels3d with the cached coefficients: numpy passes
 # per field set and step over the grid (update_h ~31, update_e ~34) and per CPML layer cell (their layer passes:
 # H ~19, E ~21)
@@ -58,6 +62,16 @@ _NUMPY_FIELD_PASSES = 65
 _NUMPY_CPML_PASSES = 40
 _NUMPY_PASSES_PER_LAUNCH = 4           # the cpu 'fused' profile call: 4 numpy passes over 5 float32 arrays
 _NUMPY_BYTES_PER_LAUNCH_CELL = 20
+# 'stepper' of em_fdtd_3d: single or fp16 field storage, plus the explicit_kernels opt-in setting spectrum_precision
+# (double / mixed: monitors3d.SpectrumStore), offered by this role only
+EM3D_STEPPER_ROLE = replace(HALF_STORAGE_STEPPER_ROLE, setting_choices={'spectrum_precision': SPECTRUM_PRECISIONS})
+# mixed folds (monitors3d.SpectrumStore: per store every SPECTRUM_BLOCK_SAMPLES samples, at most every step): the
+# complex64 block to the host (Transfer of its bytes), the host add total += staging (8 B read + 16 B read and written
+# per value: 5 B of host traffic per block byte) and its calls (copy, event record, zero fill, event wait); spectrum
+# stores per feature: one per plane, a box six (none for a feature sharing another's FluxBox3D: flux_box_sharers)
+_FOLD_HOST_BYTES_PER_BLOCK_BYTE = 5.0
+_FOLD_CALLS = 4
+_SPECTRUM_STORES = {'flux_plane': 1, 'mode_monitor': 1, 'flux_box': 6, 'far_field': 6}
 
 # ---- settings ----
 _BC_HELP = ('cpml absorbs outgoing waves in pml_cells extra cells outside the domain (z faces too); pec = tangential E '
@@ -229,15 +243,29 @@ _Q_ACCUM_INFO = FieldInfo('q_accum', 'Absorbed energy density', unit='J/m^3', cm
 _TRACK_ABSORPTION = next(param for param in settings_params(_BC_HELP, 'unused', (
     'Accumulate J.E losses also without an em_heat_joule coupling: output absorbed_power [W/m^3], state q_accum '
     '[J/m^3] (face sigma_e split between the two cells by half-cell conductance, pole work time-centred and split to '
-    'the dispersive cells). Costs a pass over the conducting-cell and pole boxes per step plus 8 B per cell.'))
+    'the dispersive cells). Costs a pass over the conducting-cell and pole boxes per step plus 4 B device and 4 B host '
+    'memory per cell of their bounding box (the loss box; outside it the state reads 0), and each transfer to a '
+    'coupling a full-grid copy.'))
                          if param.name == 'track_absorption')
+
+
+# ---- parked material arrays ----
+def _parked_material_arrays(spec, registry, physics_spec, parameters) -> tuple:
+    """MaterialGrid arrays em_fdtd_3d moves to the host after its finalize (FDTDEngine3D.park_arrays: the uint16 index
+    and tables hold them; its field arrays are allocated only after): MATERIAL_ARRAYS under the shared rule
+    (definition_helpers.parkable_material_arrays over the em material properties)."""
+    return parkable_material_arrays(spec, registry, physics_spec, parameters,
+                                    {param.name for param in _MATERIAL_PROPERTIES}, MATERIAL_ARRAYS)
 
 
 # ---- create ----
 def _create(ctx, physics_spec, settings_values):
-    """EMPhysics3D with the dispersive poles of every material region and absorption tracking; finalize happens in the
-    builder."""
-    physics = EMPhysics3D(ctx.domain, precision=stepper_precision(ctx.solvers(physics_spec.name)))
+    """EMPhysics3D with the dispersive poles of every material region, absorption tracking and the material arrays it
+    parks on the host at finalize (_parked_material_arrays); finalize happens in the builder."""
+    solvers = ctx.solvers(physics_spec.name)
+    physics = EMPhysics3D(ctx.domain, precision=stepper_precision(solvers),
+                          park_arrays=_parked_material_arrays(ctx.spec, ctx.registry, physics_spec, ctx.parameters),
+                          spectrum_precision=stepper_spectrum_precision(solvers))
     write_dispersive_regions_3d(ctx, physics)
     if settings_values['track_absorption'] or _q_accum_referenced(ctx.spec, physics_spec.name, ctx.registry):
         physics.engine.enable_q_accum = True
@@ -320,7 +348,9 @@ _FLUX_TEXT = ("Result 'flux_spectrum': power a.u. (dt-weighted spectra, Re(E x H
               'the plane and over two steps as the 2D flux monitor), power_per_cw [W] = power / (2 |S|^2) when every '
               'source shares one waveform (cw time-averaged power at unit source amplitude). half_storage stepper: '
               'fp16 field noise (~1e-3 of the peak field, ~-60 dB in power), so integrated powers keep ~1e-3 and deep '
-              'spectral nulls are not resolved.')
+              'spectral nulls are not resolved. Spectra: four complex128 per plane cell and wavelength (64 B); the '
+              "stepper's spectrum_precision mixed keeps 32 B of complex64 blocks on the device and the totals in "
+              'host RAM (~1e-5 of the gross power through the surface).')
 
 
 def _apply_dipole(ctx, solver, feature_spec, values, selection):
@@ -453,11 +483,9 @@ def _validate_dft_plane(vctx, physics_spec, feature_spec, values):
     return issues
 
 
-def _flux_plane_memory(values, n_selected_cells, mesh):
-    n_wavelengths = int(values['n_wavelengths'])
+def _flux_plane_memory(values, n_selected_cells, mesh, context):
     cells = plane_cells(mesh, AXES.index(values['normal']), window=True)
-    return MemoryEstimate.from_items(((f'plane spectra (4 x {n_wavelengths} wavelengths x complex128)',
-                                       4 * n_wavelengths * COMPLEX128_BYTES * cells),))
+    return spectra_memory('plane', int(values['n_wavelengths']), cells, context)
 
 
 def _dft_plane_memory(values, n_selected_cells, mesh):
@@ -496,7 +524,7 @@ _FEATURES = (
                 description=f'Spectral power through a plane spanning the whole physical window. {_FLUX_TEXT}',
                 summary='Measures the power crossing a plane, per wavelength.',
                 apply=_apply_flux_plane, result=object_result(flux_result, with_solver=True),
-                validate=_validate_flux_plane, memory_estimate=_flux_plane_memory),
+                validate=_validate_flux_plane, memory_estimate=_flux_plane_memory, memory_estimate_context=True),
     FeatureType('flux_box', 'Flux box', 'monitor', 'domain', params=FLUX_PARAMS, object_kinds=('box',),
                 max_entities=1, result_kind='flux_spectrum',
                 description='Net outward spectral power through the six faces of a box object, each snapped to the '
@@ -504,7 +532,7 @@ _FEATURES = (
                             f'a cell on both sides. {_FLUX_TEXT} Enclose a source to get its radiated power.',
                 summary='Measures the total power leaving a box, per wavelength.',
                 apply=_apply_flux_box, result=object_result(flux_result, with_solver=True),
-                validate=_validate_flux_box, memory_estimate=box_face_spectra_memory),
+                validate=_validate_flux_box, memory_estimate=box_face_spectra_memory, memory_estimate_context=True),
     FeatureType('dft_plane', 'Field map layer', 'monitor', None, params=_DFT_PLANE_PARAMS, result_kind='dft_fields',
                 description="Running DFT of E_x, E_y, E_z averaged to the cell centres of one window layer. Result "
                             f"'dft_fields': x / y centres and the extra 'z' [m]; quantity "
@@ -579,15 +607,47 @@ def _materials_vary(context, n_cells):
     return False
 
 
-def _pole_box_cells(region, shape, periodic):
+def _pole_box_cells(region, shape, periodic, padded=False):
     """Cells of engine3d's pole box of a material region: its bounding box one cell longer on the lo side, the whole
-    axis on a periodic axis it starts at cell 0 of (box_cells when the bounds are unknown)."""
+    axis on a periodic axis it starts at cell 0 of (box_cells when the bounds are unknown); padded: of its membership
+    box, one row longer per axis (_pole_region)."""
     if len(region.box_bounds) != 3:
         return region.box_cells
     cells = 1
     for (first, last), count, wraps in zip(region.box_bounds, shape, periodic):
-        cells *= count if wraps and first == 0 else last - first + 1 + (1 if first > 0 else 0)
+        cells *= (count if wraps and first == 0 else last - first + 1 + (1 if first > 0 else 0)) + (1 if padded else 0)
     return cells
+
+
+def _sets_value(value) -> bool:
+    """True for a material property value other than None or a literal 0 (MemoryContext.material_sets)."""
+    return value is not None and not (isinstance(value, (int, float)) and value == 0)
+
+
+def _loss_box_cells(context, n_cells):
+    """Cells of engine3d's loss box q_box (q_accum, last window): the union bounding box of the materials with a
+    sigma_e other than a literal 0 or with poles (an upper bound: the engine fits the cells with sigma_e > 0); n_cells
+    when such a material has no 3D box, 0 without any."""
+    from ...materials import effective_material_data
+    regions = {region.name: region for region in context.material_regions}
+    boxes = []
+    for material in context.spec.materials:
+        region = regions.get(material.name)
+        if region is None:
+            continue
+        try:
+            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
+        except (ValueError, TypeError):   # reported by validate
+            continue
+        if not (region.n_drude or region.n_lorentz or _sets_value(properties.get('sigma_e'))):
+            continue
+        if len(region.box_bounds) != 3:
+            return n_cells
+        boxes.append(region.box_bounds)
+    cells = 1 if boxes else 0
+    for axis in range(3) if boxes else ():
+        cells *= max(bounds[axis][1] for bounds in boxes) - min(bounds[axis][0] for bounds in boxes) + 1
+    return min(cells, n_cells)
 
 
 def _step_launches(settings_values, context, n_sets):
@@ -606,7 +666,8 @@ def _step_launches(settings_values, context, n_sets):
     # gpu: field probes / resonance monitors (FieldProbes) are recorded inside the E graph (core.monitors.FieldProbeRows;
     # the eager re-sample after an active source, pole or mirror row is not booked)
     graphed = ('field_probe', 'resonance_monitor') if context.backend == 'gpu' and STEP_GRAPHS else ()
-    feature_launches = sum(0 if (feature.type == 'far_field' and 'flux_box' in kinds) or feature.type in graphed
+    shared = flux_box_sharers(context)   # flux boxes / far fields stepped by another feature's FluxBox3D
+    feature_launches = sum(0 if feature.name in shared or feature.type in graphed
                            else _FEATURE_LAUNCHES.get(feature.type, _DEFAULT_FEATURE_LAUNCHES) for feature in features)
     launches = (numba_launches + weight * n_sets * (1 if conformal else 0)
                 + (n_sets * _POLE_LAUNCHES if poles else 0) + feature_launches)
@@ -646,10 +707,37 @@ def _time_estimate(settings_values, mesh, context):
     numpy_twins = context.backend == 'cpu' and not numba_available()
     estimate = explicit_step_estimate(context, YEE_3D_RECIPE, mesh.dt, launches=launches, numba=not numpy_twins,
                                       numba_items=_numba_stepped, numba_launches=numba_launches)
+    estimate = replace(estimate, items=estimate.items + _spectrum_fold_items(context))
     if not numpy_twins:
         return estimate
     item = estimate.items[0]
-    return replace(estimate, items=(replace(item, ops=item.ops + _numpy_twin_ops(settings_values, mesh, n_sets)),))
+    return replace(estimate, items=(replace(item, ops=item.ops + _numpy_twin_ops(settings_values, mesh, n_sets)),)
+                   + estimate.items[1:])
+
+
+def _spectrum_fold_items(context) -> tuple:
+    """spectrum_precision mixed: the per-step TimeItem of the SpectrumStore folds, bounded by one fold per store and
+    SPECTRUM_BLOCK_SAMPLES steps (a DFT sample interval of 1; counter 'spectrum_folds'), each its share of the block
+    bytes of the spectral features' memory items (SPECTRUM_BLOCK_ITEM) copied and added on the host; () with double
+    spectra or without a spectral feature."""
+    if resolved_spectrum_precision(context.solvers) == 'double' or context.memory is None:
+        return ()
+    shared = flux_box_sharers(context)   # their FluxBox3D folds with the feature that owns it
+    stores, block_bytes = 0, 0.0
+    for feature in context.physics_spec.features:
+        if not feature.enabled or feature.type not in _SPECTRUM_STORES or feature.name in shared:
+            continue
+        owner = f"feature '{context.name}.{feature.name}': "
+        stores += _SPECTRUM_STORES[feature.type]
+        block_bytes += float(sum(size for label, size in context.memory.items
+                                 if label.startswith(owner) and SPECTRUM_BLOCK_ITEM in label))
+    if not stores or block_bytes <= 0.0:
+        return ()
+    per_store = block_bytes / stores
+    return (TimeItem('spectrum folds (mixed)', 'fold', stores / SPECTRUM_BLOCK_SAMPLES, 'bounded',
+                     ops=(Transfer(per_store), HostStream(_FOLD_HOST_BYTES_PER_BLOCK_BYTE * per_store),
+                          PythonCalls(_FOLD_CALLS)),
+                     per_step=True, counter=('solvers', context.name, 'counters', 'spectrum_folds')),)
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -672,19 +760,26 @@ def _memory_estimate(settings_values, mesh, context):
     pole_bytes = 0
     periodic = tuple(settings_values[f'bc_{axis}_lo'] == 'periodic' for axis in AXES)
     for region in context.material_regions:
-        if region.n_drude or region.n_lorentz:   # weights, cb (+ face work while accumulating), J / P, dP
-            per_cell = 6 + (3 if q_accum else 0) + n_sets * (3 * region.n_drude + 6 * region.n_lorentz)
-            pole_bytes += per_cell * FLOAT32_BYTES * _pole_box_cells(region, shape, periodic)
+        if region.n_drude or region.n_lorentz:   # J / P, dP (+ face work while accumulating), membership (padded)
+            per_cell = (3 if q_accum else 0) + n_sets * (3 * region.n_drude + 6 * region.n_lorentz)
+            pole_bytes += (per_cell * FLOAT32_BYTES * _pole_box_cells(region, shape, periodic)
+                           + _pole_box_cells(region, shape, periodic, padded=True))
     items.append((_POLE_ITEM_LABEL, pole_bytes))
+    loss_cells = _loss_box_cells(context, n_cells) if q_accum else 0
     if q_accum:
-        items.append(('absorption accumulator (q_accum, float32)', FLOAT32_BYTES * n_cells))
+        items.append(('absorption accumulator (q_accum, float32 on the loss box)', FLOAT32_BYTES * loss_cells))
     trace_items, run_items, host_items = _point_trace_items(context, mesh)
     traces = ([label for label, _ in run_items], [label for label, _ in host_items])   # the solve method's
     transient_items, absorption, harmonic = [], ('', ''), ''
-    if q_accum:   # reset_q_accum allocates the last window lazily; take_absorbed_power returns a new array per transfer
-        absorption = ('last absorption window (float32)', 'mean power density of one transfer (float32)')
-        run_items.append((absorption[0], FLOAT32_BYTES * n_cells))
-        transient_items.append(('absorbed power transfer', absorption[1], FLOAT32_BYTES * n_cells))
+    if q_accum:   # reset_q_accum keeps the last window on the host; a transfer reads the full-grid state()['q_accum']
+        # copy and take_absorbed_power returns a new full-grid mean (a coupling out of this physics reads both)
+        absorption = ('last absorption window (float32 on the loss box)',
+                      'full-grid q_accum copy and mean power density (float32)')
+        host_items = tuple(host_items) + ((absorption[0], FLOAT32_BYTES * loss_cells),)
+        name = context.physics_spec.name
+        transfers = any(coupling.enabled and coupling.source == name for coupling in context.spec.couplings)
+        transient_items.append(('absorbed power transfer', absorption[1],
+                                (2 if transfers else 1) * FLOAT32_BYTES * n_cells))
     n_wavelengths = _harmonic_wavelength_count(context)
     if n_wavelengths:
         window = math.prod(mesh.window_axis_cells)
@@ -692,14 +787,48 @@ def _memory_estimate(settings_values, mesh, context):
         run_items.append((harmonic, 3 * n_wavelengths * COMPLEX64_BYTES * window))
     index_bytes_per_cell = (_INDEX_VARYING_BYTES_PER_CELL if _materials_vary(context, n_cells)
                             else _INDEX_UNIFORM_BYTES_PER_CELL)
+    chunk_cells = min(n_cells, _INDEX_CHUNK_CELLS)
+    index_build = index_bytes_per_cell * chunk_cells
+    # parked material arrays (engine3d park_arrays; meshing books them nowhere else): on the device through the build
+    # until the first index build, the fields allocated only after; on the host for the run, a rebuild uploads chunks
+    parked = [name for name in _parked_material_arrays(context.spec, context.registry, context.physics_spec,
+                                                       context.parameters) if name in _allocated_arrays(context)]
+    build_extra = index_build
+    if parked:
+        parked_bytes = FLOAT32_BYTES * len(parked) * n_cells
+        field_bytes_total = n_sets * 6 * field_bytes * n_cells
+        # first index build: the arrays still on the device, the fields not yet; a later rebuild (reused sweep build):
+        # fields allocated, the parked arrays uploaded a chunk at a time (at most two chunks alive: material_index3d)
+        build_extra = max(parked_bytes + index_build - field_bytes_total,
+                          index_build + 2 * FLOAT32_BYTES * chunk_cells)
+        host_items = tuple(host_items) + ((f"material arrays parked on the host ({', '.join(parked)}, float32)",
+                                           parked_bytes),)
+        if n_wavelengths:   # the pulse's energy check uploads eps_r / mu_r per x-slab part (harmonic3d field_energy)
+            plane_x = max(plane_cells(mesh, 0, window=True), 1)
+            part_cells = min(window, max(1, ENERGY_CHUNK_CELLS // plane_x) * plane_x)
+            transient_items.append(('harmonic energy check', 'eps_r and mu_r x-slab uploads (float32)',
+                                    2 * FLOAT32_BYTES * part_cells))
     method = fdtd_solve_method(
         context, settings_values, mesh, study_values=_study_values(context), step_item=YEE_3D_STEP_ITEM,
         coefficients_text='gives every cell a material number pointing to its update coefficients', traces=traces,
         absorption=absorption, harmonic=harmonic, poles=pole_bytes > 0, bloch=n_sets == 2)
-    return MemoryEstimate.from_items(items + trace_items,
-                                     build_extra=index_bytes_per_cell * min(n_cells, _INDEX_CHUNK_CELLS),
-                                     host_items=host_items, run_items=run_items, transient_items=transient_items,
-                                     methods=(method,))
+    return MemoryEstimate.from_items(items + trace_items, build_extra=build_extra, host_items=host_items,
+                                     run_items=run_items, transient_items=transient_items, methods=(method,))
+
+
+def _allocated_arrays(context) -> frozenset:
+    """The MaterialGrid arrays of the engine in this model: _MATERIAL_SCHEMA and the optional arrays a material
+    triggers (meshing.optional_material_arrays: a trigger property set to anything but None)."""
+    from ...materials import effective_material_data
+    set_names = set()
+    for material in context.spec.materials:
+        try:
+            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
+        except (ValueError, TypeError):   # reported by validate
+            continue
+        set_names.update(name for name, value in properties.items() if value is not None)
+    return frozenset(_MATERIAL_SCHEMA) | {array for array, (_, triggers) in _OPTIONAL_MATERIAL_SCHEMA.items()
+                                          if not set_names.isdisjoint(triggers)}
 
 
 EM_FDTD_3D = PhysicsType(
@@ -715,8 +844,11 @@ EM_FDTD_3D = PhysicsType(
                  'imaginary field set). Outputs the raw components, e_abs, e_intensity, h_abs (cell centres), eps_r '
                  '(the eps_zz array) and absorbed_power, shown as z cut planes. Couplings: heat_em_thermo_optic (index '
                  'slots of the allocated permittivity arrays), em_heat_joule into 3D heat. Memory ~26 B per cell plus '
-                 '12 B of material arrays (+8 B with eps_xx / eps_yy, +4 B with sigma_m, +8 B tracking absorption). A '
-                 'stepper solver with precision half_storage stores fp16 fields (14 B per cell; gpu and '
+                 '12 B of material arrays (+8 B with eps_xx / eps_yy, +4 B with sigma_m; in host memory after the '
+                 'index build on a gpu model run whose em materials are constants or x / y / z expressions and that '
+                 "no coupling writes), +4 B per cell of the lossy cells' bounding box tracking absorption (+4 B "
+                 'host). A stepper solver with precision half_storage stores fp16 '
+                 'fields (14 B per cell; gpu and '
                  'time_dependent only; no poles, plane wave, mode ports or resonance finder; ~1e-3 relative noise '
                  'floor). One 3D Courant step per runner tick (every must be 1). cpu backend: numpy twins of every '
                  'kernel (numba for the Yee updates, CPML and ohmic loss when installed), far slower: small models and '
@@ -741,9 +873,10 @@ EM_FDTD_3D = PhysicsType(
     shortest_wavelength=make_source_shortest_wavelength({feature.name: feature for feature in _FEATURES}),
     validate=_validate,
     memory_estimate=_memory_estimate,
+    parked_material_arrays=_parked_material_arrays,
     time_estimate=_time_estimate,
     dimensions=(3,),
-    solver_roles={'stepper': HALF_STORAGE_STEPPER_ROLE},
+    solver_roles={'stepper': EM3D_STEPPER_ROLE},
     subpixel_smoothing=True,
     conformal_boundaries=True,   # pec_domain Dey-Mittra H faces (conformal_pec3d; 3D locator)
     conformal_dimensions=(3,),

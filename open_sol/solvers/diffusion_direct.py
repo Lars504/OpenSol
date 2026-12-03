@@ -59,6 +59,8 @@ class DiffusionDirectSolver(ExactSolveRecord):
     Cholesky (LDL^T if it fails; mixed: a float32 LDL^T) refactorised on the kept analysis, solves on the host;
     cusolver_qr is refused."""
 
+    ignores_preconditioner = True   # factorize ignores it: a DiffusionSystem keeps no Jacobi diagonal for it
+
     def __init__(self, runtime):
         if not isinstance(runtime, SparseDirectSolver):
             raise TypeError(f'DiffusionDirectSolver needs a SparseDirectSolver, got {type(runtime).__name__}')
@@ -75,6 +77,11 @@ class DiffusionDirectSolver(ExactSolveRecord):
         # False: every factorize path asks cuDSS / MUMPS / PARDISO for a symmetric indefinite LDL^T instead of the SPD
         # request, the kind of a shifted pencil that refactorises the detached factor (mechanics stress stiffening)
         self.positive_definite = True
+        # True: the owner vouches that every operator handed to factorize is symmetric (a DiffusionSystem's A_solve, an
+        # FEM diffusion operator: shared face / element terms), so a cuDSS factor skips the device symmetry check and
+        # its transpose map (factorize_device_csr symmetric_known: 4 B per stored entry kept, the plan's int64 keys);
+        # False (default, e.g. MagneticFEMSystem): checked; the 2D ElasticSystem vouches before each factorize
+        self.symmetric_known = False
 
     def _refuse_cusolver_qr(self, back_end) -> None:
         if back_end == 'cusolver_qr':
@@ -94,7 +101,8 @@ class DiffusionDirectSolver(ExactSolveRecord):
         if back_end in CUDSS_BACK_ENDS:   # gpu backend only (backend_misfit): no host round trip of the values (H1)
             definite = self.positive_definite
             self._factor = self.runtime.factorize_device_csr(operator, real=True, symmetric=not definite,
-                                                             positive_definite=definite, previous=self._factor)
+                                                             positive_definite=definite, previous=self._factor,
+                                                             symmetric_known=self.symmetric_known)
             self._device_operator = operator if self.compute_residual else None
             return
         if back_end in HOST_DIRECT_BACK_ENDS:

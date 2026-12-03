@@ -496,9 +496,14 @@ def viscoelastic_memory_items(counts, *, elements, local, scalar_dofs, matrix_ro
             host.append(('mixed column map (axis ties and the free-pressure selection, float64 CSR)',
                          csr * (2 * counts.displacement_unknowns + 2 * n_p) + index * 2 * (n_total + 1)))
         if back_end not in CUDSS_BACK_ENDS and back_end not in HOST_DIRECT_BACK_ENDS:
-            # host SuperLU factors the equilibrated R A R (sparse_direct._equilibrated_host): its complex values beside
-            # A's, and the numpy gathers of scaled_values (int64 rows, float64 column scales)
-            host.append((_EQUILIBRATED_ITEM, (COMPLEX128_BYTES + _INT64_BYTES + FLOAT64_BYTES) * counts.entries))
+            # host SuperLU factors the equilibrated R A R (sparse_direct._equilibrated_host): its values beside A's
+            # (complex128; float64 while HarmonicSystem keeps the pencil real: no loss factor, frequency term or PML
+            # stretch), and the numpy gathers of scaled_values (int64 rows, float64 column scales)
+            complex_pencil = bool(loss) or stretched or counts.terms > 0
+            kind_scaled, bytes_scaled = (('complex128', COMPLEX128_BYTES) if complex_pencil
+                                         else ('float64', FLOAT64_BYTES))
+            host.append((_EQUILIBRATED_ITEM.format(kind=kind_scaled),
+                         (bytes_scaled + _INT64_BYTES + FLOAT64_BYTES) * counts.entries))
     if counts.terms:
         terms, term_entries, entries = counts.terms, counts.term_entries, counts.entries
         reduced = (2 if counts.column_map else 1) * term_entries   # a congruence (m = 1) holds its product too
@@ -525,7 +530,8 @@ def viscoelastic_memory_items(counts, *, elements, local, scalar_dofs, matrix_ro
 # labels of viscoelastic_memory_items held by a factorisation or by the shown fields (the rest are the matrices the
 # sweep assembles once): split_viscoelastic_items
 _SHOWN_PRESSURE_ITEM = 'mixed shown pressure (complex), its nodal display fields and point values'
-_EQUILIBRATED_ITEM = 'mixed equilibrated saddle point of the SuperLU route (complex128 values, scaling gathers)'
+# kind: complex128 / float64 (a real pencil)
+_EQUILIBRATED_ITEM = 'mixed equilibrated saddle point of the SuperLU route ({kind} values, scaling gathers)'
 _TERM_VALUES_ITEM = 'frequency response per-frequency term values and slots (device)'
 # labels of viscoelastic_time_items by the solve step their work belongs to (each priced only in some runs)
 STRESS_OUTPUTS_ITEM = 'complex stress outputs (storage and loss moduli)'
@@ -546,7 +552,8 @@ def split_viscoelastic_items(items) -> dict:
     steps = {'assemble': [], 'factorise': [], 'fields': []}
     for label, _ in items:
         key = ('fields' if label == _SHOWN_PRESSURE_ITEM
-               else 'factorise' if label in (_EQUILIBRATED_ITEM, _TERM_VALUES_ITEM) else 'assemble')
+               else 'factorise' if label == _TERM_VALUES_ITEM or label.startswith(_EQUILIBRATED_ITEM.split('(')[0])
+               else 'assemble')
         steps[key].append(label)
     return steps
 

@@ -7,6 +7,7 @@ import copy
 import hashlib
 import heapq
 import math
+import re
 from dataclasses import dataclass, field, replace
 from functools import partial
 
@@ -18,7 +19,8 @@ from ..core.domain import Domain, containing_cell
 from ..core.domain3d import Domain3D
 from ..core.grid import DEFAULT_COURANT_FACTOR, courant_time_step, edges_from_widths, uniform_cell_count
 from ..core.grid3d import courant_time_step_3d
-from ..core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, grid_transfer_estimate
+from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, grid_transfer_estimate,
+                                    solver_item_of)
 from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_uniform_spacing, segment_widths
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
@@ -2295,15 +2297,16 @@ class MemoryContext:
     solvers: dict = field(default_factory=dict)   # schema.resolved_solvers of the physics: {role: ResolvedSolver}
     mesh: object = None         # the estimate of the physics' own mesh (S7.2; the estimator's mesh argument)
 
-    def material_sets(self, property_name) -> bool:
-        """True when a material (library data merged) sets property_name to anything but None or a literal 0."""
+    def material_sets(self, property_name, default=0) -> bool:
+        """True when a material (library data merged) sets property_name to anything but None or a literal `default`
+        (an expression counts)."""
         for material in self.spec.materials:
             try:
                 properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
             except (ValueError, TypeError):   # reported by validate
                 continue
             value = properties.get(property_name)
-            if value is not None and not (isinstance(value, (int, float)) and value == 0):
+            if value is not None and not (isinstance(value, (int, float)) and value == default):
                 return True
         return False
 
@@ -2346,6 +2349,42 @@ def estimate_memory(spec, parameters, registry=None, mesh_estimate=None, by_mesh
         (f"grid transfer '{record['coupling']}' ({record['source_mesh']} -> {record['target_mesh']}, "
          f"{record['kind']})", record['bytes']) for record in transfers))
     return combine(parts, build_cache_bytes=build_cache_bytes)
+
+
+# the part of an estimate_memory item label before its item: the labelled() prefixes of estimate_memory / _mesh_memory
+_ITEM_OWNER = re.compile(r"^(?:mesh '[^']+': )?(?:physics '[^']+'|feature '[^']+'|model|subpixel smoothing|"
+                         r"conformal boundaries): (.*)$", re.S)
+
+
+def memory_item_owner(label) -> str:
+    """The label of an estimate_memory item up to its item ("physics '<p>'", "physics '<p>': solver '<role>'",
+    'model', ...: _ITEM_OWNER and the core.memory_estimate.solver_item tag); '' for a label without an owner part (a
+    grid transfer)."""
+    match = _ITEM_OWNER.match(label)
+    if match is None:
+        return ''
+    _, item_label = solver_item_of(match.group(1))
+    return label[:len(label) - len(item_label) - 2]   # without the ': ' before the item
+
+
+def memory_by_owner(items) -> list:
+    """[(owner, bytes, ((item, bytes), ...) largest first)] of (label, bytes) items per memory_item_owner (a label
+    without one: itself), largest owner first: the solve flow's steps, which validate's memory issues name."""
+    owners = {}
+    for label, size in items:
+        owner = memory_item_owner(label)
+        item_label = label[len(owner) + 2:] if owner else label
+        owners.setdefault(owner or label, []).append((item_label, int(size)))
+    return sorted(((owner, sum(size for _, size in held), tuple(sorted(held, key=lambda item: -item[1])))
+                   for owner, held in owners.items()), key=lambda entry: -entry[1])
+
+
+def memory_owner_text(owner) -> str:
+    """Wording of a memory_item_owner in an issue: "physics '<p>': solver '<role>'" reads "<role> solver job of physics
+    '<p>'" (the solve flow's solver job box); any other owner as it is."""
+    holder, separator, job = owner.rpartition(': ')
+    role, rest = solver_item_of(f'{job}: ') if separator else ('', '')
+    return f'{role} solver job of {holder}' if role and not rest else owner
 
 
 def fitted_memory_estimate(spec, parameters, registry, mesh_estimate, memory_budget, estimate=None, by_mesh=None,
@@ -2458,7 +2497,14 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
     present_types = mesh_material_types(spec, registry, mesh_name)
     view = _spec_with_physics(spec, on_mesh) if several else spec
     regions = _material_region_infos(view, shapes, mesh, present_types)
-    parts = [_model_arrays_estimate(spec, registry, mesh, present_types, None if not several else names)]
+    parked = set()   # MaterialGrid arrays a solver parks on the host after finalize: its own estimate books them
+    for physics_spec in on_mesh:
+        physics_type = _registered_physics_type(registry, physics_spec)
+        if physics_type is not None and physics_type.parked_material_arrays is not None \
+                and mesh.kind in physics_type.grids:
+            parked.update(physics_type.parked_material_arrays(spec, registry, physics_spec, parameters))
+    parts = [_model_arrays_estimate(spec, registry, mesh, present_types, None if not several else names,
+                                    parked=frozenset(parked))]
     if mesh.kind == TENSOR_MESH:   # subpixel smoothing and conformal boundaries are moot on triangles
         parts += [subpixel_memory_estimate(view, registry, shapes, mesh),
                   conformal_memory_estimate(view, registry, shapes, mesh)]
@@ -2467,6 +2513,7 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
         if physics_type is None or mesh.kind not in physics_type.grids:
             continue
         first_part = len(parts)
+        context = None   # the physics' MemoryContext, also for FeatureType.memory_estimate_context
         if physics_type.memory_estimate is not None:
             settings = physics_settings(physics_type, physics_spec, parameters)
             solvers = resolved_solvers(spec, registry, physics_spec, spec.study.type, parameters, plain_roles)
@@ -2484,8 +2531,14 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
             values = resolve_values(feature_type.params, feature_spec.params, parameters)
             n_cells = (selection_cells(spec, feature_spec.selection, shapes, mesh)
                        if feature_type.selection_kind is not None else 0)
-            parts.append(feature_type.memory_estimate(values, n_cells, mesh).labelled(
-                f"feature '{physics_spec.name}.{feature_spec.name}'"))
+            if feature_type.memory_estimate_context:
+                if context is None:
+                    raise ValueError(f"feature type '{feature_type.name}' estimates memory with its physics' "
+                                     f"MemoryContext, but physics type '{physics_type.name}' has no memory_estimate")
+                estimate = feature_type.memory_estimate(values, n_cells, mesh, context)
+            else:
+                estimate = feature_type.memory_estimate(values, n_cells, mesh)
+            parts.append(estimate.labelled(f"feature '{physics_spec.name}.{feature_spec.name}'"))
         if by_physics is not None:
             by_physics[physics_spec.name] = combine(parts[first_part:])
     return combine(parts), _build_cache_bytes(mesh, regions)
@@ -2652,13 +2705,14 @@ def material_array_names(spec, present_types) -> list:
     return arrays
 
 
-def _model_arrays_estimate(spec, registry, mesh, present_types, names=None):
-    """Model-level device arrays of one mesh: the present types' MaterialGrid arrays (material_array_names), value +
-    mask per state-dependent material property (DynamicMaterialUpdate), one transfer array per enabled coupling into
-    its physics; run items: fixed-point and solution-feedback copies, the stored-cut plane fetches of 3D snapshots.
-    names: the physics on the mesh (None: every physics, one mesh)."""
+def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, parked=frozenset()):
+    """Model-level device arrays of one mesh: the present types' MaterialGrid arrays (material_array_names; without
+    `parked`, which the parking solver's estimate books), value + mask per state-dependent material property
+    (DynamicMaterialUpdate), one transfer array per enabled coupling into its physics; run items: fixed-point and
+    solution-feedback copies, the stored-cut plane fetches of 3D snapshots. names: the physics on the mesh (None: every
+    physics, one mesh)."""
     n_cells = int(mesh.n_cells)
-    arrays = material_array_names(spec, present_types)
+    arrays = [name for name in material_array_names(spec, present_types) if name not in parked]
     n_all_updates = n_updates = _state_dependent_property_count(spec, registry)
     if names is not None:   # several meshes: the updates of properties a type on this mesh reads
         n_updates = _state_dependent_property_count(

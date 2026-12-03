@@ -6,30 +6,30 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 34-38
 - open_sol/api/: lines 40-48
-- open_sol/core/: lines 50-91
-- open_sol/coupling/: lines 93-120
-- open_sol/fem/: lines 122-197
-- open_sol/gui/: lines 199-234
-- open_sol/io/: lines 236-240
-- open_sol/materials/: lines 242-260
-- open_sol/mesh_study/: lines 262-272
-- open_sol/model/: lines 274-348
-- open_sol/physics/: lines 350-352
-- open_sol/physics/acoustics/: lines 354-372
-- open_sol/physics/em/: lines 374-497
-- open_sol/physics/em/solvers/: lines 499-523
-- open_sol/physics/em3d/: lines 525-577
-- open_sol/physics/eme/: lines 579-597
-- open_sol/physics/fluid/: lines 599-610
-- open_sol/physics/heat/: lines 612-637
-- open_sol/physics/magnetic/: lines 639-670
-- open_sol/physics/mechanics/: lines 672-768
-- open_sol/physics/membrane/: lines 770-788
-- open_sol/physics/nlfd/: lines 790-810
-- open_sol/physics/potential/: lines 812-829
-- open_sol/physics/semiconductor/: lines 831-844
-- open_sol/solvers/: lines 846-866
-- open_sol/viz/: lines 868-879
+- open_sol/core/: lines 50-92
+- open_sol/coupling/: lines 94-121
+- open_sol/fem/: lines 123-198
+- open_sol/gui/: lines 200-235
+- open_sol/io/: lines 237-241
+- open_sol/materials/: lines 243-261
+- open_sol/mesh_study/: lines 263-273
+- open_sol/model/: lines 275-349
+- open_sol/physics/: lines 351-353
+- open_sol/physics/acoustics/: lines 355-373
+- open_sol/physics/em/: lines 375-498
+- open_sol/physics/em/solvers/: lines 500-524
+- open_sol/physics/em3d/: lines 526-578
+- open_sol/physics/eme/: lines 580-598
+- open_sol/physics/fluid/: lines 600-611
+- open_sol/physics/heat/: lines 613-638
+- open_sol/physics/magnetic/: lines 640-671
+- open_sol/physics/mechanics/: lines 673-769
+- open_sol/physics/membrane/: lines 771-789
+- open_sol/physics/nlfd/: lines 791-811
+- open_sol/physics/potential/: lines 813-830
+- open_sol/physics/semiconductor/: lines 832-845
+- open_sol/solvers/: lines 847-868
+- open_sol/viz/: lines 870-881
 
 ## open_sol/
 
@@ -81,6 +81,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `renderer.py`: FieldInfo (label, unit, colormap, mirror parity of one field component), polar relabelling and the PhysicsRenderer ABC that maps a solver's state to fields over the physical window.
 - `resonance.py`: Harmonic inversion of time-stepped probe signals (the resonance_monitor of every time-stepped physics), host numpy only: mix the band down, Kaiser anti-alias FIR, decimate, matrix pencil -> frequency, decay rate, Q, amplitude and phase per ...
 - `selftests_harmonic_probe.py`: Self-test check of core.harmonic_probe (CPU, no model run): record / replace / keep-both / series round trip; the SelfTestCase that runs it lives in model.selftests_analytic, which passes its SubChecks.add (core imports no model).
+- `selftests_monitors.py`: Self-test check of the core.monitors ProbeRows host parking (CPU, no model run): rows recorded around parks, device growth and a column added later read back exactly; the SelfTestCase lives in model.selftests_analytic, which passes its ...
 - `solve_method.py`: Solve methods: the steps a physics' solve runs through in a study (MethodStep), the memory items each step creates with how long they are held (HeldObject), and the glossary of method names the step texts use (TERMS)
 - `solver_base.py`: PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements. quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf).
 - `sources.py`: Temporal envelopes (GaussianPulse, ContinuousWave, RickerWavelet), their sampled DFT spectra and the soft PointSource / LineSource field injections of the FDTD steppers.
@@ -501,14 +502,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__init__.py`: EM solver modules; re-exports the 2D FDTD engines FDTDEngine2D_Ez and FDTDEngine2D_Hz (fdfd_2d, modes_2d and the others are imported by module path).
 - `fdfd_2d.py`: 2D FDFD electromagnetics: one sparse Helmholtz solve per angular frequency for E_z ('ez') or H_z ('hz') on the A1 Yee operators (Bloch k != 0 on the wrap entries), with phasor sources, harmonic monitors, conducting sheets and the EM loss ...
 - `fdfd_2d_fem.py`: 2D FDFD on a TriangleDomain (em_fdfd_ez / em_fdfd_hz on a 'triangles' mesh): FEMFDFDPhysics solves physics/em/fem_fdfd on the host, driven (point sources, probes; stationary / frequency_domain) or eigen (eigenfrequency), and exposes the ...
-- `fdfd_bor.py`: Body-of-revolution FDFD on a Domain (x = r from the x_lo window edge = the axis, y = z; fields ~ exp(-j m phi)): BORPhysics assembles and solves on the host (body_of_revolution) and keeps float32 centre fields (run backend) for the ...
+- `fdfd_bor.py`: Body-of-revolution FDFD on a Domain (x = r from the x_lo window edge = the axis, y = z; fields ~ exp(-j m phi)): BORPhysics assembles and solves on the host (body_of_revolution) and keeps float32 centre fields for the renderer (the state() ...
 - `fdfd_bor_fem.py`: Body-of-revolution resonances on a TriangleDomain (em_fdfd_bor on a 'triangles' mesh, eigenfrequency study only): FEMBORPhysics solves physics/em/fem_bor per azimuthal order on the host and exposes the selected resonance per element ...
-- `fdfd_conical.py`: Conical FDFD on a Domain (symmetry 2.9: a z-invariant structure at a fixed out-of-plane wave number k_z, all six components): ConicalPhysics assembles and solves on the host (physics/em/conical) and keeps float32 centre fields (run ...
+- `fdfd_conical.py`: Conical FDFD on a Domain (symmetry 2.9: a z-invariant structure at a fixed out-of-plane wave number k_z, all six components): ConicalPhysics assembles and solves on the host (physics/em/conical) and keeps float32 centre fields for the ...
 - `fdfd_conical_fem.py`: Conical resonances on a TriangleDomain (em_fdfd_conical on a 'triangles' mesh, eigenfrequency study only): FEMConicalPhysics solves physics/em/fem_conical at the k_z setting on the host and exposes the selected resonance per element ...
 - `fdfd_sphere.py`: Spherically symmetric FDFD on a spherical Domain (x = r - radius_min; y = theta over the whole 0..pi, one cell across on a 1D line): SpherePhysics solves the radial equation of every listed multipole term (spherical_multipoles) on the host ...
 - `fdtd_2d_base.py`: _YeeEngine2DBase: shared part of the 2D FDTD Yee engines (curl spacings, field sets, solver contract, J.E window) plus PEC-mask and dispersive-region helpers.
 - `fdtd_bor.py`: Body-of-revolution FDTD on a Domain (x = r from the x_lo window edge = the axis, y = z; one azimuthal order m, or the driven order sum of point currents at phi = 0): BORFDTDPhysics steps fdtd_bor.BORTimeStepper / BOROrderSum on the ...
-- `fdtd_conformal_kernels.py`: Sparse conformal-PEC corrections of the 2D FDTD H updates (physics/em/conformal_pec): launched right after the Yee H kernel of each field set, on the listed faces (E_z) / cells (H_z) only, with the same db and curl spacings; core.kernels ...
+- `fdtd_conformal_kernels.py`: Sparse conformal-PEC corrections of the 2D FDTD H updates (physics/em/conformal_pec): launched right after the Yee H kernel of each field set, on the listed faces (E_z) / cells (H_z) only, with the same db and curl spacings (h_uniform 1: ...
 - `fdtd_ez_2d.py`: FDTDEngine2D_Ez: the 2D Yee engine of E_z polarisation (E_z, H_x, H_y) with fused kernels, CPML / BCs, Drude / Lorentz poles, PEC masks and J.E loss accounting.
 - `fdtd_ez_2d_kernels.py`: Fused kernels of the 2D E_z-polarisation Yee engine, each a core.kernels twin (cupy kernel + numpy twin of the same call; numba twins for the two Yee updates): the numpy twins below every cupy source must follow any change to it
 - `fdtd_gain.py`: C5 four-level gain media of the 2D FDTD engines (time domain only): a Lorentz polarisation driven by the population difference of a four-level two-electron system (Chang and Taflove, Opt
@@ -851,6 +852,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `block_eigen.py`: 'block_eigen' solver type runtime (role 'eigen'): the factor-free preconditioned block eigensolver (LOBPCG with soft locking, row-block storage and chunked in-place updates) of the lowest eigenpairs of a symmetric pencil K x = lambda M x ...
 - `cudss_factor.py`: cuDSS sparse LU / LDL^T / Cholesky on the device (nvmath-python DirectSolver): the 'cudss' / 'cudss_mixed' factorizations of arpack_shift_invert and back ends of sparse_direct, a sparse_direct.Factorization stand-in. numpy only at module ...
 - `definition.py`: SolverType definitions ('pcg', 'line_block', 'sparse_direct', 'banded', 'arpack_shift_invert', 'block_eigen', 'explicit_kernels', 'nedelec_krylov') and register(registry)
+- `device_matrices.py`: Device copies of host sparse matrices for GPU products (DeviceMatrix: real values kept float64, a symmetric matrix as its strict lower triangle + diagonal, a diagonal one as its vector) and their pool bytes for the memory estimators. numpy ...
 - `diffusion_direct.py`: DiffusionDirectSolver, the PCGSolver protocol of the DiffusionSystem / FEM systems over a sparse_direct runtime (one real factor per assembly, exact solves), and ExactSolveRecord, the record it shares with banded. numpy only at module ...
 - `direct_estimates.py`: Size, memory, fill and run-time rules of the sparse direct back ends: the host size limits and the cusolver_qr workspace (validation and solver refusals), DevicePencil and cuDSS pool / factor bytes, the box nested-dissection fill count and ...
 - `explicit_kernels.py`: 'explicit_kernels' solver type runtime (role 'stepper'): the settings bundle of an explicit time-stepping engine; the engine stays the loop. single = float32 fields; double = float64 fields and arithmetic (em_fdtd_ez / em_fdtd_hz); ...

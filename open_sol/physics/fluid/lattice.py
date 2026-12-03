@@ -3,7 +3,7 @@ equilibrium, Guo forcing, shifted populations g = f - w, pull streaming with the
 core.kernels twin (numpy twin of the same call on the cpu backend; numba twin of the 'single' step)."""
 import numpy as np
 
-from ...core.backend import array_module_of, cp
+from ...core.backend import cp
 from ...core.half_storage import STORED_ACCESS, storage_preamble
 from ...core.kernels import raw_twin, twin
 
@@ -888,12 +888,13 @@ to_physical = twin('fluid.lattice_to_physical', _to_physical_gpu, _to_physical_h
 # Steady / health check of FluidPhysics in one pass: maxima (uint32 bits of non-negative float32: their order is the
 # float order, NaN above inf, so atomicMax keeps a NaN) = (max |u_x - saved_x|, max |u_y - saved_y|, max u^2), then
 # saved = lattice velocity; maxima must be zero before the launch (grid-stride, warp shuffle, 3 atomics per warp).
+# saved may be the lattice arrays themselves (the transient health check keeps no saved velocity: change 0), so the
+# velocity pointers carry no __restrict__.
 _VELOCITY_CHECK_SOURCE = r'''
 __device__ __forceinline__ unsigned int larger_bits(const unsigned int a, const unsigned int b) { return a > b ? a : b; }
 
 extern "C" __global__
-void lattice_velocity_check(const float* __restrict__ lattice_x, const float* __restrict__ lattice_y,
-                            float* __restrict__ saved_x, float* __restrict__ saved_y,
+void lattice_velocity_check(const float* lattice_x, const float* lattice_y, float* saved_x, float* saved_y,
                             unsigned int* __restrict__ maxima, const int n_cells)
 {
     unsigned int change_x = 0u, change_y = 0u, speed_squared = 0u;
@@ -922,7 +923,8 @@ VELOCITY_CHECK_BLOCKS = 64   # grid-stride blocks of BLOCK_SIZE threads (few ato
 
 
 def _velocity_check_host(lattice_x, lattice_y, saved_x, saved_y, maxima, n_cells):
-    """numpy twin of lattice_velocity_check: the three maxima as float32 into the uint32 maxima, saved = lattice."""
+    """numpy twin of lattice_velocity_check: the three maxima as float32 into the uint32 maxima, saved = lattice (saved
+    may be lattice itself)."""
     maxima_values = maxima.view(np.float32)
     maxima_values[0] = np.abs(lattice_x - saved_x).max()
     maxima_values[1] = np.abs(lattice_y - saved_y).max()
@@ -961,12 +963,11 @@ store_populations = twin('fluid.store_populations', cp.ElementwiseKernel(
     preamble=STORED_ACCESS), _store_populations_host)
 
 
-def equilibrium_populations(deviation, lattice_x, lattice_y):
-    """Shifted He-Luo equilibrium g_q = w_q (rho - 1 + 3 c.u + 4.5 (c.u)^2 - 1.5 u^2), shape (9, *field shape), on the
-    inputs' array module."""
-    populations = []
+def equilibrium_directions(deviation, lattice_x, lattice_y):
+    """Shifted He-Luo equilibrium g_q = w_q (rho - 1 + 3 c.u + 4.5 (c.u)^2 - 1.5 u^2) one direction at a time: yields
+    (q, g_q) of the field shape on the inputs' array module (~5 float32 field temporaries beside the caller's previous
+    g_q, never the (9, *field shape) stack; the caller stores each g_q before the next)."""
     u_squared = lattice_x * lattice_x + lattice_y * lattice_y
     for q in range(N_DIRECTIONS):
         cu = float(DIRECTION_X[q]) * lattice_x + float(DIRECTION_Y[q]) * lattice_y
-        populations.append(float(WEIGHTS[q]) * (deviation + 3.0 * cu + 4.5 * cu * cu - 1.5 * u_squared))
-    return array_module_of(deviation).stack(populations)
+        yield q, float(WEIGHTS[q]) * (deviation + 3.0 * cu + 4.5 * cu * cu - 1.5 * u_squared)

@@ -31,7 +31,7 @@ _FRESNEL_KEYS = ('ez_glass', 'hz_glass')
 _WALL_RUNS = (('ez', 'pec'), ('ez', 'antisymmetric'), ('hz', 'pmc'), ('hz', 'symmetric'), ('ez', 'pec_domain'))
 # features the analytic cases run on the cpu only (selftests_fdfd cpu_specs), one small model each: a graded Fresnel
 # strip, the rotated eps_xy slab, the conducting sheets (ez constant, hz graphene), one mirror half and the focused
-# beams (em_fdfd_focused_beam_power: TFSF line rows, operator products on the device)
+# beams (em_fdfd_focused_beam_power: TFSF line rows, their operator-entry gathers on the device)
 _FINITE_ONLY_GROUPS = ('drude', _JOULE_RUN, 'fresnel', 'graded', 'eps_xy', 'sheet', 'mirror', 'focused_beam')
 # result-bearing feature types compared between the backends (mode_source tables hold text columns)
 _RESULT_FEATURE_TYPES = frozenset(('field_probe', 'flux_monitor', 'mode_monitor', 'far_field', 'resonance_table'))

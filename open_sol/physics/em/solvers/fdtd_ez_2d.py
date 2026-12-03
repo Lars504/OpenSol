@@ -2,10 +2,11 @@
 Lorentz poles, PEC masks and J.E loss accounting."""
 import numpy as np
 
-from ....core.constants import DTYPE, EPS0
+from ....core.constants import EPS0
 from ..placement import PERMITTIVITY_ARRAYS
 from . import fdtd_ez_2d_kernels as _kernels
-from .fdtd_2d_base import _YeeEngine2DBase, _bounding_box, _union_box
+from ..materials import LazyState, material_state
+from .fdtd_2d_base import _YeeEngine2DBase, _box_overlap, _bounding_box, _union_box, material_row_blocks
 from .fdtd_conformal_kernels import conformal_h_ez, sparse_launch
 
 
@@ -15,6 +16,7 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
     polarization = 'ez'
     _E_COEFFICIENT_MATERIALS = frozenset({*PERMITTIVITY_ARRAYS['ez'], 'sigma_e'})
     _E_COMPONENTS = frozenset({'ez'})
+    _CA_NAMES = ('ca',)
     subpixel_smoothing = None   # physics/em/subpixel_smoothing.SubpixelSmoothing (EMPhysics.set_subpixel_smoothing)
     _conformal_faces = None     # (face cell, axis, extra device arrays, launch) of set_conformal_faces, None = off
 
@@ -23,16 +25,21 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         # the J.E window (create_em_physics and MultiphysicsRunner switch enable_q_accum on).
         super().__init__(grid, fields, materials, boundary_manager)
 
-        # ca / cb (cb is also the Drude and Lorentz correction factor) are rewritten in place by one fused kernel, so
-        # material updates never reallocate them.
+        # cb (also the Drude and Lorentz correction factor) per cell and ca (per cell, or the uniform 1 while sigma_e is
+        # 0 everywhere: base "Coefficient storage") are rewritten in place by one fused kernel, so material updates
+        # never reallocate them.
         shape = (self.nx, self.ny)
-        self.ca = self.xp.empty(shape, dtype=self.dtype)
+        self.ca = None
         self.cb = self.xp.empty(shape, dtype=self.dtype)
-        # float32 (nx, ny), also under double (0 / 1 are exact): 0 inside any PEC mask, 1 elsewhere; None until a PEC
-        # region exists. Every E-coefficient rebuild folds it into ca / cb (Yee update, CPML psi and pole corrections
-        # leave PEC cells at 0); advance re-zeroes only _pec_box (bounding box of the PEC cells) after injection.
+        # bool on _pec_box (bounding box of the PEC cells): False inside any PEC mask; None until a PEC region exists.
+        # Every E-coefficient rebuild folds it into cb (and a per-cell ca; Yee update, CPML psi and pole corrections
+        # leave PEC cells at 0); advance re-zeroes only _pec_box after injection.
         self._pec_keep = None
         self._pec_box = None
+        # device copy of sigma_e on _ohmic_box while accumulating with a parked (host) sigma_e (MaterialGrid.park), the
+        # per-step ohmic loss reads it; None otherwise (the loss reads the MaterialGrid view)
+        self._ohmic_sigma_e = None
+        self._sigma_e_changed()   # _ohmic_box; the first E rebuild checks the ca layout
         self._rebuild_e_coefficients()
         self._rebuild_h_coefficients()
 
@@ -44,19 +51,21 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         self._out_of_plane_source = None
 
         # Per field set (index 0 real, 1 imaginary under Bloch k != 0): the sum of every Drude pole's J^{n+1/2}
-        # [A/m^2] (full grid, allocated with the first Drude pole), rebuilt each step on _drude_box, the union of the
-        # Drude boxes (the E correction, the J.E loss and state()['jz_total'] (real set) read it). Pole auxiliary arrays
+        # [A/m^2] ON _drude_box, the union of the Drude boxes (allocated with the first Drude pole, reallocated when a
+        # pole grows the box; each pole adds into its 'total' slices of it), rebuilt each step (the E correction and the
+        # J.E loss read it; state()['jz_total'] (real set) expands it to the full grid per read). Pole auxiliary arrays
         # ('j', 'p', 'dp') are lists indexed by the field set too.
         self._jz_totals = [None] * len(self._field_sets)
         self._drude_box = None
         # _ohmic_box: bounding box of the sigma_e > 0 cells (ohmic loss), refreshed by finalize / materials_changed.
-        self._sigma_e_changed()
 
     # --- PhysicsSolver contract -----------------------------------------------
 
-    def state(self) -> dict:
-        """Public fields; jz_total is None without a Drude pole, q_accum None before accumulation is enabled."""
-        return {
+    def state(self):
+        """Public fields; jz_total is None without a Drude pole, else a new full-grid copy per read (it is stepped on
+        the Drude union box only); q_accum None before accumulation is enabled; parked eps_r / sigma_e read as device
+        copies (materials.material_state)."""
+        state = material_state({
             'ez': self.fields.ez,
             'hx': self.fields.hx,
             'hy': self.fields.hy,
@@ -65,7 +74,17 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             'jz_total': self._jz_totals[0],
             'q_accum': self.q_accum,
             'q_accum_time': self.q_accum_time,
-        }
+        }, self.materials)
+        if self._drude_box is None:
+            return state
+        return LazyState(state, {'jz_total': self._full_grid_jz_total})
+
+    def _full_grid_jz_total(self):
+        """state()['jz_total']: the real set's Drude current total as a new (nx, ny) array in the field dtype (0 off
+        the Drude union box)."""
+        total = self.xp.zeros((self.nx, self.ny), dtype=self.dtype)
+        total[self._drude_box] = self._jz_totals[0]
+        return total
 
     # --- time stepping ------------------------------------------------------------
 
@@ -113,9 +132,9 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             ez = field_set.fields.ez
             if repin_walls:
                 field_set.boundary_mgr.apply_ez_walls(ez)
-            if pec_box is not None:   # in place on the view (no setitem copy back)
+            if pec_box is not None:   # in place on the view (no setitem copy back); the bool keep casts in the kernel
                 pinned = ez[pec_box]
-                self.xp.multiply(pinned, self._pec_keep[pec_box], out=pinned)
+                self.xp.multiply(pinned, self._pec_keep, out=pinned)
         self._finish_step(t_full, monitors, self._probes_need_resample(
             sources, t_half, repin_walls, self._out_of_plane_source is not None))
 
@@ -136,9 +155,7 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             self.drude_poles.append({'pole': drude_pole, 'box': box, 'damping': real(damping),
                                      'drive': weight * real(drive),
                                      'j': self._set_buffers(weight.shape)})
-            if self._jz_totals[0] is None:
-                self._jz_totals = [self.xp.zeros((self.nx, self.ny), dtype=self.dtype) for _ in self._field_sets]
-            self._drude_box = _union_box(self._drude_box, box)
+            self._grow_drude_box(box)
 
         if set_background:
             for array in PERMITTIVITY_ARRAYS['ez']:
@@ -164,6 +181,22 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             'p': self._set_buffers(weight.shape), 'dp': self._set_buffers(weight.shape),
         })
 
+    def _grow_drude_box(self, box) -> None:
+        """_drude_box grown by a new Drude pole's box: the jz totals reallocated on the union (previous totals copied
+        in; a new key of the pole step graph: the pole count changed with it) and every pole's 'total' slices (its box
+        relative to the union) refreshed."""
+        union = _union_box(self._drude_box, box)
+        if union != self._drude_box:
+            shape = tuple(axis.stop - axis.start for axis in union)
+            totals = self._set_buffers(shape)
+            if self._drude_box is not None:
+                inside = _box_overlap(self._drude_box, union)[1]   # the old box relative to the union
+                for total, previous in zip(totals, self._jz_totals):
+                    total[inside] = previous
+            self._jz_totals, self._drude_box = totals, union
+        for drude in self.drude_poles:
+            drude['total'] = _box_overlap(drude['box'], union)[1]
+
     def _pole_weight_box(self, mask, cell_weight=None):
         """(bounding box of `mask` (or of the host cell_weight > 0), its values on it in the field dtype times the PEC
         keep), None when empty (one host sync)."""
@@ -176,31 +209,29 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         weight = (mask[box].astype(self.dtype) if cell_weight is None
                   else self.xp.asarray(cell_weight[box], dtype=self.dtype))
         if self._pec_keep is not None:
-            weight *= self._pec_keep[box]
+            self._apply_pec_keep(self._pec_keep, box, weight)
         return box, weight
 
     def add_pec_mask(self, mask):
         """Perfect electric conductor on the run-backend bool (nx, ny) `mask`: Ez and dispersive currents pinned to 0."""
         self._check_cell_mask(mask, 'PEC mask')
-        keep = (~mask).astype(DTYPE)
-        if self._pec_keep is None:
-            self._pec_keep = keep
-        else:
-            self._pec_keep *= keep
-        self._pec_box = _union_box(self._pec_box, _bounding_box(mask))
+        mask_box = _bounding_box(mask)
+        if mask_box is None:   # no cell: nothing changes
+            return
+        box = _union_box(self._pec_box, mask_box)
+        keep = ~mask[box]   # bool on the grown PEC box (a new array), the earlier keep folded in
+        if self._pec_keep is not None:
+            inside, earlier = _box_overlap(box, self._pec_box)
+            keep[inside] &= self._pec_keep[earlier]
+        self._pec_box, self._pec_keep = box, keep
         self._fold_pec_keep()
         for field_set in self._field_sets:
-            field_set.fields.ez *= keep
+            pinned = field_set.fields.ez[box]
+            self.xp.multiply(pinned, keep, out=pinned)
         for drude in self.drude_poles:
-            keep_box = keep[drude['box']]
-            drude['drive'] *= keep_box
-            for current in drude['j']:
-                current *= keep_box
+            self._apply_pec_keep(keep, drude['box'], drude['drive'], *drude['j'])
         for lorentz in self.lorentz_poles:
-            keep_box = keep[lorentz['box']]
-            lorentz['drive'] *= keep_box
-            for buffer in (*lorentz['p'], *lorentz['dp']):
-                buffer *= keep_box
+            self._apply_pec_keep(keep, lorentz['box'], lorentz['drive'], *lorentz['p'], *lorentz['dp'])
 
     def set_conformal_faces(self, face_cell, face_axis, face_extra):
         """Conformal PEC (physics/em/conformal_pec): each listed H face (host int32 lower cell, int32 axis 0 = hi-x H_y /
@@ -213,32 +244,51 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
                                  xp.asarray(face_extra, dtype=self.dtype), sparse_launch(len(face_cell)))
 
     def _sigma_e_changed(self):
-        """Bounding box of the sigma_e > 0 cells for the ohmic loss (one host sync; never on the eps_r_update path)."""
+        """Bounding box of the sigma_e > 0 cells for the ohmic loss (one host sync; never on the eps_r_update path),
+        then the box copy of a parked sigma_e while accumulating."""
         self._ohmic_box = _bounding_box(self.materials.sigma_e)
+        self._refresh_ohmic_sigma_e()
+
+    def _q_accum_enabled(self) -> None:
+        self._refresh_ohmic_sigma_e()
+
+    def _refresh_ohmic_sigma_e(self) -> None:
+        """Device copy of a parked sigma_e on _ohmic_box while accumulating (one upload of the box), else None."""
+        self._ohmic_sigma_e = None
+        if self._enable_q_accum and self._ohmic_box is not None and 'sigma_e' in self.materials.parked:
+            self._ohmic_sigma_e = self.materials.device_array('sigma_e', self._ohmic_box)
 
     def _rebuild_e_coefficients(self):
-        # One fused kernel writes ca / cb in place: no allocations on the thermo-optic 'eps_r_update' path.
-        _kernels.e_coefficients(
-            self.materials.sigma_e, self.materials.eps_r,
-            self._dt_real, self._real(EPS0),
-            self.ca, self.cb)
+        # One fused kernel writes ca / cb in place (cb alone while ca is the uniform 1): no allocations on the
+        # thermo-optic 'eps_r_update' path; parked eps_r / sigma_e (MaterialGrid.park) are read in uploaded x-row
+        # blocks.
+        materials = self.materials
+        ca, uniform = self._ca_layout(1)
+        dt, eps0 = self._dt_real, self._real(EPS0)
+        for rows in material_row_blocks(materials, self._E_COEFFICIENT_MATERIALS, self.nx, self.ny):
+            sigma_e, eps_r = materials.device_array('sigma_e', rows), materials.device_array('eps_r', rows)
+            if uniform:
+                _kernels.cb_coefficients(sigma_e, eps_r, dt, eps0, self.cb[rows])
+            else:
+                _kernels.e_coefficients(sigma_e, eps_r, dt, eps0, ca[rows], self.cb[rows])
         if self.subpixel_smoothing is not None:   # averaged eps on the interface cells, before the PEC fold
             self.subpixel_smoothing.correct_fdtd(self)
         self._fold_pec_keep()
 
     def _fold_pec_keep(self):
-        """ca = cb = 0 on PEC cells (on _pec_box)."""
+        """cb = 0 (and a per-cell ca = 0) on PEC cells (on _pec_box)."""
         pec_box = self._pec_box
         if pec_box is not None:
-            keep_box = self._pec_keep[pec_box]
-            self.ca[pec_box] *= keep_box
-            self.cb[pec_box] *= keep_box
+            targets = (self.cb,) if self.uniform_ca else (self._ca_coefficients[0], self.cb)
+            for coefficient in targets:
+                folded = coefficient[pec_box]
+                self.xp.multiply(folded, self._pec_keep, out=folded)
 
     def update_h(self):
         """Yee H update + CPML / BC post of every field set (each reads only E, so the order of the sets is free): Yee,
         conformal faces, CPML and the fused outer-face rows as one step graph on the gpu (row copies after it)."""
-        conformal = self._conformal_faces
-        self._fixed_block(('h', id(conformal)), (conformal,), self._h_block)
+        conformal, coefficients = self._conformal_faces, self._h_coefficients
+        self._fixed_block(('h', id(conformal), id(coefficients)), (conformal, coefficients), self._h_block)
         for field_set in self._field_sets:
             if not field_set.boundary_mgr.fused_walls:
                 field_set.boundary_mgr.apply_h_walls(field_set.fields.hx, field_set.fields.hy)
@@ -246,18 +296,20 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
     def _h_block(self):
         """H Yee (+ the conformal faces), the H CPML and the fused H rows of every field set: fixed arguments only
         (_fixed_block)."""
+        da, db, h_uniform = self._h_coefficients   # storage + flag (self.db: the full-grid view the CPML reads)
         for field_set in self._field_sets:
             fields, partner = field_set.fields, field_set.partner_fields
             _kernels.update_h_kernel(
                 self._k_grid, self._k_block,
-                (fields.ez, fields.hx, fields.hy, self.da, self.db,
+                (fields.ez, fields.hx, fields.hy, da, db,
                  self._inv_dx_h_1d, self._inv_dy_h_1d,
-                 self._nx_i32, self._ny_i32, self._periodic_x_i32, self._periodic_y_i32,
+                 self._nx_i32, self._ny_i32, self._periodic_x_i32, self._periodic_y_i32, h_uniform,
                  partner.ez, self._wrap_cos_x, field_set.wrap_sin_x, self._wrap_cos_y, field_set.wrap_sin_y))
             if self._conformal_faces is not None:
                 face_cell, face_axis, face_extra, (grid, block, count) = self._conformal_faces
-                conformal_h_ez(grid, block, (fields.ez, fields.hx, fields.hy, self.db, self._inv_dx_h_1d,
-                                             self._inv_dy_h_1d, face_cell, face_axis, face_extra, count, self._ny_i32))
+                conformal_h_ez(grid, block, (fields.ez, fields.hx, fields.hy, db, self._inv_dx_h_1d,
+                                             self._inv_dy_h_1d, face_cell, face_axis, face_extra, count, self._ny_i32,
+                                             h_uniform))
             self._cpml_post(field_set, 'h', fields.ez, fields.hx, fields.hy, self.db)
             if field_set.boundary_mgr.fused_walls:   # one launch, no temporary: capturable
                 field_set.boundary_mgr.apply_h_walls(fields.hx, fields.hy)
@@ -282,12 +334,14 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             for gain in self.gain_media:   # four-level gain: a Lorentz pole driven by N1 - N2 (fdtd_gain)
                 gain.update_polarization()
 
+        ca, ca_uniform = self._ca_coefficients   # storage + flag; its id joins the E graph key (_e_graph)
+
         def e_block():   # Yee E + E CPML (+ the fused E_z rows): fixed arguments only (_fixed_block)
             _kernels.update_e_kernel(
                 self._k_grid, self._k_block,
-                (ez, hx, hy, self.ca, self.cb,
+                (ez, hx, hy, ca, self.cb,
                  self._inv_dx_e_1d, self._inv_dy_e_1d,
-                 self._nx_i32, self._ny_i32, self._periodic_x_i32, self._periodic_y_i32,
+                 self._nx_i32, self._ny_i32, self._periodic_x_i32, self._periodic_y_i32, ca_uniform,
                  partner.hx, partner.hy, self._wrap_cos_x, field_set.wrap_sin_x, self._wrap_cos_y,
                  field_set.wrap_sin_y))
             self._cpml_post(field_set, 'e', hx, hy, ez, self.cb)
@@ -320,7 +374,7 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
     def _pole_updates(self, k, ez, jz_total, accumulate):
         """Drude J / Lorentz P of field set k from the pre-update E^n on their boxes (+ the E^n loss halves)."""
         # Kernel notes in fdtd_ez_2d_kernels: Drude leap-frog J^{n+1/2} = J^{n-1/2} + damping J^{n-1/2} + drive E^n
-        # summed into jz_total on _drude_box (mask and PEC keep folded into drive, so cells outside the metal keep J =
+        # summed into jz_total (on _drude_box; mask and PEC keep folded into drive, so cells outside the metal keep J =
         # 0); Lorentz in velocity form, dp = P^{n+1} - P^n from (dp, p, E^n), then p = P^{n+1}. While accumulating, the
         # E^n half of each time-centred pole work is added here (the E^{n+1} half at the end of advance, after every
         # correction, injection and wall re-pin).
@@ -330,15 +384,14 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
                 # One pole: its box is drude_box, so jz_total = J needs no zero fill.
                 drude = self.drude_poles[0]
                 _kernels.drude_j_update_store(drude['damping'], drude['drive'], ez[drude_box], drude['j'][k],
-                                              jz_total[drude_box])
+                                              jz_total)
             else:
-                jz_total[drude_box].fill(0)
+                jz_total.fill(0)
                 for drude in self.drude_poles:
-                    box = drude['box']
-                    _kernels.drude_j_update_total(drude['damping'], drude['drive'], ez[box], drude['j'][k],
-                                                  jz_total[box])
+                    _kernels.drude_j_update_total(drude['damping'], drude['drive'], ez[drude['box']], drude['j'][k],
+                                                  jz_total[drude['total']])
             if accumulate:
-                _kernels.q_accum_je_half(jz_total[drude_box], ez[drude_box], self._dt_real, self.q_accum[drude_box])
+                _kernels.q_accum_je_half(jz_total, ez[drude_box], self._dt_real, self.q_accum[drude_box])
         for lorentz in self.lorentz_poles:
             box = lorentz['box']
             _kernels.lorentz_p_update(lorentz['damping'], lorentz['restoring'], lorentz['drive'], ez[box],
@@ -352,15 +405,19 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         # conduction and a pole on one cell stay consistent).
         drude_box = self._drude_box
         if drude_box is not None:
-            _kernels.drude_e_correction(jz_total[drude_box], self.cb[drude_box], ez[drude_box])
+            _kernels.drude_e_correction(jz_total, self.cb[drude_box], ez[drude_box])
         # Lorentz (cb / dt) (P^{n+1} - P^n) (D = eps0 eps_inf E + P bookkeeping; cb carries the sigma_e factor as for
         # Drude); P^{n+1} - P^n is the dp buffer.
         for lorentz in self.lorentz_poles:
             box = lorentz['box']
             _kernels.lorentz_e_correction(lorentz['dp'][k], self.cb[box], self._inv_dt_real, ez[box])
 
-    def _nonlinear_components(self):
-        """The E component the C5 media (nonlinear, gain) act on: E_z at the cell centres, n0^2 = eps_r."""
+    def _nonlinear_components(self, with_eps=False):
+        """The E component the C5 media (nonlinear, gain) act on: E_z at the cell centres, n0^2 = eps_r (with_eps
+        changes nothing here: eps_r always exists); refused on a parked eps_r (the media read it as a device array)."""
+        if 'eps_r' in self.materials.parked:
+            raise ValueError('em_fdtd_ez: nonlinear / gain media need eps_r on the device, but it is parked on the '
+                             'host (EMPhysics park_arrays; the model path never parks it with such a medium)')
         return [{'name': 'ez', 'axis': None, 'periodic': None, 'widths': None, 'field': self.fields.ez,
                  'cb': self.cb, 'eps': self.materials.eps_r, 'eps_scale': 1.0}]
 
@@ -375,12 +432,11 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         ez = self.fields.ez
         drude_box = self._drude_box
         if drude_box is not None:
-            _kernels.q_accum_je_half(self._jz_totals[0][drude_box], ez[drude_box], self._dt_real,
-                                     self.q_accum[drude_box])
+            _kernels.q_accum_je_half(self._jz_totals[0], ez[drude_box], self._dt_real, self.q_accum[drude_box])
         ohmic_box = self._ohmic_box
         if ohmic_box is not None:
-            _kernels.q_accum_ohmic(self.materials.sigma_e[ohmic_box], ez[ohmic_box], self._dt_real,
-                                   self.q_accum[ohmic_box])
+            sigma_e = self.materials.sigma_e[ohmic_box] if self._ohmic_sigma_e is None else self._ohmic_sigma_e
+            _kernels.q_accum_ohmic(sigma_e, ez[ohmic_box], self._dt_real, self.q_accum[ohmic_box])
         for lorentz in self.lorentz_poles:
             box = lorentz['box']
             _kernels.q_accum_lorentz_half(lorentz['dp'][0], ez[box], self.q_accum[box])

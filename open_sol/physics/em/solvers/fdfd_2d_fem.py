@@ -170,6 +170,9 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         self.eigen_solve = None
         system = self._refresh_system()
         self._cudss_previous.release()   # no driven factorisation follows here: free the factor kept for a plan
+        if is_cudss_factor(self._factorization):   # nor a current driven one beside the eigen solve's own (a later
+            self._factorization.release()          # solve factorises again)
+            self._factorization = None
         issue = self._size_issue(system.layout)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')

@@ -21,8 +21,8 @@ from ...core.constants import C0, EPS0, ETA0, MU0
 from ...core.mesh import has_uniform_spacing
 from .focused_beam import (FOCUS_TOLERANCE, NORMAL_RANGE, beam_rows, discrete_waves, interface_power, line_medium)
 from .harmonic import face_current_rhs
-from .operators import axis_difference_weights
-from .yee_grid import cell_row, cpml_grading_cell_size, grid_cell_widths, sheet_launch_factor
+from .operators import axis_difference_weights, csr_row_entries, operator_reach_rows
+from .yee_grid import cpml_grading_cell_size, grid_cell_widths, sheet_launch_factor
 
 
 def _on_backend(cached, host_value, xp):
@@ -47,32 +47,61 @@ def _require_polarization(system, polarization, label):
         raise ValueError(f"{label} is an {polarization!r} source, but the system is {system.polarization!r}")
 
 
-def one_sided_tfsf_rhs(rhs, operator, normal_axis, line_cell, upstream_cell, along, line_values, upstream_values):
+def one_sided_tfsf_rhs(rhs, system, normal_axis, line_cell, upstream_cell, along, line_values, upstream_values,
+                       reach=None):
     """Add the one-sided TFSF right-hand side of a line (the one writer of ModeSourcePhasor and FocusedBeamPhasor; 2D
-    twin of bor_ports.slice_tfsf_rhs) to the complex128 (nx, ny) rhs of the run backend: incident values u_inc on the
-    cells `along` (slice) of the line row line_cell (the first total-field row) and of its upstream neighbour
-    upstream_cell, rows across normal_axis (0: rhs[c, :], 1: rhs[:, c]); b = A (Q u_inc) - Q (A u_inc), Q = the
-    total-field side. Two full-grid operator products; written on the two rows only."""
-    # The operator couples adjacent rows only (5 points; 9 with eps_xy / gyration_z), so A (Q u_inc) = A u_c is non-zero
-    # on rows c', c and the downstream row c'' and A u_c' on c' - 1, c', c. Q holds c and c'' (never c' or c' - 1; on a
-    # periodic normal axis this needs >= 4 rows, which ModeSourcePhasor checks), so b[c'] = (A u_c)[c'], b[c] =
-    # (A u_c)[c] - (A u_inc)[c], and on c'' the two products hold the same terms and cancel exactly. The whole rows are
-    # written: a 9-point stencil reaches one cell beyond the span ends.
+    twin of bor_ports.slice_tfsf_rhs) to the complex128 (nx, ny) rhs of the run backend: incident values u_inc
+    (complex128 of that backend, one per cell of `along`) on the cells `along` (slice) of the line row line_cell (the
+    first total-field row) and of its upstream neighbour upstream_cell, rows across normal_axis (0: rhs[c, :], 1:
+    rhs[:, c]); b = (1 - Q) A (Q u_inc) - Q A ((1 - Q) u_inc) = A (Q u_inc) - Q (A u_inc), Q = the total-field side,
+    summed from the stored entries of system.operator on the rows the two lines reach (line-sized: no full-grid u_inc
+    or operator products). Returns the reach (key, xp int64 rows) to pass as `reach` at the caller's next call (reused
+    while grid, periodicity, line and backend are unchanged); ValueError for fewer than 4 rows along a periodic normal
+    axis."""
+    # The operator couples adjacent rows only (operators.operator_reach_rows: 5 points; 9 with eps_xy / gyration_z,
+    # which also reach one cell beyond the span ends), so the reach holds the rows c' - 1, c', c and the downstream
+    # row c'' = 2 c - c' (wrapped on a periodic normal axis, where Q is the half period downstream of c: it holds c
+    # and c'' but neither upstream row only with >= 4 rows). Q u_inc = u_c (the line row is the incident row inside
+    # Q), so a scattered-field row (c' - 1, c') sums its entries on u_c and a total-field row (c, c'') minus those on
+    # u_c': b[c'] = A[c', c] u_c, b[c] = -A[c, c'] u_c', and nothing on c' - 1 and c'' (no entry two rows away).
     xp = array_module_of(rhs)
-    shape = rhs.shape
-    line_cells, upstream_cells = (((cell, along) if normal_axis == 0 else (along, cell))
-                                  for cell in (line_cell, upstream_cell))
-    incident = xp.zeros(shape, dtype=xp.complex128)
-    incident[line_cells] = line_values
-    inside = (operator @ incident.ravel()).reshape(shape)   # A (Q u_inc): the line row is the incident row inside Q
-    incident[upstream_cells] = upstream_values
-    both = (operator @ incident.ravel()).reshape(shape)     # A u_inc of both rows
-    del incident
-    upstream_row = cell_row(rhs, normal_axis, upstream_cell)
-    upstream_row += cell_row(inside, normal_axis, upstream_cell)
-    line_row = cell_row(rhs, normal_axis, line_cell)
-    line_row += cell_row(inside, normal_axis, line_cell)
-    line_row -= cell_row(both, normal_axis, line_cell)
+    nx, ny = (int(size) for size in rhs.shape)
+    periodic = (bool(system.periodic_x), bool(system.periodic_y))
+    line_cell, upstream_cell = int(line_cell), int(upstream_cell)
+    start, stop = int(along.start), int(along.stop)
+    n_normal = (nx, ny)[normal_axis]
+    downstream_cell = 2 * line_cell - upstream_cell
+    if periodic[normal_axis]:
+        if n_normal < 4:
+            raise ValueError(f'one-sided TFSF line: needs at least 4 cells along its periodic normal axis, got '
+                             f'{n_normal}')
+        downstream_cell %= n_normal
+    key = (nx, ny, periodic, normal_axis, line_cell, upstream_cell, start, stop, xp)
+    if reach is None or reach[0] != key:
+        along_cells = np.arange(start, stop)
+        if normal_axis == 0:   # flat i * ny + j of the line and upstream cells
+            cells = [cell * ny + along_cells for cell in (line_cell, upstream_cell)]
+        else:
+            cells = [along_cells * ny + cell for cell in (line_cell, upstream_cell)]
+        reach = (key, xp.asarray(operator_reach_rows(np.concatenate(cells), (nx, ny), periodic)))
+    rows = reach[1]
+    columns, values = csr_row_entries(system.operator, rows)
+    column_x, column_y = xp.divmod(columns, ny)
+    normal, along_index = (column_x, column_y) if normal_axis == 0 else (column_y, column_x)
+    del columns, column_x, column_y
+    on_span = (along_index >= start) & (along_index < stop)
+    offset = xp.clip(along_index - start, 0, stop - start - 1)
+    del along_index
+    row_x, row_y = xp.divmod(rows, ny)
+    row_normal = row_x if normal_axis == 0 else row_y
+    row_inside = ((row_normal == line_cell) | (row_normal == downstream_cell))[:, None]
+    line_part = xp.where(on_span & (normal == line_cell), line_values[offset], 0)
+    upstream_part = xp.where(on_span & (normal == upstream_cell), upstream_values[offset], 0)
+    del on_span, offset, normal
+    values *= xp.where(row_inside, -upstream_part, line_part)
+    del line_part, upstream_part
+    rhs[row_x, row_y] += values.sum(axis=1)   # unique rows
+    return reach
 
 
 class PointCurrentPhasor:
@@ -176,7 +205,7 @@ class ElectricDipolePhasor:
         """(J_x on hi-y faces, J_y on hi-x faces) complex128 (nx, ny) FDTD-sign currents [A/m^2], None = none."""
         _require_polarization(system, 'hz', 'ElectricDipolePhasor')
         shape = (system.ops.nx, system.ops.ny)
-        xp = array_module_of(system.cell_mu)
+        xp = array_module_of(system.weight_hi_x_faces)   # the run backend (cell_mu is a host array)
         return self._face_array('ex', shape, xp), self._face_array('ey', shape, xp)
 
     def add_to_rhs(self, rhs, physics, system):
@@ -216,28 +245,26 @@ class SheetCurrentPhasor:
         self.set_amplitude(amplitude, phase)
 
     def set_amplitude(self, amplitude, phase):
-        """New amplitude [V/m] and phase [deg] in place (a reused sweep build); the next solve uploads the weights."""
+        """New amplitude [V/m] and phase [deg] in place (a reused sweep build)."""
         self.amplitude = float(amplitude)
         self.phase = float(phase)
         self._host_line_weight = self._unit_line_weight * (self.amplitude * phase_factor(phase, 'Sheet current'))
-        self._line_weight = None   # on the run backend from the next solve
 
     def _line_currents(self, line_eps, line_mu, omega):
-        """complex128 sheet current densities [A/m^2] of the line cells / faces with complex eps and mu at omega."""
-        xp = array_module_of(line_eps)
-        self._line_weight = _on_backend(self._line_weight, self._host_line_weight, xp)
-        launch_factor = sheet_launch_factor(line_eps * line_mu, omega, self._normal_spacing, xp=xp)
-        return self._line_weight * xp.sqrt(line_eps / line_mu) * launch_factor
+        """Host complex128 sheet current densities [A/m^2] of the line cells / faces with host complex eps and mu at
+        omega (a line of the host system arrays: no device work per line)."""
+        launch_factor = sheet_launch_factor(line_eps * line_mu, omega, self._normal_spacing, xp=np)
+        return self._host_line_weight * np.sqrt(line_eps / line_mu) * launch_factor
 
     def face_currents(self, physics, system):
         """hz: (J_x, None) for axis 'x' or (None, J_y) for axis 'y', complex128 (nx, ny) FDTD-sign face currents
-        [A/m^2] from the system's complex face eps and the line cells' complex mu."""
+        [A/m^2] of the run backend from the system's complex face eps and the line cells' complex mu (host arrays)."""
         _require_polarization(system, 'hz', 'SheetCurrentPhasor face_currents')
         line = self.line
         face_eps = system.eps_hi_y_faces if self.axis == 'x' else system.eps_hi_x_faces   # at E_x / at E_y
-        xp = array_module_of(face_eps)
+        xp = array_module_of(system.weight_hi_x_faces)
         currents = xp.zeros((system.ops.nx, system.ops.ny), dtype=xp.complex128)
-        currents[line] = self._line_currents(face_eps[line], system.cell_mu[line], system.omega)
+        currents[line] = xp.asarray(self._line_currents(face_eps[line], system.cell_mu[line], system.omega))
         return (currents, None) if self.axis == 'x' else (None, currents)
 
     def add_to_rhs(self, rhs, physics, system):
@@ -246,8 +273,9 @@ class SheetCurrentPhasor:
             rhs += face_current_rhs(system, *self.face_currents(physics, system))
             return
         line = self.line
-        sheet_current = self._line_currents(system.cell_eps[line], system.cell_mu[line], system.omega)
-        rhs[line] += (-1j * system.omega * MU0) * sheet_current
+        line_eps = np.asarray(system.cell_eps[line])   # a line of the host cell eps
+        sheet_current = self._line_currents(line_eps, system.cell_mu[line], system.omega)
+        rhs[line] += array_module_of(rhs).asarray((-1j * system.omega * MU0) * sheet_current)
 
 
 class PlaneWavePhasor:
@@ -306,6 +334,7 @@ class PlaneWavePhasor:
         self.row_spacing = float(dy_cells[0])   # lambda_y of an oblique wave (uniform y then)
         self._row_centres = np.cumsum(dy_cells) - 0.5 * dy_cells   # from the grid lo edge, as sources.bloch_line_phase
         self._line_weights = None   # (omega, w_e, w_h) of columns x0 - 1 .. x1 (axis_difference_weights)
+        self._outline_rows = None   # ((nx, ny, periodic, xp), xp int64 rows the correction can reach) of add_to_rhs
         self.set_amplitude(amplitude, phase)
 
     def set_amplitude(self, amplitude, phase):
@@ -391,16 +420,38 @@ class PlaneWavePhasor:
         incident_columns = xp.zeros(nx, dtype=xp.complex128)
         incident_columns[self.x0 - 1:self.x1 + 1] = xp.asarray(reference_phasor * line)
         row_phases = xp.asarray(np.exp(-1j * self.bloch_ky * self._row_centres))
-        incident = xp.outer(incident_columns, row_phases)
-        box = (slice(self.x0, self.x1), slice(self.y0, self.y1))
-        inside_incident = xp.zeros((nx, ny), dtype=xp.complex128)   # Q u_inc
-        inside_incident[box] = incident[box]
-        incident -= inside_incident
-        outside_incident = incident   # (1 - Q) u_inc, in place (no extra full-grid temporary)
-        operator = system.operator
-        correction = (operator @ inside_incident.ravel()).reshape(nx, ny)   # kept on the scattered-field rows
-        correction[box] = -(operator @ outside_incident.ravel()).reshape(nx, ny)[box]
-        rhs += correction
+        # (1 - Q) A (Q u_inc) - Q A ((1 - Q) u_inc) on the rows the box outline reaches, from their stored entries
+        # (outline-sized: no full-grid u_inc or products): a scattered-field row sums its entries in the box, a
+        # total-field row minus those outside it
+        rows = self._reach_rows(nx, ny, system, xp)
+        columns, values = csr_row_entries(system.operator, rows)
+        column_x, column_y = xp.divmod(columns, ny)
+        row_x, row_y = xp.divmod(rows, ny)
+        row_inside = self._in_box(row_x, row_y)
+        values = xp.where(self._in_box(column_x, column_y) != row_inside[:, None], values, 0)
+        values *= incident_columns[column_x]
+        values *= row_phases[column_y]
+        del columns, column_x, column_y
+        correction = values.sum(axis=1)
+        correction[row_inside] *= -1.0
+        rhs[row_x, row_y] += correction   # unique rows
+
+    def _in_box(self, i_cells, j_cells):
+        """Bool of the cells (i, j) inside the total-field box Q."""
+        return (i_cells >= self.x0) & (i_cells < self.x1) & (j_cells >= self.y0) & (j_cells < self.y1)
+
+    def _reach_rows(self, nx, ny, system, xp):
+        """xp int64 rows of operators.operator_reach_rows of the box outline cells (the cells with a neighbour across
+        Q's edge: all a non-zero correction row reaches), cached per grid, periodicity and backend."""
+        key = (nx, ny, bool(system.periodic_x), bool(system.periodic_y), xp)
+        if self._outline_rows is None or self._outline_rows[0] != key:
+            columns, rows = np.arange(self.x0, self.x1), np.arange(self.y0, self.y1)
+            edges = [np.add.outer(np.array([self.x0, self.x1 - 1]) * ny, rows).ravel()]   # x edges, every box row
+            if not self.full_period_y:   # a full-period box has no y edges
+                edges.append(np.add.outer(columns * ny, np.array([self.y0, self.y1 - 1])).ravel())
+            reach = operator_reach_rows(np.concatenate(edges), (nx, ny), key[2:4])
+            self._outline_rows = (key, xp.asarray(reach))
+        return self._outline_rows[1]
 
 
 MEDIUM_RTOL = 1e-9   # largest relative spread of a medium value over the cells a focused beam reads (2D and BOR)
@@ -460,7 +511,8 @@ class FocusedBeamPhasor(FocusedBeamSource):
     focused_beam.FocusedBeamLine (TFSF rows: the line cells, total field, and their upstream neighbours). The incident
     rows are computed per solved omega and line medium (read from the assembled operator on the rows line_cell +-
     NORMAL_RANGE: one uniform medium, no PEC, conducting sheet, eps_xy or gyration there, ValueError otherwise) and kept
-    on the run backend and written by one_sided_tfsf_rhs (as the mode source). Attributes the Brillouin drive
+    on the run backend and written by one_sided_tfsf_rhs (as the mode source: line-sized, from the stored operator
+    entries). Attributes the Brillouin drive
     (physics/mechanics/brillouin_drive) reads: name, incident_power, wavelength; axis / position / span are the line
     glyph (as the mode source)."""
 
@@ -495,6 +547,7 @@ class FocusedBeamPhasor(FocusedBeamSource):
         self.solved_omega = None   # rad/s of the last right-hand side
         self._unit = None          # (omega, LineMedium, unit line row, unit upstream row, unit power) on the host
         self._device_rows = None   # (line values, upstream values) of the run backend at power / phase
+        self._reach = None         # one_sided_tfsf_rhs's (key, rows the two TFSF rows reach), shared with moved beams
         self.set_amplitude(power, phase)
 
     def set_amplitude(self, power, phase):
@@ -512,8 +565,10 @@ class FocusedBeamPhasor(FocusedBeamSource):
             raise ValueError(f"{self.label}: an offset along the line ({self.axis} {along_shift:.6g} m) moves the focus "
                              'off the mirror plane the line ends on; scan across the line only, or model the whole '
                              'structure')
-        return FocusedBeamPhasor(self.line, self.power, self.waist, (self.focus[0] + dx, self.focus[1] + dy),
-                                 self.numerical_aperture, self.phase, self.polarization, self.name)
+        moved = FocusedBeamPhasor(self.line, self.power, self.waist, (self.focus[0] + dx, self.focus[1] + dy),
+                                  self.numerical_aperture, self.phase, self.polarization, self.name)
+        moved._reach = self._reach   # the same line: the same operator rows
+        return moved
 
     def _medium(self, physics, system):
         """LineMedium of the assembled operator on the rows the beam reads (uniform values; ValueError otherwise)."""
@@ -617,8 +672,8 @@ class FocusedBeamPhasor(FocusedBeamSource):
         if self._device_rows is None or array_module_of(self._device_rows[0]) is not xp:
             scale = self._scale(unit_power)
             self._device_rows = (xp.asarray(scale * line_row), xp.asarray(scale * upstream_row))
-        one_sided_tfsf_rhs(rhs, system.operator, 'xy'.index(line.normal), line.line_cell, line.upstream_cell,
-                           slice(*line.span), *self._device_rows)
+        self._reach = one_sided_tfsf_rhs(rhs, system, 'xy'.index(line.normal), line.line_cell, line.upstream_cell,
+                                         slice(*line.span), *self._device_rows, reach=self._reach)
         self.solved_omega = float(system.omega)
 
 

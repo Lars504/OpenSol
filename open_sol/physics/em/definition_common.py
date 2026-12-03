@@ -10,7 +10,7 @@ from ...core.constants import C0, EPS0, FACE_LABELS, FACES, MU0, TENSOR_MESH, TR
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
 from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, merged_materials,
-                                         study_duration, validate_points_inside)
+                                         parkable_material_arrays, study_duration, validate_points_inside)
 from ...model.expressions import (FIELD_COORDINATE_NAMES, ExpressionError, evaluate_scalar,
                                   referenced_names)
 from ...model.geometry import line_orientation, preview_pixel_centers
@@ -25,11 +25,12 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQU
                              TIME_DEPENDENT_STUDY, DomainRequirements, Issue, Param,
                              array_owner, coupling_reads_absorbed_power, coupling_writes, feature_path, known_physics,
                              output_field_names, permittivity_arrays, resolve_values, state_field_names)
-from . import EMPhysics
+from . import PARKABLE_ARRAYS, EMPhysics
 from .boundaries import BoundaryConfig
 from .eigenfrequency import ResonanceTable, resonance_filter_time_item
 from .material_fit import MAX_LORENTZ_POLES, NK_FIT_DEFAULTS, NK_FIT_MODEL
 from .materials import DrudePole, LorentzPole
+from .placement import PERMITTIVITY_ARRAYS
 from .results import (dft_result, far_field_result, flux_result, mode_monitor_result, mode_source_result,
                       probe_result)
 
@@ -799,10 +800,11 @@ def brillouin_reads(spec, physics_name) -> int:
 
 def brillouin_drive_time_items(context, unknowns, nnz, window_cells, field_components, host=False):
     """TimeEstimate of what brillouin_scattering asks of this optical physics besides the scan solves themselves (the
-    caller adds brillouin_scan_solves to its role's solves): per scan solve the moved beam's right-hand side (2
-    operator products of the TFSF rows and the full-grid vectors; host: numpy passes of a host-solved type), per read
-    position the drive fields (field_components window phasors + their permittivities to the host). Empty without a
-    reading feature."""
+    caller adds brillouin_scan_solves to its role's solves): per scan solve the moved beam's right-hand side (2D FDFD:
+    the full-grid rhs, its fixed rows and the line-sized gathers of fdfd_sources.one_sided_tfsf_rhs, no operator
+    product; host: 2 operator products of the TFSF rows and numpy passes of a host-solved type), per read position
+    the drive fields (field_components window phasors to the host and their permittivities, which the 2D FDFD system
+    keeps on the host: a host copy). Empty without a reading feature."""
     spec, name = context.spec, context.name
     positions = brillouin_reads(spec, name)
     if not positions:
@@ -812,14 +814,14 @@ def brillouin_drive_time_items(context, unknowns, nnz, window_cells, field_compo
     items = []
     if scan:
         rhs_ops = ((te.HostStream(2.0 * 20.0 * float(nnz) + 10.0 * vector),) if host else
-                   ((2.0, te.Spmv(float(unknowns), float(nnz), 16)),
-                    te.Elementwise(6.0 * vector, 4.0 * vector, launches=8)))
+                   (te.Elementwise(vector, 2.0 * vector, launches=40),))
         items.append(te.TimeItem('Brillouin scan right-hand sides (moved focused beam, TFSF rows)', 'solve', scan,
                                  'exact', rhs_ops + (te.PythonCalls(40),),
                                  counter=physics_counter(context, 'extra_solves')))
     window_bytes = 16.0 * float(window_cells) * 2.0 * float(field_components)   # fields + their permittivities
     drive_ops = ((te.HostStream(window_bytes + 4.0 * vector),) if host else
-                 (te.Elementwise(4.0 * vector, 2.0 * vector, launches=4), te.Transfer(window_bytes)))
+                 (te.Elementwise(4.0 * vector, 2.0 * vector, launches=4), te.Transfer(0.5 * window_bytes),
+                  te.HostStream(0.5 * window_bytes)))
     items.append(te.TimeItem('Brillouin drive fields (window phasors to the host)', 'position', float(positions),
                              'exact', drive_ops + (te.PythonCalls(20),)))
     return te.TimeEstimate(tuple(items))
@@ -982,25 +984,70 @@ def fem_resonance_time_estimate(settings_values, mesh, context, label, bytes_per
     SuperLU priced at FEM_LU_FILL_FACTOR x the 2D curve, uncalibrated; cuDSS on the profile's 2D cudss curves at the
     same scale); eigen_work: further solver_work kwargs."""
     from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, estimated_unknowns
+    from .memory_estimates import search_single_basis   # (memory_estimates imports this module)
     order = DISCRETIZATION_ORDERS[settings_values['discretization']]
     unknowns = float(estimated_unknowns(int(mesh.n_elements), int(mesh.n_edges), int(mesh.n_nodes), order))
     nnz = FEM_ENTRIES_PER_ROW[order] * unknowns
     assembly = te.TimeEstimate((te.TimeItem(label, 'assembly', 1.0, 'exact',
                                             (te.HostStream(bytes_per_entry * nnz), te.PythonCalls(calls))),
                                 resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz,
-                                                           eigenpairs * n_orders)))
+                                                           eigenpairs * n_orders, symmetric=True)))
     return te.combine((assembly, context.solver_work(
         'eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=n_orders, factorizations=n_orders, rhs=2,
-        eigenpairs=eigenpairs, factor_scale=FEM_LU_FILL_FACTOR, solve_scale=FEM_LU_FILL_FACTOR, **eigen_work,
-        **eigen_backend_kwargs(context))))
+        eigenpairs=eigenpairs, factor_scale=FEM_LU_FILL_FACTOR, solve_scale=FEM_LU_FILL_FACTOR,
+        single_basis=search_single_basis(   # squared Cayley (fem_bor / fem_conical): complex128 basis
+            eigen_factorization(context.solvers), unknowns,
+            eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS, True, spectral_map='squared_cayley'),
+        **eigen_work, **eigen_backend_kwargs(context))))
+
+
+# features whose media read the permittivity / sigma_e arrays as device arrays (C5 media, phase-change writes)
+_DEVICE_PERMITTIVITY_FEATURES = frozenset({'nonlinear_medium', 'gain_medium', 'phase_change_medium'})
+
+
+def fdtd_parked_material_arrays(polarization, spec, registry, physics_spec, parameters) -> tuple:
+    """PhysicsType.parked_material_arrays of em_fdtd_<polarization>: the EMPhysics PARKABLE_ARRAYS under the shared
+    rule (definition_helpers.parkable_material_arrays over the type's material properties), moved to the host at
+    create, before the engine allocates (physics/em sub file "Parked material arrays"); the permittivity arrays and
+    sigma_e stay on the device with a nonlinear / gain / phase-change medium (while accumulating, the per-step loss
+    reads a device copy of a parked sigma_e on its loss box); so does an array whose state field a material expression
+    reads (a dynamic update would upload it per step) or a field_transfer takes."""
+    try:
+        physics_type = registry.physics_type(physics_spec.type)
+        own_properties = {param.name for param in physics_type.material_properties}
+        arrays = set(PARKABLE_ARRAYS[polarization])
+        if any(feature.enabled and feature.type in _DEVICE_PERMITTIVITY_FEATURES for feature in physics_spec.features):
+            arrays -= {*PERMITTIVITY_ARRAYS[polarization], 'sigma_e'}
+        arrays -= state_arrays_read(spec, registry, physics_spec.name, arrays)
+    except (KeyError, ValueError, TypeError, ExpressionError):   # reported by validate
+        return ()
+    return parkable_material_arrays(spec, registry, physics_spec, parameters, own_properties, tuple(sorted(arrays)))
+
+
+def state_arrays_read(spec, registry, physics_name, arrays) -> set:
+    """The names of `arrays` whose state field of physics_name a material expression references or an enabled
+    field_transfer out of it takes."""
+    names = {name: field for name, (physics, field) in state_field_names(spec, registry).items()
+             if physics == physics_name and field in arrays}
+    read = {field for name, field in names.items()
+            if any(_references_any(value, {name}) for material in spec.materials
+                   if isinstance(material.properties, dict) for value in material.properties.values())}
+    for coupling in spec.couplings:
+        if (coupling.enabled and coupling.source == physics_name and coupling.type == 'field_transfer'
+                and isinstance(coupling.params, dict) and coupling.params.get('source_field') in arrays):
+            read.add(coupling.params['source_field'])
+    return read
 
 
 def create_em_physics(ctx, physics_spec, settings_values, polarization, background_targets):
     """EMPhysics of `polarization` at the 'stepper' solver's precision (single / double) with dispersive poles, the
     dispersive background written into the MaterialGrid arrays background_targets (e.g. ('eps_r',) or ('eps_xx',
-    'eps_yy')) and absorption tracking; never finalizes."""
+    'eps_yy')), absorption tracking and the material arrays it parks on the host (fdtd_parked_material_arrays);
+    never finalizes."""
     em = EMPhysics(ctx.domain, polarization, boundary_config=ctx.domain.boundary_config,
-                   precision=stepper_precision(ctx.solvers(physics_spec.name)))
+                   precision=stepper_precision(ctx.solvers(physics_spec.name)),
+                   park_arrays=fdtd_parked_material_arrays(polarization, ctx.spec, ctx.registry, physics_spec,
+                                                           ctx.parameters))
     write_dispersive_materials(ctx, physics_spec, em, background_targets)
     if settings_values['track_absorption'] or _q_accum_referenced(ctx.spec, physics_spec.name, ctx.registry):
         em.engine.enable_q_accum = True

@@ -14,8 +14,9 @@ from .backend import array_module_of, cp, host_copy, ndimage_module, sparse_modu
 from .box_values import BoxValues
 from .constants import DTYPE, FACES, FACES_3D
 from .error_indicators import compliance, face_jump_indicator
-from .fv_diffusion_3d import (FACE_AXIS_3D, FaceGeometry, anchor_link_graph, build_laplacian, edge_extension_views_3d,
-                              face_cells, face_lower_shares, flux_at_centres)
+from .fv_diffusion_3d import (FACE_AXIS_3D, FaceGeometry, anchor_link_graph, assembled_operator, build_laplacian,
+                              crossing_outflow, edge_extension_views_3d, face_cells, face_lower_shares,
+                              flux_at_centres, off_diagonal_product)
 from .fv_diffusion_fused import (face_parameters, geometry_factors, launch_shape, positive_pattern_moved,
                                  reassemble_elimination, reassemble_entries)
 from .kernels import axis_first_reduce, twin
@@ -223,8 +224,9 @@ def _source_rhs_capacity_host(coupled_source, applied_source, cell_area, free_ma
 
 
 def _eliminate_fixed_entries_host(data, row, column, free, solve_data):
-    """numpy twin of _eliminate_fixed_entries."""
-    np.multiply(data * free[row], free[column], out=solve_data)
+    """numpy twin of _eliminate_fixed_entries (solve_data may be data: in place); one entry-sized gather at a time."""
+    np.multiply(data, free[row], out=solve_data)
+    solve_data *= free[column]
 
 
 def _anchor_code_host(c_xx, c_yy, c_zz, held, fixed, loss, capacity, code):
@@ -254,7 +256,8 @@ _source_rhs_capacity = twin('core.fv_source_rhs_capacity', cp.ElementwiseKernel(
     'rhs_full = source + rhs_drive + capacity_over_dt * unknown_old;',
     'fv_source_rhs_capacity'), _source_rhs_capacity_host)
 
-# A_solve values of the fixed-cell elimination: entry x free(row) x free(column), one pass over the CSR entries.
+# A_solve values of the fixed-cell elimination: entry x free(row) x free(column), one pass over the CSR entries; each
+# entry reads only itself, so solve_data may be the data array (DiffusionSystem.assemble eliminates in place).
 _eliminate_fixed_entries = twin('core.fv_eliminate_fixed_entries', cp.ElementwiseKernel(
     'T data, I row, I column, raw T free', 'T solve_data',
     'solve_data = data * free[row] * free[column]',
@@ -405,6 +408,12 @@ class DiffusionSystem:
         linear_solver.label = label         # messages name the physics
         linear_solver.compute_residual = bool(compute_residual)
         self.linear_solver = linear_solver
+        # A_solve is symmetric by construction (both entries of a face from one conductance array, c_xy / wrap pairs
+        # alike, a symmetric elimination): a direct factor (bare or inside magnetic's KeptPreconditionerSolver) skips
+        # cuDSS's device symmetry check and its transpose map
+        direct = getattr(linear_solver, 'inner', linear_solver)
+        if isinstance(direct, DiffusionDirectSolver):
+            direct.symmetric_known = True
         self.require_anchors = True         # False: no singular-system check (the heat noise solve adds j omega C)
         self.n_diagonal_refreshes = 0       # refresh_diagonal calls that replaced a full assembly
         self.n_held_refreshes = 0           # refresh_held_values calls that replaced a full assembly
@@ -432,7 +441,7 @@ class DiffusionSystem:
 
     def _mark_diagonal_changed(self) -> None:
         """operator_dirty after a loss change; keeps refresh_diagonal possible when nothing else changed."""
-        diagonal_only = (not self._operator_dirty or self._diagonal_only_change) and self.operator_full is not None
+        diagonal_only = (not self._operator_dirty or self._diagonal_only_change) and self.assembled
         self.operator_dirty = True
         self._diagonal_only_change = diagonal_only
 
@@ -441,7 +450,7 @@ class DiffusionSystem:
         the next assembly checks anchors only when a c > 0 (or C/dt > 0) pattern moved, unless anything else dirtied
         the operator since (every other setter clears the mark)."""
         coefficients_only = ((not self._operator_dirty or self._coefficients_only_change)
-                             and self.operator_full is not None)
+                             and self.assembled)
         self.operator_dirty = True
         self._coefficients_only_change = coefficients_only
 
@@ -556,13 +565,17 @@ class DiffusionSystem:
         self.surface_diag = None
         self.surface_rhs = None
         self._rhs_full_buffer = xp.zeros(window_shape, dtype=dtype)   # un-eliminated rhs, written by build_rhs
-        # CG solution w = u - u_fix (the residual / direction workspace is the PCGSolver's, sized at assemble)
-        self._solution = xp.zeros(self.n_window, dtype=dtype)
+        # (no CG solution vector: solve() iterates on the unknown itself, shifted to w = u - u_fix and back; the
+        # residual / direction workspace is the PCGSolver's, sized at assemble)
 
         self.pattern = None            # CSR index structure, reused across rebuilds
         self._fused_geometry = None    # (FaceGeometry, packed 1D factors, offsets) of the fused re-assembly
         self._fused_faces = None       # (host key, device table) of the fused re-assembly's outer-face parameters
-        self.operator_full = None      # A_eff CSR (conduction + losses + capacity), rows of fixed cells included
+        # an assembly is kept (_keep_assembly until _release_assembly). Its A_eff (conduction + losses + capacity, rows
+        # of fixed cells included) is never kept as a CSR: everything that read it takes the kept face conductances
+        # (off_diagonal_product, crossing_outflow) or the transient full_operator(), one device CSR (A_solve) per
+        # assembly instead of two (5 / 7 value entries per cell: 40 / 56 B in float64)
+        self.assembled = False
         self._conduction_diagonal = None   # diag(A) of the last assembly without losses / capacity, flat
         self.azimuthal_diagonal = None     # _azimuthal_diagonal of the last assembly (inside the conduction diagonal)
         self._loss_anchor_cells = None     # extra_diag > 0 at the last assembly (anchors of its check)
@@ -761,7 +774,7 @@ class DiffusionSystem:
         self.fixed_user |= mask_window
         self._maybe_held = True
         self.xp.copyto(self.unknown2d, values_window, where=mask_window)
-        held_only = (not self._operator_dirty or self._held_values_only_change) and self.operator_full is not None
+        held_only = (not self._operator_dirty or self._held_values_only_change) and self.assembled
         self.operator_dirty = True
         self._held_values_only_change = held_only
 
@@ -774,12 +787,12 @@ class DiffusionSystem:
         xp = self.xp
         if bool(xp.count_nonzero(self.fixed_user) != self._assembled_held_count):   # set_fixed only adds cells
             return False
-        window_shape = self.window_shape
         fixed = self.free == 0
         # held cells take the new values, pinned (unconnected) cells keep theirs: assemble's fixed_values
         fixed_values = xp.where(self.fixed_user, self.fixed_user_values, self.fixed_values).astype(self.dtype,
                                                                                                     copy=False)
-        coupling_to_fixed = self.operator_full.dot(fixed_values.ravel()).reshape(window_shape)
+        # free rows: A_eff u_fix = its off-diagonal part (fixed_values vanish on free cells); fixed rows are masked
+        coupling_to_fixed = self._off_diagonal_product(fixed_values)
         self.rhs_offset = self.free * (self.rhs_drive - coupling_to_fixed)
         xp.copyto(self.unknown2d, fixed_values, where=fixed)
         self.fixed_values = fixed_values
@@ -836,6 +849,7 @@ class DiffusionSystem:
         kept plain pattern runs the fused kernels (FUSED_REASSEMBLY)."""
         dtype = self.dtype
         xp = self.xp
+        self._release_assembly()
         c_xx = xp.array(c_xx, dtype=dtype)   # owned copies: the flux / dissipation post-processing reads them later
         c_yy = xp.array(c_yy, dtype=dtype)
         if self.cross_term_dirty:
@@ -871,6 +885,8 @@ class DiffusionSystem:
                     self.n_insulated_wall_locations += 1
                     if capacity_over_dt is not None and ratio is not None:   # computed on the previous areas
                         capacity_over_dt = xp.asarray(capacity_over_dt, dtype=dtype) * ratio
+                    del ratio   # a window array: not held through the assembly and the solver setup
+                del conducting, located
             # kept for the cross flux / dissipation post-processing (the operator raises off a Cartesian plane)
             cross = (cross_quads(c_xx, c_yy, c_xy, self.dx_window, self.dy_window, dtype, self._held_cells)
                      if self._kxy_active and (self.metric is None or self.metric.cartesian_planar) else None)
@@ -881,10 +897,22 @@ class DiffusionSystem:
                     held_wall=self.held_wall, apertures=self.apertures, kxy_active=self._kxy_active, cross=cross,
                     geometry=self._geometry))
         pattern = self.pattern
+        # the per-entry assembly maps: re-assemblies on a plain pattern run the fused kernels (indptr / indices only),
+        # so the gathered pattern holds one map at a time (its slot_positions become the elimination's entry_rows in
+        # place) and none after the elimination (full_operator rebuilds its slot positions transiently); a system that
+        # re-assembles through build_laplacian (c_xy, phi wrap, cut cells, held edges set later) keeps both: no
+        # rebuild (a sync) per step (a no-op while kept)
+        fused_pattern = self._fused_pattern()
+        if fused_pattern:
+            pattern.take_entry_rows()
+        else:
+            pattern.keep_assembly_maps()
         diagonal_positions = pattern.diagonal_positions
         window_shape = self.window_shape
         n_window = self.n_window
 
+        # window temporaries are deleted at their last read: the anchor check and the elimination below are the
+        # assembly's peak (core.memory_estimate._assembly_stage_bytes lists what each stage holds)
         diagonal_extra = self.extra_diag.copy()
         if capacity_over_dt is not None:
             capacity_over_dt = xp.asarray(capacity_over_dt, dtype=dtype)
@@ -895,47 +923,86 @@ class DiffusionSystem:
             effective_data[diagonal_positions] += azimuthal_diagonal.ravel()
         conduction_diagonal = effective_data[diagonal_positions]   # a copy: refresh_diagonal re-adds the losses to it
         effective_data[diagonal_positions] += diagonal_extra.ravel()
+        del diagonal_extra
 
         # Cells with an empty row (no conduction, loss or capacity) are pinned at their current value.
         effective_diagonal = effective_data[diagonal_positions].reshape(window_shape)
         unconnected = (effective_diagonal <= 0) & ~self.fixed_user
+        del effective_diagonal
         fixed = self.fixed_user | unconnected
         fixed_values = xp.where(self.fixed_user, self.fixed_user_values,
                                 xp.where(unconnected, self.unknown2d, 0.0)).astype(dtype, copy=False)
+        del unconnected
         loss_anchor_cells = self.extra_diag > 0
         self._run_anchor_check(check_anchors, c_xx, c_yy, fixed, capacity_over_dt, face_terms, c_zz, loss_anchor_cells)
+        self._release_compared_terms()
 
         # CG unknown w = u - u_fix (0 on fixed cells): A_solve = D_free A_eff D_free + D_fixed, rhs_offset = D_free (rhs
         # - A_eff u_fix). Keeping u_fix [u] out of b keeps every entry of b in [c u], so the tolerance relative to ||b||
         # does not depend on the coefficient scale (eps0-scaled rows used to stop after a few iterations).
         free = (~fixed).astype(dtype)
-        free_flat = free.ravel()
-        solve_data = xp.empty_like(effective_data)
-        _eliminate_fixed_entries(
-            effective_data, pattern.entry_rows, pattern.indices, free_flat, solve_data)
+        # A_eff u_fix is read first: the elimination then overwrites A_eff's values IN PLACE with A_solve's (one value
+        # array per assembly, never A_eff beside A_solve); nothing below reads A_eff (full_operator rebuilds it)
+        coupling_to_fixed = operator.dot(fixed_values.ravel()).reshape(window_shape)
+        del operator
+        solve_data = effective_data
+        del effective_data
+        _eliminate_fixed_entries(solve_data, pattern.entry_rows, pattern.indices, free.ravel(), solve_data)
+        if fused_pattern:
+            pattern.release_assembly_maps()
         solve_data[diagonal_positions] += fixed.ravel().astype(dtype)
         self.A_solve = sparse_module(self.backend).csr_matrix((solve_data, pattern.indices, pattern.indptr),
                                                               shape=(n_window, n_window))
-        coupling_to_fixed = operator.dot(fixed_values.ravel()).reshape(window_shape)
-        rhs_drive = rhs_bc + self.extra_rhs
+        rhs_drive = rhs_bc   # owned (build_laplacian's boundary rhs): the loss drives are added in place
+        del rhs_bc
+        rhs_drive += self.extra_rhs
         self.rhs_offset = free * (rhs_drive - coupling_to_fixed)
-
-        self.inverse_diagonal = 1.0 / solve_data[diagonal_positions]
-        self._factorize_solver()
-
+        del coupling_to_fixed
+        if self._keeps_inverse_diagonal():
+            self.inverse_diagonal = 1.0 / solve_data[diagonal_positions]
         xp.copyto(self.unknown2d, fixed_values, where=fixed)
-        self._keep_assembly(operator, conduction_diagonal, azimuthal_diagonal, fixed_values, free, capacity_over_dt,
+        # the last window temporary goes before the solver setup (a multigrid setup or a factor plan is the build peak
+        # of those solvers; a deferred anchor check holds its own reference): A_solve is the one kept CSR
+        del fixed
+        self._factorize_solver()
+        self._keep_assembly(conduction_diagonal, azimuthal_diagonal, fixed_values, free, capacity_over_dt,
                             loss_anchor_cells, rhs_drive, face_terms, face_conductances_xy, wrap_conductance,
                             (c_xx, c_yy, c_zz), cross, reference)
 
-    def _keep_assembly(self, operator, conduction_diagonal, azimuthal_diagonal, fixed_values, free, capacity_over_dt,
+    def _release_assembly(self) -> None:
+        """Drop the previous assembly before a full one builds its successor (both paths reproduce every array), so a
+        re-assembly never holds two operators, two sets of assembly vectors or (any solver with release_operator: a
+        PCGSolver, a wrapper such as magnetic's KeptPreconditionerSolver) the solver's binding beside the new ones while
+        the solver sets up (a multigrid setup is the peak; the estimate books one assembly). Kept until the anchor check
+        (_release_compared_terms): what its shortcut compares (assembled coefficients, C/dt); kept: the anchor code and
+        the solution. A failed assembly leaves operator_dirty set, so every reader raises until the next one."""
+        self._operator_dirty = True   # not the setter: the change marks steer this assembly's anchor shortcut
+        self.assembled = False
+        self.A_solve = None
+        self._conduction_diagonal = self.azimuthal_diagonal = self._loss_anchor_cells = None
+        self.fixed_values = self.free = self.rhs_offset = self.rhs_drive = self.inverse_diagonal = None
+        self.face_terms = self.face_conductances = self.wrap_conductance = self.cross = None
+        self._lower_cell_shares = None
+        release = getattr(self.linear_solver, 'release_operator', None)   # duck-typed: wrappers unbind theirs too
+        if release is not None:
+            release()
+
+    def _release_compared_terms(self) -> None:
+        """Drop the previous assembly's coefficients and C/dt once this assembly's anchor check has compared them (a
+        deferred gpu check holds only the new ones), so the solver setup that follows never holds two coefficient sets
+        (ndim window arrays of the solve dtype); _keep_assembly stores the new ones after it."""
+        self.assembled_c_xx = self.assembled_c_yy = self.assembled_c_zz = None
+        self.capacity_over_dt = None
+
+    def _keep_assembly(self, conduction_diagonal, azimuthal_diagonal, fixed_values, free, capacity_over_dt,
                        loss_anchor_cells, rhs_drive, face_terms, face_conductances, wrap_conductance, coefficients,
                        cross, reference) -> None:
-        """Store what the post-processing and the refresh paths read of an assembly (both assembly paths)."""
+        """Store what the post-processing and the refresh paths read of an assembly (both assembly paths); no A_eff CSR
+        (full_operator rebuilds it from these)."""
+        self.assembled = True
         self.fixed_values = fixed_values
         self.free = free
         self.capacity_over_dt = capacity_over_dt
-        self.operator_full = operator
         self._conduction_diagonal = conduction_diagonal
         self.azimuthal_diagonal = azimuthal_diagonal
         self._loss_anchor_cells = loss_anchor_cells
@@ -956,11 +1023,15 @@ class DiffusionSystem:
         wrap, c_xy term, cut-cell walls or held edges) and window-shaped coefficients and C/dt."""
         pattern = self.pattern
         window_shape = tuple(self.window_shape)
-        return (self.fused_reassembly and pattern is not None and pattern.matches(window_shape)
-                and not self._kxy_active and not self.wrap_sign and self.held_wall is None
-                and self._insulated_wall_test is None and self.apertures is None
+        return (self._fused_pattern() and pattern is not None and pattern.matches(window_shape)
                 and tuple(c_xx.shape) == window_shape and tuple(c_yy.shape) == window_shape
                 and (capacity_over_dt is None or tuple(getattr(capacity_over_dt, 'shape', ())) == window_shape))
+
+    def _fused_pattern(self) -> bool:
+        """The operator-term conditions of _fused_reassembly_applies: fused_reassembly and a plain 5 / 7-point operator
+        (no c_xy term, phi wrap, held edges, cut-cell walls or apertures)."""
+        return (self.fused_reassembly and not self._kxy_active and not self.wrap_sign and self.held_wall is None
+                and self._insulated_wall_test is None and self.apertures is None)
 
     def _fused_geometry_factors(self):
         """(packed 1D face-area / length factors, offsets) of the window (core.fv_diffusion_fused), built once per
@@ -1015,7 +1086,6 @@ class DiffusionSystem:
             rhs_drive, np.int32(counts[0]), np.int32(counts[1]), np.int32(counts[2]), np.int32(ndim),
             np.int32(azimuthal_diagonal is not None), np.int32(capacity_over_dt is not None)))
         sparse = sparse_module(self.backend)
-        operator = sparse.csr_matrix((data, pattern.indices, pattern.indptr), shape=(n_window, n_window))
         face_terms = {}
         start = 0
         for face, size in zip(faces, face_sizes):   # views of one buffer: conductances, then the rhs terms
@@ -1031,18 +1101,22 @@ class DiffusionSystem:
             start += size
         loss_anchor_cells = self.extra_diag > 0
         self._run_anchor_check(check_anchors, c_xx, c_yy, fixed, capacity_over_dt, face_terms, c_zz, loss_anchor_cells)
+        self._release_compared_terms()
 
         solve_data = xp.empty_like(data)
-        inverse_diagonal = xp.empty(n_window, dtype=dtype)
+        inverse_diagonal = xp.empty(n_window, dtype=dtype)   # the kernel's output (dropped: _keeps_inverse_diagonal)
         rhs_offset = xp.empty(window_shape, dtype=dtype)
         reassemble_elimination(grid, block, (
             data, pattern.indptr, pattern.indices, pattern.diagonal_positions, free, fixed, fixed_values, rhs_drive,
             solve_data, inverse_diagonal, rhs_offset, self.unknown, np.int32(n_window)))
+        del data   # A_eff: no kept CSR (full_operator), so the solver setup never holds it beside A_solve
         self.A_solve = sparse.csr_matrix((solve_data, pattern.indices, pattern.indptr), shape=(n_window, n_window))
         self.rhs_offset = rhs_offset
-        self.inverse_diagonal = inverse_diagonal
+        if self._keeps_inverse_diagonal():
+            self.inverse_diagonal = inverse_diagonal
+        del inverse_diagonal
         self._factorize_solver()
-        self._keep_assembly(operator, conduction_diagonal, azimuthal_diagonal, fixed_values, free, capacity_over_dt,
+        self._keep_assembly(conduction_diagonal, azimuthal_diagonal, fixed_values, free, capacity_over_dt,
                             loss_anchor_cells, rhs_drive, face_terms, tuple(face_conductances), None,
                             (c_xx, c_yy, c_zz), None, reference)
         self.n_fused_assemblies += 1
@@ -1109,7 +1183,7 @@ class DiffusionSystem:
         """Replace the last assembly's capacity C/dt (window array [c]) as refresh_diagonal re-adds losses (they too);
         False (nothing done: assemble) when the operator is otherwise stale, the last assembly had no C/dt, or the
         pinned / loss-anchored / C/dt > 0 cells change."""
-        if (self.operator_full is None or self.capacity_over_dt is None
+        if (not self.assembled or self.capacity_over_dt is None
                 or (self._operator_dirty and not self._diagonal_only_change)):
             return False
         return self._refresh_diagonal_terms(self.xp.asarray(capacity_over_dt, dtype=self.dtype))
@@ -1124,6 +1198,7 @@ class DiffusionSystem:
         if capacity_over_dt is not None:
             diagonal_extra += capacity_over_dt
         effective_diagonal = self._conduction_diagonal + diagonal_extra.ravel()
+        del diagonal_extra
         fixed = self.fixed_user | (effective_diagonal.reshape(window_shape) <= 0)   # held | pinned (empty rows)
         loss_anchor_cells = self.extra_diag > 0
         changed = xp.any(fixed != (self.free == 0)) | xp.any(loss_anchor_cells != self._loss_anchor_cells)
@@ -1132,28 +1207,61 @@ class DiffusionSystem:
         if bool(changed):
             return False   # the elimination or the anchor check would differ
 
-        self.operator_full.data[diagonal_positions] = effective_diagonal
         free_flat = self.free.ravel()
         solve_diagonal = effective_diagonal * free_flat * free_flat + fixed.ravel().astype(dtype)
         self.A_solve.data[diagonal_positions] = solve_diagonal
-        coupling_to_fixed = self.operator_full.dot(self.fixed_values.ravel()).reshape(window_shape)
+        del effective_diagonal, free_flat
+        # free rows: A_eff u_fix = its off-diagonal part (unchanged by the diagonal: fixed_values vanish on free cells)
+        coupling_to_fixed = self._off_diagonal_product(self.fixed_values)
         rhs_bc = xp.zeros(window_shape, dtype=dtype)   # boundary rhs rebuilt from the face terms (assembly order)
         for face in self.faces:
             cells, _, rhs = self.face_terms[face]
             rhs_bc[cells] += rhs
         self.rhs_drive = rhs_bc + self.extra_rhs
         self.rhs_offset = self.free * (self.rhs_drive - coupling_to_fixed)
-        self.inverse_diagonal = 1.0 / solve_diagonal
+        if self._keeps_inverse_diagonal():   # in place (the same quotient): no second diagonal beside the bound one
+            if self.inverse_diagonal is None:
+                self.inverse_diagonal = 1.0 / solve_diagonal
+            else:
+                xp.divide(1.0, solve_diagonal, out=self.inverse_diagonal)
+        del coupling_to_fixed, rhs_bc, solve_diagonal
+        # the replaced C/dt goes before the solver setup: beside steady it then holds only `fixed` (a multigrid setup
+        # here is the peak of a refresh; the estimate books it on the kept arrays)
+        self.capacity_over_dt = capacity_over_dt
         self._factorize_solver()
         xp.copyto(self.unknown2d, self.fixed_values, where=fixed)
-        self.capacity_over_dt = capacity_over_dt
         self.n_diagonal_refreshes += 1
         self.operator_dirty = False
         return True
 
+    def _keeps_inverse_diagonal(self) -> bool:
+        """Whether an assembly keeps the Jacobi inverse diagonal: not for a linear solver that ignores the
+        preconditioner it is handed (`ignores_preconditioner`: DiffusionDirectSolver, BandedSolver), whose factorize
+        then gets None (n values less beside its factor)."""
+        return not getattr(self.linear_solver, 'ignores_preconditioner', False)
+
+    def _off_diagonal_product(self, values):
+        """(A_eff - diag(A_eff)) values of the last assembly (window-shaped, solve dtype) from its kept face
+        conductances, phi-wrap conductance and c_xy quads: A_eff u_fix on the free rows without an A_eff CSR."""
+        return off_diagonal_product(values, self.face_conductances, self.wrap_conductance, self.wrap_sign, self.cross)
+
+    def full_operator(self):
+        """A_eff of the last assembly (conduction + losses + capacity, rows of fixed cells included) as a new backend
+        CSR on the system's pattern, rebuilt from the kept face terms (fv_diffusion_3d.assembled_operator: the values
+        the assembly had, the diagonal in assemble's sum order). A transient for rare readers (thermal noise, parity
+        checks): the system keeps only A_solve. Raises while operator_dirty."""
+        self._require_assembled('full_operator')
+        diagonal_extra = self.extra_diag.copy()   # assemble's sum order
+        if self.capacity_over_dt is not None:
+            diagonal_extra += self.capacity_over_dt
+        diagonal = self._conduction_diagonal.reshape(self.window_shape) + diagonal_extra
+        del diagonal_extra
+        return assembled_operator(self.pattern, diagonal, self.face_conductances, self.wrap_conductance,
+                                  self.wrap_sign, self.cross)
+
     def _factorize_solver(self) -> None:
-        """Bind A_solve and the Jacobi diagonal to the linear solver; a gpu PCGSolver with a CAPTURED_PRECONDITIONERS
-        preconditioner replays its CG check blocks as CUDA graphs."""
+        """Bind A_solve and the Jacobi diagonal (None: _keeps_inverse_diagonal) to the linear solver; a gpu PCGSolver
+        with a CAPTURED_PRECONDITIONERS preconditioner replays its CG check blocks as CUDA graphs."""
         solver = self.linear_solver
         if isinstance(solver, PCGSolver):
             capture = self.backend == 'gpu' and solver.preconditioner in CAPTURED_PRECONDITIONERS
@@ -1281,7 +1389,7 @@ class DiffusionSystem:
         and marks (rhs_drive / rhs_offset never change), else the operator is dirtied so the next read or step
         re-assembles from the owner's restored inputs (a read's re-assembly is undone the same way)."""
         write_host_into(self.unknown, state['unknown'])
-        if state['assembly'] != self.n_assemblies:
+        if state['assembly'] != self.n_assemblies or not self.assembled:   # not: released by a failed one
             self.operator_dirty = True
             self.cross_term_dirty = True
             self._pending_anchor_check = None   # the next (full) assembly checks anchors again
@@ -1298,15 +1406,20 @@ class DiffusionSystem:
         steady solve, the step's initial residual with a capacity term (implicit Euler: PHY-1)."""
         if self.A_solve is None:
             raise RuntimeError('assemble before solve')
-        solution = self._solution
-        fixed_values = self.fixed_values.ravel()
-        self.xp.subtract(self.unknown, fixed_values, out=solution)
         reference = 'rhs' if self.capacity_over_dt is None else 'initial_residual'
         if self._pending_anchor_check is not None:   # its read joins the CG's first sync (rhs norm) right after
             pending, self._pending_anchor_check = self._pending_anchor_check, None
             self._finish_anchor_check(*pending)
-        self.linear_solver.solve(self.rhs, solution, reference)
-        self.xp.add(solution, fixed_values, out=self.unknown)
+        # in place on the unknown (no solution vector, the same arithmetic): w = u - u_fix during the solve, u again
+        # after it, also when the solver raises. Nothing may read the unknown inside the solve (a solver callback or
+        # pcg check reads only its arguments); a CUDA graph of the CG keys on the unknown's pointer.
+        fixed_values = self.fixed_values.ravel()
+        unknown = self.unknown
+        self.xp.subtract(unknown, fixed_values, out=unknown)
+        try:
+            self.linear_solver.solve(self.rhs, unknown, reference)
+        finally:
+            self.xp.add(unknown, fixed_values, out=unknown)
 
     # --- post-processing --------------------------------------------------------
 
@@ -1410,15 +1523,11 @@ class DiffusionSystem:
         row sums (outer faces, losses, capacity), so interior rows' rounding (~eps g_held u each) never enters."""
         if self.rhs_full is None:
             raise RuntimeError(f"{self.label()}: fixed_region_outflow needs a solve first (no rhs built yet)")
-        pattern = self.pattern
-        mask_flat = mask_window.ravel()
+        # Off-diagonal entries A_rc = -g_rc from a masked row to an unmasked column: sum A_rc (u_c - u_r) =
+        # g (u_r - u_c), per coupled pair from the kept face terms (the assembly's entries: no A_eff CSR is kept)
+        edge_outflow = crossing_outflow(self.unknown2d, mask_window, self.face_conductances, self.wrap_conductance,
+                                        self.wrap_sign, self.cross)
         unknown = self.unknown.astype(np.float64)
-        # Off-diagonal entries A_rc = -g_rc from a masked row to an unmasked column: sum A_rc (u_c - u_r) = g (u_r - u_c).
-        crossing = mask_flat[pattern.entry_rows] & ~mask_flat[pattern.indices]
-        crossing_rows = pattern.entry_rows[crossing]
-        crossing_columns = pattern.indices[crossing]
-        crossing_coupling = self.operator_full.data[crossing].astype(np.float64)
-        edge_outflow = self.xp.sum(crossing_coupling * (unknown[crossing_columns] - unknown[crossing_rows]))
 
         # Exact row sum of A_eff (interior, cross-term and periodic-wrap parts sum to 0): outer-face conductance + loss
         # + capacity + azimuthal diagonal, + 2 g on both ends of an antiperiodic wrap pair (diagonal g, entry +g).

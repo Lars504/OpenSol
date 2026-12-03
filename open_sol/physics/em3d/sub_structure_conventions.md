@@ -23,9 +23,20 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `axis_permittivity`). The uint16 index (`material_index3d` header: re-quantisation of > 65534 values, error in
   `engine.quantisation_errors`, ~10 full-grid passes per continuous array per material change) is rebuilt only at
   finalize and after a material change (dirty flag in `step`).
+- Parked material arrays (model path, gpu): when nothing rewrites them during the run (`definition.
+  _parked_material_arrays`: no coupling into the physics, every em material property constant or x / y / z of the
+  parameters, no other physics on the mesh registering the name) the first index build parks them on the host
+  (`MaterialGrid.park`) and only then allocates the fields (`Fields3D(allocate=False)`): the build peak never holds
+  both (~12-24 B per cell less). Readers take `MaterialGrid.device_array(name, index)` (renderer eps_r window,
+  harmonic energy per x-slab part (`harmonic3d.ENERGY_CHUNK_CELLS`, it runs at the run peak), state()['eps_r']), mode
+  ports upload their layer plane, a rebuild reads parked arrays chunk by chunk (`engine3d._UploadedChunks`:
+  material_index3d reads inputs only as `array[chunk]`, keep it so; at most two chunks alive, the estimate's term).
+  A new reader of a MaterialGrid array of this engine goes through those, or the rule must exclude its case;
+  `PhysicsType.parked_material_arrays` makes meshing leave the arrays to this type's estimate.
 - E coefficients are computed per step in the kernels (PEC = the last id, eps -1; subpixel faces via
-  `_face_args`): a new consumer (TFSF, mode source, pole cb, dipole weight) calls `face_coefficients` /
-  `engine.face_cb_into` (host: `kernels3d.pec_face_values`), never stores per-cell arrays or its own face mean. An
+  `_face_args`): a new consumer (TFSF, mode source, dipole weight; the pole corrections in their kernel) calls
+  `face_coefficients` / `engine.face_cb_into` (host: `kernels3d.pec_face_values`), never stores per-cell arrays or its
+  own face mean. An
   H-side consumer reads table_mu and table_sigma_m alike (`edge_coefficients`).
 - Bloch k != 0: only monitors read the imaginary set (j ph F_im, `em.monitors._field_sets`); probes, renderer,
   state() and couplings read the real set; q_accum and the TFSF plane wave raise; mode ports solve the Bloch mode of
@@ -38,7 +49,16 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   (`core.mirror.plane_wave_mirror_issue`). Half vs full runs agree to float32 round-off only: compare mid-pulse
   snapshots, not fields after the pulse left (`selftests_mirror3d`).
 - Poles: the region box rule of `_pole_region` (one cell lo-side, a periodic axis from cell 0 spans the axis) is
-  shared by `deposit_pole_work` and `definition._pole_box_cells` (the estimate): change them together. Losses: sigma_m loss is not counted.
+  shared by `deposit_pole_work` and `definition._pole_box_cells` (the estimate): change them together. A box stores
+  only the pole states (+ face work while accumulating) and a uint8 membership box one row longer per axis: the
+  face weights (`kernels3d.pole_face_weights`) and cb are computed in `pole_drive_3d` / `pole_correct_3d` (one launch
+  per pole and field set; checked against the stored path by em3d_pole_kernels, the only Lorentz case).
+- Losses: q_accum and the last window live on the loss box `engine.q_box` (ohmic box union pole windows, grown never
+  shrunk by `_fit_q_box`, which every rebuild, enable and add_pole call); the last window is a host (pinned) copy
+  filled asynchronously per window reset, read only through `host_last_q_accum` (the event wait), as the 2D engines.
+  Readers go through `q_selection` / `q_grid` (full-grid copies: state()['q_accum'], take_absorbed_power), never
+  index q_accum by grid slices; a new writer stays inside q_box. sigma_m loss is not
+  counted.
 - Backends (core sub file "Kernel twins"): every array from `engine.xp`; numba twins only for update_h / update_e /
   ohmic_loss (CPU case em3d_kernels_numba). The numpy twins cache coefficients by input identity
   (`kernels3d._host_cached`): a new writer of material_id / tables / face_id must also replace the tables, as
@@ -55,7 +75,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 
 ## Subpixel smoothing (subpixel_smoothing3d, geometry in model/subpixel_geometry)
 - Refreshed by every `rebuild_materials` from the current tables; E consumers take it through `_face_args` (Engine
-  bullet on E coefficients); mode ports through `mode_ports3d._smoothing_deltas`. Not smoothed: TFSF background, the
+  bullet on E coefficients); mode ports through `mode_ports3d._smoothing_deltas`. Only the uint16 face index stays on
+  the device: the geometry is a host copy (`SubpixelSmoothing3D.geometry`, numpy) uploaded one face kind per refresh
+  (estimate: `model.subpixel_geometry._memory_estimate_3d`). Not smoothed: TFSF background, the
   stability check, sigma_e / mu / pole membership. Self-test: em3d part of `subpixel_smoothing_cpu_gpu`.
 
 ## Conformal PEC (conformal_pec3d, kernels3d conformal_h_3d)
@@ -82,6 +104,19 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   node planes on them; validate refuses them elsewhere), so the tensor em_fdfd_3d / em_fdtd_3d never see them.
 - Self-tests `selftests_fdfd3d` / `selftests_fem3d`: model runs on the gpu with cudss_mixed; keep heavy cases and
   examples off the cpu (host SuperLU takes minutes there).
+- Device memory of a solve is solve_resonances' (em sub file "FDFD", eigenfrequency): the estimators book it through
+  `resonance_search_items` with the storage the solve picks (`definition_fdfd3d._polished_search`, the memory items
+  and the time recipe alike: an LDL^T without Bloch phase that is mixed, or double with a cpml face, is polished:
+  on the tensor grid the filter's D v block; tetrahedra: lower triangles of a symmetric search, no D v; the basis
+  stays complex128 either way, `_single_basis`: squared Cayley, em sub file),
+  so a change of what fdfd3d / fem3d pass to it (symmetrizer, symmetric, a sparse mass) changes both estimators.
+  Nothing else of em_fdfd_3d lives on the device: the tensor resonance fields (`FDFDPhysics3D.fields`, complex64) are
+  host numpy on either backend, and `renderer_fdfd3d` does its math on the host per read window / plane and uploads
+  the float32 result (tetrahedra likewise, `renderer_fem3d`). A new reader of them works on the host or uploads per
+  read, never a kept device copy. Its MaterialGrid arrays are parked on the host at create (tensor grids, gpu model
+  path: `definition_fdfd3d._parked_material_arrays`, the shared rule minus arrays whose state field a material
+  expression or field_transfer reads): the assembly reads them through `to_host`, the renderer's eps_r window and
+  `StaticEM3DContract.state()` (`em.materials.material_state`) through `device_array`; a new reader does too.
 - Cost: direct factor time ~ n^2; host SuperLU > 10 min at ~1e5 unknowns, gpu cudss_mixed ~1 s at 2.2e5. Study
   convergence by perturbing downward (thinner PML, coarser cells), never by larger grids.
 - Band diagrams: a parameter sweep over bloch_k<axis> (fresh factor per k). The Bloch period is the meshed one and a
@@ -290,6 +325,27 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   refusal in physics3d gets its validate twin.
 - A new per-step kernel, feature kernel or numpy-twin pass updates the run-time counts in `definition`
   (`_step_launches`, `_FEATURE_LAUNCHES`, `_NUMPY_FIELD_PASSES` / `_NUMPY_CPML_PASSES`).
+- Monitor spectra (flux planes / boxes, far fields, mode monitors: every PlaneFlux3D) live in a
+  `monitors3d.SpectrumStore` of the stepper's spectrum_precision (explicit_kernels opt-in setting, offered by
+  `definition.EM3D_STEPPER_ROLE` only; EMPhysics3D passes it to every PlaneFlux3D / FluxBox3D / ModeMonitor3D). With
+  mixed the device arrays hold only the current complex64 block, the totals are on the host: a reader goes through
+  `host_pairs` / `store.host()`, never `to_host(pair['e_dft'])`; a writer launches into `store.arrays` with
+  `store.kernels` and calls `store.sampled()` once per sample; a new spectral monitor exposes `spectrum_stores` (work
+  counter `spectrum_folds`), books its arrays through `definition_sources3d.spectra_memory`
+  (`memory_estimate_context`) and joins `definition._SPECTRUM_STORES` (fold time item).
+- Flux boxes and far fields share one stepped FluxBox3D per (face cell edges, frequencies)
+  (`EMPhysics3D._shared_flux_box`). Its estimate twin is `definition_sources3d.flux_box_features` (same box object
+  and monitor wavelengths; the memory estimate, `_step_launches` and the fold item count a sharing feature as
+  nothing): change the two together, and a new feature on that path joins `FLUX_BOX_FEATURES`. A feature
+  estimator is not told which feature it books (`box_face_spectra_memory` matches by resolved params).
+- The mixed fold (async copy into pinned staging + zero fill on the current stream, event waited at the next fold or
+  read) runs eagerly from `update`: spectral monitors stay outside the step graphs (it is a host-side decision per
+  sample). The block length SPECTRUM_BLOCK_SAMPLES (64) follows from the error target at its constant; changing it
+  changes the spectrum_precision help numbers (`solvers/definition.py`) and the em3d_spectra_mixed_* tolerances.
+- The complex64 box pair kernel `em.monitors._dft_accum_pair` (DFTPlane3D) averages in the field dtype F: float16
+  arithmetic under half_storage (core sub file "Half storage" ptxas hazard); the mixed block kernels convert to float
+  first. Open: no self-test of mixed on half_storage, on a Bloch k != 0 set, on the cpu backend or with a mode monitor
+  (they share the PlaneFlux3D path the dipole / column cases test).
 - Solve method: the 2D FDTD one (`em.fdtd_solve_methods`, em sub file "FDTD and shared EM"), fed by `_memory_estimate`
   with the labels it books; a new study item of the estimator joins its call.
 - em_fdtd_3d self-tests reuse the helpers of `selftests.py` (courant, time step, dipole spec, flux errors). Durations

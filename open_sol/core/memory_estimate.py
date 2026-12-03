@@ -1,6 +1,7 @@
 """CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters.
 Pure Python (no cupy): GUI-thread safe. Physics / feature estimators count their own allocations from the code."""
 import math
+import re
 from dataclasses import dataclass, replace
 
 FLOAT32_BYTES = 4
@@ -8,6 +9,7 @@ FLOAT64_BYTES = 8
 COMPLEX64_BYTES = 8
 COMPLEX128_BYTES = 16
 INT32_BYTES = 4
+INT64_BYTES = 8
 BOOL_BYTES = 1
 # One CSR entry of a complex128 sparse matrix: value + int32 column index.
 COMPLEX128_CSR_ENTRY_BYTES = COMPLEX128_BYTES + INT32_BYTES
@@ -27,9 +29,18 @@ FLOAT64_CSR_ENTRY_BYTES = FLOAT64_BYTES + INT32_BYTES
 # solve_modes; select resonance: select_resonance)
 EIGEN_SOLVE_PHASE = 'eigen solve'
 SELECT_RESONANCE_PHASE = 'select resonance'
+# run phases of diffusion_system_estimate whose temporaries re-assemble the system (its solve method's assembly step:
+# fem.diffusion.diffusion_item_groups)
+REASSEMBLY_PHASE = 're-assembly'
+CAPACITY_REFRESH_PHASE = 'capacity refresh'
 # Label tag of an item a solver job (PhysicsType.solver_roles key) holds: its factor, Krylov / Arnoldi work, preconditioner
 # (solver_item); the solve flow books tagged items at that job's box (model sub file "Solve flow")
 SOLVER_ITEM_PREFIX = "solver '{role}': "
+_SOLVER_ITEM = re.compile(r"^solver '([^']+)': (.*)$", re.S)
+# MemoryEstimate.peak_items labels of the device bytes no item lists: the build's temporaries on top of the kept
+# arrays, and the largest factorisation's bytes on top of its factor (external_extra)
+BUILD_TEMPORARIES_LABEL = 'build temporaries (build caches and the largest build step)'
+FACTORISATION_EXTRA_LABEL = 'direct-solver factorisation, on top of its factor'
 
 
 def solver_item(role, label) -> str:
@@ -41,6 +52,12 @@ def solver_items(role, items) -> list:
     """(label, bytes) or (phase, label, bytes) items with their labels tagged by solver_item(role, ...)."""
     return [(solver_item(role, item[0]), item[1]) if len(item) == 2 else (item[0], solver_item(role, item[1]), item[2])
             for item in items]
+
+
+def solver_item_of(label) -> tuple:
+    """(role, item label) of a solver_item label; ('', label) of any other."""
+    match = _SOLVER_ITEM.match(str(label))
+    return (match.group(1), match.group(2)) if match else ('', label)
 
 
 def phase_before_items(phase_bytes, later_bytes) -> int:
@@ -151,11 +168,39 @@ class MemoryEstimate:
         """Device high-water mark the GPU budget is checked against: the build peak, or steady + run items + per run
         phase its pool transients and the factors alive in it (the largest phase), + the run-long factors and
         external_extra."""
+        return max(self.gpu_build_peak, self._run_peak()) + self.gpu_external + self.external_extra
+
+    @property
+    def run_peak_phase(self) -> str:
+        """The run phase device_peak counts: its pool transients + phase-bound factors sum largest (the first of equal
+        ones; '' without phases)."""
         pool, external = phase_totals(self.transient_items), phase_totals(self.external_transient_items)
-        run_phase = max((pool.get(phase, 0) + external.get(phase, 0) for phase in set(pool) | set(external)),
-                        default=0)
-        run = self.gpu_steady + sum(size for _, size in self.run_items) + run_phase
-        return max(self.gpu_build_peak, run) + self.gpu_external + self.external_extra
+        return max(dict.fromkeys((*pool, *external)), key=lambda phase: pool.get(phase, 0) + external.get(phase, 0),
+                   default='')
+
+    def _run_peak(self) -> int:
+        """gpu_steady + the run items + the run_peak_phase's pool transients and phase-bound factors."""
+        phase = self.run_peak_phase
+        return (self.gpu_steady + sum(size for _, size in self.run_items)
+                + sum(size for name, _, size in self.transient_items + self.external_transient_items if name == phase))
+
+    @property
+    def peak_in_build(self) -> bool:
+        """True when device_peak is reached in the build (its high-water mark above the run's), not in the study."""
+        return self.gpu_build_peak > self._run_peak()
+
+    def peak_items(self) -> tuple:
+        """(label, bytes) device items alive at device_peak, summing to it (from_items / combine totals): kept items,
+        run-long factors, run + run_peak_phase (peak_in_build: BUILD_TEMPORARIES_LABEL), FACTORISATION_EXTRA_LABEL."""
+        if self.peak_in_build:
+            pool_items = self.items + ((BUILD_TEMPORARIES_LABEL, self.build_extra),)
+        else:
+            phase = self.run_peak_phase
+            pool_items = self.items + self.run_items + tuple(
+                (label, size) for name, label, size in self.transient_items + self.external_transient_items
+                if name == phase)
+        extra = ((FACTORISATION_EXTRA_LABEL, self.external_extra),) if self.external_extra else ()
+        return pool_items + self.external_items + extra
 
     def with_methods(self, methods, given=None):
         """Copy with the solve methods added, for an estimate combined from parts (which no single from_items
@@ -184,30 +229,6 @@ class MemoryEstimate:
                        transient_items=phased(self.transient_items),
                        external_transient_items=phased(self.external_transient_items),
                        methods=tuple(method.labelled(prefix) for method in self.methods))
-
-    def largest_items(self, count=3, host=False, run=False, external=False):
-        """The `count` largest (label, bytes) items (host / run (transient items included) / external items with host
-        / run / external), largest first."""
-        group = (self.host_items if host else self.run_items + tuple((label, size) for _, label, size in
-                                                                     self.transient_items) if run
-                 else self.external_items + self._external_transient_once() if external else self.items)
-        return sorted(group, key=lambda item: -item[1])[:count]
-
-    def _external_transient_once(self):
-        """(label, bytes) of every phase-bound factor once (a factor listed in several phases: its largest entry)."""
-        sizes = {}
-        for _, label, size in self.external_transient_items:
-            sizes[label] = max(sizes.get(label, 0), size)
-        return tuple(sizes.items())
-
-    def device_items(self):
-        """Every device item (kept, run, transient and outside the pool) as (label, bytes), a factor of several
-        phases once."""
-        transient = {}
-        for _, label, size in self.transient_items:   # an item listed in several phases (the pencil) once
-            transient[label] = max(transient.get(label, 0), size)
-        return (self.items + self.run_items + tuple(transient.items()) + self.external_items
-                + self._external_transient_once())
 
     def as_dict(self) -> dict:
         """JSON-ready record (check.json memory_estimate): byte totals and the items, largest first."""
@@ -310,21 +331,92 @@ def host_real_lu_bytes(n_unknowns, dimensions=2) -> int:
 _FLUX_ARRAYS = {2: 6, 3: 9}
 _CROSS_FLUX_ARRAYS = 6
 _DISSIPATION_SHARE_ARRAYS = 2
-# assemble's window locals alive while linear_solver.factorize runs (diagonal_extra, effective_diagonal, fixed_values,
-# coupling_to_fixed in the solve dtype; unconnected, fixed, loss_anchor_cells bool); the pattern-build and anchor-check
-# temporaries are freed by then
-_FACTORIZE_ALIVE_VALUE_ARRAYS = 4
-_FACTORIZE_ALIVE_MASKS = 3
+# window locals alive while linear_solver.factorize runs in a re-assembly or an in-place refresh: every value array
+# is deleted (or handed to the system) before it (DiffusionSystem.assemble, _assemble_fused, _refresh_diagonal_terms);
+# two masks stay (`fixed` and the new anchor code of a deferred gpu anchor check until the next solve; `fixed` and the
+# loss anchors of a refresh). A first assembly holds none
+_FACTORIZE_ALIVE_VALUE_ARRAYS = 0
+_FACTORIZE_ALIVE_MASKS = 2
+# window arrays (solve dtype) of DiffusionSystem.refresh_capacity at its largest (the rhs offset): the new C/dt beside
+# the old one, the new solve diagonal, the off-diagonal product A_eff u_fix, the boundary rhs and the offset pair (its
+# difference and the new offset beside the old one)
+_REFRESH_ARRAYS = 6
+
+
+def _anchor_check_bytes(ndim) -> int:
+    """Bytes per window cell of an anchor labelling (DiffusionSystem._label_anchors) on top of the assembly: the bool
+    link image and its int32 labels at 2x resolution (2^ndim pixels per cell), the conducting and anchor masks, the
+    int32 scan and gathered labels of labels[anchors] (every cell an anchor with C/dt or an azimuthal order)."""
+    return 2 ** ndim * (BOOL_BYTES + INT32_BYTES) + 2 * BOOL_BYTES + 2 * INT32_BYTES
+
+
+def _assembly_stage_bytes(held, value_bytes, ndim, entries_per_row, n_slots, azimuthal=False, maps_kept=False,
+                          first=True, host_twins=False) -> dict:
+    """{stage: bytes per window cell} a build_laplacian assembly of DiffusionSystem.assemble holds at each stage, in
+    the order the code allocates (arrays are counted from their allocation to their del; the solver holds nothing yet:
+    the caller adds what it keeps through a re-assembly). held: what is alive when build_laplacian starts (prepare
+    buffers, the caller's C/dt and arrays, the owned coefficient copies, c_xy quads). first: the pattern is built here
+    and holds one per-entry map through the gather (LaplacianPattern.take_entry_rows / keep_assembly_maps come after
+    it), else both kept maps; maps_kept: the system keeps both maps (re-assemblies through build_laplacian), else
+    only entry_rows until the elimination; host_twins: the numpy twin of the elimination gathers free[row] /
+    free[column] (one entry-sized temporary at a time; the cupy kernel reads them raw)."""
+    index = (2 + entries_per_row) * INT32_BYTES   # indptr, diagonal positions, indices: the kept pattern
+    one_map = entries_per_row * INT32_BYTES       # slot_positions or entry_rows
+    stages = {}
+    if first:   # LaplacianPattern: indptr and diagonal positions, then the largest of
+        stages['pattern build'] = held + 2 * INT32_BYTES + max(
+            # the slot mask, the int32 scan of the device flatnonzero and its int64 positions
+            n_slots * (BOOL_BYTES + INT32_BYTES) + entries_per_row * INT64_BYTES,
+            # the slot mask, the int64 positions and their int32 copy (slot_positions)
+            n_slots * BOOL_BYTES + entries_per_row * (INT64_BYTES + INT32_BYTES),
+            # slot_positions, slot % n_slots (then the rows) and the gathered column offsets (the indices)
+            3 * one_map)
+    # the pattern and its map(s), the face conductances, the dense slot array, the boundary rhs and the gathered
+    # A_eff values (the conductance temporaries before the slots: at most 11 arrays with held edges, below these)
+    gather_maps = one_map if first else 2 * one_map
+    stages['entry gather'] = held + index + gather_maps + (ndim + n_slots + 1 + entries_per_row) * value_bytes
+    # from the gather to the solver setup: conductances, the one CSR value array (A_eff, eliminated in place into
+    # A_solve), boundary rhs (the rhs drive in place), conduction diagonal, fixed values, azimuthal diagonal; fixed
+    # mask, loss anchors, anchor code (the diagonal sums and the pinned-cell test before them: 2 arrays, below the
+    # anchor check)
+    maps = (2 if maps_kept else 1) * one_map
+    checked = (held + index + maps + (ndim + entries_per_row + 3 + int(bool(azimuthal))) * value_bytes
+               + 3 * BOOL_BYTES)
+    stages['anchor check'] = checked + _anchor_check_bytes(ndim)
+    # the free mask and A_eff u_fix (a CSR product: + its canonical-format test, one bool per row), in-place elimination
+    stages['elimination'] = (checked + 2 * value_bytes + BOOL_BYTES
+                             + (entries_per_row * value_bytes if host_twins else 0))
+    # entry_rows released unless both maps are kept; free mask, then 3 more arrays at a time: A_eff u_fix with the
+    # two temporaries of the fixed-diagonal update or with the rhs-offset pair, the offset with the Jacobi pair
+    stages['rhs offset'] = checked - (0 if maps_kept else one_map) + 4 * value_bytes
+    return stages
+
+
+def diffusion_full_operator_bytes(window_cells, entries_per_row, n_slots, value_bytes) -> int:
+    """Transient device bytes of DiffusionSystem.full_operator (thermal noise, parity checks): the dense slot array,
+    the rebuilt CSR values, a released pattern's slot_positions rebuild (bool slot mask, int64 flatnonzero, int32 copy)
+    and the diagonal with its loss / capacity sum."""
+    return int(window_cells) * (int(n_slots) * (int(value_bytes) + BOOL_BYTES)
+                                + int(entries_per_row) * (int(value_bytes) + FLOAT64_BYTES + INT32_BYTES)
+                                + 2 * int(value_bytes))
 
 
 def diffusion_system_estimate(window_cells, precision, cross_term=False, transient=False,
                               dimensions=2, mixed=False, multigrid=False, direct=False,
                               azimuthal=False, wrap=False, flux=False, dissipation=False,
-                              backend=None, role='linear') -> MemoryEstimate:
+                              backend=None, conformal=False, pcg=True, refactorizes=False, polar=False,
+                              caller_arrays=0, role='linear') -> MemoryEstimate:
     """DiffusionSystem (core.fv_diffusion) on window_cells (3D: all window voxels, dimensions=3): prepare buffers, CSR
-    pattern, assembled operators and vectors (steady; azimuthal: the kept azimuthal diagonal of an (r, z) order
-    m != 0); build extra: the larger of the pattern build + anchor check and (multigrid) the setup while assemble's
-    locals live; mixed
+    pattern, the one kept operator (A_solve: no A_eff CSR is kept) and assembly vectors (steady; azimuthal: the kept
+    azimuthal diagonal of an (r, z) order m != 0; ONE assembly: a re-assembly drops its predecessor first,
+    DiffusionSystem._release_assembly); pcg (the resolved 'linear' solver is pcg, fem.diffusion.pcg_linear_solver;
+    False: a direct / banded solver, no CG workspace and no kept Jacobi diagonal); polar (a 2D polar / spherical
+    window): its kept r_c d_angle length array; build extra: what the largest stage of the first assembly
+    (_assembly_stage_bytes: the solver holds nothing yet, so the stages are compared with the kept total, not added to
+    it) or (multigrid) the setup holds above the kept arrays; caller_arrays: window arrays of the solve dtype the
+    caller holds through every assemble call beside the system's own copies (magnetic c = nu / r), so also through
+    the solver setup; conformal (solver_defaults.conformal_boundaries reaching a 2D system: cut cells) keeps the
+    assembly maps; mixed
     (a 'mixed' pcg, precision 'float64'): its float32 operator copy and refinement vectors; multigrid (the pcg
     multigrid preconditioner): its hierarchy, setup products and the host aggregation (not on backend 'gpu', which
     aggregates on the device inside the setup's transients; None: booked); direct (a host SuperLU
@@ -334,77 +426,131 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     (solver_host_bytes) instead (a cuDSS one: the caller adds fem.diffusion.cudss_diffusion_estimate). wrap (phi wrap
     of a polar window or a cylindrical sector, symmetry 2.21): 2 more slots in the dense build array; its CSR entries stay within
     the 5 / 7 per row. flux (a caller computing flux_at_centres after its solves): its temporaries, transient phase
-    'flux post-processing'; dissipation (2D dissipation_density): the share arrays it keeps (run items). The CG,
-    multigrid and direct-factor items are tagged as the solver job `role`'s (solver_item)."""
+    'flux post-processing'; dissipation (2D dissipation_density): the share arrays it keeps (run items); refactorizes
+    (the run re-assembles: k / C/dt follow a state or t): a re-assembly's temporaries (phase 're-assembly') and
+    (multigrid) the solver re-setup (phase 'refactorisation') beside the run items; transient: the in-place C/dt
+    refresh of a step of another length (phase 'capacity refresh'; its multigrid re-setup stays within the build's
+    setup peak). The CG, multigrid and direct-factor items are tagged as the solver job `role`'s (solver_item)."""
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
-    entries_per_row = 9 if cross_term else 5
+    ndim = 3 if dimensions == 3 else 2
+    cross = bool(cross_term) and ndim == 2   # 3D: the 7-point operator (core.fv_diffusion_3d), no cross term
+    azimuthal = bool(azimuthal) and ndim == 2
+    cut_cells = bool(conformal) and ndim == 2
+    transient = bool(transient)
+    entries_per_row = 7 if ndim == 3 else 9 if cross else 5
+    n_slots = entries_per_row + (2 if wrap else 0)   # fv_diffusion_3d._SlotLayout (+ 2 phi-wrap slots)
     cells = int(window_cells)
-    # prepare: cell_area, rhs, unknown, extra_diag / _rhs, fixed values, rhs_full buffer, CG solution + PCGSolver
-    # residual / direction / CSR product (solvers.pcg.workspace_bytes) + fixed mask + the cached uint8 anchor code
-    # (face-area divisors are separable 1D factors)
-    buffers = (11 * value_bytes + BOOL_BYTES + 1) * cells
-    # indptr + diagonal positions per row, indices / entry_rows / slot_positions per entry (int32)
-    pattern = (2 * INT32_BYTES + 3 * INT32_BYTES * entries_per_row) * cells
-    operators = 2 * entries_per_row * value_bytes * cells   # operator_full and A_solve data (shared indices)
-    # inverse diagonal, free, rhs_offset, fixed_values, rhs_drive, 2 face conductances, assembled c_xx / c_yy, the
-    # conduction diagonal (+ C/dt and the step's source rhs_source); the loss-anchor mask (bool); the kept c_xy quad
-    # coefficients and their bool mask
-    assembly = ((10 + (2 if transient else 0) + (1 if azimuthal else 0) + (1 if cross_term else 0)) * value_bytes
-                + (2 if cross_term else 1) * BOOL_BYTES) * cells
-    # pattern build (slot mask, int64 flatnonzero), dense slot array (+ 2 phi-wrap slots), assembly temporaries (the
-    # kept polar r_c dphi lengths among them), anchor check at 2x resolution (link image, int32 labels and their copy)
-    n_slots = entries_per_row + (2 if wrap else 0)   # fv_diffusion_3d._SlotLayout
-    build_extra = (n_slots * (BOOL_BYTES + FLOAT64_BYTES) + (n_slots + 7) * value_bytes
-                   + 4 * (BOOL_BYTES + 2 * INT32_BYTES) + 30) * cells
-    if dimensions == 3:   # 7-point operator (core.fv_diffusion_3d), no cross term, no face-length arrays
-        entries_per_row = 7
-        # cell volume, rhs, unknown, extra_diag / _rhs, fixed values, rhs_full buffer, 4 CG vectors + fixed mask, the
-        # cached uint8 anchor code
-        buffers = (11 * value_bytes + BOOL_BYTES + 1) * cells
-        pattern = (2 * INT32_BYTES + 3 * INT32_BYTES * entries_per_row) * cells   # slot_positions instead of csr_order
-        operators = 2 * entries_per_row * value_bytes * cells
-        # as 2D with 3 face conductances and c_zz
-        assembly = (12 + (2 if transient else 0)) * value_bytes * cells + BOOL_BYTES * cells
-        # pattern build (slot mask, int64 flatnonzero), dense slot array, anchor check at 2x resolution (link image,
-        # int32 labels and their copy)
-        n_slots = 9 if wrap else entries_per_row   # fv_diffusion_3d._SlotLayout
-        build_extra = (n_slots * (BOOL_BYTES + FLOAT64_BYTES) + (n_slots + 6) * value_bytes
-                       + 8 * (BOOL_BYTES + 2 * INT32_BYTES) + 30) * cells
-    items = [('solver buffers', buffers), ('sparse pattern (int32)', pattern), ('assembled operators', operators),
-             ('assembly vectors', assembly)]
+    # sizes per window cell until the items. prepare: cell area / volume, rhs, unknown (the CG iterates on it: no
+    # solution vector), extra_diag / _rhs, fixed values, rhs_full buffer + fixed mask (face-area divisors are separable
+    # 1D factors; a 2D polar window: + the r_c d_angle lengths of FaceGeometry)
+    prepared = 7 * value_bytes + BOOL_BYTES + (value_bytes if polar and ndim == 2 else 0)
+    # + pcg: the PCGSolver residual / direction / CSR product (solvers.pcg.workspace_bytes) + the cached uint8 anchor
+    # code
+    workspace = (3 if pcg else 0) * value_bytes
+    buffers = prepared + workspace + 1
+    # free, rhs_offset, fixed_values, rhs_drive, the conduction diagonal, per axis a face conductance array and the
+    # assembled coefficient copy (+ pcg: inverse diagonal, + C/dt and the step's source rhs_source, + azimuthal
+    # diagonal); the loss-anchor mask (bool); the kept c_xy quad coefficients and their bool mask
+    assembly = ((5 + 2 * ndim + int(bool(pcg)) + 2 * int(transient) + int(azimuthal) + int(cross)) * value_bytes
+                + (1 + int(cross)) * BOOL_BYTES)
+    # A_solve data (the pattern's indices shared); A_eff is never kept (DiffusionSystem.full_operator rebuilds it)
+    operators = entries_per_row * value_bytes
+    # indptr + diagonal positions per row, indices per entry (int32); the two per-entry assembly maps (slot_positions,
+    # entry_rows: int32) stay only where re-assemblies run build_laplacian (c_xy, phi wrap, 2D cut cells:
+    # DiffusionSystem._fused_pattern), else one at a time lives through the first assembly (its stages below)
+    maps_kept = cross or bool(wrap) or cut_cells
+    pattern = (2 + entries_per_row) * INT32_BYTES + (2 * entries_per_row * INT32_BYTES if maps_kept else 0)
+    kept_system = buffers - workspace + assembly + operators + pattern   # an assembly's kept arrays, no solver vectors
+    # held through a whole assemble call and its solver setup without being kept: the caller's arrays; cut cells with
+    # C/dt: the caller's C/dt beside its copy rescaled by the located volume fractions
+    through_assemble = int(caller_arrays) * value_bytes + (value_bytes if cut_cells and transient else 0)
+    # alive when build_laplacian starts: + the caller's C/dt, the owned coefficient copies, the c_xy quads (coefficient
+    # and mask), the cut cells' conducting mask
+    held = (prepared + (int(transient) + ndim + int(cross)) * value_bytes + int(cross) * BOOL_BYTES
+            + through_assemble + (BOOL_BYTES if cut_cells else 0))
+    host_twins = backend != 'gpu'   # None: booked
+    first_assembly = _assembly_stage_bytes(held, value_bytes, ndim, entries_per_row, n_slots, azimuthal, maps_kept,
+                                           first=True, host_twins=host_twins)
+    reassembly = 0
+    if refactorizes:   # a run re-assembly on the kept pattern, as bytes above the kept arrays (the solver keeps its
+        # vectors and hierarchy through it; its CSR product, mixed copy and Jacobi binding are released first)
+        if maps_kept:   # through build_laplacian (c_xy, wrap, cut cells): its stages, the previous coefficient copies
+            # and C/dt beside the new ones until the anchor check (DiffusionSystem._release_compared_terms)
+            previous = (ndim + int(transient)) * value_bytes
+            stages = _assembly_stage_bytes(held, value_bytes, ndim, entries_per_row, n_slots, azimuthal, maps_kept,
+                                           first=False, host_twins=host_twins)
+            reassembly = max(stages['entry gather'] + previous, stages['anchor check'] + previous,
+                             stages['elimination'], stages['rhs offset']) - kept_system
+        else:   # fused kernels: the new coefficient copies beside the old ones, A_eff values and the Jacobi output
+            # (an upper bound: these do not all overlap); or the anchor labelling of a moved c > 0 pattern, read at the
+            # next solve beside the kept arrays
+            reassembly = max((entries_per_row + ndim + 1) * value_bytes,
+                             _anchor_check_bytes(ndim) + _FACTORIZE_ALIVE_MASKS * BOOL_BYTES) + through_assemble
+        if multigrid:   # the previous A_solve values: the kept hierarchy's fine level holds them until the re-setup
+            reassembly += entries_per_row * value_bytes
+        reassembly *= cells
+    items = [('solver buffers', buffers * cells), ('sparse pattern (int32)', pattern * cells),
+             ('assembled operator (A_solve)', operators * cells), ('assembly vectors', assembly * cells)]
     if mixed:
         from ..solvers.pcg import mixed_extra_bytes   # numpy only (the fv_diffusion exception of the core rule)
         items.append((solver_item(role, 'mixed-precision CG (float32 operator copy, refinement vectors)'),
                       mixed_extra_bytes(cells, entries_per_row * cells)))
     host_items = []
+    setup = 0
     if multigrid:
         from ..solvers import multigrid as amg   # numpy only (the fv_diffusion exception of the core rule)
         items.append((solver_item(role, 'multigrid hierarchy (operators, prolongations, vectors)'),
                       amg.hierarchy_bytes(cells, value_bytes, entries_per_row)))
+        # one setup above every kept array. The first one runs before the CG residual and direction exist (2 vectors
+        # less), but a later one without a booked phase (the factorize of an in-place refresh, a lagged setup inside a
+        # solve) holds them and the two masks, and only the build peak covers it: booked on the full kept total
         alive = (_FACTORIZE_ALIVE_VALUE_ARRAYS * value_bytes + _FACTORIZE_ALIVE_MASKS * BOOL_BYTES) * cells
-        build_extra = max(build_extra, alive + amg.setup_extra_bytes(cells, value_bytes, entries_per_row))
+        setup = alive + amg.setup_extra_bytes(cells, value_bytes, entries_per_row) + through_assemble * cells
         if not (backend == 'gpu' and amg.DEVICE_AGGREGATION):   # the device twin holds no host copy of the CSR
             host_items.append(('multigrid aggregation (transient)', amg.aggregation_host_bytes(cells, entries_per_row)))
+        # aggregates and tentative prolongators between setups: numpy arrays (on the cpu backend beside its hierarchy)
+        kept_host = 'multigrid aggregates and tentative prolongators (host, kept)'
+        if backend == 'cpu':
+            items.append((solver_item(role, kept_host), amg.kept_host_bytes(cells)))
+        else:   # tagged with the other host items below
+            host_items.append((kept_host, amg.kept_host_bytes(cells)))
     if direct:   # solvers.diffusion_direct.DiffusionDirectSolver: one factor per assembly, the previous one dropped
         from ..solvers import host_direct   # numpy only (a function-level exception of the core rule)
         if direct in host_direct.HOST_DIRECT_BACK_ENDS:   # real SPD: PARDISO Cholesky / MUMPS LDL^T
-            mixed = host_direct.host_direct_precision(direct) == 'mixed'
-            host_items.append((f"host {host_direct.factor_label(direct)} factor ({'float32' if mixed else 'float64'}, "
-                               'heuristic, uncalibrated)',
+            mixed_factor = host_direct.host_direct_precision(direct) == 'mixed'
+            host_items.append((f"host {host_direct.factor_label(direct)} factor "
+                               f"({'float32' if mixed_factor else 'float64'}, heuristic, uncalibrated)",
                                host_direct.factor_host_bytes(cells, dimensions, complex_values=False, symmetric=True,
-                                                             mixed=mixed)))
+                                                             mixed=mixed_factor)))
             host_items.append((f'host {host_direct.factor_label(direct)} solver arrays (equilibrated operator, its '
                                'library copy, row scale; mixed: refinement vectors)',
                                host_direct.solver_host_bytes(cells, entries_per_row * cells, complex_values=False,
-                                                             mixed=mixed, symmetric=True)))
+                                                             mixed=mixed_factor, symmetric=True)))
         else:
             host_items.append(('host SuperLU factor L + U (float64)', host_real_lu_bytes(cells, dimensions)))
             host_items.append(('host CSC copy of the operator (float64)',
                                FLOAT64_CSR_ENTRY_BYTES * entries_per_row * cells + INT32_BYTES * cells))
+    # build peak, as bytes above the kept total (the items): the first assembly's largest stage, reached before the
+    # solver allocates anything (so compared with that total, which holds the CG workspace, mixed copies and hierarchy,
+    # never added to it); a pcg / mixed / direct setup allocates only kept arrays and ends at the total, with the
+    # caller's arrays still held; a multigrid setup runs above it
+    kept_total = sum(size for _, size in items)
+    build_extra = max(max(first_assembly.values()) * cells - kept_total, through_assemble * cells, setup)
     host_items = solver_items(role, host_items)   # multigrid aggregation, direct factor: all the linear solver's
     run_items, transient_items = [], []
+    if reassembly:
+        transient_items.append((REASSEMBLY_PHASE, 'DiffusionSystem re-assembly temporaries (run)', reassembly))
+        if multigrid:   # every re-assembly's factorize (fresh or lagged setup): the build's setup peak, in the run
+            transient_items.append(('refactorisation', solver_item(role, 'multigrid re-setup (run)'), setup))
+    if transient:   # DiffusionSystem.refresh_capacity re-eliminates the kept assembly; mixed: the new float32 operator
+        # copy, both CSR products and the float32 Jacobi diagonal beside the bound ones while pcg factorizes
+        refresh = _REFRESH_ARRAYS * value_bytes
+        if mixed:
+            refresh = max(refresh, value_bytes + (entries_per_row + 2) * FLOAT32_BYTES)
+        transient_items.append((CAPACITY_REFRESH_PHASE, 'C/dt refresh temporaries (a step of another length)',
+                                refresh * cells))
     if flux:   # freed when the caller's post-processing returns
-        n_flux = _FLUX_ARRAYS[3 if dimensions == 3 else 2] + (_CROSS_FLUX_ARRAYS if cross_term else 0)
+        n_flux = _FLUX_ARRAYS[ndim] + (_CROSS_FLUX_ARRAYS if cross else 0)
         transient_items.append(('flux post-processing', f'flux post-processing temporaries ({n_flux} window arrays)',
                                 n_flux * value_bytes * cells))
     if dissipation and dimensions != 3:

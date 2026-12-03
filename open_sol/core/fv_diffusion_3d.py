@@ -126,10 +126,15 @@ class FaceGeometry:
 class LaplacianPattern:
     """CSR index structure of the window operator (5 / 7 slots, + 4 corners of a 2D c_xy term, + 2 with a phi wrap;
     columns sorted per row); slot_positions picks the existing entries out of a dense (n_cells, n_slots) slot array,
-    so assembly needs no sort. xp: numpy or cupy."""
+    so assembly needs no sort. Two per-entry assembly maps (int32 each): the construction keeps slot_positions (the
+    gather of build_laplacian); entry_rows (the fixed-cell elimination) is made from it on demand, IN PLACE of it by
+    take_entry_rows (DiffusionSystem after the gather, when its re-assemblies run the fused kernels, which read only
+    indptr / indices: one map at a time, none after release_assembly_maps) or beside it by keep_assembly_maps
+    (re-assemblies through build_laplacian). A map that is not kept is rebuilt as a transient copy per access (a
+    build_laplacian re-assembly: one pass of the size of its dense slot array). xp: numpy or cupy."""
 
-    __slots__ = ("shape", "wrap", "cross", "layout", "indptr", "indices", "entry_rows", "slot_positions",
-                 "diagonal_positions")
+    __slots__ = ("shape", "wrap", "cross", "layout", "indptr", "indices", "diagonal_positions", "_xp",
+                 "_slot_positions", "_entry_rows")
 
     def __init__(self, shape, xp=None, wrap=False, cross=False):
         from .backend import cp
@@ -146,10 +151,28 @@ class LaplacianPattern:
         self.wrap = bool(wrap)
         self.cross = bool(cross)
         self.layout = layout
+        self._xp = xp
+        present = self._present()
+        self.indptr = xp.zeros(n_cells + 1, dtype=xp.int32)
+        self.indptr[1:] = xp.cumsum(present.sum(axis=1, dtype=xp.int32))
+        self.diagonal_positions = self.indptr[:-1] + present[:, :layout.diagonal].sum(axis=1, dtype=xp.int32)
+        slot_positions = xp.flatnonzero(present).astype(xp.int32)   # int32 (nnz,) into the (n_cells * n) slots
+        del present
+        # column = the entry's row + its slot's column offset, the row added in place (no kept entry_rows beside
+        # slot_positions: at most three per-entry arrays live here, one map through the gather that follows)
+        column_offsets = xp.asarray(layout.column_offsets(shape), dtype=xp.int32)
+        self.indices = column_offsets[slot_positions % n_slots]
+        self.indices += slot_positions // n_slots
+        self._slot_positions = slot_positions
+        self._entry_rows = None
+
+    def _present(self):
+        """(n_cells, n_slots) bool: which slots of each row exist on the window (outer faces, phi wrap)."""
+        xp, shape, layout = self._xp, self.shape, self.layout
         ndim = len(shape)
         axis_index = [xp.arange(count, dtype=xp.int32).reshape([-1 if other == axis else 1 for other in range(ndim)])
                       for axis, count in enumerate(shape)]
-        present = xp.ones(shape + (n_slots,), dtype=xp.bool_)
+        present = xp.ones(shape + (layout.n_slots,), dtype=xp.bool_)
         for slot, displacement in enumerate(layout.displacements):
             if slot == layout.wrap_to_first:
                 present[..., slot] = axis_index[1] == shape[1] - 1
@@ -162,15 +185,48 @@ class LaplacianPattern:
                     present[..., slot] &= axis_index[axis] > 0
                 elif step > 0:
                     present[..., slot] &= axis_index[axis] < shape[axis] - 1
-        present = present.reshape(n_cells, n_slots)
-        self.indptr = xp.zeros(n_cells + 1, dtype=xp.int32)
-        self.indptr[1:] = xp.cumsum(present.sum(axis=1, dtype=xp.int32))
-        self.diagonal_positions = self.indptr[:-1] + present[:, :layout.diagonal].sum(axis=1, dtype=xp.int32)
-        self.slot_positions = xp.flatnonzero(present).astype(xp.int32)   # int32 (nnz,) into the (n_cells * n) slots
-        del present
-        self.entry_rows = self.slot_positions // n_slots
-        column_offsets = xp.asarray(layout.column_offsets(shape), dtype=xp.int32)
-        self.indices = self.entry_rows + column_offsets[self.slot_positions % n_slots]
+        return present.reshape(int(np.prod(shape)), layout.n_slots)
+
+    @property
+    def slot_positions(self):
+        """int32 (nnz,) position of every stored entry in the (n_cells * n_slots) slot array (kept, or rebuilt)."""
+        if self._slot_positions is not None:
+            return self._slot_positions
+        return self._xp.flatnonzero(self._present()).astype(self._xp.int32)
+
+    @property
+    def entry_rows(self):
+        """int32 (nnz,) row of every stored entry (kept, or rebuilt: from kept slot_positions, else from indptr)."""
+        if self._entry_rows is not None:
+            return self._entry_rows
+        if self._slot_positions is not None:
+            return self._slot_positions // self.layout.n_slots
+        xp = self._xp
+        rows = xp.searchsorted(self.indptr[1:], xp.arange(self.indices.size, dtype=self.indptr.dtype), side='right')
+        return rows.astype(xp.int32)
+
+    def take_entry_rows(self) -> None:
+        """Turn the kept slot_positions into the kept entry_rows IN PLACE (row = slot position // n_slots): for a
+        pattern whose assembly has gathered its entries and whose maps go after its elimination (no second per-entry
+        array meanwhile); slot_positions is rebuilt per access from then on. A no-op without kept slot_positions or
+        with kept entry_rows."""
+        if self._slot_positions is None or self._entry_rows is not None:
+            return
+        rows, self._slot_positions = self._slot_positions, None
+        rows //= self.layout.n_slots
+        self._entry_rows = rows
+
+    def release_assembly_maps(self) -> None:
+        """Drop the kept slot_positions / entry_rows (4 bytes per stored entry each); later accesses rebuild them."""
+        self._slot_positions = self._entry_rows = None
+
+    def keep_assembly_maps(self) -> None:
+        """Rebuild and keep released assembly maps (a pattern whose re-assemblies now run build_laplacian: no transient
+        rebuild per assembly); a no-op while they are kept."""
+        if self._slot_positions is None:
+            self._slot_positions = self.slot_positions
+        if self._entry_rows is None:
+            self._entry_rows = self.entry_rows
 
     def matches(self, shape, wrap=False, cross=False):
         return (self.shape == tuple(int(count) for count in shape) and self.wrap == bool(wrap)
@@ -316,15 +372,11 @@ def build_laplacian(coefficients, geometry, bcs, pattern=None, dtype=np.float64,
         lower, upper = _cut(axis, _LOWER), _cut(axis, _UPPER)
         diagonal[lower] += conductance
         diagonal[upper] += conductance
-        slots[upper + (Ellipsis, layout.lower[axis])] = -conductance   # upper cell -> its lower neighbour
-        slots[lower + (Ellipsis, layout.upper[axis])] = -conductance   # lower cell -> its upper neighbour
     wrap_conductance = None
-    if wrap_sign:   # g (u_last - s u_first)^2: +g on both diagonals, -s g on the pair
+    if wrap_sign:   # g (u_last - s u_first)^2: +g on both diagonals, -s g on the pair (_off_diagonal_slots)
         wrap_conductance = wrap_face_conductance(coefficients[1], geometry, held)
         diagonal[:, -1] += wrap_conductance
         diagonal[:, 0] += wrap_conductance
-        slots[:, -1, ..., layout.wrap_to_first] = -float(wrap_sign) * wrap_conductance
-        slots[:, 0, ..., layout.wrap_to_last] = -float(wrap_sign) * wrap_conductance
 
     rhs_bc = xp.zeros(shape, dtype=dtype)
     face_terms = {}
@@ -342,11 +394,8 @@ def build_laplacian(coefficients, geometry, bcs, pattern=None, dtype=np.float64,
         diagonal[1:, 1:] += half     # NE
         diagonal[:-1, 1:] -= half    # NW
         diagonal[1:, :-1] -= half    # SE
-        corners = layout.corners
-        slots[:-1, :-1, corners[(1, 1)]] = -half   # (i, j) -> (i+1, j+1)
-        slots[1:, 1:, corners[(-1, -1)]] = -half
-        slots[:-1, 1:, corners[(1, -1)]] = half    # (i, j+1) -> (i+1, j)
-        slots[1:, :-1, corners[(-1, 1)]] = half
+        del half
+    _off_diagonal_slots(slots, layout, conductances, wrap_conductance, wrap_sign, cross)
 
     data = slots.reshape(-1)[pattern.slot_positions]
     del slots, diagonal
@@ -354,6 +403,88 @@ def build_laplacian(coefficients, geometry, bcs, pattern=None, dtype=np.float64,
     operator = sparse_module(backend_of(data)).csr_matrix((data, pattern.indices, pattern.indptr),
                                                           shape=(n_cells, n_cells))
     return operator, rhs_bc, pattern, conductances, face_terms, wrap_conductance
+
+
+def _off_diagonal_slots(slots, layout, conductances, wrap_conductance, wrap_sign, cross) -> None:
+    """Write build_laplacian's off-diagonal entries into its dense (shape + n_slots) slot array: -g of each interior
+    face, -s g of the phi-wrap pair, the c_xy quads' -c_q/2 (NE / SW) and +c_q/2 (NW / SE) corner pairs."""
+    for axis, conductance in enumerate(conductances):
+        lower, upper = _cut(axis, _LOWER), _cut(axis, _UPPER)
+        slots[upper + (Ellipsis, layout.lower[axis])] = -conductance   # upper cell -> its lower neighbour
+        slots[lower + (Ellipsis, layout.upper[axis])] = -conductance   # lower cell -> its upper neighbour
+    if wrap_conductance is not None:
+        slots[:, -1, ..., layout.wrap_to_first] = -float(wrap_sign) * wrap_conductance
+        slots[:, 0, ..., layout.wrap_to_last] = -float(wrap_sign) * wrap_conductance
+    if cross is not None:
+        half = 0.5 * cross.coefficient
+        corners = layout.corners
+        slots[:-1, :-1, corners[(1, 1)]] = -half   # (i, j) -> (i+1, j+1)
+        slots[1:, 1:, corners[(-1, -1)]] = -half
+        slots[:-1, 1:, corners[(1, -1)]] = half    # (i, j+1) -> (i+1, j)
+        slots[1:, :-1, corners[(-1, 1)]] = half
+
+
+def assembled_operator(pattern, diagonal, conductances, wrap_conductance=None, wrap_sign=0, cross=None):
+    """The CSR build_laplacian assembles (on its pattern), rebuilt from what an assembly keeps: the window-shaped
+    diagonal (DiffusionSystem: conduction + losses + capacity) and the off-diagonal terms of _off_diagonal_slots. A
+    transient for rare readers (DiffusionSystem.full_operator): a dense slot array and (released maps) a rebuilt
+    slot_positions pass."""
+    xp = array_module_of(diagonal)
+    shape = tuple(diagonal.shape)
+    layout = pattern.layout
+    slots = xp.zeros(shape + (layout.n_slots,), dtype=diagonal.dtype)
+    slots[..., layout.diagonal] = diagonal
+    _off_diagonal_slots(slots, layout, conductances, wrap_conductance, wrap_sign, cross)
+    data = slots.reshape(-1)[pattern.slot_positions]
+    del slots
+    n_cells = int(np.prod(shape))
+    return sparse_module(backend_of(data)).csr_matrix((data, pattern.indices, pattern.indptr),
+                                                      shape=(n_cells, n_cells))
+
+
+def off_diagonal_product(values, conductances, wrap_conductance=None, wrap_sign=0, cross=None):
+    """(A - diag(A)) values of build_laplacian's operator from its off-diagonal terms (window-shaped values and
+    result, values' dtype): the coupling of every cell to its neighbours' values without the assembled CSR."""
+    xp = array_module_of(values)
+    product = xp.zeros(values.shape, dtype=values.dtype)
+    for axis, conductance in enumerate(conductances):
+        lower, upper = _cut(axis, _LOWER), _cut(axis, _UPPER)
+        product[lower] -= conductance * values[upper]
+        product[upper] -= conductance * values[lower]
+    if wrap_conductance is not None:
+        wrap = float(wrap_sign) * wrap_conductance
+        product[:, -1] -= wrap * values[:, 0]
+        product[:, 0] -= wrap * values[:, -1]
+    if cross is not None:
+        half = 0.5 * cross.coefficient
+        product[:-1, :-1] -= half * values[1:, 1:]
+        product[1:, 1:] -= half * values[:-1, :-1]
+        product[:-1, 1:] += half * values[1:, :-1]
+        product[1:, :-1] += half * values[:-1, 1:]
+    return product
+
+
+def crossing_outflow(unknown, mask, conductances, wrap_conductance=None, wrap_sign=0, cross=None):
+    """0-d float64 sum of A_rc (u_c - u_r) over the off-diagonal entries of build_laplacian's operator from a masked
+    cell r to an unmasked cell c (window-shaped unknown and bool mask): per coupled pair (a, b) with entry e its
+    e (u_b - u_a)(m_a - m_b), the difference taken in float64 before the product (no u-sized rounding)."""
+    xp = array_module_of(unknown)
+    u = unknown.astype(np.float64)
+    m = mask.astype(np.float64)
+    total = xp.zeros((), dtype=np.float64)
+
+    def pairs(entry, a, b):
+        return xp.sum(entry.astype(np.float64) * ((u[b] - u[a]) * (m[a] - m[b])))
+
+    for axis, conductance in enumerate(conductances):
+        total = total - pairs(conductance, _cut(axis, _LOWER), _cut(axis, _UPPER))
+    if wrap_conductance is not None:
+        total = total - float(wrap_sign) * pairs(wrap_conductance, (slice(None), -1), (slice(None), 0))
+    if cross is not None:
+        half = 0.5 * cross.coefficient
+        total = total - pairs(half, (_LOWER, _LOWER), (_UPPER, _UPPER))   # SW -> NE: -c_q / 2
+        total = total + pairs(half, (_LOWER, _UPPER), (_UPPER, _LOWER))   # NW -> SE: +c_q / 2
+    return total
 
 
 def anchor_link_graph(coefficients, fixed, held, face_terms, wrap=False):
@@ -396,20 +527,27 @@ def anchor_link_graph(coefficients, fixed, held, face_terms, wrap=False):
     return link_image, conducting, anchors, wrap_links
 
 
+def axis_face_flow_3d(unknown, conductance, face_terms, axis):
+    """face_flows_3d of one axis without a phi wrap (conductance: that axis' interior conductances): the face flows
+    [c u] toward +axis, n + 1 along it; a caller post-processing axis by axis holds one face array at a time."""
+    xp = array_module_of(unknown)
+    face_shape = list(unknown.shape)
+    face_shape[axis] += 1
+    face_flow = xp.zeros(face_shape, dtype=unknown.dtype)
+    face_flow[_cut(axis, slice(1, -1))] = conductance * (unknown[_cut(axis, _LOWER)] - unknown[_cut(axis, _UPPER)])
+    for side, edge, sign in (('lo', 0, 1.0), ('hi', -1, -1.0)):
+        cells, boundary_conductance, rhs = face_terms[f'{_AXIS_NAMES[axis]}_{side}']
+        face_flow[_cut(axis, edge)] = sign * (rhs - boundary_conductance * unknown[cells])   # inward -> +axis
+    return face_flow
+
+
 def face_flows_3d(unknown, interior_conductances, face_terms, wrap_conductance=None, wrap_sign=0):
     """Per axis the face flows [c u] toward +x / +y (/ +z) (n + 1 along that axis; 2D or 3D windows) of the last
     assembly's operator: interior conductance * (u_lower - u_upper), outer faces from their face terms (a phi wrap:
     out of the last angle cells, into the first as its sign image)."""
-    xp = array_module_of(unknown)
     flows = []
     for axis, conductance in enumerate(interior_conductances):
-        face_shape = list(unknown.shape)
-        face_shape[axis] += 1
-        face_flow = xp.zeros(face_shape, dtype=unknown.dtype)
-        face_flow[_cut(axis, slice(1, -1))] = conductance * (unknown[_cut(axis, _LOWER)] - unknown[_cut(axis, _UPPER)])
-        for side, edge, sign in (('lo', 0, 1.0), ('hi', -1, -1.0)):
-            cells, boundary_conductance, rhs = face_terms[f'{_AXIS_NAMES[axis]}_{side}']
-            face_flow[_cut(axis, edge)] = sign * (rhs - boundary_conductance * unknown[cells])   # inward -> +axis
+        face_flow = axis_face_flow_3d(unknown, conductance, face_terms, axis)
         if axis == 1 and wrap_conductance is not None:
             wrap_flow = wrap_conductance * (unknown[:, -1] - wrap_sign * unknown[:, 0])
             face_flow[:, -1] = wrap_flow
@@ -422,35 +560,42 @@ def flux_at_centres(unknown, interior_conductances, face_terms, geometry, free, 
     """Per axis the flux [c u / m^2] (2D planar: [c u / m]) toward +x / +y (/ +z) (polar: +r / +phi) at the cell
     centres: face_flows_3d of the last assembly over the face areas (geometry without apertures), averaged; 0 where
     free is False (held cells)."""
-    xp = array_module_of(unknown)
-    fluxes = []
     flows = face_flows_3d(unknown, interior_conductances, face_terms, wrap_conductance, wrap_sign)
-    for axis, face_flow in enumerate(flows):
-        for factor in geometry.area_factors[axis]:   # zero-area faces (the r = 0 axis) carry no flow
-            face_flow /= xp.where(factor > 0, factor, 1.0)
-        fluxes.append(xp.where(free, 0.5 * (face_flow[_cut(axis, _LOWER)] + face_flow[_cut(axis, _UPPER)]), 0.0))
-    return tuple(fluxes)
+    return tuple(axis_centre_flux_3d(face_flow, axis, geometry, free) for axis, face_flow in enumerate(flows))
+
+
+def axis_centre_flux_3d(face_flow, axis, geometry, free):
+    """flux_at_centres of one axis from its face flows [c u] (n + 1 along axis; divided by the face areas IN PLACE):
+    the centre average [c u / m^2], 0 where free is False."""
+    xp = array_module_of(face_flow)
+    for factor in geometry.area_factors[axis]:   # zero-area faces (the r = 0 axis) carry no flow
+        face_flow /= xp.where(factor > 0, factor, 1.0)
+    return xp.where(free, 0.5 * (face_flow[_cut(axis, _LOWER)] + face_flow[_cut(axis, _UPPER)]), 0.0)
 
 
 def face_flow_energy_3d(flows, interior_conductances, face_terms, free):
     """Sum of flow^2 / conductance [c u^2] over the faces touching a free cell with conductance > 0 (flows as
     face_flows_3d, a drive's terms included): twice the discrete energy of those flows. Float64 host scalar."""
+    return sum(axis_face_flow_energy_3d(flow, axis, interior_conductances[axis], face_terms, free)
+               for axis, flow in enumerate(flows))
+
+
+def axis_face_flow_energy_3d(flow, axis, conductance, face_terms, free):
+    """face_flow_energy_3d of one axis' face flows (conductance: that axis' interior conductances). Float64 host
+    scalar."""
     xp = array_module_of(free)
-    total = 0.0
-    for axis, flow in enumerate(flows):
-        conductance = xp.zeros(flow.shape, dtype=interior_conductances[axis].dtype)
-        touches_free = xp.zeros(flow.shape, dtype=bool)
-        interior = _cut(axis, slice(1, -1))
-        conductance[interior] = interior_conductances[axis]
-        touches_free[interior] = free[_cut(axis, _LOWER)] | free[_cut(axis, _UPPER)]
-        for side, edge in (('lo', 0), ('hi', -1)):
-            cells, boundary_conductance, _ = face_terms[f'{_AXIS_NAMES[axis]}_{side}']
-            conductance[_cut(axis, edge)] = boundary_conductance
-            touches_free[_cut(axis, edge)] = free[cells]
-        counted = touches_free & (conductance > 0)
-        total += float(xp.sum(xp.where(counted, flow * flow / xp.where(counted, conductance, 1.0), 0.0),
-                              dtype=xp.float64))
-    return total
+    face_conductance = xp.zeros(flow.shape, dtype=conductance.dtype)
+    touches_free = xp.zeros(flow.shape, dtype=bool)
+    interior = _cut(axis, slice(1, -1))
+    face_conductance[interior] = conductance
+    touches_free[interior] = free[_cut(axis, _LOWER)] | free[_cut(axis, _UPPER)]
+    for side, edge in (('lo', 0), ('hi', -1)):
+        cells, boundary_conductance, _ = face_terms[f'{_AXIS_NAMES[axis]}_{side}']
+        face_conductance[_cut(axis, edge)] = boundary_conductance
+        touches_free[_cut(axis, edge)] = free[cells]
+    counted = touches_free & (face_conductance > 0)
+    return float(xp.sum(xp.where(counted, flow * flow / xp.where(counted, face_conductance, 1.0), 0.0),
+                        dtype=xp.float64))
 
 
 def face_drive_integrals_3d(drive, axis, geometry, free):

@@ -4,6 +4,7 @@ loss protocol."""
 import cmath
 import math
 import time
+from dataclasses import replace
 
 import numpy as np
 from ....core.backend import check_backend_array, host_copy, to_host, write_host_into
@@ -39,8 +40,9 @@ from ..harmonic import (HarmonicSystem, absorbed_power_ez, absorbed_power_hz, ce
 from ..index_reference import OFF_DIAGONAL_ARRAY
 from ..materials import (GYRATION_Z, DrudePole, LorentzPole, material_solution_state, register_em_arrays,
                          restore_material_solution, tfsf_outline_warnings)
-from ..operators import (KeptYeeOperators, active_coupling_faces, bloch_wrap_phases, helmholtz_operator,
-                         off_diagonal_face_couplings, pin_image_cells, stretched_cell_areas, yee_operators)
+from ..operators import (EDifference, KeptYeeOperators, active_coupling_faces, bloch_wrap_phases,
+                         helmholtz_operator, off_diagonal_face_couplings, pin_image_cells, stretched_cell_areas,
+                         yee_e_differences, yee_operators)
 from ..placement import (PERMITTIVITY_ARRAYS, box_window_faces, electric_dipole_faces,
                          flux_line_cells, line_mirror_factor, mirror_planes, near_to_far_box_cells, point_source_cell,
                          port_cells, probe_cell, require_polarization, sheet_line, tfsf_box_cells, tfsf_open_faces)
@@ -53,6 +55,24 @@ from .fdtd_2d_base import add_pec_cells, record_dispersive_region
 from .harmonic_shell import COMPONENT_UNITS, HarmonicEMShell
 from .host_fdfd import fell_back_to_superlu
 from .kept_factor import KeptFactor
+
+
+def _loss_imaginary_part(cell_eps, host_eps, name):
+    """float32 Im(cell eps) on the run backend (HarmonicSystem.loss_eps_imag, q_abs's only per-solve read of the cell
+    eps) from the assembly's complex128 cells; ValueError naming `name` when the host copy holds a non-zero |Im eps|
+    outside float32's normal range (it would flush to 0 or overflow: those cells' q_abs lost). One host pass per
+    assembly over the copy it already made, no device sync."""
+    magnitude = np.abs(host_eps.imag)
+    limits = np.finfo(np.float32)
+    lost = (magnitude != 0.0) & ((magnitude < limits.tiny) | (magnitude > limits.max))
+    if lost.any():
+        largest, smallest = float(magnitude[lost].max()), float(magnitude[lost].min())
+        raise ValueError(f'FDFD: Im({name}) of {int(lost.sum())} cell(s) lies outside the float32 range of the '
+                         f'absorbed-power density (|Im eps| {smallest:.3g} .. {largest:.3g}, float32 normal range '
+                         f'{float(limits.tiny):.3g} .. {float(limits.max):.3g}); set sigma_e / the pole damping to 0 '
+                         'for a lossless material or to a value inside that range')
+    del magnitude, lost
+    return cell_eps.imag.astype(DTYPE)
 
 
 def _window_faces(faces, axis, window, periodic, wrap_factor, xp):
@@ -320,15 +340,19 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         else the eigen role's own factor; host SuperLU after a line-block rejection) -> EigenSolve, kept as
         eigen_solve."""
         self.eigen_solve = None
+        # the eigen solve factors on its own: no cuDSS factor of the driven solves (current, transposed or kept for a
+        # plan) stays beside it, nor beside the assembly below; a later driven solve factorises again
+        self._release_device_factors()
         # SuperLU: the scipy_splu size rule below; line_block: the block-axis rule
         system = self._refresh_system(check_driven_size=self._line_block is not None)
-        self._release_kept_cudss()   # no driven factorisation follows here: free the device factors kept for a plan
         shape = self._field_re.shape
         pinned = self._pinned_cells(system.pec_cells)   # identity rows: PEC and the outermost wall / mirror cells
-        cell_mass = system.cell_eps if system.polarization == 'ez' else system.cell_mu
+        # host complex128 (cell_mu is a host array of the system)
+        cell_mass = np.asarray(to_host(system.cell_eps if system.polarization == 'ez' else system.cell_mu),
+                               dtype=np.complex128)
         if system.cell_area_fractions is not None:   # hz conformal PEC: the free-area mass of the cut cells
-            cell_mass = cell_mass * system.cell_area_fractions
-        mass = np.asarray(to_host(cell_mass), dtype=np.complex128).ravel().copy()
+            cell_mass = cell_mass * to_host(system.cell_area_fractions)
+        mass = cell_mass.ravel().copy()
         mass[np.asarray(to_host(pinned), dtype=bool).ravel()] = 0.0
         # cell areas of the PML-share filter = the outer product of these factors (polar: r_c dr x dphi)
         area_factors = (self.domain.cell_widths() if self.metric is None
@@ -336,28 +360,57 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         cell_areas = np.outer(*(np.asarray(factor, dtype=np.float64) for factor in area_factors))
         in_window = np.zeros(shape, dtype=bool)
         in_window[self.domain.physical_window()] = True
-        arguments = (_host_sparse(system.operator), mass, system.omega, cell_areas, in_window, n_resonances)
+        host_operator = _host_sparse(system.operator)
+        arguments = (host_operator, mass, system.omega, cell_areas, in_window, n_resonances)
         # E2: D A measured complex symmetric (none with a Bloch phase or eps_xy): ARPACK to 1e-6 + float64 Rayleigh
         # quotients on any factor when A is complex (PML / loss)
         options = {'field_of': lambda vector: vector.reshape(shape), 'eigen_solver': self.eigen_solver,
                    'symmetrizer': self._eigen_symmetrizer(system.omega),
-                   'rayleigh_symmetrizer': self._adjoint_symmetrizer()}
+                   'rayleigh_symmetrizer': self._adjoint_symmetrizer(host_operator)}
         if self.resonance_region is not None:
             options.update(in_region=self.resonance_region.cells.ravel(),
                            min_region_fraction=self.resonance_region.min_fraction)
         kept = self._system_line_factor() if self._line_block is not None else None
         factorization = (None if kept is None else
                          LineBlockFactorization(kept[0], kept[1], f'{self._line_block.label()} (shift-invert)'))
+        size_warnings = self._eigen_size_warnings() if factorization is None else ()
+        # gpu, the eigen role's own factor: the search runs on host copies, so the device system waits freed
+        parked = factorization is None and self._park_device_system()
+        del system, pinned, cell_mass
         try:
             self.eigen_solve = solve_resonances(*arguments, factorization=factorization, **options,
-                                                warnings=self._eigen_size_warnings() if factorization is None else ())
+                                                warnings=size_warnings)
         except RejectedLineBlockSolve as exc:
             self.n_line_block_fallbacks += 1
             self.runtime_warnings.append(f'{exc}; shift-invert by host SuperLU instead')
             self._drop_line_factor()
             self._line_factor = _REJECTED
             self.eigen_solve = solve_resonances(*arguments, **options, warnings=self._eigen_size_warnings())
+        if parked:   # the same system again (materials and omega unchanged): select_resonance reads it
+            del arguments, host_operator, options
+            self._refresh_system(check_driven_size=False)
         return self.eigen_solve
+
+    def _park_device_system(self) -> bool:
+        """Free the device HarmonicSystem (Helmholtz operator, system arrays, the Yee operators of the omega and the kept
+        Yee / Helmholtz patterns: ~0.35 kB per cell; the parked entry maps and plan terms go from the pinned host
+        memory with them) for an eigen search on its host copies, the freed
+        blocks returned to the device (the own cuDSS factor lies outside the pool); the system is marked dirty, so the
+        next _refresh_system reassembles it (one first assembly with its plan build: tens of ms per 1e6 cells beside
+        a search of seconds). True when parked: the gpu backend without a line_block solver (whose factor is kept)."""
+        if self.xp is np or self._line_block is not None:
+            return False
+        from ....core.gpu_memory import release_cached_blocks
+        self._refresh_pending_state()   # it reads this system's face fields
+        self.system = None
+        self._face_fields = None
+        self._adjoint_symmetry = None
+        self._yee_ops = None
+        self._kept_yee = None
+        self._system_solved = False
+        self._mark_system_dirty(ports=False, omega_only=True)   # materials unchanged: no new serial, ports kept
+        release_cached_blocks()
+        return True
 
     def _eigen_symmetrizer(self, omega):
         """_symmetrizer for an eigen solver whose own factorization is an LDL^T (cuDSS, MUMPS, PARDISO), else None."""
@@ -554,8 +607,13 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         _refresh_pending_state)."""
         solve_start = time.perf_counter()
         xp = self.xp
+        # the last gradient belongs to the previous solve (its key holds n_solves): freed before the factorisation
+        self._sensitivity = None
         system = self._refresh_system(check_driven_size=True)
         self._solve_port_modes()
+        # the factor first, then the rhs: the rhs (16 B per cell) and its sources' temporaries never share the device
+        # with the factorisation peak (the sources read the system and other channels' fields, never the factor)
+        self._prepare_driven_factor()
 
         rhs = xp.zeros(self._field_re.shape, dtype=xp.complex128)
         for source in self.sources:
@@ -686,10 +744,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             return
         self._pending_state_system = None
         if system.polarization == 'ez':
-            power_density = absorbed_power_ez(system.omega, system.cell_eps, self.solution)
+            power_density = absorbed_power_ez(system.omega, system.loss_eps_imag[0], self.solution)
         else:
             ex_faces, ey_faces = self.face_fields()
-            power_density = absorbed_power_hz(system.omega, system.cell_eps_xx, system.cell_eps_yy, ex_faces, ey_faces,
+            power_density = absorbed_power_hz(system.omega, *system.loss_eps_imag, ex_faces, ey_faces,
                                               system.periodic_x, system.periodic_y, system.face_fractions)
         xp = self.xp
         xp.copyto(self._q_abs, power_density)
@@ -810,9 +868,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self._line_factor = _REJECTED
         return None
 
-    def _adjoint_symmetrizer(self):
+    def _adjoint_symmetrizer(self, host_operator=None):
         """Host D of the current system when D A is complex symmetric (so A^T = D A D^-1), else None (Bloch phase,
-        eps_xy, or a measured asymmetry above cudss_factor.SYMMETRY_TOLERANCE); checked once per system."""
+        eps_xy, or a measured asymmetry above cudss_factor.SYMMETRY_TOLERANCE); checked once per system (host_operator:
+        a host copy of system.operator the caller holds, else one is downloaded)."""
         system = self.system
         if self._adjoint_symmetry is not None and self._adjoint_symmetry[0] is system:
             return self._adjoint_symmetry[1]
@@ -820,8 +879,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         if symmetrizer is not None:
             import scipy.sparse
             from ....solvers.cudss_factor import SYMMETRY_TOLERANCE, relative_asymmetry
-            operator = system.operator
-            host = operator.get() if hasattr(operator, 'get') else operator
+            host = host_operator if host_operator is not None else _host_sparse(system.operator)
             if relative_asymmetry(scipy.sparse.diags(symmetrizer) @ host) > SYMMETRY_TOLERANCE:
                 symmetrizer = None
         self._adjoint_symmetry = (system, symmetrizer)
@@ -864,6 +922,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                 solution = self._solve_line_block(flat_rhs)
                 self.last_linear_text = LINE_BLOCK_TEXT if solution is not None else _SPARSE_DIRECT_TEXT
             return solution if solution is not None else self._solve_reference(flat_rhs, transpose)
+        if transpose and self._transposed_factorization is not None:   # the transpose's LU of this system (the
+            return self._checked_transposed_solve(flat_rhs)            # driven LU may have been refactorised into it)
         if self._factorization is not None and not self._factorization_current:
             initial_guess = self.solution if self.solved_omega == self.omega and not transpose else None
             solution, iterations = self.linear_solver.solve_recycled(self._factorization, self.system.operator,
@@ -874,30 +934,61 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                 return solution
             self._factorization = None   # too far from the factored operator: refactorise
         if self._factorization is None:
-            options = {}
-            if self.linear_solver.back_end in CUDSS_BACK_ENDS:   # LDL^T of D A (LU when not symmetric), plan reused
-                options = {'previous': self._cudss_previous.take_previous(),   # K1: checked by the solve below
-                           'symmetric': True, 'symmetrizer': self._symmetrizer(self.system.omega), 'defer_check': True}
-            elif self.linear_solver.back_end in HOST_DIRECT_BACK_ENDS:   # host LDL^T of D A (LU when not symmetric):
-                self._release_kept_cudss()   # recyclable and transposes natively, like SuperLU
-                options = {'symmetric': True, 'symmetrizer': self._symmetrizer(self.system.omega)}
-            else:   # SuperLU (also after an 'auto' runtime fell back from cuDSS: its kept factors are freed)
-                self._release_kept_cudss()
-            self._factorization = self.linear_solver.factorize(self.system.operator,
-                                                               *self._grid_shape_and_periodicity(), **options)
-            self.last_factor_seconds = self.linear_solver.last_factor_seconds
-            self.host_factor_bytes = self._factorization.host_bytes
-            self._factored_omega = self.system.omega
-            self._factorization_current = True
+            self._factorize_operator()
+        if transpose and is_cudss_factor(self._factorization) and not self._factorization.symmetric:
+            return self._checked_transposed_solve(flat_rhs)
         try:
-            if transpose and is_cudss_factor(self._factorization) and not self._factorization.symmetric:
-                return self._transposed_solve(flat_rhs)
             return self._factorization.solve(flat_rhs, transpose=transpose)
         except CudssAccuracyError as error:   # a refreshed factor's deferred check missed at this, its first solve
-            if not fell_back_to_superlu(self.linear_solver, error, flat_rhs.size):   # B1b: 'auto' -> SuperLU for good
-                raise
-            self._drop_cudss_factors()
-            return self._solve_linear(flat_rhs, transpose)   # refactorised on SuperLU (fall_back changed back_end)
+            return self._fall_back_solve(error, flat_rhs, transpose)
+
+    def _prepare_driven_factor(self):
+        """Before a driven solve builds its rhs: factorise system.operator when no factor of it or of an earlier
+        operator at this omega (GMRES-recycled by _solve_linear) is kept; line_block: the system's block factor."""
+        if self._line_block is not None:
+            self._system_line_factor()   # None once rejected: the reference factor waits for its rhs
+        elif self._factorization is None:
+            self._factorize_operator()
+
+    def _factorize_operator(self):
+        """_factorization = the 'linear' solver's factor of system.operator (cuDSS: LDL^T of D A, an LU when not
+        symmetric, on the kept plan; MUMPS / PARDISO: host LDL^T of D A; SuperLU otherwise)."""
+        options = {}
+        if self.linear_solver.back_end in CUDSS_BACK_ENDS:   # LDL^T of D A (LU when not symmetric), plan reused
+            previous = self._cudss_previous.take_previous()
+            if previous is None:   # one LU on the device (_transposed_solve): the adjoint's, refactorised back
+                previous = self._transposed_previous.take_previous()
+            if previous is None:
+                previous, self._transposed_factorization = self._transposed_factorization, None
+            options = {'previous': previous, 'symmetric': True,   # K1: checked by the first solve (_solve_linear)
+                       'symmetrizer': self._symmetrizer(self.system.omega), 'defer_check': True}
+            del previous
+        elif self.linear_solver.back_end in HOST_DIRECT_BACK_ENDS:   # host LDL^T of D A (LU when not symmetric):
+            self._release_kept_cudss()   # recyclable and transposes natively, like SuperLU
+            options = {'symmetric': True, 'symmetrizer': self._symmetrizer(self.system.omega)}
+        else:   # SuperLU (also after an 'auto' runtime fell back from cuDSS: its kept factors are freed)
+            self._release_kept_cudss()
+        self._factorization = self.linear_solver.factorize(self.system.operator,
+                                                           *self._grid_shape_and_periodicity(), **options)
+        self.last_factor_seconds = self.linear_solver.last_factor_seconds
+        self.host_factor_bytes = self._factorization.host_bytes
+        self._factored_omega = self.system.omega
+        self._factorization_current = True
+
+    def _checked_transposed_solve(self, flat_rhs):
+        """_transposed_solve inside _solve_linear's deferred-check catch (K1)."""
+        try:
+            return self._transposed_solve(flat_rhs)
+        except CudssAccuracyError as error:
+            return self._fall_back_solve(error, flat_rhs, True)
+
+    def _fall_back_solve(self, error, flat_rhs, transpose):
+        """A refreshed factor's deferred check missed at its first solve: an 'auto' runtime falls back to SuperLU for
+        good (B1b), every cuDSS factor is dropped and the solve redone there; else the error is raised."""
+        if not fell_back_to_superlu(self.linear_solver, error, flat_rhs.size):
+            raise error
+        self._drop_cudss_factors()
+        return self._solve_linear(flat_rhs, transpose)   # refactorised on SuperLU (fall_back changed back_end)
 
     def _drop_cudss_factors(self):
         """Release every cuDSS factor of this physics (driven, transposed, kept for a plan) after an 'auto' fall_back."""
@@ -909,6 +1000,18 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self._factorization_current = False
         self._release_kept_cudss()
 
+    def _release_device_factors(self):
+        """Release every cuDSS factor of the driven solves (the current one and its transpose too; a host SuperLU /
+        MUMPS / PARDISO factor stays) before a factorisation of the physics' own, e.g. the eigen solve's."""
+        if is_cudss_factor(self._factorization):
+            self._factorization.release()
+            self._factorization = None
+            self._factorization_current = False
+        if is_cudss_factor(self._transposed_factorization):
+            self._transposed_factorization.release()
+            self._transposed_factorization = None
+        self._release_kept_cudss()
+
     def _release_kept_cudss(self):
         """Release the cuDSS factors kept only for their plan (_cudss_previous, _transposed_previous)."""
         self._cudss_previous.release()
@@ -916,12 +1019,22 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
 
     def _transposed_solve(self, flat_rhs):
         """x of system.operator^T x = flat_rhs by a cuDSS LU of the transpose (the adjoint solve when the driven factor
-        is a general LU: Bloch phase, hz eps_xy couplings), factorised on first use per system, plan reused."""
+        is a general LU: Bloch phase, gyration_z), factorised on first use per system, plan reused. One LU on the device
+        when A^T has A's pattern (the 5-point Bloch operator: structurally symmetric): the driven factor is refactorised
+        into the transpose's (the same plan and options), a later driven solve of this system refactorises it back
+        (one numeric refactorisation per switch; a forward -> adjoint -> new system sequence costs no more
+        factorisations than two kept LUs did); another pattern (eps_xy couplings) keeps a second LU, as before."""
         if self._transposed_factorization is None:
+            transposed = self.system.operator.T.tocsr()
             previous = self._transposed_previous.take_previous()
-            self._transposed_factorization = self.linear_solver.factorize(
-                self.system.operator.T.tocsr(), *self._grid_shape_and_periodicity(), previous=previous,
-                defer_check=True)   # K1: solved inside _solve_linear's catch
+            if previous is None and is_cudss_factor(self._factorization) and _same_device_pattern(transposed,
+                                                                                                  self.system.operator):
+                previous, self._factorization = self._factorization, None
+                self._factorization_current = False
+            self._transposed_factorization = self.linear_solver.factorize(   # the driven options: one plan for both
+                transposed, *self._grid_shape_and_periodicity(), previous=previous, symmetric=True,
+                symmetrizer=self._symmetrizer(self.system.omega), defer_check=True)   # K1: _checked_transposed_solve
+            del transposed, previous
         return self._transposed_factorization.solve(flat_rhs)
 
     def solve_summary(self):
@@ -984,14 +1097,17 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
     def _assemble(self, omega):
         """HarmonicSystem of the current materials (+ extra_permittivity) at omega: A1 operators with the complex PML
         stretch, complex128 Helmholtz operator (ez: PEC cells pinned; hz: PEC face weights 0; wall / mirror rows:
-        WALL_SIGNS; conformal_pec weights); conducting sheets enter the operator only, not cell / face eps."""
+        WALL_SIGNS; conformal_pec weights); conducting sheets enter the operator only, not cell / face eps. cell_mu and
+        the hz E-face eps go to the host (HarmonicSystem comment: read by lines / cells only; gpu: one transfer of
+        16 / 48 B per cell per assembly), what the solves read stays on the run backend."""
         domain = self.domain
         materials = domain.materials
         xp = self.xp
         bc = self.boundary_config
         periodic_x, periodic_y = bool(bc.periodic_x), bool(bc.periodic_y)
         cell_dx, cell_dy = grid_cell_widths(domain.grid)
-        if self._yee_ops is None or self._yee_ops[0] != omega:
+        # a system keeps its e differences matrix-free (below): a reassembly at its omega gathers the CSR again
+        if self._yee_ops is None or self._yee_ops[0] != omega or isinstance(self._yee_ops[1].dx_e, EDifference):
             self._yee_ops = None   # free the previous omega's operators first
             polar = self.metric is not None   # polar: PML cells graded on the outermost r width (no mesh_config)
             if polar:
@@ -1025,11 +1141,14 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             operator = self._helmholtz(ops, weight_hi_x_faces, weight_hi_y_faces, cell_term)
             del cell_term
             operator = self._pin_outer_cells(operator, pec_cells)
+            ops = self._drop_e_operators(ops, omega)
+            host_eps = to_host(cell_eps)
             return HarmonicSystem(
                 polarization='ez', omega=omega, ops=ops, operator=operator, weight_hi_x_faces=weight_hi_x_faces,
-                weight_hi_y_faces=weight_hi_y_faces, cell_eps=cell_eps, cell_eps_xx=None, cell_eps_yy=None,
-                cell_mu=cell_mu, eps_hi_x_faces=None, eps_hi_y_faces=None, pec_cells=pec_cells,
-                periodic_x=periodic_x, periodic_y=periodic_y)
+                weight_hi_y_faces=weight_hi_y_faces, cell_eps=host_eps, cell_eps_xx=None, cell_eps_yy=None,
+                cell_mu=to_host(cell_mu), eps_hi_x_faces=None, eps_hi_y_faces=None, pec_cells=pec_cells,
+                periodic_x=periodic_x, periodic_y=periodic_y,
+                loss_eps_imag=(_loss_imaginary_part(cell_eps, host_eps, 'eps_r'),))
 
         cell_eps_xx = cell_permittivity(materials, 'eps_xx', self.dispersive_regions, omega, xp=xp)
         cell_eps_yy = cell_permittivity(materials, 'eps_yy', self.dispersive_regions, omega, xp=xp)
@@ -1093,12 +1212,34 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             operator = (operator - ops.dx_e @ x_faces_from_y_faces @ ops.dy_h
                         - ops.dy_e @ y_faces_from_x_faces @ ops.dx_h).tocsr()
         operator = self._pin_outer_cells(operator, None)
+        ops = self._drop_e_operators(ops, omega)
+        host_eps_xx, host_eps_yy = to_host(cell_eps_xx), to_host(cell_eps_yy)
+        loss_eps_imag = (_loss_imaginary_part(cell_eps_xx, host_eps_xx, 'eps_xx'),
+                         _loss_imaginary_part(cell_eps_yy, host_eps_yy, 'eps_yy'))
         return HarmonicSystem(
             polarization='hz', omega=omega, ops=ops, operator=operator, weight_hi_x_faces=weight_hi_x_faces,
-            weight_hi_y_faces=weight_hi_y_faces, cell_eps=None, cell_eps_xx=cell_eps_xx, cell_eps_yy=cell_eps_yy,
-            cell_mu=cell_mu, eps_hi_x_faces=eps_hi_x_faces, eps_hi_y_faces=eps_hi_y_faces, pec_cells=pec_cells,
+            weight_hi_y_faces=weight_hi_y_faces, cell_eps=None, cell_eps_xx=host_eps_xx, cell_eps_yy=host_eps_yy,
+            cell_mu=to_host(cell_mu), eps_hi_x_faces=to_host(eps_hi_x_faces), eps_hi_y_faces=to_host(eps_hi_y_faces),
+            pec_cells=pec_cells,
             periodic_x=periodic_x, periodic_y=periodic_y, off_diagonal=off_diagonal, cell_eps_xy=cell_eps_xy,
-            cell_gyration=cell_gyration, face_fractions=face_fractions, cell_area_fractions=cell_area_fractions)
+            cell_gyration=cell_gyration, face_fractions=face_fractions, cell_area_fractions=cell_area_fractions,
+            loss_eps_imag=loss_eps_imag)
+
+    def _drop_e_operators(self, ops, omega):
+        """ops with dx_e / dy_e as matrix-free operators.EDifference (yee_e_differences at omega), also in the omega
+        cache: only the assembly reads the e CSR (Helmholtz plan, eps_xy couplings); the hz face-current rhs and the
+        adjoints apply the e differences per solve without them (88 B per cell less on the device)."""
+        domain = self.domain
+        cell_widths = grid_cell_widths(domain.grid)
+        if self.metric is not None:   # as the polar yee_operators of the assembly
+            e_differences = yee_e_differences(cell_widths, self.boundary_config, float(cell_widths[0][-1]), omega,
+                                              xp=self.xp, polar_radius_min=domain.coordinates.radius_min)
+        else:
+            e_differences = yee_e_differences(cell_widths, self.boundary_config, cpml_grading_cell_size(domain), omega,
+                                              xp=self.xp)
+        ops = replace(ops, dx_e=e_differences[0], dy_e=e_differences[1])
+        self._yee_ops = (omega, ops)
+        return ops
 
     def assembly_eps_xy(self):
         """hz float64 (nx, ny) eps_xy the assembly uses = the material eps_xy + the eps_xy_update change, 0 in PEC cells
@@ -1433,6 +1574,9 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         solve."""
         system = self.system
         xp = self.xp
+        # as _solve: a factor that must be made again (an adjoint solve refactorised the one LU into the transpose's)
+        # before the rhs exists, never beside it
+        self._prepare_driven_factor()
         rhs = xp.zeros(self._field_re.shape, dtype=xp.complex128)
         for item in self.sources:
             (moved if item is source else item).add_to_rhs(rhs, self, system)
@@ -1461,15 +1605,18 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         x, y = (np.array(np.asarray(centres, dtype=np.float64)[part])
                 for centres, part in zip(self.domain.cell_centers(), window))
         if self.polarization == 'ez':
-            cell_eps = system.cell_eps
-            if self.subpixel_smoothing is not None:   # the staircase, as optomechanics reads it
-                deltas = xp.zeros_like(cell_eps)
+            # the system's cell eps is a host array (HarmonicSystem comment): the window is copied there, and the
+            # staircase subtracts the float32 deltas (SubpixelSmoothing.delta, on the materials' backend) on the host,
+            # as optomechanics reads it: no complex128 full-grid temporary beside the kept factor
+            cell_eps = np.array(system.cell_eps[window])
+            if self.subpixel_smoothing is not None:
+                deltas = xp.zeros(self._field_re.shape, dtype=DTYPE)
                 self.subpixel_smoothing.add_deltas('cells', deltas, self.domain.materials)
-                cell_eps = cell_eps - deltas
+                cell_eps -= to_host(deltas[window])
                 del deltas
             fields = {'ez': host_copy(solution[window])}
             grids = {'ez': (x, y)}
-            eps = {'ez': host_copy(cell_eps[window])}
+            eps = {'ez': cell_eps}
         else:
             ex_faces, ey_faces = self.face_fields(None if solution is self.solution else solution)
             wrap_x, wrap_y = self.lower_wrap_factors
@@ -1482,7 +1629,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                 fields[name] = to_host(_window_faces(faces, axis, window, periodic, wrap, xp))
             del ex_faces, ey_faces
             grids = {'ex': (x, edges[1]), 'ey': (edges[0], y)}
-            eps = {'ex': host_copy(system.cell_eps_xx[window]), 'ey': host_copy(system.cell_eps_yy[window])}
+            # host arrays of the system (HarmonicSystem comment): window copies
+            eps = {'ex': np.array(system.cell_eps_xx[window]), 'ey': np.array(system.cell_eps_yy[window])}
         pec = None if self.pec_cells is None else np.array(to_host(self.pec_cells[window]), dtype=bool)
         return DriveFields(omega=float(system.omega), x=x, y=y, fields=fields, grids=grids, eps=eps, pec=pec,
                            polarization=self.polarization)
@@ -1685,6 +1833,17 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
 def _host_sparse(operator):
     """Host scipy copy of a cupyx sparse matrix; a scipy matrix (cpu backend) itself."""
     return operator if isinstance(operator.data, np.ndarray) else operator.get()
+
+
+def _same_device_pattern(first, second) -> bool:
+    """Whether two cupyx CSR matrices have one canonical pattern (cudss_factor.canonical_csr; compared on the device,
+    one host sync per comparison)."""
+    import cupy as cp
+    from ....solvers.cudss_factor import canonical_csr
+    first, second = canonical_csr(first), canonical_csr(second)
+    return (first.shape == second.shape and first.indices.size == second.indices.size
+            and bool(cp.array_equal(first.indptr, second.indptr))
+            and bool(cp.array_equal(first.indices, second.indices)))
 
 
 def _outer_wall_rows(boundary_config, polarization):

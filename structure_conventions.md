@@ -40,8 +40,8 @@ open_sol/
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid, line_block,
 │                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
-│                    # GMRES of the 3D Nedelec driven solves); direct_estimates: the direct
-│                    # solvers' size / memory / time rules
+│                    # GMRES of the 3D Nedelec driven solves; device_matrices: device copies of host matrices for
+│                    # products); direct_estimates: the direct solvers' size / memory / time rules
 ├── coupling/        # CouplingTerm / CouplingGroup, DynamicMaterialUpdate, MultiphysicsRunner, SlotSum, the coupling
 │                    # type definitions per partner family (definitions_*.py) and their self-tests
 ├── model/           # spec, schema (registry), expressions, geometry, validate, meshing, builder (-> Session),
@@ -382,7 +382,9 @@ first bring the background physics (those without the study's hook) to a station
   in the same words, and a phase of the same work is one shared constant. An estimator that declares its solve steps
   (`MemoryEstimate.methods`, `core.solve_method`: what the solve flow explains to the user, with what is in memory
   at the same time) keeps them current with the solver: a changed branch, lifetime or item changes its step (model
-  sub file "Solve methods").
+  sub file "Solve methods"). Memory shown per part of a model outside the solve flow (validate's memory issues) is
+  one breakdown: `MemoryEstimate.peak_items()` (the device items alive at `device_peak`) and `host_items`, grouped by
+  `meshing.memory_by_owner`; card and processor bytes are never added.
   A new physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:
   machine-independent op counts, never seconds; iteration counts derived a priori, never fitted to run counters: a
   count deviation is a lead on the solver; a kernel bound by arithmetic also counts its `Elementwise.flops`, since
@@ -394,12 +396,34 @@ first bring the background physics (those without the study's hook) to a station
   only one the GUI thread calls. cupy's pool runs under a budget: overruns raise OutOfMemoryError. Pool releases go
   through `gpu_memory`, never a bare `free_all_blocks`, and never in step loops: `release_all` between jobs / builds /
   sweep values, `release_cached_blocks` (or `pool_room_bytes(release_cached=True)`) mid-run before sizing to the free
-  device memory (core sub file "GPU memory").
+  device memory or after a once-per-grid build whose freed chunks are smaller than what follows (the FDFD term plan;
+  cupy never merges freed chunks) (core sub file "GPU memory").
 - Memory outside the cupy pool (a cuDSS factor, the cusolver_qr workspace) or outside numpy (a MUMPS / PARDISO
   `host_direct.HostDirectFactorization`) is invisible to the budget and the ledgers: code holding a factor (a
   ModalPencil, a harmonic system's factor) calls its `release()` before dropping or replacing it, or passes it as
   `previous=` to the next factorisation of the same pattern. Host direct threads, the PARDISO / OpenBLAS clash and
   its memory guard: host_direct.py header (rules across files: solvers sub file "host_direct").
+- Real stays real on the device: a cupyx CSR of real values times a complex cupy operand casts the matrix to complex128
+  on every product, so real matrices meet complex vectors through `solvers.device_matrices.device_matrix` (float64,
+  symmetric ones as lower triangle + diagonal; solvers sub file "Layout and imports"), never a complex upload of a
+  real matrix.
+- Device memory follows the peak: arrays the peak does not read (rendered-only fields, materials only the host
+  assembly reads, a solver binding a study never solves with, the previous system or factor) live on the host or are
+  dropped before the peak; a host-only result is computed on the host (`xp=np` on float32 host copies), never built on
+  the device and copied down. A parked or lowered array changes the physics' memory estimate and time recipe in the
+  same commit.
+- Reduced precision only where it is checked: a complex64 Krylov basis (`single_basis`) needs a float64 Rayleigh
+  polish of its Ritz values and refuses tolerances below SINGLE_BASIS_MIN_TOLERANCE (solvers sub file). The polish
+  repairs only pairs whose vectors the fp32 relation kept, which are those near |theta_max|: a spectral map that
+  spreads the wanted |theta| (the squared Cayley map: em3d, BOR, conical) keeps complex128 (em sub file,
+  eigenfrequency `single_basis_search`, measured). Accumulators,
+  near-cancelling sums and gradients fed to an optimiser stay float64 / complex128 (the one reduced accumulator,
+  em_fdtd_3d's opt-in spectrum_precision 'mixed', sums bounded complex64 blocks into complex128 totals: em3d sub
+  file). A solver offers double plus the reduced variant(s) that measurably pay, 'single' and / or 'mixed': a further
+  variant needs a measured gain in peak memory or run time on a large model first (solvers sub file "Tried and
+  dropped"). Lossless vs lossy is read from the
+  values, never the dtype: an operator complex only by a gauge (j k_z, j m) or a polished real pencil keeps a spurious
+  Im (finite Q of a lossless mode) unless solved in a real gauge (em sub file, eigenfrequency "Real spectra").
 - A traceback keeps a failed build's frames and locals alive: inside `except` record only text, call
   `release_session` after the block; an exception kept or re-raised later goes through
   `gpu_memory.drop_exception_frames` first.
@@ -478,9 +502,9 @@ first bring the background physics (those without the study's hook) to a station
   terms (ports), vector elasticity on tetrahedra, complex scalar harmonic systems, mixed u-p, squeeze film, reduced
   sweeps, line elements, prestress, self-tests.
 - `open_sol/core/`: backends, GPU memory, accepted host syncs, kernel twins (numba traps), half storage, graded meshes,
-  grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, resonance
-  finder, run-time estimate, step graphs, damped iteration, DiffusionSystem (`fv_diffusion`; heat, potential,
-  magnetic).
+  grid transfers, mirror planes, cut geometry, coordinate metric, 3D contracts, harmonic probe record, probe tables
+  (host parking), resonance finder, run-time estimate, step graphs, damped iteration, DiffusionSystem (`fv_diffusion`;
+  heat, potential, magnetic).
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), pcg, multigrid,
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
   arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
@@ -512,8 +536,8 @@ first bring the background physics (those without the study's hook) to a station
   tangents), thermoelastic damping, viscoelastic moduli and the N-term harmonic system, mixed u-p formulation, reused
   sweep builds, couplings and optics hooks, memory estimates, self-tests.
 - `open_sol/physics/membrane/`: layout, model (plate switch, system lifetime), self-tests.
-- `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, adjoint pairs), couplings, not
-  built / open (incl. pressure_acoustics).
+- `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
+  pairs), couplings, not built / open (incl. pressure_acoustics).
 - `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), convection, self-tests,
   triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
@@ -543,4 +567,5 @@ first bring the background physics (those without the study's hook) to a station
   (script layout, wrap before the registry, unresolved parts, timed syncs, markers, profile points, reuse, solution
   check), example_profilers (choice rule, built on case_profilers, engine parts, backend).
 - `tools_profilers/memory_profilers/`: vram_profile (private names it patches, pool used vs reserved, memGetInfo
-  caveats).
+  caveats), gpu_selftests (checkout import, gpu-only patch), compare_vram_reports (run matching, reused records, base
+  worktree).

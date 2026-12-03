@@ -16,11 +16,12 @@ from ..fem.squeeze_film import SLIP_MODELS, VEIJOLA_KNUDSEN_LIMIT
 from ..solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_DOUBLE_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS
 from ..solvers.pcg import CG_ITERATIONS_PER_AXIS_CELL, SOLVER_DTYPE_NAMES, auto_max_iterations
 from ..solvers.roles import SolverRole, resolved_precision
-from .expressions import TIME_NAMES, Expression, ExpressionError, evaluate_scalar, referenced_names
+from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, Expression, ExpressionError, evaluate_scalar,
+                          referenced_names)
 from .geometry import (bounding_box, domain_object_rasterizer, domain_size_z, expand_entities, perimeter_weights,
                        point_z, preview_pixel_centers)
 from .schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, Issue,
-                     Param, feature_path, known_physics, resolve_values, state_field_names)
+                     Param, feature_path, known_physics, resolve_values, solver_backend, state_field_names)
 
 
 def evaluates_to(value, parameters, predicate):
@@ -818,8 +819,9 @@ _SOLVE_BYTES_PER_DOF = 256   # load_vector (zeros, frequency load gather, bounda
 _HOST_REDUCED_BYTES = 128    # HarmonicPencil._data per stored entry beside its term gathers: K + j omega C - omega^2 M
 _INT32 = 4
 # R6: a direct cuDSS solve of HarmonicSystemBase keeps its solution in the pool for _publish: complex128 full-numbering
-# values + int64 free / fixed and system ids, bytes per full-numbering dof (a memory run item of the physics)
-KEPT_SOLUTION_BYTES_PER_DOF = 32
+# values + the int32 full ids of its free / fixed system dofs (harmonic._keep_device_values; at most one per full dof),
+# bytes per full-numbering dof (a memory run item of the physics)
+KEPT_SOLUTION_BYTES_PER_DOF = 16 + 4
 
 
 def numpy_calls(count) -> tuple:
@@ -1345,6 +1347,52 @@ def cross_term_materials(vctx, prefix):
     return [material.name for material, properties, _ in selected_material_data(vctx.spec)
             if evaluates_to(properties.get(f'{prefix}_xy'), vctx.parameters, lambda value: value != 0.0)]
 
+
+
+def parkable_material_arrays(spec, registry, physics_spec, parameters, own_properties, arrays,
+                             read_by_couplings_out=(), slot_couplings_in=None) -> tuple:
+    """The MaterialGrid arrays of `arrays` a time-stepping solver may move to the host once its coefficients are built
+    (MaterialGrid.park; PhysicsType.parked_material_arrays, the one rule every parking type shares): on the gpu backend
+    when nothing rewrites them during the run (no enabled coupling into the physics, except one of a type in
+    `slot_couplings_in`; every property of own_properties of every material a constant or an x / y / z expression of
+    the parameters, so no DynamicMaterialUpdate), minus the arrays another physics on the same mesh registers
+    (material_schema, optional_material_schema), when an enabled coupling reads the physics, `read_by_couplings_out`
+    (arrays its transforms read), and per enabled coupling into the physics, `slot_couplings_in[its type]` ({coupling
+    type name: arrays the physics reads on the device for the source slots that type writes}: types that write only
+    source slots, never material arrays, nor trigger a coefficient rebuild); () otherwise (also for model errors,
+    which validate reports)."""
+    try:
+        if solver_backend(spec) != 'gpu':
+            return ()
+        name = physics_spec.name
+        slot_couplings_in = slot_couplings_in or {}
+        kept_for_slots = set()
+        for coupling in spec.couplings:
+            if coupling.enabled and coupling.target == name:
+                if coupling.type not in slot_couplings_in:
+                    return ()
+                kept_for_slots.update(slot_couplings_in[coupling.type])
+        from ..materials import effective_material_data   # lazy: materials imports physics.em
+        static_names = set(parameters) | FIELD_COORDINATE_NAMES
+        for material in spec.materials:
+            properties, _ = effective_material_data(material.library, material.properties, material.dispersion)
+            for property_name, value in properties.items():
+                if property_name in own_properties and value is not None \
+                        and not referenced_names(value) <= static_names:
+                    return ()
+        mesh_name = spec.mesh_of(physics_spec).name
+        shared = kept_for_slots
+        for other in spec.physics:
+            if other.name == name or spec.mesh_of(other).name != mesh_name:
+                continue
+            other_type = registry.physics_type(other.type)
+            shared.update(other_type.material_schema)
+            shared.update(other_type.optional_material_schema)
+        if any(coupling.enabled and coupling.source == name for coupling in spec.couplings):
+            shared.update(read_by_couplings_out)
+        return tuple(array for array in arrays if array not in shared)
+    except (ValueError, KeyError, TypeError, ExpressionError):
+        return ()
 
 # ---- 'geometry' setting: planar or axisymmetric (r, z) (heat, potential, magnetic; names in core.constants) ----
 AXISYMMETRIC_SPACE_SETTINGS = {AXISYMMETRIC: {GEOMETRY_SETTING: AXISYMMETRIC}}   # PhysicsType.space_settings

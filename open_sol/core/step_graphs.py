@@ -49,6 +49,12 @@ class StepGraphCache:
                 return
         entry[0].launch(self.xp.cuda.get_current_stream())
 
+    def drop_kept(self, predicate) -> None:
+        """Drop the entries whose kept inputs satisfy predicate(kept), e.g. those holding an array about to be freed
+        (its graph would replay on the freed pointer)."""
+        for key in [key for key, entry in self._entries.items() if predicate(entry[1])]:
+            del self._entries[key]
+
     def _capture(self, block):
         """CUDA graph of block() (None, with a warning and eager launches from now on, when capture fails)."""
         stream = self.xp.cuda.Stream(non_blocking=True)

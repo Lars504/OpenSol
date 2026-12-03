@@ -161,7 +161,8 @@ def port_materials(physics, normal_axis, layer, omega):
 
     def layer_values(table, grid_array):
         """Host float64 table values of the layer (MaterialGrid array values on the PEC cells)."""
-        return to_host(xp.where(pec_cells, _plane(grid_array, normal_axis, layer), table[ids])).astype(np.float64)
+        plane = xp.asarray(_plane(grid_array, normal_axis, layer))   # parked (host) arrays: the plane moves
+        return to_host(xp.where(pec_cells, plane, table[ids])).astype(np.float64)
 
     loss = layer_values(engine.table_sigma, materials.sigma_e) / (omega * EPS0)
     tables = (engine.table_eps_x, engine.table_eps_y, engine.table_eps_z)
@@ -428,7 +429,8 @@ class ModeMonitor3D:
         self.edge = int(edge)
         self.mode_number = _check_mode_number(mode_number)
         self.plane = PlaneFlux3D(self.normal_axis, self.edge, bounds, frequencies, engine.dt, engine.widths,
-                                 engine.shape, engine.periodic, xp=engine.xp)
+                                 engine.shape, engine.periodic, xp=engine.xp,
+                                 spectrum_precision=physics.spectrum_precision)
         self.frequencies = self.plane.frequencies
         self.dt = float(engine.dt)
         widths = engine.widths[self.normal_axis]
@@ -448,6 +450,10 @@ class ModeMonitor3D:
     @property
     def solved(self) -> bool:
         return self.modes is not None
+
+    @property
+    def spectrum_stores(self) -> tuple:
+        return self.plane.spectrum_stores
 
     def update(self, fields, t):
         self.plane.update(fields, t)

@@ -20,10 +20,30 @@ import numpy as np
 from ...core.backend import array_module_of, to_host
 
 _LSTSQ_RCOND = 1e-12   # Anderson least squares: singular values below this x the largest are dropped
+# Anderson history (the (depth, N) ring buffers dX, dF): complex64 by default (AndersonMixer(single_history=True)).
+# Error argument: the history only chooses the next trial iterate x+ = x + beta f - (dX + beta dF) gamma; the store,
+# x, f = G(x) - x and the convergence test stay complex128, so rounding the differences (6e-8 relative) perturbs a step
+# by ~6e-8 of its history correction (an inexact Anderson step): no floor on the attainable residual, hence no
+# tolerance limit to refuse. The weighted Gram / rhs are summed in float64 from float32 chunks of ANDERSON_GRAM_CHUNK
+# reals (a float32 Gram, the normal equations squaring the conditioning, would turn every singular value of dF below
+# ~3e-4 of the largest into rounding noise), and the float32 history drops singular values of dF below 1e-5 of the
+# largest (Gram rcond 1e-10, not 1e-12): the 6e-8 rounding then moves each kept one by <= 6e-3 relative. Checked
+# against the complex128 history by (e) of nlfd_newton_tangent.
+ANDERSON_HISTORY_DTYPE = np.complex64
+ANDERSON_GRAM_CHUNK = 1 << 20
+_SINGLE_LSTSQ_RCOND = 1e-10
 ITERATION_METHODS = ('picard', 'newton')
-GMRES_RESTART = 20           # Krylov vectors per GMRES cycle (each a store-sized complex128 device vector)
+GMRES_RESTART = 20           # Krylov vectors per GMRES cycle (each a store-sized device vector)
 GMRES_MAX_ITERATIONS = 60    # Jacobian products per Newton step at most (each one solve per nonlinear channel)
 NEWTON_BUFFERS = 12          # store-sized vectors of the Newton loop besides the Krylov basis (memory estimate)
+# real_gmres(single_basis=True), the Newton steps: complex64 basis rows (half the GMRES_RESTART + 1 store vectors of
+# the largest Newton buffer), projections by float32 GEMVs on a complex64 copy of the float64 work vector, which keeps
+# its float64 subtraction and norm; apply gets complex128 rows. The Arnoldi relation then holds to ~1e-7 of |H| (fp32
+# rows and coefficients), so the computed residual is trusted only above this tolerance (ValueError below): the
+# Newton forcing term is raised to it. An inexact Newton step needs eta < 1 only and the float64 F decides
+# convergence (||F|| still drops >= 1e6-fold per step near the root). The adjoint GMRES (tolerance = the iteration
+# tolerance, 1e-8) keeps complex128.
+GMRES_SINGLE_MIN_TOLERANCE = 1e-6
 _FORCING_INITIAL, _FORCING_MAX, _FORCING_GAMMA = 0.1, 0.5, 0.9   # Eisenstat-Walker choice 2 (eta_0, eta_max, gamma)
 _ARMIJO = 1e-4               # sufficient decrease of the scaled ||F|| per unit step length
 _MAX_BACKTRACKS = 8          # step halvings before a step is taken anyway
@@ -107,13 +127,14 @@ class ScaledSource:
                      for faces in self._source.face_currents(physics, system))
 
 
-def _real_view(vector):
-    """float64 view (real, imaginary parts interleaved) of a contiguous complex128 vector: Re <u, v> = view dot;
-    TypeError for any other dtype (a complex64 view would silently pair the wrong numbers)."""
+def _real_view(vector, dtype=np.complex128):
+    """Real view (real, imaginary parts interleaved) of a contiguous complex128 vector (float64; dtype complex64: of a
+    complex64 one, float32, the single GMRES basis): Re <u, v> = view dot; TypeError for any other dtype (a view of the
+    wrong width would silently pair the wrong numbers)."""
     xp = array_module_of(vector)
-    if vector.dtype != xp.complex128:
-        raise TypeError(f'store-vector algebra needs complex128 vectors, got {vector.dtype}')
-    return vector.view(xp.float64)
+    if vector.dtype != np.dtype(dtype):
+        raise TypeError(f'store-vector algebra needs {np.dtype(dtype)} vectors, got {vector.dtype}')
+    return vector.view(xp.float32 if np.dtype(dtype) == np.complex64 else xp.float64)
 
 
 def block_norms(vectors, blocks):
@@ -165,14 +186,16 @@ def _set_continuation_sources(channel_physics, originals, step, steps, nonlinear
 
 class AndersonMixer:
     """Anderson acceleration (Walker-Ni form, depth m; 0 = relaxed Picard) of the store fixed point, least squares
-    weighted per channel by 1 / ||g_k|| of the first sweep, relaxation beta: x+ = x + beta f - (dX + beta dF) gamma."""
+    weighted per channel by 1 / ||g_k|| of the first sweep, relaxation beta: x+ = x + beta f - (dX + beta dF) gamma;
+    single_history: the differences dX, dF in ANDERSON_HISTORY_DTYPE (its comment), else complex128."""
 
-    def __init__(self, blocks, depth, relaxation):
+    def __init__(self, blocks, depth, relaxation, single_history=True):
         self.blocks = tuple(blocks)
         self.depth = int(depth)
         self.relaxation = float(relaxation)
+        self.history_dtype = np.dtype(ANDERSON_HISTORY_DTYPE if single_history else np.complex128)
         self._x = self._f = self._x_previous = self._f_previous = None
-        self._dx = self._df = None    # (depth, N) ring buffers of differences
+        self._dx = self._df = None    # (depth, N) ring buffers of differences (history_dtype)
         self._count = self._next = 0
         self._weights = None
 
@@ -201,9 +224,10 @@ class AndersonMixer:
         if self.depth > 0:
             if self._f_previous is not None:
                 if self._df is None:
-                    self._df = xp.empty((self.depth, x.size), dtype=x.dtype)
-                    self._dx = xp.empty((self.depth, x.size), dtype=x.dtype)
+                    self._df = xp.empty((self.depth, x.size), dtype=self.history_dtype)
+                    self._dx = xp.empty((self.depth, x.size), dtype=self.history_dtype)
                 column = self._next % self.depth
+                # complex128 differences, rounded on write into a complex64 history (same_kind)
                 xp.subtract(f, self._f_previous, out=self._df[column])
                 xp.subtract(x, self._x_previous, out=self._dx[column])
                 self._next += 1
@@ -214,32 +238,45 @@ class AndersonMixer:
         if self._count == 0:
             return None if self.relaxation == 1.0 else x + self.relaxation * f
         df, dx = self._df[:self._count], self._dx[:self._count]
-        gamma = xp.asarray(self._coefficients(df, f))
-        # gamma is real: the history combination is two real GEMVs on the float64 views (no (depth, N) temporary)
+        # gamma is real: the history combination is two real GEMVs on the history's real views (no (depth, N)
+        # temporary; gamma in the history's real type, so a float32 history is never copied to float64 by matmul,
+        # its (2 N) float32 product subtracted into the float64 mix elementwise)
+        real_dtype = _real_view(df, self.history_dtype).dtype
+        gamma = xp.asarray(self._coefficients(df, f), dtype=real_dtype)
         mixed = xp.multiply(f, self.relaxation)
         mixed += x
         mixed_real = _real_view(mixed)
-        mixed_real -= gamma @ _real_view(dx)
-        mixed_real -= (self.relaxation * gamma) @ _real_view(df)
+        mixed_real -= gamma @ _real_view(dx, self.history_dtype)
+        mixed_real -= (self.relaxation * gamma) @ _real_view(df, self.history_dtype)
         return mixed
 
     def _coefficients(self, df, f):
         """Real gamma of min || W (f - dF^T gamma) || (host normal equations of Re <u, v>, blockwise weighted Gram from
         real-view GEMMs, one transfer): the map conjugates fields (only real-linear), so complex gamma would mix
-        differences by phases it does not respect."""
+        differences by phases it does not respect. A complex64 history: float64 sums over float64 copies of
+        ANDERSON_GRAM_CHUNK-real column chunks, rcond _SINGLE_LSTSQ_RCOND (ANDERSON_HISTORY_DTYPE comment)."""
         xp = array_module_of(df)
         count = df.shape[0]
-        df_real, f_real = _real_view(df), _real_view(f)
+        single = self.history_dtype == np.complex64
+        df_real, f_real = _real_view(df, self.history_dtype), _real_view(f)
         gram = xp.zeros((count, count), dtype=xp.float64)
         rhs = xp.zeros(count, dtype=xp.float64)
         for block, weight in zip(self.blocks, self._weights):
-            part = slice(2 * block.start, 2 * block.stop)
-            columns = df_real if len(self.blocks) == 1 else xp.ascontiguousarray(df_real[:, part])
-            gram += (weight ** 2) * (columns @ columns.T)
-            rhs += (weight ** 2) * (columns @ f_real[part])
+            if not single:
+                part = slice(2 * block.start, 2 * block.stop)
+                columns = df_real if len(self.blocks) == 1 else xp.ascontiguousarray(df_real[:, part])
+                gram += (weight ** 2) * (columns @ columns.T)
+                rhs += (weight ** 2) * (columns @ f_real[part])
+                continue
+            for start in range(2 * block.start, 2 * block.stop, ANDERSON_GRAM_CHUNK):
+                part = slice(start, min(start + ANDERSON_GRAM_CHUNK, 2 * block.stop))
+                columns = df_real[:, part].astype(xp.float64)   # (count, chunk) float64 copy
+                gram += (weight ** 2) * (columns @ columns.T)
+                rhs += (weight ** 2) * (columns @ f_real[part])
+                del columns
         system = to_host(xp.concatenate((gram.ravel(), rhs)))
         return np.linalg.lstsq(system[:count * count].reshape(count, count), system[count * count:],
-                               rcond=_LSTSQ_RCOND)[0]
+                               rcond=_SINGLE_LSTSQ_RCOND if single else _LSTSQ_RCOND)[0]
 
 
 def solve_pump_depleted(channel_physics, channels, order, store, kerr_terms, settings, nonlinear_types,
@@ -304,35 +341,50 @@ def _real_dot(first, second):
 
 
 def real_gmres(apply, rhs, relative_tolerance, restart=GMRES_RESTART, max_iterations=GMRES_MAX_ITERATIONS,
-               rhs_norm=None):
+               rhs_norm=None, single_basis=False):
     """Restarted GMRES from 0 for a real-linear `apply` (complex128 vectors of the rhs' module, real inner product Re
-    <u, v> = dots of the float64 views, real Hessenberg; classical Gram-Schmidt twice, one host transfer per column;
-    rhs_norm = sqrt Re <rhs, rhs> when the caller has it, else one sync) -> (solution, products, relative residual)."""
+    <u, v> = dots of the real views, real Hessenberg; classical Gram-Schmidt twice, one host transfer per column;
+    rhs_norm = sqrt Re <rhs, rhs> when the caller has it, else one sync; single_basis: complex64 basis rows,
+    relative_tolerance >= GMRES_SINGLE_MIN_TOLERANCE, else ValueError) -> (solution, products, relative residual)."""
     xp = array_module_of(rhs)
+    if single_basis and not relative_tolerance >= GMRES_SINGLE_MIN_TOLERANCE:
+        raise ValueError(f'real_gmres: a complex64 basis needs a relative tolerance >= {GMRES_SINGLE_MIN_TOLERANCE:g}, '
+                         f'got {relative_tolerance!r}')
     if rhs_norm is None:
         rhs_norm = math.sqrt(max(_real_dot(rhs, rhs), 0.0))
     rhs_norm = float(rhs_norm)
     solution = xp.zeros_like(rhs)
     if rhs_norm == 0.0:
         return solution, 0, 0.0
-    basis = xp.empty((restart + 1, rhs.size), dtype=xp.complex128)
-    basis_real = _real_view(basis)   # (restart + 1, 2 N): Re <v_i, w> = basis_real[i] . w_real
+    basis_dtype = np.dtype(np.complex64 if single_basis else np.complex128)
+    basis = xp.empty((restart + 1, rhs.size), dtype=basis_dtype)
+    # (restart + 1, 2 N): Re <v_i, w> = basis_real[i] . w_real; float32 rows meet only float32 operands (a float64
+    # operand would make matmul copy the rows to float64)
+    basis_real = _real_view(basis, basis_dtype)
+    coefficient_dtype = basis_real.dtype
     residual_vector, products, relative = rhs, 0, 1.0
     while products < max_iterations:
         # the first cycle starts from the rhs (its norm known); a restart measures its Arnoldi residual vector
         beta = rhs_norm if residual_vector is rhs else math.sqrt(max(_real_dot(residual_vector, residual_vector), 0.0))
-        xp.multiply(residual_vector, 1.0 / beta, out=basis[0])
+        xp.multiply(residual_vector, 1.0 / beta, out=basis[0])   # complex64 rows: cast on write (same_kind)
         hessenberg = np.zeros((restart + 1, restart))
         columns, finished, least_squares = 0, False, np.zeros(0)
         for column in range(restart):
-            work = xp.ascontiguousarray(apply(basis[column]), dtype=xp.complex128)
+            row = basis[column] if not single_basis else basis[column].astype(np.complex128)
+            work = xp.ascontiguousarray(apply(row), dtype=xp.complex128)
+            del row
             products += 1
             work_real = _real_view(work)
             projections = None
             for _ in range(2):   # CGS2: re-orthogonalise once (row-major basis: GEMVs without transpose copies)
-                projection = basis_real[:column + 1] @ work_real   # Re <v_i, w>
+                # single: the projection reads a complex64 copy of w, the subtraction stays float64 (mixed elementwise)
+                operand = work_real if not single_basis else work.astype(np.complex64).view(coefficient_dtype)
+                projection = basis_real[:column + 1] @ operand   # Re <v_i, w>
+                del operand
                 work_real -= projection @ basis_real[:column + 1]
                 projections = projection if projections is None else projections + projection
+            if single_basis:
+                projections = projections.astype(np.float64)
             coefficients = to_host(xp.concatenate((projections, xp.reshape(work_real @ work_real, (1,)))))
             hessenberg[:column + 1, column] = coefficients[:-1]
             norm = math.sqrt(max(float(coefficients[-1]), 0.0))
@@ -348,14 +400,17 @@ def real_gmres(apply, rhs, relative_tolerance, restart=GMRES_RESTART, max_iterat
                 break
             xp.multiply(work, 1.0 / norm, out=basis[column + 1])
             del work, work_real
-        # real coefficients: real GEMVs on the float64 views (no complex cast of y)
+        # real coefficients: real GEMVs on the real views (no complex cast of y; single: float32 y, the float32 step
+        # added into the float64 solution elementwise)
         solution_real = _real_view(solution)
-        solution_real += xp.asarray(least_squares) @ basis_real[:columns]
+        solution_real += xp.asarray(least_squares, dtype=coefficient_dtype) @ basis_real[:columns]
         del solution_real
         if finished:
             break
         # restart: r = V_{m+1} (beta e1 - H y) (Arnoldi relation, no extra product)
-        residual_vector = (xp.asarray(remainder) @ basis_real[:columns + 1]).view(xp.complex128)
+        residual_real = xp.asarray(remainder, dtype=coefficient_dtype) @ basis_real[:columns + 1]
+        residual_vector = residual_real.astype(np.float64, copy=False).view(xp.complex128)
+        del residual_real
     return solution, products, relative
 
 
@@ -471,9 +526,11 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
                     return _scale_blocks(jacobian_product(_scale_blocks(scaled.copy(), blocks, inverse)), blocks,
                                          weights)
 
+                # complex64 Krylov basis (GMRES_SINGLE_MIN_TOLERANCE): the forcing term raised to its floor
                 scaled_step, step_products, _ = real_gmres(scaled_product,
-                                                           _scale_blocks(update.copy(), blocks, weights), eta,
-                                                           rhs_norm=norm)   # ||W update|| = the scaled ||F||
+                                                           _scale_blocks(update.copy(), blocks, weights),
+                                                           max(eta, GMRES_SINGLE_MIN_TOLERANCE), rhs_norm=norm,
+                                                           single_basis=True)   # ||W update|| = the scaled ||F||
                 products += step_products
                 direction = _scale_blocks(scaled_step, blocks, inverse)
                 del scaled_step

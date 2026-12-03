@@ -14,10 +14,10 @@ from ...core.memory_estimate import (BOOL_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTE
                                      FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, combine, host_real_lu_bytes)
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...core.kernels import numba_available
-from ...fem.elasticity3d import (TANGENT_DEVICE_GRADIENT_CACHE_BYTES, TANGENT_GRADIENT_CACHE_BYTES,
+from ...fem.elasticity3d import (TANGENT_DEVICE_GEOMETRY_VALUES, TANGENT_GRADIENT_CACHE_BYTES,
                                  device_tangent_chunk_elements, tangent_chunk_element_bytes)
 from ...fem.tangent_kernel3d import element_flops
-from ...fem.fixed_pattern import EXPAND_ENTRIES
+from ...fem.fixed_pattern import EXPAND_ENTRIES, device_pattern_bytes
 from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_totals
 from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM, SQUEEZE_FILM_GAS_PARAMS,
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
@@ -80,6 +80,8 @@ SOLID_3D_TYPE_NAME = 'solid_mechanics_3d'               # = selftests_3d.SOLID_3
 THERMAL_STRAIN_COUPLING = 'heat_solid_thermal_strain'   # = selftests_3d.THERMAL_STRAIN_COUPLING
 _AXES = ('x', 'y', 'z')
 _DISPLACEMENTS = ('u_x', 'u_y', 'u_z')   # load / held value names (follow_load / follow_held_values)
+# features whose held values may be non-zero (a tensor ElasticSystem3D keeps held_values only for those: _zero_hold)
+_PRESCRIBING_FEATURES = ('displacement', 'prescribed_displacement_domain')
 _TRACTIONS = ('t_x', 't_y', 't_z')
 _BODY_FORCES = ('f_x', 'f_y', 'f_z')
 _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # tetrahedra: solver_fem3d.SolidMechanicsFEMPhysics3D (create dispatches)
@@ -111,9 +113,11 @@ _TET_ELECTRIC_NODAL_OUTPUTS = 7
 _NEWTON_ITERATIONS_PER_STEP = 5
 _TANGENT_BYTES_PER_COO = {1: 400.0, 2: 6000.0}
 # the element kernel (fem.tangent_kernel3d; device, or numba on the host): its flops priced as dense flops, the block
-# sum per COO entry (host bincount / device scatter_add: value + slot read, the data entry updated) and the launches
-# (gather, kernel, force and block sums) per chunk; uncalibrated
-_TANGENT_SCATTER_BYTES_PER_COO = 24.0
+# sum per COO entry (the block value read, the data entry read and written by the atomic add, and the device's uint16
+# column rank of a scalar dof pair shared by its 3 x 3 block entries: DevicePatternCsr recomputes the slot; the host
+# bincount reads a 4 B slot instead, within this round figure) and the launches (gather, kernel, force and block sums)
+# per chunk; uncalibrated
+_TANGENT_SCATTER_BYTES_PER_COO = 8.0 + 16.0 + 2.0 / 9.0
 _ELEMENT_KERNEL_LAUNCHES = 6
 _TANGENT_RULE_POINTS = {1: 1, 2: 14}   # tetrahedron_rule(4 (order - 1)): TangentAssembler3D's rule and gradient cache
 # tensor bricks (kernels3d elastic_product / elastic_mass_product, a priori counts of the gpu Walsh-basis gather): each
@@ -1053,6 +1057,21 @@ def _lossy_pencil(settings_values, context) -> bool:
     return not settings_values.get('piezoelectric') and bool(context.material_sets(LOSS_ARRAYS[0]))
 
 
+def _lossy_response(settings_values, context) -> bool:
+    """A loss in the frequency response (frequency_response.HarmonicSystem keeps K + j L complex): a
+    mechanical_loss_factor, piezoelectric also a dielectric_loss_tangent (a material set to 0 counts: an upper figure)."""
+    return bool(context.material_sets(LOSS_ARRAYS[0])
+                or (settings_values.get('piezoelectric') and context.material_sets(LOSS_ARRAYS[1])))
+
+
+def _complex_response_factor(settings_values, context, viscoelastic) -> bool:
+    """The factorised frequency-response pencil is complex (HarmonicSystem keeps a real one real: a real factor, the
+    complex rhs as two real solves): a loss (_lossy_response), a resistive_load electrode (j b / omega) or a
+    viscoelastic frequency term (ViscoelasticCounts.terms: complex coefficients added per frequency)."""
+    return (_lossy_response(settings_values, context)
+            or _resistive_load(settings_values, getattr(context, 'physics_spec', None)) or viscoelastic.terms > 0)
+
+
 def _resistive_load(settings_values, physics_spec) -> bool:
     """Piezoelectric with an enabled electrode feature on connection resistive_load: ModalPencil's 'loaded' pencil
     K + (j / omega_t) B - sigma M (three real terms, a complex factor)."""
@@ -1179,7 +1198,9 @@ def _time_estimate(settings_values, mesh, context):
     gathered nodal vectors) and the 3 x 3 node-block preconditioner; stationary: the static solves (coupled: per step
     of a time_dependent study); eigenfrequency: one PCG solve per Lanczos application of the 'eigen' role (its own
     timer then holds the solves, so its items join the rest of the study). A tetrahedron mesh: _tetrahedra_time_estimate.
-    A background solid of StudySpec.solved_physics is priced as in a stationary study."""
+    A background solid of StudySpec.solved_physics is priced as in a stationary study. Not booked: the K u_fix brick
+    product per right-hand side of a prescribed displacement other than 0 (system3d.build_rhs; one product beside the
+    solve's hundreds)."""
     context = background_context(context, context.physics_spec)
     if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_time_estimate(settings_values, mesh, context)
@@ -1194,9 +1215,14 @@ def _time_estimate(settings_values, mesh, context):
                               flops=_BRICK_ELEMENT_FLOPS * level_elements + _BRICK_NODE_FLOPS * level_nodes,
                               flop_bytes=item_bytes)
 
+    def block_jacobi(item_bytes):   # z = B^-1 r: float32 blocks (kernels3d.PRECONDITIONER_DTYPE), r / z in item_bytes
+        return te.Elementwise(nodes * (6 * FLOAT32_BYTES + 3 * item_bytes), 3 * nodes * item_bytes,
+                              flop_bytes=item_bytes)
+
     def fused_iteration(item_bytes):   # FusedBrickIteration.step: two launches (the cpu numba twins: four passes)
         product = brick_product(item_bytes)
-        update = te.Elementwise(6 * dofs * item_bytes, 3 * dofs * item_bytes, numba=True,
+        # direction, product, solution, residual (dof vectors) and the float32 node blocks (6 per node = 2 per dof)
+        update = te.Elementwise(dofs * (4 * item_bytes + 2 * FLOAT32_BYTES), 3 * dofs * item_bytes, numba=True,
                                 flops=_FUSED_UPDATE_FLOPS_PER_DOF * dofs, flop_bytes=item_bytes)
         direction = replace(product, bytes_read=product.bytes_read + (dofs * item_bytes + BOOL_BYTES * dofs),
                             bytes_written=2 * dofs * item_bytes, launches=1,
@@ -1206,14 +1232,16 @@ def _time_estimate(settings_values, mesh, context):
     inner_bytes = FLOAT32_BYTES if linear_solver_mixed(context) else value_bytes
     common = dict(unknowns=float(dofs), value_bytes=value_bytes, dimensions=3, longest_axis=context.longest_axis(),
                   product_ops=(brick_product(inner_bytes),),
-                  preconditioner_ops=(te.elementwise(nodes, 9, 3, inner_bytes),),
+                  preconditioner_ops=(block_jacobi(inner_bytes),),
                   refinement_ops=(brick_product(value_bytes),), iteration_ops=fused_iteration(inner_bytes))
     if linear_solver_multigrid(context):   # multigrid3d V-cycle (float32 at every precision), no fused iteration
         cycle, setup = _multigrid_ops(_window_shape(mesh), FLOAT32_BYTES, brick_product)
         if inner_bytes != FLOAT32_BYTES:   # double CG: residual cast in, correction cast back per cycle
             cycle += (te.Elementwise(dofs * (inner_bytes + FLOAT32_BYTES), dofs * (inner_bytes + FLOAT32_BYTES),
                                      launches=2),)
-            setup += (te.elementwise(elements, 2, 2, FLOAT32_BYTES), te.elementwise(nodes, 6, 6, FLOAT32_BYTES))
+            # float32 lambda / mu copies; the float64 inverted blocks into their float32 array
+            setup += (te.elementwise(elements, 2, 2, FLOAT32_BYTES),
+                      te.Elementwise(6 * nodes * inner_bytes, 6 * nodes * FLOAT32_BYTES))
         common.update(preconditioner_ops=cycle, iteration_ops=(), setup_ops=setup,   # built in assemble, timed there
                       setup_counters=('multigrid_builds', 'multigrid_build_seconds'))
     block = _block_eigen_values(context) if context.study.type == EIGENFREQUENCY_STUDY else None
@@ -1227,7 +1255,7 @@ def _time_estimate(settings_values, mesh, context):
             cycle, setup = _multigrid_ops(_window_shape(mesh), FLOAT32_BYTES, brick_product)
             preconditioner = dict(preconditioner_ops=cycle, setup_ops=setup)
         else:
-            preconditioner = dict(preconditioner_ops=(te.elementwise(nodes, 9, 3, item_bytes),))
+            preconditioner = dict(preconditioner_ops=(block_jacobi(item_bytes),))
         return context.solver_work('eigen', unknowns=float(dofs), dimensions=3, solves=1.0, factorizations=0.0,
                                    eigenpairs=eigenpairs, longest_axis=context.longest_axis(),
                                    product_ops=(brick_product(item_bytes), mass), **preconditioner)
@@ -1325,17 +1353,23 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         # group terms and mixed blocks priced from the code (definition_viscoelastic; the host assembly price per COO
         # entry of the triangle recipe, uncalibrated here)
         linear = (context.solvers or {}).get('linear')
+        viscoelastic = _viscoelastic_counts(settings_values, mesh, context.spec, context.parameters)
         extra = viscoelastic_time_items(
-            _viscoelastic_counts(settings_values, mesh, context.spec, context.parameters),
+            viscoelastic,
             local=10 if order == 2 else 4, factorizations=sweep['factorizations'],
             kind=sweep['factorizations_kind'], field_points=sweep['field_points'],
             back_end=None if linear is None else linear.values.get('back_end'),
             assembly_bytes_per_coo=FEM_ASSEMBLY_BYTES_PER_COO, assembly_calls=FEM_ASSEMBLY_CALLS,
             pattern_sum_stream=pattern_sum_stream, output_ops=(),
             loss=bool(context.material_sets(LOSS_ARRAYS[0])))
-        work = context.solver_work('linear', unknowns=unknowns, solves=sweep['solves'], solves_kind=sweep['solves_kind'],
+        # HarmonicSystem keeps a lossless pencil without a resistive load or a frequency term real: a real factor, the
+        # complex rhs as two real solves
+        complex_response = _complex_response_factor(settings_values, context, viscoelastic)
+        work = context.solver_work('linear', unknowns=unknowns, solves=sweep['solves'],
+                                   solves_kind=sweep['solves_kind'], rhs=1.0 if complex_response else 2.0,
                                    factorizations=sweep['factorizations'],
-                                   factorizations_kind=sweep['factorizations_kind'], **complex_scales)
+                                   factorizations_kind=sweep['factorizations_kind'],
+                                   **(complex_scales if complex_response else scales))
         missing = ('modal basis shift-invert (private eigen solver)',) if sweep['eigenpairs'] else ()
         parts = (*extra, *reduced_sweep_time_items(sweep, unknowns))
         if not parts and not missing:
@@ -1406,7 +1440,10 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
         # device TangentAssembler3D on the element kernel: per chunk (sized by the chunk byte cap) one CUDA
         # block per element, the block scatter_add, the displacement up and the force down
         chunks = -(-int(mesh.n_elements) // device_tangent_chunk_elements(local, points, element_kernel=True))
-        ops = (te.DenseFlops(kernel_flops),
+        # + the per-chunk expansion of the kept J^-1 / |det J| into the rule gradients and weights (two launches)
+        expansion = te.Elementwise(FLOAT64_BYTES * TANGENT_DEVICE_GEOMETRY_VALUES * elements,
+                                   FLOAT64_BYTES * points * (3 * local + 1) * elements, launches=2 * chunks)
+        ops = (te.DenseFlops(kernel_flops), expansion,
                te.Elementwise(scatter_bytes, FLOAT64_BYTES * coo_entries, launches=_ELEMENT_KERNEL_LAUNCHES * chunks),
                te.Transfer(2.0 * FLOAT64_BYTES * 3 * unknowns), te.PythonCalls(_ELEMENT_KERNEL_LAUNCHES * chunks))
         label = DEVICE_TANGENT_ITEM
@@ -1423,27 +1460,50 @@ def _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind,
         **scales)))
 
 
+def held_tangent_rows(boundary_dofs, components, entries_per_row, device) -> tuple:
+    """(host bytes, device bytes) of modified Newton's tangent_update.HeldRows (also used by definition) over every
+    outer-face dof (an upper figure for face holds; a fixed_domain hold of an inner volume holds more): float64 values
+    and int32 columns per held entry, its int32 take on the host or (device tangents) on the device, int64 row ids and
+    entry counts per held row."""
+    rows = components * int(boundary_dofs)
+    held_entries = int(round(rows * entries_per_row))
+    host = (FLOAT64_BYTES + INT32_BYTES + (0 if device else INT32_BYTES)) * held_entries + 2 * _INT64_BYTES * rows
+    return host, INT32_BYTES * held_entries if device else 0
+
+
+def _outer_face_dofs(mesh, order) -> int:
+    """Scalar dofs on the outer boundary of a tetrahedron mesh: boundary faces b = 2 n_faces - 4 n_elements (each
+    element has 4 faces, an inner face is shared by 2); a closed triangulated surface has ~b / 2 nodes and 3 b / 2
+    edges (P2: + one dof per edge)."""
+    boundary = max(2 * int(getattr(mesh, 'n_faces', 0)) - 4 * int(mesh.n_elements), 0)
+    return boundary // 2 + (3 * boundary // 2 if order == 2 else 0)
+
+
 def _device_tangent_items(order, elements, scalar_dofs, entries, reduced_entries, factored):
     """(run items, transient items) of the device Newton tangents (uncalibrated): the kept TangentAssembler3D
-    caches, values, vectors and cuDSS index maps; one chunk's temporaries per tangent assembly."""
+    caches, the factor's values, vectors and cuDSS index maps; one chunk's temporaries and the full tangent values per
+    tangent assembly (newton_proposer drops them before the factorisation)."""
     local = 10 if order == 2 else 4
     points = _TANGENT_RULE_POINTS[order]
-    columns = 3 * local
-    gradient_bytes = FLOAT64_BYTES * elements * points * (columns + 1)
-    caches = ((gradient_bytes if gradient_bytes <= TANGENT_DEVICE_GRADIENT_CACHE_BYTES else 0)
-              + INT32_BYTES * elements * (columns ** 2 + 4 * local)
-              + FLOAT64_BYTES * elements * (36 + 6 * points)
-              + INT32_BYTES * (entries + 3 * scalar_dofs) + 2 * INT32_BYTES * reduced_entries + INT32_BYTES * factored)
-    values = FLOAT64_BYTES * (entries + 3 * reduced_entries) + 4 * FLOAT64_BYTES * 3 * scalar_dofs
+    # kept per element: J^-1 and |det J| (TANGENT_DEVICE_GEOMETRY_VALUES; the rule gradients / weights are expanded
+    # per chunk, inside tangent_chunk_element_bytes), int32 element / scatter dofs, C (36) and the S0 element rows (6);
+    # the DevicePatternCsr's dof ranks, scalar pattern and free take (the full / reduced indices stay on the host)
+    caches = (FLOAT64_BYTES * elements * TANGENT_DEVICE_GEOMETRY_VALUES
+              + INT32_BYTES * elements * 4 * local
+              + FLOAT64_BYTES * elements * (36 + 6)
+              + device_pattern_bytes(local, elements, 3 * scalar_dofs, entries, block=3,
+                                     reduced_entries=reduced_entries))
+    values = FLOAT64_BYTES * 3 * reduced_entries + 4 * FLOAT64_BYTES * 3 * scalar_dofs
     # one chunk of TangentAssembler3D's device size (the byte cap; a tighter pool gives smaller chunks) on the element
     # kernel: forces, blocks and gathered displacements
     chunk = (min(elements, device_tangent_chunk_elements(local, points, element_kernel=True))
              * tangent_chunk_element_bytes(local, points, element_kernel=True))
     maps = INT32_BYTES * (2 * reduced_entries + (reduced_entries + factored) // 2) + (_INT64_BYTES + 1) * factored
-    return ([('device Newton tangent assembler caches (gradients, scatter slots, dofs, C, S0, pattern)', caches),
-             ('device Newton tangent values (full, reduced, equilibrated) and vectors', values),
+    return ([('device Newton tangent assembler caches (geometry, dofs, dof ranks, C, S0, scalar pattern)', caches),
+             ('device Newton tangent factor values (reduced, equilibrated) and vectors', values),
              ('cuDSS device index maps of the tangent pattern (rows, columns, diagonal, lower take)', maps)],
-            [('Newton tangent assembly', 'device Newton tangent chunk temporaries', chunk)])
+            [('Newton tangent assembly', 'device Newton tangent chunk temporaries', chunk),
+             ('Newton tangent assembly', 'device Newton full tangent values (float64)', FLOAT64_BYTES * entries)])
 
 
 def _tetrahedra_memory_estimate(settings_values, mesh, context):
@@ -1509,11 +1569,16 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             parts['factor'] += [(label, 0) for label in factor_labels]
             parts['solve'] += [(label, 0) for label in solve_labels]
     if frequency_response and linear_back_end in CUDSS_BACK_ENDS:   # the kept HarmonicSystem: K + j L, M (+ load)
+        # a lossless pencil keeps K real: real terms, and without a resistive load or a viscoelastic frequency term
+        # (complex values added per frequency) a real factor
+        lossy = _lossy_response(settings_values, context)
         buffers, pencil, kept_solution = harmonic_pencil_items(factored, factored_entries, linear_back_end,
-                                                               (_COMPLEX_BYTES, FLOAT64_BYTES, FLOAT64_BYTES))
+                                                               (_COMPLEX_BYTES if lossy else FLOAT64_BYTES,
+                                                                FLOAT64_BYTES) + ((FLOAT64_BYTES,) if loaded else ()))
         run_items += [buffers, pencil, kept_solution]
-        factors.append(('frequency response cuDSS factor', factored, factored_entries, _COMPLEX_BYTES, fill,
-                        linear_back_end == 'cudss_mixed'))
+        factors.append(('frequency response cuDSS factor', factored, factored_entries,
+                        _COMPLEX_BYTES if _complex_response_factor(settings_values, context, viscoelastic)
+                        else FLOAT64_BYTES, fill, linear_back_end == 'cudss_mixed'))
         parts['factor'] += [pencil, factors[-1][:1] + (0,)]
         parts['solve'] += [buffers, kept_solution]
     coupled_csr = (FLOAT64_CSR_ENTRY_BYTES * factored_entries + INT32_BYTES * factored)
@@ -1595,8 +1660,15 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                          gradient_bytes + INT32_BYTES * coo_entries + _INT64_BYTES * 3 * local * elements
                          + 2 * INT32_BYTES * entries),
                         ('Newton tangent free restriction build (a run item)', (2 * _INT64_BYTES + 3) * entries)]
-        if settings_values.get('tangent_update') == 'when_slow':   # modified Newton keeps the factor's tangent values
-            newton_items.append(('modified Newton: values of the held tangent', FLOAT64_BYTES * entries))
+        # modified Newton keeps only the held-dof rows of the factor's tangent on the host (tangent_update.HeldRows;
+        # device tangents: its take on the GPU); the full values are dropped before each factorisation
+        if settings_values.get('tangent_update') == 'when_slow':
+            held_host, held_device = held_tangent_rows(_outer_face_dofs(mesh, order), 3, 3 * scalar_entries,
+                                                       device_tangent)
+            newton_items.append(('modified Newton: held-dof rows of the held tangent (outer-face dofs)', held_host))
+            if held_device:
+                run_items.append(('modified Newton: device take of the held-dof tangent rows', held_device))
+                parts[newton_part].append(run_items[-1])
         host_items.extend(newton_items)
         parts[newton_part] += newton_items
     if eigenfrequency:
@@ -1637,7 +1709,10 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             symmetric=_trivial_bloch_phase(settings_values), checked=not _trivial_bloch_phase(settings_values),
             dimensions=fill, complex_eigs=complex_eigs, n_basis=n_basis,
             # the elastic mass couples one component per row (piezoelectric: the pencil's count, an upper bound)
-            mass_entries=None if piezoelectric else factored_entries // 3)
+            mass_entries=None if piezoelectric else factored_entries // 3,
+            # ShiftPencil keeps a real M float64 in a complex pencil (loss, resistive load); a PML stretch or a Bloch
+            # phase makes M complex
+            mass_bytes=_COMPLEX_BYTES if _complex_pencil(settings_values) else FLOAT64_BYTES)
         eigen_host = _eigen_host_items(context, factored, rigid_motions, pml, basis_on_device)
         host_items.extend((name, complex_factor * value) for name, value in eigen_host)
         host_items.extend(eigen_host_items)
@@ -1670,10 +1745,13 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         parts['assembled'] += [reduced_operators, summed]
         parts['factor'].append(operator_copy)
         parts['solve'].append(vectors)
-        if host_factor:
-            factor_items = host_factor_items(linear_back_end, 'complex SuperLU factor of the pencil (heuristic)',
-                                             2 * factor_bytes, factored, factored_entries, complex_values=True,
-                                             fill=fill)
+        if host_factor:   # real for a lossless pencil without a resistive load or frequency term (K kept real)
+            complex_factor = _complex_response_factor(settings_values, context, viscoelastic)
+            factor_items = host_factor_items(linear_back_end,
+                                             ('complex' if complex_factor else 'real')
+                                             + ' SuperLU factor of the pencil (heuristic)',
+                                             (2 if complex_factor else 1) * factor_bytes, factored,
+                                             factored_entries, complex_values=complex_factor, fill=fill)
             host_items.extend(factor_items)
             parts['factor'] += factor_items
         parts['reduced'] = reduced_sweep_memory_items(context, factored, factored_entries)   # adaptive / modal
@@ -1763,6 +1841,11 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
                          assembled=assembled, coupled=coupled_solid(context), outputs=outputs, set_up=where)
 
 
+def _zero_hold(value) -> bool:
+    """True for a held component the tensor system needs no held_values for: empty (free) or a literal 0."""
+    return value is None or value == '' or (isinstance(value, (int, float)) and value == 0)
+
+
 def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields3D plus the window ElasticSystem3D counted from its allocations (a tetrahedron mesh:
     _tetrahedra_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
@@ -1774,23 +1857,42 @@ def _memory_estimate(settings_values, mesh, context):
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
     elements, nodes = _window_counts(mesh)
     dofs = 3 * nodes
-    n_fields = len(OUTPUT_ARRAYS_3D) + len(INPUT_ARRAYS_3D)
-    fields = MemoryEstimate.from_items(((f'fields ({n_fields} x float32)',
-                                         n_fields * FLOAT32_BYTES * int(mesh.n_cells)),))
-    # unknown, held values, applied load, load, rhs, fixed values, fixed coupling, CG unknown; the matrix-free
-    # PCGSolver workspace (residual, two directions of the fused iteration, product, preconditioned; mixed: float32 +
-    # the float64 outer vectors; the fused iteration's block partial sums are negligible)
+    # MechanicsFields3D keeps the inputs only; the outputs are computed on read (solver3d output: one full-grid float32
+    # array at a time, its window temporary of the thermal strains at the show), and with a temperature input (a
+    # temperature_change feature or the thermal-strain coupling) the shown solve's free thermal strains are kept
+    n_fields = len(INPUT_ARRAYS_3D)
+    thermal = (any(feature.enabled and feature.type == 'temperature_change'
+                   for feature in context.physics_spec.features)
+               or any(coupling.enabled and coupling.type == THERMAL_STRAIN_COUPLING
+                      and coupling.target == context.physics_spec.name for coupling in context.spec.couplings))
+    fields = MemoryEstimate.from_items(
+        ((f'input fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * int(mesh.n_cells)),),
+        run_items=(('shown free thermal strains (3 x solve dtype per window cell)',
+                    3 * value_bytes * elements),) if thermal else (),
+        transient_items=(('solid output read', 'one cell-centre output computed on read (float32, full grid)',
+                          FLOAT32_BYTES * int(mesh.n_cells)),))
+    # unknown, load, rhs, CG unknown (+ applied load with a boundary_load, + held values with a prescribed displacement
+    # other than 0: no u_fix or K u_fix vectors, system3d builds K u_fix per rhs on the CG unknown); the matrix-free
+    # PCGSolver workspace
+    # (residual, two directions of the fused iteration, product, preconditioned; mixed: float32 + the float64 outer
+    # vectors; the fused iteration's block partial sums are negligible)
     multigrid = linear_solver_multigrid(context)   # multigrid3d: no fused iteration (one direction vector)
-    vectors = (8 * value_bytes * dofs
+    features = [feature for feature in context.physics_spec.features if feature.enabled]
+    prescribed = any(feature.type in _PRESCRIBING_FEATURES and any(
+        not _zero_hold(feature.params.get(name)) for name in _DISPLACEMENTS) for feature in features)
+    traction = any(feature.type == 'boundary_load' for feature in features)
+    vectors = ((4 + int(prescribed) + int(traction)) * value_bytes * dofs
                + workspace_bytes(dofs, 'mixed' if mixed else SOLVER_PRECISIONS[precision], jacobi=False,
                                  fused=not multigrid))
-    masks = 3 * BOOL_BYTES * dofs + BOOL_BYTES * elements   # held, free, rigid-check held copy; rigid-check solid copy
-    blocks = 6 * value_bytes * nodes                         # reduced inverse 3 x 3 blocks
-    # lambda, mu, applied body force (3); the physics' solid mask
-    element_arrays = 5 * value_bytes * elements + BOOL_BYTES * elements
+    masks = 2 * BOOL_BYTES * dofs   # held, free (the rigid-check key is bit-packed on the host)
+    blocks = 6 * FLOAT32_BYTES * nodes   # reduced inverse 3 x 3 blocks (kernels3d.PRECONDITIONER_DTYPE)
+    # lambda, mu, applied body force (3, with a body_force feature); the physics' solid mask
+    body_force = any(feature.type == 'body_force' for feature in features)
+    element_arrays = (2 + 3 * int(body_force)) * value_bytes * elements + BOOL_BYTES * elements
     # Lame temporaries (E, nu, products) + solid / range masks; int32 labels, padded copy, node labels; dof masks
+    # (+ a float64 solve: the node blocks formed / inverted in float64 before their float32 copy)
     build_extra = ((6 * value_bytes + 2 * BOOL_BYTES + 2 * INT32_BYTES) * elements + INT32_BYTES * nodes
-                   + 2 * BOOL_BYTES * dofs)
+                   + 2 * BOOL_BYTES * dofs + (6 * value_bytes * nodes if value_bytes != FLOAT32_BYTES else 0))
     if context.spec.solver_defaults.backend == 'cpu':
         # numpy kernels3d twins of the assembly's product: 3 differences, 3 gathered sums, the result (node-sized x 3
         # components) and ~30 per-Gauss-point element temporaries (x 3 components for the stacked stresses)
@@ -1798,9 +1900,8 @@ def _memory_estimate(settings_values, mesh, context):
     items = [('node vectors', vectors), ('dof masks', masks), ('inverse node blocks', blocks),
              ('element arrays', element_arrays)]
     double_cycle = multigrid and not mixed and value_bytes != FLOAT32_BYTES   # float32 V-cycle of a double CG
-    if mixed or double_cycle:   # float32 lambda, mu and reduced inverse blocks of the inner CG / cycle (widths small)
-        items.append(('float32 operator copy (mixed / multigrid)',
-                      2 * FLOAT32_BYTES * elements + 6 * FLOAT32_BYTES * nodes))
+    if mixed or double_cycle:   # float32 lambda, mu of the inner CG / cycle (the blocks are float32 already)
+        items.append(('float32 operator copy (mixed / multigrid)', 2 * FLOAT32_BYTES * elements))
     if double_cycle:
         items.append(('float32 cycle output (double multigrid)', FLOAT32_BYTES * dofs))
     transient_items = []   # freed when their re-assembly / eigen solve ends
@@ -1829,7 +1930,7 @@ def _memory_estimate(settings_values, mesh, context):
         eigen_bytes = ((2 * FLOAT64_BYTES + BOOL_BYTES + FLOAT32_BYTES) * elements
                        + block_bytes(dofs, n_wanted, block['guard_vectors'], block['precision']))
         if mixed_block and not (mixed or double_cycle):
-            eigen_bytes += 2 * FLOAT32_BYTES * elements + 6 * FLOAT32_BYTES * nodes
+            eigen_bytes += 2 * FLOAT32_BYTES * elements   # float32 lambda, mu (the blocks are float32 already)
         if block['preconditioner'] == 'multigrid':
             eigen_bytes += block_cycle_bytes(_window_shape(mesh), block_size(n_wanted, block['guard_vectors']),
                                              FLOAT32_BYTES)
@@ -1847,9 +1948,9 @@ def _memory_estimate(settings_values, mesh, context):
         parts['basis'].append(vectors)
         parts['modes'].append(shapes)
     elif context.spec.study.type == EIGENFREQUENCY_STUDY:
-        # density copy + masked copy, massless mask; free-dof index (int64), Lanczos vector, per-step gathers
+        # density copy + masked copy, massless mask; free-dof index (int32), Lanczos vector, per-step upload and gather
         transient_items.append((EIGEN_SOLVE_PHASE, 'eigen solve vectors', (2 * FLOAT64_BYTES + BOOL_BYTES) * elements
-                                + 4 * FLOAT64_BYTES * dofs))
+                                + (INT32_BYTES + 3 * FLOAT64_BYTES) * dofs))
         basis, shapes = _eigen_host_items(context, dofs)
         host_items = (basis, shapes)
         parts['applied'].append(transient_items[-1])

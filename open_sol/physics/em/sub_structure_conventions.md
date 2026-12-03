@@ -15,8 +15,11 @@ type's vocabulary and refusals are in its help texts and validation.
   last; 'ez' vocabulary without eps_zz): multipole terms on the radial line, section "Spherical multipoles".
 - Gyration (`schema.GYRATION_PROPERTY_NAMES`): a type reads a component only by declaring its material Param;
   validation refuses a non-zero one in a model holding an EM type that does not (`definition_common._material_issues`).
-- Root rule "allocate where needed": poles comply in E_z, H_z and FDFD (masks cropped to their box); not yet: H_z
-  `eps_x` / `eps_y`, per-cell `da` / `db`, TFSF outline masks, FDFD CSR matrices.
+- Root rule "allocate where needed": poles comply in E_z, H_z and FDFD (masks cropped to their box), FDTD PEC keeps
+  (bool on the PEC box), H_z `eps_x` / `eps_y` (only for a nonlinear medium), da / db / ca (one value while uniform),
+  ez `jz_total` (on the Drude union box; state() expands a full-grid copy per read, so a reader never keeps it live);
+  not yet: 2D q_accum (full grid, unlike em3d), hz pole power totals (full grid while accumulating), TFSF outline
+  masks, FDFD CSR matrices.
 
 ## Imports (inside physics/em; the cross-package rules are in the root file)
 - `physics/em/__init__` imports solvers.fdfd_2d / modes_2d last (they import most siblings; `solvers/__init__` leaves
@@ -49,9 +52,35 @@ type's vocabulary and refusals are in its help texts and validation.
   BoundaryManager / CPMLSided / TFSF with `dtype=`; every field-side array (coefficients, spacings, CPML, pole buffers,
   jz_total, TFSF aux) is in the fields' dtype and kernel scalars are numpy scalars of it (`engine._real(...)`,
   `_dt_real`, `_inv_dt_real`), never DTYPE(...). float32 also under double: MaterialGrid arrays, coupling slots,
-  q_accum, PEC keep masks, source profiles / calibrations, FieldProbe traces, box DFT spectra (complex64; line spectra
-  complex128), subpixel coefficients (scattered into float64 ca / cb), the Courant check; renderers return float32,
-  state() float64. Selftest em_fdtd_double_cavity_phase (heavy).
+  q_accum, source profiles / calibrations, FieldProbe traces, box DFT spectra (complex64; line spectra complex128),
+  subpixel coefficients (scattered into float64 ca / cb), the Courant check; PEC keeps are bool; renderers return
+  float32, state() float64. Selftest em_fdtd_double_cavity_phase (heavy). The double stepper keeps float64 cb / da /
+  db although its materials are float32 (a float32 cb would only perturb eps by its own float32 rounding): not changed
+  because every cb reader (CPML, poles, ports, calibrations, subpixel) would need a mixed-type argument.
+- Coefficient storage (`fdtd_2d_base` class docstring): da / db are one value while mu_r and sigma_m are uniform, ca
+  (hz ca_x / ca_y) the value 1 while sigma_e is 0 everywhere, else per cell for good (no switching back). The checks
+  run at each H rebuild / after each sigma_e change (`materials_changed` calls `_sigma_e_written` BEFORE the E rebuild,
+  finalize too): a sigma_e write without materials_changed leaves ca = 1 (the ohmic box is stale the same way).
+  `engine.da / db / ca / ca_x / ca_y` are full-grid READ views (a zero-stride broadcast when uniform): ufuncs,
+  ElementwiseKernels and numpy read them; a RawKernel takes the storage tuple (`_h_coefficients`, `_ca_coefficients`)
+  and its int flag; never write or `ravel()` a view (a cupy ravel of a broadcast copies: writes are lost; subpixel
+  scatters cb alone while `uniform_ca`). A reader that keeps a view across steps reads it again per use (mode-port line
+  corrections): the view is replaced when the layout turns per cell. cb / cb_x / cb_y are per cell and never
+  reallocated (pole, media and port box views). Selftest em_operators_consistency part F: both layouts bit for bit.
+- Parked material arrays (model path, gpu; core sub file "GPU memory"): `definition_common.
+  fdtd_parked_material_arrays` (the shared `parkable_material_arrays` rule over `EMPhysics.PARKABLE_ARRAYS`: every
+  material array; the permittivity arrays and sigma_e stay with a nonlinear / gain / phase-change medium, an
+  array whose state field a material expression or field_transfer reads: `state_arrays_read`)
+  lists what `EMPhysics(park_arrays=)` moves to the host at create, before the engine allocates (the build peak never
+  holds both). Readers of such an array go through `MaterialGrid.device_array(name, index)` (renderer windows, mode
+  port rows, TFSF outline region, harmonic energy window, subpixel gathers: whole array), `materials.material_state`
+  (state(): a device copy per read), `xp.asarray` of a line (sheet calibrations), a host reduction (`_single_value`,
+  `_all_zero`, `_bounding_box`, `material_values`: the Courant check) or uploaded x-row blocks
+  (`material_row_blocks`: H and ez E rebuilds; the hz E rebuild reads neighbours: whole uploads); per-step readers
+  keep their own device copy (ez sigma_e on the ohmic box, hz sigma_e on the q_accum_hz loss box, which the kernel then
+  indexes by box: its sigma_on_box flag). A new reader of a PARKABLE
+  array does the same, else it breaks on the gpu model path only (the cpu backend never parks). Estimate:
+  `_parked_fdtd_items`; the `em_fdtd_cpu_gpu*` parity cases compare parked (gpu) with unparked (cpu) runs.
 - Yee edge: on a non-periodic axis the last face row is never updated and cell 0 reads its missing lo face as 0, so
   the grid edge is PMC (ez) / PEC (hz) half a cell beyond the outermost centres (only cpml sides see it).
 - Solve method (model sub file "Solve methods"): `fdtd_solve_methods.fdtd_solve_method` serves em_fdtd_ez / _hz and
@@ -61,8 +90,11 @@ type's vocabulary and refusals are in its help texts and validation.
 - Times: a source injects at the centre time of the update it follows (E: t+dt/2; H: t), never the new field time
   (dt/2 late makes DFT / S(omega) lead the FDFD phasor by e^{+j omega dt/2}); when monitors run, H-type fields are dt/2
   behind E (`monitors.py` re-times them). Step order: each engine's `advance` docstring.
-- PEC: ca = cb = 0 is folded in at the end of every E-coefficient rebuild (`_fold_pec_keep`: a new coefficient path
-  ends with it); the per-step keep re-zeroes only `_pec_box` after injection and wall re-pin.
+- PEC: cb = 0 (and a per-cell ca = 0) is folded in at the end of every E-coefficient rebuild (`_fold_pec_keep`: a new
+  coefficient path ends with it); the per-step keep re-zeroes only `_pec_box` after injection and wall re-pin. With the
+  uniform ca = 1 a PEC cell keeps its previous E (0): a new writer of PEC-cell E between the E step and the keep must
+  stay before the keep. Keeps are bool arrays on `_pec_box`; `_apply_pec_keep(keep, box, arrays)` applies them to
+  arrays on another box (poles), never a full-grid keep.
 - Conformal PEC (solver_defaults.conformal_boundaries; method: `conformal_pec.py` header): `pec_cells` stays the
   staircase mask (ports, poles, calibrations, FDFD read it); the engine gets the conformal data once in `finalize`.
   The stability floors bite at courant 0.99 (disk-cavity errors ~ 1 / R), courant_factor 0.7 relaxes them (selftest
@@ -74,8 +106,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - FDTD step graphs (gpu; capture rules: root file; what each graph holds: `fdtd_2d_base` header, fused rows:
   `boundaries`): fields, psi, ca / cb / da / db, the 1D spacings, the conformal arrays and the H_z pole face totals are
   rewritten in place only, never reassigned (graphs and the H_z pole face views hold them); a new replaceable input of
-  a block joins its key (a new `set_conformal_*` tuple changes the H key; poles are only appended, their counts are in
-  the E key). Poles join the E graph unless loss accumulation, a gain / nonlinear medium or the eager row copies
+  a block joins its key (a new `set_conformal_*` tuple changes the H key, the coefficient storage tuples' ids are in
+  the H / E keys; poles are only appended, their counts are in the E key). Poles join the E graph unless loss accumulation, a gain / nonlinear medium or the eager row copies
   (`fused_walls` False: < 3 cells along a pinned axis) sit between them. A change of what is captured updates
   `definition_fdtd.fdtd_time_step_estimate` (gpu: 1 + n_sets launches, no probe launches).
 - FDTD probes (gpu): FieldProbes are recorded at the end of the real set's E graph (`core.monitors.FieldProbeRows`) and
@@ -97,7 +129,8 @@ type's vocabulary and refusals are in its help texts and validation.
   runtime slot rewrites are unchecked.
 - J.E accounting runs only while `engine.enable_q_accum` (the model enables it for track_absorption or any reference:
   `definition_common._q_accum_referenced`); `absorbed_power` = the current window, else `last_q_accum`, else zeros;
-  without em_heat_joule the window is the whole run.
+  without em_heat_joule the window is the whole run. `last_q_accum` is a HOST array (gpu: pinned, filled by an async
+  copy at each `reset_q_accum`, no sync): read it only through `host_last_q_accum()` (waits for the copy).
 - Poles (em3d too): the velocity-form ADE, the cb factor of the E correction and the two time-centred loss halves are
   derived in the `fdtd_ez_2d_kernels` / `fdtd_hz_2d_kernels` comments; a new pole path follows them (never J from the
   predictor E^{n+1}, never a1 P^n + a2 P^{n-1} in float32).
@@ -217,7 +250,8 @@ type's vocabulary and refusals are in its help texts and validation.
 ## FDFD (em_fdfd_ez / em_fdfd_hz)
 - `FDFDPhysics` (HarmonicEMShell) shares EMPhysics' attributes (domain, sources, monitors, dispersive_regions,
   pec_cells, permittivity_arrays, ...), so PortLine, couplings and the Visualizer treat both alike.
-- Backends: every array on `self.xp` (cupy + cupyx CSR or numpy + scipy CSR), masks included; eigenfrequency gets host
+- Backends: every array on `self.xp` (cupy + cupyx CSR or numpy + scipy CSR), masks included (but the host system
+  arrays and parked plan: "Where the system lives" below); eigenfrequency gets host
   copies; sources keep host arrays until the first solve (`fdfd_sources._on_backend`). Shared with FDTD, so they must
   stay backend-neutral: `materials.register_em_arrays`, PortLine `_host_rows`, PhaseChangeMedium, `_phasor_part(xp)`,
   adjoint.py, DesignRegion. Self-tests em_fdfd_cpu_gpu, em_fdfd_adjoint_cpu_gpu.
@@ -269,7 +303,31 @@ type's vocabulary and refusals are in its help texts and validation.
   em_fdfd_hz_gyrotropic_adjoint_gradient.
 - Dirty flags: `_system_dirty` (materials_changed of a read array, slots, PEC, poles, new omega) reassembles and
   refactorises; `_solution_dirty` (that or a new source) re-solves. A recyclable factor at an unchanged omega (Picard
-  step) preconditions host GMRES instead (`_solve_linear`); A1 operators cached per omega (`_yee_ops`).
+  step) preconditions host GMRES instead (`_solve_linear`); A1 operators cached per omega (`_yee_ops`). `_solve`
+  factorises (`_prepare_driven_factor`) before it builds the rhs, so the rhs and the sources' temporaries never share
+  the device with the factorisation peak: a source's add_to_rhs must not need the factor, and new work between the
+  two keeps its full-grid arrays after the factorisation too (estimate: the rhs is a solve-phase item).
+- Where the system lives (gpu): `HarmonicSystem.cell_mu`, the cell eps (`cell_eps`, hz `cell_eps_xx / _yy`) and the
+  hz `eps_hi_*_faces` are host numpy on both backends (read as lines, cells or whole on the host only): device code
+  takes its xp from `weight_hi_*_faces`, never from them, and a new device consumer of them uploads what it reads
+  (the eps_xy adjoint per gradient; optomechanics' staircase eps subtracts its float32 deltas on the host). q_abs
+  reads `loss_eps_imag` (float32 Im eps on the device; `absorbed_power_*` take Im eps and refuse a complex array):
+  the assembly refuses a non-zero |Im eps| outside float32's normal range. The KeptYeeOperators entry maps and the
+  Helmholtz
+  plan's terms wait in pinned host memory between assemblies (`operators._ParkedInt32`, uploaded per `at` /
+  `operator` call array by array: one buffer-sized upload is larger than every freed block and grows the pool); an
+  array read only per assembly joins that park, never the run-resident set. The plan build ends with
+  `release_cached_blocks()` (once per grid): its sort's freed chunks would otherwise sit beside the first operator's
+  larger term buffer. A system's `ops`
+  (and the `_yee_ops` cache) hold dx_e / dy_e as matrix-free `operators.EDifference` (`@` one flat vector, `.T`;
+  O(nx + ny), entries those of the CSR: em_operators_consistency): the e CSR exists only inside `_assemble` (plan,
+  eps_xy couplings; a reassembly at that omega gathers it again, its kept indices in the park), so a new reader
+  needing it as a matrix (sparse product, `.data`: TypeError) assembles it itself. Kept complex128 on
+  purpose: the face weights, `solution` and the face fields (the discrete Poynting balance and the TFSF leak are
+  checked to 1e-9 / 1e-12, and a 32-bit copy of what the operator was assembled from breaks both). Estimators:
+  `memory_estimates.FDFD_HOST_SYSTEM_ARRAYS`, `FDFD_LOSS_ARRAYS`, `_FDFD_PLAN_TERM_BYTES`, `_YEE_ENTRY_MAP_BYTES`,
+  `_YEE_E_PATTERN_BYTES`, `_YEE_E_CSR_BYTES`; the time recipe's transfer `definition_fdfd.fdfd_assembly_ops` (nlfd
+  reuses it).
 - Linear solver: 'linear' role (`SparseDirectSolver`, `FDFDPhysics(linear_solver=)`), 'auto' resolved at finalize;
   eigenfrequency uses the 'eigen' role (also optomechanics). Size guards: a cusolver_qr workspace overrun bypasses the
   pool budget and can freeze Windows / crash the driver instead of failing, so sizes are refused before solving:
@@ -291,7 +349,10 @@ type's vocabulary and refusals are in its help texts and validation.
   (`previous=`). Kept factors (fdfd_2d, host_fdfd, fdfd_2d_fem) live in a `solvers/kept_factor.KeptFactor` (keep
   releases an older one first, take_previous hands it on), never a bare attribute; the cuDSS test is
   `solvers.cudss_factor.is_cudss_factor`. An adjoint solve on a general LU factorises the transpose
-  (`_transposed_solve`: one extra factor outside the pool, not estimated). Triangles: `factorize_host(symmetric=True,
+  (`_transposed_solve`): when A^T has A's pattern (5-point Bloch) the driven LU itself is refactorised into it and
+  back (one LU on the device, its four slots `_factorization` / `_transposed_factorization` / `_cudss_previous` /
+  `_transposed_previous` hold one object: a new driven or transposed factorisation takes the kept one as previous and
+  passes the same options), else a second LU is kept (eps_xy). Triangles: `factorize_host(symmetric=True,
   row_scale=system.equilibration, previous=)`. Automatic = cuDSS on the gpu with nvmath (B1a, solvers sub file); an
   'auto' runtime that cuDSS refuses falls back to SuperLU and fdfd_2d / fdfd_2d_fem / fdfd_bor / fdfd_conical free
   `_cudss_previous`. Deferred checks: fdfd_2d driven + transposed factorize and host_fdfd `_factorize_operator` refresh
@@ -347,6 +408,13 @@ type's vocabulary and refusals are in its help texts and validation.
   (hi face of line cell - 1 for 'positive', of the line cell for 'negative') or on / across a TFSF outline; a far-field
   box around a TFSF box needs >= 2 cells on the lo sides and its x1 / y1 edges past it (FDTD: 1 cell). Validation
   warns (`_total_field_regions`, `_mixed_region_texts`); hz q_abs beside such a face is wrong in lossy cells, unchecked.
+- TFSF and mode-source rhs: summed from the stored operator entries of the rows the outline / line pair reaches
+  (`operators.operator_reach_rows` + `csr_row_entries`), no full-grid u_inc or SpMV: the reach is one cell
+  (Chebyshev), the widest FDFD stencil (eps_xy 9 points; pin_image_cells only adds diagonals), checked by
+  em_operators_consistency; an operator reaching further must widen operator_reach_rows. The line pair (mode source,
+  focused beam) is `fdfd_sources.one_sided_tfsf_rhs(rhs, system, ...)`: it takes the HarmonicSystem (operator and
+  periodicity) and hands back its reach rows, which the caller keeps and passes again (`reach=`; a moved focused beam
+  inherits them).
 - TFSF (`PlaneWavePhasor`): b += (1 - Q) A (Q u_inc) - Q A ((1 - Q) u_inc) through `system.operator`; exact whenever
   u_inc solves the background rows (medium of outline cell (x0 - 1, y0), read per solve), so only with that one
   medium around the box. Bloch ky needs uniform y cells; uniform columns use the discrete-dispersion wave, graded ones
@@ -377,15 +445,41 @@ type's vocabulary and refusals are in its help texts and validation.
   eigenpairs^2, so ask only for resonances that exist near the target; estimators book
   `memory_estimates.resonance_search_items` and `eigenfrequency.resonance_filter_time_item` (first pass only). Per-
   column measures go through `_ResonanceFilter` (one sparse product per operator and block), never per-column host
-  csr_matvec loops (tetrahedral Mie: 2.4 s of 8 s). Fields are 1 at the first argmax |u|: mirror-equal peaks leave the
-  sign to round-off. `select_resonance(k)` sets `selected_resonance` (hz `face_fields` skips source currents);
+  csr_matvec loops (tetrahedral Mie: 2.4 s of 8 s). Two device phases beside an own factor, never overlapping: the
+  Krylov iteration (basis, solves) and the filter between passes (basis parked on the host, cached pool blocks
+  returned, one sparse operator uploaded at a time, narrow column blocks); estimators book them as `EIGEN_PHASE` and
+  `FILTER_PHASE` through `resonance_search_items` (`filter_entries` = the largest single operator, not the sum) and
+  `own_cudss_search_items` (the factor's copies in both). A sparse B (FEM) goes up once (`_PencilMass.device_matrix`),
+  shared by the own-cuDSS solves and the filter (`sparse_mass_entries`). Every device copy (B, the filter's A and W)
+  goes through `solvers.device_matrices.device_matrix`: a `symmetric` search stores A, B and a sparse W as lower
+  triangles (probed: `symmetric=True` promises all three symmetric, so a caller passing it with an unsymmetric W
+  fails loudly) measured by `bilinear`, real values float64 (a real B stays float64 on the host too: `_PencilMass`,
+  host products through `_host_product`, never `real_csr @ complex`). A sparse W is real except on Bloch FEM lattices
+  (em3d fem P^H W P: complex Hermitian, never complex symmetric): kept complex128, full storage, one complex product,
+  never refused or reduced to its real part (the Im part is a real share). Estimators: `symmetric_search` (filter storage),
+  `ldlt` / `polished_double` (polish), `real_values` (materials test), sized by `device_matrix_bytes`.
+  A polished shift-invert search (mixed, a floored complex A on a double LDL^T, E2: the 2D FDFD and fem_fdfd
+  searches) runs a complex64 Krylov basis (`single_basis_search(polish, spectral_map)`; argument at
+  MIXED_ARPACK_TOLERANCE). Squared-Cayley searches (em3d, BOR, conical, FIT and FEM) keep complex128: theta = mu (1 +
+  mu) squares the |theta| spread of the wanted pairs, and complex64 lost two of the five nearest resonances of
+  em_conical_fem_cudss (bad vectors, Rayleigh move 3e3). A new polish path, map or tolerance below
+  SINGLE_BASIS_MIN_TOLERANCE changes `memory_estimates.search_single_basis` (its required `spectral_map`; fdfd3d
+  `_single_basis`) too: memory items and the eigen time recipe's `SolverWork.single_basis`. An eigen solve releases the physics' driven cuDSS factors first
+  (`_release_device_factors`): two factors never share the device. 2D tensor FDFD on the gpu (no line_block) parks
+  its device system during the search (`_park_device_system`: freed, reassembled after it, estimated as
+  ASSEMBLY_PHASE items): a new consumer of `self.system` inside solve_eigenfrequencies reads it before the park, a new
+  device array kept on the system or the kept Yee operators is freed with them. Fields are 1
+  at the first argmax |u|: mirror-equal peaks leave the sign to round-off. `select_resonance(k)` sets `selected_resonance` (hz `face_fields` skips source currents);
   `_solution_dirty` stays True so a later step() re-solves the driven problem. Region (P2): on tensor grids
   `ctx.domain_mask`, so an object touching the window edge counts the PML cells beyond it (clamped centres; example
   dbr_cavity_q stops its gaps one cell short). Self-tests em_fdfd_eigenfrequency_pec_cavity,
-  em_resonance_region_fraction, em_fdfd_resonance_region, em_eigen_sparse_mass; template disk_resonator_eigenmodes.
+  em_resonance_region_fraction, em_fdfd_resonance_region, em_eigen_sparse_mass, em_resonance_filter_device_storage (gpu); template disk_resonator_eigenmodes.
 - Adjoint (C7, `adjoint.py`, derivation in its header): objectives subclass the flux / mode monitors; J = sum weight
   * value (flux unfolded by `mirror_factor`, mode power raw). `eps_sensitivity()` is lazy, cached per (n_solves,
-  objectives), zeros while a resonance is shown; `solve_adjoint` refuses a system reassembled since the last driven
+  objectives) until the next `_solve` starts (dropped before its factorisation), its cell gradients float64 (they
+  feed L-BFGS-B's gradient differences; off the device peak anyway: argument at `EpsSensitivity`; only the rendered
+  densities are float32), zeros while a resonance is shown;
+  `solve_adjoint` refuses a system reassembled since the last driven
   solve or a shown resonance. The adjoint source is folded through the transpose of the wall fill; hz differentiates V
   incl. the `pin_image_cells` fold, plus (as nlfd) the objectives' face fields (`face_cotangents` = the objective face
   parts) and the rhs D_e V J of the sources' summed `face_currents`. Held fixed: source calibrations (the J values),
@@ -432,9 +526,11 @@ type's vocabulary and refusals are in its help texts and validation.
   while `_system_dirty` / `_solution_dirty` or a resonance is shown) and `drive_fields(solution)`
   (`focused_beam.DriveFields`, host window values on each component's own Yee points with their `grids`: hz E_x / E_y
   on their faces, edge faces included, never a face mean along the beam, which the Brillouin drive would read as a
-  cos(k h / 2) amplitude loss; staircase cell eps). A new driven path through `_solve` keeps `_zero_fixed_rows` /
-  `_fill_wall_rows(solution=)` shared with it. Validation (`make_validate_focused_beam`) reports every runtime refusal
-  first; estimators book the scan solves through `definition_common.brillouin_scan_solves` /
+  cos(k h / 2) amplitude loss; staircase cell eps: window copies of the system's host arrays, ez minus the float32
+  subpixel deltas subtracted on the host, never a complex128 device copy). A new driven path through `_solve` keeps
+  `_zero_fixed_rows` / `_fill_wall_rows(solution=)` shared with it and factorises before it builds its rhs
+  (`_prepare_driven_factor`, as `_moved_beam_solution`). Validation (`make_validate_focused_beam`) reports every
+  runtime refusal first; estimators book the scan solves through `definition_common.brillouin_scan_solves` /
   `memory_estimates.brillouin_drive_items`. brillouin_scattering validation takes the beam lines and their
   total-field bound (the downstream edge of the line cell) from `definition_feature_validation.focused_beam_lines`
   and the line-end / off-the-line warnings of each scan position from `focused_beam_scan_messages` (the beams' own
@@ -451,7 +547,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - The four triangle EM physics (FEMFDFDPhysics, FEMModePhysics, FEMBORPhysics, FEMConicalPhysics) subclass
   `solvers/fem_em_base.TriangleEMPhysics` (contract in its class comment); FDFDPhysics and FEMFDFDPhysics share
   `solvers/harmonic_shell.HarmonicEMShell`. A new triangle EM physics, or a member both 2D FDFD physics need, goes
-  there, never into a copy.
+  there, never into a copy. `_element_materials` builds eps / mu on the host from float32 host copies of the arrays
+  and pole masks (only host assemblies read them): no device complex128 per element beside a kept factor.
 - One type, two solvers: create builds FEMFDFDPhysics on a 'triangles' mesh (walls from
   `fdfd_domain_requirements(settings)`: a TriangleDomain carries no BoundaryConfig). A feature running there lists
   'triangles' in its `grids` and validates per mesh kind (`definition_fdfd._per_mesh_kind`); what triangles refuse is
@@ -484,6 +581,13 @@ type's vocabulary and refusals are in its help texts and validation.
   the cross-section wall planes.
 - A cuDSS factor skips the host SuperLU size rule (`_refresh_system` / `_solve` of ConicalPhysics, definition
   `_solver_issues`, `solve_conical_resonances`): a change of that rule touches every caller of `conical.size_issue_for`.
+- The eigen search runs in the real gauge (E_x, E_y, w = -j E_z; `conical.real_gauge_operator`, module header), so
+  solve_resonances' complex-operator test (polish of a floored double LDL^T, float64 filter storage)
+  sees only PML, loss and Bloch phases, never k_z: a new caller of solve_resonances on the conical operator goes
+  through it. The estimate and the eigen time recipe share `memory_estimates.conical_search_flags` (that rule).
+- Device memory: ConicalPhysics owns only `CONICAL_DEVICE_FIELDS` (e_intensity, q_abs) on the run backend, the 14
+  rendered-only fields host numpy (`HostFDFDBase.device_field_names`, as BOR); `_conical_materials` reads float32 host
+  copies of the material arrays and pole masks. Everything else on the device is a solver's (cuDSS factor, the search).
 - Verdict: 3 unknowns per cell and host SuperLU fill limit it near ~1e6 unknowns, so cuDSS pays for large
   cross-sections and long k_z sweeps; cudss_mixed only while its single_residual stays below 1e-3 (above it use cudss).
 - Self-tests: selftests_conical (CPU numerics, model runs), selftests_conical_fem (also the Yee symmetrizer and cuDSS
@@ -501,7 +605,12 @@ type's vocabulary and refusals are in its help texts and validation.
 - ModePhysics has the FDFDPhysics attribute set (class comment; polarization 'modes', no sources). Every solve re-reads
   the MaterialGrid; `_material_serial` only stales a kept line-block batch, so a new way to change the solved system
   bumps it (`__init__` comment). `select_mode` writes `mode_fields` in place: ModeRenderer and `state()` hold those
-  arrays. Line-block 'shifted' batches and the detached solves (shg_overlap, bend_overlap): the class comment.
+  arrays; only `DEVICE_MODE_FIELDS` (the state() keys e_intensity, sz) are run-backend arrays, the seven rendered-only
+  ones are host numpy (`CentreFieldRenderer` uploads the read window): a new device reader of them takes
+  `xp.asarray(window)`, a new state() key joins DEVICE_MODE_FIELDS (and the estimate's device item).
+  `_cross_section_materials` builds eps / mu on the host from float32 copies of `MODE_SYSTEM_MATERIALS` (a new material
+  array of the operator joins it): no device temporaries beside a kept line-block batch, which is sized to the free
+  memory. Line-block 'shifted' batches and the detached solves (shg_overlap, bend_overlap): the class comment.
 - A cudss eigen node skips the host SuperLU size rule in `_solve_at` / `solve_detached` (check_size), `finalize` and
   `_solver_issues`: change them together. Not done: a symmetric Yee form (the mixed [E_t; E_z] pencil), which would
   allow LDL^T and the _mixed factorizations on tensor meshes (`_solver_issues` says why they are refused).
@@ -526,7 +635,10 @@ type's vocabulary and refusals are in its help texts and validation.
   working. n_group: `fem_group_indices` (Hellmann-Feynman, no tracking) here, the tracked `mode_group_indices` on Yee.
 - The pencil is complex symmetric (unconjugated tests, diagonal stretch), as are fem_conical's and fem_bor's:
   conjugated tests or full anisotropic tensors with a non-diagonal stretch lose the LDL^T and the _mixed polish.
-  cuDSS in 2D buys device memory / host relief at the largest P2 meshes, not flops.
+  cuDSS in 2D buys device memory / host relief at the largest P2 meshes, not flops. The device B is stored as its
+  lower triangle (`device_factor_matvec(symmetric=True)`: an unsymmetric B raises) and a polished solve keeps a
+  complex64 Krylov basis (`eigs(single_basis=polish)`): either change of the pencil or the polish rule changes
+  `memory_estimates.fem_modes_polished` (memory items and the triangle time recipe) too.
 - The pencil has a spurious beta^2 = 0 eigenspace ([0; psi], one per free Lagrange dof) nearer a real shift than any
   evanescent mode: `solve_fem_modes` drops it (NULL_SPACE_RTOL). It still fills Arnoldi slots, so evanescent modes need
   an imaginary n_eff guess; never rank or track the raw ARPACK vectors without that filter.
@@ -552,6 +664,11 @@ type's vocabulary and refusals are in its help texts and validation.
   both (example analytic_bor_transverse_dipole_m1 pins the axis rule).
 - `_material_serial` keys the line-block wavelength batch: every `_mark_assembly_dirty` but `omega_only` bumps it, so a
   change of the assembled system goes through it.
+- Device memory: BORPhysics owns only the `BOR_DEVICE_FIELDS` (state() / loss-protocol keys e_intensity, q_abs) on the
+  run backend; the 13 rendered-only fields are host numpy (`HostFDFDBase.device_field_names`; a new device reader takes
+  `xp.asarray(window)`, a new state() key joins BOR_DEVICE_FIELDS and the estimate's device item), and `_bor_materials`
+  reads float32 host copies of the material arrays and pole masks (nothing but the host assembly reads the result).
+  Everything else on the device is a solver's (cuDSS / line-block factors, the resonance search).
 - The host SuperLU size rule binds only an own SuperLU / MUMPS / PARDISO factor: a cuDSS factor or a line_block node
   skips it in `_solve`, `HostFDFDBase.finalize`, `_solver_issues` and `solve_bor_resonances` (passed factor); a rejected
   line-block solve checks it in `_factorize_host` before the SuperLU fallback. Change them together.
@@ -599,7 +716,15 @@ type's vocabulary and refusals are in its help texts and validation.
   rules of body_of_revolution, changes both types (selftests em_fdtd_bor_*, example analytic_bor_transverse_dipole_m1).
 - r_hi CPML kappa enters the assembly widths, shared by every stepper of an order sum: flux / source helpers see
   rho = r inside the window only.
-- Its kernels are `core.kernels` twins named 'em.bor_fdtd_*' (defined in fdtd_bor with their numpy twins).
+- Its kernels are `core.kernels` twins named 'em.bor_fdtd_*' (defined in fdtd_bor with their numpy twins). Device
+  point indices are int32 (`_device_index`, refused at >= 2^31 stacked entries); the z CPML psi / a / b / driver rows
+  exist on the stretched rows only (`_BatchSide`); a side's decay vector exists only while some float32 decay != 1
+  (sigma_e / sigma_m: `_BatchSide.set_decay`, else `_UPDATE_LOSSLESS`); field_energy weights are float32 over their
+  maximum (raw values sit near the float32 underflow), summed in float64, uploaded at the first field_energy call.
+- Parked material arrays (model path, gpu): every MaterialGrid array (`solvers/fdtd_bor.PARKABLE_ARRAYS`) under the
+  shared rule (`definition_fdtd_bor._parked_material_arrays`), parked at create: the engine reads host copies only
+  (`_host_materials`). A new reader of them takes `device_array` / `material_state` / `assign`, never
+  `getattr(materials, name)` as a device array (breaks on the gpu model path only).
 - A new per-step term goes into `_LockstepBatch` (flat index = member position x layout size + own index), never into
   a per-member loop; host coefficient changes reach the device through `upload` / `injections_changed`.
 - Physics, monitors, BORHarmonic and the renderer use only the engine interface of the `BOROrderSum` docstring
@@ -623,6 +748,12 @@ type's vocabulary and refusals are in its help texts and validation.
   magnitudes, so no parity and no Re / phase; a probe phase exists only for one term and class (`single_phasors`).
   e_intensity / q_abs are sphere means, so Session integrals over the whole-shell metric volumes are 3D integrals
   (em_heat_joule hands a 1D spherical heat physics the exact angle-averaged power).
+- Device memory: only `DEVICE_SPHERE_FIELDS` (the state() / loss-protocol keys e_intensity, q_abs) are run-backend
+  arrays; the five rendered-only fields are host numpy (`CentreFieldRenderer` uploads the read window), and
+  `host_materials` builds eps / mu on the host from float32 copies (no complex128 device temporaries): a new device
+  reader of a field takes `xp.asarray`, a new state() key joins DEVICE_SPHERE_FIELDS and the estimate's device item.
+  `solution_state` keeps (nx, 1) profiles, which assumes `_show` stays the only writer (theta-uniform fields). The
+  radial solves stay complex128 on the host (resonance refinement to 1e-12, Mie coefficients).
 - Source classes (`_source_classes`): plane wave (m = +-1), radial dipoles (m = 0, er only), tangential dipoles (m =
   +-1) are solved apart on one factor per term; a plane wave beside dipoles is refused (their interference is not
   modelled). A new source class keeps its m set orthogonal to the others or is refused beside them.

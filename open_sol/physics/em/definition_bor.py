@@ -45,7 +45,8 @@ from .eigenfrequency import resonance_filter_time_item
 from .focused_beam import MIN_SPAN_CELLS, NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
 from .materials import EM_MATERIAL_SCHEMAS
-from .memory_estimates import bor_focused_beam_memory_estimate, bor_memory_estimate, pec_memory_estimate
+from .memory_estimates import (bor_focused_beam_memory_estimate, bor_memory_estimate, pec_memory_estimate,
+                               search_single_basis)
 from .solve_methods_fdfd import BOR_ASSEMBLY_ITEM, BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM
 from .renderer_bor import BORRenderer
 from .selftests_bor import MICRODISK_DESCRIPTION, MICRODISK_LABEL, MICRODISK_SUMMARY, microdisk_bor_eigenmodes_spec
@@ -961,16 +962,19 @@ def _time_estimate(settings_values, mesh, context):
     if eigen_solved(context.spec, context.name):
         eigenpairs = resonance_eigenpairs(context)
         assembly = te.TimeEstimate((te.TimeItem(BOR_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
-                                    resonance_filter_time_item(context.backend, unknowns, nnz,
-                                                               eigenpairs * n_orders)))   # one search per order
+                                    resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs * n_orders,
+                                                               symmetric=True)))   # one search per order
         common = dict(unknowns=unknowns, nnz=nnz, value_bytes=16, solves=n_orders, eigenpairs=eigenpairs)
         if line_block:
             return te.combine((assembly, kept_line_block_factors(context, unknowns, nnz, n_orders, block),
                                context.solver_work('eigen', product_ops=scaled_ops(
                                    factor_solve_ops(unknowns, block, nnz, shifted.values.get('precision', 'mixed')),
                                    2.0), **common)))
-        if eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS:
-            return te.combine((assembly, context.solver_work('eigen', factorizations=n_orders, rhs=2, **common)))
+        if eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS:   # squared Cayley: complex128 basis
+            single_basis = search_single_basis(eigen_factorization(context.solvers), unknowns, True, True,
+                                               spectral_map='squared_cayley')
+            return te.combine((assembly, context.solver_work('eigen', factorizations=n_orders, rhs=2,
+                                                             single_basis=single_basis, **common)))
         factors = te.TimeItem('shift-invert factorisations', 'factorisation', n_orders, 'exact',
                               (te.HostLU(unknowns, 2, True, scale=BOR_LU_SCALE),),
                               counter=role_counter(context, 'eigen', 'eigen_factorizations'),

@@ -131,6 +131,10 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._nonlinear_cells = None    # window bool mask of the last refresh's saturating cells
         self._nonlinear_flat = None     # their flat window indices (k,): the compact loop state's cells
         self._saturation_stale = True
+        # while the saturation loop runs (_coefficients): the checked window views of mu_dc_xx / _yy (the float32
+        # material arrays, no copy) and the solve-dtype nu_xx / nu_yy (2, k) the last assembly put on the saturating
+        # cells (the state moves on after the last solve: fields and |B| read these); every other nu is rebuilt from mu
+        self._permeability = self._assembled_reluctivity = None
         self.prepare(domain)
 
     # --- PhysicsSolver contract ---------------------------------------------
@@ -169,6 +173,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         self._remanence_stale = True
         self._log_reluctivity_state = None
         self._nonlinear_cells = None
+        self._permeability = self._assembled_reluctivity = None   # views / values of the previous domain's window
         self._saturation_stale = True
 
     def _bind_geometry(self):
@@ -401,28 +406,52 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
     # --- internals ------------------------------------------------------------
 
     def _coefficients(self, read_permeability=True):
-        """(c_xx, c_yy) = (nu_yy / r, nu_xx / r) window arrays in the solve dtype; keeps nu_xx / nu_yy (fields) and
-        mu_dc_xx / _yy (saturation curve; read and checked unless read_permeability is False: the kept copies);
-        nu = exp of the saturation loop state when set, else 1 / (mu0 mu_dc)."""
-        dtype = self.system.dtype
+        """(c_xx, c_yy) = (nu_yy / r, nu_xx / r) window arrays in the solve dtype; nu = exp of the saturation loop state
+        when set, else 1 / (mu0 mu_dc). While the saturation loop runs it keeps the mu_dc_xx / _yy window views (read
+        and checked unless read_permeability is False) and the assembled nu of the saturating cells (fields, |B|); a
+        linear model keeps neither. No window copy is kept: nu is rebuilt per assembly / field update (_reluctivities),
+        the kept compact nu is exactly what the operator holds."""
         if read_permeability:
+            self._read_permeability()
+        elif self._permeability is None:
+            raise RuntimeError(f"magnetostatics '{self.name}': no kept mu_dc views (a full assembly reads them)")
+        self._assembled_reluctivity = (None if self._log_reluctivity_state is None else   # the compact loop state
+                                       self.xp.exp(self._log_reluctivity_state).astype(self.system.dtype))
+        nu_xx, nu_yy = self._reluctivities()
+        if not self._nonlinear:   # linear: nothing kept between assemblies
+            self._permeability = self._assembled_reluctivity = None
+        return nu_yy / self._radius_window, nu_xx / self._radius_window
+
+    def _read_permeability(self):
+        """Keep the mu_dc_xx / _yy window views (float32 material arrays, no copy) after checking them finite and > 0
+        (one sync)."""
+        materials = self.domain.materials
+        window = self.system.window
+        mu_xx, mu_yy = materials.mu_dc_xx[window], materials.mu_dc_yy[window]
+        xp = self.xp
+        if bool(xp.any(~(mu_xx > 0) | ~(mu_yy > 0) | ~xp.isfinite(mu_xx) | ~xp.isfinite(mu_yy))):
+            raise ValueError(f"magnetostatics '{self.name}': mu_dc_xx / mu_dc_yy must be finite and > 0 in every "
+                             'window cell')
+        self._permeability = (mu_xx, mu_yy)
+
+    def _reluctivities(self):
+        """(nu_xx, nu_yy) solve-dtype window arrays of the assembled operator: 1 / (mu0 mu_dc) of the loop's kept views
+        (else of the materials: a linear model keeps none; checked by its assembly), the assembled nu on the
+        saturating cells."""
+        dtype = self.system.dtype
+        if self._permeability is not None:
+            mu_xx, mu_yy = self._permeability
+        else:
             materials = self.domain.materials
             window = self.system.window
-            mu_xx = materials.mu_dc_xx[window].astype(dtype)
-            mu_yy = materials.mu_dc_yy[window].astype(dtype)
-            xp = self.xp
-            if bool(xp.any(~(mu_xx > 0) | ~(mu_yy > 0) | ~xp.isfinite(mu_xx) | ~xp.isfinite(mu_yy))):
-                raise ValueError(f"magnetostatics '{self.name}': mu_dc_xx / mu_dc_yy must be finite and > 0 in every "
-                                 'window cell')
-            self._permeability = (mu_xx, mu_yy)
-        mu_xx, mu_yy = self._permeability
-        self._nu_xx = 1.0 / (MU0 * mu_xx)
-        self._nu_yy = 1.0 / (MU0 * mu_yy)
-        if self._log_reluctivity_state is not None:   # the saturating cells: exp of the compact loop state
+            mu_xx, mu_yy = materials.mu_dc_xx[window], materials.mu_dc_yy[window]
+        nu_xx = 1.0 / (MU0 * mu_xx.astype(dtype))
+        nu_yy = 1.0 / (MU0 * mu_yy.astype(dtype))
+        if self._assembled_reluctivity is not None:
             flat = self._nonlinear_flat
-            self._nu_xx.reshape(-1)[flat] = self.xp.exp(self._log_reluctivity_state[0]).astype(dtype)
-            self._nu_yy.reshape(-1)[flat] = self.xp.exp(self._log_reluctivity_state[1]).astype(dtype)
-        return self._nu_yy / self._radius_window, self._nu_xx / self._radius_window
+            nu_xx.reshape(-1)[flat] = self._assembled_reluctivity[0]
+            nu_yy.reshape(-1)[flat] = self._assembled_reluctivity[1]
+        return nu_xx, nu_yy
 
     def _assemble(self, full=True):
         """Assemble with the current nu; full=False (later saturation iterations: only nu changed, every c > 0) reuses
@@ -472,7 +501,10 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
             previous)
         if reset:
             self._log_reluctivity_state = None   # restart from every curve's B = 0 limit (none: the linear nu)
+            self._assembled_reluctivity = None   # (of the old set's cells)
         self._nonlinear = cells is not None
+        if not self._nonlinear:
+            self._permeability = None   # kept only while saturating
         self._nonlinear_cells, self._nonlinear_flat = cells, flat
         if saturating is not None:
             self._saturation = saturation.reshape(-1)[flat]
@@ -485,7 +517,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         A and proposes ln nu of the curves (J_s: nu(|B|), tables: |H| / B(|H|)). The first state is every curve's B = 0
         limit (the linear 1 / (mu0 mu_dc) for J_s curves)."""
         if self._log_reluctivity_state is None:
-            self._coefficients()   # reads and checks mu_dc
+            self._read_permeability()   # the B = 0 proposal reads mu_dc (no coefficient windows built here)
             zeros = self.xp.zeros(self._nonlinear_flat.size, dtype=np.float64)
             self._log_reluctivity_state = self._saturated_log_reluctivity(zeros, zeros)
 
@@ -494,7 +526,7 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
             self._solve_once(fields=False)
             flux_magnitude = self._saturating_flux_magnitude()
             # |H| = nu |B| in the (isotropic) table cells: B = H / nu there (no remanence), read by the tables only
-            field_magnitude = (self._nu_xx.reshape(-1)[self._nonlinear_flat].astype(np.float64) * flux_magnitude
+            field_magnitude = (self._assembled_reluctivity[0].astype(np.float64) * flux_magnitude
                                if self._bh_curves else None)
             return self._saturated_log_reluctivity(flux_magnitude, field_magnitude)
 
@@ -509,8 +541,8 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         flat = self._nonlinear_flat
         flux_x, flux_y = self._physical_flux_at_centres()
         # |B| = hypot(H_x / nu_xx, H_y / nu_yy) with (H_x, H_y) = +-(-flux_y, flux_x): the signs drop out
-        B_x = flux_y.reshape(-1)[flat] / self._nu_xx.reshape(-1)[flat]
-        B_y = flux_x.reshape(-1)[flat] / self._nu_yy.reshape(-1)[flat]
+        B_x = flux_y.reshape(-1)[flat] / self._assembled_reluctivity[0]
+        B_y = flux_x.reshape(-1)[flat] / self._assembled_reluctivity[1]
         return self.xp.hypot(B_x, B_y).astype(np.float64)
 
     def _physical_flux_at_centres(self):
@@ -535,7 +567,8 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         mu0 extension)."""
         xp = self.xp
         flat = self._nonlinear_flat
-        mu_xx, mu_yy = (mu.reshape(-1)[flat].astype(np.float64) for mu in self._permeability)
+        cells = xp.unravel_index(flat, self.system.window_shape)   # the kept mu_dc are window views (no flat view)
+        mu_xx, mu_yy = (mu[cells].astype(np.float64) for mu in self._permeability)
         if self._saturation is not None:
             nu_xx = saturation_reluctivity(flux_magnitude, mu_xx, self._saturation, xp)
             nu_yy = saturation_reluctivity(flux_magnitude, mu_yy, self._saturation, xp)
@@ -625,23 +658,36 @@ class MagneticPhysics(MirrorTotals, FieldSnapshots, DiffusionPhysicsBase):
         fields = self.fields
         self._write_potential_field()
 
+        # in place on the two fresh flux arrays (the out-of-place expressions' values up to the rounding of B^2): H, then
+        # B, then the energy density terms, beside the two nu windows (~5 solve-dtype windows at once instead of ~11)
         flux_x, flux_y = self._physical_flux_at_centres()
-        free = ~system.fixed_user
-        materials = self.domain.materials
-        names = materials.property_names()
-        remanence_x = xp.where(free, materials.remanence_x[window], 0.0) if 'remanence_x' in names else 0.0
-        remanence_y = xp.where(free, materials.remanence_y[window], 0.0) if 'remanence_y' in names else 0.0
-        sign = -1.0 if self._axisymmetric else 1.0   # flux = (H_y, -H_x) planar, (-H_z, H_r) axisymmetric
-        H_x = -sign * flux_y
-        H_y = sign * flux_x
-        B_x = H_x / self._nu_xx + remanence_x
-        B_y = H_y / self._nu_yy + remanence_y
+        H_x, H_y = flux_y, flux_x   # flux = (H_y, -H_x) planar, (-H_z, H_r) axisymmetric
+        if self._axisymmetric:
+            H_y *= -1.0
+        else:
+            H_x *= -1.0
         fields.H_x[window] = H_x
         fields.H_y[window] = H_y
+        nu_xx, nu_yy = self._reluctivities()
+        B_x, B_y = H_x, H_y
+        B_x /= nu_xx
+        B_y /= nu_yy
+        materials = self.domain.materials
+        remanent = [(name, flux_density) for name, flux_density in (('remanence_x', B_x), ('remanence_y', B_y))
+                    if name in materials.property_names()]
+        free = ~system.fixed_user if remanent else None
+        for name, flux_density in remanent:   # B = H / nu + B_r (free cells)
+            flux_density += xp.where(free, getattr(materials, name)[window], 0.0)
         fields.B_x[window] = B_x
         fields.B_y[window] = B_y
         fields.B_abs[window] = xp.hypot(B_x, B_y)
-        fields.w_mag[window] = 0.5 * (self._nu_xx * B_x ** 2 + self._nu_yy * B_y ** 2)
+        B_x *= B_x   # w_mag = (nu_xx B_x^2 + nu_yy B_y^2) / 2
+        B_x *= nu_xx
+        B_y *= B_y
+        B_y *= nu_yy
+        B_x += B_y
+        B_x *= 0.5
+        fields.w_mag[window] = B_x
         for destination, source in self._derived_pml_copies:
             xp.copyto(destination, source)
 

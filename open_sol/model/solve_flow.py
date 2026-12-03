@@ -20,8 +20,9 @@ by the "solver '<role>': " tag after the physics prefix (core.memory_estimate.so
 measured unit, so it is never split: a phase in which exactly one job has items sits whole at that job's work box
 (the physics' own arrays of the phase labelled with the physics), any other phase at the physics' work box (job items
 labelled with their job): place_memory. The physics' work box keeps the physics' own study arrays and work (operator
-assembly, right-hand sides, field updates). An item no rule places goes to the 'unplaced' step, never dropped: a new
-label prefix needs a rule in _memory_step / _time_step.
+assembly, right-hand sides, field updates). A build time item 'build of <owner>' (time_estimate.BUILD_OWNER_PREFIX)
+goes to the step of that owner's memory items (an unplaced owner: the model step). An item no rule places goes to the
+'unplaced' step, never dropped: a new label prefix needs a rule in _memory_step / _time_step.
 
 A box's memory figures are one basis, estimated and measured alike (FlowStep.pool_bytes / factor_bytes and their
 measured_pool_bytes / reported_factor_bytes): the graphics card arrays at the step's peak (kept + study-long + the
@@ -59,7 +60,7 @@ from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RES
                      MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY,
                      THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics, resolved_solvers, solver_backend,
                      solver_grid)
-from .time_estimate import estimation_runs, study_counts
+from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, study_counts
 
 # mesh kind -> its drop-down text ('Rectangular cells', ...)
 _MESH_KIND_LABELS = dict(next(param.choice_labels for param in MESH_PARAMS if param.name == 'kind'))
@@ -1288,6 +1289,9 @@ class _Builder:
         label = item.label
         if source == 'output':
             return 'output', label
+        if source == 'build' and label.startswith(BUILD_OWNER_PREFIX):   # where that owner's memory items are booked
+            key = self._memory_step(f'{label[len(BUILD_OWNER_PREFIX):]}: ')[0]
+            return ('model' if key == 'unplaced' else key), label
         match = _MESH_PREFIX.match(label)
         if match and f'mesh:{match.group(1)}' in self.steps:
             return f'mesh:{match.group(1)}', match.group(2)

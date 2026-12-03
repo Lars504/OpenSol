@@ -54,6 +54,21 @@ _START_VECTOR_SEED = 6          # deterministic ARPACK start vector (no symmetry
 # ARPACK to 1e-10 dominated the PARDISO Mie run (39 ms solves, two per application, ~660 applications)
 # E2: a caller that measured D A complex symmetric passes rayleigh_symmetrizer (2D FDFD, never with a Bloch phase): any
 # factor of a complex A (SuperLU, line-block too) then takes the same floor and polish (DBR: ~124 applications at eps)
+# A polished shift-invert search (mixed or double factor, E2) keeps its device Krylov-Schur basis complex64
+# (eigs_device(single_basis=True), half the basis bytes; single_basis_search): ARPACK stops at this tolerance, at or
+# above arpack_shift_invert.SINGLE_BASIS_MIN_TOLERANCE (the fp32 Arnoldi relation holds to ~1e-7 |H|; eigs_device
+# refuses a lower one loudly), and the float64 Rayleigh quotients square the Ritz vector error into the eigenvalue.
+# That holds only for pairs near |theta_max| (arpack_shift_invert SINGLE_BASIS_RELATION). The squared Cayley map
+# (theta = mu (1 + mu), mu = k_t^2 / (k^2 - k_t^2)) squares the |theta| spread of the wanted pairs, so it keeps
+# complex128. Measured on em_conical_fem_cudss (cudss_mixed): the complex64 basis put the 2nd and 5th nearest resonances
+# 2.5e-2 / 3.8e-2 off, with a Rayleigh move of 3.1e3 x k^2 (bad vectors, not only bad Ritz values); complex128: 5.3e-10
+SINGLE_BASIS_SPECTRAL_MAPS = ('shift_invert',)
+# Real spectra: a polished search reads Q from the quotients' Im, but the unconjugated quotient of a complex Ritz vector
+# of a REAL pencil keeps an imaginary leftover ~(1e-6)^2 x a gap ratio, at or above _LOSSLESS_RELATIVE_IMAG: a lossless
+# closed model on a mixed factor got a finite Q. Polished pencils are symmetric, so a real (D A, D B) with D B definite
+# has a real spectrum: _real_definite_pencil then keeps the real parts (definite_mass: the caller's word for a sparse B;
+# a diagonal B is tested). Lossiness is read from the values, never the dtype; a caller whose A is complex only by a
+# gauge (j k_z, j m) must solve in a real gauge (conical: G^-1 A G) or its lossless modes keep the leftover
 MIXED_EIGS_REFINEMENTS = 1
 MIXED_ARPACK_TOLERANCE = 1e-6
 # Tried and removed (2026-11): eigs on unrefined complex64 solves (half the solves: Mie eigs 7.0 -> 4.8 s), accepted
@@ -69,9 +84,11 @@ MIXED_ARPACK_TOLERANCE = 1e-6
 # ARPACK (operators too small for it) restarts from the random start plus the Ritz vectors found (_widened_start).
 # Mie sphere example (6.5e4 unknowns): pass 2 from scratch found nothing new; before S5a/S5b the two passes took 663 applications / 30 s.
 # The device pass reserves nothing (the reserve was half the basis item, 0.77 GiB on the nanobeam eighth model, held by
-# runs that never widen): a widening moves the kept rows to the host, frees the device basis and allocates the wider one
-# (_device_basis_for_widening: never two device bases), only when it fits the pool room; else no widening, with a
-# warning. The memory estimate books the first pass only. The host twin still reserves (host RAM).
+# runs that never widen). After every device pass the kept rows go to the host and the device basis is freed before the
+# resonance filter runs beside the factor (_parked_decomposition; dropped when no widening can follow), so the Krylov
+# phase and the filter phase never hold the basis together with the filter's uploads; a widening uploads the rows into
+# the wider basis (_device_basis_for_widening: only when it fits the pool room; else no widening, with a warning). The
+# memory estimate books the first pass only. The host twin still reserves (host RAM).
 MAX_WIDENINGS = 2
 WIDENING_BASIS_RESERVE = 2
 
@@ -81,29 +98,56 @@ def _device_basis_for_widening(kept_decomposition, wider_basis):
     rows go to the host when the wider basis fits gpu_memory.pool_room_bytes, and fits is False when it does not."""
     from ...core.gpu_memory import format_bytes, pool_room_bytes
     kept_basis, kept_hessenberg = kept_decomposition
-    if kept_basis.shape[0] >= wider_basis + 1:
+    parked = isinstance(kept_basis, np.ndarray)   # _parked_decomposition: no device rows held
+    if not parked and kept_basis.shape[0] >= wider_basis + 1:
         return kept_decomposition, '', True
     n_unknowns = int(kept_basis.shape[1])
     held_bytes = int(kept_basis.nbytes)
-    wider_bytes = (int(wider_basis) + 1) * 16 * n_unknowns
+    device_held = 0 if parked else held_bytes
+    wider_bytes = (int(wider_basis) + 1) * kept_basis.itemsize * n_unknowns   # complex64 rows: single_basis
     room = pool_room_bytes()   # None before a budget (scripts): the allocation itself decides
     growth = f'{format_bytes(held_bytes)} to {format_bytes(wider_bytes)} of GPU memory'
-    if room is not None and wider_bytes > room + held_bytes:
+    if room is not None and wider_bytes > room + device_held:
         return kept_decomposition, (
             f'the search was not widened (twice the eigenpairs): its Krylov basis would grow from {growth}, but only '
-            f'{format_bytes(room + held_bytes)} are free within the GPU memory budget; resonances may be missing. '
+            f'{format_bytes(room + device_held)} are free within the GPU memory budget; resonances may be missing. '
             'Reduce the cell count, set the eigen solver subspace_size lower, or move the target wavelength nearer '
             'the wanted resonances'), False
-    filled_rows = kept_hessenberg.shape[1] + 1
-    host_rows = kept_basis[:filled_rows].get()
-    del kept_basis, kept_decomposition   # the caller's tuple is replaced by the returned one: the device rows go
+    if parked:
+        host_rows = kept_basis
+    else:
+        host_rows = kept_basis[:kept_hessenberg.shape[1] + 1].get()
+        del kept_basis, kept_decomposition   # the caller's tuple is replaced by the returned one: the device rows go
     return (host_rows, kept_hessenberg), (
         f'the search was widened (twice the eigenpairs) and its Krylov basis grew from {growth}, which the memory '
         'estimate does not book'), True
+
+
+def _parked_decomposition(kept_decomposition, resumable):
+    """A device Krylov-Schur state before the resonance filter runs beside the factor: its filled rows moved to the host
+    (resumable: a widening may still resume it; _KrylovSchur uploads them into the wider storage), else None. Either
+    way the device basis is freed (a host twin's state is returned as it is)."""
+    if kept_decomposition is None or not resumable:
+        return None
+    kept_basis, kept_hessenberg = kept_decomposition
+    if isinstance(kept_basis, np.ndarray):
+        return kept_decomposition
+    return kept_basis[:kept_hessenberg.shape[1] + 1].get(), kept_hessenberg
 # Resonance filter (_ResonanceFilter): Ritz vectors per batched sparse product (A V, B V, W V of a column block); its
 # scratch is ~4 blocks of n x this complex128. The per-column host csr_matvec loops it replaced took 2.4 s of an 8 s
 # tetrahedral Mie run (44k Nedelec unknowns, 48 eigenpairs over two passes) and 1.0 s of the conical pipe (194k)
 FILTER_BLOCK_COLUMNS = 16
+# ... on the device, beside an own factor: narrower blocks (one cuSPARSE product reads the operator per block, ~ms)
+# and one operator uploaded at a time; with the Krylov basis on the host meanwhile (_parked_decomposition) the filter
+# held ~2.4 GiB less beside the factor than the 16-column blocks and kept A, B, W copies (690k Nedelec unknowns)
+FILTER_DEVICE_BLOCK_COLUMNS = 4
+# Device storage (solvers.device_matrices.device_matrix): a symmetric search (symmetric=True: A, B and a sparse W
+# complex / real symmetric, probed on upload, ValueError otherwise) keeps every sparse operator as its strict lower
+# triangle + diagonal (~0.27 GiB less for B than the full CSR on the 690k-unknown nanobeam eighth model) and applies it
+# by untransposed L products (bilinear: two per measure, twice the full CSR's reads, in a filter that is a small part of
+# eigs); real values stay float64 (12 of 20 B per stored entry: a lossless, PML-free B or A, and W unless Bloch phases
+# make it complex Hermitian: P^H W P, full complex CSR, never lower-triangle storage), applied to complex operands
+# through their float64 view, never as a complex128 copy (cuSPARSE casts a real CSR per product)
 # label of the filter's run-time item (resonance_filter_time_item), named by the solve method's filter step
 FILTER_ITEM = 'resonance filter (Rayleigh quotients, PML shares)'
 # host B v of a sparse B (_PencilMass.times: two per squared-Cayley application) cut into row blocks on this many threads
@@ -120,6 +164,18 @@ def _mass_pool():
         from concurrent.futures import ThreadPoolExecutor
         _MASS_POOL.append(ThreadPoolExecutor(max_workers=HOST_MASS_THREADS, thread_name_prefix='pencil_mass'))
     return _MASS_POOL[0]
+
+
+def _host_product(matrix, vectors):
+    """matrix @ vectors of a scipy sparse matrix and host (n,) / (n, k) vectors; a real matrix applied to complex vectors
+    through their float64 view (one real product of the interleaved Re / Im columns: scipy would cast the matrix values
+    to complex128 per product)."""
+    if np.iscomplexobj(matrix.data) or not np.iscomplexobj(vectors):
+        return matrix @ vectors
+    vectors = np.ascontiguousarray(vectors, dtype=np.complex128)
+    pairs = vectors.view(np.float64).reshape(vectors.shape[0], -1)   # row i: Re v_i0, Im v_i0, Re v_i1, ...
+    product = np.ascontiguousarray(matrix @ pairs, dtype=np.float64)
+    return product.view(np.complex128).reshape((matrix.shape[0],) + vectors.shape[1:])
 
 
 @dataclass(frozen=True, eq=False)
@@ -168,19 +224,26 @@ class EigenSolve:
 
 @dataclass(frozen=True, eq=False)
 class _PencilMass:
-    """B = -M of the pencil on flat unknowns: an (n,) complex128 diagonal (FDFD faces / cells) or a complex128 scipy
-    CSR (FEM edge mass); `free` = rows of B not all zero (pinned rows have none)."""
+    """B = -M of the pencil on flat unknowns: an (n,) complex128 diagonal (FDFD faces / cells) or a scipy CSR (FEM edge
+    mass), float64 when M has no imaginary part (a lossless, PML-free mass: 12 B per stored entry instead of 20 on the
+    host and the device, applied to complex vectors through their float64 view), else complex128; `free` = rows of B
+    not all zero (pinned rows have none)."""
     diagonal: object   # (n,) or None
     matrix: object     # scipy CSR or None
 
     @classmethod
     def of_mass(cls, mass):
-        """B = -mass for an (n,) M diagonal or a square scipy sparse M."""
+        """B = -mass for an (n,) M diagonal or a square scipy sparse M (a complex one without imaginary part: real)."""
         import scipy.sparse
         if scipy.sparse.issparse(mass):
             if mass.shape[0] != mass.shape[1]:
                 raise ValueError(f'solve_resonances needs a square sparse mass matrix, got shape {mass.shape}')
-            return cls(diagonal=None, matrix=(-mass).tocsr().astype(np.complex128))
+            matrix = (-mass).tocsr()
+            if np.iscomplexobj(matrix.data):
+                if np.any(matrix.data.imag):
+                    return cls(diagonal=None, matrix=matrix.astype(np.complex128, copy=False))
+                matrix = matrix.real   # one O(nnz) scan: a real mass never becomes a complex128 copy
+            return cls(diagonal=None, matrix=matrix.astype(np.float64, copy=False))
         return cls(diagonal=-np.asarray(mass, dtype=np.complex128).ravel(), matrix=None)   # a copy (unary minus)
 
     @property
@@ -228,40 +291,50 @@ class _PencilMass:
         return tuple(blocks) if len(blocks) > 1 else None
 
     def times(self, vectors):
-        """B @ vectors on the host, vectors (n,) or (n, k); a large sparse B by row blocks on _mass_pool threads."""
+        """B @ vectors on the host, vectors (n,) or (n, k); a large sparse B by row blocks on _mass_pool threads; a real
+        B through the float64 view of complex vectors (_host_product)."""
         if self.matrix is not None:
             blocks = self._row_blocks
             if blocks is None:
-                return self.matrix @ vectors
+                return _host_product(self.matrix, vectors)
             vectors = np.asarray(vectors)
             out = np.empty((self.matrix.shape[0],) + vectors.shape[1:], dtype=np.result_type(self.matrix.dtype, vectors))
 
             def product(block):
                 start, stop, rows = block
-                out[start:stop] = rows @ vectors
+                out[start:stop] = _host_product(rows, vectors)
             list(_mass_pool().map(product, blocks))   # list: a worker's exception raises here
             return out
         return self.diagonal.reshape((-1,) + (1,) * (np.ndim(vectors) - 1)) * vectors
 
-    def device_times(self):
-        """Callable v -> B v on cupy vectors (B uploaded once)."""
+    def device_matrix(self, symmetric=False):
+        """Device copy of a sparse B (None for a diagonal B), one upload the device solves and the resonance filter
+        share: solvers.device_matrices.device_matrix (float64 values of a real B; symmetric: B^T = B probed, its strict
+        lower triangle + diagonal, ValueError for an unsymmetric B)."""
+        if self.matrix is None:
+            return None
+        from ...solvers.device_matrices import device_matrix
+        return device_matrix(self.matrix, symmetric=bool(symmetric), real=not np.iscomplexobj(self.matrix.data))
+
+    def device_times(self, device_matrix=None, symmetric=False):
+        """Callable v -> B v on cupy complex128 vectors (B uploaded once; device_matrix: a sparse B's device_matrix
+        already uploaded, else uploaded here with `symmetric` storage)."""
         import cupy as cp
         if self.matrix is None:
             diagonal = cp.asarray(self.diagonal)
             return lambda vector: diagonal * vector
-        import cupyx.scipy.sparse
-        matrix = cupyx.scipy.sparse.csr_matrix(self.matrix)
+        matrix = self.device_matrix(symmetric) if device_matrix is None else device_matrix
         return lambda vector: matrix @ vector
 
 
 def solve_resonances(host_operator, mass, omega_target, energy_weights, in_window, n_resonances, field_of=None,
                      spectral_map='shift_invert', warnings=(), eigen_solver=None, factorization=None, ordering=None,
                      tolerance_floor=0.0, basis_per_wanted=0, symmetrizer=None, symmetric=False, equilibration=None,
-                     in_region=None, min_region_fraction=0.0, rayleigh_symmetrizer=None):
+                     in_region=None, min_region_fraction=0.0, rayleigh_symmetrizer=None, definite_mass=None):
     """EigenSolve of up to n_resonances resonances nearest omega_target [rad/s] of the host operator A assembled there
     (module header) on flat unknowns: mass = complex M diagonal (0 = pinned row) or scipy sparse M (FEM; a pinned row
-    is all zero), energy_weights = (n,) |u|^2 weights or a sparse real energy matrix W (per-row share Re(conj(u) W u))
-    and in_window the non-PML rows of the PML share; field_of(vector) -> Resonance.field (None: the vector itself);
+    is all zero), energy_weights = (n,) |u|^2 weights or a sparse real (Bloch: Hermitian) energy matrix W (per-row
+    share Re(conj(u) W u)) and in_window the non-PML rows of the PML share; field_of(vector) -> Resonance.field (None: the vector itself);
     spectral_map of SPECTRAL_MAPS; warnings = the caller's size-rule notes; eigen_solver (solvers.arpack_shift_invert,
     None = default settings) on `factorization` of A (solve_host, host_bytes, description; None = the eigen solver's
     factorize_host: host SuperLU with the elimination `ordering` of the unknowns, None = SuperLU's minimum degree, or
@@ -269,10 +342,36 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
     tolerance_floor, basis basis_per_wanted x the wanted eigenpairs unless the node sets one (0 = scipy's default;
     MAX_WIDENINGS doublings of the wanted eigenpairs while the PML filter leaves fewer than n_resonances);
     symmetrizer (n,) diagonal D with D A complex symmetric: an own cuDSS / MUMPS / PARDISO factor is the LDL^T of D A
-    (D B the mass); symmetric: A itself is complex symmetric (FEM, no symmetrizer: the same LDL^T); equilibration (n,)
+    (D B the mass); symmetric: A itself is complex symmetric (FEM, no symmetrizer: the same LDL^T; on the device A, a
+    sparse B and a sparse W are stored as lower triangles, their symmetry probed: ValueError if not); equilibration (n,)
     > 0: the row scale of such a factor (None = its |diag|^-1/2); in_region (n,) bool rows of a region (None: none)
     and min_region_fraction in [0, 1] (module header); rayleigh_symmetrizer (n,) D with D A complex symmetric, checked
-    by the caller: a complex A is polished (module header) on any factor, SuperLU and a given one too."""
+    by the caller: a complex A is polished (module header) on any factor, SuperLU and a given one too; definite_mass
+    (module header "Real spectra"): True = the caller vouches a real sparse M definite (FEM masses of positive real
+    eps), None = only a diagonal M of one sign on the free rows counts, False = never. An own factor
+    (factorization None) is released on return and on an exception (root "GPU memory and session lifetime": cuDSS /
+    MUMPS / PARDISO memory is invisible to the pools, and a traceback would keep it alive)."""
+    owned = []   # the own factor, once made
+    try:
+        return _solve_resonances(
+            owned, host_operator, mass, omega_target, energy_weights, in_window, n_resonances, field_of=field_of,
+            spectral_map=spectral_map, warnings=warnings, eigen_solver=eigen_solver, factorization=factorization,
+            ordering=ordering, tolerance_floor=tolerance_floor, basis_per_wanted=basis_per_wanted,
+            symmetrizer=symmetrizer, symmetric=symmetric, equilibration=equilibration, in_region=in_region,
+            min_region_fraction=min_region_fraction, rayleigh_symmetrizer=rayleigh_symmetrizer,
+            definite_mass=definite_mass)
+    finally:
+        for factor in owned:
+            release = getattr(factor, 'release', None)   # a host SuperLU Factorization has none (numpy memory)
+            if release is not None:
+                release()
+
+
+def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, in_window, n_resonances, field_of,
+                      spectral_map, warnings, eigen_solver, factorization, ordering, tolerance_floor, basis_per_wanted,
+                      symmetrizer, symmetric, equilibration, in_region, min_region_fraction, rayleigh_symmetrizer,
+                      definite_mass):
+    """solve_resonances; its own factor is appended to `owned` as soon as it exists (the caller releases it)."""
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     omega_target = float(omega_target)
@@ -300,7 +399,9 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
     if factorization is None:   # own factor of A + (sigma - k_t^2) M, sigma = shift: never exactly on a resonance
         import scipy.sparse
         target_squared, shift = shift, shift * (1.0 + SHIFT_RELATIVE_OFFSET)
-        host_operator = (host_operator - (shift - target_squared) * b_mass.sparse()).tocsr()
+        # complex128 also for a real A and B (the factor solves the complex Krylov vectors)
+        host_operator = (host_operator - (shift - target_squared) * b_mass.sparse()).tocsr().astype(np.complex128,
+                                                                                                    copy=False)
     on_device = False   # an own cuDSS factor: each application runs on the GPU, one vector transfer each way
     polish = False      # LDL^T of D A: ARPACK to MIXED_ARPACK_TOLERANCE, then the float64 Rayleigh quotient per vector
     refine = False      # a mixed polished factor: MIXED_EIGS_REFINEMENTS float64 steps per solve
@@ -316,6 +417,7 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
             factor_operator = (scipy.sparse.diags(symmetrizer) @ host_operator).tocsr()
         factorization = eigen_solver.factorize_host(factor_operator, ordering=ordering,
                                                     symmetric=symmetrized or bool(symmetric), row_scale=equilibration)
+        owned.append(factorization)
         on_device = is_cudss_factor(factorization)
         # a mixed LDL^T: cuDSS on the device, MUMPS / PARDISO on the host (factor_precision 'double' after a fallback);
         # a double one of a complex A whose caller floored ARPACK (module constants)
@@ -331,14 +433,20 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
         polish = True
         row_scale = np.asarray(rayleigh_symmetrizer, dtype=np.complex128).ravel()
         tolerance_floor = max(float(tolerance_floor), MIXED_ARPACK_TOLERANCE)
+    # a polished real symmetric-definite pencil: its quotients' imaginary parts are round-off (module header)
+    real_spectrum = polish and _real_definite_pencil(host_operator, b_mass, row_scale, free, definite_mass)
     factorized = time.perf_counter()
     n_wanted = min(2 * n_resonances + 10, n_free - 2)
     random = np.random.default_rng(_START_VECTOR_SEED)
     start_vector = (random.standard_normal(n_unknowns) + 1j * random.standard_normal(n_unknowns))
     start_vector[~free] = 0.0
     target_wavelength = 2.0 * math.pi * C0 / omega_target
+    # a sparse B (FEM) goes to the device once: the device solves and the resonance filter read the same copy (two
+    # copies held ~0.58 GB beside the factor on the 690k-unknown nanobeam eighth model); symmetric: its lower triangle,
+    # a real B float64 (FILTER_DEVICE_BLOCK_COLUMNS comment)
+    device_mass = (b_mass.device_matrix(symmetric=bool(symmetric)) if on_device and scaled_b is b_mass else None)
     if on_device:
-        b_times = scaled_b.device_times()
+        b_times = scaled_b.device_times(device_mass)
         solves_before = (factorization.n_solves, factorization.solve_seconds)
 
         def solve(vector):   # cudss_mixed: MIXED_EIGS_REFINEMENTS steps when polished, else to full accuracy
@@ -359,7 +467,8 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
             return scaled + shift * solve(b_times(scaled))
     resonance_filter = _ResonanceFilter(host_operator, b_mass, energy_weights, in_window, in_region,
                                         row_scale if polish else None, on_gpu=on_device or eigen_solver.device_arnoldi,
-                                        quotients=spectral_map != 'shift_invert' or polish)
+                                        quotients=spectral_map != 'shift_invert' or polish, device_mass=device_mass,
+                                        symmetric=bool(symmetric))
 
     def eigen_passes(n_wanted, start_vector):
         """_EigenPasses of eigs on the current solves from n_wanted eigenpairs, doubled while the PML filter leaves
@@ -379,7 +488,11 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
                 basis_kept = basis_kept or kept_decomposition is not None
                 theta, vectors, pass_applications, converged, kept_decomposition = eigen_solver.eigs_device(
                     apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=tolerance_floor,
-                    default_basis=default_basis, resume=kept_decomposition, matvec_on_host=host_device)
+                    default_basis=default_basis, resume=kept_decomposition, matvec_on_host=host_device,
+                    single_basis=single_basis_search(polish, spectral_map))   # MIXED_ARPACK_TOLERANCE comment
+                # the filter runs beside the factor without the device basis: its rows wait on the host for a widening
+                kept_decomposition = _parked_decomposition(
+                    kept_decomposition, widenings < MAX_WIDENINGS and n_wanted < n_free - 2)
             elif eigs_host is not None:
                 basis_kept = basis_kept or kept_decomposition is not None
                 theta, vectors, pass_applications, converged, kept_decomposition = eigs_host(
@@ -393,7 +506,8 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
             applications += pass_applications
             theta = np.asarray(theta, dtype=np.complex128)
             candidates, dropped, rayleigh_change = _filtered_candidates(
-                theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish, min_region_fraction)
+                theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish, min_region_fraction,
+                real_spectrum=real_spectrum)
             # stop when enough, at the limit, or when the last doubling found no new resonance (only PML modes near)
             if (len(candidates) >= n_resonances or len(candidates) == previous_count or widenings == MAX_WIDENINGS
                     or n_wanted >= n_free - 2):
@@ -461,9 +575,35 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
     return EigenSolve(resonances=resonances, info=info)
 
 
+def single_basis_search(polished, spectral_map) -> bool:
+    """Whether solve_resonances keeps a complex64 device Krylov basis: a polished search on a map of
+    SINGLE_BASIS_SPECTRAL_MAPS (the memory / time estimators ask the same)."""
+    if spectral_map not in SPECTRAL_MAPS:
+        raise ValueError(f"spectral_map must be one of {', '.join(SPECTRAL_MAPS)}, got {spectral_map!r}")
+    return bool(polished) and spectral_map in SINGLE_BASIS_SPECTRAL_MAPS
+
+
 def _is_complex(host_operator) -> bool:
     """Whether a scipy sparse operator has a non-zero imaginary entry (PML, loss)."""
     return bool(np.any(host_operator.data.imag)) if np.iscomplexobj(host_operator.data) else False
+
+
+def _real_definite_pencil(host_operator, b_mass, row_scale, free, definite_mass) -> bool:
+    """Whether a polished search's pencil (D A, D B) is real symmetric with D B definite, so every eigenvalue is real
+    (module header "Real spectra"): A, B and D without imaginary part, and D B of one sign on the free rows for a
+    diagonal B, definite_mass True (the caller's word) for a sparse one; definite_mass False: never. Only the values
+    decide: a gauge-complex A (j k_z, j m entries) or a complex Bloch phase reads as complex (no change)."""
+    if definite_mass is False or _is_complex(host_operator):
+        return False
+    if row_scale is not None and np.any(np.asarray(row_scale).imag):
+        return False
+    if b_mass.matrix is not None:
+        return bool(definite_mass) and not _is_complex(b_mass.matrix)
+    diagonal = b_mass.diagonal if row_scale is None else np.asarray(row_scale) * b_mass.diagonal
+    if np.any(diagonal.imag):
+        return False
+    values = diagonal.real[free]
+    return bool(values.size) and bool(np.all(values > 0.0) or np.all(values < 0.0))
 
 
 @dataclass(frozen=True, eq=False)
@@ -499,13 +639,19 @@ def _widened_start(start_vector, vectors, free):
 
 
 def _energy_weights(energy_weights, n_unknowns):
-    """(n,) float64 weights or a real scipy CSR energy matrix of n_unknowns rows (ValueError otherwise)."""
+    """(n,) float64 weights or a scipy CSR energy matrix of n_unknowns rows: float64 when real (also a complex one
+    without imaginary part), else complex128 (Hermitian: Bloch P^H W P); ValueError otherwise."""
     import scipy.sparse
     if scipy.sparse.issparse(energy_weights):
         if energy_weights.shape != (n_unknowns, n_unknowns):
             raise ValueError(f'solve_resonances needs an ({n_unknowns}, {n_unknowns}) energy matrix, got shape '
                              f'{energy_weights.shape}')
-        return energy_weights.tocsr()
+        energy_weights = energy_weights.tocsr()
+        if np.iscomplexobj(energy_weights.data):
+            if np.any(energy_weights.data.imag != 0.0):   # Bloch phases: the filter's complex product
+                return energy_weights.astype(np.complex128, copy=False)
+            energy_weights = energy_weights.real   # real: the filter's float64 products of Re v and Im v
+        return energy_weights.astype(np.float64, copy=False)
     energy_weights = np.asarray(energy_weights, dtype=np.float64).ravel()
     if energy_weights.size != n_unknowns:
         raise ValueError(f'solve_resonances needs one energy weight per unknown ({n_unknowns}), got '
@@ -514,35 +660,54 @@ def _energy_weights(energy_weights, n_unknowns):
 
 
 class _ResonanceFilter:
-    """A, B = -M, the energy weights W, the window / region rows and the polish row scale D of solve_resonances, on the
-    device (on_gpu) or the host: per-column measures of a pass's Ritz vectors by one sparse product per operator;
-    quotients False (plain shift-invert, no polish): A and B are neither stored nor applied, their measures are 0."""
+    """A, B = -M, the energy weights W, the window / region rows and the polish row scale D of solve_resonances:
+    per-column measures of a pass's Ritz vectors, one sparse operator at a time over column blocks. On the device
+    (on_gpu) the sparse operators stay on the host between passes: each measures call returns the pool's cached blocks,
+    uploads one operator (solvers.device_matrices: float64 when real; symmetric: lower triangle + diagonal, probed;
+    a complex Hermitian W of Bloch phases full complex128), applies it to every block of FILTER_DEVICE_BLOCK_COLUMNS and frees it before the next (beside an own factor
+    the filter never holds two; device_mass: the solves' device copy of a sparse B, read instead). On the host: blocks
+    of FILTER_BLOCK_COLUMNS. quotients False (plain shift-invert, no polish): A and B are neither kept nor applied, their
+    measures are 0."""
     _MEASURES = ('mass', 'operator', 'scaled_operator', 'scaled_mass', 'energy', 'window', 'region')
 
     def __init__(self, host_operator, b_mass, energy_weights, in_window, in_region, row_scale, on_gpu,
-                 quotients=True):
+                 quotients=True, device_mass=None, symmetric=False):
         if on_gpu:
             import cupy as xp
-            import cupyx.scipy.sparse
-
-            def stored(matrix):   # complex128 CSR (a complex cuSPARSE product of the complex vectors)
-                return cupyx.scipy.sparse.csr_matrix(matrix.tocsr().astype(np.complex128))
         else:
             xp = np
-
-            def stored(matrix):
-                return matrix.tocsr()
         self.xp = xp
+        self.on_gpu = bool(on_gpu)
+        self.symmetric = bool(symmetric)   # device storage of A, a sparse B / W: lower triangle + diagonal
         self.quotients = bool(quotients)
-        self.operator = stored(host_operator) if self.quotients else None
+        self.operator = host_operator.tocsr() if self.quotients else None   # host; uploaded per measures call
         self.mass_diagonal = b_mass.matrix is None
         self.mass = (None if not self.quotients else
-                     xp.asarray(b_mass.diagonal)[:, None] if self.mass_diagonal else stored(b_mass.matrix))
+                     xp.asarray(b_mass.diagonal)[:, None] if self.mass_diagonal else b_mass.matrix)
+        self.device_mass = device_mass if self.on_gpu else None
         self.weights_diagonal = isinstance(energy_weights, np.ndarray)
-        self.weights = (xp.asarray(energy_weights)[:, None] if self.weights_diagonal else stored(energy_weights))
-        self.window = xp.asarray(in_window, dtype=np.float64)[:, None]
-        self.region = None if in_region is None else xp.asarray(in_region, dtype=np.float64)[:, None]
+        # float32 rows (kept for the whole search): the 0 / 1 window and region exactly, diagonal energy weights to 6e-8
+        # relative, which only moves the PML / region fractions the filter compares with its thresholds (energies
+        # themselves are summed in float64: |v|^2 float64 x float32 promotes); B and D stay complex128 (Rayleigh polish)
+        self.weights = (xp.asarray(energy_weights, dtype=np.float32)[:, None] if self.weights_diagonal
+                        else energy_weights.tocsr())
+        # a complex sparse W is Hermitian (Bloch P^H W P), never complex symmetric: full storage, complex product
+        self.weights_real = self.weights_diagonal or not np.iscomplexobj(self.weights.data)
+        self.window = xp.asarray(in_window, dtype=np.float32)[:, None]
+        self.region = None if in_region is None else xp.asarray(in_region, dtype=np.float32)[:, None]
         self.row_scale = None if row_scale is None else xp.asarray(row_scale)[:, None]
+
+    def _applied_form(self, matrix, diagonal, kept=None, real=None, symmetric=None):
+        """The operator measures applies: a diagonal column as stored, a sparse one on the host as is, on the device
+        `kept` (an uploaded copy the caller holds) or a fresh device_matrix upload the caller frees after use (real:
+        float64 storage, None: float64 when the values are real; symmetric storage when the search is, unless
+        `symmetric` says otherwise)."""
+        if diagonal or not self.on_gpu:
+            return matrix
+        if kept is not None:
+            return kept
+        from ...solvers.device_matrices import device_matrix
+        return device_matrix(matrix, symmetric=self.symmetric if symmetric is None else symmetric, real=real)
 
     def measures(self, vectors) -> dict:
         """Host (k,) arrays per column v of host vectors (n, k): mass v^H B v, operator v^H A v, scaled_operator
@@ -550,28 +715,60 @@ class _ResonanceFilter:
         |v|^2 w or Re(conj(v) (W v)) (all rows / in_window / in_region; region 0 without one)."""
         xp = self.xp
         n_columns = vectors.shape[1]
-        result = np.zeros((len(self._MEASURES), n_columns), dtype=np.complex128)
-        for start in range(0, n_columns, FILTER_BLOCK_COLUMNS):
-            block = slice(start, min(start + FILTER_BLOCK_COLUMNS, n_columns))
-            columns = xp.asarray(np.ascontiguousarray(vectors[:, block]), dtype=np.complex128)
-            conjugate = xp.conj(columns)
-            energies = (xp.abs(columns) ** 2 * self.weights if self.weights_diagonal
-                        else xp.real(conjugate * (self.weights @ columns)))
-            region = (xp.zeros(columns.shape[1], dtype=np.float64) if self.region is None
+        width = FILTER_DEVICE_BLOCK_COLUMNS if self.on_gpu else FILTER_BLOCK_COLUMNS
+        blocks = [slice(start, min(start + width, n_columns)) for start in range(0, n_columns, width)]
+        result = {name: np.zeros(n_columns, dtype=np.complex128) for name in self._MEASURES}
+        if self.on_gpu:   # the solves' cached vectors go back to the device before the uploads (factor beside them)
+            from ...core.gpu_memory import release_cached_blocks
+            release_cached_blocks()
+
+        def columns_of(block):
+            return xp.asarray(np.ascontiguousarray(vectors[:, block]), dtype=np.complex128)
+
+        def to_host(parts):   # one read per block and operator
+            return parts.get() if xp is not np else parts
+        weights = self._applied_form(self.weights, self.weights_diagonal, real=self.weights_real,
+                                     symmetric=None if self.weights_real else False)
+        for block in blocks:
+            columns = columns_of(block)
+            if self.weights_diagonal:
+                energies = xp.abs(columns) ** 2 * weights
+            elif not self.weights_real:   # Hermitian W (Bloch): Re(conj(v) (W v)) per row, one complex product
+                energies = xp.real(xp.conj(columns) * (weights @ columns))
+            else:   # W real: Re(conj(v) W v) = Re v W Re v + Im v W Im v, one real product (no complex copy of W)
+                n_block = columns.shape[1]
+                parts = xp.concatenate((columns.real, columns.imag), axis=1)
+                products = weights @ parts
+                energies = parts[:, :n_block] * products[:, :n_block] + parts[:, n_block:] * products[:, n_block:]
+                del parts, products
+            del columns
+            region = (xp.zeros(energies.shape[1], dtype=np.float64) if self.region is None
                       else xp.sum(energies * self.region, axis=0))
-            if self.quotients:
-                applied = self.operator @ columns
-                massed = self.mass * columns if self.mass_diagonal else self.mass @ columns
-                scaled = columns if self.row_scale is None else self.row_scale * columns   # D v (v^T D = (D v)^T)
-                quotient_parts = (xp.sum(conjugate * massed, axis=0), xp.sum(conjugate * applied, axis=0),
-                                  xp.sum(scaled * applied, axis=0), xp.sum(scaled * massed, axis=0))
-            else:
-                quotient_parts = (xp.zeros(columns.shape[1], dtype=np.complex128),) * 4
-            parts = xp.stack((*quotient_parts, xp.sum(energies, axis=0).astype(np.complex128),
-                              xp.sum(energies * self.window, axis=0).astype(np.complex128),
-                              region.astype(np.complex128)))
-            result[:, block] = parts.get() if xp is not np else parts   # one read per block
-        return dict(zip(self._MEASURES, result))
+            parts = to_host(xp.stack((xp.sum(energies, axis=0), xp.sum(energies * self.window, axis=0), region)))
+            del energies
+            result['energy'][block], result['window'][block], result['region'][block] = parts
+        del weights
+        if self.quotients:
+            for names, matrix, diagonal, kept in ((('operator', 'scaled_operator'), self.operator, False, None),
+                                                  (('mass', 'scaled_mass'), self.mass, self.mass_diagonal,
+                                                   self.device_mass)):
+                applied_by = self._applied_form(matrix, diagonal, kept)
+                for block in blocks:
+                    columns = columns_of(block)
+                    scaled = columns if self.row_scale is None else self.row_scale * columns   # D v (v^T D = (D v)^T)
+                    if self.on_gpu and self.symmetric and not diagonal:   # untransposed L products (bilinear)
+                        parts = to_host(xp.stack((applied_by.bilinear(xp.conj(columns), columns),
+                                                  applied_by.bilinear(scaled, columns))))
+                    else:
+                        applied = (applied_by * columns if diagonal else applied_by @ columns if self.on_gpu
+                                   else _host_product(applied_by, columns))
+                        parts = to_host(xp.stack((xp.sum(xp.conj(columns) * applied, axis=0),
+                                                  xp.sum(scaled * applied, axis=0))))
+                        del applied
+                    del columns, scaled
+                    result[names[0]][block], result[names[1]][block] = parts
+                del applied_by
+        return result
 
 
 def region_filter(in_region, min_region_fraction, n_unknowns):
@@ -599,15 +796,24 @@ def element_region_rows(dofs, free, element_mask) -> np.ndarray:
     return rows[np.asarray(free)]
 
 
-def resonance_filter_time_item(backend, unknowns, filter_entries, eigenpairs):
+def resonance_filter_time_item(backend, unknowns, filter_entries, eigenpairs, symmetric=False, single_basis=False):
     """Run-time TimeItem of the resonance filter per eigenpair of a pass (_ResonanceFilter; filter_entries = stored
-    entries of A and a sparse B / W): on the gpu one upload, the sparse products and ~14 vector passes; on the cpu the
-    batched host product (matrix read once per FILTER_BLOCK_COLUMNS). Count: the first pass, a guess up to the widenings."""
+    entries of A and a sparse B / W): on the gpu the column uploaded once per operator (3), the pass's operator uploads
+    shared by its eigenpairs, the sparse products and ~14 vector passes; on the cpu the batched host product (matrix
+    read once per FILTER_BLOCK_COLUMNS). symmetric (solve_resonances(symmetric=True)): device lower triangles, half the
+    upload bytes, the quotient measures read them twice (bilinear); single_basis: the parked basis rows are complex64.
+    Count: the first pass, a guess up to the widenings."""
     from ...core import time_estimate as te
     from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES
     vector_bytes = COMPLEX128_BYTES * float(unknowns)
     if backend == 'gpu':
-        ops = (te.Transfer(vector_bytes), te.Spmv(float(unknowns), float(filter_entries), COMPLEX128_BYTES),
+        storage = 0.5 if symmetric else 1.0   # lower triangle + diagonal (real values: 12 of 20 B, not counted)
+        uploads = storage * COMPLEX128_CSR_ENTRY_BYTES * float(filter_entries) / max(float(eigenpairs), 1.0)
+        # + the Krylov basis parked on the host (_parked_decomposition): ~5 rows per eigenpair (basis 5 x wanted),
+        # complex64 rows on a single_basis_search
+        parked_rows = 5.0 * vector_bytes * (0.5 if single_basis else 1.0)
+        ops = (te.Transfer(3.0 * vector_bytes + uploads + parked_rows),
+               te.Spmv(float(unknowns), (2.0 if symmetric else 1.0) * float(filter_entries), COMPLEX128_BYTES),
                te.Elementwise(12.0 * vector_bytes, 2.0 * vector_bytes, launches=2), te.PythonCalls(2))
     else:
         ops = (te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * float(filter_entries) / FILTER_BLOCK_COLUMNS
@@ -618,10 +824,11 @@ def resonance_filter_time_item(backend, unknowns, filter_entries, eigenpairs):
 
 
 def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish,
-                         min_region_fraction=0.0):
+                         min_region_fraction=0.0, real_spectrum=False):
     """(candidates (|omega - omega_t|, omega, pml_fraction, region_fraction, vector) nearest first, dropped counts
     {'pml', 'region'}, largest relative k^2 move of the polish or None) of one ARPACK pass, measures from
-    resonance_filter (a _ResonanceFilter); polish: float64 Rayleigh quotients of D A, D B; min_region_fraction: region."""
+    resonance_filter (a _ResonanceFilter); polish: float64 Rayleigh quotients of D A, D B; min_region_fraction: region;
+    real_spectrum (_real_definite_pencil): the polished k^2 keep their real parts (module header "Real spectra")."""
     usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
     vectors = np.asarray(vectors)[:, usable]
     measures = resonance_filter.measures(vectors)
@@ -634,6 +841,8 @@ def _filtered_candidates(theta, vectors, spectral_map, shift, resonance_filter, 
         numerators = measures['scaled_operator']
         denominators = -measures['scaled_mass']   # D M = -D B
         polished = shift - numerators / denominators   # A u = (k_t^2 - k^2) M u
+        if real_spectrum:   # the ~(1e-6)^2 x gap-ratio imaginary leftover of a complex Ritz vector is no loss
+            polished = polished.real.astype(np.complex128)
         rayleigh_change = float(np.max(np.abs(polished - k_squared) / np.abs(k_squared), initial=0.0))
         k_squared = polished
     static = (np.zeros(k_squared.shape, dtype=bool) if spectral_map == 'shift_invert'

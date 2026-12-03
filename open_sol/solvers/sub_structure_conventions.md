@@ -15,13 +15,21 @@ Root rules: structure_conventions.md "Solver roles".
   it" test of every factorize path, `release_factor`, `is_cudss_factor` beside `host_direct.is_host_direct_factor`),
   sparse_direct (`require_backend_operator`, `recycled_gmres`, `cudss_precision`), diffusion_direct
   (`ExactSolveRecord`), pcg (`DeviceCsrProduct`, the capturable gpu CSR product; the CPU CG numbers of
-  definition_helpers' warning).
+  definition_helpers' warning), device_matrices (`device_matrix`: the device copy of a host matrix that products read
+  beside a factor; estimators `device_matrix_bytes`, `device_product_bytes`).
 - Profile hash: `core.time_profile` hashes sparse_direct.py, cudss_factor.py and host_direct.py (its cuDSS / PARDISO
   curves run them; any edit
   outdates every stored profile, core sub file "Run-time estimate"), so only runtime code lives there: size, memory,
   fill and time rules go to `direct_estimates` (size limits, cusolver_qr workspace, DevicePencil and cuDSS pool /
   factor bytes, FactorFill, box_dissection_entries, the sparse_direct time recipe), DiffusionDirectSolver /
   ExactSolveRecord to `diffusion_direct`.
+- Real stays real on the device: a cupyx CSR of a real matrix times a complex cupy operand casts the MATRIX to
+  complex128 on every product (cusparse `_cast_common_type`), so a stored float64 copy silently costs a complex copy
+  per call. Real matrices meeting complex vectors go through `device_matrix` (float64 view of the operand), never a
+  bare `cupyx...csr_matrix(real) @ complex`; a complex128 upload of a real matrix (`astype(np.complex128)` before the
+  upload) is the same waste kept for good.
+- cupyx `csr_matrix((data, indices, indptr), shape=)` takes cupy arrays only: host numpy arrays raise 'data,
+  indices, and indptr should be 1-D' (whatever their ndim); `cp.asarray` each first, or pass the scipy matrix itself.
 - Naming: `PhysicsSolver` (core.solver_base) is the physics runtime; objects here are named by role (PCGSolver is a
   LinearSolver).
 
@@ -95,6 +103,11 @@ Root rules: structure_conventions.md "Solver roles".
   is empty, the solution vector is physics-owned, a matrix-free mixed caller counts its own float32 operator):
   `core.memory_estimate.diffusion_system_estimate`, `fem.diffusion.fem_system_estimate` and the mechanics
   estimators; a workspace change updates them.
+- A caller re-assembling a CSR calls `release_operator()` BEFORE it builds or uploads the successor (DiffusionSystem
+  `_release_assembly`, FEM `_factorize`, magnetic system_fem / KeptPreconditionerSolver), else the old operator, its
+  Jacobi diagonal or mixed float32 copy stay bound beside the new one through the setup (estimates book one). It
+  keeps the workspace and the own hierarchy (the lagged setup compares against the operator that hierarchy holds);
+  solve raises until the next factorize.
 - Residual reads (`check_interval`) follow the BOUND preconditioner: a callback bound under the setting 'multigrid'
   reads every 2 (gpu) / 1 (cpu) iterations, everything else every 16 / 4 (a Jacobi bind of 'multigrid' too);
   cg_iterations and the time estimate round up to that block. magnetic `kept_preconditioner._bind_callback` relies on
@@ -123,10 +136,16 @@ Root rules: structure_conventions.md "Solver roles".
   keeps its own outside them): the summary still names 'multigrid' (counters multigrid_jacobi_binds / _fallbacks /
   _lagged_*); the time recipe prices only the small-model bind as Jacobi (`bound_preconditioner`), the memory estimate
   always books the hierarchy; a mid-solve setup counts as factorize seconds.
-- Memory constants (`hierarchy_bytes`, `setup_extra_bytes`, `aggregation_host_bytes`; booked by
-  `diffusion_system_estimate(multigrid=)` and `fem_system_estimate`) follow the hierarchy layout: a layout change
-  updates them; the work counters of `_record_size` measure them. Setup seconds are machine-dependent: never pin them
-  in a selftest.
+- Memory constants (`hierarchy_bytes`, `setup_extra_bytes`, `tentative_bytes`, `kept_host_bytes`,
+  `aggregation_host_bytes`; booked by `diffusion_system_estimate(multigrid=)` and `fem_system_estimate`) follow the
+  hierarchy layout: a layout change updates them; the work counters of `_record_size` measure them (device arrays
+  only). Setup seconds are machine-dependent: never pin them in a selftest.
+- Device between setups: P, R, coarse operators, level vectors, the coarsest solver and the nonzero mask only. The
+  tentative prolongators T stay on the host (`_host_tentatives`, rebuilt with the aggregates) and are uploaded per
+  level build, freed before the Galerkin products; a setup drops the old levels and coarsest solver before building.
+  The cached pattern takes the current operator's index arrays (a kept first-operator copy would pin its indices).
+  Kept as is (speed / determinism): R = P^T stored explicitly and full (not lower-triangle) coarse operators, since
+  the capturable CSR row kernels gather without atomics.
 - Measured: 3D iterations to 1e-8 (20-35 at 40^3-60^3) exceed the ~12 of MULTIGRID_RESIDUAL_REDUCTION (3D run-time
   estimates run low: level-1 aggregates hold ~3 rows, most level-1 P rows unsmoothed). Rejected: threshold 0 below the
   finest level, |a_ij| strength, smoother weight, V(2,2), float64 hierarchy, a larger coarsest level.
@@ -140,7 +159,8 @@ Root rules: structure_conventions.md "Solver roles".
 - Memory: consumers estimate `operator_bytes` (run item) + ONE `shift_bytes`: chunks grow only into free memory at run
   time, so min(n_shifts, MAX_CHUNK_SHIFTS) x shift_bytes over-books and refuses runs that fit. Kept factors
   (`factorize`, `factorize_operators`) hold three block stacks per shift: every estimate and sizing of one passes
-  `kept=True` (batches: `batch_size`).
+  `kept=True` (batches: `batch_size`). A real K keeps its residual CSR float64 (`_times_complex` on the float64 view
+  of the complex columns; `operator_bytes(complex_operator=False)` books it so); matrix terms stay complex128.
 - Rejected shifts (above ACCEPT_TOLERANCE or non-finite) are the consumer's to re-solve with its reference solver:
   solve_shifted flags them, `LineBlockFactorization.solve_host` raises `RejectedLineBlockSolve`, which every
   shift-invert consumer (em_fdfd_ez / _hz eigenfrequency, em_modes, em_fdfd_bor) catches to redo that eigen-solve on
@@ -284,6 +304,28 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
 - Tolerance floors (`tolerance_floor=`; grep `ARPACK_TOLERANCE_FLOOR`, each with its reason at the constant) only
   where nothing needs round-off eigenvalues: PML / CPML problems whose PML-mode clusters run into MAX_RESTARTS at
   machine precision, Rayleigh-polished solves. Everything else passes 0 (machine precision).
+- `eigs_device(single_basis=True)` / `eigs(single_basis=True)` (complex64 basis on the device Krylov-Schur; host
+  ARPACK ignores it) only on a tolerance >= SINGLE_BASIS_MIN_TOLERANCE (ValueError below, on every path, so a misuse
+  fails at any size): its Arnoldi relation holds to fp32 x |theta_max| (SINGLE_BASIS_RELATION), while the Ritz test
+  asks tolerance x |theta_i|, so the wanted pairs far from the shift are not certified by it. Every caller therefore
+  has a float64 polish on a symmetric pencil: solve_resonances (shift-invert map only:
+  `eigenfrequency.single_basis_search`; on the squared Cayley map the far pairs' vectors themselves went wrong, which no
+  quotient repairs) / fem_modes their own Rayleigh quotients (`refine`; estimators book it through
+  `memory_estimates.search_single_basis` / `polished_mixed_search`); `eigs_shifted(single_basis=)` (mechanics
+  `ModalPencil._shift_solve`, node tolerance >= 1e-6; ValueError on a general pencil) through `polished_theta` (one
+  float64 solve per far pair, counters eigen_single_basis_polished / _unpolished); fem.harmonic_resonances (complex
+  symmetric LDL^T only) its own v^T K v / v^T M v. A new caller without such a polish keeps complex128 (em
+  cross_section_modes says why); estimators read the same rule (`eigen_device_items`, the membrane estimate) through
+  `arnoldi_basis_bytes(single_basis=True)`. One search keeps one basis dtype (a resume checks it).
+- Device B of the shift-invert maps: `device_factor_matvec(factorization, B, symmetric=)` and
+  `ShiftPencil.device_mass` store B through `device_matrix` (float64 when real, also a complex-typed B with zero
+  imaginary parts; a diagonal B as its vector; symmetric: lower triangle + diagonal, probed). Estimators book
+  `device_matrix_bytes(n, B entries, symmetric, real, diagonal)`, never a complex128 CSR of a real B. The symmetric
+  storage applies L^T by cuSPARSE's transposed product (slower than an untransposed SpMV): fine beside a factor solve
+  per application, not for a product-bound loop.
+- ShiftPencil keeps a real term (K_i or M) float64 inside a complex pencil (DevicePencil term bytes 8, not 16, for
+  `device_pencil_bytes(term_value_bytes=)`); a complex pencil whose terms and coefficients are all real factors real
+  on the DevicePencil route (factorize_pencil judges the combined values), complex on the host route.
 - 'auto' -> cuDSS only where a role sets `eigen_role(auto_factorizations=)` (grep it): a CudssFactorization has no
   transposed LU solve, no recycling and no inertia of an LU / complex factor, so only roles whose consumers all cope
   get it; the rest stay superlu (unchecked). A runtime resolved from 'auto' falls back to SuperLU for good on
@@ -297,7 +339,9 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
 - cuDSS memory items (this role and sparse_direct): only through the direct_estimates helpers: per plan
   `operator_copy_bytes` + `solve_buffer_bytes` (kept), `solve_peak_bytes` as a transient (CUDSS_SOLVE_PHASE, or inside
   the phase of an own factor), refreshing callers `index_map_bytes` (run item) + `refresh_peak_bytes` (transient), the
-  factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever the mesh gives one). Refit the
+  factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever the mesh gives one). A mixed
+  plan's factor-dtype copy shares the value-dtype copy's index arrays (`operator_copy_bytes` counts one index set; an
+  estimator subtracting index arrays shared with its own maps subtracts one set, `fem.diffusion`). Refit the
   factor rule from cudss_permanent_bytes / eigen_permanent_bytes and *_lu_entries, never from *_factor_device_bytes
   (those include the pool copies the estimators book as items: counted twice).
 - Run-time application count: a caller whose search is a Krylov-Schur run (`solve_resonances`: device or host twin)
@@ -386,6 +430,16 @@ rebuild one without a reason that answers these findings.
 - mumps_blr (block low-rank MUMPS + GMRES): compressed 2-10 % of the entries on the profiled 3D cases, factor 1.4-2.1x
   slower, no memory saved (only ICNTL(35) / CNTL(7) set: MUMPS allocated for the full-rank factor). A retry needs the
   memory flags, a looser drop threshold and a case much larger than solid_mechanics_3d_tetrahedra_large.
+
+A fourth pcg precision, profiled on 2026-11-27 and dropped (code: commit 60545a7 and its self-tests a9583fb, de5535c,
+reverted by 7c725a2). pcg precisions stay double / single / mixed:
+- pcg 'mixed2' (float64 CG on a DiffusionSystem `SplitCsr`: float32 off-diagonal conductances rounded before the
+  float64 diagonal sums them; Jacobi and multigrid): correct at every size (iterations equal to double, errors within
+  ~1e-7 of double), but on an RTX 3050 at 201^3 cells the device peak did not move (4107 MB: set by the first
+  assembly's temporaries, the same at every precision), run memory fell 1.9 % (~8 B per cell) and the split product
+  gave no bandwidth gain (10.3 vs 10.0 ms per CG iteration: the float64 vectors dominate), while 'mixed' (float32 CG)
+  ran 33 % faster. A reduced-precision diffusion solve pays only with float32 vectors; less device memory comes from
+  the assembly temporaries, not the operator values.
 
 ## host_direct (`HostDirectFactorization`; MUMPS / MKL PARDISO back ends of sparse_direct and arpack_shift_invert)
 Factor and solve maps, probes and mixed refinement, the memory guard, refactorisation and kept analyses, the PARDISO

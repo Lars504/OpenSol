@@ -11,7 +11,7 @@ from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.solve_method import HeldObject, MethodStep
 from ...core.time_estimate import HeldValues, diffusion_probe_count, diffusion_time_estimate
 from ...fem.diffusion import (DiffusionWords, cudss_back_end, cudss_diffusion_estimate, diffusion_solve_method,
-                              fem_diffusion_estimate, fem_time_system, lagrange_entries_per_dof)
+                              fem_diffusion_estimate, fem_time_system, lagrange_entries_per_dof, pcg_linear_solver)
 from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
@@ -651,11 +651,13 @@ def _bh_curve_material_count(spec):
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """MagneticFields2D (float32 full grid) + the window DiffusionSystem + nu_xx / nu_yy, mu_dc_xx / _yy and |B| (solve
-    dtype window) + one bool window mask per bh_curve material; run items: the remanence face terms and rhs when a
-    material sets remanence, the saturation loop state, J_s, proposal temporaries and the Anderson history when one
-    sets saturation_polarization or a bh_curve; a cuDSS 'linear' factor (fem.diffusion.cudss_diffusion_estimate).
-    Triangles: _triangle_memory_estimate."""
+    """MagneticFields2D (float32 full grid) + the window DiffusionSystem (its flux post-processing phase: the field
+    update and the loop's |B| read flux_at_centres; the in-place field update stays within it) + the assembled nu of
+    the saturating cells (kept only while saturating, mu_dc as views: MagneticPhysics._coefficients) + one bool window
+    mask per bh_curve material; run items: the remanence face terms and rhs when a material sets remanence, the
+    saturation loop state, J_s, proposal temporaries and the Anderson history when one sets saturation_polarization or
+    a bh_curve; transient: a multigrid setup inside the saturation loop (beside those run items); a cuDSS 'linear'
+    factor (fem.diffusion.cudss_diffusion_estimate). Triangles: _triangle_memory_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_memory_estimate(settings_values, mesh, context)
     window_cells = window_cell_count(mesh)
@@ -667,25 +669,36 @@ def _memory_estimate(settings_values, mesh, context):
     saturation_arrays = _SATURATION_WINDOW_ARRAYS + (
         2 * _ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0) + (
         _CURVE_PROPOSAL_ARRAYS if n_curves else 0)
+    kept_bytes = kept_preconditioner_bytes(window_cells, 5, value_bytes, context, saturation)
+    loop_setup = 0
+    if saturation and linear_solver_multigrid(context):
+        # each loop's first assembly (and a spread past KEPT_SPREAD_LIMIT) sets up afresh beside the loop state, the
+        # kept hierarchy and the previous operator already dropped (KeptPreconditionerSolver.release_operator)
+        from ...solvers.multigrid import setup_extra_bytes
+        loop_setup = max(setup_extra_bytes(window_cells, value_bytes, 5) - kept_bytes, 0)
     remanence_item = ('remanence face terms and rhs (window)', 3 * value_bytes * window_cells * int(remanence))
     loop_item = ('saturation state, J_s, proposal and Anderson history (float64 window)',
                  saturation_arrays * FLOAT64_BYTES * window_cells * int(saturation))
     own = MemoryEstimate.from_items(
         ((f'fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * int(mesh.n_cells)),
-         ('reluctivities, permeabilities and |B| (window)', 5 * value_bytes * window_cells),
+         ('assembled reluctivities of the saturating cells (2 x solve dtype, compact: window bound)',
+          2 * value_bytes * window_cells * int(saturation)),
          ('B-H curve masks (bool window)', BOOL_BYTES * window_cells * n_curves)),
-        run_items=(remanence_item, loop_item,
-                   (KEPT_PRECONDITIONER_ITEM, kept_preconditioner_bytes(window_cells, 5, value_bytes, context,
-                                                                        saturation))))
+        run_items=(remanence_item, loop_item, (KEPT_PRECONDITIONER_ITEM, kept_bytes)),
+        transient_items=(('saturation loop setup', solver_item('linear', 'multigrid setup of a saturation-loop '
+                                                               'assembly (beside the loop state)'), loop_setup),))
     from ...model.schema import solver_backend   # where a multigrid setup aggregates
-    parts = [own, diffusion_system_estimate(window_cells, precision, mixed=linear_solver_mixed(context),
+    # caller_arrays: c_xx, c_yy = nu / r of MagneticPhysics._assemble live through assemble and its solver setup,
+    # beside the system's own copies
+    parts = [own, diffusion_system_estimate(window_cells, precision, flux=True, mixed=linear_solver_mixed(context),
                                             multigrid=linear_solver_multigrid(context),
                                             direct=linear_solver_direct(context),
-                                            backend=solver_backend(context.spec))]
+                                            pcg=pcg_linear_solver(context.solvers),
+                                            backend=solver_backend(context.spec), caller_arrays=2)]
     cudss = cudss_back_end(context.solvers)
     if cudss:   # DiffusionDirectSolver on the kept A_solve, refactorised per saturation iteration
         parts.append(cudss_diffusion_estimate(window_cells, 5 * window_cells, 2, cudss, input_copy=False,
-                                              refactorizes=bool(saturation)))
+                                              refactorizes=bool(saturation), symmetric_known=True))
     estimate = combine(parts)
     axisymmetric = is_axisymmetric(settings_values)
     return with_solve_method(estimate, magnetostatics_solve_method(
@@ -828,7 +841,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                                     direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
                                     cudss=cudss_back_end(context.solvers), refactorizes=bool(saturation),
                                     kept_terms=False, precision=linear_solver_precision(context),
-                                    mixed=linear_solver_mixed(context))
+                                    mixed=linear_solver_mixed(context), symmetric_known=False)
     point_state = ('quadrature point state of one evaluation (float64)',
                    _FEM_POINT_STATE * points * FLOAT64_BYTES * elements)
     own = MemoryEstimate.from_items(host_items=(

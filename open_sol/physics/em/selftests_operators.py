@@ -31,6 +31,9 @@ _FACE_SHAPE = (5, 4)
 # (E) fused H_z face coefficients
 _FACE_SIGMA_MAX = 3e5                 # S/m; k = sigma dt / (2 eps) <~ 0.4 at eps 1, so ca stays well away from 0
 _FACE_COEFFICIENT_RTOL = 1e-6         # float32; the rebuild should match bit for bit
+# (F) uniform vs per-cell coefficient storage: full steps from random fields, a PEC block (cells [6, 9) x [4, 7))
+_STORAGE_STEPS = 3                    # eager, captured and replayed step graphs
+_STORAGE_PEC = (slice(6, 9), slice(4, 7))
 # em_drude_courant_bound: free-electron aluminium (Ordal) filling an all-PEC box
 _ALUMINIUM_DRUDE = (2.24e16, 1.22e14, 1.0)   # omega_p [rad/s], gamma [1/s], eps_inf
 _BOUND_CELL = 10e-9                          # m; largest stable courant_factor 0.967 there
@@ -226,6 +229,121 @@ def _kept_yee_matches(operators, boundaries, cell_widths, omega):
         # one kept pattern buffer for both omegas (scipy's csr re-slices indices, so compare buffers, not objects)
         matches.append(np.shares_memory(kept_patterns[0][0], kept_patterns[1][0])
                        and np.shares_memory(kept_patterns[0][1], kept_patterns[1][1]))
+        matches.extend(_parked_kept_yee_matches(operators, config, cell_widths, omega, weights, face_index))
+    y_bloch = boundaries.BoundaryConfig('cpml', 'cpml', 'bloch', 'bloch')
+    y_bloch.cpml_npml = _GRADED_NPML
+    y_bloch.bloch_ky = -0.45 * math.pi / float(np.sum(cell_widths[1]))
+    matches.extend(_e_difference_matches(operators, (boundaries.BoundaryConfig.all_pml(_GRADED_NPML),
+                                                     boundaries.BoundaryConfig.with_periodic_x(_GRADED_NPML), bloch,
+                                                     y_bloch), cell_widths, omega))
+    matches.extend(_outline_product_matches(operators, y_bloch, cell_widths, omega))
+    return matches
+
+
+def _outline_product_matches(operators, config, cell_widths, omega):
+    """[bool]: for v supported on a box outline (the FDFD TFSF rhs; a full-period box of the Bloch y axis too) and on
+    a mode-source line pair, operator_reach_rows + csr_row_entries give A v on every row it can reach and A v = 0
+    elsewhere, A the widest FDFD operator: the Helmholtz sum + the eps_xy face couplings (9 points) on a Bloch y axis,
+    pin_image_cells walls on both x faces (the box touches the x_lo wall row's neighbour)."""
+    rng = np.random.default_rng(_GRADED_SEED + 2)
+    shape = (len(cell_widths[0]), len(cell_widths[1]))
+    n_unknowns = shape[0] * shape[1]
+
+    def noise():
+        return rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+
+    ops = operators.yee_operators(cell_widths, config, _GRADED_BASE_CELL, omega=omega)
+    operator = operators.helmholtz_operator(ops, 1.0 + 0.1 * noise(), 1.0 + 0.1 * noise(), 4.0 + noise())
+    active = (np.ones(shape, dtype=bool), np.ones(shape, dtype=bool))
+    wraps = (1.0, np.exp(1j * operators.bloch_wrap_phases(cell_widths, config)[1]))
+    y_from_x, x_from_y = operators.off_diagonal_face_couplings(cell_widths, (False, True), wraps, 0.1 * noise(),
+                                                               *active)
+    operator = (operator - ops.dx_e @ x_from_y @ ops.dy_h - ops.dy_e @ y_from_x @ ops.dx_h).tocsr()
+    pinned, signs = np.zeros(shape, dtype=bool), np.zeros(shape)
+    pinned[0, :] = pinned[-1, :] = True
+    signs[0, :], signs[-1, :] = 1.0, -1.0
+    operator = operators.pin_image_cells(operator, pinned, signs)
+    x0, x1, y0, y1 = 1, shape[0] - 3, 2, shape[1] - 4
+    box = np.zeros(shape, dtype=bool)
+    box[x0:x1, y0:y1] = True
+    outline = box & ~(np.roll(box, 1, 0) & np.roll(box, -1, 0) & np.roll(box, 1, 1) & np.roll(box, -1, 1))
+    full_period = np.zeros(shape, dtype=bool)
+    full_period[[x0, x1 - 1], :] = True
+    line_pair = np.zeros(shape, dtype=bool)
+    line_pair[4:6, 1:shape[1] - 2] = True
+    matches = []
+    for support in (outline, full_period, line_pair):
+        vector = np.where(support, noise(), 0.0).ravel()
+        full = operator @ vector
+        rows = operators.operator_reach_rows(np.flatnonzero(support), shape, (False, True))
+        columns, values = operators.csr_row_entries(operator, rows)
+        gathered = (values * vector[columns]).sum(axis=1)
+        beyond = full.copy()
+        beyond[rows] = 0.0
+        matches.append(bool(np.all(beyond == 0.0) and rows.size < n_unknowns
+                            and np.abs(full[rows] - gathered).max() <= 1e-14 * np.abs(full).max()))
+    return matches
+
+
+def _e_difference_matches(operators, configs, cell_widths, omega):
+    """[bool]: yee_e_differences (the FDFD systems' matrix-free dx_e / dy_e, operators.EDifference) applies yee_operators'
+    dx_e / dy_e and their transposes to 1e-14 relative on a random complex vector, per config and on a polar grid
+    (radius_min 0.4 um, the first config), on numpy and (usable gpu) on cupy; a sparse operand raises TypeError."""
+    from ...core.backend import cp, gpu_available
+    rng = np.random.default_rng(_GRADED_SEED + 1)
+    n_unknowns = len(cell_widths[0]) * len(cell_widths[1])
+    vector = rng.standard_normal(n_unknowns) + 1j * rng.standard_normal(n_unknowns)
+
+    def close(reference, value):
+        return bool(np.abs(reference - value).max() <= 1e-14 * np.abs(reference).max())
+
+    matches = []
+    for config, radius_min in [(config, None) for config in configs] + [(configs[0], 0.4e-6)]:
+        direct = operators.yee_operators(cell_widths, config, _GRADED_BASE_CELL, omega=omega,
+                                         polar_radius_min=radius_min)
+        free = operators.yee_e_differences(cell_widths, config, _GRADED_BASE_CELL, omega,
+                                           polar_radius_min=radius_min)
+        device = (operators.yee_e_differences(cell_widths, config, _GRADED_BASE_CELL, omega, xp=cp,
+                                              polar_radius_min=radius_min) if gpu_available() else None)
+        for index, (matrix, difference) in enumerate(((direct.dx_e, free[0]), (direct.dy_e, free[1]))):
+            for reference, operator in ((matrix @ vector, difference), (matrix.T @ vector, difference.T)):
+                matches.append(close(reference, operator @ vector))
+                if device is not None:
+                    applied = device[index] if operator is difference else device[index].T
+                    matches.append(close(reference, (applied @ cp.asarray(vector)).get()))
+    try:
+        free[0] @ direct.dx_h
+        matches.append(False)
+    except TypeError:
+        matches.append(True)
+    return matches
+
+
+def _parked_kept_yee_matches(operators, config, cell_widths, omega, weights, face_index):
+    """[bool] on a usable gpu (else []): the cupy KeptYeeOperators, whose Yee entry maps and Helmholtz plan terms wait in
+    pinned host memory between calls (operators._ParkedInt32), gives the numpy path's ops bit for bit and its
+    Helmholtz values to 1e-14 at two omegas in turn, nothing of the parked arrays left on the device."""
+    from ...core.backend import cp, gpu_available
+    if not gpu_available():
+        return []
+    host = operators.KeptYeeOperators(cell_widths, config, _GRADED_BASE_CELL)
+    device = operators.KeptYeeOperators(cell_widths, config, _GRADED_BASE_CELL, xp=cp)
+    device_weights = tuple(cp.asarray(values) for values in weights)
+    matches = []
+    for frequency in (omega, 1.37 * omega):
+        host_ops, device_ops = host.at(frequency), device.at(frequency)
+        matches.append(all(
+            np.array_equal(first.indptr, second.indptr.get()) and np.array_equal(first.indices, second.indices.get())
+            and np.array_equal(first.data, second.data.get()) for first, second in
+            ((host_ops.dx_e, device_ops.dx_e), (host_ops.dx_h, device_ops.dx_h), (host_ops.dy_e, device_ops.dy_e),
+             (host_ops.dy_h, device_ops.dy_h))))
+        cell_term = (frequency / C0) ** 2 * (2.0 - 0.1j + np.sin(0.3 * face_index))
+        reference = host.helmholtz(host_ops, *weights, cell_term)
+        planned = device.helmholtz(device_ops, *device_weights, cp.asarray(cell_term)).get()
+        matches.append(np.array_equal(reference.indptr, planned.indptr)
+                       and np.array_equal(reference.indices, planned.indices)
+                       and bool(abs(planned - reference).max() / abs(reference).max() < 1e-14))
+        matches.append(device._entry_maps.host_bytes > 0 and device._helmholtz_plan._terms.host_bytes > 0)
     return matches
 
 
@@ -291,18 +409,56 @@ def _hz_face_coefficient_violations(engine, yee_grid, config, cell_widths, rng):
     for name, low, high in (('eps_xx', 1.0, 12.0), ('eps_yy', 1.0, 12.0), ('sigma_e', 0.0, _FACE_SIGMA_MAX)):
         getattr(materials, name)[...] = cp.asarray(rng.uniform(low, high, shape).astype(np.float32))
     engine.materials_changed({'eps_xx', 'eps_yy', 'sigma_e'})
+    eps_x, eps_y = engine.face_permittivities()   # allocated on demand (the nonlinear medium's read)
     eps0 = DTYPE(EPS0)
     dx_cells, dy_cells = cell_widths
     violations = 0
     for axis, periodic, widths, cell_eps, face_arrays in (
-            (1, config.periodic_y, dy_cells, materials.eps_xx, (engine.eps_x, engine.ca_x, engine.cb_x)),
-            (0, config.periodic_x, dx_cells, materials.eps_yy, (engine.eps_y, engine.ca_y, engine.cb_y))):
+            (1, config.periodic_y, dy_cells, materials.eps_xx, (eps_x, engine.ca_x, engine.cb_x)),
+            (0, config.periodic_x, dx_cells, materials.eps_yy, (eps_y, engine.ca_y, engine.cb_y))):
         face_eps = yee_grid.face_average(cell_eps, axis, periodic, widths, xp=cp)
         face_sigma = yee_grid.face_average(materials.sigma_e, axis, periodic, widths, xp=cp)
         expected_ca, expected_cb = cp.empty_like(face_eps), cp.empty_like(face_eps)
         e_coefficients(face_sigma, face_eps, DTYPE(engine.dt), eps0, expected_ca, expected_cb)
         for measured, expected in zip(face_arrays, (face_eps * eps0, expected_ca, expected_cb)):
             violations += int(not bool(cp.allclose(measured, expected, rtol=_FACE_COEFFICIENT_RTOL, atol=0.0)))
+    return violations + int(engine.uniform_ca)   # sigma_e > 0: per-face ca
+
+
+def _storage_parity_violations(polarization, grid, rng):
+    """(F) Number of failed checks of the coefficient storage (fdtd_2d_base "Coefficient storage"): two engines of
+    `polarization` (vacuum mu_r / sigma_m / sigma_e, random eps 1-12, x-periodic + CPML with its sigma, a PEC block),
+    the first on the uniform da / db / ca, the second after use_cell_coefficients(), stepped _STORAGE_STEPS times from
+    the same random fields, must agree bit for bit in every field component (layout flags checked too)."""
+    import cupy as cp
+    from . import boundaries
+    shape = (grid.nx, grid.ny)
+    eps_names = ('eps_r',) if polarization == 'ez' else ('eps_xx', 'eps_yy')
+    eps_values = {name: rng.uniform(1.0, 12.0, shape).astype(np.float32) for name in eps_names}
+    pec = np.zeros(shape, dtype=bool)
+    pec[_STORAGE_PEC] = True
+    engines = []
+    for cells in (False, True):
+        engine = _vacuum_engine(polarization, boundaries.BoundaryConfig.with_periodic_x(_GRADED_NPML), grid)
+        for name, values in eps_values.items():
+            getattr(engine.materials, name)[...] = cp.asarray(values)
+        engine.materials_changed(set(eps_names))
+        if cells:
+            engine.use_cell_coefficients()
+        engines.append(engine)
+    components = engines[0].fields.components
+    initial = {name: rng.standard_normal(shape).astype(np.float32) for name in components}
+    for engine in engines:
+        for name, values in initial.items():
+            getattr(engine.fields, name)[...] = cp.asarray(values)
+        engine.add_pec_mask(cp.asarray(pec))
+        for _ in range(_STORAGE_STEPS):
+            engine.advance()
+    uniform, cells = engines
+    violations = (int(not uniform.uniform_ca) + int(not uniform._h_coefficients[2])
+                  + int(cells.uniform_ca) + int(bool(cells._h_coefficients[2])))
+    for name in components:
+        violations += int(not bool(cp.array_equal(getattr(uniform.fields, name), getattr(cells.fields, name))))
     return violations
 
 
@@ -334,17 +490,19 @@ def _check_operators(results_by_name):
                 face_coefficient_violations += _hz_face_coefficient_violations(
                     engine, yee_grid, config, kernel_cell_widths, rng)
 
+    storage_violations = sum(_storage_parity_violations(polarization, grid, rng) for polarization in ('ez', 'hz'))
     sign_violations = _sign_violations(operators, boundaries, dispersion, materials, cell_widths)
     face_violations = _face_helper_violations(yee_grid, rng)
 
     measured = max(residual_laplacian, residual_bloch, residual_engine_steps * _ENGINE_STEP_SCALE)
-    error = measured + sign_violations + face_violations + face_coefficient_violations
+    error = measured + sign_violations + face_violations + face_coefficient_violations + storage_violations
     return {'measured': measured, 'expected': 0.0, 'error': error, 'tolerance': _TOLERANCE,
             'details': {'residual_laplacian': residual_laplacian, 'residual_bloch': residual_bloch,
                         'residual_engine_half_steps': residual_engine_steps,
                         'sign_violations': sign_violations,
                         'face_helper_violations': face_violations,
-                        'hz_face_coefficient_violations': face_coefficient_violations}}
+                        'hz_face_coefficient_violations': face_coefficient_violations,
+                        'coefficient_storage_violations': storage_violations}}
 
 
 def _check_cpml_complex_symmetry(results_by_name):
@@ -521,10 +679,21 @@ OPERATOR_SELFTEST_CASES = (
                     'a complex operator build, Drude / Lorentz susceptibility and lossy complex_permittivity Im < 0, '
                     'and pin_image_cells of an even image on the outer '
                     'ring of an all-pmc graded grid keeps constants in the interior null space of the Laplacian '
-                    '(relative row sums < 1e-12). (D) face_average (width-weighted on graded widths, the plain '
-                    'mean bit for bit on uniform ones) / face_pec against explicit loops. (E) On the H_z engines of '
+                    '(relative row sums < 1e-12); KeptYeeOperators at two omegas gives yee_operators\' CSR bit for '
+                    'bit and helmholtz_operator\'s values to 1e-14, on numpy and on cupy with its entry maps and term '
+                    'plan parked in pinned host memory between calls, and yee_e_differences (the systems\' '
+                    'matrix-free dx_e / dy_e) applies yee_operators\' dx_e / dy_e and their transposes to 1e-14 '
+                    '(CPML, periodic x, Bloch x / y, a polar grid; numpy and cupy), and the FDFD TFSF / mode-source '
+                    'rhs rows (operator_reach_rows + csr_row_entries) give A v of a v on a box outline, a full-period '
+                    'box edge pair or a line pair on every row it reaches and 0 elsewhere (1e-14), A = Helmholtz + '
+                    'eps_xy couplings on a Bloch y axis with pin_image_cells x walls. (D) face_average (width-weighted on graded '
+                    'widths, the plain mean bit for bit on uniform ones) / face_pec against explicit loops. (E) On the H_z engines of '
                     'B with random eps_xx / eps_yy (1-12) and sigma_e (0-3e5 S/m): the fused face eps / ca / cb '
-                    'rebuild must equal face_average followed by the E_z cell-coefficient kernel (relative 1e-6). '
+                    'rebuild must equal face_average followed by the E_z cell-coefficient kernel (relative 1e-6). (F) '
+                    'Both engines on the B grid x-periodic with CPML (default sigma), random eps 1-12 and a PEC '
+                    'block: the uniform da / db / ca storage (one value each in vacuum mu_r / sigma_m / sigma_e) '
+                    'and the per-cell storage (use_cell_coefficients) give equal fields bit for bit after 3 steps '
+                    '(eager, captured, replayed). '
                     'error = '
                     "max(residual A, residual A', residual B x 1e-5) + the number of failed checks. Tolerance 1e-10: "
                     "A and A' compare float64 arithmetic (~1e-15); B compares float32 engine fields whose own "

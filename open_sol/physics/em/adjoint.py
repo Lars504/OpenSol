@@ -138,7 +138,11 @@ class EpsSensitivity:
     """Adjoint gradient of J = sum weight * value over the objectives at one solve (zeros without one)."""
     objective: float         # J [W/m]
     omega: float | None      # rad/s of the solve; None = no objective or no solve
-    cell_gradients: dict     # ez eps_r / hz eps_xx, eps_yy -> float64 (nx, ny) dJ/d eps per cell [W/m] (run backend)
+    # ez eps_r / hz eps_xx, eps_yy -> float64 (nx, ny) dJ/d eps per cell [W/m] (run backend). Kept float64 on purpose:
+    # L-BFGS-B builds its curvature pairs from differences of successive gradients (nearly equal late in a run), where
+    # float32 rounding is noise rather than the adjoint's smooth model error; and the cache is not at the device peak
+    # (alive in the adjoint phase beside its complex128 temporaries, dropped before the next factorisation)
+    cell_gradients: dict
     density: object          # float32 (nx, ny) dJ/d eps_r per cell area [W/m^3] (hz: eps_xx + eps_yy terms)
     off_diagonal_density: object = None   # hz: float32 (nx, ny) dJ/d eps_xy per cell area [W/m^3]; else None
 
@@ -331,7 +335,9 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
     del residual_pieces, cotangent_pieces
     cotangent_xy, cotangent_yx = _eta_cotangents(physics, system, x_from_y_pairs, y_from_x_pairs)
     del x_from_y_pairs, y_from_x_pairs
-    eps_xx, eps_yy, eps_xy = system.cell_eps_xx, system.cell_eps_yy, system.cell_eps_xy
+    # the cell eps live on the host (HarmonicSystem): one upload of 2 x 16 B per cell per gradient, coupled systems only
+    xp = physics.domain.xp
+    eps_xx, eps_yy, eps_xy = xp.asarray(system.cell_eps_xx), xp.asarray(system.cell_eps_yy), system.cell_eps_xy
     gyration = system.cell_gyration
     if eps_xy is None and gyration is None:
         # eps_xy = g = 0: the diagonal terms decouple, d eta_xy / d eps_xy = d eta_yx / d eps_xy = -1 / (eps_xx eps_yy)
