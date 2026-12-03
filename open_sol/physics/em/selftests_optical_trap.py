@@ -35,7 +35,7 @@ _RAYLEIGH_RADIUS = 10e-9             # x = 0.08: size corrections ~ x^2 / 10
 _RAYLEIGH_OFFSET = 150e-9            # lateral offset in the focal plane
 _RAYLEIGH_STEP = 2e-9                # finite-difference step of grad |E|^2
 _GAUSSIAN_BEAM = (0.2, 0.5)          # (NA, fill factor) in water: effective NA 0.1, paraxial
-_EXPANSION_TOLERANCES = {'series': 1e-8, 'gradient': 1e-2, 'gaussian': 2e-2, 'transmission': 1e-12}
+_EXPANSION_TOLERANCES = {'series': 1e-8, 'gradient': 1e-2, 'gaussian': 1e-2, 'transmission': 1e-12}
 
 # ---- model runs
 _MODEL_CELL = 2.5e-9                 # radial cells of the sphere run (200 in the bead)
@@ -44,14 +44,17 @@ _MODEL_TRAP = {'numerical_aperture': 1.2, 'fill_factor': 1.0, 'immersion_index':
                'focus_depths': [3e-6], 'lateral_range': 0.5e-6}   # water immersion: n1 = n2
 _MODEL_TOLERANCE = 1e-2              # relative height and stiffnesses vs exact Mie coefficients
 _BOR_CELL = 20e-9
-_BOR_CELLS = (80, 130)               # window (r, z) cells; 96 x 162 with the CPML
+_BOR_CELLS = (90, 160)               # window (r, z) cells; 106 x 192 with the CPML
 _BOR_PML = 16
 _BOR_LINE_ROW = 16                   # z = 0.33 um
-_BOR_FOCUS_ROW = 65                  # z = 1.31 um
-_BOR_BEAD_Z = 1.6e-6                 # bead centre on a z edge, 0.29 um past the focus
-_BOR_BOX = (0.0, 1.0e-6, 0.7e-6, 2.2e-6)   # (x0, y0, x1, y1) of the force box, in water
+_BOR_FOCUS_ROW = 90                  # z = 1.81 um
+_BOR_BEAD_OFFSETS = {'below': -0.5e-6, 'past': 0.29e-6}   # bead centre - focus [m]; 'empty': the 'past' box alone
+_BOR_BOX_HALF = (0.7e-6, 0.6e-6)     # force box: r out to 0.7 um, z +-0.6 um about the bead centre, in water
 _BOR_BEAM = {'numerical_aperture': 0.9, 'fill_factor': 0.7, 'power': 1.0}
-_BOR_TOLERANCE = 5e-2                # relative F_z: the 20 nm staircase of the bead
+# below the focus gradient and scattering force both push up: a large, well-conditioned force (relative, the 20 nm
+# staircase; the reference sphere has the staircase's volume); past the focus the bead is near its equilibrium, F_z a
+# small difference of large terms, so it and the empty box are judged in units of n P / c (q_z)
+_BOR_TOLERANCES = {'below': 5e-2, 'past': 1e-2, 'empty': 2e-3, 'q_z': 1e-6}
 
 
 def _exact_scatterer(radius, n_bead, n_medium, wavelength, orders, stress_radius):
@@ -149,7 +152,8 @@ def _check_beam_expansion(results_by_name):
     paraxial = trap_spectrum(gaussian, 0.0, 1, 0.0, 0.0)
     peak = float(np.sum(np.abs(spectrum_field(paraxial, [[0.0, 0.0, 0.0]])) ** 2))
     waist = _WAVELENGTH / (math.pi * fill * aperture)
-    expected_peak = 2.0 * ETA0 / _N_WATER * 2.0 * gaussian.power / (math.pi * waist ** 2)
+    truncation = (1.0 - math.exp(-1.0 / fill ** 2)) ** 2   # the aperture cuts the pupil Gaussian at exp(-1 / f0^2)
+    expected_peak = truncation * 2.0 * ETA0 / _N_WATER * 2.0 * gaussian.power / (math.pi * waist ** 2)
     errors['gaussian'] = abs(peak / expected_peak - 1.0)
     errors['transmission'] = abs(paraxial.transmission - 1.0)
     details['gaussian_peak'] = [peak, expected_peak]
@@ -197,51 +201,88 @@ def _check_sphere_trap(results_by_name):
                                           'stiffness': float_list(reference.stiffness)})
 
 
-def _bor_force_specs():
+def _bor_focus_z():
+    return cell_centre(_BOR_FOCUS_ROW, _BOR_CELL)
+
+
+def _bor_bead_z(run):
+    """Bead centre z [m] of a run ('empty': where the 'past' bead would be)."""
+    return _bor_focus_z() + _BOR_BEAD_OFFSETS['past' if run == 'empty' else run]
+
+
+def _bor_force_spec(run):
     """stationary em_fdfd_bor run (m = 1) in water: a focused_beam toward +z, the polystyrene bead (a staircased
-    circle on the axis) past its focus and an optical_force box around it."""
+    circle on the axis; none for 'empty') and an optical_force box around it."""
     size_r, size_z = (count * _BOR_CELL for count in _BOR_CELLS)
-    x0, y0, x1, y1 = _BOR_BOX
+    bead_z = _bor_bead_z(run)
+    box_r, box_z = _BOR_BOX_HALF
     beam = FeatureSpec('beam', 'focused_beam', ['beam_line'], {
         'power': _BOR_BEAM['power'], 'phase': 0.0, 'numerical_aperture': _BOR_BEAM['numerical_aperture'],
-        'fill_factor': _BOR_BEAM['fill_factor'], 'focus_z': cell_centre(_BOR_FOCUS_ROW, _BOR_CELL),
-        'direction': 'positive'})
-    return {'bor': ModelSpec(
-        title='Self-test: em_fdfd_bor optical force on a bead',
+        'fill_factor': _BOR_BEAM['fill_factor'], 'focus_z': _bor_focus_z(), 'direction': 'positive'})
+    geometry = [horizontal_line('beam_line', cell_centre(_BOR_LINE_ROW, _BOR_CELL), 0.0, size_r),
+                GeometrySpec('box', 'rectangle', {'x0': 0.0, 'y0': bead_z - box_z, 'x1': box_r, 'y1': bead_z + box_z})]
+    materials = [MaterialSpec('water', properties={'eps_r': _N_WATER ** 2}, selection=['all'])]
+    if run != 'empty':
+        geometry.append(GeometrySpec('bead', 'circle', {'cx': 0.0, 'cy': bead_z, 'r': _BEAD_RADIUS}))
+        materials.append(MaterialSpec('polystyrene', properties={'eps_r': _N_BEAD ** 2}, selection=['bead']))
+    return ModelSpec(
+        title=f'Self-test: em_fdfd_bor optical force ({run})',
         domain=DomainSpec(size_x=size_r, size_y=size_z),
-        geometry=[horizontal_line('beam_line', cell_centre(_BOR_LINE_ROW, _BOR_CELL), 0.0, size_r),
-                  GeometrySpec('bead', 'circle', {'cx': 0.0, 'cy': _BOR_BEAD_Z, 'r': _BEAD_RADIUS}),
-                  GeometrySpec('box', 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})],
-        materials=[MaterialSpec('water', properties={'eps_r': _N_WATER ** 2}, selection=['all']),
-                   MaterialSpec('polystyrene', properties={'eps_r': _N_BEAD ** 2}, selection=['bead'])],
+        geometry=geometry,
+        materials=materials,
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_bor', settings={
             'wavelength': _WAVELENGTH, 'azimuthal_order': 1, 'pml_cells': _BOR_PML, 'bc_x_hi': 'cpml',
             'bc_y_lo': 'cpml', 'bc_y_hi': 'cpml'}, features=[beam, FeatureSpec('force', 'optical_force', ['box'])])],
         mesh=MeshSpec(mode='uniform', dx=_BOR_CELL),
         solver_defaults=cpu_defaults(),
-        study=StudySpec(type=STATIONARY_STUDY))}
+        study=StudySpec(type=STATIONARY_STUDY))
+
+
+def _bor_force_specs():
+    return {run: _bor_force_spec(run) for run in ('below', 'past', 'empty')}
+
+
+def _staircase_radius(bead_z):
+    """Radius [m] of the sphere with the volume of the staircased bead: the rings of the cells whose centre lies in the
+    circle."""
+    centres_r = cell_centre(np.arange(_BOR_CELLS[0]), _BOR_CELL)[:, None]
+    centres_z = cell_centre(np.arange(_BOR_CELLS[1]), _BOR_CELL)[None, :]
+    inside = centres_r ** 2 + (centres_z - bead_z) ** 2 < _BEAD_RADIUS ** 2
+    volume = float(np.sum(np.where(inside, 2.0 * math.pi * centres_r * _BOR_CELL ** 2, 0.0)))
+    return (3.0 * volume / (4.0 * math.pi)) ** (1.0 / 3.0)
 
 
 def _check_bor_force(results_by_name):
-    """F_z of the BOR optical_force (staircased bead) vs the multipole force of the same Debye beam on the exact
-    sphere; q_z consistent with F_z."""
+    """F_z of the BOR optical_force vs the multipole force of the same Debye beam on the sphere of the staircase's
+    volume: relative below the focus, in units of n P / c past it (near the equilibrium) and for the empty box; q_z
+    consistent with F_z."""
     from ...core.constants import C0
     from .optical_trap import TrapOptics, beam_coefficients, stress_force, stress_sphere, trap_spectrum
-    result = results_by_name['bor'].result(_PHYSICS, 'force')
-    force = float(result['series']['force_z'][0])
     optics = TrapOptics(numerical_aperture=_BOR_BEAM['numerical_aperture'], fill_factor=_BOR_BEAM['fill_factor'],
                         immersion_index=_N_WATER, medium_index=_N_WATER, wavelength=_WAVELENGTH,
                         power=_BOR_BEAM['power'])
-    scatterer = _exact_scatterer(_BEAD_RADIUS, _N_BEAD, _N_WATER, _WAVELENGTH, _MIE_ORDERS, 0.6e-6)
-    height = _BOR_BEAD_Z - cell_centre(_BOR_FOCUS_ROW, _BOR_CELL)   # bead past the focus (nominal focus at 0)
-    spectrum = trap_spectrum(optics, 0.0, scatterer.max_order, height, 0.0)
-    expected = float(stress_force(stress_sphere(scatterer, _WAVELENGTH),
-                                  *beam_coefficients(spectrum, (0.0, 0.0, height)))[2])
-    efficiency = float(result['series']['q_z'][0])
-    errors = {'force_z': abs(force / expected - 1.0),
-              'q_z': abs(efficiency / (force * C0 / (_N_WATER * _BOR_BEAM['power'])) - 1.0)}
-    return scaled_worst_result(errors, {'force_z': _BOR_TOLERANCE, 'q_z': 1e-6}, force_z=force,
-                               expected_force_z=expected, q_z=efficiency)
+    force_unit = _N_WATER * _BOR_BEAM['power'] / C0   # n P / c: F_z of q_z = 1
+    errors, details = {}, {}
+    for run in ('below', 'past', 'empty'):
+        result = results_by_name[run].result(_PHYSICS, 'force')
+        force = float(result['series']['force_z'][0])
+        efficiency = float(result['series']['q_z'][0])
+        if run == 'empty':
+            errors['empty'] = abs(force) / force_unit
+            details['empty'] = {'q_z': efficiency}
+            continue
+        errors['q_z'] = max(errors.get('q_z', 0.0), abs(efficiency / (force / force_unit) - 1.0))
+        radius = _staircase_radius(_bor_bead_z(run))
+        scatterer = _exact_scatterer(radius, _N_BEAD, _N_WATER, _WAVELENGTH, _MIE_ORDERS, 0.6e-6)
+        height = _BOR_BEAD_OFFSETS[run]   # bead centre past the focus (nominal focus at 0)
+        spectrum = trap_spectrum(optics, 0.0, scatterer.max_order, height, 0.0)
+        expected = float(stress_force(stress_sphere(scatterer, _WAVELENGTH),
+                                      *beam_coefficients(spectrum, (0.0, 0.0, height)))[2])
+        errors[run] = (abs(force / expected - 1.0) if run == 'below'
+                       else abs(force - expected) / force_unit)
+        details[run] = {'q_z': force / force_unit, 'expected_q_z': expected / force_unit,
+                        'relative': force / expected - 1.0, 'staircase_radius': radius}
+    return scaled_worst_result(errors, _BOR_TOLERANCES, **details)
 
 
 TRAP_SELFTEST_CASES = (
@@ -270,8 +311,9 @@ TRAP_SELFTEST_CASES = (
             f"({_EXPANSION_TOLERANCES['series']:g} of the peak). gradient: a {_RAYLEIGH_RADIUS * 1e9:g} nm polystyrene "
             f'sphere {_RAYLEIGH_OFFSET * 1e9:g} nm off axis in the focal plane of an NA 1.2 water objective: F_x, F_y vs '
             f"(1/4) Re(alpha) grad |E|^2 ({_EXPANSION_TOLERANCES['gradient']:g}). gaussian: NA {_GAUSSIAN_BEAM[0]:g}, "
-            f'fill {_GAUSSIAN_BEAM[1]:g}: focal |E|^2 vs the paraxial 2 eta0 / n x 2 P / (pi w0^2), w0 = lambda0 / (pi '
-            f"f0 NA) ({_EXPANSION_TOLERANCES['gaussian']:g}: pins the power normalisation); transmission 1 without an "
+            f'fill {_GAUSSIAN_BEAM[1]:g}: focal |E|^2 vs the paraxial (1 - exp(-1 / f0^2))^2 2 eta0 / n x 2 P / (pi '
+            'w0^2), w0 = lambda0 / (pi f0 NA), the Gaussian cut at the aperture '
+            f"({_EXPANSION_TOLERANCES['gaussian']:g}: pins the power normalisation); transmission 1 without an "
             'interface.'),
         specs=lambda: {},
         check=_check_beam_expansion,
@@ -295,11 +337,16 @@ TRAP_SELFTEST_CASES = (
         description=(
             'Model run of em_fdfd_bor (cpu, stationary, azimuthal_order 1): a focused_beam (NA '
             f"{_BOR_BEAM['numerical_aperture']:g}, fill {_BOR_BEAM['fill_factor']:g}, {_BOR_BEAM['power']:g} W) in "
-            f'water on {_BOR_CELL * 1e9:g} nm cells, the polystyrene bead (radius {_BEAD_RADIUS * 1e6:g} um, '
-            'staircased) on the axis 0.29 um past the focus and an optical_force box around it. F_z vs the multipole '
-            f'(optical_trap) force of the same Debye beam on the exact sphere within {_BOR_TOLERANCE:g} relative: pins '
-            'the stress sampling on the Yee grid and the standing-wave ring weight of the beam; q_z = F_z c / (n P).'),
+            f'water on {_BOR_CELL * 1e9:g} nm cells, an optical_force box around the polystyrene bead (radius '
+            f'{_BEAD_RADIUS * 1e6:g} um, staircased) on the axis, three runs. below: the bead 0.5 um before the '
+            'focus (gradient and scattering force both push up), F_z vs the multipole (optical_trap) force of the '
+            'same Debye beam on the sphere of the staircase volume within '
+            f"{_BOR_TOLERANCES['below']:g} relative. past: 0.29 um past the focus, near the equilibrium (a small "
+            f"difference of large terms), within {_BOR_TOLERANCES['past']:g} of n P / c. empty: the box without a "
+            f"bead, |F_z| below {_BOR_TOLERANCES['empty']:g} n P / c (momentum balance of the beam through the "
+            'faces). Pins the stress sampling on the Yee grid and the standing-wave ring weight of the beam; q_z = '
+            'F_z c / (n P).'),
         specs=_bor_force_specs,
         check=_check_bor_force,
-        max_wall_time=180.0),
+        max_wall_time=240.0),
 )
