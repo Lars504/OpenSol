@@ -33,7 +33,7 @@ _UNIFORM_STRESS = 1e10             # Pa (float32-exact): release strain 0.1
 _UNIFORM_POINT = (0.6 * UM, 0.3 * UM, 0.2 * UM)   # inside an element
 _UNIFORM_COMPONENTS = ('u_x', 'u_y', 'u_z', 'strain_xx', 'strain_yy', 'stress_xx', 'stress_yy', 'strain_energy_density',
                        'kinetic_energy_density')
-_UNIFORM_TOLERANCE = 1e-5          # float32 probe samples of exact fields (first estimate)
+_UNIFORM_TOLERANCE = 1e-5          # float32 probe samples of exact fields
 _REACTION_TOLERANCE = 1e-6
 
 
@@ -418,7 +418,7 @@ def _check_membrane(_):
 _ENERGY_SIZE = (1.0 * UM, 0.75 * UM, 0.5 * UM)
 _ENERGY_CELLS = (4, 3, 2)
 _ENERGY_MATERIAL = (70e9, 0.25, 2200.0)
-_ENERGY_TOLERANCE = 1e-6   # float32 per-element state arrays (first estimate)
+_ENERGY_TOLERANCE = 1e-6   # float32 per-element state arrays
 
 
 def _check_energy(_):
@@ -474,7 +474,7 @@ NONLINEAR_3D_CASES = (
                      'S0); probes u, strain, stress, strain / kinetic energy density within '
                      f'{_UNIFORM_TOLERANCE:g} of their scales (exact in P1), the reaction within '
                      f'{_REACTION_TOLERANCE:g}, and an empty domain hold refused by validation. measured = error in '
-                     'tolerance units, tolerance 1 (first estimates, not yet run).'),
+                     'tolerance units, tolerance 1.'),
         specs=_uniform_specs, check=_check_uniform),
     SelfTestCase(
         name='solid_fem3d_duffing_string',
@@ -495,8 +495,7 @@ NONLINEAR_3D_CASES = (
                      f'same mesh solving {WARM_RATIOS[1]:g} (the sweep warm start path); its displacement equals a '
                      f'cold solve within {WARM_TOLERANCE:g} of max |u| with fewer Newton iterations (work_counters), '
                      'the start text names the sweep seed, a -5 u seed still matches and a non-finite seed falls back '
-                     'to the cold ramp and matches. measured = error in tolerance units, tolerance 1 (first estimate, '
-                     'not yet run).'),
+                     'to the cold ramp and matches. measured = error in tolerance units, tolerance 1.'),
         specs=dict, check=_check_warm_start),
     SelfTestCase(
         name='solid_fem3d_tangent_update',
@@ -506,8 +505,7 @@ NONLINEAR_3D_CASES = (
                      f'{TANGENT_RATIOS[1]:g} with tangent_update every_iteration and when_slow: the when_slow '
                      f'displacement equals full Newton within {WARM_TOLERANCE:g} of max |u| with fewer '
                      'tangent_factorizations and some tangent_reuses (work_counters); full Newton factorises once per '
-                     'iteration; both converge. measured = error in tolerance units, tolerance 1 (first estimate, not '
-                     'yet run).'),
+                     'iteration; both converge. measured = error in tolerance units, tolerance 1.'),
         specs=dict, check=_check_tangent_update),
     SelfTestCase(
         name='solid_fem3d_newton_gpu',
@@ -517,8 +515,7 @@ NONLINEAR_3D_CASES = (
                      'CudssFactorization.refactorize_device_values), tangent_update every_iteration and when_slow: the '
                      f'displacement equals the cpu SuperLU solve within {WARM_TOLERANCE:g} of max |u|, the assembler '
                      'runs on the device, both converge, and full Newton refactorises on a single cuDSS plan. Passes '
-                     'noted without nvmath-python. measured = error in tolerance units, tolerance 1 (first estimate, '
-                     'not yet run).'),
+                     'noted without nvmath-python. measured = error in tolerance units, tolerance 1.'),
         specs=dict, check=_check_newton_gpu, backends=('gpu',)),
     SelfTestCase(
         name='solid_fem3d_duffing_membrane',
@@ -528,7 +525,7 @@ NONLINEAR_3D_CASES = (
                      'with the mid-plane held in-plane (no-slip) the '
                      'fitted alpha = alpha_fixed = (10 / 64) pi^4 E h / ((1 - nu^2) W^2) = 5.022e13 N/m^3 within '
                      f'{_DUFFING_TOLERANCE:g}; the physical variant (only the edges pinned) is reported with alpha_a / '
-                     'alpha_54. measured = error in tolerance units, tolerance 1 (first estimate, not yet run).'),
+                     'alpha_54. measured = error in tolerance units, tolerance 1.'),
         specs=dict, check=_check_membrane, heavy=True),
     SelfTestCase(
         name='solid_fem3d_energy_density',
@@ -536,7 +533,6 @@ NONLINEAR_3D_CASES = (
         description=('A 1 x 0.75 x 0.5 um roller box (P1, 4 x 3 x 2 cells, CPU, no model), mode 1 shown: the element '
                      'sum of strain_energy_density x volume = u^T K u / 4 (P1 strains are constant per element) = '
                      'omega^2 u^T M u / 4, and the nodal kinetic_energy_density = rho omega^2 |u|^2 / 4 at every dof, '
-                     f'within {_ENERGY_TOLERANCE:g}. measured = error in tolerance units, tolerance 1 (first estimate, '
-                     'not yet run).'),
+                     f'within {_ENERGY_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=dict, check=_check_energy),
 )

@@ -520,7 +520,7 @@ THERMAL_NOISE_SELFTEST_CASES = (
                      'error is exponentially small at 4 points per decade (~4e-8), and the tail models miss by ~3e-6 '
                      '(low, the band ~2.8 decades below the slowest estimate) and ~6e-5 (high, ~2 decades above the '
                      'fastest). A mis-scaled capacity, a non-symmetric interface conductance or a wrong frequency / '
-                     f'omega factor breaks the identity. Not yet run at {SUM_RULE_BAND[2]} frequencies.'),
+                     'omega factor breaks the identity.'),
         specs=_sum_rule_runs, check=_check_sum_rule),
     SelfTestCase(
         name='heat_noise_pec_box_mode', label='Heat: thermal noise of the TE01 mode of a pec box',
@@ -551,8 +551,7 @@ THERMAL_NOISE_SELFTEST_CASES = (
                      'round-off). Without a usable GPU the gpu runs are skipped and the cpu runs carry the closed '
                      'form. A wrong 1 W normalisation, mode pair factor (2 n dndT, omega eps0 / 4, partner '
                      'orientation), mirror factor, a mirror plane one cell off the heat face (~10 % in lambda) or a '
-                     'missing static share (band_fraction 1/3) fails by far more. Not yet run at '
-                     f'{BOX_BAND[2]} frequencies with the cpu copies.'),
+                     'missing static share (band_fraction 1/3) fails by far more.'),
         specs=_pec_box_runs, check=_check_pec_box),
     SelfTestCase(
         name='heat_noise_line_block', label='Heat: thermal noise by the line-block GPU solver',
@@ -571,7 +570,6 @@ THERMAL_NOISE_SELFTEST_CASES = (
                      f'be 0 on this anchored, well-conditioned template). Tolerance {LINE_BLOCK_TOLERANCE:g} (that of '
                      'heat_noise_sum_rule); refined solves agree to ~1e-8. A wrong block ordering, equilibration, '
                      'shift term or rhs layout fails by far more; a fallback on every shift (misplaced acceptance '
-                     'tolerance) fails through rejected_shifts. Not yet run as one two-heat-physics run at '
-                     f'{LINE_BLOCK_BAND[2]} frequencies.'),
+                     'tolerance) fails through rejected_shifts.'),
         specs=_line_block_runs, check=_check_line_block, heavy=True),
 )

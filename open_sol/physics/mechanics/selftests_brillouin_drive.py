@@ -25,7 +25,7 @@ _LOSS_FACTOR = 1e-3
 _VISCOUS_BETA = 2e-3        # C = beta K: damping ratios 1e-3 .. 3e-3 (a constant loss factor has a log tail at f -> 0)
 _SUM_RULE_STEP = 2e-4       # rad/s grid of the sum rule (5 points per half width of the sharpest line)
 _SUM_RULE_TOP = 20.0        # rad/s: the tail above carries ~1e-7
-_SUM_RULE_RTOL = 1e-4       # first estimate (quadrature and tails ~1e-6)
+_SUM_RULE_RTOL = 1e-4       # quadrature and tails ~1e-6
 # DHO fit round trip: f0 [Hz] (2 n v / lambda0 of water_532nm at 532 nm), gamma [Hz], peak psd [1/Hz]
 _DHO = (7.439e9, 0.65e9, 1e-12)
 _DHO_BAND = (6.5e9, 8.3e9, 61)
@@ -495,7 +495,7 @@ def _check_bilinear(_):
 
 def _case(name, label, description, check, wall=60.0):
     return SelfTestCase(name=name, label=label, description=description + ' error = number of failed sub-checks, '
-                        'tolerance 0 (first estimates, not yet run).', specs=no_runs, check=check, max_wall_time=wall)
+                        'tolerance 0.', specs=no_runs, check=check, max_wall_time=wall)
 
 
 BRILLOUIN_DRIVE_CASES = (

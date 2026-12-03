@@ -110,7 +110,6 @@ UNBOUNDED_SELFTEST_CASES = (
                      '8 q a / (3 pi k) - q dx / (2 k), each minus the truncation q a^2 / (2 k L), and the ring-weighted '
                      'source integral q pi a^2. A box truncated at 10 a misses 6 % of the mean rise. error = largest '
                      'relative error over its tolerance (centre / depth 3e-2, mean 1.5e-2: the disc-edge singularity '
-                     'at 20 cells per radius; power 1e-5), + 1 above the cell bound; tolerance 1 (estimated, not yet '
-                     'confirmed by a run).'),
+                     'at 20 cells per radius; power 1e-5), + 1 above the cell bound; tolerance 1.'),
         specs=_unbounded_runs, check=_check_unbounded, max_wall_time=120.0),
 )

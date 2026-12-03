@@ -236,8 +236,7 @@ FEEDBACK_SELFTESTS = (
                     'of the peak rise), sum Q dA = the nl_nonlinear_absorption scalar (1e-5); two_way also eps_r = '
                     '(1 + dndT theta)^2 (1e-5) and a converged feedback record with 2 to 10 rounds; the picard and '
                     'newton Q agree to 1e-5 of the bulk peak and of the sheet-line value. measured = error = the '
-                    'worst error in tolerance units, tolerance 1. Sheet merged into the feed-forward runs and '
-                    'tolerances 1e-7 / 1e-6: not yet confirmed by a run.',
+                    'worst error in tolerance units, tolerance 1.',
         specs=_feedback_specs,
         check=_check_feedback),
 )

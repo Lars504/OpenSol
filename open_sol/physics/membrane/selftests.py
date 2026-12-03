@@ -52,7 +52,7 @@ def _probe_phasors(results, feature):
 
 
 # ---- the template rectangle (checked in membrane_emfdfd_rectangle): a x b clamped rectangle, P2 triangles h = a / 80. Continuum f_mn =
-# (c / 2) sqrt((m / a)^2 + (n / b)^2); P2 eigenvalue errors ~ (k h)^4 (~1e-6 at the 6th mode: first-estimate tolerance).
+# (c / 2) sqrt((m / a)^2 + (n / b)^2); P2 eigenvalue errors ~ (k h)^4 (~1e-6 at the 6th mode).
 _RECTANGLE = (1.0e-3, 0.7e-3)
 _RECTANGLE_H = _RECTANGLE[0] / 80.0
 _RECTANGLE_MODES = 6
@@ -95,7 +95,7 @@ def _check_rectangle(results_by_name):
 
 
 # ---- membrane_drum_modes: a circle of radius R clamped on its outline (curved: isoparametric P2), the square around it
-# without material (holes, excluded); f = j_mn c / (2 pi R), degenerate pairs for m >= 1. First-estimate tolerance.
+# without material (holes, excluded); f = j_mn c / (2 pi R), degenerate pairs for m >= 1.
 _DRUM_RADIUS = 0.5e-3
 _DRUM_H = _DRUM_RADIUS / 20.0
 _DRUM_ZEROS = (2.404825557695773, 3.831705970207512, 3.831705970207512, 5.135622301840683, 5.135622301840683,
@@ -128,7 +128,7 @@ def _check_drum(results_by_name):
 # ---- membrane_line_clamp_strips: the template rectangle with a clamped_line across it at x = a1 (a zero-thickness
 # wall from y_lo to y_hi, frame clamped): the modes are those of the two clamped rectangles a1 x b and (a - a1) x b
 # together. P2 h = a / 80 (a1 = 32 h: the line on element edges either way); the sixth mode sits near the template's
-# sixth, so the template tolerance doubled (first estimate).
+# sixth, so the template tolerance doubled.
 _IRIS_X = 0.4e-3
 _IRIS_MODES = 6
 _IRIS_TOLERANCE = 2e-5
@@ -197,7 +197,7 @@ def _check_strip(results_by_name):
 # ---- membrane_line_loss: a 1D string of length L clamped at both ends under uniform pressure p with loss factor eta.
 # 'response': frequency response around f_1 = c / (2 L); w(L / 2) = p / (rho_s omega^2) (1 / cos(k L / 2) - 1), k = omega
 # sqrt(rho_s / (T (1 + j eta))), at the probe (the P2 nodal error ~ (k h)^4 / eta is ~1e-8 of the peak); a lorentz_fit of
-# |w|^2 gives Q = 1 / eta to O(eta) (line shape and off-resonant background: first-estimate 1e-2). 'modes': the complex
+# |w|^2 gives Q = 1 / eta to O(eta) (line shape and off-resonant background: 1e-2). 'modes': the complex
 # resonance omega = omega_h sqrt(1 + j eta) exactly (K = (1 + j eta) K_0), so Q = Re s / (2 Im s), s = sqrt(1 + j eta).
 # Closed forms use the meshed length (a 1D window stores float32 cell widths: L (1 - 2.5e-8), which 2 Q = 2000 lifts to
 # 5e-5 of the peak near f_1).
@@ -291,7 +291,7 @@ _GUIDE_LENGTH = 5.0 * _GUIDE_WIDTH
 _GUIDE_FORCE = 1.0                     # N/m
 _EVANESCENT_FACTOR = 0.5               # drive frequency / f_c
 _EVANESCENT_PROBES = {'near_probe': 1.5, 'far_probe': 2.5}   # x / W
-_EVANESCENT_TOLERANCE = 1e-4           # relative ratio (first estimate: P2 h = W / 16)
+_EVANESCENT_TOLERANCE = 1e-4           # relative ratio (P2 h = W / 16)
 
 
 def _cutoff_frequency():
@@ -432,7 +432,7 @@ def _check_plate_strip(results_by_name):
 # ---- membrane_plate_supported_rectangle: the a x b rectangle simply supported (w = 0, moment free) with D = 2e-6 N m
 # (bending ~ 6x the tension at the lowest modes): f_mn = sqrt((T Q + D Q^2) / rho_s) / 2 pi, Q = pi^2 ((m / a)^2 + (n /
 # b)^2), exact for any Poisson ratio (M_nn = 0 on the edges). C0 interior penalty on P2: eigenvalue error O(h^2), so h =
-# a / 30 and a / 60 are compared too (observed rate >= 1.5). First-estimate tolerances.
+# a / 30 and a / 60 are compared too (observed rate >= 1.5).
 _SUPPORTED_RIGIDITY = float32_value(2e-6)
 _SUPPORTED_MODES = 4
 _SUPPORTED_DIVISIONS = {'coarse': 30, 'fine': 60}
@@ -578,7 +578,7 @@ def _check_bloch(results_by_name):
 # um, c = 502.6 m/s, feeds of 30 um to the ports (10 modes each: the DtN is exact for them). 5.5 MHz, incident mode 1:
 # T11 = 0.0493 (2 %, mode matching), T + R = 1 (exact discrete power balance) and the mode_projection of mode 1 in the
 # input feed against A exp(-j beta y) + b exp(+j beta y) of the port amplitudes; 8.1 MHz, incident mode 2: T(2 -> 2) =
-# 4.50e-8 within 1 dB. h = 1 um quadratic triangles (re-entrant clamped corners: first estimates).
+# 4.50e-8 within 1 dB. h = 1 um quadratic triangles (re-entrant clamped corners).
 _TUNNEL_GUIDE = 78e-6
 _TUNNEL_BARRIER = 44e-6
 _TUNNEL_LENGTH = 75e-6
@@ -597,7 +597,7 @@ _TUNNEL_POWER = 'feed_power'               # the same projection with result_axi
 _TUNNEL_AVERAGE = (6e-6, 24e-6)            # its averaging window: 10 of the 14 positions (2 um apart from 2 um)
 _TUNNEL_AVERAGE_POINTS = 10
 _TUNNEL_POWER_TOLERANCE = 1e-12
-_TUNNEL_HALF_TOLERANCE = 5e-3   # T11 of the half model vs the full one (different meshes; first estimate)
+_TUNNEL_HALF_TOLERANCE = 5e-3   # T11 of the half model vs the full one (different meshes)
 
 
 def _tunnel_spec(name, half=False):
@@ -771,13 +771,13 @@ MEMBRANE_SELFTEST_CASES = (
         'membrane_drum_modes', 'Membrane: circular drum (Bessel zeros, curved outline)',
         'A circle of radius 0.5 mm clamped on its outline (isoparametric P2 on the curved edges, h = R / 20), the '
         'square around it a hole (no material: excluded elements): the six lowest frequencies against j_mn c / (2 pi '
-        f'R) with j_01, j_11 (twice), j_21 (twice), j_02, to {_DRUM_TOLERANCE:g} relative (first estimate).',
+        f'R) with j_01, j_11 (twice), j_21 (twice), j_02, to {_DRUM_TOLERANCE:g} relative.',
         lambda: {'drum': _drum_spec()}, _check_drum),
     SelfTestCase(
         'membrane_line_clamp_strips', 'Membrane: clamped line across a rectangle (two clamped rectangles)',
         f'The clamped template rectangle with a clamped_line from (a1, 0) to (a1, b), a1 = {_IRIS_X * 1e3:g} mm, on '
         f'quadratic triangles h = a / 80: the {_IRIS_MODES} lowest frequencies against the f_mn of the clamped '
-        f'rectangles a1 x b and (a - a1) x b together, to {_IRIS_TOLERANCE:g} relative (first estimate).',
+        f'rectangles a1 x b and (a - a1) x b together, to {_IRIS_TOLERANCE:g} relative.',
         lambda: {'iris': _iris_spec()}, _check_iris),
     SelfTestCase(
         'membrane_line_dispersion', 'Membrane: 1D strip dispersion with an axial wavenumber',
@@ -797,7 +797,7 @@ MEMBRANE_SELFTEST_CASES = (
         'membrane_guide_evanescent', 'Membrane: evanescent decay below cut-off (P2 triangles)',
         'A strip guide of width W (clamped walls, clamped far end at 5 W) driven by a line force on x_lo at half the '
         'first cut-off: |w(2.5 W) / w(1.5 W)| on the centre line against sinh(kappa (L - x)) of mode 1, kappa = (pi / '
-        f'W) sqrt(1 - 0.25), to {_EVANESCENT_TOLERANCE:g} relative (first estimate).',
+        f'W) sqrt(1 - 0.25), to {_EVANESCENT_TOLERANCE:g} relative.',
         _evanescent_specs, _check_evanescent),
     SelfTestCase(
         'membrane_guide_pml', 'Membrane: PML-terminated guide reflection',
@@ -811,14 +811,14 @@ MEMBRANE_SELFTEST_CASES = (
         f'R-E1B: a 1D strip W = 76 um of 80 nm silicon nitride at 1 GPa (T = 80 N/m, D = E h^3 / 12 (1 - nu^2)), clamped '
         f'(w and w\') at both ends, {_PLATE_CELLS} Hermite cubic cells, k_y = 0 and 5e4 rad/m: f_1, f_2 against the '
         f'romero2019 plan table ({_PLATE_TABLE_TOLERANCE:g}) and the exact clamped plate strip roots '
-        f'({_PLATE_EXACT_TOLERANCE:g}; first estimate).',
+        f'({_PLATE_EXACT_TOLERANCE:g}).',
         _plate_strip_specs, _check_plate_strip),
     SelfTestCase(
         'membrane_plate_supported_rectangle', 'Membrane: simply supported plate rectangle (interior penalty P2)',
         'The 1 x 0.7 mm rectangle with bending_stiffness 2e-6 N m and plate_poisson_ratio 0.25, simply supported on its '
         f'frame: the {_SUPPORTED_MODES} lowest frequencies against sqrt((T Q + D Q^2) / rho_s) / 2 pi, Q = pi^2 ((m / a)^2 '
         f'+ (n / b)^2), on h = a / 60 ({_SUPPORTED_TOLERANCE:g}) with an observed rate >= {_SUPPORTED_MIN_RATE:g} from h = '
-        'a / 30 (eigenvalues O(h^2); first estimates).',
+        'a / 30 (eigenvalues O(h^2)).',
         _supported_specs, _check_supported),
     SelfTestCase(
         'membrane_plate_mirror_half', 'Membrane: half plate models with symmetry / antisymmetry planes',
@@ -826,13 +826,13 @@ MEMBRANE_SELFTEST_CASES = (
         f'symmetry plane (slope held, w free) or an antisymmetry plane (w held): the {_MIRROR_MODES} lowest frequencies '
         f'against the full rectangle modes with m odd / m even ({_SUPPORTED_TOLERANCE:g}); the 1D clamped plate strip W '
         '= 76 um cut at W / 2 (Hermite): the two lowest against the exact roots n = 1, 3 / n = 2, 4 '
-        f'({_PLATE_EXACT_TOLERANCE:g}). First estimates.',
+        f'({_PLATE_EXACT_TOLERANCE:g}).',
         _mirror_specs, _check_mirror),
     SelfTestCase(
         'membrane_plate_strip_bloch', 'Membrane: clamped plate strip Bloch cell (bending across the periodic seam)',
         'A 100 x 10 um cell periodic along y (bloch_ky 0 and 3e4 rad/m: real and complex Hermitian pencils), clamped on '
         'x_lo / x_hi, D = T (W / 10)^2, quadratic triangles h = W / 100: the three lowest frequencies against the exact '
-        f'clamped plate strip roots at k_y, {_BLOCH_TOLERANCE:g} relative (first estimate).',
+        f'clamped plate strip roots at k_y, {_BLOCH_TOLERANCE:g} relative.',
         _bloch_specs, _check_bloch),
     SelfTestCase(
         'membrane_port_tunnelling', 'Membrane: port tunnelling and mode filter (DtN ports)',
@@ -843,8 +843,7 @@ MEMBRANE_SELFTEST_CASES = (
         f'against the window mean of |a_n|^2 of the record ({_TUNNEL_POWER_TOLERANCE:g}); T(2 -> 2) at 8.1 MHz against 4.50e-8 '
         f'within {_TUNNEL_FILTER_DB:g} dB. The t11 run again as a half model (x_hi a symmetry plane at W1 / 2: free-wall '
         'port and projection profiles sin((n - 1/2) pi s / W)): the same checks, free_walls [False, True] on both ports '
-        f'and the projection, T11 against the full model ({_TUNNEL_HALF_TOLERANCE:g}). h = 1 um quadratic (first '
-        'estimates).',
+        f'and the projection, T11 against the full model ({_TUNNEL_HALF_TOLERANCE:g}). h = 1 um quadratic.',
         _tunnel_specs, _check_tunnel),
     SelfTestCase(
         'membrane_emfdfd_rectangle', 'Membrane: clamped rectangle modes and their em_fdfd_ez cross-check',

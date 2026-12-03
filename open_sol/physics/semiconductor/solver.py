@@ -261,6 +261,14 @@ class DriftDiffusionPhysics(PhysicsSolver):
         electron, hole = system.contact_currents(region.index)
         return electron * factor, hole * factor
 
+    def contact_current_gross(self, region: ContactRegion) -> float:
+        """Gross [current_unit] of the contact's SG drift / diffusion parts (system.contact_current_gross) x
+        mirror_factor: the scale of terminal_current_sum."""
+        self._require_solve(region.name)
+        system = self.system
+        factor = self.mirror_factor(system.contact_cells & (system.contact_index == region.index))
+        return system.contact_current_gross(region.index) * factor
+
     def gate_charge(self, region: GateRegion) -> float:
         """Free charge [charge_unit] on the gate (its outward D flux) from the last solve; x mirror_factor of its held
         cells."""

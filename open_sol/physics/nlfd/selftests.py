@@ -807,7 +807,7 @@ _PROBE_ROW = 1
 _UNIFORM_EPS_R = 2.25               # n = 1.5, non-dispersive
 _SHG_SLAB_CELLS = 65                # (K_2w + 2 K_w) h 65 / 2 ~ 7.9 rad: backward SH near a maximum, ~13 % of forward
 _LN_D33 = 25e-12                    # m/V
-_SH_TOLERANCE = 2e-3                # relative complex phasor (PML floor not measured yet)
+_SH_TOLERANCE = 2e-3                # relative complex phasor
 _MIXED_ROTATION = 45.0              # deg, -43m crystal axes about z: P_z = eps0 d14 (E_y^2 - E_x^2)
 
 
@@ -1054,7 +1054,7 @@ _DEPLETED_RUNS = {'high': ('high', 'picard'), 'low': ('low', 'picard'),   # run 
                   'high_newton': ('high', 'newton'), 'low_newton': ('low', 'newton')}
 _ITERATION_METHODS = ('picard', 'newton')
 _NEWTON_STEPS = 30                  # max_iterations of the Newton runs
-_DEPLETED_TOLERANCE = 1e-2          # relative, coupled-mode accuracy (Gamma / K, backward waves); not yet measured
+_DEPLETED_TOLERANCE = 1e-2          # relative, coupled-mode accuracy (Gamma / K, backward waves)
 _SPM_CHI3 = 1e-19                   # m^2/V^2
 _SPM_DELTA_EPS = 2e-3               # (3/4) chi3 |E|^2 in the slab (ripple ~1e-3: do not raise further at 2e-3 tol)
 _SPM_SLAB_CELLS = 10000             # 100 um: nonlinear phase ~0.41 rad
@@ -1272,8 +1272,8 @@ NLFD_GPU_SELFTESTS = (
                     'sech(Gamma L) and the forward SH vs a0 sqrt(kappa_sh / kappa_p) tanh(Gamma L), Gamma = a0 '
                     'sqrt(kappa_p kappa_sh) from the lattice coupled-mode coefficients (k_eff = sin(K h) / h, the hz '
                     'centre factor cos^2(K h / 2)), a0 = the pump probed in the first slab cell; and convergence. '
-                    f'measured = worst relative error / {_DEPLETED_TOLERANCE:g} (coupled-mode accuracy, not yet '
-                    'measured). Pins the back-action term, the Gauss-Seidel / Anderson loop, the Newton-Krylov solve '
+                    f'measured = worst relative error / {_DEPLETED_TOLERANCE:g} (coupled-mode accuracy). '
+                    'Pins the back-action term, the Gauss-Seidel / Anderson loop, the Newton-Krylov solve '
                     'and energy exchange.',
         specs=_depleted_specs,
         check=_check_depleted),
@@ -1287,7 +1287,7 @@ NLFD_GPU_SELFTESTS = (
                     'phase of E(last slab cell) / E(first) vs the lattice wave of eps 1 + delta (from the probed |E|), '
                     f'as a fraction of the nonlinear phase (~0.4 rad), tolerance {_SPM_TOLERANCE:g} (budget: the '
                     'slab-end Fabry-Perot ripple ~delta / 2); |ratio| = 1 within the same tolerance; convergence. '
-                    'Slab 10000 cells at delta 2e-3 (was 20000 at 1e-3): not yet confirmed by a run.',
+                    'Slab 10000 cells at delta 2e-3.',
         specs=_spm_specs,
         check=_check_spm),
     SelfTestCase(   # cpu backend (the spec), listed with the strip cases
@@ -1329,7 +1329,7 @@ NLFD_GPU_SELFTESTS = (
 # modes (selftest_helpers.analytic_slab_index), the along-x lattice correction K = (2 / h) asin(beta h / 2) on dbeta =
 # K_2w - 2 K_w (the 15 nm mesh shifts the QPM period by ~3 %), first-order QPM (2 / pi), the overlap integral over the
 # core, P_2w = C_cmt d33^2 P_w^2 L^2 sinc^2((dbeta - 2 pi / Lambda) L / 2).
-PPLN_LABEL = 'PPLN slab waveguide SHG (QPM tuning curve)'
+PPLN_LABEL = 'Periodically poled lithium niobate waveguide: second harmonic tuning curve'
 PPLN_DESCRIPTION = ('Nonlinear FDFD (undepleted): a 1550 nm mode pumps a periodically poled z-cut lithium niobate '
                     'slab in silica; sweep of the poling period over the QPM peak, forward second-harmonic mode power '
                     'vs the coupled-mode sinc^2 curve.')
@@ -1450,7 +1450,7 @@ def ppln_slab_shg_spec():
 # E_y cos 2 theta), whose two parts radiate with opposite y-mirror parity, so the SH power repeats every 90 deg (the 4-fold
 # axis of the crystal) and the far-field pattern changes with the angle. GaAs as a lossless Lorentz pole at 400 nm
 # fitted to n = 3.374 (1550 nm) and 3.68 (775 nm; the real material absorbs there, k ~ 0.09, not modelled).
-GAAS_DISK_LABEL = 'GaAs disk SHG (mixed polarisation)'
+GAAS_DISK_LABEL = 'GaAs disk second harmonic (mixed polarisation)'
 GAAS_DISK_DESCRIPTION = ('Nonlinear FDFD (undepleted): an H_z plane wave at 1550 nm on a GaAs disk generates an E_z '
                          'second harmonic through d14; sweep of the crystal angle (90 degree period), SH far field.')
 _GAAS_EPS_INF, _GAAS_DELTA_EPS, _GAAS_RESONANCE = 3.4586, 7.3976, 0.4e-6
@@ -1503,7 +1503,7 @@ def gaas_disk_shg_spec():
 # nk_fit over 440-1450 nm (3 Lorentz poles): the TH at 450-480 nm is absorbed within ~1 um and strongly phase
 # mismatched, so the forward TH comes from the last absorption length of the section and the backward TH from its
 # first; the sweep of the pump wavelength (1.36-1.44 um, inside the fit range) shows both.
-SI_THG_LABEL = 'Silicon slab waveguide THG (absorbing silicon)'
+SI_THG_LABEL = 'Silicon slab waveguide third harmonic (absorbing silicon)'
 SI_THG_DESCRIPTION = ('Nonlinear FDFD (undepleted chi3): a guided pump mode in a silicon slab waveguide generates the '
                       'third harmonic in dispersive, absorbing silicon; sweep of the pump wavelength, forward and '
                       'backward third-harmonic power.')
@@ -1577,7 +1577,7 @@ def silicon_thg_waveguide_spec():
 # second harmonic sh, general d23 = d34) with the pump amplitude E0 = gamma_L / G_coef swept over Gamma L = 0.2-2,
 # pump_depleted Newton-Krylov; the probed SH amplitude against the lattice coupled-mode E0 kappa_ratio tanh(Gamma L)
 # and the transmitted pump against E0 / cosh(Gamma L) (the line source launches exactly E0 into the uniform medium).
-SHG_SATURATION_LABEL = 'Pump-depleted SHG saturation (tanh^2)'
+SHG_SATURATION_LABEL = 'Second harmonic saturating as the pump depletes'
 SHG_SATURATION_DESCRIPTION = ('Nonlinear FDFD (pump depleted, Newton-Krylov): phase-matched second-harmonic '
                               'generation in a periodic strip with the pump amplitude swept into saturation; SH and '
                               'depleted pump amplitudes against the coupled-mode tanh and sech curves.')
@@ -1624,7 +1624,7 @@ def shg_saturation_tanh_spec():
 # power. In 2D the intensity is ~P / 0.3 um: 4 MW/m is ~13 GW/cm^2 (a 0.5 W pump in a 3D wire would be ~0.5 GW/cm^2),
 # so at the top of the sweep the free carriers absorb ~30 % and shift the phase by ~1 rad, and the idler conversion
 # saturates below the low-power (gamma P L)^2 law.
-SI_FWM_LABEL = 'Silicon waveguide FWM with TPA and free carriers'
+SI_FWM_LABEL = 'Silicon waveguide four-wave mixing with two-photon absorption'
 SI_FWM_DESCRIPTION = ('Nonlinear FDFD (pump depleted, Newton-Krylov): degenerate four-wave mixing in a silicon slab '
                       'waveguide with two-photon and free-carrier absorption; sweep of the pump power, idler '
                       'conversion and the nonlinear losses.')
@@ -1700,7 +1700,7 @@ NLFD_TEMPLATES = (   # (key, label, description, factory, summary) for registry.
      'harmonic power leaving forward and backward against the pump wavelength.'),
     ('shg_saturation_tanh', SHG_SATURATION_LABEL, SHG_SATURATION_DESCRIPTION, shg_saturation_tanh_spec,
      'Second-harmonic generation driven into saturation: the harmonic grows and the pump is used up as the pump '
-     'gets stronger, compared with the textbook tanh and sech curves.'),
+     'gets stronger, compared with the textbook curves for perfect phase matching.'),
     ('silicon_fwm_waveguide', SI_FWM_LABEL, SI_FWM_DESCRIPTION, silicon_fwm_waveguide_spec,
      'Four-wave mixing in a silicon waveguide: a new wavelength generated from a pump and a signal, limited at high '
      'power by two-photon and free-carrier absorption.'),

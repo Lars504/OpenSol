@@ -3,7 +3,7 @@ triangles and tetrahedra (impedance, PML, sound-soft and vibrating ends) against
 background in an empty axisymmetric domain and its total-field twin against 2 p0 cos(k z), and the thin rigid disk
 <Delta p> / p0 -> (8 / 3 pi) k a, and the duct as a half model on a symmetry / antisymmetry face (unfolded surface
 totals). CPU backend, each case repeated on the gpu (variant 'gpu': back_end auto = cuDSS
-mixed, B1c); tolerances are first estimates (not yet run). pressure_acoustics_host_direct: the PML duct on the MUMPS /
+mixed, B1c). pressure_acoustics_host_direct: the PML duct on the MUMPS /
 PARDISO back ends against SuperLU (skipped without python-mumps / pydiso)."""
 import math
 
@@ -155,7 +155,7 @@ _DUCT_DESCRIPTION = (
     f'velocity {_DUCT_VELOCITY:g} m/s on x_lo with the impedance end (rho c v0 exp(-j k x)). Probes at x = 0.05 .. 0.45 '
     f'm: the field runs within {_DUCT_FIELD_TOLERANCE:g} of the peak; the PML run fitted to forward + backward waves, '
     f'|backward / forward| <= {_DUCT_REFLECTION_TOLERANCE:g} and |forward / p0 - 1| <= {_DUCT_FORWARD_TOLERANCE:g}. '
-    'measured = error = the worst item in tolerance units, tolerance 1 (first estimates, not yet run).')
+    'measured = error = the worst item in tolerance units, tolerance 1.')
 
 
 # ---- pressure_acoustics_host_direct: the 'pml' duct (complex symmetric) at three frequencies, a scipy_splu node (the
@@ -273,7 +273,7 @@ _EMPTY_DESCRIPTION = (
     f'{_EMPTY_SCATTERED_TOLERANCE:g}: no spurious PML-interface or face source) and the total probes read 2 p0 cos(k z); '
     'total: no background, 2 p0 cos(k Z) held on y_hi, sound-hard x_hi: the total-field P2 solution against 2 p0 cos(k '
     f'z). Nine probes each within {_EMPTY_TOLERANCE:g} of 2 p0. measured = error = the worst item in tolerance units, '
-    'tolerance 1 (first estimates, not yet run).')
+    'tolerance 1.')
 
 
 # ---- 3b. mirror faces: the duct as a half model (triangles) ----
@@ -372,8 +372,7 @@ _MIRROR_DESCRIPTION = (
     f'{_MIRROR_FIELD_TOLERANCE:g} of the peak. surface_pressure on x_lo (reaching the plane at its corner) reports the '
     'unfolded inlet: area = weight_integral = W, p_mean = p0 and p_weighted = p0 W (symmetry), p_mean = p_weighted = '
     f'0 (antisymmetry: p cancels with its image), each within {_MIRROR_TOTAL_TOLERANCE:g} (exact; the half model alone '
-    'gives area W / 2). measured = error = the worst item in tolerance units, tolerance 1 (first estimates, not yet '
-    'run).')
+    'gives area W / 2). measured = error = the worst item in tolerance units, tolerance 1.')
 
 
 # ---- 4. thin rigid disk in a plane wave (axisymmetric) ----

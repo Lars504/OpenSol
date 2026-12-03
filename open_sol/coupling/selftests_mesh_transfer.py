@@ -285,7 +285,7 @@ JOULE_CASE = SelfTestCase(
                 'the EM window (conservative transfer, weights 1/2 exact in float32), tolerance 1e-6; no \'did not '
                 'converge\' warning. error = the largest error / tolerance + failed checks, tolerance 1; measured = '
                 'the split - shared phase difference in rad, expected 0. Field shapes are checked (heat on 200 x 5 '
-                'cells). Not yet run without the reference run.',
+                'cells).',
     specs=lambda: _two_mesh_specs(_strip_spec),
     check=_make_two_mesh_check(f'{_EM}.absorbed_power'))
 
@@ -305,7 +305,7 @@ CURRENTS_CASE = SelfTestCase(
                 'both mode-monitor phases of two must equal those of shared bit for bit (each differing item a '
                 'failed check): this pins the per-mesh build path (contexts, material arrays incl. the heat dndT '
                 'painted on the EM mesh, transfers) against the one-mesh build. error = the largest error / tolerance '
-                '+ failed checks, tolerance 1. Not yet run as these three runs.',
+                '+ failed checks, tolerance 1.',
     specs=lambda: _two_mesh_specs(_currents_strip_spec, with_identical=True),
     check=_make_two_mesh_check(f'{_CURRENTS}.q_joule'))
 

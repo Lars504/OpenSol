@@ -1,0 +1,332 @@
+"""Per-run conservation residuals for summary.json: EM power balance, S-parameter reciprocity and passivity, terminal
+currents summing to zero, heat balance and passive resonances with Q > 0, each against a warning and a failure
+threshold."""
+# Two sources of residuals, both cheap (reductions over arrays the run already holds, no extra solve):
+#  * solver hooks: a solver satisfying solver_hooks.ConservationSolver returns its own records (em_fdfd_ez / _hz on
+#    tensor meshes: the worst power balance over its driven solves; heat on tensor meshes: the balance of its last
+#    solve); the record names the check, the residual and the terms it came from.
+#  * result tables: the host feature-result dicts of the run (every sweep value, else the final ones): EME port S-matrix
+#    (reciprocity, passivity), mode-monitor power fractions (passivity), terminal / contact currents (Kirchhoff) and
+#    resonance tables (Q > 0 of a passive model).
+# Every residual is relative (dimensionless, >= 0). A balance (power, heat, terminal sum) divides what should be zero
+# by the gross throughput, the sum of the magnitudes of the per-cell / per-face / per-carrier pieces its totals are made
+# of (so it is <= 1): net totals are no scale, since a flow through the model (held walls on both sides, TFSF without a
+# scatterer, opposed carrier currents) has totals that cancel to roundoff. Above warn_above it is a run warning, above
+# fail_above (None: never) the run status is 'failed' (api.run_pipeline). A check that cannot judge a configuration is
+# listed under 'skipped' with its reason, never a guessed residual.
+import math
+
+import numpy as np
+
+from ..core.mirror import mirror_faces
+from .schema import STATIONARY_STUDY
+from .solver_hooks import ConservationSolver
+
+# check name -> (warn_above, fail_above or None, what it balances). Thresholds sit far above solver precision
+# (float64 direct solves ~1e-10, PCG tolerance ~1e-8, float32 arrays ~1e-7) and below a discretisation bug.
+CHECKS = {
+    'em_power_balance': (1e-3, 5e-2, 'source power = power out through the window edge + absorbed power'),
+    's_reciprocity': (1e-3, 1e-1, 'max |S_21 - S_12^T| / max |S| of the port S-matrix'),
+    's_passivity': (1e-3, 5e-2, 'power reflected + transmitted per excitation <= 1 (excess above 1)'),
+    # a monitor inside a resonator legitimately sees more than the injected power (and FDTD fractions are noisy
+    # where the source spectrum is weak): a warning, never a failure
+    'mode_fraction_passivity': (2e-2, None, 'mode monitor power fraction <= 1 (excess above 1; not inside a '
+                                            'resonator)'),
+    'terminal_current_sum': (1e-3, 5e-2, 'sum of the terminal / contact currents = 0'),
+    'heat_balance': (1e-3, 5e-2, 'heat input = net boundary outflow + losses + stored heat rate'),
+    # PML artefacts give growing modes in passive structures too: a warning, never a failure
+    'resonance_q_positive': (1e-6, None, 'passive resonances decay: max over rows of -1/Q (0 when every Q > 0)'),
+}
+
+_GAIN_FEATURES = frozenset({'gain_medium'})   # feature types that make an EM physics active (negative Q allowed)
+# electric_currents / electrostatics: the held currents (charges) sum to zero only without injections, i.e. when every
+# enabled feature is one of these
+_POTENTIAL_TYPES = frozenset({'electric_currents', 'electrostatics'})
+_NON_INJECTING_POTENTIAL_FEATURES = frozenset({'voltage', 'terminal', 'potential_probe', 'symmetry'})
+_POTENTIAL_TERMINAL_FEATURES = frozenset({'voltage', 'terminal'})
+_CONTACT_FEATURES = frozenset({'ohmic_contact'})   # drift_diffusion: gates carry no steady current
+_TERMINAL_COLUMNS = ('current', 'charge')
+_CARRIER_COLUMNS = ('electron_current', 'hole_current')   # drift_diffusion contact parts of 'current'
+
+
+def conservation_record(session, spec, results, sweep_results=()) -> dict:
+    """summary.json 'conservation' {status: ok | warning | failed | none, checks [record], skipped [{check, physics,
+    source, reason}]} of a run: the solver hooks of the live session (None: none) and the result dicts `results`
+    ({'physics.feature': host result}) and `sweep_results` ([{key: result} per sweep value]). A check that raises is
+    a skipped entry with its error text (one broken check must not cost the report)."""
+    records, skipped = [], []
+    if session is not None and not session.closed:
+        for name, solver in session.physics.items():
+            if isinstance(solver, ConservationSolver):
+                _collect(records, skipped, 'solver', name, 'solver', solver.conservation_records)
+    if spec is not None:
+        # a sweep's final results are its last value's: checked once, per value
+        value_results = ([(f'sweep value {index + 1}', entries) for index, entries in enumerate(sweep_results)]
+                         if sweep_results else [('', results)])
+        for label, entries in value_results:
+            if entries:
+                _collect(records, skipped, 'results', label, 'results',
+                         lambda entries=entries, label=label: _result_records(spec, entries, label))
+    judged = [_judged(record) for record in records]
+    statuses = {record['status'] for record in judged}
+    status = ('failed' if 'failed' in statuses else 'warning' if 'warning' in statuses
+              else 'ok' if judged else 'none')
+    return {'status': status, 'checks': judged, 'skipped': skipped}
+
+
+def conservation_messages(record):
+    """(warning texts, failure texts) of a conservation_record: one line per check above its threshold."""
+    warnings, failures = [], []
+    for check in record['checks']:
+        if check['status'] == 'ok':
+            continue
+        where = '.'.join(part for part in (check['physics'], check['source']) if part)
+        text = (f"conservation check {check['check']} ({where}{', ' + check['label'] if check.get('label') else ''}): "
+                f"relative residual {check['residual']:.3g} above "
+                f"{check['fail_above'] if check['status'] == 'failed' else check['warn_above']:g} "
+                f"({CHECKS[check['check']][2]}); terms {_terms_text(check['terms'])}")
+        (failures if check['status'] == 'failed' else warnings).append(text)
+    return warnings, failures
+
+
+def _collect(records, skipped, kind, physics, source, produce):
+    """Append the records (and skipped entries: those with a 'skipped' reason) of produce(); an exception becomes a
+    skipped entry naming it."""
+    try:
+        produced = list(produce())
+    except Exception as exc:   # text only: the run report must not fail on its own check
+        skipped.append({'check': kind, 'physics': physics, 'source': source,
+                        'reason': f'check raised {type(exc).__name__}: {exc}'})
+        return
+    for entry in produced:
+        entry.setdefault('physics', physics)
+        entry.setdefault('source', source)
+        if 'skipped' in entry:
+            skipped.append({'check': entry['check'], 'physics': entry['physics'], 'source': entry['source'],
+                            'reason': str(entry['skipped'])})
+        else:
+            records.append(entry)
+
+
+def _judged(entry):
+    """A residual record with its thresholds and status; ValueError for an unknown check or a residual that is not a
+    finite number >= 0 (a broken check fails loudly instead of passing)."""
+    name = entry['check']
+    if name not in CHECKS:
+        raise ValueError(f'unknown conservation check {name!r}; expected one of {sorted(CHECKS)}')
+    residual = float(entry['residual'])
+    if not (math.isfinite(residual) and residual >= 0.0):
+        raise ValueError(f'conservation check {name}: residual must be finite and >= 0, got {residual!r}')
+    warn_above, fail_above, _ = CHECKS[name]
+    status = ('failed' if fail_above is not None and residual > fail_above
+              else 'warning' if residual > warn_above else 'ok')
+    terms = {key: _plain(value) for key, value in (entry.get('terms') or {}).items()}
+    return {'check': name, 'physics': entry['physics'], 'source': entry['source'], 'label': entry.get('label', ''),
+            'residual': residual, 'warn_above': warn_above, 'fail_above': fail_above, 'status': status,
+            'terms': terms, 'note': entry.get('note', '')}
+
+
+def _plain(value):
+    """JSON-plain value of a term: float (None when not finite), int, bool or text."""
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(value) else None
+    return str(value)
+
+
+def _terms_text(terms):
+    return ', '.join(f'{key} {value:.6g}' if isinstance(value, float) else f'{key} {value}'
+                     for key, value in terms.items())
+
+
+# ---- checks on the result dicts ----
+def _result_records(spec, results, label):
+    """Records of the result-table checks over one set of results {'physics.feature': result}."""
+    entries = []
+    by_physics = {}
+    for key, result in results.items():
+        physics, _, feature = key.partition('.')
+        by_physics.setdefault(physics, []).append((feature, result))
+    for physics_name, features in by_physics.items():
+        physics_spec = spec.physics_by_name(physics_name)   # KeyError for a result of no physics: fails loudly
+        for feature_name, result in features:
+            if not isinstance(result, dict):
+                continue
+            produced = []
+            if 's_matrix_real' in result:
+                produced += _eme_port_records(result)
+            if result.get('kind') == 'xy' and result.get('normalized'):
+                produced += _mode_fraction_records(result)
+            if result.get('kind') == 'table' and 'q_factor' in (result.get('columns') or ()):
+                produced += _resonance_records(physics_spec, result)
+            for entry in produced:
+                entry['physics'], entry['source'] = physics_name, feature_name
+                if label:
+                    entry['label'] = ', '.join(filter(None, (label, entry.get('label', ''))))
+            entries += produced
+        terminal = _terminal_record(spec, physics_spec, dict(features))
+        if terminal is not None:
+            terminal['physics'], terminal['source'] = physics_name, 'terminals'
+            if label:
+                terminal['label'] = label
+            entries.append(terminal)
+    return entries
+
+
+def _eme_port_records(result):
+    """s_reciprocity (transmission blocks: S_21 vs S_12^T, valid on the bilinear amplitudes, lossy guides too) and
+    s_passivity (power fractions |S_ij|^2 p_i / p_j summed per propagating excitation) of an eme_ports result."""
+    matrix = np.asarray(result['s_matrix_real'], dtype=np.float64) + 1j * np.asarray(result['s_matrix_imag'],
+                                                                                      dtype=np.float64)
+    counts = result['s_matrix_modes']
+    n_lo, n_hi = int(counts['lo']), int(counts['hi'])
+    if matrix.shape != (n_lo + n_hi, n_lo + n_hi):
+        raise ValueError(f'eme_ports S-matrix shape {matrix.shape} does not match its mode counts ({n_lo}, {n_hi})')
+    largest = float(np.max(np.abs(matrix))) if matrix.size else 0.0
+    entries = []
+    if largest > 0.0 and n_lo and n_hi:
+        s12, s21 = matrix[:n_lo, n_lo:], matrix[n_lo:, :n_lo]
+        defect = float(np.max(np.abs(s12 - s21.T)))
+        entries.append({'check': 's_reciprocity', 'residual': defect / largest,
+                        'terms': {'max_abs_s12_minus_s21t': defect, 'max_abs_s': largest}})
+    powers = result.get('s_matrix_power')
+    propagating = result.get('s_matrix_propagating')
+    if powers is None or propagating is None:
+        entries.append({'check': 's_passivity', 'skipped': 'the result carries no port mode powers'})
+        return entries
+    powers = np.asarray(powers, dtype=np.float64)
+    propagating = np.asarray(propagating, dtype=bool) & (powers > 0.0)
+    if not propagating.any():
+        entries.append({'check': 's_passivity', 'skipped': 'no propagating port mode'})
+        return entries
+    kept = np.flatnonzero(propagating)
+    block = matrix[np.ix_(kept, kept)]
+    fractions = np.abs(block) ** 2 * powers[kept][:, None] / powers[kept][None, :]
+    totals = fractions.sum(axis=0)   # per excitation (column): reflected + transmitted power fraction
+    worst = int(np.argmax(totals))
+    excess = max(0.0, float(totals[worst]) - 1.0)
+    entries.append({'check': 's_passivity', 'residual': excess,
+                    'terms': {'worst_output_fraction': float(totals[worst]), 'excitation_port_mode': int(kept[worst]),
+                              'propagating_port_modes': int(kept.size)}})
+    return entries
+
+
+def _mode_fraction_records(result):
+    """mode_fraction_passivity of a normalised mode-monitor result: the largest finite fraction_* (modes carrying
+    unit power, one mode source) must not exceed 1; skipped when an evanescent or lossy selected mode makes the
+    fraction no power fraction."""
+    series = result.get('series') or {}
+    fractions = [np.asarray(values, dtype=np.float64) for name, values in series.items()
+                 if str(name).startswith('fraction_')]
+    if not fractions:
+        return []
+    n_eff_imag = np.asarray(result.get('n_eff_imag', 0.0), dtype=np.float64)
+    if np.any(np.abs(n_eff_imag) > 1e-6 * np.maximum(1.0, np.abs(np.asarray(result.get('n_eff', 1.0))))):
+        return [{'check': 'mode_fraction_passivity',
+                 'skipped': 'the monitored mode is lossy or evanescent: its fraction is no power fraction'}]
+    finite = np.concatenate([values[np.isfinite(values)] for values in fractions])
+    if finite.size == 0:
+        return [{'check': 'mode_fraction_passivity', 'skipped': 'no finite fraction (spectrum too weak)'}]
+    largest = float(np.max(finite))
+    return [{'check': 'mode_fraction_passivity', 'residual': max(0.0, largest - 1.0),
+             'terms': {'max_fraction': largest, 'n_samples': int(finite.size)}}]
+
+
+def _resonance_records(physics_spec, result):
+    """resonance_q_positive of a resonance table: the largest -1/Q over its rows (frequency_imag < 0 also counts where
+    q_factor is inf / missing); skipped for an active physics (gain media)."""
+    if any(feature.enabled and feature.type in _GAIN_FEATURES for feature in physics_spec.features):
+        return [{'check': 'resonance_q_positive', 'skipped': 'the physics has gain media: growing modes allowed'}]
+    columns = list(result['columns'])
+    rows = result.get('rows') or []
+    if not rows:
+        return []
+    q_index = columns.index('q_factor')
+    frequency_index = columns.index('frequency') if 'frequency' in columns else None
+    imag_index = columns.index('frequency_imag') if 'frequency_imag' in columns else None
+    worst, worst_row = 0.0, None
+    for row_number, row in enumerate(rows):
+        growth = 0.0
+        q_factor = _float_cell(row[q_index])
+        if q_factor is not None and q_factor < 0.0:
+            growth = -1.0 / q_factor if math.isfinite(q_factor) else 0.0
+        if imag_index is not None and frequency_index is not None:
+            imag, frequency = _float_cell(row[imag_index]), _float_cell(row[frequency_index])
+            if imag is not None and frequency and imag < 0.0:
+                growth = max(growth, -2.0 * imag / abs(frequency))   # -1/Q = 2 Im f / Re f of a growing mode
+        if growth > worst:
+            worst, worst_row = growth, row_number
+    terms = {'n_resonances': len(rows)}
+    if worst_row is not None:
+        terms['worst_resonance_row'] = worst_row + 1
+        terms['worst_q_factor'] = _float_cell(rows[worst_row][q_index])
+    return [{'check': 'resonance_q_positive', 'residual': worst, 'terms': terms}]
+
+
+def _float_cell(value):
+    """A table cell as a float, None when it is not numeric or not a number ('nan' strings of a loaded run too)."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(value) else value
+
+
+def _terminal_record(spec, physics_spec, features):
+    """terminal_current_sum of one physics: |sum of the terminal currents (charges)| / their gross (a result's
+    current_gross, else electron + hole parts, else |value|), or None / skipped where it does not apply: stationary
+    studies, no mirror planes, electric_currents / electrostatics without injecting features or couplings."""
+    if physics_spec.type in _POTENTIAL_TYPES:
+        terminal_types = _POTENTIAL_TERMINAL_FEATURES
+    elif physics_spec.type == 'drift_diffusion':
+        terminal_types = _CONTACT_FEATURES
+    else:
+        return None
+    terminal_names = [feature.name for feature in physics_spec.features
+                      if feature.enabled and feature.type in terminal_types]
+    if len(terminal_names) < 2:
+        return None
+    check = 'terminal_current_sum'
+    if spec.study.type != STATIONARY_STUDY:
+        return {'check': check, 'skipped': f'{spec.study.type} study: only stationary currents sum to zero'}
+    if mirror_faces(spec, physics_spec.name):
+        return {'check': check, 'skipped': 'mirror planes scale each terminal by its own mirror factor'}
+    if physics_spec.type in _POTENTIAL_TYPES:
+        injecting = sorted({feature.type for feature in physics_spec.features
+                            if feature.enabled and feature.type not in _NON_INJECTING_POTENTIAL_FEATURES})
+        if injecting:
+            return {'check': check, 'skipped': f"features {', '.join(injecting)} inject current / charge"}
+        if any(coupling.enabled and coupling.target == physics_spec.name for coupling in spec.couplings):
+            return {'check': check, 'skipped': 'a coupling writes into this physics'}
+    currents, gross_parts = [], []
+    for name in terminal_names:
+        result = features.get(name)
+        if result is None:
+            return {'check': check, 'skipped': f"terminal {name!r} has no result in this run"}
+        columns = list(result.get('columns') or ())
+        column = next((column for column in _TERMINAL_COLUMNS if column in columns), None)
+        if column is None or not result.get('rows'):
+            return {'check': check, 'skipped': f"terminal {name!r} result has no current / charge column"}
+        row = result['rows'][0]
+        value = _float_cell(row[columns.index(column)])
+        if value is None:
+            return {'check': check, 'skipped': f"terminal {name!r} has no finite {column}"}
+        currents.append(value)
+        # drift_diffusion: the SG drift + diffusion magnitudes the net current cancels from (near equilibrium the net
+        # is roundoff of them); else the carrier parts, else the value itself
+        gross = _float_cell(result.get('current_gross'))
+        if gross is None:
+            carriers = [_float_cell(row[columns.index(part)]) for part in _CARRIER_COLUMNS if part in columns]
+            gross = sum(abs(part) for part in carriers if part is not None) or abs(value)
+        gross_parts.append(gross)
+    total = float(sum(currents))
+    gross = float(sum(gross_parts))
+    terms = {f'{name}': value for name, value in zip(terminal_names, currents)}
+    terms['sum'] = total
+    terms['gross_current'] = gross
+    if gross == 0.0:
+        return {'check': check, 'skipped': 'every terminal current is 0'}
+    return {'check': check, 'residual': abs(total) / gross, 'terms': terms}

@@ -64,6 +64,6 @@ BACKEND_SELFTEST_CASES = (
                      'Poisson-Boltzmann first integral, flat quasi-Fermi levels; tolerance 2e-3, the error scaled '
                      f'by it onto {_TOLERANCE:g}) and against the same model on the gpu backend (max V, N and P '
                      'difference relative to the field maximum); the run must record a cpu linear solver. Without a '
-                     'usable GPU the gpu run is skipped. Not yet run with the junction alone.'),
+                     'usable GPU the gpu run is skipped.'),
         specs=_backend_runs, check=_check_backends),
 )

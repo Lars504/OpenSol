@@ -117,8 +117,7 @@ SELFTEST_CASES = (
                      '(0.9-1.1 um) vs the Hertzian-dipole eta0 k^2 (I l)^2 / (12 pi), worst relative error, tolerance '
                      f'{DIPOLE_TOLERANCE:g} (lattice dispersion and box quadrature ~1-2 %). The check raises unless the '
                      'build has more z cells than the uniform grid and dx_min is the refinement size within 5 % '
-                     f'(segment rescaling). Not yet run at {_GRADED_CELL * 1e9:g} nm / {SELFTEST_DURATION * 1e15:g} '
-                     'fs.'),
+                     '(segment rescaling).'),
         specs=lambda: {'run': _graded_dipole_spec()},
         check=_check_graded_dipole_power),
 )

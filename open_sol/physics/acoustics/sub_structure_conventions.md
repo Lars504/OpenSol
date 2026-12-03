@@ -54,6 +54,17 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
   physics' parity sectors can combine them). The (r, z) axis unfold is exact: v_r / s_rz are 0 on the axis.
   elastic_wave_speeds run p_wave_mirror is the only check of bc 'symmetric'.
 
+## Solve methods (model sub file "Solve methods")
+- elastic_waves `_time_loop_method` (time loop, worded as em's `fdtd_solve_methods`) and pressure_acoustics
+  `_sweep_method` (assemble, combine, `solve_steps.frequency_sweep_steps`, fields) are built inside the memory
+  estimators from the item tuples. A new item, source kind or coupling slot joins a step; a run-time label the steps
+  name is a module constant used by the recipe too (`TIME_STEP_ITEM`, `_LOADS_ITEM`, ...). The shared harmonic build /
+  per-frequency labels are read from the definition_helpers recipe functions themselves (`_host_item_labels`), so a
+  change there that adds or reorders items (bookkeeping first) changes that function.
+- The pressure_acoustics assembly runs at finalize, yet its time items sit in the study box: the 'assemble' step names
+  them (text: done once, when the model is built). The 'linear' job's factor, solver copies and pencil terms carry
+  `solver_item('linear', ...)`.
+
 ## pressure_acoustics mirror planes (`symmetry` sound hard, `antisymmetry` sound soft)
 - `_create` passes `mirror_faces(spec, name)` to `set_mirror_faces` before the features apply. The solver drops object
   entities lying on a plane from boundaries and surface monitors (a cut object's window-edge outline is inside the

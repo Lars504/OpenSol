@@ -214,9 +214,10 @@ def _source_rhs_host(coupled_source, applied_source, cell_area, free_mask, rhs_o
 
 
 def _source_rhs_capacity_host(coupled_source, applied_source, cell_area, free_mask, rhs_offset, rhs_drive,
-                              capacity_over_dt, unknown_old, rhs, rhs_full):
+                              capacity_over_dt, unknown_old, rhs, rhs_full, source):
     """numpy twin of _source_rhs_capacity."""
-    source = (np.asarray(coupled_source, dtype=rhs.dtype) + np.asarray(applied_source, dtype=rhs.dtype)) * cell_area
+    np.multiply(np.asarray(coupled_source, dtype=rhs.dtype) + np.asarray(applied_source, dtype=rhs.dtype), cell_area,
+                out=source)
     capacity = capacity_over_dt * unknown_old
     np.add(free_mask * (source + capacity), rhs_offset, out=rhs)
     np.add(source + rhs_drive, capacity, out=rhs_full)
@@ -244,15 +245,15 @@ _source_rhs = twin('core.fv_source_rhs', cp.ElementwiseKernel(
     'rhs_full = ((T)coupled_source + (T)applied_source) * cell_area + rhs_drive;',
     'fv_source_rhs'), _source_rhs_host)
 
-# Same with the implicit-Euler capacity term C/dt * u_old.
+# Same with the implicit-Euler capacity term C/dt * u_old; also writes the source [c u] the step used (the balance
+# check: the owner's source arrays may change after the step).
 _source_rhs_capacity = twin('core.fv_source_rhs_capacity', cp.ElementwiseKernel(
     'float32 coupled_source, float32 applied_source, T cell_area, T free_mask, T rhs_offset, T rhs_drive, '
     'T capacity_over_dt, T unknown_old',
-    'T rhs, T rhs_full',
-    'rhs = free_mask * (((T)coupled_source + (T)applied_source) * cell_area'
-    ' + capacity_over_dt * unknown_old) + rhs_offset;'
-    'rhs_full = ((T)coupled_source + (T)applied_source) * cell_area + rhs_drive'
-    ' + capacity_over_dt * unknown_old;',
+    'T rhs, T rhs_full, T source',
+    'source = ((T)coupled_source + (T)applied_source) * cell_area;'
+    'rhs = free_mask * (source + capacity_over_dt * unknown_old) + rhs_offset;'
+    'rhs_full = source + rhs_drive + capacity_over_dt * unknown_old;',
     'fv_source_rhs_capacity'), _source_rhs_capacity_host)
 
 # A_solve values of the fixed-cell elimination: entry x free(row) x free(column), one pass over the CSR entries; each
@@ -579,6 +580,7 @@ class DiffusionSystem:
         self.azimuthal_diagonal = None     # _azimuthal_diagonal of the last assembly (inside the conduction diagonal)
         self._loss_anchor_cells = None     # extra_diag > 0 at the last assembly (anchors of its check)
         self.rhs_full = None          # un-eliminated rhs of the last build_rhs (2D); None before it
+        self.rhs_source = None        # source [c u] of the last transient build_rhs (balance_terms); None before one
         self.rhs_drive = None          # boundary + loss drive [c u] (2D)
         self.face_terms = None         # {face: (cells, conductance, rhs)} of the last assembly
         self.face_conductances = None  # interior (conductance_x, conductance_y) [c] of the last assembly
@@ -785,7 +787,6 @@ class DiffusionSystem:
         xp = self.xp
         if bool(xp.count_nonzero(self.fixed_user) != self._assembled_held_count):   # set_fixed only adds cells
             return False
-        window_shape = self.window_shape
         fixed = self.free == 0
         # held cells take the new values, pinned (unconnected) cells keep theirs: assemble's fixed_values
         fixed_values = xp.where(self.fixed_user, self.fixed_user_values, self.fixed_values).astype(self.dtype,
@@ -1354,9 +1355,12 @@ class DiffusionSystem:
                 coupled_source, applied_source, self.cell_area, self.free, self.rhs_offset,
                 self.rhs_drive, self.rhs2d, self._rhs_full_buffer)
         else:
+            if self.rhs_source is None or self.rhs_source.shape != self.window_shape:
+                self.rhs_source = self.xp.empty(self.window_shape, dtype=self.dtype)
             _source_rhs_capacity(
                 coupled_source, applied_source, self.cell_area, self.free, self.rhs_offset,
-                self.rhs_drive, self.capacity_over_dt, self.unknown2d, self.rhs2d, self._rhs_full_buffer)
+                self.rhs_drive, self.capacity_over_dt, self.unknown2d, self.rhs2d, self._rhs_full_buffer,
+                self.rhs_source)
         self.rhs_full = self._rhs_full_buffer
         return self.rhs
 
@@ -1550,6 +1554,84 @@ class DiffusionSystem:
             raise RuntimeError('assemble before face_inward_flux')
         cells, conductance, rhs = self.face_terms[face]
         return float((rhs - conductance * self.unknown2d[cells]).sum())
+
+    def balance_skip_reason(self):
+        """Why balance_terms cannot judge the last solve (text), else None."""
+        if self.rhs_full is None or self.face_terms is None:
+            return 'no solve yet'
+        if self.operator_dirty:
+            return 'the operator changed after the last solve (coefficients of the solved state)'
+        if self.wrap_conductance is not None and self.wrap_sign < 0:
+            return 'antiperiodic angle wrap'
+        if self.held_wall is not None:
+            return 'cut-cell held walls'
+        return None
+
+    def balance_terms(self) -> dict:
+        """Float64 balance [c u] over the free cells of the last solve (see balance_skip_reason first): source (the
+        rhs source the solve used), boundary_inflow (outer faces, held cells, other drive terms of rhs_drive), losses
+        (diagonal / surface / radiation), azimuthal (order m != 0 sink), stored (capacity x the step's rise change),
+        imbalance = source + boundary_inflow - losses - azimuthal - stored (the free rows' sum of A_eff u - rhs_full:
+        solve residual and any non-conservative operator entry), gross (sum of the per-cell / per-entry magnitudes of
+        those terms, >= |imbalance|) and noise (the imbalance the solve dtype and tolerance allow: their relative
+        precision x the rhs and diagonal x |u| magnitudes that cancel in each row)."""
+        xp = self.xp
+        f64 = np.float64
+        free = self.free.astype(bool)
+        free_flat = free.ravel()
+        unknown = self.unknown.astype(f64)
+        unknown_window = unknown.reshape(self.window_shape)
+
+        def free_sums(values):
+            """(sum, sum of magnitudes) over the free cells."""
+            values = xp.where(free, values, 0.0)
+            return xp.sum(values), xp.sum(xp.abs(values))
+
+        pattern = self.pattern
+        crossing = free_flat[pattern.entry_rows] & ~free_flat[pattern.indices]   # free row -> held column entries
+        crossing_rows, crossing_columns = pattern.entry_rows[crossing], pattern.indices[crossing]
+        held_flows = (-self.operator_full.data[crossing].astype(f64)
+                      * (unknown[crossing_columns] - unknown[crossing_rows]))
+        del crossing, crossing_rows, crossing_columns
+        drive_cells = self.rhs_drive.astype(f64) - self.extra_rhs.astype(f64)   # per cell: drive - face outflow
+        for cells, conductance, _ in self.face_terms.values():
+            drive_cells[cells] -= xp.asarray(conductance, dtype=f64) * unknown_window[cells]
+        boundary_inflow, boundary_gross = free_sums(drive_cells)
+        del drive_cells
+        boundary_inflow = boundary_inflow + xp.sum(held_flows)
+        boundary_gross = boundary_gross + xp.sum(xp.abs(held_flows))
+        losses, losses_gross = free_sums(self.extra_diag.astype(f64) * unknown_window - self.extra_rhs.astype(f64))
+        if self.azimuthal_diagonal is None:
+            azimuthal = azimuthal_gross = 0.0
+        else:
+            azimuthal, azimuthal_gross = free_sums(
+                self.azimuthal_diagonal.astype(f64).reshape(self.window_shape) * unknown_window)
+        rhs_full = self.rhs_full.astype(f64)
+        source_and_previous = rhs_full - self.rhs_drive.astype(f64)   # per cell: source (+ C/dt u_old)
+        if self.capacity_over_dt is None:
+            source, source_gross = free_sums(source_and_previous)
+            stored = stored_gross = 0.0
+        else:   # the source build_rhs wrote (the owner's source arrays may have changed since)
+            source_cells = self.rhs_source.astype(f64)
+            source, source_gross = free_sums(source_cells)
+            stored, stored_gross = free_sums(self.capacity_over_dt.astype(f64) * unknown_window
+                                             - (source_and_previous - source_cells))
+            del source_cells
+        del source_and_previous
+        precision = max(float(np.finfo(self.dtype).eps), float(getattr(self.linear_solver, 'tolerance', 0.0) or 0.0))
+        _, rhs_magnitude = free_sums(rhs_full)
+        del rhs_full
+        diagonal = xp.abs(self.operator_full.diagonal().astype(f64)).reshape(self.window_shape)
+        _, row_magnitude = free_sums(diagonal * xp.abs(unknown_window))   # |A| |u| <= 2 diag |u| (M-matrix rows)
+        terms = {name: float(value) for name, value in (('source', source), ('boundary_inflow', boundary_inflow),
+                                                         ('losses', losses), ('azimuthal', azimuthal),
+                                                         ('stored', stored))}
+        terms['imbalance'] = (terms['source'] + terms['boundary_inflow'] - terms['losses'] - terms['azimuthal']
+                              - terms['stored'])
+        terms['gross'] = sum(float(value) for value in (source_gross, boundary_gross, losses_gross, azimuthal_gross,
+                                                        stored_gross))
+        terms['noise'] = precision * (float(rhs_magnitude) + 2.0 * float(row_magnitude))
+        return terms
 
     def flux_jump_indicator(self, flux=None):
         """S7.7 Kelly eta^2 parts (2, *window) host float64 of the last 2D assembly: normal-flux jumps of flux (default

@@ -395,8 +395,7 @@ FDTD_BOR_MEDIA_SELFTEST_CASES = (
             f'cos(omega dt / 2)), relative L2 within {_FIELD_TOLERANCE:g}; the error with the continuous chi at omega '
             'is reported. Pins the velocity-form pole update, its timing (E^n drive, correction after the E update), '
             'the point shares of E_r / E_z and the gain-weighted correction. The truncated DFT tail (field ~3e-5 of '
-            f'its peak at {_DECAY:g} of the energy) is far below the tolerance; {_DECAY:g} not yet confirmed by a '
-            'run.'),
+            f'its peak at {_DECAY:g} of the energy) is far below the tolerance.'),
         specs=lambda: {},
         check=_check_dispersive_cavity,
         max_wall_time=300.0),
@@ -425,7 +424,7 @@ FDTD_BOR_MEDIA_SELFTEST_CASES = (
             'phasors / S(omega) vs em_fdfd_bor at omega_tilde on the same grid (the same complex radius stretch: '
             f'{_PLATE_SAME_GRID_TOLERANCE:g}) and on a {_PLATE_REFERENCE_WINDOW * _PLATE_CELL * 1e6:g} um far-PML grid '
             f'({_PLATE_REFERENCE_TOLERANCE:g}). Stepped until the field energy fell below {_PLATE_DECAY:g} of its '
-            'peak (field ~1e-4 left out of the DFT; not yet confirmed by a run). Normalised errors, the case passes '
+            'peak (field ~1e-4 left out of the DFT). Normalised errors, the case passes '
             'at <= 1. Pins the cylindrical layer: the kappa-stretched metric, the 1 / w, 1 / L and 1 / r poles and '
             'the radius integral.'),
         specs=lambda: {},

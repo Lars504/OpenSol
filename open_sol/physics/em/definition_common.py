@@ -157,8 +157,8 @@ _BOUNDARY_TIP = ('What happens to waves at this edge of the domain.\n\n'
                  '- Absorbing layer: waves leave without reflection, as into open space.\n'
                  '- Perfect metal wall: a perfect mirror.\n'
                  '- Perfect magnetic wall: a perfect mirror of the opposite kind.\n'
-                 '- Periodic: the domain repeats; set it on both opposite edges. Without a phase step (Bloch wave '
-                 'vector; not in the mode solver) it is for normal incidence only.\n'
+                 '- Periodic: the domain repeats; set it on both opposite edges. Without a phase step from copy to '
+                 "copy (the 'Bloch wave vector' settings, where offered) it is for normal incidence only.\n"
                  '- Mirror, symmetric: the electric field is mirrored unchanged at this edge, to simulate half of a '
                  'symmetric structure drawn up to the edge.\n'
                  '- Mirror, antisymmetric: the electric field is mirrored with the opposite sign at this edge.')
@@ -241,7 +241,8 @@ _MATERIAL_TIPS = {   # GUI tips of the material properties shared by the 2D EM t
                'nm.'),
     'eps_yy': ("Permittivity for the electric field along y. When set it replaces 'Relative permittivity' for that "
                'direction.\n\n'
-               'For a crystal with its optic axis along y, enter the square of its extraordinary refractive index.'),
+               'For a crystal with its optic axis along y, enter the square of its refractive index for light '
+               'polarised along that axis.'),
     'sigma_e': ('Makes the material absorb light; 0 means lossless.\n\n'
                 'Use it for weak absorbers. Describe metals with a dispersion model: their static conductivity gives '
                 'the wrong loss at optical wavelengths.'),

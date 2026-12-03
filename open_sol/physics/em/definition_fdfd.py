@@ -66,6 +66,7 @@ from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRA
                                pec_memory_estimate, search_single_basis)
 from .placement import PERMITTIVITY_SLOTS
 from .renderer import FDFDRendererEz, FDFDRendererHz
+from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM
 from .solvers.fdfd_2d import FDFDPhysics
 from .solvers.fdfd_2d_fem import FEMFDFDPhysics
 
@@ -161,7 +162,8 @@ _HZ_MATERIAL_PROPERTIES = em_material_params('hz', {
          'em_fdtd_hz and em_modes have no eps_xy.',
     tip='Cross term of the permittivity of a crystal whose axes are turned in the plane: an electric field along x '
         'then also polarises the material along y. Usually empty.\n\n'
-        "Keep it smaller than both the x and y values. Coupled effects (acousto-optic, Pockels) add to it."), Param(
+        'Its square must stay below the x value times the y value. The acousto-optic and Pockels couplings, where '
+        'sound or a voltage changes the crystal, add to it.'), Param(
     GYRATION_Z, 'float', 0.0, label='Gyration, z (magneto-optic)', unit='1', field_dependent=True,
     expands_to=(GYRATION_Z,),
     help='Gyration g (real) of a magneto-optic material magnetised along z: in-plane eps = [[eps_xx, eps_xy + j g], '
@@ -404,7 +406,7 @@ _FOCUSED_BEAM_DESCRIPTION = (
     f'power. {FOCUSED_BEAM_SCAN_TEXT} Tensor meshes only. The line covers {SPAN_CELLS}.')
 _FOCUSED_BEAM_SUMMARY = ('Sends a focused light beam from a straight line in one direction, like light focused by a '
                          'microscope objective, with a set power and its focus at a chosen point. Nothing is sent '
-                         'backward. It is the illumination of Brillouin scattering spectra.')
+                         "backward. It lights the 'Brillouin scattering spectrum' monitor (light scattered by sound).")
 
 
 def _mode_source_description(polarization):
@@ -557,8 +559,8 @@ _PHYSICS_SUMMARIES = {
     'ez': ('Light in 2D, solved directly in its steady state, one wavelength at a time. The electric field points out '
            'of the plane: suits narrow resonances, wavelength sweeps and coupled heating of dielectric structures.'),
     'hz': ('Light in 2D, solved directly in its steady state, one wavelength at a time. The magnetic field points out '
-           'of the plane and the electric field lies in it: choose it for metals, plasmonics and light polarised in '
-           'the plane.'),
+           'of the plane and the electric field lies in it: choose it for metals, light bound to metal surfaces '
+           '(plasmonics) and light polarised in the plane.'),
 }
 
 
@@ -1044,7 +1046,8 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
                                            not fdfd_general_lu(settings_values, context, polarization),
                                            not bloch and cpml_cross_section(settings_values),
                                            spectral_map='shift_invert')
-        return te.combine((te.TimeEstimate((te.TimeItem('Helmholtz assembly', 'assembly', 1.0, 'exact', assembly_ops),
+        return te.combine((te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
+                                                        assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis)))
@@ -1053,7 +1056,7 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
         (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve
     else:
         points, kind, limit = _driven_points(context)
-    assembly = te.TimeItem('Helmholtz assembly', 'assembly', points, kind, assembly_ops, limit=limit,
+    assembly = te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,
                            per_step=per_step)
     # the line_block block holds the runtime's block axis (the periodic one, else the cheaper)
     block_axis = fdfd_block_axis(int(mesh.nx), int(mesh.ny), settings_values['bc_x_lo'] == 'periodic',
@@ -1099,7 +1102,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
     if eigen_solved(context.spec, context.name):
         host = eigen_backend_kwargs(context)
         eigenpairs = resonance_eigenpairs(context)
-        return te.combine((te.TimeEstimate((te.TimeItem('FEM Helmholtz assembly', 'assembly', 1.0, 'exact',
+        return te.combine((te.TimeEstimate((te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                                         assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz,
                                                                        eigenpairs, symmetric=True))),   # A, M and W
@@ -1112,7 +1115,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
                                                **host)))
     per_step = context.time_dependent
     points, kind, limit = _driven_points(context)
-    assembly = te.TimeItem('FEM Helmholtz assembly', 'assembly', points, kind, assembly_ops, limit=limit,
+    assembly = te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,
                            per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16,

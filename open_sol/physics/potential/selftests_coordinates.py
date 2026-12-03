@@ -207,8 +207,7 @@ COORDINATE_SELFTEST_CASES = (
                      f'tolerance {_TOLERANCE:g}. Analytic current sigma Phi V / ln(b / a) = '
                      f'{_analytic_current():.6g} A/m (trapezoid deviation ~4.8e-4 at this dr, estimated from 1.2e-4 '
                      'at 10 um). The angular-face (ray-driven) sector and the spherical shell are examples '
-                     '(polar_sector_angular_resistor, spherical_two_layer_capacitor). Not yet run at '
-                     f'{_SECTOR_CELL * 1e6:g} um.'),
+                     '(polar_sector_angular_resistor, spherical_two_layer_capacitor).'),
         specs=_sector_specs, check=_check_sector),
     SelfTestCase(
         name='currents_polar_wrap', label='Electric currents: periodic phi wrap of a full polar annulus',
@@ -223,6 +222,6 @@ COORDINATE_SELFTEST_CASES = (
                      'J_y = -sigma a_i cos(phi_j) sin(dphi) / (r_c dphi) (the faces of the first and last angle cells '
                      'cross the wrap) and P_joule = sum V s = sum_i a_i s0 w_i dphi / r_c x N / 2, plus the native span '
                      f'2 pi. error = largest relative deviation, tolerance {_TOLERANCE:g}; stationary, float64 CG to '
-                     f'{_CG_TOLERANCE:g}. Not yet run at {_WRAP_CELL * 1e6:g} um.'),
+                     f'{_CG_TOLERANCE:g}.'),
         specs=_wrap_specs, check=_check_wrap),
 )

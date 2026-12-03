@@ -14,16 +14,18 @@ from difflib import SequenceMatcher
 from ...core import time_estimate as te
 from ...core.constants import C0, ETA0, FACES
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     MemoryEstimate, combine)
+                                     SOLVER_ITEM_PREFIX, MemoryEstimate, combine)
 from ...core.mirror import MIRROR_SIGNS
+from ...core.solve_method import HeldObject
 from ...model.definition_helpers import (DIRECT_LINEAR_ROLE, optimization_evaluations, resolved_back_end,
                                          selected_material_data)
 from ...model.expressions import is_identifier
 from ...model.geometry import bounding_box, expand_entities
 from ...model.schema import (NONLINEAR_STUDY, OPTIMIZATION_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
-                             resolve_values)
+                             resolve_values, solver_backend)
+from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
-from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS
+from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end
 from ..em.definition_common import (EM_FAMILY, em_material_params, make_validate_physics,
                                     quasi_static_domain_requirements, source_slot_docs, write_dispersive_materials)
 from ..em.definition_bloch import is_fdfd_port_feature
@@ -31,8 +33,8 @@ from ..em.definition_conducting_sheet import sheet_conductivity_from_values
 from ..em.definition_design import design_region_feature
 from ..em.definition_fdfd import EM_FDFD_EZ, EM_FDFD_HZ, direct_solver_issues, fdfd_assembly_ops
 from ..em.definition_feature_validation import bloch_period_line_issues, conducting_sheet_line_issues
-from ..em.materials import EM_MATERIAL_SCHEMAS
-from ..em.memory_estimates import fdfd_memory_estimate
+from ..em.materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
+from ..em.memory_estimates import ASSEMBLY_PHASE, fdfd_memory_estimate
 from ..em.placement import PERMITTIVITY_SLOTS
 from .adjoint import ADJOINT_MAX_PRODUCTS
 from .definition_sheets import SHEET_NONLINEARITY, SURFACE_CHI2, sheet_mixing_tensors
@@ -40,8 +42,11 @@ from .iteration import (ANDERSON_GRAM_CHUNK, GMRES_MAX_ITERATIONS, GMRES_RESTART
                         NEWTON_BUFFERS)
 from .media import CarrierModel
 from .mixing import (POLARIZATIONS, ChannelSpec, MediumTensor, build_mixing_table, describe_mixing,
-                     inexact_term_issues, resolve_channels, source_text)
+                     inexact_term_issues, resolve_channels, solve_order, source_text)
 from .renderer import NONLINEAR_FIELD_INFOS
+from .solve_method import (ADJOINT_GRADIENTS_ITEM, ANDERSON_SWEEPS_ITEM, CHANNEL_ASSEMBLY_ITEM, CHANNEL_SOLVES_ITEM,
+                           DENSITIES_ITEM, DEPLETED_ADJOINT_ITEM, KERR_RECYCLED_ITEM, KERR_REFACTORED_ITEM,
+                           NEWTON_PRODUCTS_ITEM, RECYCLED_ITERATIONS_ITEM, nonlinear_method)
 from .selftests import NLFD_TEMPLATES
 from .selftests_adjoint import ADJOINT_TEMPLATES
 from .selftests_sheets import SHEET_TEMPLATES
@@ -686,7 +691,8 @@ def _d_param(name):
 CHI2_MEDIUM_PARAMS = (
     Param('crystal_class', 'choice', '3m', label='Crystal class', choices=tuple(CRYSTAL_CLASSES),
           choice_labels=(('3m', '3m (lithium niobate)'), ('-43m', '-43m (gallium arsenide)'),
-                         ('6mm', '6mm (aluminium or gallium nitride)'), ('mm2', 'mm2 (KTP)'), ('32', '32 (quartz)'),
+                         ('6mm', '6mm (aluminium or gallium nitride)'),
+                         ('mm2', 'mm2 (KTP, potassium titanyl phosphate)'), ('32', '32 (quartz)'),
                          ('general', 'General (every coefficient)')),
           help='Point group fixing the non-zero d_il (Kleinman symmetry, except general): 3m (LiNbO3, LiTaO3, BBO: '
                'd22, d31 = d15 = d24, d33, d16 = d21 = -d22; LN |d33| ~ 2.5e-11, |d31| ~ 4.6e-12, |d22| ~ 2.1e-12 m/V '
@@ -718,7 +724,8 @@ CHI2_MEDIUM_PARAMS = CHI2_MEDIUM_PARAMS + _ORIENTATION_PARAMS + (
                'x / Lambda)), Lambda = 2 pi / |k(2 omega) - 2 k(omega)| = lambda / (2 |n(2 omega) - n(omega)|) of the '
                'guided modes; chirped gratings likewise. 1 = unpoled.',
           tip='Sign of the crystal domain at each point: 1 keeps the crystal as is, -1 flips it. A formula such as '
-              'sign(sin(2*pi*x/period)) gives periodic poling for quasi phase matching.'),
+              'sign(sin(2*pi*x/period)) gives periodic poling, which keeps the harmonic in step with the pump '
+              '(quasi phase matching).'),
 )
 
 
@@ -769,7 +776,7 @@ CHI3_MEDIUM_PARAMS = (
     *(replace(param, visible_if=(('tensor', ('cubic',)),)) if param.name == 'orientation' else param
       for param in _ORIENTATION_PARAMS),
     Param('strength', 'choice', 'n2_beta', label='Strength given by', choices=('n2_beta', 'chi3'),
-          choice_labels=(('n2_beta', 'Kerr index and two-photon absorption'), ('chi3', 'chi3 directly')),
+          choice_labels=(('n2_beta', 'Kerr index and two-photon absorption'), ('chi3', 'Susceptibility chi3 directly')),
           help='n2_beta: chi_xxxx = (4 eps0 c n0^2 / 3) (n2 - j c tpa_beta / (2 omega_ref)) (as em_fdtd_* '
                'nonlinear_medium); chi3: chi_xxxx = chi3_real + j chi3_imag. One chi3 serves every process (real '
                'materials differ: thg_scale, fwm_scale, miller_scaling).',
@@ -887,7 +894,7 @@ _NONLINEAR_SETTINGS = (
           tip='Undepleted solves each wavelength once and ignores the reaction on the pump; pump depleted iterates '
               'until all wavelengths agree (strong conversion, Kerr effect, parametric gain).'),
     Param('iteration_method', 'choice', 'picard', label='Iteration method', choices=ITERATION_METHODS,
-          choice_labels=(('picard', 'Sweeps with Anderson acceleration'), ('newton', 'Newton-Krylov')),
+          choice_labels=(('picard', 'Sweeps with Anderson acceleration'), ('newton', "Newton's method")),
           visible_if=_PUMP_DEPLETED,
           help='picard: block Gauss-Seidel sweeps in rank order with relaxation and Anderson acceleration, the SPM / '
                'XPM / carrier diagonal lagged in the channel operator (reassembled, GMRES on the recycled factor each '
@@ -1384,13 +1391,12 @@ def _time_estimate(settings_values, mesh, context):
     assembly_ops = per_channel[0][:-1] + (te.Transfer(sum(ops[-1].bytes for ops in per_channel) / n_channels),)
     channel_solves, channel_limit = _over(outer, solves, solves_limit)
     density_count, density_limit = _over(outer, evaluations, evaluations_limit)
-    items = [te.TimeItem('channel assemblies', 'assembly', outer[0] * n_channels, outer[1], assembly_ops,
+    items = [te.TimeItem(CHANNEL_ASSEMBLY_ITEM, 'assembly', outer[0] * n_channels, outer[1], assembly_ops,
                          limit=_over(outer, n_channels, n_channels)[1]),
-             te.TimeItem('channel solves (rhs, q_abs, store capture)', 'solve', channel_solves, kind,
+             te.TimeItem(CHANNEL_SOLVES_ITEM, 'solve', channel_solves, kind,
                          (te.elementwise(n_cells, 6, 4, COMPLEX128_BYTES, launches=12), te.PythonCalls(40)),
                          limit=channel_limit, counter=physics_counter + ('solves',)),
-             te.TimeItem('nonlinear polarisation densities', 'evaluation', density_count, kind, tuple(density),
-                         limit=density_limit)]
+             te.TimeItem(DENSITIES_ITEM, 'evaluation', density_count, kind, tuple(density), limit=density_limit)]
     # iteration.real_gmres(single_basis=True) per product: CGS2 over half the complex64 restart basis on average (+ the
     # row read for its complex128 copy, the two complex64 projection copies of w written and read); complex128: the row
     # copy written, w read for the casts, subtracted twice (read, write) and its norm
@@ -1404,7 +1410,7 @@ def _time_estimate(settings_values, mesh, context):
     if newton:
         count, limit = _over(outer, passes, passes_limit)
         tangents = tuple(_term_ops(term, n_cells, slots=term.order) for term in applied)
-        items.append(te.TimeItem('Newton-Krylov Jacobian products', 'product', count, 'guess', tangents + krylov,
+        items.append(te.TimeItem(NEWTON_PRODUCTS_ITEM, 'product', count, 'guess', tangents + krylov,
                                  limit=limit, counter=physics_counter + ('newton_gmres_iterations',) if single else ()))
     elif pump_depleted:
         count, limit = _over(outer, passes, passes_limit)
@@ -1415,35 +1421,35 @@ def _time_estimate(settings_values, mesh, context):
         anderson = (te.elementwise(store, 5 * depth + 2, 2 * depth + 4, COMPLEX64_BYTES, launches=6 + 2 * n_channels),
                     te.elementwise(store, 5, 2, COMPLEX128_BYTES, launches=6), te.Sync(2),
                     te.PythonCalls(20 + 4 * n_channels))
-        items.append(te.TimeItem('Anderson mixing sweeps', 'sweep', count, 'guess', anderson, limit=limit,
+        items.append(te.TimeItem(ANDERSON_SWEEPS_ITEM, 'sweep', count, 'guess', anderson, limit=limit,
                                  counter=physics_counter + ('sweeps',) if single else ()))
     recycled_count, recycled_total_limit = _over(outer, recycled, recycled_limit)
     if recycled:
         kerr_ops = assembly_ops + (te.elementwise(n_cells, 6, 2, COMPLEX128_BYTES, launches=8),   # Kerr operator update
                                    te.Transfer(nnz * (COMPLEX128_BYTES + 4) + 2.0 * COMPLEX128_BYTES * n_cells))
     if recycled and not recycles:   # the role's recipe prices the refactorisation and solve of each re-solve
-        items.append(te.TimeItem('Kerr re-solves (reassembly, refactorisation)', 'solve', recycled_count, 'guess',
+        items.append(te.TimeItem(KERR_REFACTORED_ITEM, 'solve', recycled_count, 'guess',
                                  kerr_ops, limit=recycled_total_limit))
     elif recycled:
-        items.append(te.TimeItem('Kerr re-solves (reassembly, recycled GMRES)', 'solve', recycled_count, 'guess',
+        items.append(te.TimeItem(KERR_RECYCLED_ITEM, 'solve', recycled_count, 'guess',
                                  kerr_ops, limit=recycled_total_limit, counter=role_counter + ('recycled_solves',)))
         gmres = (te.HostSolve(n_cells, 2, True),
                  te.HostStream(nnz * (COMPLEX128_BYTES + 4) + 2.0 * RECYCLED_GMRES_ITERATIONS_GUESS * COMPLEX128_BYTES
                                * n_cells), te.PythonCalls(10))
         iteration_total_limit = (None if recycled_total_limit is None
                                  else recycled_total_limit * RECYCLE_MAX_ITERATIONS)
-        items.append(te.TimeItem('recycled GMRES iterations', 'iteration',
+        items.append(te.TimeItem(RECYCLED_ITERATIONS_ITEM, 'iteration',
                                  recycled_count * RECYCLED_GMRES_ITERATIONS_GUESS, 'guess', gmres,
                                  limit=iteration_total_limit, counter=role_counter + ('gmres_iterations',)))
 
     not_estimated, adjoint_solves = (), 0.0
     if optimization:   # cascade adjoint: one transposed solve per channel; pump_depleted: GMRES of transposed sweeps
-        items.append(te.TimeItem('adjoint gradients', 'gradient', outer[0] * n_channels, outer[1],
+        items.append(te.TimeItem(ADJOINT_GRADIENTS_ITEM, 'gradient', outer[0] * n_channels, outer[1],
                                  (te.elementwise(n_cells, 8, 3, COMPLEX128_BYTES, launches=12), te.PythonCalls(40))))
         sweeps_per_gradient = ADJOINT_PRODUCTS_GUESS + 2.0 if pump_depleted else 1.0
         adjoint_solves = outer[0] * n_channels * sweeps_per_gradient
         if pump_depleted:
-            items.append(te.TimeItem('pump-depleted adjoint sweeps', 'sweep', outer[0] * sweeps_per_gradient, 'guess',
+            items.append(te.TimeItem(DEPLETED_ADJOINT_ITEM, 'sweep', outer[0] * sweeps_per_gradient, 'guess',
                                      tuple(density) + krylov_double, limit=outer[0] * (ADJOINT_MAX_PRODUCTS + 2.0),
                                      counter=physics_counter + ('adjoint_sweeps',)))
     elif _enabled_features(physics_spec, 'adjoint_objective'):
@@ -1458,12 +1464,13 @@ def _time_estimate(settings_values, mesh, context):
 
 def _memory_estimate(settings_values, mesh, context):
     """Every channel's FDFD estimate (each keeps its own system and factor) + the shared zeros, PEC masks, the kept
-    nonlinear run items and the density / absorbed-power / cascade-adjoint transient phases (comments)."""
+    nonlinear run items and the density / absorbed-power / cascade-adjoint transient phases (comments); with resolved
+    channels and media, the solve method over all of them (solve_method.nonlinear_method)."""
     physics_spec, n_cells = context.physics_spec, int(mesh.n_cells)
     channels, _ = _model_channels(physics_spec, context.parameters)
     channels = channels or ()
-    parts = [fdfd_memory_estimate(channel.polarization)(settings_values, mesh, context).labelled(
-        f'channel {channel.name}') for channel in channels]
+    raw_parts = [fdfd_memory_estimate(channel.polarization)(settings_values, mesh, context) for channel in channels]
+    parts = [part.labelled(f'channel {channel.name}') for channel, part in zip(channels, raw_parts)]
     items = [('absent-polarisation zeros (float32)', FLOAT32_BYTES * n_cells)]
     if _enabled_features(physics_spec, 'pec_domain'):
         items.append((f'PEC masks ({len(channels)} channels x bool)', len(channels) * BOOL_BYTES * n_cells))
@@ -1473,86 +1480,143 @@ def _memory_estimate(settings_values, mesh, context):
     # solve but alive across the channels' (re)assembly, so not a phase of their own. Transient phases: one density
     # evaluation, take_absorbed_power, the cascade adjoint (after the forward solve, systems assembled)
     run_items, transient_items = [], []
-    if channels:
-        table = _mixing_table(physics_spec, context.parameters, channels)
-        if table is not None:
-            pump_depleted = settings_values['coupling_mode'] == 'pump_depleted'
-            applied_terms = table.terms if pump_depleted else table.undepleted_terms()
-            applied = {term.target for term in applied_terms}
-            diagnostic = set() if pump_depleted else {term.target for term in table.terms}   # pump: shared phasors
-            components = sum(len(channels[target].components) for target in applied) + sum(
-                len(channels[target].components) for target in diagnostic)
-            n_hz_targets = sum(1 for target in applied if channels[target].polarization == 'hz')
-            n_hz_sources = sum(1 for channel in channels if channel.polarization == 'hz')
-            store_arrays = sum(len(channel.components) for channel in channels)
-            run_items = [(f'channel field store ({store_arrays} x complex128)',
-                          store_arrays * COMPLEX128_BYTES * n_cells),
-                         (f'nonlinear polarisation densities ({components} x complex128)',
-                          components * COMPLEX128_BYTES * n_cells),
-                         (f'hz face currents ({2 * n_hz_targets} x complex128)',
-                          2 * n_hz_targets * COMPLEX128_BYTES * n_cells),
-                         ('absorbed power total (float32; the cell areas are separable widths)',
-                          FLOAT32_BYTES * n_cells)]
-            # NonlinearPolarizationPhasor.density: centre_vector's new collocated hz fields + box products, freed
-            transient_items.append(('nonlinear densities', 'density temporaries (collocated hz fields, box products)',
-                                    (2 * n_hz_sources + _DENSITY_TRANSIENT_ARRAYS) * COMPLEX128_BYTES * n_cells))
-            newton_bytes = 0
-            if pump_depleted and settings_values['iteration_method'] == 'newton':
-                # iteration.real_gmres(single_basis=True): GMRES_RESTART + 1 complex64 basis rows; the Newton vectors,
-                # the complex128 row handed to the Jacobian product and the complex64 projection copy of w
-                store_bytes = store_arrays * n_cells
-                newton_bytes = ((GMRES_RESTART + 1) * COMPLEX64_BYTES + (NEWTON_BUFFERS + 1) * COMPLEX128_BYTES
-                                + COMPLEX64_BYTES) * store_bytes
-                # tangent product: centre fields at x (cached) and of v (2 per hz channel each), one target's dP and
-                # its hz face currents
-                tangent_arrays = 4 * n_hz_sources + 2 + 2
-                run_items += [(f'Newton-Krylov basis ({GMRES_RESTART + 1} x the store, complex64) and vectors '
-                               f'({NEWTON_BUFFERS + 1} x the store, complex128; + a complex64 projection copy)',
-                               newton_bytes),
-                              (f'Newton tangent fields ({tangent_arrays} x complex128)',
-                               tangent_arrays * COMPLEX128_BYTES * n_cells)]
-            elif pump_depleted:
-                # iteration.AndersonMixer: the complex64 dX / dF history, the complex128 iterate buffers, the float32
-                # history product and (depth > 0) the float64 Gram chunk of _coefficients
-                depth = int(settings_values['anderson_depth'])
-                store_elements = store_arrays * n_cells
-                gram_chunk = depth * FLOAT64_BYTES * min(2 * store_elements, ANDERSON_GRAM_CHUNK) if depth else 0
-                kerr_targets = {term.target for term in table.terms if term.kerr}
-                if any(_raw_flag(feature, 'free_carriers') for feature in _enabled_features(physics_spec, _CHI3_FEATURE)):
-                    kerr_targets = set(range(len(channels)))   # carriers: an operator term on every channel
-                kerr_arrays = sum(_KERR_ARRAYS[channels[target].polarization] for target in kerr_targets)
-                run_items += [(f'Anderson mixing (history {2 * depth} x the store, complex64; {_ANDERSON_BUFFERS} '
-                               'complex128 buffers)',
-                               (2 * depth * COMPLEX64_BYTES + _ANDERSON_BUFFERS * COMPLEX128_BYTES
-                                + (COMPLEX64_BYTES if depth else 0)) * store_elements + gram_chunk),
-                              (f'Kerr operator terms ({kerr_arrays} x complex128)',
-                               kerr_arrays * COMPLEX128_BYTES * n_cells)]
-            if _enabled_features(physics_spec, 'adjoint_objective'):   # one EpsSensitivity per physics (eps_r,
-                # eps_xx, eps_yy + float32 density), computed when read
-                run_items.append(('cascade adjoint gradients (3 x float64 + float32)',
-                                  (3 * FLOAT64_BYTES + FLOAT32_BYTES) * n_cells))
-                temporaries = _CASCADE_ADJOINT_TEMPORARIES
-                transient_items.append(('cascade adjoint', f'cascade adjoint temporaries ({temporaries} x complex128, '
-                                        'approximate)', temporaries * COMPLEX128_BYTES * n_cells))
-                if pump_depleted:   # the complex128 GMRES (newton: beyond the freed Newton blocks, run items above)
-                    buffers = GMRES_RESTART + 1 + _ADJOINT_BUFFERS
-                    adjoint_bytes = buffers * store_arrays * COMPLEX128_BYTES * n_cells - newton_bytes
-                    if adjoint_bytes > 0:
-                        transient_items.append(('cascade adjoint', f'pump-depleted adjoint GMRES basis and vectors '
-                                                f'({buffers} x the store, complex128'
-                                                f'{"; less the freed Newton buffers" if newton_bytes else ""})',
-                                                adjoint_bytes))
-            if pump_depleted:   # take_absorbed_power: lagged-loss and nonlinear absorption densities
-                transient_items.append(('absorbed power', 'absorbed-power temporaries (float64 + 4 x complex128)',
-                                        (FLOAT64_BYTES + 4 * COMPLEX128_BYTES) * n_cells))
-                if _enabled_features(physics_spec, SHEET_NONLINEARITY.name):   # sheet SPM / XPM tap scatter
-                    transient_items.append(('absorbed power', 'sheet absorption scatter (complex128 + float64)',
-                                            (COMPLEX128_BYTES + FLOAT64_BYTES) * n_cells))
-            else:   # undepleted: the float64 total, its float32 cast and one hz channel's collocated centre fields
-                transient_items.append(('absorbed power', 'absorbed-power temporaries (float64 + float32 + hz '
-                                        'centre fields)', (FLOAT64_BYTES + FLOAT32_BYTES
-                                                           + (2 * COMPLEX128_BYTES if n_hz_sources else 0)) * n_cells))
-    return combine(parts + [MemoryEstimate.from_items(items, run_items=run_items, transient_items=transient_items)])
+    table = _mixing_table(physics_spec, context.parameters, channels) if channels else None
+    if table is None:
+        return combine(parts + [MemoryEstimate.from_items(items, run_items=run_items, transient_items=transient_items)])
+    pump_depleted = settings_values['coupling_mode'] == 'pump_depleted'
+    newton = pump_depleted and settings_values['iteration_method'] == 'newton'
+    applied_terms = table.terms if pump_depleted else table.undepleted_terms()
+    applied = {term.target for term in applied_terms}
+    diagnostic = set() if pump_depleted else {term.target for term in table.terms}   # pump: shared phasors
+    components = sum(len(channels[target].components) for target in applied) + sum(
+        len(channels[target].components) for target in diagnostic)
+    n_hz_targets = sum(1 for target in applied if channels[target].polarization == 'hz')
+    n_hz_sources = sum(1 for channel in channels if channel.polarization == 'hz')
+    store_arrays = sum(len(channel.components) for channel in channels)
+    store_item = (f'channel field store ({store_arrays} x complex128)', store_arrays * COMPLEX128_BYTES * n_cells)
+    source_items = [(f'nonlinear polarisation densities ({components} x complex128)',
+                     components * COMPLEX128_BYTES * n_cells),
+                    (f'hz face currents ({2 * n_hz_targets} x complex128)',
+                     2 * n_hz_targets * COMPLEX128_BYTES * n_cells)]
+    areas_item = ('absorbed power total (float32; the cell areas are separable widths)', FLOAT32_BYTES * n_cells)
+    # NonlinearPolarizationPhasor.density: centre_vector's new collocated hz fields + box products, freed
+    density_item = ('nonlinear densities', 'density temporaries (collocated hz fields, box products)',
+                    (2 * n_hz_sources + _DENSITY_TRANSIENT_ARRAYS) * COMPLEX128_BYTES * n_cells)
+    iteration_items, kerr_targets = [], set()
+    store_elements = store_arrays * n_cells
+    newton_bytes = 0
+    if newton:
+        # iteration.real_gmres(single_basis=True): GMRES_RESTART + 1 complex64 basis rows; the Newton vectors, the
+        # complex128 row handed to the Jacobian product and the complex64 projection copy of w
+        newton_bytes = ((GMRES_RESTART + 1) * COMPLEX64_BYTES + (NEWTON_BUFFERS + 1) * COMPLEX128_BYTES
+                        + COMPLEX64_BYTES) * store_elements
+        # tangent product: centre fields at x (cached) and of v (2 per hz channel each), one target's dP and its hz
+        # face currents
+        tangent_arrays = 4 * n_hz_sources + 2 + 2
+        iteration_items = [(f'Newton-Krylov basis ({GMRES_RESTART + 1} x the store, complex64) and vectors '
+                            f'({NEWTON_BUFFERS + 1} x the store, complex128; + a complex64 projection copy)',
+                            newton_bytes),
+                           (f'Newton tangent fields ({tangent_arrays} x complex128)',
+                            tangent_arrays * COMPLEX128_BYTES * n_cells)]
+    elif pump_depleted:
+        # iteration.AndersonMixer: the complex64 dX / dF history, the complex128 iterate buffers, the float32 history
+        # product and (depth > 0) the float64 Gram chunk of _coefficients
+        depth = int(settings_values['anderson_depth'])
+        gram_chunk = depth * FLOAT64_BYTES * min(2 * store_elements, ANDERSON_GRAM_CHUNK) if depth else 0
+        kerr_targets = {term.target for term in table.terms if term.kerr}
+        if any(_raw_flag(feature, 'free_carriers') for feature in _enabled_features(physics_spec, _CHI3_FEATURE)):
+            kerr_targets = set(range(len(channels)))   # carriers: an operator term on every channel
+        kerr_arrays = sum(_KERR_ARRAYS[channels[target].polarization] for target in kerr_targets)
+        iteration_items = [(f'Anderson mixing (history {2 * depth} x the store, complex64; {_ANDERSON_BUFFERS} '
+                            'complex128 buffers)',
+                            (2 * depth * COMPLEX64_BYTES + _ANDERSON_BUFFERS * COMPLEX128_BYTES
+                             + (COMPLEX64_BYTES if depth else 0)) * store_elements + gram_chunk),
+                           (f'Kerr operator terms ({kerr_arrays} x complex128)',
+                            kerr_arrays * COMPLEX128_BYTES * n_cells)]
+    adjoint_run, adjoint_transient = [], []
+    if _enabled_features(physics_spec, 'adjoint_objective'):   # one EpsSensitivity per physics (eps_r, eps_xx, eps_yy
+        # + float32 density), computed when read
+        adjoint_run.append(('cascade adjoint gradients (3 x float64 + float32)',
+                            (3 * FLOAT64_BYTES + FLOAT32_BYTES) * n_cells))
+        temporaries = _CASCADE_ADJOINT_TEMPORARIES
+        adjoint_transient.append(('cascade adjoint', f'cascade adjoint temporaries ({temporaries} x complex128, '
+                                  'approximate)', temporaries * COMPLEX128_BYTES * n_cells))
+        if pump_depleted:   # the complex128 GMRES (newton: beyond the freed Newton blocks, run items above)
+            buffers = GMRES_RESTART + 1 + _ADJOINT_BUFFERS
+            adjoint_bytes = buffers * store_elements * COMPLEX128_BYTES - newton_bytes
+            if adjoint_bytes > 0:
+                adjoint_transient.append(('cascade adjoint', f'pump-depleted adjoint GMRES basis and vectors '
+                                          f'({buffers} x the store, complex128'
+                                          f'{"; less the freed Newton buffers" if newton_bytes else ""})',
+                                          adjoint_bytes))
+    if pump_depleted:   # take_absorbed_power: lagged-loss and nonlinear absorption densities
+        absorbed_items = [('absorbed power', 'absorbed-power temporaries (float64 + 4 x complex128)',
+                           (FLOAT64_BYTES + 4 * COMPLEX128_BYTES) * n_cells)]
+        if _enabled_features(physics_spec, SHEET_NONLINEARITY.name):   # sheet SPM / XPM tap scatter
+            absorbed_items.append(('absorbed power', 'sheet absorption scatter (complex128 + float64)',
+                                   (COMPLEX128_BYTES + FLOAT64_BYTES) * n_cells))
+    else:   # undepleted: the float64 total, its float32 cast and one hz channel's collocated centre fields
+        absorbed_items = [('absorbed power', 'absorbed-power temporaries (float64 + float32 + hz centre fields)',
+                           (FLOAT64_BYTES + FLOAT32_BYTES + (2 * COMPLEX128_BYTES if n_hz_sources else 0)) * n_cells)]
+    run_items = [store_item, *source_items, areas_item, *iteration_items, *adjoint_run]
+    transient_items = [density_item, *adjoint_transient, *absorbed_items]
+    estimate = combine(parts + [MemoryEstimate.from_items(items, run_items=run_items, transient_items=transient_items)])
+    # the solve method's labels per step (the channels' FDFD items by what they hold: _channel_step_labels)
+    labels = _channel_step_labels(raw_parts, parts)
+    labels['solve'].append(store_item[0])
+    labels.update(
+        sources=[label for label, _ in source_items] + [HeldObject(density_item[1], until='sources')],
+        iterate=[HeldObject(label, until='iterate') for label, _ in iteration_items],
+        fields=[areas_item[0]] + [HeldObject(label, until='fields') for _, label, _ in absorbed_items],
+        adjoint=None if not adjoint_run else [label for label, _ in adjoint_run]
+        + [HeldObject(label, until='adjoint') for _, label, _ in adjoint_transient])
+    linear = (context.solvers or {}).get('linear')
+    back_end = expected_back_end('auto' if linear is None else linear.values.get('back_end', 'auto'),
+                                 solver_backend(context.spec), n_unknowns=n_cells)   # the runtime's 'auto' rule
+    # D A is symmetric unless a channel carries a Bloch phase or a material a gyration (as em_fdfd's driven solve)
+    general = (any(wavenumber != 0.0 for channel in channels for wavenumber in channel.bloch_k)
+               or bool(context.material_sets(GYRATION_Z)))
+    method = nonlinear_method(
+        channels=[(channel.name, 2.0 * math.pi * C0 / channel.omega) for channel in channels],
+        order=[channels[index].name for index in solve_order(channels)], n_cells=n_cells, back_end=back_end,
+        symmetric=not general, settings=settings_values, optimization=context.spec.study.type == OPTIMIZATION_STUDY,
+        kerr=bool(kerr_targets), recycles=back_end in ('scipy_splu',) + HOST_DIRECT_BACK_ENDS, labels=labels)
+    return estimate.with_methods((method,))   # zero-byte items (no hz channel, no Kerr term) were dropped by the parts
+
+
+# the channel FDFD estimate's solution item (em.memory_estimates.fdfd_memory_estimate 'solution and face fields (...)'):
+# made by the channel's solve, not its assembly; _channel_step_labels raises when no item starts so
+_CHANNEL_SOLUTION_ITEM = 'solution and face fields'
+
+
+def _channel_step_labels(raw_parts, parts) -> dict:
+    """Labels of the channels' FDFD estimate items (parts = raw_parts labelled per channel) by the solve step making
+    them: 'assembled' (system, assembly phase), 'factor' (the 'linear' job's items, host copies, cuDSS factors and
+    refresh), 'solve' (solutions, solve vectors); kept build items need none (held from the build)."""
+    tag = SOLVER_ITEM_PREFIX.format(role='linear')
+    steps = {'assembled': [], 'factor': [], 'solve': []}
+    for raw, part in zip(raw_parts, parts):
+        solutions = 0
+        for (label, _), (labelled, _) in zip(raw.run_items, part.run_items):
+            if label.startswith(_CHANNEL_SOLUTION_ITEM):
+                steps['solve'].append(labelled)
+                solutions += 1
+            else:
+                steps['factor' if label.startswith(tag) else 'assembled'].append(labelled)
+        if solutions != 1:
+            raise ValueError(f"nlfd solve method: a channel's FDFD estimate books {solutions} run items starting "
+                             f"'{_CHANNEL_SOLUTION_ITEM}', one expected (its label changed: update "
+                             '_CHANNEL_SOLUTION_ITEM)')
+        steps['factor'] += [label for label, _ in part.host_items + part.external_items]
+        for (phase, _, _), (_, labelled, _) in zip(raw.transient_items + raw.external_transient_items,
+                                                  part.transient_items + part.external_transient_items):
+            if phase == ASSEMBLY_PHASE:
+                steps['assembled'].append(HeldObject(labelled, until='assemble'))
+            elif phase == CUDSS_REFACTOR_PHASE:
+                steps['factor'].append(HeldObject(labelled, until='factorise'))
+            else:   # direct_estimates.CUDSS_SOLVE_PHASE: one solve's vectors
+                steps['solve'].append(HeldObject(labelled, until='solve'))
+    return steps
 
 
 def _scalar_outputs(settings_values, physics_spec):

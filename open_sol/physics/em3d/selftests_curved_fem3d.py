@@ -11,8 +11,8 @@ from ...model.selftest_helpers import SubChecks
 _CAVITY_CELLS = 4                  # octant-split Kuhn cells per side of the cube mapped to the ball
 _CAVITY_RADIUS = 1e-6              # PMC sphere [m]
 _CAVITY_ROOT = 2.743707            # first root of (x j_1(x))' = 0: TM_1 of a PMC sphere (TE_1 of the PEC dual)
-_CAVITY_GAIN = 3.0                 # straight / curved resonance error (degree 2; estimate)
-_CAVITY_RTOL = 1e-2                # curved resonance vs the closed form (estimate)
+_CAVITY_GAIN = 3.0                 # straight / curved resonance error (degree 2)
+_CAVITY_RTOL = 1e-2                # curved resonance vs the closed form
 
 
 def _check_cavity(_):

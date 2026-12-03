@@ -4,13 +4,14 @@ reduced scalar potential; settings, features, material vocabulary, validation, m
 template and selftests; registered through definition.py. On a 'tetrahedra' mesh the create builds MagneticFEMPhysics3D
 (solver_fem3d.py). Imports no cupy at module level (the solver inside create)."""
 import math
+from dataclasses import replace
 
 from ...core.constants import MU0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
-                                     diffusion_system_estimate)
+                                     diffusion_system_estimate, solver_item)
 from ...core.time_estimate import HeldValues, diffusion_time_estimate
-from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate, pcg_linear_solver
+from ...fem.diffusion import DiffusionWords, cudss_back_end, cudss_diffusion_estimate, pcg_linear_solver
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM, cg_solver_issues,
@@ -27,7 +28,9 @@ from .definition_magnetostatics import (_ANDERSON_STATE_ARRAYS, _BH_CURVE, _CURV
                                         _curve_material_issues, _face_setter,
                                         _material_property as _material_property_2d, _method_misfit,
                                         _scalar_outputs, _selected_material_properties, _validate_whole_window,
-                                        kept_preconditioner_bytes, mirror_plane_issues, saturation_iterations)
+                                        KEPT_PRECONDITIONER_ITEM, kept_preconditioner_bytes,
+                                        magnetostatics_solve_method, mirror_plane_issues, saturation_iterations,
+                                        with_solve_method)
 from .fields import MAGNETIC_3D_CURRENT_NAMES, MAGNETIC_3D_FIELD_NAMES, MAGNETIC_3D_PROBE_COMPONENTS
 from .materials import (BH_CURVE_PROPERTY, MAGNETIC_3D_PROPERTY_ARRAYS, MAGNETIC_3D_SCHEMA,
                         OPTIONAL_MAGNETIC_3D_SCHEMA, REMANENCE_3D_ARRAYS, SATURATION_ARRAY)
@@ -37,7 +40,20 @@ from .selftests_3d import NEEDLE_3D_DESCRIPTION, NEEDLE_3D_LABEL, needle_3d_spec
 
 MAGNETOSTATICS_3D_TYPE_NAME = 'magnetostatics_3d'   # = selftests_3d.MAGNETOSTATICS_3D_TYPE_NAME (not imported)
 _FACE_FEATURES = frozenset({'magnetic_insulation', 'symmetry'})
-_SETTINGS = (*_NONLINEAR_SETTINGS, DISCRETIZATION_PARAM)
+
+
+def _without_newton(param):
+    """The 2D nonlinear_method Param without 'newton' (triangles only; 3D runs on tensor and tetrahedron meshes, where
+    Automatic is 'anderson'); other Params unchanged."""
+    if param.name != 'nonlinear_method':
+        return param
+    return replace(param, choices=tuple(choice for choice in param.choices if choice != 'newton'),
+                   choice_labels=tuple(entry for entry in param.choice_labels if entry[0] != 'newton'),
+                   tip='How the saturation iteration is driven.\n\nKeep Automatic: repeated solves sped up by '
+                       'Anderson acceleration.')
+
+
+_SETTINGS = (*(_without_newton(param) for param in _NONLINEAR_SETTINGS), DISCRETIZATION_PARAM)
 _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # PhysicsType / FeatureType grids: MagneticPhysics3D, MagneticFEMPhysics3D
 
 
@@ -382,15 +398,34 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                        precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
     loop_arrays = int(saturation) * (_SATURATION_ARRAYS + (
         _ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0))
+    post_item = ('post-processing block (rule-point temporaries)', _FEM_BLOCK_BYTES * min(elements, POST_CHUNK))
+    loop_items = (('saturation state, proposal and Anderson history (host, per element)',
+                   loop_arrays * FLOAT64_BYTES * elements),
+                  # total T at 4 rule points x 3 components per element, kept across the saturation iterations up to
+                  # the cap
+                  ('coil T rule values (saturation cache, host)',
+                   int(coils and saturation) * min(4 * 3 * FLOAT64_BYTES * elements, COIL_FIELD_CACHE_BYTES)))
     own = MemoryEstimate.from_items(host_items=(
         ('element results, materials and edge dofs (host)', _FEM_ELEMENT_FLOATS * FLOAT64_BYTES * elements),
-        ('post-processing block (rule-point temporaries)', _FEM_BLOCK_BYTES * min(elements, POST_CHUNK)),
-        ('saturation state, proposal and Anderson history (host, per element)',
-         loop_arrays * FLOAT64_BYTES * elements),
-        # total T at 4 rule points x 3 components per element, kept across the saturation iterations up to the cap
-        ('coil T rule values (saturation cache, host)',
-         int(coils and saturation) * min(4 * 3 * FLOAT64_BYTES * elements, COIL_FIELD_CACHE_BYTES))))
-    return combine((own, system))
+        post_item) + loop_items)
+    estimate = combine((own, system))
+    order = element_order(settings_values)
+    return with_solve_method(estimate, magnetostatics_solve_method(
+        estimate, settings_values, context, words=_WORDS_3D, unknowns=int(mesh.n_nodes) + (
+            int(mesh.n_edges) if order == 2 else 0),
+        unknowns_text='one number on each mesh node' + (' and edge' if order == 2 else ''),
+        row_entries=lagrange_entries_per_dof(mesh, order), newton=False,
+        loop=tuple(label for label, _ in loop_items), fields=(post_item[0],)))
+
+
+# what the magnetostatics_3d solve method says (reduced scalar potential; coils through their source field T)
+_WORDS_3D = DiffusionWords(
+    field='the magnetic scalar potential', equations='The magnetic flux balance of each cell, with its permeability',
+    sources_title='Add the coils, magnets and applied field',
+    sources='The source field of the coils, magnet remanence and the applied field become the right-hand side.',
+    solution='One solve gives the scalar potential everywhere; H follows from its gradient.',
+    fields='H, B and the energy density follow from the potential on the mesh; the coil flux linkages and '
+           'inductances are summed.')
 
 
 def _memory_estimate(settings_values, mesh, context):
@@ -425,21 +460,21 @@ def _memory_estimate(settings_values, mesh, context):
         # kept hierarchy and the previous operator already dropped (KeptPreconditionerSolver.release_operator)
         from ...solvers.multigrid import setup_extra_bytes
         loop_setup = max(setup_extra_bytes(window_cells, value_bytes, 7) - kept_bytes, 0)
+    drive_item = ('coil and remanence face drives and rhs (window)', 4 * value_bytes * window_cells * int(driven))
+    loop_item = ('saturation state, J_s, proposal and Anderson history (window)', saturation_bytes)
     own = MemoryEstimate.from_items(
         ((f'fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * int(mesh.n_cells)),
          ('B-H curve masks (bool window)', BOOL_BYTES * window_cells * n_curves)),
         build_extra=((value_bytes + BOOL_BYTES) * window_cells * int(external) + 2 * BOOL_BYTES * window_cells
                      + _COIL_UPDATE_ARRAYS * FLOAT64_BYTES * window_cells * int(coils)
                      + BOOL_BYTES * int(mesh.n_cells) * int(n_curves > 0)),
-        run_items=(('coil and remanence face drives and rhs (window)', 4 * value_bytes * window_cells * int(driven)),
-                   ('saturation state, J_s, proposal and Anderson history (window)', saturation_bytes),
-                   ('kept preconditioner of the saturation loop', kept_bytes)),
+        run_items=(drive_item, loop_item, (KEPT_PRECONDITIONER_ITEM, kept_bytes)),
         transient_items=(('field update', 'field update temporaries (window, axis by axis)',
                           _POST_PROCESSING_ARRAYS * value_bytes * window_cells),
                          ('energy and flux linkage', 'energy and flux linkage temporaries (window, axis by axis)',
                           _SCALAR_ARRAYS * FLOAT64_BYTES * window_cells),
-                         ('saturation loop setup', 'multigrid setup of a saturation-loop assembly (beside the loop '
-                          'state)', loop_setup)))
+                         ('saturation loop setup', solver_item('linear', 'multigrid setup of a saturation-loop '
+                                                               'assembly (beside the loop state)'), loop_setup)))
     from ...model.schema import solver_backend   # where a multigrid setup aggregates
     parts = [own, diffusion_system_estimate(window_cells, precision, dimensions=3, mixed=linear_solver_mixed(context),
                                             multigrid=linear_solver_multigrid(context),
@@ -450,7 +485,11 @@ def _memory_estimate(settings_values, mesh, context):
     if cudss:   # DiffusionDirectSolver on the kept A_solve, refactorised per saturation iteration
         parts.append(cudss_diffusion_estimate(window_cells, 7 * window_cells, 3, cudss, input_copy=False,
                                               refactorizes=bool(saturation), symmetric_known=True))
-    return combine(parts)
+    estimate = combine(parts)
+    return with_solve_method(estimate, magnetostatics_solve_method(
+        estimate, settings_values, context, words=_WORDS_3D, unknowns=window_cells,
+        unknowns_text='one number in each window cell', row_entries=7, newton=False, sources=(drive_item[0],),
+        loop=(loop_item[0],)))
 
 
 # ---- type ----
@@ -525,7 +564,7 @@ MAGNETOSTATICS_3D = PhysicsType(
     dimensions=(3,),
     description=_PHYSICS_DESCRIPTION,
     summary=_PHYSICS_SUMMARY,
-    settings=_SETTINGS,   # the 2D Param objects (decision 10); 'newton' refused
+    settings=_SETTINGS,   # the 2D Param objects (decision 10) but 'newton'
     features=_FEATURES,
     grids=_GRIDS,   # tetrahedra: MagneticFEMPhysics3D (solver_fem3d.py)
     material_properties=_MATERIAL_PROPERTIES,
@@ -560,5 +599,5 @@ def register(registry):
     registry.register_template(
         'needle_3d', NEEDLE_3D_LABEL, NEEDLE_3D_DESCRIPTION, needle_3d_spec,
         summary='A thin, highly permeable needle in a uniform magnetic field concentrates the flux at its tip, in 3D; '
-                'gain below the tip against the prolate-spheroid estimate. Steady.')
+                'the gain below the tip is compared with the estimate for a long thin ellipsoid. Steady.')
     registry.register_selftests(_selftest_cases)

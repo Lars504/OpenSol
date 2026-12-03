@@ -167,7 +167,6 @@ TIME_SELFTEST_CASES = (
                      f'values at t_n ({SLAB_STEPS} steps of {SLAB_STEP:g} s), probe series and final profile. error = '
                      'max over the runs of |T - T0 - theta| / max theta and of the sample times; tolerance '
                      f'{TOLERANCE:g} (float32 T, CG to {EXACT_CG_TOLERANCE:g}). A value taken at the step end instead '
-                     'misses by about 1 / n (5e-2 and more), a constant value by O(1). Not yet run at '
-                     f'{SOURCE_STEPS} / {SLAB_STEPS} steps on the 2 x 2 cell box.'),
+                     'misses by about 1 / n (5e-2 and more), a constant value by O(1).'),
         specs=_time_value_runs, check=_check_time_values),
 )

@@ -33,6 +33,7 @@ from ...model.geometry import bounding_box, expand_entities, line_orientation, r
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, CouplingType, DomainRequirements, FeatureType,
                              Issue, Param, PhysicsType, SolverRole, feature_path)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
+from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
 from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from . import definition3d
@@ -58,11 +59,21 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
-                                   harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream)
+                                   harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
+                                   split_eigen_items, split_linear_items)
+from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_OUTPUTS_ITEM,
+                                 GUIDED_ASSEMBLY_ITEM, HARMONIC_FACTORS_ITEM, HARMONIC_RHS_ITEM, HARMONIC_SOLVE_ITEM,
+                                 HARMONIC_STENCILS_ITEM, HARMONIC_TERMS_ITEM, K_SIGMA_ITEM, K_SIGMA_SUM_ITEM,
+                                 KEPT_HARMONIC_ITEM, LOAD_OUTPUTS_ITEM, LOSS_ASSEMBLY_ITEM, LOSS_SUM_ITEM,
+                                 MASS_COPIES_ITEM, MASS_LOSS_ASSEMBLY_ITEM, MODE_OUTPUTS_ITEM, OUTPUTS_ITEM,
+                                 PENCIL_RESTRICTION_ITEM, REDUCED_SOLVES_ITEM, STATIC_OUTPUTS_ITEM, STATIC_UPLOAD_ITEM,
+                                 STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM, cg_steps, coupled_solid, direct_static_steps,
+                                 drive_step, item_labels, linear_back_end, modal_method, newton_steps, prestress_steps,
+                                 private_static_steps, response_method, static_method, unpriced, with_method)
 from .definition_frequency_response import (ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, anisotropy_issues,
                                             frequency_response_host_items, frequency_response_issues)
-from .definition_viscoelastic import (scaled_fill, viscoelastic_counts, viscoelastic_issues, viscoelastic_memory_items,
-                                      viscoelastic_time_items)
+from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
+                                      viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields import (AZIMUTHAL_IMAG_FIELDS, ENERGY_DENSITY_FIELDS, HARMONIC_IMAG_FIELDS, INPUT_ARRAYS, OUTPUT_ARRAYS,
                      PRESSURE_FIELDS)
 from .generalized_plane_strain import BENDING_CHOICES, BENDING_TERMS
@@ -280,9 +291,9 @@ def _pml_params():
               'target) at f). Shown fields in the ring are not physical. stress_stiffening treats the ring as an '
               'unstretched elastic continuation, clamped outside (its K_sigma stretched like K). Supports and loads '
               'stay off this face; not on x_lo of an axisymmetric solid (the axis).'),
-        tip=(f'Absorbs vibrations leaving through {face}, as if the solid continued forever there.\n\nGives each '
-             'resonance a radiation quality factor, or lets a driven vibration radiate away without echo. Only for '
-             'an eigenfrequency or frequency response study on a triangle mesh.'))
+        tip=(f'Adds a perfectly matched layer (PML) on {face}: an absorbing layer, as if the solid continued '
+             'forever there.\n\nGives each resonance a radiation quality factor, or lets a driven vibration radiate '
+             'away without echo. Only for an eigenfrequency or frequency response study on a triangle mesh.'))
         for face in FACES)
     cells = Param('pml_cells', 'int', DEFAULT_PML_CELLS, label='PML thickness (elements)', unit='1', min=1, max=100,
                   help='PML ring thickness in mesh dx (h_max) on every pml_<face> face (MeshSpec pml_layers sets the '
@@ -295,7 +306,8 @@ def _pml_params():
                        help='Round-trip reflection of the elastic PML for the fastest wave at the target frequency '
                             '(beta = 3 ln(1 / R) c / (2 omega_t w)); slower waves are absorbed more. Too small a value '
                             'steepens the profile, which the discretisation reflects: 1e-4 to 1e-8 typical.',
-                       tip='How strongly the absorbing layer damps a wave crossing it and back.\n\n1e-6 is typical.')
+                       tip='Fraction of a wave that returns after crossing the absorbing layer and back: smaller '
+                           'absorbs better, but too small a value reflects at the layer itself.\n\n1e-6 is typical.')
     return faces + (cells, reflection)
 
 
@@ -1214,6 +1226,9 @@ def _fem_memory_estimate(settings_values, mesh, context):
     transient_items, factors, one_at_a_time, factor_phases = [], [], False, {}
     # cuDSS fill of K_ff and of the pencil: counted on the built mesh, else the 2D growth law
     fill = factor_fill(mesh, 2 if discretization == 'quadratic' else 1, vector_dofs, components, 2)
+    # the item tuples of each solve step (_fem_method builds the SolveMethod from them)
+    parts = {'assembled': [], 'static': [], 'factor': [], 'solve': [], 'stiffened': [], 'newton': [],
+             'unit_solves': [], 'outputs': list(run_items), 'reduced': [], 'drives': [], 'device': ()}
     if static or _prestress_solved(settings_values, context, study == EIGENFREQUENCY_STUDY):
         # host Newton tangents (2D) refactorise the kept plan on the device
         held, passing, factors = linear_factor_items(vector_dofs, entries, linear_back_end, on_gpu, fill,
@@ -1224,6 +1239,12 @@ def _fem_memory_estimate(settings_values, mesh, context):
         one_at_a_time = not static   # released before the pencil's factor is planned
         if not static and study == EIGENFREQUENCY_STUDY:   # its phase, never live with the pencil phases
             factor_phases = {factor[0]: LINEAR_STATIC_STATE_PHASE for factor in factors}
+        if static:
+            factor_labels, solve_labels = split_linear_items(held + passing, factors)
+            parts['factor'] += [(label, 0) for label in factor_labels]
+            parts['solve'] += [(label, 0) for label in solve_labels]
+        else:   # the static state of the pencils, freed before them
+            parts['static'] += held + passing + [factor[:1] + (0,) for factor in factors]
     # viscoelastic group terms and the mixed u-p blocks (definition_viscoelastic; inactive outside frequency_response)
     viscoelastic = viscoelastic_counts(context.spec, context.parameters, settings_values, mesh, components, local, 2,
                                        vector_dofs, entries)
@@ -1237,8 +1258,13 @@ def _fem_memory_estimate(settings_values, mesh, context):
                   ('COO assembly (rows, columns, values)', (2 * _INT64_BYTES + FLOAT64_BYTES) * coo_entries),
                   ('stiffness CSR and its free-dof copy', 2 * csr_entry_bytes * entries),
                   _fem_output_items(components, complex_shown, scalar_dofs, local, elements)]
+    parts['assembled'] += host_items[:4]
+    parts['outputs'] += host_items[4:]
+    eigen = None
     if study == EIGENFREQUENCY_STUDY:
-        host_items.append(('consistent mass CSR', csr_entry_bytes * entries))
+        mass = ('consistent mass CSR', csr_entry_bytes * entries)
+        host_items.append(mass)
+        parts['assembled'].append(mass)
         pml = bool(_pml_faces(settings_values))
         complex_pencil = bool(context.material_sets(LOSS_ARRAYS[0]) or pml   # complex pencil, factor and vectors
                               or complex_bloch_pencil_2d(settings_values))
@@ -1260,13 +1286,20 @@ def _fem_memory_estimate(settings_values, mesh, context):
         factors += eigen_factors
         factor_phases.update(eigen_phases)
         host_items.extend(eigen_host_items)
+        parts['device'] = (eigen_transient, eigen_host_items, eigen_factors)
+        eigen = {'rigid_motions': rigid_motions, 'pml': pml, 'basis_on_device': basis_on_device,
+                 'complex': complex_pencil}
         if pml:
-            host_items.append(('stretched PML stiffness and mass (complex CSR)', 2 * (16 + INT32_BYTES) * entries))
+            stretched = ('stretched PML stiffness and mass (complex CSR)', 2 * (16 + INT32_BYTES) * entries)
+            host_items.append(stretched)
+            parts['assembled'].append(stretched)
         if context.material_sets(LOSS_ARRAYS[0]):   # a shown damped mode's Re(C* eps): _harmonic_moduli
             host_items.append(_output_moduli_item(elements))
+            parts['outputs'].append(host_items[-1])
         if settings_values.get('stress_stiffening'):
             host_items.append(('geometric stiffness K_sigma and K + K_sigma (float64 CSR)',
                                2 * csr_entry_bytes * entries))
+            parts['stiffened'].append(host_items[-1])
     elif study == FREQUENCY_RESPONSE_STUDY:   # K factor never built; the kept HarmonicSystem on the 'linear' runtime
         # mixed u-p: the pencil over [u; p] (counts.unknowns / entries: + n_p, + 2 nnz(B) + the pressure blocks)
         unknowns, pencil_entries = viscoelastic.unknowns, viscoelastic.entries
@@ -1275,33 +1308,44 @@ def _fem_memory_estimate(settings_values, mesh, context):
         pml = bool(_pml_faces(settings_values))
         pencil_csr_bytes = (16 + INT32_BYTES) if pml else csr_entry_bytes
         values_kind = '(complex: elastic PML)' if pml else '(float64)'
-        host_items.extend((('frequency response loss and mass CSR ' + values_kind, 2 * pencil_csr_bytes * entries),
-                           ('frequency response complex operator copies', 3 * (16 + INT32_BYTES) * pencil_entries),
-                           ('frequency response solution vectors (complex)', 4 * 16 * unknowns)))
+        loss_mass = ('frequency response loss and mass CSR ' + values_kind, 2 * pencil_csr_bytes * entries)
+        operator_copies = ('frequency response complex operator copies', 3 * (16 + INT32_BYTES) * pencil_entries)
+        solution = ('frequency response solution vectors (complex)', 4 * 16 * unknowns)
+        host_items.extend((loss_mass, operator_copies, solution))
+        parts['assembled'].append(loss_mass)
+        parts['factor'].append(operator_copies)
+        parts['solve'].append(solution)
         if pml and not viscoelastic.mixed:
             host_items.append(('frequency response stretched PML stiffness (complex CSR)',
                                (16 + INT32_BYTES) * entries))
+            parts['assembled'].append(host_items[-1])
         if context.material_sets(LOSS_ARRAYS[0]) or viscoelastic.active:   # _harmonic_moduli of the shown response
             host_items.append(_output_moduli_item(elements))
+            parts['outputs'].append(host_items[-1])
         # HarmonicSystem keeps K real without a loss (real stays real): the K term of the pencil is complex only with
         # a loss factor or a PML stretch, the factor also with a frequency term (complex coefficients, added per
         # frequency); a lossless pencil without them has real terms and a real factor
         lossy, complex_factor = _harmonic_complexity(settings_values, context, viscoelastic)
         kind = 'complex' if complex_factor else 'real'
         if host_factor:   # the saddle point fills as (dofs per node)^2 over the u-only heuristic (fill_scale)
-            host_items.extend(host_factor_items(linear_back_end,
-                                                f'frequency response {kind} SuperLU L + U (heuristic)',
-                                                (2 if complex_factor else 1) * _FEM_FILL_FACTOR
-                                                * host_real_lu_bytes(vector_dofs) * viscoelastic.fill_scale,
-                                                unknowns, pencil_entries, complex_values=complex_factor))
+            factor_items = host_factor_items(linear_back_end, f'frequency response {kind} SuperLU L + U (heuristic)',
+                                             (2 if complex_factor else 1) * _FEM_FILL_FACTOR
+                                             * host_real_lu_bytes(vector_dofs) * viscoelastic.fill_scale,
+                                             unknowns, pencil_entries, complex_values=complex_factor)
+            host_items.extend(factor_items)
+            parts['factor'] += factor_items
         else:   # the kept HarmonicSystem: cuDSS LDL^T refreshed from the DevicePencil (K + j L, M) on the summed pattern
-            run_items += harmonic_pencil_items(unknowns, pencil_entries, linear_back_end,
-                                               (16 if lossy or pml else FLOAT64_BYTES,
-                                                16 if pml else FLOAT64_BYTES))   # a stretched mass is complex
+            buffers, pencil, kept_solution = harmonic_pencil_items(   # a stretched mass is complex
+                unknowns, pencil_entries, linear_back_end,
+                (16 if lossy or pml else FLOAT64_BYTES, 16 if pml else FLOAT64_BYTES))
+            run_items += [buffers, pencil, kept_solution]
             factors.append(('frequency response cuDSS factor', unknowns, pencil_entries,
                             16 if complex_factor else FLOAT64_BYTES, scaled_fill(fill, viscoelastic),
                             linear_back_end == 'cudss_mixed'))
-        host_items.extend(reduced_sweep_memory_items(context, unknowns, pencil_entries))
+            parts['factor'] += [pencil, factors[-1][:1] + (0,)]
+            parts['solve'] += [buffers, kept_solution]
+        parts['reduced'] = reduced_sweep_memory_items(context, unknowns, pencil_entries)
+        host_items.extend(parts['reduced'])
         # brillouin_scattering drives: columns, functional weights, bind / reference temporaries (definition_brillouin)
         drive_host, drive_run, drive_transient = brillouin_memory_items(
             context, settings_values, mesh, unknowns=unknowns, vector_dofs=vector_dofs, local=local,
@@ -1309,14 +1353,18 @@ def _fem_memory_estimate(settings_values, mesh, context):
         host_items += drive_host
         run_items += drive_run
         transient_items += drive_transient
+        parts['drives'] += drive_host + drive_run
+        parts['solve'] += drive_transient   # the previous column's solution beside the next column solve
     else:
         if host_factor:
-            host_items.extend(host_factor_items(linear_back_end, 'SuperLU L + U factors (float64, heuristic)',
-                                                _FEM_FILL_FACTOR * host_real_lu_bytes(vector_dofs), vector_dofs,
-                                                entries))
+            factor_items = host_factor_items(linear_back_end, 'SuperLU L + U factors (float64, heuristic)',
+                                             _FEM_FILL_FACTOR * host_real_lu_bytes(vector_dofs), vector_dofs, entries)
+            host_items.extend(factor_items)
+            parts['factor'] += factor_items
         if settings_values.get('out_of_plane') == GENERALIZED_PLANE_STRAIN and not is_axisymmetric(settings_values):
             host_items.append(('generalized plane strain unit loads and solutions (3 + 3 x float64)',
                                6 * FLOAT64_BYTES * vector_dofs))
+            parts['unit_solves'].append(host_items[-1])
     if settings_values.get('geometric_nonlinearity'):   # the Newton tangent replaces K in the 'linear' factor
         # fem.elasticity.TangentAssembler: per element group the rule points / gradients / weights and C, the int32
         # scatter map of every element-block entry, element vector dofs, the pattern and its free restriction (int32
@@ -1325,23 +1373,27 @@ def _fem_memory_estimate(settings_values, mesh, context):
         assembler_bytes = (elements * (rule_points * (2 * local + 4) * FLOAT64_BYTES + 16 * FLOAT64_BYTES
                                        + components * local * _INT64_BYTES) + INT32_BYTES * coo_entries
                            + 3 * INT32_BYTES * entries)
-        host_items.extend([('Newton tangent K_T CSR and its free-dof copy', 2 * csr_entry_bytes * entries),
-                           ('Newton vectors (state, internal force, residual, correction, proposal, load)',
-                            6 * FLOAT64_BYTES * vector_dofs),
-                           ('Newton tangent assembler: rule gradients, scatter map, pattern and free take',
-                            assembler_bytes)])
+        newton_items = [('Newton tangent K_T CSR and its free-dof copy', 2 * csr_entry_bytes * entries),
+                        ('Newton vectors (state, internal force, residual, correction, proposal, load)',
+                         6 * FLOAT64_BYTES * vector_dofs),
+                        ('Newton tangent assembler: rule gradients, scatter map, pattern and free take',
+                         assembler_bytes)]
         if settings_values.get('tangent_update') == 'when_slow':   # modified Newton keeps the held-dof rows only
             # outer-edge dofs: boundary edges 2 n_edges - 3 n_elements (a closed loop: as many nodes as edges; P2: +
             # one dof per edge)
             boundary = max(2 * int(mesh.n_edges) - 3 * elements, 0)
             held_host, _ = definition3d.held_tangent_rows((2 if discretization == 'quadratic' else 1) * boundary,
                                                           components, entries / max(vector_dofs, 1), device=False)
-            host_items.append(('modified Newton: held-dof rows of the held tangent (outer-edge dofs)', held_host))
+            newton_items.append(('modified Newton: held-dof rows of the held tangent (outer-edge dofs)', held_host))
+        host_items.extend(newton_items)
+        parts['newton' if static else 'static'] += newton_items
         if not static and host_factor:   # the static state of the pencil is factorised too
-            host_items.extend(host_factor_items(linear_back_end,
-                                                'SuperLU L + U factors of the Newton tangent (float64, heuristic)',
-                                                _FEM_FILL_FACTOR * host_real_lu_bytes(vector_dofs), vector_dofs,
-                                                entries))
+            tangent_factor = host_factor_items(linear_back_end,
+                                               'SuperLU L + U factors of the Newton tangent (float64, heuristic)',
+                                               _FEM_FILL_FACTOR * host_real_lu_bytes(vector_dofs), vector_dofs,
+                                               entries)
+            host_items.extend(tangent_factor)
+            parts['static'] += tangent_factor
     # the element moduli (every study, once any modulus / viscoelastic array exists) and the group / mixed items
     extra_host, extra_run = viscoelastic_memory_items(
         viscoelastic, elements=elements, local=local, scalar_dofs=scalar_dofs, matrix_rows=vector_dofs,
@@ -1350,11 +1402,95 @@ def _fem_memory_estimate(settings_values, mesh, context):
         stretched=study == FREQUENCY_RESPONSE_STUDY and bool(_pml_faces(settings_values)))
     host_items += extra_host
     run_items += extra_run
-    return MemoryEstimate.from_items(((f'fields ({n_fields} x float32 per element)',
-                                       n_fields * FLOAT32_BYTES * elements),
-                                      ('window element mask', BOOL_BYTES * elements)),
-                                     host_items=host_items, run_items=run_items, transient_items=transient_items,
-                                     **cudss_external(factors, one_at_a_time=one_at_a_time, phases=factor_phases))
+    estimate = MemoryEstimate.from_items(((f'fields ({n_fields} x float32 per element)',
+                                           n_fields * FLOAT32_BYTES * elements),
+                                          ('window element mask', BOOL_BYTES * elements)),
+                                         host_items=host_items, run_items=run_items, transient_items=transient_items,
+                                         **cudss_external(factors, one_at_a_time=one_at_a_time, phases=factor_phases))
+    method = _fem_method(settings_values, context, parts, split_viscoelastic_items(extra_host + extra_run),
+                         eigen=eigen, viscoelastic=viscoelastic, vector_dofs=vector_dofs, entries=entries,
+                         scalar_dofs=scalar_dofs, static=static)
+    return with_method(estimate, method,
+                       given=(*host_items, *run_items, *transient_items, *(factor[:1] for factor in factors)))
+
+
+def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, viscoelastic, vector_dofs, entries,
+                scalar_dofs, static):
+    """SolveMethod of the triangle solid's study (definition_methods) over the item tuples of its steps (`parts` of
+    _fem_memory_estimate; viscoelastic_steps: split_viscoelastic_items): the static solve of the 'linear' direct job
+    (geometric nonlinearity: the Newton ramp), the modal pencil of the 'eigen' job after an optional static state
+    (eigen: its pencil facts), or the frequency response on the 'linear' job."""
+    study = context.spec.study.type
+    order = settings_values.get('discretization', 'quadratic')
+    where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} triangles: {vector_dofs:,} '
+             'unknowns. The build assembles the stiffness matrix on the processor.')
+    assembled = item_labels(parts['assembled']) + tuple(viscoelastic_steps['assemble'])
+    outputs = item_labels(parts['outputs']) + tuple(viscoelastic_steps['fields'])
+    back_end = linear_back_end(context, vector_dofs)
+    nonlinear = bool(settings_values.get('geometric_nonlinearity'))
+    before = ()
+    if parts['static'] or parts['stiffened']:   # stress stiffening / geometric nonlinearity before the pencils
+        before = prestress_steps(back_end, with_loads=study != FREQUENCY_RESPONSE_STUDY,
+                                 static=item_labels(parts['static']),
+                                 static_work=(STATIC_UPLOAD_ITEM, STATIC_OUTPUTS_ITEM, TANGENT_ITEM),
+                                 stiffened=item_labels(parts['stiffened']),
+                                 stiffened_work=(K_SIGMA_ITEM, K_SIGMA_SUM_ITEM))
+    if study == EIGENFREQUENCY_STUDY and eigen is not None:
+        device_transient, device_host, device_factors = parts['device'] or ((), (), ())
+        device_factor, device_applied = split_eigen_items(device_transient)
+        host = eigen_host_parts(context, vector_dofs, entries, eigen['rigid_motions'], eigen['pml'],
+                                eigen['basis_on_device'])
+        loss = bool(context.material_sets(LOSS_ARRAYS[0]))
+        text = ' The loss factor makes the stiffness complex.' if loss else ''
+        periodic = bool(periodic_axes_2d(settings_values))
+        if periodic:
+            text += ' The periodic sides are tied with the Bloch phase.'
+        return modal_method(
+            context, unknowns=vector_dofs, row_entries=entries // max(vector_dofs, 1),
+            target_frequency=settings_values.get('target_frequency', 0.0), n_resonances=modal_resonance_count(context),
+            factorization=eigen_factorization(context.solvers), symmetric=True,
+            lanczos=not (loss or eigen['pml']), krylov_schur=eigen['basis_on_device'],
+            basis_on_device=eigen['basis_on_device'], n_wanted=host['n_wanted'], n_basis=host['n_basis'],
+            matrices_text=text, matrix_terms=('bloch',) if periodic else (), rigid_motions=eigen['rigid_motions'],
+            pml=eigen['pml'], assembled=assembled + item_labels(host['copies']),
+            assembly_work=(STIFFNESS_ASSEMBLY_ITEM, CONSISTENT_MASS_ITEM, PENCIL_RESTRICTION_ITEM)
+            + ((LOSS_ASSEMBLY_ITEM, LOSS_SUM_ITEM) if loss else ()),
+            before=before, factor=item_labels(host['factor'], device_host, device_factors) + device_factor,
+            applied=device_applied, basis=item_labels(host['basis']), eigenvectors=item_labels(host['eigenvectors']),
+            mode_shapes=item_labels(host['modes']) + outputs, shown_work=(MODE_OUTPUTS_ITEM,), set_up=where)
+    if study == FREQUENCY_RESPONSE_STUDY:
+        text = ' Mixed formulation: the pressure joins the unknowns.' if viscoelastic.mixed else ''
+        if viscoelastic.active:
+            text += ' Viscoelastic materials add terms that change with the frequency.'
+        if _pml_faces(settings_values):
+            text += ' The absorbing layer makes them complex.'
+        return response_method(
+            context, unknowns=viscoelastic.unknowns, role='linear',
+            back_end=linear_back_end(context, viscoelastic.unknowns), matrices_text=text, assembled=assembled,
+            assembly_work=(STIFFNESS_ASSEMBLY_ITEM, MASS_LOSS_ASSEMBLY_ITEM, HARMONIC_TERMS_ITEM),
+            assembly_also=VISCOELASTIC_WORK['assemble'], before=before,
+            drives=(drive_step(context.physics_spec, created=item_labels(parts['drives'])) if parts['drives']
+                    else None),
+            factor=item_labels(parts['factor']) + tuple(viscoelastic_steps['factorise']),
+            factor_also=VISCOELASTIC_WORK['factorise'], solve=item_labels(parts['solve']),
+            solve_also=(HARMONIC_RHS_ITEM,), reduced=item_labels(parts['reduced'][:3]),
+            modes=item_labels(parts['reduced'][3:]), outputs=outputs, outputs_work=(FULL_OUTPUTS_ITEM,),
+            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where)
+    follows = stiffness_follows_state(context)
+    if nonlinear and static:
+        solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
+                                   iterations_per_step=_NEWTON_ITERATIONS_PER_STEP,
+                                   tangent=item_labels(parts['newton']), tangent_work=(TANGENT_ITEM,),
+                                   factor=item_labels(parts['factor']), solve=item_labels(parts['solve']))
+    else:
+        solve_steps = direct_static_steps(back_end, factor=item_labels(parts['factor']),
+                                          solve=item_labels(parts['solve']), refactorised=follows)
+    unit_terms = (len(BENDING_TERMS[settings_values.get('bending', 'xy')])
+                  if parts['unit_solves'] else 0)
+    return static_method(unknowns=vector_dofs, row_entries=entries // max(vector_dofs, 1), solve_steps=solve_steps,
+                         assembled=assembled, assembly_work=(STIFFNESS_ASSEMBLY_ITEM,),
+                         coupled=coupled_solid(context), unit_solves=item_labels(parts['unit_solves']),
+                         unit_terms=unit_terms, outputs=outputs, outputs_work=(LOAD_OUTPUTS_ITEM,), set_up=where)
 
 
 def _window_elements(mesh):
@@ -1433,41 +1569,67 @@ def _memory_estimate(settings_values, mesh, context):
     host_items = ()
     guided = ((study == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None)
               or (study == OPTOMECHANICS_STUDY and backward_scattering(context.physics_spec)))
+    piezoelectric = bool(settings_values.get('piezoelectric'))
+    # the item tuples of each solve step (definition_methods builds the SolveMethod from them)
+    parts = {'assembled': [item for item in transient_items if item[0] == 'stiffness re-assembly'],
+             'unit_solves': list(run_items), 'outputs': [item for item in transient_items if item[0] == 'static solve'],
+             'factor': [], 'solve': [], 'device': (), 'reduced': [], 'drives': []}
+    pencil_dofs, pencil_entries = dofs, entries
     if guided:
         guided_dofs = 3 * (dofs // 2)
         guided_entries = _GUIDED_ENTRIES_PER_DOF * guided_dofs
-        run_items.append(('guided shown u_z amplitude', value_bytes * (dofs // 2)))
-        transient_items.append(('eigen assembly', 'guided density / Lame temporaries of the host copies',
-                                4 * value_bytes * elements))
+        pencil_dofs, pencil_entries = guided_dofs, guided_entries
+        shown = ('guided shown u_z amplitude', value_bytes * (dofs // 2))
+        run_items.append(shown)
+        parts['outputs'].append(shown)
+        temporaries = ('eigen assembly', 'guided density / Lame temporaries of the host copies',
+                       4 * value_bytes * elements)
+        transient_items.append(temporaries)
         eigen_transient, eigen_host_items, factors, factor_phases, _ = eigen_device_items(
             context, guided_dofs, guided_entries, FLOAT64_BYTES)
         transient_items += eigen_transient
-        host_items = (('guided 2.5D host assembly (pattern, stencil, K and M)',
-                       _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * guided_entries),
-                      *_eigen_host_items(context, guided_dofs, guided_entries), *eigen_host_items)
-    elif settings_values.get('piezoelectric'):
-        host_items = _piezo_host_items(context, dofs // 2, study in MODAL_STUDIES)
+        assembly = ('guided 2.5D host assembly (pattern, stencil, K and M)',
+                    _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * guided_entries)
+        parts['assembled'] += [temporaries, assembly]
+        parts['device'] = (eigen_transient, eigen_host_items, factors)
+        host_items = (assembly, *_eigen_host_items(context, guided_dofs, guided_entries), *eigen_host_items)
+    elif piezoelectric:
+        piezo_assembly, piezo_factor = _piezo_host_items(context, dofs // 2, study in MODAL_STUDIES)
+        host_items = piezo_assembly + piezo_factor
+        parts['assembled'] += list(piezo_assembly)
+        if study not in MODAL_STUDIES:   # the static factor (modal: the eigen host items, mapped by _tensor_method)
+            parts['factor'] += list(piezo_factor)
         if study in MODAL_STUDIES:   # the coupled (K, M) ShiftPencil
             coupled_dofs = PIEZO_COMPONENTS * (dofs // 2)
+            pencil_dofs, pencil_entries = coupled_dofs, _GUIDED_ENTRIES_PER_DOF * coupled_dofs
             eigen_transient, eigen_host_items, factors, factor_phases, _ = eigen_device_items(
                 context, coupled_dofs, _GUIDED_ENTRIES_PER_DOF * coupled_dofs, FLOAT64_BYTES)
             transient_items += eigen_transient
             host_items += eigen_host_items
+            parts['device'] = (eigen_transient, eigen_host_items, factors)
         if study == FREQUENCY_RESPONSE_STUDY:
-            host_items += frequency_response_host_items(PIEZO_COMPONENTS * (dofs // 2), complex_factor=bool(
+            response_items = frequency_response_host_items(PIEZO_COMPONENTS * (dofs // 2), complex_factor=bool(
                 context.material_sets(LOSS_ARRAYS[0]) or context.material_sets(LOSS_ARRAYS[1])))
+            host_items += response_items
+            _split_response_items(parts, response_items)
     elif study in MODAL_STUDIES:
         # K and M are host float64 stencils (_build_harmonic_operators, xp=np): on the device only the density
         # temporaries and the (plane-stress condensed) coefficients before their host copies
-        transient_items.append(('eigen assembly', 'eigen density / coefficient temporaries of the host copies',
-                                8 * value_bytes * elements))
+        mass = ('eigen assembly', 'eigen density / coefficient temporaries of the host copies',
+                8 * value_bytes * elements)
+        transient_items.append(mass)
+        parts['assembled'].append(mass)
         eigen_transient, eigen_host_items, factors, factor_phases, _ = eigen_device_items(
             context, dofs, entries, FLOAT64_BYTES, mass_entries=entries // 2)   # Q1 mass: one component per row
         transient_items += eigen_transient
+        parts['device'] = (eigen_transient, eigen_host_items, factors)
         host_items = (*_eigen_host_items(context, dofs, entries), *eigen_host_items)
     elif study == FREQUENCY_RESPONSE_STUDY:   # host stencils of K, loss, M and the complex factor per frequency
-        host_items = (('frequency response host stencils', 3 * _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * entries),
-                      *frequency_response_host_items(dofs, complex_factor=bool(context.material_sets(LOSS_ARRAYS[0]))))
+        stencils = ('frequency response host stencils', 3 * _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * entries)
+        response_items = frequency_response_host_items(dofs, complex_factor=bool(context.material_sets(LOSS_ARRAYS[0])))
+        host_items = (stencils, *response_items)
+        parts['assembled'].append(stencils)
+        _split_response_items(parts, response_items)
         # brillouin_scattering drives (definition_brillouin): columns, bind / reference temporaries. The items above
         # are the peak of one factorisation of the kept HarmonicSystem (solver._kept_harmonic, with or without
         # drives: its pencil arrays live between frequencies, the factor, real without a loss factor, is dropped after
@@ -1475,16 +1637,20 @@ def _memory_estimate(settings_values, mesh, context):
         drive_host, _, _ = brillouin_memory_items(context, settings_values, mesh, unknowns=dofs, vector_dofs=dofs,
                                                   local=4, components=2, device=False, moduli_kept=False)
         host_items += tuple(drive_host)
+        parts['drives'] = list(drive_host)
     elif host_back_end:   # the static solid's host factor of A_solve (gpu backend: of a downloaded copy)
         host_items = (('A_solve CSR copy for the host factor (float64)', (FLOAT64_BYTES + INT32_BYTES) * entries),
                       *host_factor_items(host_back_end, 'SuperLU L + U factors of A_solve (float64, heuristic)',
                                          _Q1_FILL_SCALE * host_real_lu_bytes(dofs), dofs, entries))
+        parts['factor'] += list(host_items)
     if study in MODAL_STUDIES and complex_bloch_pencil_2d(settings_values):   # complex P^H K P: factor, vectors
         host_items = tuple((name, 2 * value) for name, value in host_items)
     if study == FREQUENCY_RESPONSE_STUDY:   # density, loss and amplitude window temporaries on the device
-        transient_items.append(('frequency response', 'frequency response device temporaries',
-                                6 * value_bytes * elements))
-        host_items = (*host_items, *reduced_sweep_memory_items(context, dofs, entries))
+        temporaries = ('frequency response', 'frequency response device temporaries', 6 * value_bytes * elements)
+        transient_items.append(temporaries)
+        parts['outputs'].append(temporaries)
+        parts['reduced'] = reduced_sweep_memory_items(context, dofs, entries)
+        host_items = (*host_items, *parts['reduced'])
     system_items = [('node vectors', vectors), ('sparse pattern', pattern), ('assembled operators', operators),
                     ('assembly arrays', assembly)]
     if settings_values.get('piezoelectric'):
@@ -1497,36 +1663,137 @@ def _memory_estimate(settings_values, mesh, context):
     system = MemoryEstimate.from_items(system_items, build_extra=build_extra, host_items=host_items,
                                        run_items=run_items, transient_items=transient_items,
                                        **cudss_external(factors, phases=factor_phases))
-    parts = [fields, system]
+    estimate_parts = [fields, system]
+    cudss_part = None
     if (cudss and study not in MODAL_STUDIES and study != FREQUENCY_RESPONSE_STUDY
             and not settings_values.get('piezoelectric')):   # piezoelectric solves are host SuperLU (piezo.py)
         # ElasticSystem's DiffusionDirectSolver: A_solve (kept) factorised from the device CSR, refreshed on its plan,
         # vouched symmetric (ElasticSystem._bind_if_stale: no transpose map, no int64 key peak)
-        parts.append(cudss_diffusion_estimate(dofs, entries, 2, cudss, input_copy=False,
-                                              refactorizes=stiffness_follows_state(context), symmetric_known=True))
-    return combine(parts)
+        cudss_part = cudss_diffusion_estimate(dofs, entries, 2, cudss, input_copy=False,
+                                              refactorizes=stiffness_follows_state(context), symmetric_known=True)
+        estimate_parts.append(cudss_part)
+    method = _tensor_method(settings_values, context, parts, dofs=dofs, pencil_dofs=pencil_dofs,
+                            pencil_entries=pencil_entries, guided=guided, cudss_part=cudss_part,
+                            host_back_end=host_back_end)
+    return with_method(combine(estimate_parts), method,
+                       given=(*host_items, *run_items, *transient_items, *(factor[:1] for factor in factors)))
 
 
-def _piezo_host_items(context, nodes, modal):
-    """Host items of the piezoelectric coupled solves (3 dofs per node): the assembly (pattern, stencil, A), G and G^T A
-    G with the free restriction, then the static SuperLU factor or, modal, the coupled mass and the eigen items."""
+def _split_response_items(parts, response_items):
+    """Steps of definition_frequency_response.frequency_response_host_items' four items, in its order: the K / loss / M
+    copies (assemble), the complex operator copies and the SuperLU factor (factorise), the solution vectors (solve)."""
+    copies, operators, factor, vectors = response_items
+    parts['assembled'].append(copies)
+    parts['factor'] += [operators, factor]
+    parts['solve'].append(vectors)
+
+
+def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil_entries, guided, cudss_part,
+                   host_back_end):
+    """SolveMethod of the tensor solid's study (definition_methods) over the item tuples of its steps (`parts` of
+    _memory_estimate): the static solve of its 'linear' job (pcg, sparse_direct, the private piezoelectric SuperLU),
+    the modal pencil of the 'eigen' job (plane, guided or piezoelectric) or the private harmonic SuperLU of a frequency
+    response; piezoelectric solves are not priced by the run-time estimate."""
+    study = context.spec.study.type
+    piezoelectric = bool(settings_values.get('piezoelectric'))
+    nodes = dofs // 2
+    where = (f'The displacements sit on the {nodes:,} nodes of the rectangular cells: {dofs:,} unknowns, two per node'
+             + (', plus the electric potential of every node' if piezoelectric else '') + '.')
+    if study in MODAL_STUDIES:
+        device_transient, device_host, device_factors = parts['device'] or ((), (), ())
+        device_factor, device_applied = split_eigen_items(device_transient)
+        host = eigen_host_parts(context, pencil_dofs, pencil_entries)
+        text, terms = '', ()
+        if guided:
+            text = (' Guided modes: the displacement along the waveguide joins as a third unknown of every node, at '
+                    'the axial wavenumber.')
+        elif piezoelectric:
+            text = (' Piezoelectric: the electric potential of every node joins the unknowns; voltage electrodes are '
+                    'short-circuited.')
+        if periodic_axes_2d(settings_values):
+            text += ' The periodic sides are tied with the Bloch phase.'
+            terms = ('bloch',)
+        method = modal_method(
+            context, unknowns=pencil_dofs, row_entries=pencil_entries // max(pencil_dofs, 1),
+            target_frequency=settings_values.get('target_frequency', 0.0), n_resonances=modal_resonance_count(context),
+            factorization=eigen_factorization(context.solvers), symmetric=True, lanczos=True,
+            n_wanted=host['n_wanted'], n_basis=host['n_basis'], matrices_text=text, matrix_terms=terms,
+            assembled=item_labels(parts['assembled'], host['copies']),
+            assembly_work=(GUIDED_ASSEMBLY_ITEM,) if guided else (STIFFNESS_ASSEMBLY_ITEM, MASS_COPIES_ITEM),
+            factor=item_labels(host['factor'], device_host, device_factors) + device_factor,
+            applied=device_applied, basis=item_labels(host['basis']), eigenvectors=item_labels(host['eigenvectors']),
+            mode_shapes=item_labels(host['modes'], parts['outputs']),
+            set_up=where + ' The build assembles the stiffness for a static solve; this study builds its own '
+                           'double-precision stiffness and mass on the processor.')
+        return unpriced(method) if piezoelectric else method
+    if study == FREQUENCY_RESPONSE_STUDY:
+        method = response_method(
+            context, unknowns=PIEZO_COMPONENTS * nodes if piezoelectric else dofs, role='', back_end='superlu',
+            matrices_text=(' Piezoelectric: the electric potential of every node joins the unknowns, the electrodes '
+                           'give the admittance.' if piezoelectric else ''),
+            assembled=item_labels(parts['assembled']),
+            assembly_work=(STIFFNESS_ASSEMBLY_ITEM, HARMONIC_STENCILS_ITEM, KEPT_HARMONIC_ITEM),
+            drives=(drive_step(context.physics_spec, created=item_labels(parts['drives'])) if parts['drives']
+                    else None),
+            factor=item_labels(parts['factor']), solve=item_labels(parts['solve']),
+            factor_work=(HARMONIC_FACTORS_ITEM,), solve_work=(HARMONIC_SOLVE_ITEM,),
+            solve_also=(REDUCED_SOLVES_ITEM, DRIVE_COLUMNS_ITEM), reduced=item_labels(parts['reduced'][:3]),
+            modes=item_labels(parts['reduced'][3:]), outputs=item_labels(parts['outputs']),
+            outputs_work=(OUTPUTS_ITEM,), symmetric=False,
+            what='the displacement and the potential' if piezoelectric else 'the displacement',
+            set_up=where + ' The build assembles the stiffness for a static solve; this study builds its own '
+                           'double-precision matrices on the processor, kept for the whole sweep.')
+        return unpriced(method) if piezoelectric else method
+    follows = stiffness_follows_state(context)
+    if piezoelectric:
+        solve_steps = private_static_steps('the coupled system', factor=item_labels(parts['factor']))
+    elif cudss_part is not None:   # the cuDSS DiffusionDirectSolver part (solver_item labels of the 'linear' job)
+        solve_steps = direct_static_steps(
+            cudss_back_end(context.solvers), refactorised=follows,
+            factor=item_labels([item for item in cudss_part.transient_items if item[0] == CUDSS_REFACTOR_PHASE],
+                               cudss_part.external_items),
+            solve=item_labels([item for item in cudss_part.transient_items if item[0] == CUDSS_SOLVE_PHASE]))
+    elif host_back_end:
+        solve_steps = direct_static_steps(linear_back_end(context, dofs), factor=item_labels(parts['factor']),
+                                          refactorised=follows)
+    else:
+        resolved = (context.solvers or {}).get('linear')
+        solve_steps = cg_steps({} if resolved is None else resolved.values, unknowns=dofs)
+    unit_terms = (len(BENDING_TERMS[settings_values.get('bending', 'xy')])
+                  if settings_values.get('out_of_plane') == GENERALIZED_PLANE_STRAIN
+                  and not is_axisymmetric(settings_values) else 0)
+    method = static_method(
+        unknowns=dofs, row_entries=_STENCIL_ENTRIES_PER_DOF, solve_steps=solve_steps,
+        assembled=item_labels(parts['assembled']), assembly_work=() if piezoelectric else (STIFFNESS_ASSEMBLY_ITEM,),
+        coupled=coupled_solid(context), unit_solves=item_labels(parts['unit_solves']),
+        unit_terms=unit_terms, outputs=item_labels(parts['outputs']),
+        outputs_work=() if piezoelectric else (LOAD_OUTPUTS_ITEM,),
+        set_up=where + ' The build assembles the stiffness matrix'
+               + (' and the coupled piezoelectric operator.' if piezoelectric else '.'))
+    return unpriced(method) if piezoelectric else method
+
+
+def _piezo_host_items(context, nodes, modal) -> tuple:
+    """(assembly items, the rest) of the piezoelectric coupled solves (3 dofs per node): the assembly (pattern, stencil,
+    A), G and G^T A G with the free restriction; then the static SuperLU factor or, modal, the eigen items of the
+    coupled (A, M) pencil."""
     coupled_dofs = PIEZO_COMPONENTS * nodes
     coupled_entries = _GUIDED_ENTRIES_PER_DOF * coupled_dofs
     csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
-    items = [('piezoelectric host assembly (pattern, stencil, coupled operator)',
-              _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * coupled_entries),
-             ('piezoelectric reduced operator copies (float64 CSR)', 3 * csr_entry_bytes * coupled_entries)]
+    assembly = (('piezoelectric host assembly (pattern, stencil, coupled operator)',
+                 _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * coupled_entries),
+                ('piezoelectric reduced operator copies (float64 CSR)', 3 * csr_entry_bytes * coupled_entries))
     if modal:
-        items.extend(_eigen_host_items(context, coupled_dofs, coupled_entries))
-    else:
-        items.append(('piezoelectric SuperLU L + U factors (float64, heuristic)', host_real_lu_bytes(coupled_dofs)))
-    return tuple(items)
+        return assembly, tuple(_eigen_host_items(context, coupled_dofs, coupled_entries))
+    return assembly, (('piezoelectric SuperLU L + U factors (float64, heuristic)', host_real_lu_bytes(coupled_dofs)),)
 
 
-def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False):
-    """Host items of modal.solve_modes: K, M, K - sigma M copies, the SuperLU factor (cuDSS: eigen_device_items), the
-    Arnoldi / Lanczos basis (the 'eigen' solver's ncv; basis_on_device: the device Krylov-Schur holds it, booked by
-    eigen_device_items), the eigenvectors and the kept modes; rigid_motions asked on top."""
+def eigen_host_parts(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False) -> dict:
+    """Host items of modal.solve_modes by what they are (_eigen_host_items lists them; the solve method names them):
+    'copies' (K, M, K - sigma M), 'factor' (SuperLU / MUMPS / PARDISO; cuDSS: eigen_device_items), 'basis' (the
+    Arnoldi / Lanczos basis with the eigenvectors; () when basis_on_device: the device Krylov-Schur holds it, booked by
+    eigen_device_items), 'eigenvectors' (alone, on the host, beside a device basis) and 'modes' (the kept mode
+    shapes), each a tuple of items; 'n_wanted' / 'n_basis' (rigid_motions asked on top)."""
     n_wanted, n_basis = eigen_basis_counts(context, dofs, rigid_motions, pml)
     n_resonances = modal_kept_count(context)   # several targets / a band keep more mode shapes
     csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
@@ -1534,12 +1801,21 @@ def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_
               else host_factor_items(eigen_host_direct(context.solvers, dofs),
                                      'eigen SuperLU L + U factors (float64, heuristic)', host_real_lu_bytes(dofs), dofs,
                                      entries))
-    basis = (((f'eigenvectors ({n_wanted} vectors; the basis is on the device)', n_wanted * FLOAT64_BYTES * dofs),)
-             if basis_on_device else
-             ((f'Lanczos basis + eigenvectors ({n_basis} + {n_wanted} vectors)',
-               (n_basis + n_wanted) * FLOAT64_BYTES * dofs),))
-    return (('eigen host K, M and shifted copies (float64 CSR)', 5 * csr_entry_bytes * entries), *factor, *basis,
-            (f'mode shapes ({n_resonances} x float64)', n_resonances * FLOAT64_BYTES * dofs))
+    vectors = ((f'eigenvectors ({n_wanted} vectors; the basis is on the device)', n_wanted * FLOAT64_BYTES * dofs),)
+    basis = ((f'Lanczos basis + eigenvectors ({n_basis} + {n_wanted} vectors)',
+              (n_basis + n_wanted) * FLOAT64_BYTES * dofs),)
+    return {'copies': (('eigen host K, M and shifted copies (float64 CSR)', 5 * csr_entry_bytes * entries),),
+            'factor': tuple(factor), 'basis': () if basis_on_device else basis,
+            'eigenvectors': vectors if basis_on_device else (),
+            'modes': ((f'mode shapes ({n_resonances} x float64)', n_resonances * FLOAT64_BYTES * dofs),),
+            'n_wanted': n_wanted, 'n_basis': n_basis}
+
+
+def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False):
+    """Host items of modal.solve_modes (eigen_host_parts, in this order): K, M, K - sigma M copies, the factor, the
+    basis or the eigenvectors alone, the kept modes."""
+    parts = eigen_host_parts(context, dofs, entries, rigid_motions, pml, basis_on_device)
+    return (*parts['copies'], *parts['factor'], *parts['basis'], *parts['eigenvectors'], *parts['modes'])
 
 
 def _harmonic_complexity(settings_values, context, viscoelastic) -> tuple:
@@ -1597,7 +1873,7 @@ def _modal_time_estimate(settings_values, context, nodes, dofs, entries, assembl
     if guided:
         unknowns = 3 * nodes
         nnz = _GUIDED_ENTRIES_PER_DOF * unknowns
-        items = (te.TimeItem('guided pencil assembly (host)', 'assembly', 1.0, 'exact',
+        items = (te.TimeItem(GUIDED_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                              (te.HostStream(_GUIDED_ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(100))),)
     else:
         unknowns, nnz = dofs, entries
@@ -1606,8 +1882,8 @@ def _modal_time_estimate(settings_values, context, nodes, dofs, entries, assembl
         copies = (te.Elementwise(3 * value_bytes * entries, 2 * value_bytes * entries, launches=10),
                   te.Transfer(2 * (value_bytes + INT32_BYTES) * entries),
                   te.HostStream(2 * 5 * csr_entry_bytes * entries), te.PythonCalls(60))
-        items = (te.TimeItem('stiffness assembly', 'assembly', 1.0, 'exact', assembly_ops),
-                 te.TimeItem('mass and host copies', 'assembly', 1.0, 'exact', copies))
+        items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
+                 te.TimeItem(MASS_COPIES_ITEM, 'assembly', 1.0, 'exact', copies))
     # real SuperLU priced on the scalar 5-point curve: the 2 x 2 (guided 3 x 3) node blocks fill b^1.5 more; one
     # shift-invert per shift of the eigenfrequency search (eigen_search_counts)
     shift_work, _ = eigen_search_counts(context)
@@ -1640,15 +1916,15 @@ def _frequency_response_time_estimate(context, dofs, entries, assembly_ops, io_o
               te.PythonCalls(_HARMONIC_SETUP_CALLS_GUESS))
     counter = ('solvers', context.name, 'counters', 'harmonic_factorizations')
     estimate = te.TimeEstimate((
-        te.TimeItem('stiffness assembly', 'assembly', 1.0, 'exact', assembly_ops),
-        te.TimeItem('harmonic host stencils', 'assembly', 1.0, 'exact',
+        te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
+        te.TimeItem(HARMONIC_STENCILS_ITEM, 'assembly', 1.0, 'exact',
                     (te.HostStream(3 * _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * entries), te.PythonCalls(60))),
-        te.TimeItem('kept harmonic system: free-dof pencil on one pattern (once)', 'assembly', 1.0, 'exact', pencil),
-        te.TimeItem(f"{'complex' if lossy else 'real'} SuperLU factorisations", 'factorisation', factorizations, kind,
+        te.TimeItem(KEPT_HARMONIC_ITEM, 'assembly', 1.0, 'exact', pencil),
+        te.TimeItem(HARMONIC_FACTORS_ITEM, 'factorisation', factorizations, kind,
                     (te.HostLU(dofs, 2, lossy),), counter=counter),
-        te.TimeItem('harmonic operator, solve and load', 'factorisation', factorizations, kind, per_factor,
+        te.TimeItem(HARMONIC_SOLVE_ITEM, 'factorisation', factorizations, kind, per_factor,
                     counter=counter),
-        te.TimeItem('outputs', 'frequency', sweep['field_points'], 'exact', io_ops),
+        te.TimeItem(OUTPUTS_ITEM, 'frequency', sweep['field_points'], 'exact', io_ops),
         *reduced_sweep_time_items(sweep, dofs)))
     return te.combine((estimate, *_reduced_sweep_extra_time(sweep, (solve,))))
 
@@ -1667,7 +1943,7 @@ def _reduced_sweep_extra_time(sweep, host_solve_ops) -> tuple:
     if sweep['method'] == 'direct':
         return ()
     extra = max(sweep['solves'] - sweep['factorizations'], 0.0)
-    items = ((te.TimeItem('reduced model back substitutions', 'solve', extra, 'bounded', host_solve_ops),)
+    items = ((te.TimeItem(REDUCED_SOLVES_ITEM, 'solve', extra, 'bounded', host_solve_ops),)
              if extra else ())
     missing = ('modal basis shift-invert (private eigen solver)',) if sweep['eigenpairs'] else ()
     return (te.TimeEstimate(items, not_estimated=missing),)
@@ -1767,10 +2043,10 @@ def _fem_time_estimate(settings_values, mesh, context):
         if not complex_pencil:
             scales = dict(scales, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, resonances = eigen_search_counts(context)   # one shift-invert per shift of the search
-        items = (te.TimeItem('stiffness assembly', 'assembly', 2.0 if pml else 1.0, 'exact', assembly_ops),
-                 te.TimeItem('consistent mass assembly', 'assembly', 1.0, 'exact', assembly_ops),
+        items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', 2.0 if pml else 1.0, 'exact', assembly_ops),
+                 te.TimeItem(CONSISTENT_MASS_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                  *_fem_pencil_items(entries, assembly_ops, loss, complex_pencil),
-                 te.TimeItem('mode outputs', 'resonance', resonances, 'bounded', io_ops))
+                 te.TimeItem(MODE_OUTPUTS_ITEM, 'resonance', resonances, 'bounded', io_ops))
         overlaps = ('optomechanical overlap tables',) if study == OPTOMECHANICS_STUDY else ()
         # ModalPencil._n_wanted: a PML shell asks n_resonances more (its PML modes are filtered out)
         eigenpairs = (n_resonances * (2 if pml else 1) + EXTRA_EIGENVALUES
@@ -1803,14 +2079,14 @@ def _fem_time_estimate(settings_values, mesh, context):
         linear = (context.solvers or {}).get('linear')
         # an elastic PML (displacement formulation): the stretched K of the pencil beside the static K (_pml_stiffness)
         stretched_stiffness = bool(_pml_faces(settings_values)) and not viscoelastic.mixed
-        items = (te.TimeItem('stiffness assembly', 'assembly', 2.0 if stretched_stiffness else 1.0, 'exact',
+        items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', 2.0 if stretched_stiffness else 1.0, 'exact',
                              assembly_ops),
-                 te.TimeItem('mass and loss assembly', 'assembly', extra_operators, 'exact', assembly_ops),
-                 te.TimeItem('harmonic pencil terms on one pattern (once)', 'assembly', 1.0, 'exact',
+                 te.TimeItem(MASS_LOSS_ASSEMBLY_ITEM, 'assembly', extra_operators, 'exact', assembly_ops),
+                 te.TimeItem(HARMONIC_TERMS_ITEM, 'assembly', 1.0, 'exact',
                              (pattern_sum_stream(int(extra_operators) + 1, 2 * FLOAT64_BYTES, pencil_entries),)),
-                 te.TimeItem('harmonic rhs of the held values', 'factorisation', sweep['factorizations'],
+                 te.TimeItem(HARMONIC_RHS_ITEM, 'factorisation', sweep['factorizations'],
                              sweep['factorizations_kind'], host_rhs),
-                 te.TimeItem('outputs (full solution products)', 'frequency', sweep['field_points'], 'exact',
+                 te.TimeItem(FULL_OUTPUTS_ITEM, 'frequency', sweep['field_points'], 'exact',
                              io_ops + host_rhs),
                  *viscoelastic_time_items(
                      viscoelastic, local=local, factorizations=sweep['factorizations'],
@@ -1842,9 +2118,9 @@ def _fem_time_estimate(settings_values, mesh, context):
                            *_reduced_sweep_extra_time(sweep, (_harmonic_host_solve(unknowns, complex_factor,
                                                                                    scale=_FEM_FILL_FACTOR),))))
     per_step, follows, outer_solves, kind, assemblies, assemblies_kind, solves = _static_counts(settings_values, context)
-    items = (te.TimeItem('stiffness assembly', 'assembly', assemblies, assemblies_kind, assembly_ops,
+    items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', assemblies, assemblies_kind, assembly_ops,
                          per_step=per_step and follows),
-             te.TimeItem('load and outputs', 'solve', outer_solves, kind, io_ops, per_step=per_step))
+             te.TimeItem(LOAD_OUTPUTS_ITEM, 'solve', outer_solves, kind, io_ops, per_step=per_step))
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
         return te.combine((te.TimeEstimate(items), newton(outer_solves, kind, per_step)))
     return te.combine((te.TimeEstimate(items), context.solver_work(
@@ -1861,12 +2137,12 @@ def _fem_pencil_items(entries, assembly_ops, loss, complex_pencil) -> tuple:
     value_bytes = 2 * FLOAT64_BYTES if complex_pencil else FLOAT64_BYTES
     items = []
     if loss:   # complex cast of K and 1j eta K (read float64, write complex128 each), then their pattern_sum
-        items += [te.TimeItem('loss stiffness assembly', 'assembly', 1.0, 'exact', assembly_ops),
-                  te.TimeItem('complex K (1 + j eta) pattern sum', 'assembly', 1.0, 'exact',
+        items += [te.TimeItem(LOSS_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
+                  te.TimeItem(LOSS_SUM_ITEM, 'assembly', 1.0, 'exact',
                               (te.HostStream(2 * 3 * FLOAT64_BYTES * entries),
                                pattern_sum_stream(2, value_bytes, entries)))]
     passes = _RESTRICT_PASSES + (0 if complex_pencil else 1)
-    items.append(te.TimeItem('pencil free-dof restriction (K, M)', 'matrix', 2.0, 'exact',
+    items.append(te.TimeItem(PENCIL_RESTRICTION_ITEM, 'matrix', 2.0, 'exact',
                              (te.HostStream(2 * passes * (value_bytes + INT32_BYTES) * entries), te.PythonCalls(20))))
     return tuple(items)
 
@@ -1898,16 +2174,16 @@ def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_op
         return ()
     value_bytes = 2 * FLOAT64_BYTES if pml else FLOAT64_BYTES   # an elastic PML stretches K and K_sigma (complex)
     estimates = [te.TimeEstimate((
-        te.TimeItem('geometric stiffness K_sigma assembly', 'assembly', 1.0, 'exact', assembly_ops + io_ops),
-        te.TimeItem('K + K_sigma pattern sum', 'assembly', 1.0, 'exact',
+        te.TimeItem(K_SIGMA_ITEM, 'assembly', 1.0, 'exact', assembly_ops + io_ops),
+        te.TimeItem(K_SIGMA_SUM_ITEM, 'assembly', 1.0, 'exact',
                     (pattern_sum_stream(2, value_bytes, entries),))))]
     if solved:   # the unstretched real K: scipy K[free][:, free], then its CSR to the run backend (system_fem._solve_free)
         csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
-        static_items = [te.TimeItem('static state: free-dof restriction and upload', 'solve', 1.0, 'exact',
+        static_items = [te.TimeItem(STATIC_UPLOAD_ITEM, 'solve', 1.0, 'exact',
                                     (te.HostStream(2 * _RESTRICT_PASSES * csr_entry_bytes * entries),
                                      te.Transfer(csr_entry_bytes * entries)))]
         if with_loads:
-            static_items.append(te.TimeItem('static state: loads and outputs', 'solve', 1.0, 'exact', io_ops))
+            static_items.append(te.TimeItem(STATIC_OUTPUTS_ITEM, 'solve', 1.0, 'exact', io_ops))
         terms = (len(BENDING_TERMS[settings_values.get('bending', 'xy')])
                  if with_loads and settings_values.get('out_of_plane') == GENERALIZED_PLANE_STRAIN
                  and not is_axisymmetric(settings_values) else 0)
@@ -1925,7 +2201,7 @@ def _fem_newton_time(settings_values, context, unknowns, entries, coo_entries, s
     discretization = settings_values.get('discretization', 'quadratic')
     iterations = float(solves) * int(settings_values.get('load_steps') or 1) * _NEWTON_ITERATIONS_PER_STEP
     count_kind = 'guess' if kind == 'exact' else kind
-    assembly = te.TimeItem('tangent and internal force assembly', 'iteration', iterations, count_kind,
+    assembly = te.TimeItem(TANGENT_ITEM, 'iteration', iterations, count_kind,
                            (te.HostStream(_FEM_TANGENT_BYTES_PER_COO[discretization] * coo_entries),
                             te.PythonCalls(FEM_ASSEMBLY_CALLS)), per_step=per_step)
     return te.combine((te.TimeEstimate((assembly,)), context.solver_work(
@@ -1962,14 +2238,14 @@ def _time_estimate(settings_values, mesh, context):
                                                      local=4, components=2, device=False)
         # on the kept system's factor: complex with a loss factor, else real (each complex column as two real ones)
         column_solve = _harmonic_host_solve(dofs, bool(context.material_sets(LOSS_ARRAYS[0])))
-        columns = (te.TimeEstimate((te.TimeItem('Brillouin drive column back substitutions', 'solve', column_solves,
+        columns = (te.TimeEstimate((te.TimeItem(DRIVE_COLUMNS_ITEM, 'solve', column_solves,
                                                 'exact', (column_solve,)),)) if column_solves else None)
         return te.combine((_frequency_response_time_estimate(context, dofs, entries, assembly_ops, io_ops), drives,
                            *(() if columns is None else (columns,))))
     per_step, follows, outer_solves, kind, assemblies, assemblies_kind, solves = _static_counts(settings_values, context)
-    items = (te.TimeItem('stiffness assembly', 'assembly', assemblies, assemblies_kind, assembly_ops,
+    items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', assemblies, assemblies_kind, assembly_ops,
                          per_step=per_step and follows),
-             te.TimeItem('load and outputs', 'solve', outer_solves, kind, io_ops, per_step=per_step))
+             te.TimeItem(LOAD_OUTPUTS_ITEM, 'solve', outer_solves, kind, io_ops, per_step=per_step))
     # 2 x 2 node-block Jacobi: 2 residual + 3 inverse entries read, 2 written per node (mixed: in the float32 inner CG)
     precondition = (te.elementwise(nodes, 5, 2, FLOAT32_BYTES if linear_solver_mixed(context) else value_bytes),)
     # sparse_direct: one factor per assembly (cuDSS: of the device CSR A_solve, factorize_device_csr), exact solves

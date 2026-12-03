@@ -148,6 +148,8 @@ FILTER_DEVICE_BLOCK_COLUMNS = 4
 # eigs); real values stay float64 (12 of 20 B per stored entry: a lossless, PML-free B or A, and W unless Bloch phases
 # make it complex Hermitian: P^H W P, full complex CSR, never lower-triangle storage), applied to complex operands
 # through their float64 view, never as a complex128 copy (cuSPARSE casts a real CSR per product)
+# label of the filter's run-time item (resonance_filter_time_item), named by the solve method's filter step
+FILTER_ITEM = 'resonance filter (Rayleigh quotients, PML shares)'
 # host B v of a sparse B (_PencilMass.times: two per squared-Cayley application) cut into row blocks on this many threads
 # from this many stored entries: scipy's CSR kernel is serial but releases the GIL (tetrahedral Mie PARDISO profile,
 # 44k Nedelec unknowns: 609 serial products took 2.3 s, ~10 % of the run)
@@ -817,7 +819,7 @@ def resonance_filter_time_item(backend, unknowns, filter_entries, eigenpairs, sy
         ops = (te.HostStream(COMPLEX128_CSR_ENTRY_BYTES * float(filter_entries) / FILTER_BLOCK_COLUMNS
                              + COMPLEX128_BYTES * float(filter_entries) + 14.0 * vector_bytes), te.PythonCalls(2))
     passes = 2 ** (MAX_WIDENINGS + 1) - 1   # eigenpairs doubled per widening
-    return te.TimeItem('resonance filter (Rayleigh quotients, PML shares)', 'eigenpair', float(eigenpairs), 'guess',
+    return te.TimeItem(FILTER_ITEM, 'eigenpair', float(eigenpairs), 'guess',
                        ops, limit=float(eigenpairs) * passes)
 
 

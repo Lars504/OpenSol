@@ -15,7 +15,7 @@ from .selftests import (_FILM, _FREQUENCY_COLUMN, _MEMBRANE_TYPE, _MIRROR_MODES,
 # three frequencies between its resonances; full model on a mirror_x mesh vs the half x <= a / 2 (symmetry on x_hi)
 # with parity_sectors on the same half mesh: the drive-point probe (combined sector result), the probe at a point of
 # the other half (mean of the signed sector probes at its image), the |w|^2 integral (quadratic total) and the
-# combined snapshot. Same mesh halves, so only the solver round-off differs (first-estimate tolerances). The two display
+# combined snapshot. Same mesh halves, so only the solver round-off differs. The two display
 # rasters have different pixel grids (pixel = sqrt(area / max_pixels)); the point force's log spike at the drive node
 # makes a raw raster peak depend on how near a pixel centre lands, so the snapshot is compared pixel-wise (full raster
 # bilinear at the half's centres) outside _DRIVEN_SPIKE_RADIUS of the drive point and its image.
@@ -133,7 +133,7 @@ def _check_driven(results_by_name):
 # (even about the centre line) and 2 (odd, phase 90 deg) entering together: the full model (10 port modes, mirror_x
 # mesh) vs the half x <= W1 / 2 (symmetry on x_hi, 5 port modes = the unfolded modes 1..10) with parity_sectors: the
 # combined outgoing amplitudes of both ports (unfolded numbering) to 1e-3 of A, the power fractions to 1e-3 and the
-# combined power balance T + R = 1 to 1e-6 (first estimates).
+# combined power balance T + R = 1 to 1e-6.
 _PORT_TOLERANCE = 1e-3
 _PORT_BALANCE_TOLERANCE = 1e-6
 _PORT_MODES = 10
@@ -221,7 +221,7 @@ MEMBRANE_PARITY_SECTOR_CASES = (
         'probe, the probe at (0.8 a, 0.6 b) from the signed sector probes at its image, the |w|^2 integral (quadratic '
         f'total) to {_DRIVEN_TOLERANCE:g}, the combined snapshot\'s unfolded extent and its raster against the full one '
         '(full raster bilinear at the half\'s pixel centres, pixels within 4 h of the drive point or its image left '
-        f'out: the point-force log spike) to {_DRIVEN_SNAPSHOT_TOLERANCE:g} of the compared peak. First estimates.',
+        f'out: the point-force log spike) to {_DRIVEN_SNAPSHOT_TOLERANCE:g} of the compared peak.',
         _driven_specs, _check_driven),
     SelfTestCase(
         'membrane_parity_sectors_port', 'Membrane: parity sectors of the tunnelling guide with two incident modes',
@@ -229,8 +229,8 @@ MEMBRANE_PARITY_SECTOR_CASES = (
         'input port: the full model (10 port modes, mirror_x mesh) against the half guide (symmetry on x_hi, 5 modes '
         'per port = the unfolded modes 1..10) with parity_sectors (mode 1 driven at 2 A in the even sector, mode 2 in '
         f'the odd one): combined outgoing amplitudes of both ports ({_PORT_TOLERANCE:g} of A), power fractions '
-        f'({_PORT_TOLERANCE:g}), the combined T + R = 1 ({_PORT_BALANCE_TOLERANCE:g}) and the unfolded numbering 1..10. '
-        'First estimates.',
+        f'({_PORT_TOLERANCE:g}), the combined T + R = 1 ({_PORT_BALANCE_TOLERANCE:g}) and the unfolded numbering '
+        '1..10.',
         _port_specs, _check_port),
     SelfTestCase(
         'membrane_parity_sectors_eigen', 'Membrane: eigen parity sectors of the half plate rectangle',

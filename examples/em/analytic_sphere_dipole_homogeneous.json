@@ -1,6 +1,6 @@
 {
   "title": "Radial and tangential dipole emission in a homogeneous medium (spherical multipoles, analytic)",
-  "description": "Two current elements (moment 1e-12 A m) at r = 0.3 um in a homogeneous dielectric of n = 1.5, one radial, one tangential (em_fdfd_sphere dipole_source; each is the sum of its multipole terms: the radial one excites only the electric family with m = 0, the tangential one both families with m = +-1, and the two are solved apart since their m sets are orthogonal). Half disc to 0.6 um, 1 nm radial cells, 90 theta cells, the medium continued to infinity by the exact outgoing condition, multipole orders 1..16 (n k r ~ 2.8: the terms fall off fast beyond l ~ 6), frequency_domain study at 0.8, 1.0 and 1.2 um.\nAnalytic: an element in an unbounded medium emits P = eta k^2 (I d)^2 / (12 pi), eta = eta0 / n, k = n k0, i.e. n times its vacuum power, wherever it sits and whatever its orientation; the Purcell factor (power over that of the same medium) is 1.\nDerived values tab: P_radial / P_tangential at 1 um vs n eta0 k0^2 (I d)^2 / (12 pi) and their purcell series vs 1 (pins the angular couplings and the source normalisation; ~1e-4). Put a sphere of another index around the origin (a circle material) to see the Purcell factor change with the distance to its surface.",
+  "description": "Power of a radial and a tangential current element in an unbounded dielectric by spherical multipoles: n times the vacuum power, Purcell factor 1.\n\n### Model\n- Physics `em_fdfd_sphere` on a half disc to 0.6 um (coordinates `spherical`), 1 nm radial cells, 90 theta cells, in a homogeneous dielectric of n = 1.5 continued to infinity by the exact outgoing condition.\n- Two current elements (`dipole_source`, moment 1e-12 A m) at r = 0.3 um, one radial, one tangential. Each is the sum of its multipole terms: the radial one excites only the electric family with m = 0, the tangential one both families with m = +-1; the two are solved apart since their m sets are orthogonal.\n- Multipole orders 1..16 (n k r ~ 2.8: the terms fall off fast beyond l ~ 6).\n- `frequency_domain` study at 0.8, 1.0 and 1.2 um.\n\n### Analytic\n- An element in an unbounded medium emits P = eta k^2 (I d)^2 / (12 pi), eta = eta0 / n, k = n k0, i.e. n times its vacuum power, wherever it sits and whatever its orientation.\n- The Purcell factor (power over that of the same element in the same unbounded medium) is 1.\n\n### Derived values tab\nAt 1 um; these pin the angular couplings and the source normalisation.\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `P_radial` | power of the radial element, against n eta0 k0^2 (I d)^2 / (12 pi) | ~1e-4 |\n| `P_tangential` | power of the tangential element, same reference | ~1e-4 |\n| `F_radial` | Purcell factor of the radial element, against 1 | ~1e-4 |\n| `F_tangential` | Purcell factor of the tangential element, against 1 | ~1e-4 |\n\n### Notes\nPut a sphere of another index around the origin (a circle material) to see the Purcell factor change with the distance to its surface.",
   "version": 2,
   "parameters": [
     {
@@ -11,17 +11,17 @@
     {
       "name": "r_d",
       "expression": "0.3*um",
-      "description": "radius of both dipoles"
+      "description": "radius of both dipoles [m]"
     },
     {
       "name": "r_out",
       "expression": "0.6*um",
-      "description": "outer end of the radial line"
+      "description": "outer radius of the computed region [m]; exact outgoing condition beyond"
     },
     {
       "name": "dx_cell",
       "expression": "1*nm",
-      "description": "uniform radial cell size"
+      "description": "uniform radial cell size [m]"
     },
     {
       "name": "Id",
@@ -31,17 +31,17 @@
     {
       "name": "lambda0",
       "expression": "1*um",
-      "description": "reference wavelength of the derived values"
+      "description": "vacuum wavelength of the derived values [m]"
     },
     {
       "name": "k_vac",
       "expression": "2*pi/lambda0",
-      "description": "vacuum wave number at lambda0 (k0 is the Bessel function K_0)"
+      "description": "vacuum wavenumber at lambda0 [1/m]; not k0, which is the Bessel function K_0"
     },
     {
       "name": "P_ref",
       "expression": "n_m*sqrt(mu0_const/eps0_const)*k_vac**2*Id**2/(12*pi)",
-      "description": "power in the unbounded medium at lambda0"
+      "description": "power of either element in the unbounded medium at lambda0 [W]"
     }
   ],
   "domain": {

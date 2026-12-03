@@ -1,14 +1,14 @@
 {
   "title": "Uniformly heated slab: parabolic profile (analytic)",
-  "description": "The heated_slab template with its analytic answer: steady conduction with a uniform heat source and both x faces at T_wall.\nAnalytic: T = T_wall + q x (L - x) / (2 k).\nDerived values tab: rise_max vs q L^2 / (8 k) (~1e-6: with an even cell count the scheme's uniform offset q dx^2 / (8 k) cancels at the two centre cells), rise_mean vs q L^2 / (12 k) (offset not cancelled: 2 (dx/L)^2 = 2e-4) and flux_mean (mean |heat flux|) vs q L / 4 (exact).\nLine profile tab: T_profile.",
+  "description": "The heated_slab template with its analytic answer: steady conduction with a uniform heat source and both end faces held at T_wall.\n\n### Model\n- Slab `L_slab` thick (x) and `H_slab` high, conductivity `k_slab`; top and bottom are insulated, so the solution is 1D.\n- `walls`: both end faces (x = 0 and x = L) held at `T_wall`; `source`: uniform `q_vol` everywhere.\n- Uniform cells of `dx_mesh`, an even number across the slab.\n\n### Analytic\n- T = T_wall + q x (L - x) / (2 k)\n- maximum rise q L^2 / (8 k), mean rise q L^2 / (12 k), mean \\|heat flux\\| q L / 4\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `rise_max` | maximum T - T_wall | ~1e-6: with an even cell count the scheme's uniform offset q dx^2 / (8 k) cancels at the two centre cells |\n| `rise_mean` | mean T - T_wall | 2 (dx/L)^2 = 2e-4 (the offset is not cancelled) |\n| `flux_mean` | mean \\|heat flux\\| | exact |\n\n### Line profile tab\n`T_profile`: T across the slab against the parabola.",
   "version": 1,
   "parameters": [
-    {"name": "q_vol", "expression": 1e9, "description": "uniform volumetric heat source in W/m^3"},
-    {"name": "k_slab", "expression": 2.0, "description": "thermal conductivity in W/(m K)"},
-    {"name": "T_wall", "expression": 300.0, "description": "temperature of both x faces in K"},
-    {"name": "L_slab", "expression": "1*mm", "description": "slab thickness along x"},
-    {"name": "H_slab", "expression": "0.1*mm", "description": "slab height along y (insulated y faces: 1D)"},
-    {"name": "dx_mesh", "expression": "10*um", "description": "uniform cell size (an even number of cells along x)"}
+    {"name": "q_vol", "expression": 1e9, "description": "uniform volumetric heat source [W/m^3]"},
+    {"name": "k_slab", "expression": 2.0, "description": "thermal conductivity of the slab [W/(m K)]"},
+    {"name": "T_wall", "expression": 300.0, "description": "temperature of both end faces [K]"},
+    {"name": "L_slab", "expression": "1*mm", "description": "slab thickness along x [m]"},
+    {"name": "H_slab", "expression": "0.1*mm", "description": "slab height along y [m]; top and bottom insulated, so the solution is 1D"},
+    {"name": "dx_mesh", "expression": "10*um", "description": "cell size [m]; an even number of cells across the slab"}
   ],
   "domain": {"size_x": "L_slab", "size_y": "H_slab"},
   "geometry": [],

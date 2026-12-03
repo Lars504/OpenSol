@@ -1,19 +1,19 @@
 {
   "title": "Insulated pipe: critical insulation radius (axisymmetric, analytic)",
-  "description": "Axisymmetric (r, z) steady conduction through a cylindrical insulation shell a < r < b around a pipe held at T_i (fixed_temperature_domain r < a), cooled by convection h to T_inf on its outer surface (x_hi = r = b); the y (z) faces are insulated, so the problem is radial. The sweep runs the outer radius b (the domain size) over 7.5-60 mm.\nAnalytic: heat loss per m of pipe q'(b) = 2 pi (T_i - T_inf) / (ln(b / a) / k + 1 / (h b)), largest at the critical radius b = k / h = 20 mm (thin insulation on a small pipe increases the loss); T(r) = T_i - q' ln(r / a) / (2 pi k).\nDerived values tab: q_line (ring-weighted integral of the heat_flux_abs magnitude over the window / ((b - a) H) = q', checks the 2 pi r weighting; held cells read 0) and theta_surface (probe in the outermost cell, r = b - dx/2, rise over T_inf). Expect < 1e-3 (trapezoid rule of the cell-face conductances for ln(b / a), cell-centre averaging of the face fluxes).\nSweep tab: q_line vs b with the dashed q'(b), maximum at b = 20 mm.\nLine profile tab (b = 60 mm): T_radial (log profile from r = a to b).",
+  "description": "Steady heat loss through pipe insulation in an (r, z) slice, largest at the critical outer radius b = k / h; checked against the exact q'(b).\n\n### Model\n- Axisymmetric (r, z), x = r: insulation shell a < r < b (`k_ins`) around a pipe held at `T_pipe` (`pipe_wall`: fixed-temperature domain r < a).\n- `outer_air`: convection `h_conv` to `T_inf` on the outer surface r = b (`x_hi`); the z faces are insulated, so the problem is radial.\n- Uniform cells of `dx_mesh`; the pipe radius is 20 cells.\n- Sweep over the outer radius `b_outer` (the domain size), 7.5-60 mm.\n\n### Analytic\n- heat loss per metre of pipe q'(b) = 2 pi (T_pipe - T_inf) / (ln(b / a) / k + 1 / (h b))\n- largest at the critical radius b = k / h = 20 mm: thin insulation on a small pipe increases the loss\n- T(r) = T_pipe - q' ln(r / a) / (2 pi k)\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `q_line` | ring-weighted integral of `heat_flux_abs` over the window / ((b - a) H) = q'; checks the 2 pi r weighting (held cells read 0) | < 1e-3 (trapezoid rule of the cell-face conductances for ln(b / a), cell-centre averaging of the face fluxes) |\n| `theta_surface` | rise over T_inf at the probe in the outermost cell, r = b - dx/2 | < 1e-3 |\n\n### Sweep tab\n`q_line` versus `b_outer` with the dashed `q_vs_b`, maximum at b = 20 mm.\n\n### Line profile tab\n`T_radial` at b = 60 mm (the last sweep value): the log profile from r = a to b.",
   "version": 2,
   "parameters": [
-    {"name": "T_pipe", "expression": 353.15, "description": "pipe (inner) temperature in K"},
-    {"name": "T_inf", "expression": 293.15, "description": "ambient temperature in K"},
-    {"name": "k_ins", "expression": 0.2, "description": "insulation thermal conductivity in W/(m K)"},
-    {"name": "h_conv", "expression": 10.0, "description": "outer heat transfer coefficient in W/(m^2 K) (still air)"},
-    {"name": "a_pipe", "expression": "5*mm", "description": "pipe radius (inner insulation radius), 20 cells"},
-    {"name": "b_outer", "expression": "60*mm", "description": "outer insulation radius = domain size along r (swept)"},
-    {"name": "H_slab", "expression": "1*mm", "description": "axial (z) height of the modelled slice, insulated faces"},
-    {"name": "dx_mesh", "expression": "0.25*mm", "description": "uniform cell size"},
-    {"name": "r_probe", "expression": "b_outer - dx_mesh/2", "description": "probe radius: centre of the outermost cell"},
+    {"name": "T_pipe", "expression": 353.15, "description": "pipe temperature, held inside the inner insulation radius [K]"},
+    {"name": "T_inf", "expression": 293.15, "description": "ambient air temperature [K]"},
+    {"name": "k_ins", "expression": 0.2, "description": "insulation thermal conductivity [W/(m K)]"},
+    {"name": "h_conv", "expression": 10.0, "description": "outer heat transfer coefficient (still air) [W/(m^2 K)]"},
+    {"name": "a_pipe", "expression": "5*mm", "description": "pipe radius = inner insulation radius [m]; 20 cells"},
+    {"name": "b_outer", "expression": "60*mm", "description": "outer insulation radius = domain size along r [m]; swept"},
+    {"name": "H_slab", "expression": "1*mm", "description": "axial height of the modelled slice [m]; insulated end faces"},
+    {"name": "dx_mesh", "expression": "0.25*mm", "description": "cell size [m]"},
+    {"name": "r_probe", "expression": "b_outer - dx_mesh/2", "description": "probe radius: centre of the outermost cell [m]"},
     {"name": "q_ref", "expression": "2*pi*(T_pipe - T_inf)/(log(b_outer/a_pipe)/k_ins + 1/(h_conv*b_outer))",
-     "description": "analytic heat loss per m of pipe in W/m"}
+     "description": "analytic heat loss per metre of pipe [W/m]"}
   ],
   "domain": {"size_x": "b_outer", "size_y": "H_slab"},
   "geometry": [

@@ -56,6 +56,8 @@ PRECONDITIONERS = ('multigrid', 'jacobi')
 # the float32 share of a mixed run's iterations
 MULTIGRID_ITERATIONS_PER_DECADE = 6.0
 MIXED_SINGLE_FRACTION = 0.6
+# labels of time_estimate's items (the float32 and the float64 phase), named by the solve methods
+ITERATIONS_ITEMS = ('block eigen iterations (float32)', 'block eigen iterations (float64)')
 
 
 def block_size(n_wanted, guard_vectors=0) -> int:
@@ -491,8 +493,8 @@ def time_estimate(values, work):
                    te.DenseFlops(flops, host=work.backend == 'cpu', single=single), te.Sync(2)))
     single_share = MIXED_SINGLE_FRACTION if mixed else 0.0
     phases = [(label, share, single) for label, share, single in
-              (('block eigen iterations (float32)', single_share, True),
-               ('block eigen iterations (float64)', 1.0 - single_share, False)) if share > 0.0]
+              ((ITERATIONS_ITEMS[0], single_share, True),
+               (ITERATIONS_ITEMS[1], 1.0 - single_share, False)) if share > 0.0]
     items = tuple(te.TimeItem(label, 'iteration', float(work.solves) * share * iterations, 'guess',
                               per_iteration(single), per_step=work.per_step,
                               counter=work.counter('eigen_single_iterations' if single else 'eigen_double_iterations'))

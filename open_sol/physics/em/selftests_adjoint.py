@@ -194,7 +194,7 @@ ADJOINT_SELFTEST_CASES = (
         label='EM FDFD adjoint sensitivity vs finite difference',
         description='The silicon slab of em_fdfd_mode_port_slab (4 x 2 um all-CPML box, but its own 40 nm mesh: '
                     '10,400 unknowns per run, the slab y 0.88..1.16 um on 40 nm faces; stationary at 1.55 um, cpu '
-                    'backend; not yet confirmed by a run with this layout) ends in a facet at x = 2.52 um; a mode '
+                    'backend) ends in a facet at x = 2.52 um; a mode '
                     'source (mode 1, +x, 1 W/m) feeds it. Two adjoint_objective features: reflection = mode_power_negative of mode 1 on a full '
                     'height line 0.5 um upstream of the source, transmission = flux through the upper half (y 1..2 '
                     'um) of a line ~1 um past the facet. A 2 x 2 cell block (80 nm square) in the upper half of the '
@@ -216,7 +216,7 @@ ADJOINT_SELFTEST_CASES = (
         name='em_fdfd_hz_eps_xy_adjoint_gradient',
         label='EM FDFD H_z adjoint sensitivity with eps_xy vs finite difference',
         description='The em_fdfd_hz layout of em_fdfd_adjoint_gradient (same 40 nm mesh, lines, objectives and block; '
-                    'cpu backend; not yet confirmed by a run with this layout), but the last 0.4 um (10 cells) of the '
+                    'cpu backend), but the last 0.4 um (10 cells) of the '
                     'silicon slab before the facet is a rotated uniaxial crystal (n_o 3.3, n_e 3.6, '
                     'optic axis 30 deg from x in the plane: eps_xx, eps_yy and eps_xy set), and the 2 x 2 cell block '
                     'inside it holds the same crystal; sources, ports and objective lines stay in eps_xy-free cells. '

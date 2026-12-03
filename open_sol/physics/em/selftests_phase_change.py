@@ -236,9 +236,9 @@ PHASE_CHANGE_SELFTEST_CASES = (
                     'gives the JMAK X = 1 - exp(-(k t)^n) exactly (additivity); (3) a crystalline cell above the '
                     'melting point resets to theta = 0; (4) a linear cooling at 5e9 K/s from the melting point in 10000 '
                     'end-of-step increments gives theta = (1 / rate) * integral of k(T) dT (the cap part exact, the '
-                    'Arrhenius part by Simpson) to O(dT): the first-order step error is ~2e-4 (10000 steps not yet '
-                    'confirmed by a run); (5) a melt-quench at '
-                    '1e11 K/s stays amorphous (X < 0.01) and one at 1e8 K/s recrystallises (X > 0.99); (6) the '
+                    'Arrhenius part by Simpson) to O(dT): the first-order step error is ~2e-4; (5) a '
+                    'melt-quench at 1e11 K/s stays amorphous (X < 0.01) and one at 1e8 K/s recrystallises (X > 0.99); '
+                    '(6) the '
                     'Lorentz-Lorenz mix returns each phase at X = 0 / 1 and averages (eps - 1) / (eps + 2) at X = 0.5. '
                     f'error = the largest relative error (inf for a failed check); tolerance {_KINETICS_TOLERANCE:g}.',
         specs=lambda: {}, check=_check_kinetics),

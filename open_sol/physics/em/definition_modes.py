@@ -23,6 +23,7 @@ from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues
 from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT, estimated_unknowns
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
 from .memory_estimates import fem_modes_polished, modes_memory_estimate, pec_memory_estimate
+from .mode_methods import DETACHED_FACTORISATIONS_ITEM, FEM_MODE_ASSEMBLY_ITEM, MODE_ASSEMBLY_ITEM
 from .nonlinear_overlap import RING_CRYSTALS, VOIGT_NAMES, shg_overlap_result, voigt_tensor
 from .renderer import ModeRenderer
 from .selftests_carriers import (PN_ELECTROSTATICS_DESCRIPTION, PN_ELECTROSTATICS_LABEL, PN_PRESCRIBED_DESCRIPTION,
@@ -150,7 +151,7 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
     'Validation errors with shg_overlap (2 omega modes would need 2 k) and thermal_noise / optomechanics studies '
     '(overlaps assume k = 0). Typical: pi / L (first zone edge).',
     'Phase step of the mode from one period of the cross-section to the next along {axis}, in radians per metre, '
-    'for periodic edges.\n\n0 means no phase step. Use pi divided by the period for the edge of the first zone.')
+    'for periodic edges.\n\n0 means no phase step. pi divided by the period is the largest distinct step.')
 
 # ---- material vocabulary (definition_common.em_material_params; em_modes reads eps_xx, eps_yy and eps_zz) ----
 _COMPLEX_EPS = ('Solved with the complex value at the solve wavelength: this - j sigma_e / (omega eps0) + chi(omega) '
@@ -301,7 +302,8 @@ def _shg_params():
         *(Param(name, 'float', 0.0, label=name, unit='m/V',
                 help='Voigt d_il in model axes: i = polarisation component, l = field pair (1, 2, 3 = x, y, z; 4 yz, '
                      '5 xz, 6 xy); 1 pm/V = 1e-12 m/V.',
-                tip=f'Nonlinear coefficient {name} in metres per volt along the model axes: 1 pm/V is 1e-12.')
+                tip=f'Nonlinear coefficient {name} in metres per volt (x, y across the guide, z along it): 1 pm/V is '
+                    '1e-12.')
           for name in VOIGT_NAMES),
     )
 
@@ -688,7 +690,7 @@ def _time_estimate(settings_values, mesh, context):
     detached = float(sum(1 for feature in context.physics_spec.features
                          if feature.enabled and feature.type in _DETACHED_FEATURES))
     assembly = (te.HostStream(MODE_ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(200))
-    solves = te.TimeEstimate((te.TimeItem('cross-section assemblies', 'solve', points, 'exact',
+    solves = te.TimeEstimate((te.TimeItem(MODE_ASSEMBLY_ITEM, 'solve', points, 'exact',
                                           tuple((main + detached, op) for op in assembly),
                                           counter=physics_counter(context, 'solves')),))
     eigenpairs = max(mode_eigen_count(int(settings_values['n_modes']), int(unknowns)), 1)   # wide: an upper figure
@@ -720,7 +722,7 @@ def _time_estimate(settings_values, mesh, context):
              context.solver_work('eigen', factorizations=0.0, product_ops=factor_solve_ops(
                  unknowns, block, nnz, shifted.values.get('precision', 'mixed')), **common)]
     if detached:
-        parts.append(te.TimeEstimate((te.TimeItem('detached SuperLU factorisations', 'factorisation', points * detached,
+        parts.append(te.TimeEstimate((te.TimeItem(DETACHED_FACTORISATIONS_ITEM, 'factorisation', points * detached,
                                                   'exact', (te.HostLU(unknowns, 2, True, scale=MODE_LU_SCALE),),
                                                   counter=role_counter(context, 'eigen', 'eigen_factorizations')),)))
     return te.combine(parts)
@@ -736,7 +738,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     assemblies = 3.0 if settings_values['group_index'] else 1.0   # the Hellmann-Feynman pencils at omega (1 +- step)
     assembly = (te.HostStream(FEM_MODE_ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(FEM_MODE_ASSEMBLY_CALLS))
-    solves = te.TimeEstimate((te.TimeItem('FEM cross-section assemblies', 'solve', points, 'exact',
+    solves = te.TimeEstimate((te.TimeItem(FEM_MODE_ASSEMBLY_ITEM, 'solve', points, 'exact',
                                           tuple((assemblies, op) for op in assembly),
                                           counter=physics_counter(context, 'solves')),))
     host = eigen_backend_kwargs(context)

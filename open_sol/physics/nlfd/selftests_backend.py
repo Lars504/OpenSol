@@ -186,6 +186,6 @@ NLFD_BACKEND_SELFTESTS = (
                      'The finite-difference neighbour runs of the gradient cases run on the cpu only: without a '
                      'usable GPU the gpu runs are skipped and the cpu runs are checked against the references of '
                      'those eight self-tests instead (each in its own tolerance units, the optimization by its '
-                     'failed checks). Not yet confirmed by a run.'),
+                     'failed checks).'),
         specs=_backend_runs, check=_check_backends, heavy=True),
 )

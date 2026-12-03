@@ -612,6 +612,25 @@ class DriftDiffusionCore:
                                     + volume_source)
         return electron, hole
 
+    def contact_current_gross(self, index):
+        """Gross [A/m; A in (r, z)] of contact `index`'s currents: q x the summed magnitudes of the SG drift and
+        diffusion parts of its boundary faces + its volume terms (>= |electron| + |hole|); near equilibrium the net
+        currents cancel to roundoff of this (the conservation check's scale)."""
+        state = self._require_state()
+        u, n, p = state[:, 0], state[:, 1] * self.scale, state[:, 2] * self.scale
+        member = self.contact_cells & (self.contact_index == index)
+        boundary = member[self.face_lo] != member[self.face_hi]
+        lo, hi = self.face_lo[boundary], self.face_hi[boundary]
+        delta = u[hi] - u[lo]
+        b_plus = bernoulli(delta)
+        b_minus = b_plus + delta
+        gross_n = np.abs(self.carrier_n[boundary]) * (n[lo] * b_minus + n[hi] * b_plus)
+        gross_p = np.abs(self.carrier_p[boundary]) * (p[lo] * b_plus + p[hi] * b_minus)
+        recombination, _, _ = self._recombination(state[:, 1], state[:, 2])
+        volume = np.sum(self.cell_area[member] * (np.abs(recombination[member]) * self.scale
+                                                  + np.abs(self.generation[member])))
+        return ELEMENTARY_CHARGE * float(np.sum(gross_n) + np.sum(gross_p) + 2.0 * volume)
+
     def gate_charge(self, index):
         """Free charge [C/m per unit z length; C of the whole ring in (r, z)] on gate `index`: the D flux out of its
         sites (Gauss)."""

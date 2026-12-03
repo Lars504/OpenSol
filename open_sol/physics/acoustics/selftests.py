@@ -797,7 +797,7 @@ ELASTIC_CASES = (
                      'numerical dispersion at >= 15 cells per S wavelength (up to 2.5x the Ricker peak) stays below '
                      f'~5e-3 (O((k dx)^2); 1.3e-3 at half the cell size); tolerance {SPEED_TOLERANCE:g}. Pins c11, c22 '
                      '(a swapped c11 / c22 is 29 % off), c66, the d/dx and d/dy stencils, the x and y CPML ends, the '
-                     'face density and the sheet weights. Cell size and durations not yet confirmed by a run.'),
+                     'face density and the sheet weights.'),
         specs=_wave_speed_runs, check=_check_wave_speeds),
     SelfTestCase(
         name='acoustic_normal_reflection', label='Acoustic waves: normal reflection at a fluid-fluid interface',
@@ -809,10 +809,10 @@ ELASTIC_CASES = (
                      'reflected and transmitted pulses over the incident one (probe windows split halfway between the '
                      'incident and reflected arrivals). The interface face takes the mean density of its two cells '
                      '(the exact mass of its dual cell), so the error is O((k dx)^2) (~1.5e-3 expected; 3.7e-4 at '
-                     f'half the cell size); tolerance {REFLECTION_TOLERANCE:g} on both ratios. Layout (sheet '
+                     f'half the cell size); tolerance {REFLECTION_TOLERANCE:g} on both ratios. Layout: sheet '
                      f'{REFLECTION_SHEET_X * 1e3:g} mm, probes in the cells right of '
                      f'{(INCIDENT_X - 0.5 * REFLECTION_CELL) * 1e3:g} / {(TRANSMITTED_X - 0.5 * REFLECTION_CELL) * 1e3:g} mm, '
-                     f'{REFLECTION_DURATION * 1e6:g} us) not yet confirmed by a run.'),
+                     f'{REFLECTION_DURATION * 1e6:g} us.'),
         specs=_reflection_runs, check=_check_normal_reflection),
     SelfTestCase(
         name='acoustic_thermoelastic_slab', label='Acoustic waves: thermoelastic pressure of a heated slab',
@@ -825,8 +825,7 @@ ELASTIC_CASES = (
                      'sqrt(pi) width the absorbed energy density. error = max(max |p - p_exact| over the probe trace, '
                      f'|max p - G H / 2|) / (G H / 2); tolerance {SLAB_TOLERANCE:g} (dispersion of the ~12-cell '
                      f'rise). Pins the sign and size of the thermoelastic source and the probe times. Probe at '
-                     f'{(SLAB_PROBE_X - 0.5 * SLAB_CELL) * 1e3:g} mm (cell right of it), {SLAB_DURATION * 1e6:g} us; '
-                     'the 2 mm slab and this layout not yet confirmed by a run.'),
+                     f'{(SLAB_PROBE_X - 0.5 * SLAB_CELL) * 1e3:g} mm (cell right of it), {SLAB_DURATION * 1e6:g} us.'),
         specs=_thermoelastic_runs, check=_check_thermoelastic_slab),
     SelfTestCase(
         name='acoustic_plate_resonances', label='Elastic waves: resonance finder on a rigid-walled plate',
@@ -834,7 +833,7 @@ ELASTIC_CASES = (
                      f"{PLATE_SOLID['rho']:g}, sound_speed {PLATE_SOLID['sound_speed']:g}, shear_speed "
                      f"{PLATE_SOLID['shear_speed']:g} m/s, lossless) with rigid (slip) walls on all four grid edges "
                      f'rings after a point force (Ricker {PLATE_RICKER_FREQUENCY:g} Hz, 30 deg) for '
-                     f'{PLATE_DURATION * 1e6:g} us at courant {PLATE_COURANT:g} (not yet confirmed by a run); a '
+                     f'{PLATE_DURATION * 1e6:g} us at courant {PLATE_COURANT:g}; a '
                      'resonance_monitor on vx (frequency band '
                      f'{PLATE_BAND[0]:g}-{PLATE_BAND[1]:g} Hz) finds S(1,1) ~633 kHz, P(1,0) ~802 kHz and S(2,1) ~913 '
                      'kHz. Exact: slip walls separate P modes (potential cos cos) and S modes (sin sin) with '
@@ -862,8 +861,7 @@ ELASTIC_CASES = (
                      'sin(omega dt / 2) = dt omega_c / 2). error = the worst over the 2 + 2 + 2 modes of max(|f / '
                      f'f_discrete - 1|, 1/Q) / {CYLINDER_DISCRETE_TOLERANCE:g} and |f / f_Bessel - 1| / '
                      f'{CYLINDER_CONTINUUM_TOLERANCE:g}, tolerance 1. A missing hoop term or a wrong axis weight moves '
-                     'the modes by percents, a non-adjoint pair grows (1/Q). The merged hoop monitor and the '
-                     'duration not yet confirmed by a run.'),
+                     'the modes by percents, a non-adjoint pair grows (1/Q).'),
         specs=_cylinder_runs, check=_check_cylinder_modes),
     SelfTestCase(
         name='elastic_axisymmetric_hoop_stress', label='Elastic waves: hoop stress of a uniformly heated cylinder',
@@ -912,8 +910,7 @@ ELASTIC_CASES = (
                      f'{RING_DISCRETE_TOLERANCE:g}, |f / f_Christoffel - 1| / {RING_CONTINUUM_TOLERANCE:g} (n = 1), '
                      f'|dt / dt_expected - 1| / {RING_DT_TOLERANCE:g} and max |v - exact| / max |exact| / '
                      f'{LAUNCH_TOLERANCE:g}; tolerance 1. Pins the c16 / c26 stress terms (size, sign, averaging), '
-                     'their energy conservation, stability at courant 0.99 and the dt bound. Ring duration, launch '
-                     f'distance and {LAUNCH_DURATION * 1e6:g} us not yet confirmed by a run.'),
+                     'their energy conservation, stability at courant 0.99 and the dt bound.'),
         specs=_monoclinic_runs, check=_check_monoclinic),
 )
 SELFTEST_CASES = tuple(case for case in ELASTIC_CASES if case.name not in _COVERED_BY_EXAMPLES)

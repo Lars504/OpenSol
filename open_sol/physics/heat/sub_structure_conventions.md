@@ -12,11 +12,24 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   (a change to steps, state, sources, radiation or T0 handling goes there, for both). Rules all three follow (time
   settings, radiation check / linearisation / warning, anchor texts) are module functions and constants of
   `solver.py`. Apply callbacks branch on `ctx.domain.grid_kind`.
+- Heat balance (`HeatPhysics.conservation_records`, summary.json conservation heat_balance; tensor meshes only):
+  `DiffusionSystem.balance_terms` sums the free rows of the last solve by its terms (source, boundary / held inflow,
+  losses, stored rate) from the assembly; it assumes the assembled rows sum to the losses + capacity + face
+  conductances (as `fixed_region_outflow`), so a new diagonal term that is not a loss in `extra_diag` (or an
+  asymmetric coupling) shows as an imbalance. Residual = (|imbalance| - noise) / gross flow (noise: solve dtype eps or
+  tolerance x the magnitudes cancelling in each row; skipped when gross <= noise, e.g. a uniform field). A transient
+  step's source is the one build_rhs wrote (`rhs_source`): couplings rewrite Q after the step. Skipped after a change
+  of the operator (k(T) of the solved state), for an antiperiodic angle wrap and cut-cell held walls.
 - Values of t (temperature, heat_flux, heat_source Q, point_heat_source P) are taken at the step start t_n while the
   implicit step solves for t_n + dt: a first-order lag, the convention of every value of t.
 - Direct back ends of the 'linear' role (`CG_DIFFUSION_LINEAR_ROLE`, shared with potential and magnetic): cuDSS pays
   for long fixed-dt transients above ~1e5 dofs and coupled k(T) re-factors; a small 2D steady solve pays the cuDSS plan
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).
+- Solve method (`definition._with_heat_method` over `fem.diffusion.diffusion_solve_method`; thermal_noise:
+  `_noise_method`): the repeat step mirrors `HeatPhysics.step` (transient steps on a kept factor, k(T) re-assembly,
+  the steady radiation loop on `refresh_diagonal`, a coupled source on the same matrix). The noise steps name the
+  heat window operator's run-time items through `_noise_operator_label`, so a new noise operator key (particle_noise:
+  its selection's box) has no label the memory side can form: those items stay outside the steps.
 - Unbounded quasi-static heat = outer grading (`MeshSpec.outer_dx` / `outer_ratio`: a held far face ~1e3 x the
   structure away on a few dozen cells); arithmetic-metric FV needs bounded neighbour ratios, so there is no rational
   infinite-element layer.

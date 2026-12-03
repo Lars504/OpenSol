@@ -4,10 +4,11 @@ import html
 import math
 import numbers
 import re
+from dataclasses import replace
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..core.constants import FACE_LABELS, FACES, FACES_3D
+from ..core.constants import FACE_LABELS, FACE_LABELS_3D, FACES, FACES_3D
 from ..model.analytic import split_curve_input
 from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
 from ..model.geometry import (GEOMETRY_KINDS, boundary_entities, domain_entities, interface_entities, line_entities,
@@ -119,10 +120,25 @@ def parse_number_or_text(text, integer=False):
 
 def face_cell_counts_text(cells_per_face):
     """'left 15, right 15, bottom 15, top 15' of a {face: cell count} dict (absorbing layer wording); a dict with
-    z faces (3D) adds 'lower z 15, upper z 15'."""
-    faces = FACES_3D if any(face in cells_per_face for face in FACES_3D[len(FACES):]) else FACES
-    return ', '.join(f"{FACE_LABELS[face].lower().removesuffix(' edge').removesuffix(' face')} "
-                     f"{cells_per_face.get(face, 0)}" for face in faces)
+    z faces (3D) gives 'lower x 15, upper x 15, ..., upper z 15'."""
+    three_d = any(face in cells_per_face for face in FACES_3D[len(FACES):])
+    labels = FACE_LABELS_3D if three_d else FACE_LABELS
+    return ', '.join(f"{labels[face].lower().removesuffix(' edge').removesuffix(' face')} "
+                     f"{cells_per_face.get(face, 0)}" for face in (FACES_3D if three_d else FACES))
+
+
+# (2D face label, 3D face label) pairs, capitalised and lower case, that face_labels_3d swaps
+_FACE_WORDS_3D = tuple(pair for face in FACES for pair in ((FACE_LABELS[face], FACE_LABELS_3D[face]),
+                                                           (FACE_LABELS[face].lower(), FACE_LABELS_3D[face].lower())))
+
+
+def face_labels_3d(param):
+    """param with the 2D face names in its label and tip ('Left edge', 'right edge', ...) replaced by the 3D ones
+    ('Lower x face', 'upper x face', ...): settings shared by 2D and 3D models, shown in a 3D model."""
+    label, tip = param.label, param.tip
+    for old, new in _FACE_WORDS_3D:
+        label, tip = label.replace(old, new), tip.replace(old, new)
+    return param if (label, tip) == (param.label, param.tip) else replace(param, label=label, tip=tip)
 
 
 def _shown_unit(unit):
@@ -1384,7 +1400,8 @@ def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, o
                 entries.append((name, 'all  (entire domain)', _ALL_ENTRY_TIP))
         elif name in FACES_3D:   # z_lo / z_hi are listed only for 3D models
             if allow_outer_faces:
-                entries.append((name, FACE_LABELS[name], 'Outer edge of the simulated region.'))
+                entries.append((name, FACE_LABELS_3D[name], 'Outer face of the simulated region.') if spec.is_3d
+                               else (name, FACE_LABELS[name], 'Outer edge of the simulated region.'))
         else:
             geometry_kind = geometry_kind_of.get(name)
             if (kind == 'boundary' and not allow_interior) or (object_kinds and geometry_kind not in object_kinds):

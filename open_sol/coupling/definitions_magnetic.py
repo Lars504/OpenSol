@@ -73,8 +73,7 @@ MAGNETIC_HEAT_INDUCTION = CouplingType(
 MAGNETIC_SOLID_LORENTZ_FORCE = CouplingType(
     LORENTZ_COUPLING_NAME, 'Lorentz force (magnetic fields -> solid mechanics)',
     (MAGNETOSTATICS_TYPE_NAME, MAGNETIC_AC_TYPE_NAME), SOLID_TYPE_NAME,
-    summary='Applies the magnetic force on current-carrying conductors (J x B) to the solid mechanics. Planar models '
-            'only.',
+    summary='Applies the magnetic force on current-carrying conductors to the solid mechanics. Planar models only.',
     description='f = J x B [N/m^3] of a planar magnetic physics: f_x = -J_z B_y, f_y = J_z B_x; magnetostatics J = '
                 'J_coupled + J_applied, magnetic_fields_ac the time average Re(J_total B*) / 2 (the 2 omega part is '
                 'dropped). Handed per cell to body_force_x / _y, additive (sums with em_solid_optical_force, one '

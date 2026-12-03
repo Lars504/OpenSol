@@ -501,6 +501,19 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   elements from `context.selection_cells`, a tensor solid's optical cells from its own MeshEstimate (a triangle
   solid's context has no estimate of the optics' mesh: base-dx approximation). Their `*_GUESS` constants are
   uncalibrated.
+- Solve methods (`definition_methods.py`; model sub file "Solve methods"): each of the four estimators collects the
+  item tuples of every solve step in a `parts` dict beside its item lists and hands them to its method builder
+  (definition `_tensor_method` / `_fem_method`, definition3d `_tensor_method` / `_tetrahedra_method`), which composes
+  the shared builders (static_method, modal_method, lowest_modes_method, block_modes_method, response_method; the
+  solver jobs' steps from `solvers.solve_steps`). A new item joins the part of the step that allocates it, else it
+  shows "in no step". Shared items are classified by their label constants (`split_eigen_items`, `split_linear_items`,
+  `split_viscoelastic_items`, `eigen_host_parts`, the index order of `frequency_response_host_items` and
+  `reduced_sweep_memory_items`): renaming or reordering one moves it to another step. Recipe labels a step names are
+  constants (definition_methods, definition_viscoelastic `VISCOELASTIC_WORK`, definition_brillouin
+  `brillouin_work_labels`), used by the recipes too, never a literal. Combined estimates attach the method by
+  `with_method` (checks the labels as from_items does); MemoryContext has no `name`: `coupled_solid`, never
+  `coupling_target`. 2D piezoelectric solves are unpriced (`unpriced`). Feature items (thermoelastic damping, squeeze
+  films, supports, mode shapes) are booked under the feature, outside the physics' method.
 - Unverified against counters (no gpu run in selftest_out): the static 'linear' cuDSS items, solid DevicePencils,
   device Newton tangents. Open lead (brillouin_water_2d gpu, mixed u-p frequency response with brillouin_scattering,
   cudss double and cudss_mixed alike): the pool held 1.49 GiB against 1.14 estimated (+31 %, 'unaccounted'), the

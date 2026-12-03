@@ -1,12 +1,13 @@
 {
   "title": "Plasmonic gold nanoparticle (H_z polarisation)",
+  "description": "A plane-wave pulse excites the plasmon of a Drude gold cylinder: scattered and absorbed power from flux boxes, near-field maps on and off resonance.\n\n### Model\n- Gold cylinder, radius 50 nm (library material `gold`: free-electron Drude dispersion), at the centre of a 1.2 um vacuum square; uniform 2.5 nm cells, absorbing layers (CPML, 20 cells) on all sides.\n- em_fdtd_hz: H_z polarisation, E in the plane. With E_z along the axis a cylinder has no plasmon resonance.\n- `plane_wave` total-field / scattered-field (TFSF) source on `tfsf_box` (0.35-0.85 um; the incident wave exists only inside it): gaussian pulse at 480 nm, bandwidth 0.6.\n- Flux boxes of four `flux_monitor` lines each, 55 wavelengths over 380-650 nm: `scattered_*` just outside the TFSF box (outward flux of the scattered field) and `absorbed_*` around the particle inside it (inward flux of the total field = absorbed power).\n- `near_field` single-frequency (DFT) monitor over a box reaching two particle radii from the centre, at `lambda_lspr` and 620 nm.\n- Time-dependent study, 150 fs, output every 5 fs.\n\n### Reference\nNo closed-form reference. The quasi-static dipole resonance is at omega_p / sqrt(eps_inf + 1), `lambda_lspr` ~453 nm for the library Drude gold (no interband terms, so not the ~530 nm of real gold spheres); retardation red-shifts the measured peak.\n\n### Spectra tab\nThe `scattered_*` and `absorbed_*` monitors give power in a.u., not divided by the incident spectrum: the particle run alone. The script `plasmonic_gold.py` adds an empty-domain reference pass that turns them into Q_sca / Q_abs / Q_ext.\n\n### DFT tab\n`near_field`: |E|^2 maps on resonance (`lambda_lspr`) and off it (620 nm).\n\n### Field tab\nThe Snapshot slider shows the pulse.",
   "version": 1,
   "parameters": [
-    {"name": "lambda0", "expression": "480*nm", "description": "TFSF pulse centre wavelength"},
-    {"name": "L", "expression": "1.2*um", "description": "domain side length"},
-    {"name": "r_particle", "expression": "50*nm", "description": "gold cylinder radius"},
+    {"name": "lambda0", "expression": "480*nm", "description": "centre wavelength of the TFSF pulse [m]"},
+    {"name": "L", "expression": "1.2*um", "description": "side length of the square domain [m]"},
+    {"name": "r_particle", "expression": "50*nm", "description": "radius of the gold cylinder [m]"},
     {"name": "lambda_lspr", "expression": "2*pi*c_const/sqrt(1.37e16**2/(9.84 + 1) - 1.02e14**2)",
-     "description": "quasi-static LSPR of the library Drude gold in vacuum (Re eps = -1); retardation red-shifts it"}
+     "description": "quasi-static plasmon resonance of the library Drude gold in vacuum (Re eps = -1) [m]; red-shifted by retardation"}
   ],
   "domain": {"size_x": "L", "size_y": "L"},
   "geometry": [

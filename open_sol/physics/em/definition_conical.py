@@ -28,6 +28,7 @@ from .eigenfrequency import resonance_filter_time_item, resonance_table_result
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import (conical_memory_estimate, conical_search_flags, host_factorization, pec_memory_estimate,
                                search_single_basis)
+from .mode_methods import CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM
 from .renderer_conical import ConicalRenderer
 from .solvers.fdfd_conical import (CONICAL_MATERIAL_SCHEMA_KEY, CONICAL_PERMITTIVITY_ARRAYS,
                                    CONICAL_PERMITTIVITY_SLOTS, ConicalPhysics, conical_flux_result,
@@ -58,9 +59,10 @@ _KZ_HELP = (
     'leaky / complex k_z).')
 _KZ_TIP = ('Wave number along the direction perpendicular to the drawing, in radians per metre: the fields vary as a '
            'wave of that wave number along that direction.\n\n'
-           '0 gives the ordinary 2D problem. For light arriving with a component along that direction use 2 pi n '
-           'sin(angle) / wavelength; for a waveguide whose cross-section is drawn it is the propagation constant, 2 pi '
-           'n_eff / wavelength. Swept in an eigenfrequency study it gives the frequency versus wave number.')
+           '0 gives the ordinary 2D problem. For light arriving tilted out of the drawing use 2 pi n sin(angle) / '
+           'wavelength; for a waveguide whose cross-section is drawn it is the propagation constant, 2 pi times the '
+           "effective index / wavelength. Swept in an 'Eigenfrequency' study it gives the frequency versus wave "
+           'number.')
 _BLOCH_HELP = (
     'Used only when both faces of this axis are periodic: Bloch wave F(x + L) = F(x) exp(-j k L) per meshed period L; '
     'k and k + 2 pi / L are the same state. Phased operator wrap entries (no extra cost). Point sources repeat in '
@@ -227,7 +229,7 @@ _FEATURES = (
                             'period with bloch_k along it and k_z it launches the conical plane waves of that wave '
                             'vector on both sides (see amplitude).',
                 summary='A sheet of current along a line: across a periodic domain it sends plane waves to both sides, '
-                        'tilted by the Bloch and out-of-plane wave numbers.',
+                        "tilted by the 'Bloch wave vector' and 'Out-of-plane wave number' settings.",
                 apply=_apply_line_source, validate=_validate_line_source),
     FeatureType('field_probe', 'Field probe', 'probe', 'point', params=_PROBE_PARAMS, object_kinds=('point',),
                 max_entities=1, result_kind='xy',
@@ -391,14 +393,14 @@ def _time_estimate(settings_values, mesh, context):
         ldlt, polished, _ = conical_search_flags(settings_values, context, factorization, unknowns)   # the memory rule
         single_basis = search_single_basis(factorization, unknowns, factorization in CUDSS_FACTORIZATIONS, ldlt,
                                            polished, spectral_map='squared_cayley')
-        return te.combine((te.TimeEstimate((te.TimeItem('conical assembly', 'assembly', 1.0, 'exact', assembly_ops),
+        return te.combine((te.TimeEstimate((te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, rhs=2, eigenpairs=eigenpairs,
                                                single_basis=single_basis, **host)))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
-    assembly = te.TimeItem('conical assembly', 'solve', points * solves, kind, assembly_ops,
+    assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'solve', points * solves, kind, assembly_ops,
                            limit=None if limit is None else points * limit, counter=physics_counter(context, 'solves'))
     # SuperLU: one factor per wavelength (GMRES on it after a material change); cuDSS refactorises per system change
     factorizations = points * solves if linear_solver_cudss(context.solvers) else points
@@ -416,7 +418,7 @@ FEM_CONICAL_ASSEMBLY_CALLS = 400
 
 def _triangle_time_estimate(settings_values, mesh, context):
     """em_fdfd_conical on a triangles mesh (eigenfrequency only): fem_resonance_time_estimate of one solve."""
-    return fem_resonance_time_estimate(settings_values, mesh, context, 'FEM conical assembly',
+    return fem_resonance_time_estimate(settings_values, mesh, context, FEM_CONICAL_ASSEMBLY_ITEM,
                                        FEM_CONICAL_ASSEMBLY_BYTES_PER_ENTRY, FEM_CONICAL_ASSEMBLY_CALLS,
                                        resonance_eigenpairs(context, optical=False))
 
@@ -430,8 +432,9 @@ EM_FDFD_CONICAL = PhysicsType(
     default_instance_name='em',
     description=_DESCRIPTION,
     summary='Light in a structure that does not change along the direction perpendicular to the drawing, with a set '
-            'wave number along that direction: oblique and conical incidence, waveguides driven at a propagation '
-            'constant, and frequency versus wave number from resonances. All six field components.',
+            'wave number along that direction: light arriving tilted out of the drawing (on gratings, for example), '
+            'waveguides driven at a propagation constant, and frequency versus wave number from resonances. All six '
+            'field components.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

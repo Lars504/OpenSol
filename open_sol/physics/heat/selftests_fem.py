@@ -252,8 +252,7 @@ FEM_SELFTEST_CASES = (
                      'the library (PARDISO Cholesky, MUMPS LDL^T; mixed: float32 factor + float64 GMRES refinement). '
                      'Relative probe-rise differences from SuperLU at the centre and the shell probe; the linear '
                      'record must show that back end with a symmetric factor. Tolerance '
-                     f'{_HOST_DIRECT_TOLERANCE:g} (float32 probes); passes as skipped without python-mumps / pydiso. '
-                     'Not run yet.'),
+                     f'{_HOST_DIRECT_TOLERANCE:g} (float32 probes); passes as skipped without python-mumps / pydiso.'),
         specs=_host_direct_runs, check=_check_host_direct),
     SelfTestCase(
         name='heat_fem_disc_heater', label='Heat on triangles: heated cylinder in a held shell',
@@ -266,7 +265,7 @@ FEM_SELFTEST_CASES = (
                      '(isoparametric P2 on the circles) and linear (P1, straight chords). error = largest relative '
                      'probe error over its tolerance (quadratic 1e-4, linear 5e-3); tolerance 1. At h = a / 10 the '
                      'errors were 8.9e-7 (P2, the float32 floor) and 1.1e-3 (P1); estimated here <= ~1.5e-5 (P2) and '
-                     '~2.2e-3 (P1). Not yet run at a / 5 and a / 7.'),
+                     '~2.2e-3 (P1).'),
         specs=_disc_runs, check=_check_disc),
     SelfTestCase(
         name='heat_fem_transient_slab', label='Heat on triangles: transient slab decay rate',
@@ -278,8 +277,7 @@ FEM_SELFTEST_CASES = (
                      '/ dt of the continuum mode mu = D pi^2 / L^2 (pins stiffness, consistent capacity mass and the '
                      f'step). Runs slab (Automatic host SuperLU) and slab_pcg (an exact pcg node: each step stops '
                      'against its initial residual, PHY-1); error = the larger deviation. Tolerance '
-                     f'{SLAB_TOLERANCE:g} (third mode at step {SLAB_WINDOW[0]} ~7e-6, float32 probes ~4e-6). Not yet '
-                     f'run with {SLAB_STEPS} steps.'),
+                     f'{SLAB_TOLERANCE:g} (third mode at step {SLAB_WINDOW[0]} ~7e-6, float32 probes ~4e-6).'),
         specs=_slab_runs, check=_check_slab),
     SelfTestCase(
         name='heat_fem_cpu_gpu', label='Heat on triangles: CPU backend vs GPU',

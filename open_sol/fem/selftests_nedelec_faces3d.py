@@ -241,7 +241,7 @@ NEDELEC_FACES_3D_SELFTEST_CASES = (
                     'out of the owner, a region surface (elements left of an inner x plane) to the half-box surface '
                     'with member owners and outward normals, the whole region to the box surface (1e-12); refused: a '
                     'rectangle cutting mesh faces, an interior plane without inside, a non-adjacent owner. '
-                    'Tolerances are first estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_selection,
         max_wall_time=60.0),
@@ -255,8 +255,8 @@ NEDELEC_FACES_3D_SELFTEST_CASES = (
                     'match the exact integrals (cross terms as absolute errors over sum A |E| |g|: zero on the '
                     'closed surface), its traces the tangential part (1e-12); traces of a random field '
                     'equal the volume basis evaluated in the owner element, for both owners of an interior plane and '
-                    'on the box surface (1e-12: face functions and orientation). Tolerances are first estimates, '
-                    'not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'on the box surface (1e-12: face functions and orientation). error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_terms,
         max_wall_time=60.0),
@@ -267,8 +267,8 @@ NEDELEC_FACES_3D_SELFTEST_CASES = (
                     'plane; degree 1 and 2): both stored triangle orders occur, the 2D element map hits the face rule '
                     'points, a random 2D Nedelec field (fem.dofs / fem.elements, the fem_modes numbering) lifted to 3D '
                     'trace coefficients has that field as its 3D trace and restricts back exactly, and the trace of a '
-                    'random 3D field equals the 2D field of its mode_coefficients (1e-12). Tolerances are first '
-                    'estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'random 3D field equals the 2D field of its mode_coefficients (1e-12). error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_port_map,
         max_wall_time=60.0),

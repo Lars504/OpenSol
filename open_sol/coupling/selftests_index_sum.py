@@ -152,6 +152,6 @@ POCKELS_INDEX_SUM_CASE = SelfTestCase(
         'no \'did not converge\' warning; each violation is a failed check. Its error = max(err_theta / 1e-5, '
         'err_field / 1e-5, err_eps / 1e-3, err_phase / 0.01) + the number of failed checks, tolerance 1. Case error '
         '= the worse of the two, tolerance 1; measured / expected = the combined measured / predicted dphi in rad '
-        '(the biased one in details; both are compared in pockels_cpu_gpu). Not yet run as one three-run case.'),
+        '(the biased one in details; both are compared in pockels_cpu_gpu).'),
     specs=_pockels_index_sum_specs,
     check=_check_pockels_index_sum)

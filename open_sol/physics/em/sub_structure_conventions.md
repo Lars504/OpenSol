@@ -83,6 +83,10 @@ type's vocabulary and refusals are in its help texts and validation.
   `_parked_fdtd_items`; the `em_fdtd_cpu_gpu*` parity cases compare parked (gpu) with unparked (cpu) runs.
 - Yee edge: on a non-periodic axis the last face row is never updated and cell 0 reads its missing lo face as 0, so
   the grid edge is PMC (ez) / PEC (hz) half a cell beyond the outermost centres (only cpml sides see it).
+- Solve method (model sub file "Solve methods"): `fdtd_solve_methods.fdtd_solve_method` serves em_fdtd_ez / _hz and
+  em_fdtd_3d (time loop; frequency_domain pulse) over the labels their estimators book (study run / transient / host
+  items; kept ones show as held from the build), and its fields step prices the recipe's step item: the recipe
+  labels are its `YEE_*_RECIPE` constants. A new study item, step-loop stage or stop rule of the pulse changes it.
 - Times: a source injects at the centre time of the update it follows (E: t+dt/2; H: t), never the new field time
   (dt/2 late makes DFT / S(omega) lead the FDFD phasor by e^{+j omega dt/2}); when monitors run, H-type fields are dt/2
   behind E (`monitors.py` re-times them). Step order: each engine's `advance` docstring.
@@ -255,6 +259,13 @@ type's vocabulary and refusals are in its help texts and validation.
   keeps the FDTD amplitude meanings: phase 0 = FDTD DFT / S(omega)); u at cell centres on the A1 flat index, assembly /
   solve / `solution` complex128; FDTD sin carrier = phase -90, `phase` [deg] 0 = cos. A line current gives E_z =
   +(omega mu0 I / 4) H0^(2)(k r), H_z = +(omega eps0 K_m / 4) H0^(2)(k r) (em_fdfd_line_current_hankel).
+- Power balance (`fdfd_power_balance`, summary.json conservation em_power_balance): `_solve` takes P_src from the rhs
+  (overwriting it: its last use) and, with record_monitors, the rest after the monitors; the worst solve is kept
+  (`conservation_records`). Each term also returns its gross (sum |per-cell / per-face piece|), the residual scale:
+  TFSF without a scatterer nets every term to roundoff. It is the discrete Yee Poynting identity of the window cells (module header): a new
+  operator term (a loss, a face weight, a source written outside the rhs) must keep it exact or join the skip
+  reasons, else every run of it warns / fails. A source that also writes the physical E on faces (hz face currents)
+  needs `face_currents`, so the balance takes the equivalent-M E.
 - Reduced wavelength sweeps (`start_reduced_wavelengths`, solvers sub file "reduced_basis"): `_solve` routes the driven
   solution through `_driven_solution`, so every driven-solve path that should honour the sweep calls `_solve`; the NLFD
   iterates and `solve_moved_beam` do not (no sweep runs there). `plan_harmonic_frequencies` plans no line-block batch
@@ -321,6 +332,14 @@ type's vocabulary and refusals are in its help texts and validation.
   refuses a QR workspace over half the free device memory. A solve cannot be cancelled (Progress before each solve,
   cancel acts between). The study logs `solve_summary()` (not on the ABC) after the first solve. The HarmonicSystem
   keeps A on the device on both back ends (TFSF / mode rhs need it).
+- Solve methods (model sub file "Solve methods"): em_fdfd_ez / _hz (tensor `_fdfd_method`, triangles
+  `_fdfd_fem_method`), the em_fdfd_bor driven solve (`_bor_driven_method`) and em_fdfd_sphere declare theirs from
+  the labels their estimators keep in named items (never positions in a list); driven steps come from
+  `solve_methods_fdfd.driven_direct_method`, eigen searches from `resonance_search_method` (tensor FDFD passes its
+  own `polished`: solve_eigenfrequencies' Rayleigh symmetrizer polishes any factor of a complex, eps_xy-free D A).
+  Run-time labels the steps name are `solve_methods_fdfd` constants the recipes import. Only the em_fdfd_ez / _hz
+  types get one (nlfd reuses `fdfd_memory_estimate` per channel); a line_block solver, the BOR eigen search (one per
+  order) and the FEM resonance types (`_fem_resonance_memory_estimate`) declare none yet.
 - cuDSS 'linear' (cudss / cudss_mixed, GPU only): tensor meshes factorise D A (`_symmetrizer` = `stretched_cell_areas`;
   a failed symmetry check, e.g. eps_xy, gives a general LU). Not recyclable: a system change keeps the factor as
   `_cudss_previous` (for its plan; its device memory stays during the next assembly) and refactorises it in place
@@ -594,6 +613,14 @@ type's vocabulary and refusals are in its help texts and validation.
   allow LDL^T and the _mixed factorizations on tensor meshes (`_solver_issues` says why they are refused).
 - Bloch k != 0: every reader of `centre_fields` passes `ModePhysics.wrap_factors` or refuses k != 0 (shg_overlap,
   heat thermal_noise `mode_pair_weighting`, optomechanics `_cross_section_mode`); a new consumer does the same.
+- Solve methods (model sub file "Solve methods"; `mode_methods`, imported by memory_estimates, so it imports only core
+  and solvers at module level): em_modes (both meshes) and em_fdfd_conical build theirs in their estimators from named
+  item tuples, never an index or a retyped label. Mode search: `solvers.solve_steps.shift_invert_steps` (a line_block
+  'shifted' node replaces its factorise step); conical search: `resonance_search_method` via
+  `conical_resonance_method`; conical triangles through `_fem_resonance_memory_estimate(method=)` (em_fdfd_bor's
+  triangles may pass one alike); conical driven: `direct_solve_steps` on the back end the 'linear' recipe resolves.
+  `resonance_search_sizes` mirrors `_resonance_search`'s counts and the recipes' labels are `mode_methods` constants:
+  a change of either side changes both. An eigen conical study books no driven 'solution and rhs'.
 
 ## em_modes on triangles (fem_modes, solvers/modes_fem)
 - `definition_modes._create` builds FEMModePhysics on a 'triangles' mesh (walls from `fdfd_domain_requirements`); what
@@ -675,7 +702,7 @@ type's vocabulary and refusals are in its help texts and validation.
   approximate (`AXIS_NODE_SHRINK`).
 - Wanted next: driven solves (FEM flux / far-field / port equivalents) on a 'linear' cuDSS back end for wavelength
   sweeps.
-- Self-tests: selftests_bor_fem (not yet run; tolerances first estimates).
+- Self-tests: selftests_bor_fem.
 
 ## Body-of-revolution FDTD (em_fdtd_bor; fdtd_bor, fdtd_bor_ports, solvers/fdtd_bor, definition_fdtd_bor)
 - Yee only (`grids = (TENSOR_MESH,)`): the leap-frog has no linear solve; conforming answers belong in em_fdfd_bor on
@@ -733,8 +760,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - The 'linear' role is DIRECT_LINEAR_ROLE (cusolver_qr refused), the tridiagonal operator factorised per term and
   wavelength, nothing kept. Not yet: anisotropic eps, a banded complex solver, coherent plane wave + dipole, off-axis
   sources, the true angular pattern on the half disc, a template.
-- Self-tests: selftests_sphere (tolerances first estimates); examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD
-  / FEM sphere examples, PEC cavity, whispering-gallery FSR, dipole normalisation).
+- Self-tests: selftests_sphere; examples em/analytic_sphere_* (Mie vs the 3D tfsf / FDFD / FEM sphere examples, PEC
+  cavity, whispering-gallery FSR, dipole normalisation).
 
 ## Subpixel smoothing (subpixel_smoothing.py, geometry in model/subpixel_geometry.py)
 - Switch, honouring types and the no-MaterialGrid rule: root "Physics definitions"; formula, locations and kinds:

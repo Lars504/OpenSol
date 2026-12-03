@@ -21,12 +21,12 @@ _CELLS = (8, 4, 2)              # Kuhn cells along x, y, z
 _ORDER = 2
 _POWER_TOLERANCE = 1e-8         # |sum |S_ij|^2 - 1| per column of a lossless model (exact for real N = 2 modes)
 _RECIPROCITY_TOLERANCE = 1e-8   # |S - S^T| (complex symmetric system, equal mode norms)
-_NEFF_TOLERANCE = 3e-3          # 2D quadratic modes vs the closed form (estimate)
-_PHASE_TOLERANCE = 3e-2         # [rad] transmission / reflection phase vs the closed-form beta (estimate)
-_MATCH_TOLERANCE = 2e-2         # |S11| of an empty guide (2D mode vs 3D guide dispersion mismatch, estimate)
-_IMPEDANCE_TOLERANCE = 2e-2     # Z_pv vs 2 (b / a) omega mu0 / beta (estimate)
+_NEFF_TOLERANCE = 3e-3          # 2D quadratic modes vs the closed form
+_PHASE_TOLERANCE = 3e-2         # [rad] transmission / reflection phase vs the closed-form beta
+_MATCH_TOLERANCE = 2e-2         # |S11| of an empty guide (2D mode vs 3D guide dispersion mismatch)
+_IMPEDANCE_TOLERANCE = 2e-2     # Z_pv vs 2 (b / a) omega mu0 / beta
 _SHIFT_TOLERANCE = 1e-10        # shifted reference planes vs the explicit phase factors
-_CASCADE_TOLERANCE = 3e-2       # dielectric section S vs the transmission-line cascade (estimate)
+_CASCADE_TOLERANCE = 3e-2       # dielectric section S vs the transmission-line cascade
 _SLAB = (0.01, 0.02, 2.25)      # x0, x1 [m] and eps_r of the dielectric section
 _SLAB_CELLS_X = 16              # finer x cells for the slab test (guide wavelength in the slab ~ a)
 _ASYMMETRIC_BLOCK = (0.01, 0.015, 0.0, 0.01, 4.0 - 0.4j)   # x0, x1, y0, y1, eps of the off-centre block
@@ -324,8 +324,7 @@ FEM_PORT_3D_CASES = (
                     'the broad-side centre line vs 2 (b / a) omega mu0 / beta (2e-2) with a real positive voltage, '
                     'reference shifts of +4 / -3 mm = the phase factors e^{j beta (d_i + d_j)} (1e-10); '
                     'renormalize_scattering there and back (1e-12) and on a matched load ((Z - 50) / (Z + 50)); a '
-                    'port on a pec face is refused. Tolerances are estimates, not yet run. error = number of failed '
-                    'sub-checks, tolerance 0.',
+                    'port on a pec face is refused. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_guide,
         max_wall_time=120.0),
@@ -333,8 +332,8 @@ FEM_PORT_3D_CASES = (
         name='em3d_fem_wave_port_short',
         label='em3d FEM: wave port on a shorted waveguide, either side',
         description='CPU: the TE10 guide with one wave port and the far face pec, port on x_lo and on x_hi (the mode '
-                    'travelling -x): |S11| = 1 (1e-8) and S11 = -e^{-2 j beta L} (6e-2 rad) on both sides. Tolerances '
-                    'are estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'travelling -x): |S11| = 1 (1e-8) and S11 = -e^{-2 j beta L} (6e-2 rad) on both sides. error = '
+                    'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_short,
         max_wall_time=120.0),
@@ -344,7 +343,7 @@ FEM_PORT_3D_CASES = (
         description='CPU: the TE10 guide (16 x 4 x 2 cells) with eps_r 2.25 filling x in [10, 20] mm: S11 and S21 '
                     'against the cascade of TE10 transmission lines (Z = omega mu0 / beta, voltage waves of the empty '
                     'guide; voltage lines fix both mode orientations) within 3e-2, power balance (1e-8) and S12 = S21 '
-                    '(1e-8). Tolerances are estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    '(1e-8). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_dielectric,
         max_wall_time=120.0),
@@ -353,8 +352,8 @@ FEM_PORT_3D_CASES = (
         label='em3d FEM: two-mode wave ports (TE10, TE20)',
         description='CPU: a 20 x 8 mm guide (4 x 8 x 2 cells, 15 mm) at k0 = 2.3 pi / a with two modes per port: '
                     'TE10 / TE20 n_eff vs the closed form (3e-3), the 4 x 4 S: power balance per column (1e-8), S = '
-                    'S^T (1e-8), TE10 -> TE20 conversion below 5e-2. Tolerances are estimates, not yet run. error = '
-                    'number of failed sub-checks, tolerance 0.',
+                    'S^T (1e-8), TE10 -> TE20 conversion below 5e-2. error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_modes,
         max_wall_time=120.0),
@@ -363,8 +362,8 @@ FEM_PORT_3D_CASES = (
         label='em3d FEM: wave ports on an asymmetric discontinuity',
         description='CPU: the TE10 guide (12 x 4 x 2 cells) with an off-centre block (x 10-15 mm, y 0-10 mm) of eps '
                     '4 - 0.4j and of eps 4: S12 = S21 (1e-8) for both, S11 != S22 (> 1e-3), the lossy block absorbs '
-                    '(sum |S|^2 < 1 - 1e-3), the lossless one conserves power (1e-8). Tolerances are estimates, not '
-                    'yet run. error = number of failed sub-checks, tolerance 0.',
+                    '(sum |S|^2 < 1 - 1e-3), the lossless one conserves power (1e-8). error = '
+                    'number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_asymmetric,
         max_wall_time=120.0),
@@ -374,8 +373,7 @@ FEM_PORT_3D_CASES = (
         description='CPU: the TE10 guide extended by 3 cells of PEC elements at x_lo with port 1 on the interior plane '
                     'in front of them (inside +x, claimed plane dofs) and port 2 on x_hi: S equals the outer-face '
                     'two-port of the same (translated) active mesh to 1e-8, power balance 1e-8; the same interior port '
-                    'without the PEC block is refused. Tolerances are estimates, not yet run. error = number of failed '
-                    'sub-checks, tolerance 0.',
+                    'without the PEC block is refused. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_interior,
         max_wall_time=120.0),
@@ -384,8 +382,8 @@ FEM_PORT_3D_CASES = (
         label='em3d FEM: wave-port mode tracking across frequencies',
         description='CPU: two-mode ports (WavePort3D.prepare only): the overlap assignment follows a reversed previous '
                     'order and restores a flipped sign (1e-12); a 2 % frequency step keeps both modes with normalised '
-                    'overlap 1 within 2e-2 and no warnings; a square guide (degenerate TE10 / TE01) warns. Tolerances '
-                    'are estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'overlap 1 within 2e-2 and no warnings; a square guide (degenerate TE10 / TE01) warns. '
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_tracking,
         max_wall_time=60.0),

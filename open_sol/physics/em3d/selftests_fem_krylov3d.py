@@ -13,7 +13,7 @@ _A, _B, _LENGTH = 0.02, 0.01, 0.03     # waveguide (as selftests_fem_ports3d) [m
 _K0 = 1.5 * math.pi / _A
 _TOLERANCE = 1e-10                     # GMRES relative residual of these checks
 _AGREEMENT = 1e-7                      # iterative vs direct S / field (relative)
-_ITERATION_GROWTH = 2.0                # iterations on the refined guide / the coarse one (bound; estimate)
+_ITERATION_GROWTH = 2.0                # iterations on the refined guide / the coarse one (bound)
 _ITERATION_SLACK = 10
 _BOX_SIDE = 0.8e-6                     # dipole box [m] (vacuum, PML shell on every face): 6 window cells (~lambda / 7.5
 _BOX_CELLS = 6                         # at degree 2) in a 2-cell shell (78 % of the cells; the earlier 3-cell window
@@ -136,8 +136,8 @@ FEM_KRYLOV_3D_CASES = (
                     'against host SuperLU on the two-port TE10 waveguide of selftests_fem_ports3d (S within 1e-7, '
                     'iterations recorded per column) and on a z dipole in a PML-bounded vacuum box (6 window cells, '
                     '2-cell shell kept at degree 2 on the coarse level; the driven coefficients within 1e-7). The '
-                    'guide converges in 29 iterations (measured, shift 0); the dipole box with this coarse level is '
-                    'not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'guide converges in 29 iterations (measured, shift 0). error = number of failed sub-checks, '
+                    'tolerance 0.',
         specs=lambda: {},
         check=_check_agreement,
         max_wall_time=300.0),
@@ -147,7 +147,7 @@ FEM_KRYLOV_3D_CASES = (
         description='CPU: the TE10 waveguide (8 x 4 x 2 and 16 x 8 x 4 Kuhn cells, quadratic) with '
                     'NedelecKrylovSolver: the largest GMRES iteration count per column on the finer mesh stays '
                     'within 2 x the coarse one + 10 (an h-robust preconditioner: the degree-1 coarse level is '
-                    'exact). Tolerances are estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'exact). error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_iterations,
         heavy=True,

@@ -13,8 +13,9 @@ import numpy as np
 from ..core.backend import array_module, sparse_module, to_host
 from ..core.constants import DTYPE, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.fv_diffusion import BCSide
-from ..core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
-                                    combine, host_real_lu_bytes)
+from ..core.memory_estimate import (CAPACITY_REFRESH_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
+                                    INT32_BYTES, REASSEMBLY_PHASE, MemoryEstimate, combine, host_real_lu_bytes,
+                                    solver_item, solver_items)
 from ..core.monitors import FieldProbe
 from ..core.solver_base import PhysicsSolver
 from .assembly import (_element_groups, _lagrange_at, _weights, assemble_edge_load, assemble_edge_mass, assemble_load,
@@ -30,6 +31,7 @@ FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')
 RING_ANGLE = 2.0 * math.pi        # whole rings of an axisymmetric (r, z) solve (integrals here are per radian)
 ANCHOR_RTOL = 1e-10               # reduced row sum / diagonal above which a row anchors its connected region
 FEM_FILL_FACTOR = 2.0             # SuperLU fill of an FEM operator over the 5-point heuristic (uncalibrated)
+FEM_REFACTOR_PHASE = 'refactorisation'   # run phase of a re-assembly's operator copy and solver setup (estimates)
 
 
 @dataclass(frozen=True)
@@ -965,7 +967,8 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
     re-assemblies (FEMDiffusionSystem[3D]; False for a caller's own system class); precision / mixed: the pcg's dtype
     name and whether it runs 'mixed' (as diffusion_system_estimate; its workspace from solvers.pcg.workspace_bytes);
     symmetric_known: the cuDSS factor skips its symmetry check (FEMDiffusionSystemCommon vouches; a caller's own
-    system class whose DiffusionDirectSolver is not vouched passes False)."""
+    system class whose DiffusionDirectSolver is not vouched passes False). The factor, its solver copies and the
+    multigrid hierarchy are tagged as the 'linear' job's (solver_item)."""
     n_active = active_dofs(n_dofs, active_fraction)
     entries = int(round(float(entries_per_dof) * n_active))
     csr_bytes = FLOAT64_CSR_ENTRY_BYTES * entries + INT32_BYTES * (n_active + 1)
@@ -987,10 +990,11 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
     build_extra, transient_items = 0, []
     if direct_factor is not None:   # DiffusionDirectSolver: the run-backend copy goes to the host and is dropped
         items.append(('FEM solution vector (run backend)', FLOAT64_BYTES * n_active))
-        host_items.append(direct_factor)
+        host_items.append((solver_item('linear', direct_factor[0]), direct_factor[1]))
         if host_direct is not None:
             from ..solvers.host_direct import host_direct_precision, solver_host_bytes
-            host_items.append(('host direct solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
+            host_items.append((solver_item('linear', 'host direct solver copies (equilibrated operator, row scale; '
+                                                     'mixed: GMRES vectors)'),
                                solver_host_bytes(n_active, entries, complex_values=False, symmetric=True,
                                                  mixed=host_direct_precision(host_direct) == 'mixed')))
         build_extra = refactor_extra = csr_bytes
@@ -1009,16 +1013,16 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
         refactor_extra = 2 * value_bytes * n_active
         if multigrid:
             from ..solvers import multigrid as amg
-            items.append(('multigrid hierarchy (operators, prolongations, vectors)',
+            items.append((solver_item('linear', 'multigrid hierarchy (operators, prolongations, vectors)'),
                           amg.hierarchy_bytes(n_active, value_bytes, entries_per_dof)))
-            host_items.append(('multigrid aggregates and tentative prolongators (host, kept)',
+            host_items.append((solver_item('linear', 'multigrid aggregates and tentative prolongators (host, kept)'),
                                amg.kept_host_bytes(n_active)))
             build_extra = amg.setup_extra_bytes(n_active, value_bytes, entries_per_dof)
             # the old fine operator (hierarchy level 0) is dropped when the setup starts: its peak is the new copy
             # (the kept operator item) and the setup transients
             refactor_extra = build_extra
     if refactorizes:
-        transient_items.append(('refactorisation', 'FEM operator copy and solver setup (run backend)', refactor_extra))
+        transient_items.append((FEM_REFACTOR_PHASE, 'FEM operator copy and solver setup (run backend)', refactor_extra))
     return MemoryEstimate.from_items(items, build_extra=build_extra, host_items=host_items,
                                      transient_items=transient_items)
 
@@ -1043,14 +1047,15 @@ def cudss_back_end(solvers):
 
 
 def cudss_diffusion_estimate(n_unknowns, entries, dimensions, back_end='cudss', input_copy=True,
-                             refactorizes=False, symmetric_known=False) -> MemoryEstimate:
+                             refactorizes=False, symmetric_known=False, role='linear') -> MemoryEstimate:
     """DiffusionDirectSolver on cuDSS (real Cholesky of a device CSR, factorize_device_csr): pool copies, index maps and
     vectors (kept), the plan's peak (build extra; input_copy: the device CSR is a caller temporary), solve /
     refactorisation peaks (transient), the factor outside the pool (dimensions 2 / 3). symmetric_known: the owner
     vouches for symmetry (DiffusionDirectSolver.symmetric_known: a DiffusionSystem, FEMDiffusionSystem[3D], the 2D
-    ElasticSystem), so no transpose map is kept and no int64 key peak taken; False (MagneticFEMSystem): checked."""
-    from ..solvers.direct_estimates import (factor_device_bytes, index_map_bytes, operator_copy_bytes,
-                                            refresh_peak_bytes, solve_peak_bytes)
+    ElasticSystem), so no transpose map is kept and no int64 key peak taken; False (MagneticFEMSystem): checked. Every
+    item the solver job `role`'s (solver_item)."""
+    from ..solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
+                                            index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_peak_bytes)
     n_unknowns, entries = int(n_unknowns), int(entries)
     mixed = back_end == 'cudss_mixed'
     check = not symmetric_known
@@ -1073,15 +1078,17 @@ def cudss_diffusion_estimate(n_unknowns, entries, dimensions, back_end='cudss', 
     # kept transpose map (checked only), lower values (+ their float32 copy), diagonal and rhs buffer come after it
     plan_peak = (refresh - (INT32_BYTES * entries if check else 0) - FLOAT64_BYTES * (lower + n_unknowns) - rhs_buffer
                  - (FLOAT32_BYTES * lower if mixed else 0))
-    transient_items = [('linear solve', 'cuDSS solve vectors (mixed: the GMRES basis)',
+    transient_items = [(CUDSS_SOLVE_PHASE, 'cuDSS solve vectors (mixed: the GMRES basis)',
                         solve_peak_bytes(n_unknowns, FLOAT64_BYTES, mixed))]
     if refactorizes:   # a refresh, or its probe solve on the uploaded / equilibrated values, whichever is larger
-        transient_items.append(('refactorisation', 'cuDSS refactorisation (input CSR, refresh or probe peak)',
+        transient_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (input CSR, refresh or probe peak)',
                                 refresh_peak_bytes(entries, FLOAT64_BYTES, symmetry_check=check, n_unknowns=n_unknowns,
                                                    mixed=mixed) + input_bytes))
     permanent, extra = factor_device_bytes(n_unknowns, entries, FLOAT64_BYTES, dimensions, mixed)
-    return MemoryEstimate.from_items(items, build_extra=plan_peak, transient_items=transient_items,
-                                     external_items=(('cuDSS factor (outside the cupy pool)', permanent),),
+    factor = f"cuDSS Cholesky factor ({'mixed' if mixed else 'double'})"
+    return MemoryEstimate.from_items(solver_items(role, items), build_extra=plan_peak,
+                                     transient_items=solver_items(role, transient_items),
+                                     external_items=((solver_item(role, factor), permanent),),
                                      external_extra=extra)
 
 
@@ -1112,3 +1119,132 @@ def fem_solve_host_ops(mesh, order, transient) -> tuple:
     if transient:   # C/dt u_old: one host CSR product (8 B value + 4 B index per entry, vector read and written)
         stream += unknowns * (12.0 * entries + 16.0)
     return (HostStream(stream), Transfer(12.0 * elements + 16.0 * unknowns), PythonCalls(_SOLVE_NUMPY_CALLS))
+
+
+# ---- solve method (core.solve_method) of the diffusion physics: DiffusionSystem (core.fv_diffusion*) and the FEM
+# systems here; heat, electric_currents / electrostatics (magnetic may reuse it) ----
+
+@dataclass(frozen=True)
+class DiffusionWords:
+    """What a diffusion physics' solve method says, in its user's words: field ('the temperature'), equations
+    (completes '... links each unknown to its neighbours': 'The heat balance of each cell'), sources_title / sources
+    (the right-hand side step), capacity (what a transient step adds to the matrix), solution (what one solve gives the
+    model) and fields (the write-back step's text)."""
+    field: str
+    equations: str
+    sources_title: str
+    sources: str
+    solution: str
+    fields: str
+    capacity: str = ''
+
+
+def diffusion_item_groups(estimate, role='linear') -> dict:
+    """Memory labels of a diffusion physics' estimate by the step that creates them, as HeldObject-ready (label, own)
+    pairs (own: freed at the end of that step): 'assembly' (untagged host arrays), 'prepare' (the solver job `role`'s
+    items but its solve phase; a FEM re-assembly's copy), 'solve' (the cuDSS solve phase), 'fields' (the other run and
+    phase items: flux post-processing, kept shares, driven bases); a DiffusionSystem re-assembly's or capacity
+    refresh's temporaries (REASSEMBLY_PHASE, CAPACITY_REFRESH_PHASE) go to 'assembly'. Untagged device arrays kept from the build (fields,
+    operators, CG vectors) belong to no step: the solve flow shows them as held from the build."""
+    from ..solvers.direct_estimates import CUDSS_SOLVE_PHASE
+    tag = solver_item(role, '')
+    groups = {'assembly': [], 'prepare': [], 'solve': [], 'fields': []}
+    for label, _ in estimate.host_items:
+        groups['prepare' if label.startswith(tag) else 'assembly'].append((label, label.endswith('(transient)')))
+    for label, _ in estimate.items + estimate.external_items:
+        if label.startswith(tag):
+            groups['prepare'].append((label, False))
+    for label, _ in estimate.run_items:
+        groups['prepare' if label.startswith(tag) else 'fields'].append((label, False))
+    for phase, label, _ in estimate.transient_items + estimate.external_transient_items:
+        if phase == CUDSS_SOLVE_PHASE:
+            groups['solve'].append((label, True))
+        elif label.startswith(tag) or phase == FEM_REFACTOR_PHASE:
+            groups['prepare'].append((label, True))
+        elif phase in (REASSEMBLY_PHASE, CAPACITY_REFRESH_PHASE):
+            groups['assembly'].append((label, True))
+        else:
+            groups['fields'].append((label, True))
+    return groups
+
+
+def _held_items(pairs, key) -> tuple:
+    """HeldObjects of diffusion_item_groups pairs created at step `key` (an own item freed there)."""
+    from ..core.solve_method import HeldObject
+    labels = []
+    for label, own in pairs:   # a label listed twice (a factor of several phases) is one object
+        if label not in (held.label for held in labels):
+            labels.append(HeldObject(label, until=key if own else ''))
+    return tuple(labels)
+
+
+def diffusion_solver_steps(linear, backend, *, unknowns, solution, prepare=(), solve=(), refactorizes=False,
+                           transient=False, keys=('prepare', 'solve')) -> tuple:
+    """(prepare, solve) MethodSteps of the 'linear' job of a diffusion physics (linear: its schema ResolvedSolver; pcg,
+    sparse_direct (DiffusionDirectSolver: a real Cholesky on cuDSS / PARDISO double, MUMPS LDL^T, SuperLU LU) or
+    banded) on `unknowns`; prepare / solve: HeldObjects of diffusion_item_groups; refactorizes: set up for every new
+    matrix, else once; transient: CG stops relative to the step's change."""
+    from dataclasses import replace
+    from ..solvers.solve_steps import banded_solve_steps, direct_solve_steps, pcg_solve_steps
+    from ..solvers.sparse_direct import expected_back_end
+    how_often = 'for every new matrix' if refactorizes else 'once'
+    name = linear.solver_type.name
+    if name == 'pcg':
+        return pcg_solve_steps('linear', linear.values, unknowns=unknowns, solution=solution, setup=prepare,
+                               iterate=solve, prepared=how_often,
+                               reference='initial_residual' if transient else 'rhs', keys=keys)
+    if name == 'banded':
+        return banded_solve_steps('linear', unknowns=unknowns, solution=solution, factor=prepare, solve=solve,
+                                  factorised=how_often, keys=keys)
+    if name != 'sparse_direct':
+        raise ValueError(f"diffusion solve method: no steps for a '{name}' linear solver")
+    back_end = expected_back_end(linear.values.get('back_end', 'auto'), backend, n_unknowns=unknowns)
+    factorise, solved = direct_solve_steps('linear', back_end, symmetric=True, solution=solution, factor=prepare,
+                                           solve=solve, factorised=how_often, keys=keys)
+    if back_end in ('cudss', 'pardiso'):   # positive_definite: a double Cholesky (mixed: LDL^T, as the runtimes)
+        factorise = replace(factorise, title=factorise.title.replace('(LDL^T,', '(Cholesky,'),
+                            terms=tuple('cholesky' if term == 'ldlt' else term for term in factorise.terms))
+    return factorise, solved
+
+
+def diffusion_solve_method(estimate, *, words, linear, backend, unknowns, unknowns_text, row_entries, transient=False,
+                           refactorizes=False, repeat=None, probes=0, face_values=0, sources_work=(), solve_text=''):
+    """SolveMethod of a DiffusionSystem / FEM diffusion physics' solve in a stationary or time_dependent study (None
+    without a resolved 'linear' solver), mirroring its step(): the build assembles and prepares the solver (finalize),
+    the study adds the sources, solves and writes the fields; estimate = the physics' MemoryEstimate (its items placed
+    by diffusion_item_groups); words: DiffusionWords; unknowns_text completes '<field> is ...'; row_entries: matrix
+    entries per row; transient: implicit-Euler steps; refactorizes: the matrix follows the solved state; repeat (title,
+    text): the step saying what repeats (time steps, fixed point), None without; probes / face_values: the recipe's
+    probe and face-value items; sources_work: run-time labels of the physics' own work per solve (FEM host work);
+    solve_text: replaces words.solution in the solve step (driven bases)."""
+    from ..core.solve_method import MethodStep, SolveMethod
+    from ..core.time_estimate import (DIFFUSION_ASSEMBLY_ITEM, DIFFUSION_FACE_VALUES_ITEM, DIFFUSION_PROBES_ITEM,
+                                      DIFFUSION_RHS_ITEM, DIFFUSION_UPDATE_ITEM)
+    if linear is None:
+        return None
+    groups = diffusion_item_groups(estimate)
+    entries = round(float(row_entries))
+    assemble = MethodStep(
+        'assemble', 'Turn the equations into one matrix',
+        f'{words.equations} links each of the {int(unknowns):,} unknowns to its neighbours: one large, mostly empty '
+        f'matrix with about {entries} entries per row.'
+        + (f' {words.capacity}' if transient and words.capacity else ''),
+        terms=('implicit_euler',) if transient else (), creates=_held_items(groups['assembly'], 'assemble'),
+        work=(DIFFUSION_ASSEMBLY_ITEM,))
+    prepare, solve = diffusion_solver_steps(
+        linear, backend, unknowns=unknowns, solution=solve_text or words.solution,
+        prepare=_held_items(groups['prepare'], 'prepare'), solve=_held_items(groups['solve'], 'solve'),
+        refactorizes=refactorizes, transient=transient)
+    sources = MethodStep('sources', words.sources_title, words.sources,
+                         work=(DIFFUSION_RHS_ITEM,) + tuple(sources_work))
+    fields = MethodStep(
+        'fields', 'Write the fields back to the mesh', words.fields, creates=_held_items(groups['fields'], 'fields'),
+        work=(DIFFUSION_UPDATE_ITEM,) + ((DIFFUSION_PROBES_ITEM.format(probes=int(probes)),) if probes else ()),
+        also_work=(DIFFUSION_FACE_VALUES_ITEM.format(updates=int(face_values)),) if face_values else ())
+    steps = (assemble, prepare, sources, solve, fields)
+    if repeat is not None:
+        steps += (MethodStep('repeat', repeat[0], repeat[1]),)
+    set_up = (f'{words.field[:1].upper()}{words.field[1:]} is {unknowns_text}: {int(unknowns):,} unknowns. The build '
+              f"already does the first two steps ('{assemble.title}', '{prepare.title}'); the study starts with the "
+              'sources.')
+    return SolveMethod(steps, set_up=set_up)

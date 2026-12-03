@@ -39,7 +39,7 @@ _FREQUENCY_TOLERANCE = 1e-3   # Kirchhoff roots vs the 4-digit table
 _MASS_TOLERANCE = 1e-2        # m_eff / zeta vs the 3-digit table
 _ZETA_FREE_TOLERANCE = 1e-6   # free-free: int psi dA = 0 exactly (momentum)
 _RADIAL_TOLERANCE = 5e-3      # FE c_psi vs the 1D radial integral of the same shape (0.5 %)
-_GAMMA_TOLERANCE = 1e-2       # FE gamma_gas vs the 4-digit table (first estimate)
+_GAMMA_TOLERANCE = 1e-2       # FE gamma_gas vs the 4-digit table
 _RADIAL_SAMPLES = 20001       # trapezoid samples of the 1D radial references over [b, a]
 _ROOT_GRID = np.linspace(0.5, 8.0, 1501)   # lambda = k a scanned for the Kirchhoff roots
 _SHEAR_SIGNS = np.array([-1.0, -1.0, 1.0, 1.0])   # m = 0 shear V_r ~ -k^2 R' (J0, Y0), +k^2 R' (I0, K0)
@@ -48,7 +48,7 @@ _STRIP = (100.0 * UM, 20.0 * UM, 2.0 * UM)
 _STRIP_CELLS = (16, 4)
 _STRIP_GAP = 5.0 * UM
 _STRIP_SQUEEZE = 10.0           # sigma of the compressible run
-_STRIP_TOLERANCE = 1e-3         # complex force / c / k vs the closed form (first estimate)
+_STRIP_TOLERANCE = 1e-3         # complex force / c / k vs the closed form
 _LOW_SQUEEZE = 1e-4             # sigma of the near-incompressible run
 _STRIP_KNUDSEN = 0.0136
 _EXACT_RTOL = 1e-10             # identities and fields the element space holds
@@ -344,8 +344,7 @@ SQUEEZE_FILM_CASES = (
                     '(exact, 1e-10), the field at element points; a rigid lift over a H = 5 um gap vented at x = 0 / L: '
                     'incompressible c = mu W L^3 / H^3 (1e-9), Veijola slip 1 / (1 + 9.638 Kn^1.159), and at squeeze '
                     'number 10 the complex force -W / (j omega c) (L - (2 / kappa) tanh(kappa L / 2)), kappa^2 = j '
-                    'omega 12 mu / (H^2 p_a), within 1e-3 (first estimate). error = number of failed sub-checks, '
-                    'tolerance 0.',
+                    'omega 12 mu / (H^2 p_a), within 1e-3. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_strip,
         max_wall_time=60.0),
@@ -358,7 +357,7 @@ SQUEEZE_FILM_CASES = (
                     '10 / 20 um within 0.5 % and the table values; the m = 0 Kirchhoff bracket shapes (free-'
                     'free 225.0 kHz, clamped at b 356.0 kHz; m_eff 49.9 / 58.0 ng, zeta 0 / 0.457) give c_psi within '
                     '0.5 % of the 1D radial integral and gamma_gas = c_psi / m_eff = 4235 / 12239 1/s at H = 10 um '
-                    'within 1e-2 (first estimate). error = number of failed sub-checks, tolerance 0.',
+                    'within 1e-2. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_annulus,
         max_wall_time=60.0),

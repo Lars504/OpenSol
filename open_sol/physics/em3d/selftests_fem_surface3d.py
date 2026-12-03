@@ -19,7 +19,7 @@ _LINE = (0.01, 0.002, 0.002)      # length, width (y), plate gap (z) [m]: Z_c = 
 _LINE_CELLS = (16, 2, 2)
 _HALF_WAVE_K = math.pi / _LINE[0]  # beta l = pi: Z_in = Z_L
 _GENERAL_K = 0.6 * math.pi / _LINE[0]
-_S_TOLERANCE = 2e-2               # lumped-port S vs the transmission-line formula (dispersion, estimate)
+_S_TOLERANCE = 2e-2               # lumped-port S vs the transmission-line formula (dispersion)
 _EXACT_TOLERANCE = 1e-8           # reciprocity, losslessness, power balance (linear-algebra identities)
 _SHEET_RESISTANCE = 0.5 * ETA0    # full-section resistive sheet: |S11| = |S21| = 1/2, loss 1/2
 # waveguide with lossy conductor walls (conductor region around a 20 x 10 mm guide, wall thickness 5 mm)
@@ -28,12 +28,12 @@ _WALL = 0.005
 _GUIDE_CELL = 0.0025
 _GUIDE_K = 2.0 * math.pi * 10e9 / C0
 _GUIDE_SIGMA = 1e3                # S/m: alpha l ~ 0.12 (measurable from |S21|), R_s / eta0 ~ 1.7 %
-_ALPHA_TOLERANCE = 5e-2           # relative, perturbation formula vs Leontovich FEM (estimate)
+_ALPHA_TOLERANCE = 5e-2           # relative, perturbation formula vs Leontovich FEM
 # cavity a x b x d with impedance walls on every (pmc) face
 _CAVITY = (0.02, 0.01, 0.02)
 _CAVITY_CELLS = (4, 2, 4)
 _CAVITY_SIGMA = 1e5               # S/m: Q_c ~ 320
-_Q_TOLERANCE = 5e-2               # relative (estimate)
+_Q_TOLERANCE = 5e-2               # relative
 _FREQUENCY_TOLERANCE = 2e-2
 _TOUCHSTONE_TOLERANCE = 1e-10
 
@@ -276,7 +276,7 @@ FEM_SURFACE_3D_CASES = (
                     f'ohm) within {_S_TOLERANCE:g}; at beta l = 0.6 pi the S matrix (50 ohm / eta0) equals the '
                     f'transmission-line ABCD -> S within {_S_TOLERANCE:g}; reciprocity and losslessness '
                     f'{_EXACT_TOLERANCE:g}; ScatteringResult3D.impedances = Z0; Z_in = V / I of the recorded port. '
-                    'Tolerances are estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_lumped_line,
         max_wall_time=120.0),
@@ -286,7 +286,7 @@ FEM_SURFACE_3D_CASES = (
         description='CPU: the TEM line between matched lumped ports with a full-section resistive sheet Z_s = eta0 / '
                     '2 (sheet_kind resistive) in the middle: S11 = -1/2 e^{-j k l}, S21 = 1/2 e^{-j k l} within '
                     f'{_S_TOLERANCE:g}, |S11|^2 + |S21|^2 + loss = 1 within {_EXACT_TOLERANCE:g}, loss = 1/2 W. '
-                    'Tolerances are estimates, not yet run. error = number of failed sub-checks, tolerance 0.',
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_resistive_sheet,
         max_wall_time=120.0),
@@ -296,8 +296,8 @@ FEM_SURFACE_3D_CASES = (
         description='CPU: a 20 x 10 mm guide (30 mm long, 2.5 mm Kuhn cells) inside a 5 mm conductor region of sigma '
                     '1e3 S/m (surface impedance on its claimed surface dofs) between power-voltage wave ports at 10 '
                     'GHz: alpha from -ln|S21| / l and from the wall loss against alpha_c = R_s (2 b pi^2 + a^3 k^2) / '
-                    f'(a^3 b beta k eta0) within {_ALPHA_TOLERANCE:g}; power balance 1e-6. Tolerances are estimates, '
-                    'not yet run. error = number of failed sub-checks, tolerance 0.',
+                    f'(a^3 b beta k eta0) within {_ALPHA_TOLERANCE:g}; power balance 1e-6. '
+                    'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_waveguide_walls,
         max_wall_time=300.0),
@@ -307,7 +307,7 @@ FEM_SURFACE_3D_CASES = (
         description='CPU: TE101 of a 20 x 10 x 20 mm cavity (4 x 2 x 4 Kuhn cells, degree 2), every face pmc with a '
                     'surface impedance of sigma 1e5 S/m frozen at the target: Q against Q_c = (k a d)^3 b eta0 / (2 '
                     f'pi^2 R_s) / (2 a^3 b + 2 b d^3 + a^3 d + a d^3) within {_Q_TOLERANCE:g}, the frequency within '
-                    f'{_FREQUENCY_TOLERANCE:g} of f101. Tolerances are estimates, not yet run. error = number of '
+                    f'{_FREQUENCY_TOLERANCE:g} of f101. error = number of '
                     'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_cavity_q,

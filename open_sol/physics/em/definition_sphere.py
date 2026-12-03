@@ -26,7 +26,10 @@ from .definition_common import (EIGENFREQUENCY_STUDY, EM_FAMILY, FREQUENCY_DOMAI
                                 write_dispersive_materials)
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import pec_memory_estimate
+from .mode_methods import study_wavelengths
 from .renderer_sphere import SphereRenderer
+from .solve_methods_fdfd import (SPHERE_REFINE_ITEM, SPHERE_TERM_ASSEMBLY_ITEM, SPHERE_TERM_EIGEN_ITEM,
+                                 SPHERE_TERM_SOLVE_ITEM, sphere_driven_method, sphere_resonance_method)
 from .solvers.fdfd_sphere import (SPHERE_MATERIAL_SCHEMA_KEY, SPHERE_PERMITTIVITY_ARRAYS, SPHERE_PERMITTIVITY_SLOTS,
                                   SpherePhysics, sphere_dipole_result, sphere_plane_wave_result, sphere_probe_result,
                                   sphere_resonance_table_result)
@@ -107,7 +110,9 @@ _SETTINGS = (
                "family, order by order (er before hr), resonance labels 'resonance k: l = <l> <family>, lambda = ...' "
                'and resonance_table columns multipole_order, family (a curve of lambda versus multipole_order gives '
                'the free spectral range of whispering-gallery modes). null or [] = multipole_order alone.',
-          tip='Several orders solved in one run, e.g. 1, 2, ..., 20 for the scattering of a plane wave.'),
+          tip='Several orders solved in one run, e.g. 1, 2, ..., 20 for the scattering of a plane wave.\n\nFor a '
+              'plane wave, list every order up to N + 4 N^(1/3) + 2, N being the number of outside wavelengths that '
+              "fit around the sphere's circumference."),
     Param('multipole_family', 'choice', 'both', label='Multipole family', choices=_FAMILY_CHOICES,
           choice_labels=(('both', 'Both'), ('er', 'Electric multipoles (radial E)'),
                          ('hr', 'Magnetic multipoles (radial H)')),
@@ -217,8 +222,8 @@ _FEATURES = (
                     'k^2 (I d)^2 / (12 pi) in the medium of its cell, purcell = their ratio (the decay-rate '
                     'enhancement of an emitter there); extras frequency, wavelength, radius, orientation, '
                     'multipole_orders, power_orders (n_wavelengths x n_orders). Not together with a plane_wave.'),
-                summary='A small emitter at a given radius: the power it emits and its enhancement over free space '
-                        '(Purcell factor) at each solved wavelength.',
+                summary='A small emitter at a given radius: the power it emits and how much that exceeds the same '
+                        'emitter in its surrounding material alone (the Purcell factor) at each solved wavelength.',
                 apply=_apply_dipole_source, result=object_result(sphere_dipole_result),
                 validate=validate_driven_point),
     FeatureType('field_probe', 'Field probe', 'probe', 'point', params=_PROBE_PARAMS, object_kinds=('point',),
@@ -471,27 +476,41 @@ def _memory_estimate(settings_values, mesh, context):
     n_cells = int(mesh.nx)    # radial cells (the theta cells only carry the display copies)
     nodes = n_cells + 1
     n_terms = len(_orders(settings_values)) * len(_families(settings_values))
-    host_items = [
+    display_items = [
         ('rendered-only display fields (er, et, hr, ht, h_abs: 5 x float32 per window cell)',
          5 * FLOAT32_BYTES * window_cells),
         ('materials read (4 float32 window copies; eps or mu complex128 per window cell and its theta check)',
-         (4 * FLOAT32_BYTES + 2 * COMPLEX128_BYTES + FLOAT64_BYTES) * window_cells),
-        ('radial eps, mu (complex128) and one term assembly (tridiagonal K, M, A CSR)',
-         2 * COMPLEX128_BYTES * n_cells + 9 * COMPLEX128_CSR_ENTRY_BYTES * nodes),
-        ('host SuperLU factor of the tridiagonal operator', host_counted_lu_bytes(2 * nodes, nodes)),
-        ('solutions, right-hand sides and centre fields (complex128)', (2 * _SOLVE_CLASSES * nodes + 8 * n_cells)
-         * COMPLEX128_BYTES)]
+         (4 * FLOAT32_BYTES + 2 * COMPLEX128_BYTES + FLOAT64_BYTES) * window_cells)]
+    assembly_item = ('radial eps, mu (complex128) and one term assembly (tridiagonal K, M, A CSR)',
+                     2 * COMPLEX128_BYTES * n_cells + 9 * COMPLEX128_CSR_ENTRY_BYTES * nodes)
+    factor_item = ('host SuperLU factor of the tridiagonal operator', host_counted_lu_bytes(2 * nodes, nodes))
+    solutions_item = ('solutions, right-hand sides and centre fields (complex128)',
+                      (2 * _SOLVE_CLASSES * nodes + 8 * n_cells) * COMPLEX128_BYTES)
+    host_items = display_items + [assembly_item, factor_item, solutions_item]
     if eigen_solved(context.spec, context.physics_spec.name):
         n_resonances = int(_study_count(context, 'n_resonances', 6) or 6)
         wanted = 2 * n_resonances + 10
         basis = arnoldi_basis_size(wanted, nodes)
-        host_items += [('Arnoldi basis and eigenvectors of one term (complex128)',
-                        (basis + wanted) * COMPLEX128_BYTES * nodes),
-                       (f'resonance node vectors ({n_terms} terms x {n_resonances})',
-                        n_terms * n_resonances * COMPLEX128_BYTES * nodes)]
+        basis_item = ('Arnoldi basis and eigenvectors of one term (complex128)',
+                      (basis + wanted) * COMPLEX128_BYTES * nodes)
+        vectors_item = (f'resonance node vectors ({n_terms} terms x {n_resonances})',
+                        n_terms * n_resonances * COMPLEX128_BYTES * nodes)
+        host_items += [basis_item, vectors_item]
+        method = sphere_resonance_method(
+            n_shells=n_cells, nodes=nodes, n_terms=n_terms, target_wavelength=settings_values['wavelength'],
+            n_resonances=n_resonances, n_wanted=wanted, n_basis=basis,
+            radiation=settings_values['bc_x_hi'] == 'radiation', assembled=(assembly_item[0],),
+            factor=(factor_item[0],), basis=(basis_item[0],), kept_vectors=vectors_item[0],
+            shown=(solutions_item[0],))
+    else:
+        wavelengths = study_wavelengths(settings_values, context)
+        method = sphere_driven_method(
+            n_shells=n_cells, nodes=nodes, n_terms=n_terms, wavelengths=wavelengths,
+            assembled=(assembly_item[0],), factor=(factor_item[0],), solutions=(solutions_item[0],),
+            factorised='at every wavelength' if len(wavelengths) > 1 else 'once')
     return MemoryEstimate.from_items((('state() display fields (e_intensity, q_abs: 2 x float32 per window cell)',
                                        2 * FLOAT32_BYTES * window_cells),),
-                                     host_items=host_items)
+                                     host_items=host_items, methods=(method,))
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -507,17 +526,17 @@ def _time_estimate(settings_values, mesh, context):
         eigenpairs = float(resonance_eigenpairs(context, optical=False))
         basis = float(arnoldi_basis_size(int(eigenpairs), int(nodes)))
         applications = APPLICATIONS_PER_BASIS_GUESS * basis
-        items = (te.TimeItem('multipole term assembly', 'assembly', n_terms, 'exact', assembly),
-                 te.TimeItem('shift-invert eigen-solve per term', 'solve', n_terms, 'guess',
+        items = (te.TimeItem(SPHERE_TERM_ASSEMBLY_ITEM, 'assembly', n_terms, 'exact', assembly),
+                 te.TimeItem(SPHERE_TERM_EIGEN_ITEM, 'solve', n_terms, 'guess',
                              factor_solve + ((applications, solve),
                                              (applications, te.DenseFlops(16.0 * nodes * basis, host=True)))),
-                 te.TimeItem('resonance refinement (exact radiation condition)', 'iteration',
+                 te.TimeItem(SPHERE_REFINE_ITEM, 'iteration',
                              n_terms * eigenpairs * _REFINE_ITERATIONS_GUESS, 'guess', factor_solve + (solve,)))
         return te.TimeEstimate(items)
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
     return te.TimeEstimate((te.TimeItem(
-        'multipole term solve (assembly, factorisation, source classes)', 'solve', points * solves * n_terms, kind,
+        SPHERE_TERM_SOLVE_ITEM, 'solve', points * solves * n_terms, kind,
         assembly + factor_solve + ((float(_SOLVE_CLASSES), solve),),
         limit=None if limit is None else points * limit * n_terms, counter=physics_counter(context, 'term_solves')),))
 
@@ -529,8 +548,8 @@ EM_FDFD_SPHERE = PhysicsType(
     group='em',
     default_instance_name='em',
     description=_DESCRIPTION,
-    summary='Light and layered spheres from a single radial line: Mie scattering, emitters near spheres and '
-            'sphere resonances with their quality factors, as full 3D results at the cost of one radial line.',
+    summary='Light and layered spheres from a single radial line: scattering by spheres (Mie scattering), emitters '
+            'near spheres and sphere resonances with their quality factors, as full 3D results.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

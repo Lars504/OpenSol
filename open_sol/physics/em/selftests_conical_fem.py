@@ -1,6 +1,6 @@
 """Self-tests of the conical eigen paths added with triangles / cuDSS: the Yee symmetrizer D (CPU), em_fdfd_conical on
 triangle meshes (fem_conical: CPU closed forms, the em_modes equivalence, a model run) and the cuDSS LDL^T factors of
-both operators (GPU); physics imports inside the checks only. Written, not run: tolerances are first estimates."""
+both operators (GPU); physics imports inside the checks only."""
 import math
 
 import numpy as np
@@ -326,8 +326,7 @@ CONICAL_FEM_SELFTESTS = (
             f'max |D A - (D A)^T| / max |D A| <= {_YEE_ASYMMETRY_TOLERANCE:g} (the cuDSS LDL^T acceptance), for cpml x '
             'with pec / pmc y, antisymmetric / symmetric mirrors with cpml, and periodic x (k = 0); with |D| (no E_z '
             f'sign) it must stay above {_YEE_UNSIGNED_MINIMUM:g} (the k_z blocks are Hermitian pairs), and a Bloch '
-            'phase gives no symmetrizer. measured = error = the worst item in tolerance units, tolerance 1. Written, '
-            'not run.'),
+            'phase gives no symmetrizer. measured = error = the worst item in tolerance units, tolerance 1.'),
         specs=lambda: {},
         check=_check_yee_symmetrizer,
         max_wall_time=60.0),
@@ -341,8 +340,7 @@ CONICAL_FEM_SELFTESTS = (
             'TE^z k0^2 = (kc^2 + k_z^2) / eps_t, TM^z k0^2 = kc^2 / eps_zz + k_z^2 / eps_t, kc^2 = (m pi / a)^2 + (n '
             f'pi / b)^2. The {_BOX_CHECKED} exact k0 nearest the target each matched within '
             f'{_BOX_QUADRATIC_TOLERANCE:g} (quadratic) / {_BOX_LINEAR_TOLERANCE:g} (linear), no computed one in that '
-            'band matching none (spurious). Pins the k_z coupling blocks, eps_t on E_t and eps_zz on E_z. '
-            'Tolerances are first estimates; written, not run.'),
+            'band matching none (spurious). Pins the k_z coupling blocks, eps_t on E_t and eps_zz on E_z.'),
         specs=lambda: {},
         check=_check_fem_box,
         max_wall_time=120.0),
@@ -355,7 +353,7 @@ CONICAL_FEM_SELFTESTS = (
             f'{_EQUIVALENCE_WAVELENGTH * 1e6:g} um gives beta, then fem_conical at k_z = beta must have a resonance at '
             f'that omega within {_EQUIVALENCE_TOLERANCE:g} relative: both pencils are the same discrete problem (E_t '
             '= e_t / beta, E_z = j w) read at fixed omega or fixed k_z. Pins the k_z blocks, nu_t and the walls '
-            'against em_modes. Written, not run.'),
+            'against em_modes.'),
         specs=lambda: {},
         check=_check_fem_modes_equivalence,
         max_wall_time=120.0),
@@ -366,10 +364,9 @@ CONICAL_FEM_SELFTESTS = (
             'GPU (conical directly, no model run): a closed lossy dielectric box (eps 2.25 - 0.01j, graded 40 x 30 '
             f'cells, a PEC block, pec / pmc / antisymmetric / pec faces) at k_z = {_YEE_CUDSS_KZ:g} rad/m solved with '
             'the eigen factorization superlu, cudss and cudss_mixed. Expected: every SuperLU resonance matched by the '
-            f'nearest one of each cuDSS solve to {_CUDSS_TOLERANCE:g} relative (first estimate), both cuDSS factors '
+            f'nearest one of each cuDSS solve to {_CUDSS_TOLERANCE:g} relative, both cuDSS factors '
             'the LDL^T of D A (the symmetrizer passed the 1e-12 symmetry check) and cudss_mixed Rayleigh-polished. '
-            'Recorded: refinement steps, device bytes, the factor text, times. Skipped without nvmath-python. '
-            'Written, not run.'),
+            'Recorded: refinement steps, device bytes, the factor text, times. Skipped without nvmath-python.'),
         specs=lambda: {},
         check=_check_yee_cudss,
         backends=('gpu',)),
@@ -394,10 +391,9 @@ CONICAL_FEM_SELFTESTS = (
             f'{_PIPE_RADIUS * 1e6:g} um as the circle inside a pec_domain (window box minus the circle), h = a / 16, '
             f'quadratic, k_z = {_PIPE_KZ:g} rad/m, eigenfrequency study ({_PIPE_RESONANCES} resonances near '
             f'{_PIPE_TARGET * 1e6:g} um). Expected: every resonance_table row matches a pipe mode k0^2 = (x / a)^2 + '
-            f'k_z^2 (x a zero of J_n or J_n\', n <= {_PIPE_MAX_ORDER}) within {_PIPE_TOLERANCE:g} relative k0 (first '
-            f'estimate), at least {_PIPE_RESONANCES - 1} rows, one snapshot per row. Pins the builder path (create on '
-            'triangles, element PEC masks, the curved isoparametric wall, resonance table, fem_field snapshots). '
-            'Written, not run.'),
+            f'k_z^2 (x a zero of J_n or J_n\', n <= {_PIPE_MAX_ORDER}) within {_PIPE_TOLERANCE:g} relative k0, '
+            f'at least {_PIPE_RESONANCES - 1} rows, one snapshot per row. Pins the builder path (create on '
+            'triangles, element PEC masks, the curved isoparametric wall, resonance table, fem_field snapshots).'),
         specs=_pipe_specs,
         check=_check_pipe),
 )

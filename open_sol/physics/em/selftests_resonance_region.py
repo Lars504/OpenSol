@@ -252,7 +252,7 @@ RESONANCE_REGION_SELFTEST_CASES = (
             'filtered tables). Relative omega to '
             f'{_CHAIN_OMEGA_TOLERANCE:g}, fractions to {_FRACTION_TOLERANCE:g}; min_region_fraction > 0 without a '
             'region or > 1 raises ValueError in both; element_region_rows on a hand-made DofMap. measured = error = '
-            'the worst item in tolerance units, tolerance 1. Written, not run.'),
+            'the worst item in tolerance units, tolerance 1.'),
         specs=lambda: {},
         check=_check_chains,
         max_wall_time=60.0),
@@ -273,7 +273,7 @@ RESONANCE_REGION_SELFTEST_CASES = (
             f'and 0 for side-room resonances (to {_FRACTION_TOLERANCE:g}: the PEC column decouples the rooms), '
             f"relative omega tensor {_BOX_OMEGA_TOLERANCES[TENSOR_MESH]:g}, triangles "
             f"{_BOX_OMEGA_TOLERANCES[TRIANGLE_MESH]:g}, {_N_RESONANCES} snapshots per run. measured = error = the "
-            'worst item in tolerance units, tolerance 1. Written, not run.'),
+            'worst item in tolerance units, tolerance 1.'),
         specs=_box_specs,
         check=_check_box,
         max_wall_time=120.0),

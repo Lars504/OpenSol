@@ -167,7 +167,7 @@ def _tree_nodes(spec, registry, results_available=False, mesh_estimates=None) ->
     for obj in spec.geometry:
         kind = GEOMETRY_KINDS.get(obj.kind)
         kind_label = kind.label if kind is not None else f'unknown kind {obj.kind!r}'
-        used = ', used by a composite' if obj.name in consumed else ''
+        used = ', part of a combination' if obj.name in consumed else ''
         nodes.append(_TreeNode(('geometry', obj.name), ('geometry',), f'{obj.name} ({kind_label}{used})'))
 
     nodes.append(_TreeNode(('selections',), root, 'Selections'))

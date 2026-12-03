@@ -19,8 +19,8 @@ from ..core.domain import Domain, containing_cell
 from ..core.domain3d import Domain3D
 from ..core.grid import DEFAULT_COURANT_FACTOR, courant_time_step, edges_from_widths, uniform_cell_count
 from ..core.grid3d import courant_time_step_3d
-from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, SOLVER_JOB_TAG, MemoryEstimate, combine,
-                                    grid_transfer_estimate, solver_job_of)
+from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine, grid_transfer_estimate,
+                                    solver_item_of)
 from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_uniform_spacing, segment_widths
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
@@ -2357,12 +2357,13 @@ _ITEM_OWNER = re.compile(r"^(?:mesh '[^']+': )?(?:physics '[^']+'|feature '[^']+
 
 
 def memory_item_owner(label) -> str:
-    """The label of an estimate_memory item up to its item ("physics '<p>'", "physics '<p>': <role> solver", 'model',
-    ...: _ITEM_OWNER and the solver_job_items tag); '' for a label without an owner part (a grid transfer)."""
+    """The label of an estimate_memory item up to its item ("physics '<p>'", "physics '<p>': solver '<role>'",
+    'model', ...: _ITEM_OWNER and the core.memory_estimate.solver_item tag); '' for a label without an owner part (a
+    grid transfer)."""
     match = _ITEM_OWNER.match(label)
     if match is None:
         return ''
-    _, item_label = solver_job_of(match.group(1))
+    _, item_label = solver_item_of(match.group(1))
     return label[:len(label) - len(item_label) - 2]   # without the ': ' before the item
 
 
@@ -2379,10 +2380,11 @@ def memory_by_owner(items) -> list:
 
 
 def memory_owner_text(owner) -> str:
-    """Wording of a memory_item_owner in an issue: "physics '<p>': <role> solver" reads "<role> solver job of physics
-    '<p>'" (the solve flow's solver job step); any other owner as it is."""
+    """Wording of a memory_item_owner in an issue: "physics '<p>': solver '<role>'" reads "<role> solver job of physics
+    '<p>'" (the solve flow's solver job box); any other owner as it is."""
     holder, separator, job = owner.rpartition(': ')
-    return f'{job} job of {holder}' if separator and job.endswith(SOLVER_JOB_TAG[:-2]) else owner
+    role, rest = solver_item_of(f'{job}: ') if separator else ('', '')
+    return f'{role} solver job of {holder}' if role and not rest else owner
 
 
 def fitted_memory_estimate(spec, parameters, registry, mesh_estimate, memory_budget, estimate=None, by_mesh=None,

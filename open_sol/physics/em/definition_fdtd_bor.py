@@ -75,8 +75,8 @@ _SETTINGS = (
                'build (no later scripted source of a new kind); mode_source / mode_monitor need a single order.',
           tip='Several azimuthal orders summed in one run, e.g. 0, 1, 2, ..., 8.\n\n'
               'A point source then becomes a true point source beside the axis (not a ring); the field is summed over '
-              'all listed orders, so list every order from 0 up to a few more than 2 pi x source radius / wavelength. '
-              'Each order adds time-stepping work.'),
+              'all listed orders, so list every order from 0 up to a few more than the number of wavelengths that fit '
+              'around the circle through the source. Each order adds time-stepping work.'),
     Param('courant_factor', 'float', 0.99, label='Time step factor', unit='1', min=0.0, min_exclusive=True, max=1.0,
           help='Fraction of the exact leap-frog limit 2 / omega_max of this grid and order (vacuum operator, host '
                'eigen-solve at the build), not the 2D CFL rule; stable for eps >= 1, mu_r >= 1 (the build refuses a '
@@ -155,7 +155,10 @@ _MODE_WAVEFORM_PARAMS = tuple(
     replace(param, choices=_PORT_WAVEFORMS,
             choice_labels=tuple(label for label in param.choice_labels if label[0] in _PORT_WAVEFORMS),
             help=f'{param.help} mode_source: gaussian or cw only (the launch drives the imaginary part of the profile '
-                 'with the quadrature partner of the waveform; keep a gaussian bandwidth <= 0.6).')
+                 'with the quadrature partner of the waveform; keep a gaussian bandwidth <= 0.6).',
+            tip='Time shape of the launched mode.\n\n- Gaussian pulse: a short burst covering a band of wavelengths, '
+                "for spectra; keep its 'Relative bandwidth' at 0.6 or below.\n- Continuous wave: one wavelength, "
+                'switched on smoothly and steady after about 15 periods.')
     if param.name == 'waveform' else param for param in waveform_params())
 _MODE_SOURCE_PARAMS = _MODE_WAVEFORM_PARAMS + _PORT_POWER_PARAMS
 _MODE_MONITOR_PARAMS_TD = FLUX_PARAMS + _MODE_MONITOR_PARAMS
@@ -415,8 +418,8 @@ EM_FDTD_BOR = PhysicsType(
     default_instance_name='em',
     description=_DESCRIPTION,
     summary='Light in round structures (disks, rings, pillars, lenses) simulated step by step in time from a cut '
-            'through their axis: full 3D fields of one azimuthal order at the cost of a 2D model, one pulse giving a '
-            'whole spectrum or the ring-down of a resonator.',
+            'through their axis: full 3D fields with a set number of oscillations around the axis (azimuthal order) at '
+            'the cost of a 2D model, one pulse giving a whole spectrum or the decay of a resonator.',
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,

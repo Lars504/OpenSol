@@ -546,7 +546,7 @@ BOR_ORDER_SELFTEST_CASES = (
         description=(
             'CPU check of physics/em/bor_line_block and the matrix terms / kept factors of solvers/line_block (cpu '
             'backend, no model run) on the small em_bor_order_sweep grid (anisotropic dielectric block, cylindrical '
-            'PML; every item is algebraic, so any grid with nz > nr will do; not yet confirmed by a run on it): '
+            'PML; every item is algebraic, so any grid with nz > nr will do): '
             f'orders {", ".join(map(str, _FAMILY_ORDERS))} (the three axis classes and a large shift) as shifts of A(m) = (K0 - k0^2 M) + m K1 + m^2 K2 (one '
             'set_operator per axis class, one batch factor), a ring current solved per order. Normalised errors '
             '(passes at <= 1): the residual against the independently assembled BORSystem operator of that order '
@@ -563,7 +563,7 @@ BOR_ORDER_SELFTEST_CASES = (
         description=(
             'CPU check (no model run): the 1 um PEC cylinder of em_bor_pec_cylinder on its own '
             f'{_EIGEN_CELL * 1e9:g} nm grid ({_EIGEN_CELLS[0]} x {_EIGEN_CELLS[1]} cells: both factor kinds solve the '
-            'same discrete operator; not yet confirmed by a run on it), orders '
+            'same discrete operator), orders '
             f'{", ".join(map(str, _EIGEN_ORDERS))}, {_EIGEN_RESONANCES} resonances each by shift-invert ARPACK on '
             'batched line-block factors (cpu backend, double, bor_line_block.order_factorizations) vs on host SuperLU '
             f'factors: within |omega - omega_t| < {_EIGEN_WINDOW:.3g} omega_t (nearer than the static gradient cluster, '
@@ -579,7 +579,7 @@ BOR_ORDER_SELFTEST_CASES = (
         description=(
             f'Model runs of em_fdfd_bor (eigenfrequency, azimuthal_orders {_MODEL_ORDERS}, {_MODEL_RESONANCES} '
             f'resonances per order) of the PEC cylinder on a {_MODEL_CELL * 1e9:g} nm mesh (expected Bessel error '
-            '~8.5e-4; not yet confirmed by a run at this mesh), once Automatic (host SuperLU, cpu backend) and once '
+            '~8.5e-4), once Automatic (host SuperLU, cpu backend) and once '
             'with a line_block (double) node in the shifted role (default backend): per order the table rows tagged '
             f'azimuthal_order vs the Bessel closed form within {_MODEL_TOLERANCE:g} relative k (no spurious '
             'resonance), one snapshot per row, and the line_block run equal to the SuperLU run within '
@@ -593,7 +593,7 @@ BOR_ORDER_SELFTEST_CASES = (
         description=(
             'CPU check of the driven order sum of physics/em/body_of_revolution (no model run) on the '
             'em_bor_radiation grid (vacuum, cpml; the 1.2 x 1.8 um window and orders 0..4, expected worst item ~0.35 '
-            'against 0.13 with orders 0..6 on 2 x 3 um: not yet confirmed by a run): a z and a y (phi at phi = 0) point dipole of moment I h at '
+            'against 0.13 with orders 0..6 on 2 x 3 um): a z and a y (phi at phi = 0) point dipole of moment I h at '
             f'rho_s = {_offaxis_radius() * 1e6:g} um off the axis, orders 0..{_OFFAXIS_ORDERS[-1]} (each m > 0 with '
             '-m from one factor, order_pair_fields), box flux and far field per order. Normalised errors (passes at '
             f'<= 1): summed box flux vs summed source power ({_IDENTITY_TOLERANCE:g}, exact), vs eta0 k^2 (I h)^2 / '
@@ -603,7 +603,7 @@ BOR_ORDER_SELFTEST_CASES = (
             f'phi average vs U_max sin^2 theta J_m^2 (1 + (m > 0)) (max deviation / U_max, {_PATTERN_TOLERANCE:g}), '
             f'and for m = {", ".join(str(-order) for order in _PARITY_ORDERS)} the mirrored terms of a mixed z + phi '
             f'source vs direct solves on A(-m) ({_PARITY_TOLERANCE:g} relative), at m = -1 also an axis-cell r '
-            "element (its moved axis half flips with m: order_pair_fields minus_rhs; not yet confirmed by a run). "
+            "element (its moved axis half flips with m: order_pair_fields minus_rhs). "
             'Pins A(-m) = P A(m) P, the 3D point '
             'element normalisation per order, the orthogonal power sum and the phased far-field sum. The sum stops at '
             'm = 4: the recorded m = 5 share of the y dipole, 1.9e-5, leaves a ~1e-2 U_max cross term in its pattern.'),
@@ -616,8 +616,8 @@ BOR_ORDER_SELFTEST_CASES = (
         description=(
             'Model run of em_fdfd_bor (stationary, azimuthal_orders 0..'
             f'{_OFFAXIS_ORDERS[-1]}: the driven order sum) of a z point_source {_offaxis_radius() * 1e6:g} um off the '
-            'axis in vacuum on the em_bor_radiation grid (1.2 x 1.8 um, cpu backend; not yet confirmed by a run '
-            f'with this grid and orders), flux_monitor lines closing a box ({_OFFAXIS_BOX[1] * 1e6:g} um side, '
+            'axis in vacuum on the em_bor_radiation grid (1.2 x 1.8 um, cpu backend), '
+            f'flux_monitor lines closing a box ({_OFFAXIS_BOX[1] * 1e6:g} um side, '
             f'+-{_OFFAXIS_BOX[0] * 1e6:g} um: the analytic_bor_dipole_radiation pairing, the CPU box of '
             'em_bor_offaxis_dipole) and a far_field box. Normalised errors (passes at <= 1): top - '
             f'bottom + side power vs eta0 k^2 (I h)^2 / (12 pi) ({_POWER_TOLERANCE:g}), the per-order shares from '
@@ -643,7 +643,7 @@ BOR_ORDER_SELFTEST_CASES = (
             'P_SuperLU| / max |P_SuperLU| of the top - bottom + side power over the wavelengths '
             f'(double {_BATCH_TOLERANCES["double"]:g}, mixed {_BATCH_TOLERANCES["mixed"]:g}), and the run summary '
             'must record the shifted role as line_block with batched_operators = the wavelength count and '
-            'rejected_factor_solves 0. Not yet confirmed by a run.'),
+            'rejected_factor_solves 0.'),
         specs=lambda: _superlu_runs_on_cpu(_model_wavelength_batch_specs()),
         check=_check_model_wavelength_batch),
     SelfTestCase(

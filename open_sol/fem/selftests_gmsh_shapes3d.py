@@ -292,7 +292,7 @@ GMSH_SHAPES_3D_SELFTEST_CASES = (
             f'({_TWIN_RTOL:g}), a short loop refused, geo_text writes two Ruled ThruSections and an x-directed '
             'Cylinder; with gmsh the member elements hold the exact prism / taper volumes within '
             f'{_PLANAR_RTOL:g} (conforming flat faces) and the faceted cylinder within {_CURVED_RTOL:g} (skipped '
-            'without gmsh). error = failed sub-checks, tolerance 0. Written, not run.'),
+            'without gmsh). error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_prism_solids,
         max_wall_time=300.0),
@@ -306,7 +306,7 @@ GMSH_SHAPES_3D_SELFTEST_CASES = (
             'sheets, a sheet whose edge leaves the grid lines refused (area check); with gmsh (else skipped) a z '
             'sheet and an x sheet with slanted edges next to a box: every sheet node on its plane (1e-9 um), the '
             f'faces cover the polygon area within {_PLANAR_RTOL:g}, find_sheet_faces finds the same faces. error = '
-            'failed sub-checks, tolerance 0. Written, not run.'),
+            'failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_sheet_dofs,
         max_wall_time=300.0),
@@ -319,7 +319,7 @@ GMSH_SHAPES_3D_SELFTEST_CASES = (
             '(scale 1e-6, volume 1 / 2) resolve to their bounding boxes, volume 3 is refused, and the gmsh mesh '
             'gives each its elements (TetrahedronMesh.cad_volumes) holding its exact volume within '
             f'{_CURVED_RTOL:g} (the sphere faceted), both regions tagged. Skipped without gmsh. error = failed '
-            'sub-checks, tolerance 0. Written, not run.'),
+            'sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_cad_import,
         max_wall_time=300.0),

@@ -302,8 +302,7 @@ MESH_SELFTEST_CASES = (
                     '1.3: fewer than 200 cells per axis (1000 at the base size), largest cell 50-125 um, ratio <= '
                     '1.05 x 1.3. A 3D '
                     'z axis of 12 tanh cells (ratio 3), the spec round trip of the new fields and a z axis entry '
-                    'rejected in 2D. error = number of failed sub-checks, tolerance 0. The anisotropic checks at '
-                    '20 nm not yet confirmed by a run (a rebound constant made them test a uniform 100 nm grid).',
+                    'rejected in 2D. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_mesh_options,
         max_wall_time=60.0),
@@ -323,7 +322,7 @@ MESH_SELFTEST_CASES = (
                     'refined circle; the h_min floor warning for a circle refined to h / 200 (below the default '
                     'h_min), silent with h_min = h / 400 set; api.check meshes records; an AdaptationSpec round trip, unknown target error and '
                     'target rename (also of a \'sweep\' analytic-curve series). error = number of failed sub-checks, '
-                    'tolerance 0. The series rename check not yet confirmed by a run.',
+                    'tolerance 0.',
         specs=lambda: {},
         check=_check_per_physics_spec,
         max_wall_time=60.0),
@@ -336,7 +335,7 @@ MESH_SELFTEST_CASES = (
                     'refined to 10 nm (no raster pixel centre inside it: the pixel-mean band density), and the TFLN '
                     'rib of adaptation_rib_modes at h 100 nm with its cpml faces: window elements (estimate of the '
                     'pec-walled twin) and PML ring elements apart. measured = the largest |estimate / built - 1|; '
-                    'passes at <= 0.15. The thin film not yet confirmed by a run.',
+                    'passes at <= 0.15.',
         specs=lambda: {},
         check=_check_triangle_estimate,
         max_wall_time=60.0),

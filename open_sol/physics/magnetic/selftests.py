@@ -534,7 +534,7 @@ def _check_half_model(results_by_name):
 # an axial applied field; sensor disc (r < 31 um, 10 um thick) 'gap' below the lower tip. Mesh: base 0.5 mm, the
 # needle's side refined in r only (vertical line, 5 um), the lower tip zone in r and z (5 um, holds every sensor
 # position of the sweep), the upper tip at 20 um. The external-field ring sits 10 mm (r) and 12.5 mm (z) from the
-# needle, where its own dipole field is small but not zero. Not run yet: mesh size, CG count and gains unverified.
+# needle, where its own dipole field is small but not zero.
 FLUX_CONCENTRATOR_LABEL = 'Flux-concentrator needle'
 FLUX_CONCENTRATOR_DESCRIPTION = (
     'Magnetostatics, axisymmetric, stationary sweep: a Metglas needle (r = 31 um, l = 15 mm, mu_dc 1e5) in a uniform '
@@ -768,8 +768,7 @@ SELFTEST_CASES = (
                      f"{_PICARD_SETTINGS['nonlinear_tolerance']:g}. error = max of the relative H_y, B_y and B_x "
                      f'errors; measured = min B_y [T]; tolerance {_TOLERANCE:g} (the direct solves leave round-off '
                      'and the float32 field storage, ~1e-7, plus the loop stop); the Picard iterations are reported. '
-                     'Pins the damped Picard loop on a current-driven part. Not run yet with the sparse_direct node '
-                     'and relaxation 0.44 (was pcg, 0.3: 42 iterations).'),
+                     'Pins the damped Picard loop on a current-driven part.'),
         specs=_saturating_sheet_specs, check=_check_saturating_sheet),
     SelfTestCase(
         name='magnet_mirror_parity', label='Magnetostatics: mirror parity of A, B and H',

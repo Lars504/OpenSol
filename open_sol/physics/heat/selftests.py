@@ -415,8 +415,7 @@ SELFTEST_CASES = (
                      'rectangle between the four centres on any widths, so the cell-centred scheme should stay '
                      'supraconvergent: measured = observed order of the relative max error between the two finest '
                      f'grids, expected 2, error = max(0, 2 - order), tolerance {CROSS_ORDER_TOLERANCE:g} (a cross term '
-                     'with the wrong weight or sign converges to another solution: order -> 0). Not yet confirmed by '
-                     'a run.'),
+                     'with the wrong weight or sign converges to another solution: order -> 0).'),
         specs=lambda: {}, check=_check_cross_conduction_convergence, max_wall_time=30.0),
     SelfTestCase(
         name='heat_cross_flux_dissipation',
@@ -431,7 +430,7 @@ SELFTEST_CASES = (
                      '-k_xy (dT/dy, dT/dx) in every cell and the total flux -K grad T in the cells off the outer '
                      'faces. error = the worst relative error (flux over max |-K grad T|), tolerance '
                      f'{CROSS_FLUX_TOLERANCE:g}; post-processing without the cross part misses (2) by ~55 % and (1) '
-                     'by the cross share of the energy. Not yet confirmed by a run.'),
+                     'by the cross share of the energy.'),
         specs=lambda: {}, check=_check_cross_flux_dissipation, max_wall_time=30.0),
     SelfTestCase(
         name='heat_convection_strips', label='Heat: Robin strips along x and y (graded mesh)',
@@ -450,7 +449,6 @@ SELFTEST_CASES = (
                      f'T_exact| over both runs / {TEMPERATURE_SPAN:g} K, expected 0, tolerance '
                      f'{EXACT_IDENTITY_TOLERANCE:g} (float64 CG to 1e-12, float32 T). This pins the Robin series '
                      'term, the held-domain faces, k_yy and the y-face conductances on cells with dx != dy (a k_xx / '
-                     'k_yy or dx / dy swap fails); error inf when along_y gets no cells with dx != dy. Not yet run '
-                     f'at the {GRADED_FINE_CELL * 1e6:g} um band.'),
+                     'k_yy or dx / dy swap fails); error inf when along_y gets no cells with dx != dy.'),
         specs=_convection_strip_runs, check=_check_convection_strips),
 )

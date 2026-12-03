@@ -2644,8 +2644,7 @@ SOLVER_SELFTEST_CASES = (
                     f'{_PARITY_TOLERANCE:g}; refinement to a 1e-9 residual). '
                     'factorize_operators: a batch of three complex non-symmetric grid operators '
                     '(the sparse_direct case operator with fresh random diagonals), each shift solved against its '
-                    'own scipy spsolve with the same tolerance, accepted, and invalid after the next set_operator. '
-                    'Not yet run with two omega values.',
+                    'own scipy spsolve with the same tolerance, accepted, and invalid after the next set_operator.',
         specs=lambda: {}, check=_check_line_block, max_wall_time=120.0, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='solver_block_eigen_cpu_gpu',
@@ -2669,8 +2668,7 @@ SOLVER_SELFTEST_CASES = (
                     '(double, dense), the work counters (solves, dense solves, iterations split, K / M applications '
                     'equal to the results, preconditioner applications, block size, none unconverged); the runtime '
                     'refuses precision single, an unknown preconditioner and as many wanted pairs as free unknowns. '
-                    'error = number of failed sub-checks, tolerance 0; gpu half skipped without a usable GPU. '
-                    'Written, not run.',
+                    'error = number of failed sub-checks, tolerance 0; gpu half skipped without a usable GPU.',
         specs=lambda: {}, check=_check_block_eigen, max_wall_time=120.0, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='solver_eigsh_shift_on_eigenvalue',
@@ -2681,7 +2679,7 @@ SOLVER_SELFTEST_CASES = (
                     '(d_p(n) = 2 - 2 cos(p pi / (n + 1))), so K - shift M is singular to rounding; eigsh_shifted '
                     'factors and runs eigsh at sigma = shift (1 + 1e-4). Expected: converged, the '
                     f'{_ON_EIGENVALUE_CHECKED} exact eigenvalues nearest the shift each matched by a returned one to '
-                    f'{_ON_EIGENVALUE_TOLERANCE:g} relative (error 1 when not converged). Written, not run.',
+                    f'{_ON_EIGENVALUE_TOLERANCE:g} relative (error 1 when not converged).',
         specs=lambda: {}, check=_check_eigsh_on_eigenvalue, max_wall_time=60.0),
     SelfTestCase(
         name='solver_arpack_cudss',
@@ -2746,7 +2744,7 @@ SOLVER_SELFTEST_CASES = (
                     'prices a kept-ordering plan '
                     'at CUDSS_KEPT_ORDERING_PLAN_FRACTION, a deferred check per refreshed double device-values factor '
                     'and no 3D value upload from device values. Passes as skipped without nvmath-python (the CPU '
-                    'part still judged). Written, not run.',
+                    'part still judged).',
         specs=lambda: {}, check=_check_sparse_direct_cudss, max_wall_time=120.0, backends=('gpu',)),
     SelfTestCase(
         name='solver_cudss_device_pencil',
@@ -2836,7 +2834,7 @@ SOLVER_SELFTEST_CASES = (
                     'SuperLU) and, with a usable GPU and nvmath-python, the cuDSS double LDL^T (cudss_mixed recorded '
                     'only); the cuDSS factor is refactorised across all eight shifts with one plan (the shifted '
                     'operator keeps the mass pattern at sigma = 0 too); the counting SuperLU directly. error = number '
-                    'of mismatches, tolerance 0. Written, not run.',
+                    'of mismatches, tolerance 0.',
         specs=lambda: {}, check=_check_eigen_inertia, max_wall_time=120.0, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='eigen_band_merge',
@@ -2847,8 +2845,7 @@ SOLVER_SELFTEST_CASES = (
                     f'relative error <= {_BAND_TOLERANCE:g}), info expected_count = the dense count, the returned '
                     f'modes M-orthogonal (|cos| <= {_BAND_ORTHOGONALITY:g}); solve_modes_at_shifts at two targets '
                     '(just above the 11th and 13th eigenvalues) gives the distinct eigenvalues of the two solve_modes '
-                    'runs, with no fewer modes than their clustered union and no more than both runs together. '
-                    'Written, not run.',
+                    'runs, with no fewer modes than their clustered union and no more than both runs together.',
         specs=lambda: {}, check=_check_eigen_band, max_wall_time=120.0),
     SelfTestCase(
         name='solver_host_direct_cpu_gpu',
@@ -2882,7 +2879,7 @@ SOLVER_SELFTEST_CASES = (
                     'raises missing_text without the wrapper; a host mixed eigen request below mixed_min_unknowns '
                     'factors in double; quiet_openblas holds the OpenBLAS pools at one thread for PARDISO names only '
                     '(nested, restored after; nothing without threadpoolctl). Passes as skipped without python-mumps / '
-                    'pydiso (the role part still judged). Run with pydiso; the MUMPS part written, not run.',
+                    'pydiso (the role part still judged).',
         specs=lambda: {}, check=_check_host_direct, max_wall_time=120.0, backends=('cpu', 'gpu')),
     SelfTestCase(
         name='solver_arpack_host_direct',
@@ -2894,7 +2891,7 @@ SOLVER_SELFTEST_CASES = (
                     f'{_PARITY_TOLERANCE:g}), one analysis for all eight shifts (double; one more when the PARDISO '
                     'thread rule re-analysed after a one-thread solve), eigs_shifted of the complex '
                     'symmetric pencil (1 + 0.01 j) K, M against superlu, a Hermitian count_below by the counting '
-                    'SuperLU. Passes as skipped without python-mumps / pydiso. Written, not run.',
+                    'SuperLU. Passes as skipped without python-mumps / pydiso.',
         specs=lambda: {}, check=_check_arpack_host_direct, max_wall_time=120.0),
     SelfTestCase(
         name='solver_host_scale_numba',
@@ -2904,7 +2901,7 @@ SOLVER_SELFTEST_CASES = (
                     f'{_SCALE_ROWS} rows and {_SCALE_PER_ROW} entries per row: real, real with a symmetrizer, complex '
                     'values with a complex symmetrizer; measured = error = the worst max |numba - numpy| relative to '
                     f'the peak, tolerance {_SCALE_TOLERANCE:g}. Details: ms per call of both. Without numba nothing '
-                    'is compared. Not yet run.',
+                    'is compared.',
         specs=lambda: {}, check=_check_host_scale_numba, max_wall_time=120.0, backends=('cpu',)),
     SelfTestCase(
         name='solver_cudss_equilibrate_numba',
@@ -2914,8 +2911,7 @@ SOLVER_SELFTEST_CASES = (
                     f'{_SCALE_ROWS} rows and {_SCALE_PER_ROW} entries per row: real with column sums, real with row '
                     'sums only (the symmetric norm), complex values with a complex symmetrizer; measured = error = '
                     'the worst max |numba - numpy| relative to the peak (scaled values and both sums), tolerance '
-                    f'{_SCALE_TOLERANCE:g}. Details: ms per call of both. Without numba nothing is compared. Not yet '
-                    'run.',
+                    f'{_SCALE_TOLERANCE:g}. Details: ms per call of both. Without numba nothing is compared.',
         specs=lambda: {}, check=_check_cudss_equilibrate_numba, max_wall_time=120.0, backends=('cpu',)),
     SelfTestCase(
         name='solver_pattern_merge_numba',
@@ -2927,6 +2923,6 @@ SOLVER_SELFTEST_CASES = (
                     'product, prange over rows) against scipy on that pattern: real M with a real and a complex x, '
                     'complex M; measured = error = the worst max |numba - numpy| relative to the peak, tolerance '
                     f'{_SCALE_TOLERANCE:g} (a wrong slot differs by >= 1 / 2.4e6). Details: ms per call of both. '
-                    'Without numba nothing is compared. Not yet run.',
+                    'Without numba nothing is compared.',
         specs=lambda: {}, check=_check_pattern_merge_numba, max_wall_time=120.0, backends=('cpu',)),
 )

@@ -17,11 +17,19 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   keep insulators off the contact columns.
 - A contact current is a difference of majority-carrier SG terms, so it has a float64 round-off floor ~1e-16 of q D N /
   h, independent of the Newton tolerance (~1e-12 A/m at N_D 1e24, 2 nm cells; shockley_diode_iv: 3 % at ~2e-11 A/m).
+  The contact result's `current_gross` (`contact_current_gross`: summed SG term magnitudes) is that floor's scale, the
+  terminal_current_sum check divides by it (a reverse-biased junction's ~1e-13 A/m sits at the floor).
 - Mirror planes: `set_mirror_faces(mirror_faces(spec))` at create; `contact_currents` / `gate_charge` (so table
   results and scalars) multiply by `mirror_factor` of the region's held sites (tensor: the window edge cell layer;
   triangles: a held node on the window line), the core stays drawn-half. The `symmetry` feature has no apply: every
   outer face is already insulating, the exact even mirror of the FV cells and of the box method. Covered by
   examples/semiconductor/analytic_photoconductor_gain.
+- Solve method (`definition._newton_method`, built by `_newton_estimate` for both mesh kinds): its steps mirror
+  `DriftDiffusionCore.solve` (equilibrium Poisson Newton, voltage ramp, coupled assemble / factorise / solve with chord
+  steps, outputs); the run-time labels are `_time_estimate`'s part prefixes (`_EQUILIBRIUM_NEWTON`, `_NEWTON`,
+  `_NEWTON_RAMP`, `_NEWTON_RE_SOLVE`) and item constants: a renamed or new Newton part changes both. The equilibrium
+  work is `also_work` (a continued sweep value skips it); triangles and cusolver_qr name no run-time items (not
+  estimated).
 
 ## Memory and precision
 - The Newton state, Jacobian and SG / Bernoulli terms stay float64 on the host (scaled carriers span the 1e-150

@@ -36,10 +36,10 @@ Line ranges in api_templates.md (Read with offset / limit; Grep '^## ' lists the
   - lines 3404-3529: `microdisk_bor_eigenmodes` - Microdisk whispering-gallery modes (axisymmetric)
   - lines 3531-3640: `dipole_radiation_3d` - Dipole radiation (3D)
   - lines 3642-3779: `photonic_crystal_slab_bands_3d` - Photonic crystal slab band diagram (3D)
-  - lines 3781-3878: `pec_box_eigenmodes_3d` - PEC box cavity with a silicon cube: eigenmodes (3D)
+  - lines 3781-3878: `pec_box_eigenmodes_3d` - Metal box cavity with a silicon cube: eigenmodes (3D)
   - lines 3880-4011: `nanobeam_mirror_cell_bands_3d` - Nanobeam mirror cell band diagram (3D, frequency domain)
   - lines 4013-4175: `linear_taper_eme` - Linear taper (EME)
-  - lines 4177-4337: `mmi_1x2_eme` - 1 x 2 MMI splitter (EME)
+  - lines 4177-4337: `mmi_1x2_eme` - 1 x 2 multimode interference splitter (EME)
   - lines 4339-4510: `thermo_optic_phase_shifter_eme_3d` - Thermo-optic phase shifter (EME 3D)
   - lines 4512-4697: `heated_microchannel` - Heated microchannel
   - lines 4699-4807: `heated_slab` - Heated slab
@@ -56,20 +56,20 @@ Line ranges in api_templates.md (Read with offset / limit; Grep '^## ' lists the
   - lines 6586-6709: `silicon_beam_thermoelastic_damping` - Silicon beam thermoelastic damping
   - lines 6711-6825: `solid_bloch_band_diagram` - Phononic crystal band diagram (2D)
   - lines 6827-6925: `silicon_nitride_membrane_modes` - Silicon nitride membrane modes
-  - lines 6927-7162: `ppln_slab_shg` - PPLN slab waveguide SHG (QPM tuning curve)
-  - lines 7164-7324: `gaas_disk_shg` - GaAs disk SHG (mixed polarisation)
-  - lines 7326-7552: `silicon_thg_waveguide` - Silicon slab waveguide THG (absorbing silicon)
-  - lines 7554-7811: `shg_saturation_tanh` - Pump-depleted SHG saturation (tanh^2)
-  - lines 7813-8096: `silicon_fwm_waveguide` - Silicon waveguide FWM with TPA and free carriers
-  - lines 8098-8267: `gold_ridge_surface_shg` - Gold ridge surface SHG
-  - lines 8269-8502: `graphene_thg_grating` - Graphene on a nitride grating: THG
-  - lines 8504-8651: `shg_metasurface_optimization` - Inverse-designed SHG metasurface
+  - lines 6927-7162: `ppln_slab_shg` - Periodically poled lithium niobate waveguide: second harmonic tuning curve
+  - lines 7164-7324: `gaas_disk_shg` - GaAs disk second harmonic (mixed polarisation)
+  - lines 7326-7552: `silicon_thg_waveguide` - Silicon slab waveguide third harmonic (absorbing silicon)
+  - lines 7554-7811: `shg_saturation_tanh` - Second harmonic saturating as the pump depletes
+  - lines 7813-8096: `silicon_fwm_waveguide` - Silicon waveguide four-wave mixing with two-photon absorption
+  - lines 8098-8267: `gold_ridge_surface_shg` - Gold ridge: second harmonic from the surface
+  - lines 8269-8502: `graphene_thg_grating` - Graphene on a nitride grating: third harmonic
+  - lines 8504-8651: `shg_metasurface_optimization` - Inverse-designed second-harmonic metasurface
   - lines 8653-8874: `thermo_optic_heater` - Thermo-optic heater
   - lines 8876-9022: `silicon_pn_photodiode` - Silicon pin photodiode
   - lines 9024-9244: `induction_billet` - Induction heating of a billet
-  - lines 9246-9356: `silicon_ring_breathing_g0` - Silicon ring breathing g0
-  - lines 9358-9466: `silicon_disk_wgm_g0` - Silicon disk breathing g0
-  - lines 9468-9650: `yz_ln_saw_idt` - SAW from an IDT on YZ lithium niobate
+  - lines 9246-9356: `silicon_ring_breathing_g0` - Silicon ring optomechanical coupling
+  - lines 9358-9466: `silicon_disk_wgm_g0` - Silicon disk optomechanical coupling
+  - lines 9468-9650: `yz_ln_saw_idt` - Surface acoustic wave from comb electrodes on lithium niobate
   - lines 9652-9898: `tfln_acousto_optic_modulator` - Thin-film lithium niobate acousto-optic modulator
   - lines 9900-10101: `ln_phase_modulator` - Lithium niobate phase modulator
 
@@ -3778,13 +3778,13 @@ em_fdtd_3d: one unit cell of a square lattice of air holes (a = 0.5 um, r = 0.3 
 }
 ```
 
-### `pec_box_eigenmodes_3d` - PEC box cavity with a silicon cube: eigenmodes (3D)
+### `pec_box_eigenmodes_3d` - Metal box cavity with a silicon cube: eigenmodes (3D)
 
 em_fdfd_3d: a 1.0 x 0.8 x 0.6 um vacuum box with pec walls on all six faces and a 0.3 um eps 12 cube at its centre; the eigenfrequency study finds the 4 resonances nearest 1.4 um (resonance table: wavelength, Q = inf for this lossless closed cavity) and their mode shapes on 40 nm cells (10 per wavelength in silicon).
 
 ```json
 {
-  "title": "PEC box cavity with a silicon cube: eigenmodes (3D)",
+  "title": "Metal box cavity with a silicon cube: eigenmodes (3D)",
   "description": "em_fdfd_3d: a 1.0 x 0.8 x 0.6 um vacuum box with pec walls on all six faces and a 0.3 um eps 12 cube at its centre; the eigenfrequency study finds the 4 resonances nearest 1.4 um (resonance table: wavelength, Q = inf for this lossless closed cavity) and their mode shapes on 40 nm cells (10 per wavelength in silicon).",
   "version": 2,
   "parameters": [],
@@ -4174,13 +4174,13 @@ EME, stationary: a 10 um linear taper from a 0.5 um to a 2 um wide guide (eps 4 
 }
 ```
 
-### `mmi_1x2_eme` - 1 x 2 MMI splitter (EME)
+### `mmi_1x2_eme` - 1 x 2 multimode interference splitter (EME)
 
 EME, stationary, ez at 1.55 um: a centre-fed 1 x 2 multimode interference splitter (eps 4 in silica, 25 nm mesh, cpml on y, pec x faces): a 1 um input guide, a 3 um wide MMI section of length L_mmi (parameter, 7.3 um = 3 L_pi / 8 for the two-fold symmetric image, L_pi = 4 n_r W_e^2 / (3 lambda) with the effective width W_e ~ 3.36 um) and two 1 um output guides centred at +-0.75 um. The output port modes are the supermodes of the guide pair, so T1 (symmetric supermode) is the power split equally into both outputs and the antisymmetric one stays ~0 by symmetry. Beat-length check: the section table lists n_eff_1 / n_eff_2 of the MMI section (its two lowest, even and odd modes), and L_pi = lambda / (2 (n_eff_1 - n_eff_2)) of those modes is exact for the EME, which propagates every section mode with its own beta; set L_mmi = 3 L_pi / 8 from it to tune the splitter.
 
 ```json
 {
-  "title": "1 x 2 MMI splitter (EME)",
+  "title": "1 x 2 multimode interference splitter (EME)",
   "description": "",
   "version": 2,
   "parameters": [{"name": "L_mmi", "expression": 7.3e-06, "description": "MMI section length [m]: 3 L_pi / 8"}],
@@ -6924,13 +6924,13 @@ A 1 x 0.7 mm silicon nitride membrane (50 nm film at 1 GPa stress: tension 50 N/
 }
 ```
 
-### `ppln_slab_shg` - PPLN slab waveguide SHG (QPM tuning curve)
+### `ppln_slab_shg` - Periodically poled lithium niobate waveguide: second harmonic tuning curve
 
 Nonlinear FDFD (undepleted): a 1550 nm mode pumps a periodically poled z-cut lithium niobate slab in silica; sweep of the poling period over the QPM peak, forward second-harmonic mode power vs the coupled-mode sinc^2 curve.
 
 ```json
 {
-  "title": "PPLN slab waveguide SHG (QPM tuning curve)",
+  "title": "Periodically poled lithium niobate waveguide: second harmonic tuning curve",
   "description": "Second-harmonic generation in a 0.6 um z-cut lithium niobate slab in silica (2D, E_z = the extraordinary index, d33): a 1550 nm fundamental-mode source pumps a 20 um periodically poled section; the nonlinear_frequency_domain study sweeps the poling period Lambda over the quasi-phase-matching peak, and the derived value P_sh (forward SH mode power, W/m) is drawn against the coupled-mode curve cmt_sinc2 = C_cmt d33^2 P_pump^2 L_pp^2 sinc^2(u_qpm). dbeta (the lattice-corrected mismatch of the continuum slab modes on the 15 nm mesh) and C_cmt (the mode overlap) hold for this slab, wavelength and mesh only: recompute them when changing those. LN extraordinary is a one-pole Lorentz fit to n_e at 1550 and 775 nm; silica is non-dispersive. Fields and powers are per unit length in z (W/m).",
   "version": 2,
   "parameters": [
@@ -7161,13 +7161,13 @@ Nonlinear FDFD (undepleted): a 1550 nm mode pumps a periodically poled z-cut lit
 }
 ```
 
-### `gaas_disk_shg` - GaAs disk SHG (mixed polarisation)
+### `gaas_disk_shg` - GaAs disk second harmonic (mixed polarisation)
 
 Nonlinear FDFD (undepleted): an H_z plane wave at 1550 nm on a GaAs disk generates an E_z second harmonic through d14; sweep of the crystal angle (90 degree period), SH far field.
 
 ```json
 {
-  "title": "GaAs disk SHG (mixed polarisation)",
+  "title": "GaAs disk second harmonic (mixed polarisation)",
   "description": "Second-harmonic generation in a GaAs disk with the [001] axis out of the plane (2D, -43m d14): an in-plane polarised (H_z) plane wave at 1550 nm drives P_z = 2 eps0 d14 E_x E_y in crystal axes, so the second harmonic is E_z polarised: the pump channel p is hz and the SH channel sh ez. The study sweeps the crystal angle theta_c (degrees, the rotation of the crystal axes about z): the generated power P_sh (power_exchange_sh, W/m) repeats every 90 degrees, and the far field of the SH changes with the angle. GaAs is a lossless one-pole Lorentz fit to n at 1550 and 775 nm (its absorption at 775 nm is not modelled).",
   "version": 2,
   "parameters": [
@@ -7323,13 +7323,13 @@ Nonlinear FDFD (undepleted): an H_z plane wave at 1550 nm on a GaAs disk generat
 }
 ```
 
-### `silicon_thg_waveguide` - Silicon slab waveguide THG (absorbing silicon)
+### `silicon_thg_waveguide` - Silicon slab waveguide third harmonic (absorbing silicon)
 
 Nonlinear FDFD (undepleted chi3): a guided pump mode in a silicon slab waveguide generates the third harmonic in dispersive, absorbing silicon; sweep of the pump wavelength, forward and backward third-harmonic power.
 
 ```json
 {
-  "title": "Silicon slab waveguide THG (absorbing silicon)",
+  "title": "Silicon slab waveguide third harmonic (absorbing silicon)",
   "description": "Third-harmonic generation in a 220 nm silicon slab waveguide in silica (2D, E_z): a guided pump mode drives a 4 um chi3 section (cubic silicon tensor, n2 at 1550 nm with the index of each cell); the third harmonic is a generated channel th = 3 p in the undepleted mode. Silicon is the library entry with a three-pole fit of its tabulated n, k (440-1450 nm), so the harmonic sees the strong dispersion and absorption of silicon below 500 nm: it is absorbed within about a micrometre and far from phase matched, and leaves mostly through the ends of the section. The study sweeps the pump wavelength; P_th_forward / P_th_backward are the TH fluxes beyond the section, P_th_generated the power the polarisation delivers (the rest is absorbed). One chi3 serves THG and SPM (thg_scale = 1); set thg_scale for a measured THG susceptibility. Fields and powers are per unit length in z (W/m).",
   "version": 2,
   "parameters": [
@@ -7551,13 +7551,13 @@ Nonlinear FDFD (undepleted chi3): a guided pump mode in a silicon slab waveguide
 }
 ```
 
-### `shg_saturation_tanh` - Pump-depleted SHG saturation (tanh^2)
+### `shg_saturation_tanh` - Second harmonic saturating as the pump depletes
 
 Nonlinear FDFD (pump depleted, Newton-Krylov): phase-matched second-harmonic generation in a periodic strip with the pump amplitude swept into saturation; SH and depleted pump amplitudes against the coupled-mode tanh and sech curves.
 
 ```json
 {
-  "title": "Pump-depleted SHG saturation (tanh^2)",
+  "title": "Second harmonic saturating as the pump depletes",
   "description": "Second-harmonic generation into saturation (2D, coupling_mode pump_depleted, Newton-Krylov): a y-periodic strip (4 rows of 10 nm, CPML along x) filled with a birefringent medium whose E_z (pump, 1550 nm, eps_zz 2.25) and H_z (second harmonic, eps_yy set by the template) lattice waves are exactly phase matched, and a 20 um chi2 slab (general d23 = d34 = 25 pm/V). The study sweeps Gamma L, the pump amplitude being E0 = gamma_L / G_coef; A_sh (forward SH, |E_y| at the cell centre) and A_pump (transmitted pump |E_z|) are drawn against the lattice coupled-mode curves E0 kappa_ratio tanh(Gamma L) and E0 / cosh(Gamma L) (accuracy ~1 %: coupled-mode theory, backward waves). G_coef and kappa_ratio hold for this strip only. Fields are per unit length in z.",
   "version": 2,
   "parameters": [
@@ -7810,13 +7810,13 @@ Nonlinear FDFD (pump depleted, Newton-Krylov): phase-matched second-harmonic gen
 }
 ```
 
-### `silicon_fwm_waveguide` - Silicon waveguide FWM with TPA and free carriers
+### `silicon_fwm_waveguide` - Silicon waveguide four-wave mixing with two-photon absorption
 
 Nonlinear FDFD (pump depleted, Newton-Krylov): degenerate four-wave mixing in a silicon slab waveguide with two-photon and free-carrier absorption; sweep of the pump power, idler conversion and the nonlinear losses.
 
 ```json
 {
-  "title": "Silicon waveguide FWM with TPA and free carriers",
+  "title": "Silicon waveguide four-wave mixing with two-photon absorption",
   "description": "Degenerate four-wave mixing in a 220 nm silicon slab waveguide in silica (2D, E_z, coupling_mode pump_depleted with the Newton-Krylov iteration): pump p (1550 nm) and signal s (1560 nm) mode sources, the idler i = 2 p - s (1540 nm) generated in a 40 um chi3 section (cubic silicon tensor, n2, two-photon absorption and steady-state free carriers with a 1 ns lifetime). The study sweeps the pump power: eta_idler = P_idler / P_signal grows as P_pump^2 at low power and saturates when two-photon and free-carrier absorption (TPA_loss, FCA_loss, peak carrier density N_peak) and the carrier index change set in. All mixing products off the three channels are dropped (validation info). Silicon is non-dispersive here (n 3.476): phase matching comes from the slab dispersion only. Fields and powers are per unit length in z (W/m): the 2D intensity is about the power over 0.3 um.",
   "version": 2,
   "parameters": [
@@ -8095,13 +8095,13 @@ Nonlinear FDFD (pump depleted, Newton-Krylov): degenerate four-wave mixing in a 
 }
 ```
 
-### `gold_ridge_surface_shg` - Gold ridge surface SHG
+### `gold_ridge_surface_shg` - Gold ridge: second harmonic from the surface
 
 Nonlinear FDFD (undepleted, surface chi2): an in-plane polarised 1550 nm plane wave on a gold ridge generates second harmonic at the metal surface; sweep of the ridge width, SH power and far field.
 
 ```json
 {
-  "title": "Gold ridge surface SHG",
+  "title": "Gold ridge: second harmonic from the surface",
   "description": "Surface second-harmonic generation of a gold ridge (2D, in vacuum): an in-plane polarised (H_z) plane wave at 1550 nm drives the isotropic surface susceptibility of the gold boundary (surface_chi2: chi_s_nnn, chi_s_ntt, chi_s_tnt, normal field taken inside the metal, sites on the cell faces, exact for this axis-aligned ridge whose swept edges lie on cell edges). At normal incidence a flat surface radiates no SH, so the harmonic comes from the corners and the faces normal to the incident field; P_sh (power_exchange_sh, W/m) follows the ridge width w_ridge (swept). Gold is the library Drude entry (fit 0.6-2 um); the surface coefficients are illustrative orders of magnitude, not fitted values.",
   "version": 2,
   "parameters": [
@@ -8266,13 +8266,13 @@ Nonlinear FDFD (undepleted, surface chi2): an in-plane polarised 1550 nm plane w
 }
 ```
 
-### `graphene_thg_grating` - Graphene on a nitride grating: THG
+### `graphene_thg_grating` - Graphene on a nitride grating: third harmonic
 
 Nonlinear FDFD (undepleted, sigma3 sheet): third harmonic of graphene on a silicon nitride grating; pump wavelength sweep across the guided-mode resonance, TH power up and down.
 
 ```json
 {
-  "title": "Graphene on a nitride grating: THG",
+  "title": "Graphene on a nitride grating: third harmonic",
   "description": "Third-harmonic generation of a graphene sheet on a silicon nitride grating (2D, E_z, x-periodic): the grating couples the pump into the guided mode of the nitride slab, so the field at the graphene and its third harmonic (sheet_nonlinearity sigma3, K = sigma3 E^3 / 4) peak at the guided-mode resonance. conducting_sheet (graphene Kubo, E_F 0.4 eV) adds the linear sheet response on the same line. The study sweeps the pump wavelength; P_th_up / P_th_down are the TH fluxes above and below (W/m per unit length in z, per period), T_pump the pump transmission. sigma3 is an illustrative magnitude (graphene THG values depend strongly on E_F and the photon energy).",
   "version": 2,
   "parameters": [
@@ -8501,7 +8501,7 @@ Nonlinear FDFD (undepleted, sigma3 sheet): third harmonic of graphene on a silic
 }
 ```
 
-### `shg_metasurface_optimization` - Inverse-designed SHG metasurface
+### `shg_metasurface_optimization` - Inverse-designed second-harmonic metasurface
 
 em_fdfd_nonlinear (E_z channels p at 1.55 um and sh = 2 p, undepleted cascade), optimization study: a y-periodic 0.5 um cell with a 0.3 um z-cut lithium niobate film (d33 25 pm/V, eps 4.58) on silica, pumped at normal incidence by a 1e7 V/m line source in air. A 0.8 um design layer on the film (density from air to silicon nitride, eps 1 .. 4, filter radius 60 nm, tanh projection reaching beta 8 over 3 continuation stages, at most 30 L-BFGS-B iterations each) is shaped to maximise the second-harmonic flux transmitted into the silica (adjoint_objective of channel sh): the layer focuses and phase-matches the pump in the film. The design_density field is stored per iteration; the design_region result shows J and the grayness versus iteration. 2D: powers per unit length in z.
 
@@ -9243,13 +9243,13 @@ Magnetic fields AC + heat, axisymmetric, time-dependent: a 20-turn coil carrying
 }
 ```
 
-### `silicon_ring_breathing_g0` - Silicon ring breathing g0
+### `silicon_ring_breathing_g0` - Silicon ring optomechanical coupling
 
 Optomechanics study: quasi-TE0 mode (em_modes, 1.55 um, group index) and the lowest in-plane vibration modes of a suspended 450 x 220 nm silicon strip (quarter domain with mirrors and rollers), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a ring of R = 10 um (length 2 pi R).
 
 ```json
 {
-  "title": "Silicon ring breathing g0",
+  "title": "Silicon ring optomechanical coupling",
   "description": "",
   "version": 2,
   "parameters": [],
@@ -9355,13 +9355,13 @@ Optomechanics study: quasi-TE0 mode (em_modes, 1.55 um, group index) and the low
 }
 ```
 
-### `silicon_disk_wgm_g0` - Silicon disk breathing g0
+### `silicon_disk_wgm_g0` - Silicon disk optomechanical coupling
 
 Optomechanics study: in-plane whispering-gallery resonance (em_fdfd_hz eigen-solve near 1.55 um, quarter domain with mirrors) and the vibration modes of a 2D silicon disk of R = 1.5 um in air (plane strain, rollers on the mirror faces), optomechanical_coupling table of g0 / 2 pi (moving boundary, photoelastic, total) for a 220 nm thick disk (length).
 
 ```json
 {
-  "title": "Silicon disk breathing g0",
+  "title": "Silicon disk optomechanical coupling",
   "description": "",
   "version": 2,
   "parameters": [],
@@ -9465,13 +9465,13 @@ Optomechanics study: in-plane whispering-gallery resonance (em_fdfd_hz eigen-sol
 }
 ```
 
-### `yz_ln_saw_idt` - SAW from an IDT on YZ lithium niobate
+### `yz_ln_saw_idt` - Surface acoustic wave from comb electrodes on lithium niobate
 
 Electrostatics + elastic_waves with electrostatics_acoustics_piezo (time_dependent): a 5-pair interdigital transducer (period 20 um, two driven terminals at +1 / -1 V, gaussian at f = v_R / period = 174 MHz, bandwidth 0.2) on a YZ lithium niobate substrate (a crystal entry, euler_deg 0, 90, 90: propagation along crystal Z, surface normal Y) launches surface acoustic waves; vy probes on the surface 100 and 200 um from the IDT. The literature Rayleigh velocity is ~3488 m/s (free surface); the coupling is two-way (bound charge: piezoelectric stiffening included, one electrostatics solve per acoustic step) and the in-plane c26 = c14 is stepped, so the remaining deviation is mesh dispersion (~20 cells per SAW wavelength) and the crystal data.
 
 ```json
 {
-  "title": "SAW from an IDT on YZ lithium niobate",
+  "title": "Surface acoustic wave from comb electrodes on lithium niobate",
   "description": "Electrostatics + elastic_waves with electrostatics_acoustics_piezo (time_dependent): a 5-pair interdigital transducer (period 20 um, two driven terminals at +1 / -1 V, gaussian at f = v_R / period = 174 MHz, bandwidth 0.2) on a YZ lithium niobate substrate (a crystal entry, euler_deg 0, 90, 90: propagation along crystal Z, surface normal Y) launches surface acoustic waves; vy probes on the surface 100 and 200 um from the IDT. The literature Rayleigh velocity is ~3488 m/s (free surface); the coupling is two-way (bound charge: piezoelectric stiffening included, one electrostatics solve per acoustic step) and the in-plane c26 = c14 is stepped, so the remaining deviation is mesh dispersion (~20 cells per SAW wavelength) and the crystal data.",
   "version": 2,
   "parameters": [],
@@ -9651,12 +9651,12 @@ Electrostatics + elastic_waves with electrostatics_acoustics_piezo (time_depende
 
 ### `tfln_acousto_optic_modulator` - Thin-film lithium niobate acousto-optic modulator
 
-Elastic_waves + electrostatics + EM FDFD (H_z), time_dependent, in the sagittal plane: a 3-pair interdigital transducer (period 4.4 um, terminals at +V_drive / -V_drive, cw at f = 3400 m/s / period = 773 MHz) on a 1 um Y-cut lithium niobate film (crystal entry, euler_deg 0, 90, 90: SAW along crystal Z, surface normal Y; eps_xx = n_e^2, eps_r = n_o^2) on silica launches a surface acoustic wave (two-way piezoelectric coupling) along the film, which also guides 1.55 um TM light along x: a mode_source (mode 1) left of the IDT, mode_monitors of modes 1 and 2 near the right end. acoustics_em_acousto_optic (rotated photoelastic tensor: the diagonal rows and the eps_xy row of the shear and normal strains) and electrostatics_em_pockels (clamped r of the IDT field and of the SAW piezoelectric field, r51 into eps_xy) feed the optics, which re-solves every 100 acoustic steps on the frozen state (stroboscopic snapshots). The period aims at TM0 -> TM1 phase matching, period = lambda / (n_eff,1 - n_eff,2), from slab estimates (n_eff ~2.08 / ~1.73); the template is not tuned by a run: read n_eff of both monitors and the SAW speed from the surface vy probe, then adjust the finger geometry and the frequency. Derived values: through_fraction and converted_fraction (mode 2) of the last solve. Not modelled: metal of the fingers in the optics (vacuum there), eps_xy in the port modes (they follow the strained diagonal eps of their line), acoustic and optical loss. Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves.
+Elastic_waves + electrostatics + EM FDFD (H_z), time_dependent, in the sagittal plane: a 3-pair interdigital transducer (period 4.4 um, terminals at +V_drive / -V_drive, cw at f = 3400 m/s / period = 773 MHz) on a 1 um Y-cut lithium niobate film (crystal entry, euler_deg 0, 90, 90: SAW along crystal Z, surface normal Y; eps_xx = n_e^2, eps_r = n_o^2) on silica launches a surface acoustic wave (two-way piezoelectric coupling) along the film, which also guides 1.55 um TM light along x: a mode_source (mode 1) left of the IDT, mode_monitors of modes 1 and 2 near the right end. acoustics_em_acousto_optic (rotated photoelastic tensor: the diagonal rows and the eps_xy row of the shear and normal strains) and electrostatics_em_pockels (clamped r of the IDT field and of the SAW piezoelectric field, r51 into eps_xy) feed the optics, which re-solves every 100 acoustic steps on the frozen state (stroboscopic snapshots). The period aims at TM0 -> TM1 phase matching, period = lambda / (n_eff,1 - n_eff,2), from slab estimates (n_eff ~2.08 / ~1.73); to tune it, read n_eff of both monitors and the SAW speed from the surface vy probe, then adjust the finger geometry and the frequency. Derived values: through_fraction and converted_fraction (mode 2) of the last solve. Not modelled: metal of the fingers in the optics (vacuum there), eps_xy in the port modes (they follow the strained diagonal eps of their line), acoustic and optical loss. Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves.
 
 ```json
 {
   "title": "Thin-film lithium niobate acousto-optic modulator",
-  "description": "Elastic_waves + electrostatics + EM FDFD (H_z), time_dependent, in the sagittal plane: a 3-pair interdigital transducer (period 4.4 um, terminals at +V_drive / -V_drive, cw at f = 3400 m/s / period = 773 MHz) on a 1 um Y-cut lithium niobate film (crystal entry, euler_deg 0, 90, 90: SAW along crystal Z, surface normal Y; eps_xx = n_e^2, eps_r = n_o^2) on silica launches a surface acoustic wave (two-way piezoelectric coupling) along the film, which also guides 1.55 um TM light along x: a mode_source (mode 1) left of the IDT, mode_monitors of modes 1 and 2 near the right end. acoustics_em_acousto_optic (rotated photoelastic tensor: the diagonal rows and the eps_xy row of the shear and normal strains) and electrostatics_em_pockels (clamped r of the IDT field and of the SAW piezoelectric field, r51 into eps_xy) feed the optics, which re-solves every 100 acoustic steps on the frozen state (stroboscopic snapshots). The period aims at TM0 -> TM1 phase matching, period = lambda / (n_eff,1 - n_eff,2), from slab estimates (n_eff ~2.08 / ~1.73); the template is not tuned by a run: read n_eff of both monitors and the SAW speed from the surface vy probe, then adjust the finger geometry and the frequency. Derived values: through_fraction and converted_fraction (mode 2) of the last solve. Not modelled: metal of the fingers in the optics (vacuum there), eps_xy in the port modes (they follow the strained diagonal eps of their line), acoustic and optical loss. Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves.",
+  "description": "Elastic_waves + electrostatics + EM FDFD (H_z), time_dependent, in the sagittal plane: a 3-pair interdigital transducer (period 4.4 um, terminals at +V_drive / -V_drive, cw at f = 3400 m/s / period = 773 MHz) on a 1 um Y-cut lithium niobate film (crystal entry, euler_deg 0, 90, 90: SAW along crystal Z, surface normal Y; eps_xx = n_e^2, eps_r = n_o^2) on silica launches a surface acoustic wave (two-way piezoelectric coupling) along the film, which also guides 1.55 um TM light along x: a mode_source (mode 1) left of the IDT, mode_monitors of modes 1 and 2 near the right end. acoustics_em_acousto_optic (rotated photoelastic tensor: the diagonal rows and the eps_xy row of the shear and normal strains) and electrostatics_em_pockels (clamped r of the IDT field and of the SAW piezoelectric field, r51 into eps_xy) feed the optics, which re-solves every 100 acoustic steps on the frozen state (stroboscopic snapshots). The period aims at TM0 -> TM1 phase matching, period = lambda / (n_eff,1 - n_eff,2), from slab estimates (n_eff ~2.08 / ~1.73); to tune it, read n_eff of both monitors and the SAW speed from the surface vy probe, then adjust the finger geometry and the frequency. Derived values: through_fraction and converted_fraction (mode 2) of the last solve. Not modelled: metal of the fingers in the optics (vacuum there), eps_xy in the port modes (they follow the strained diagonal eps of their line), acoustic and optical loss. Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves.",
   "version": 2,
   "parameters": [{"name": "V_drive", "expression": 5.0, "description": "IDT drive amplitude [V]"}],
   "domain": {

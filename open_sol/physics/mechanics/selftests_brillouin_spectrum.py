@@ -141,7 +141,7 @@ _GLASS = _elastic(73e9, 0.17, eps_r=1.45 ** 2, rho=2200.0, photoelastic_p11=0.12
                   mechanical_loss_factor=0.02)
 _GLASS_FREQUENCIES = _frequencies(28e9, 36e9, 9)
 _ROM_TOLERANCE = 1e-10
-_REDUCED_TOLERANCE = 1e-6   # psd adaptive vs direct, of max psd (ROM residual 1e-10 x Q ~ 50; first estimate)
+_REDUCED_TOLERANCE = 1e-6   # psd adaptive vs direct, of max psd (ROM residual 1e-10 x Q ~ 50)
 
 
 def _planar_spec(title, layout, polarization, brillouin, frequencies, *, half=False, mesh_mirror=False, focus_dy=0.0,
@@ -459,8 +459,8 @@ BRILLOUIN_SPECTRUM_CASES = (
                      'dispersion at 30 nm, up to ~2 % on the flanks, + echoes ~3e-3, images < 1e-3, envelope ~1e-3; '
                      'the mixed solid takes the dilation through its P1 pressure space, which an unprojected drive '
                      'misses by a broadband ~(q h)^4 / Omega^2 background: 4.0e-2 here), '
-                     f"the fit shift against reference_shift ({_WATER_2D_HZ_TOLERANCE['shift']:g}). Tolerances are "
-                     'first estimates; measured = error = the worst deviation in tolerance units.'),
+                     f"the fit shift against reference_shift ({_WATER_2D_HZ_TOLERANCE['shift']:g}). measured = error = "
+                     'the worst deviation in tolerance units.'),
         specs=_water_2d_hz_specs, check=_check_water_2d_hz, heavy=True),
     SelfTestCase(
         name='brillouin_scan_columns',
@@ -483,8 +483,8 @@ BRILLOUIN_SPECTRUM_CASES = (
                      'the scan table offsets, a moving-boundary drive found and '
                      'every psd > 0. cpu, and variant gpu (FDFD and solid factors on the device, the solid '
                      'cudss_mixed; kept beside the heavy gpu water cases: the one light gpu run and the cuDSS column '
-                     f'path with its device weights; tolerance {_SCAN_GPU_TOLERANCE:g} x the cpu ones). Tolerances are '
-                     'first estimates; measured = error = the worst deviation in tolerance units.'),
+                     f'path with its device weights; tolerance {_SCAN_GPU_TOLERANCE:g} x the cpu ones). measured = '
+                     'error = the worst deviation in tolerance units.'),
         specs=_scan_specs, check=_check_scan,
         variants=(SelfTestVariant('gpu', tolerance=_SCAN_GPU_TOLERANCE, backend='gpu'),)),
     SelfTestCase(
@@ -497,7 +497,7 @@ BRILLOUIN_SPECTRUM_CASES = (
                      'position, 9 frequencies 28 - 36 GHz around f_B ~ 32.6 GHz, cpu. Runs direct and adaptive '
                      f'(rom_tolerance {_ROM_TOLERANCE:g}; the drive is the load and its readout a precomputed reduced '
                      'functional): max |psd_adaptive - psd_direct| / max psd_direct below '
-                     f'{_REDUCED_TOLERANCE:g} (the reduced-model residual times the loss Q ~ 50; first estimate), '
+                     f'{_REDUCED_TOLERANCE:g} (the reduced-model residual times the loss Q ~ 50), '
                      'psd > 0. measured = error = the worst deviation in tolerance units.'),
         specs=_reduced_specs, check=_check_reduced),
     SelfTestCase(
@@ -521,9 +521,9 @@ BRILLOUIN_SPECTRUM_CASES = (
                      'c|^2 dV; the 3 um drive cut broadens the computed line, which the areas do not see; the fit of '
                      'a non-DHO line shape remains); '
                      'the m = 2 / m = 0 band-integral share in (0, '
-                     f"{_BOR_WATER_TOLERANCE['ratio']:g}] (the m = 2 part of E . E grows like (NA / n)^4; first "
-                     'estimate), both torsion_drive_fraction 0 (co-polarised). Tolerances are first estimates; '
-                     'measured = error = the worst deviation in tolerance units.'),
+                     f"{_BOR_WATER_TOLERANCE['ratio']:g}] (the m = 2 part of E . E grows like (NA / n)^4), both "
+                     'torsion_drive_fraction 0 (co-polarised). measured = error = the worst deviation in tolerance '
+                     'units.'),
         specs=_bor_water_specs, check=_check_bor_water, heavy=True),
     SelfTestCase(
         name='brillouin_bor_cross_polarized',

@@ -22,9 +22,9 @@ _STRESS_SCALE = 1e6        # Pa
 _DISPLACEMENT_SCALE = 1e-9   # m
 _PROJECTION_RTOL = 1e-10   # projected vs plain drive of a P1 mean stress (CG residual 1e-13 x condition 4: round-off)
 # |w^T u| / sum |w_i u_i| of the projected drive on u with B u = 0: round-off x cond(B B^T) of the kernel projection
-# (the ring weights near the axis raise it; first estimate)
+# (the ring weights near the axis raise it)
 _KERNEL_RTOL = 1e-9
-_KERNEL_SEEN = 1e-6        # the plain drive's reading of that u must exceed this share (first estimate: ~1e-2)
+_KERNEL_SEEN = 1e-6        # the plain drive's reading of that u must exceed this share (~1e-2)
 
 
 def _mesh():

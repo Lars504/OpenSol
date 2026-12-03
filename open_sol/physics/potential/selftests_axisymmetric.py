@@ -131,7 +131,6 @@ AZIMUTHAL_SELFTEST_CASES = (
                      'per layer, each with '
                      + _TRANSVERSE_TEXT.format(
                          power=', and (currents) P_joule = the pi-ring integral of q_joule = V_1(R) I',
-                         pins=' and (currents) the azimuthal part c m^2 / r^2 V^2 of q_joule')
-                     + ' Not yet run as one twin model.'),
+                         pins=' and (currents) the azimuthal part c m^2 / r^2 V^2 of q_joule')),
         specs=_transverse_specs, check=_check_transverse_fields, variants=_CPU_VARIANTS),
 )

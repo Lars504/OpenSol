@@ -22,6 +22,9 @@ FACE_LABELS = dict(zip(FACES, ('Left edge', 'Right edge', 'Bottom edge', 'Top ed
 Z_FACES = ('z_lo', 'z_hi')
 FACES_3D = FACES + Z_FACES
 FACE_LABELS.update(zip(Z_FACES, ('Lower z face', 'Upper z face')))
+# GUI labels of the six faces of a 3D model (FACE_LABELS names x / y faces as the edges of a 2D drawing)
+FACE_LABELS_3D = dict(zip(FACES_3D, ('Lower x face', 'Upper x face', 'Lower y face', 'Upper y face', 'Lower z face',
+                                     'Upper z face')))
 # mesh kinds (MeshSpec.kind, Domain.grid_kind): code names them by these constants, never by their strings
 TENSOR_MESH = 'tensor'             # rectilinear (graded) cell grid
 TRIANGLE_MESH = 'triangles'        # fem TriangleDomain

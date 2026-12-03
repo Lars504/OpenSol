@@ -36,6 +36,10 @@ and docstrings; settings: their help texts.
   a body force along a plane normal warns (its image is the opposite force). Session integrals of u normal to a plane
   are odd: their unfolded value is 0, not the doubled half. Covered by examples/fluid/poiseuille_channel_pressure.
 
+- Solve method (`definition._flow_method`): built from `_march_plan`, which the time estimate shares (check intervals,
+  step limit, expected march steps, lattice dt), and named by `LATTICE_STEP_ITEM`: a change to the march or the
+  transient step changes the plan, never a copy in either place.
+
 ## Convection (`convection.py`)
 - When the stationary Picard loop of fluid_heat_convection converges (held walls vs only the inflow face holding T,
   whose axial-mode gain is ~20 in parallel_plate_uniform_flux_nusselt) and the time_dependent alternative: the

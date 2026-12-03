@@ -10,6 +10,9 @@ from .diffusion_direct import ExactSolveRecord
 from .sparse_direct import require_backend_operator
 
 SYMMETRY_TOLERANCE = 1e-12   # max |A - A^T| / max |A| above which upper_bands refuses the operator (as cuDSS)
+# run-time item labels of time_estimate (the solve methods name them: solvers.solve_steps.banded_solve_steps)
+FACTORISATIONS_ITEM = 'banded factorisations'
+SOLVES_ITEM = 'banded solves'
 
 
 def upper_bands(matrix, max_bandwidth=None) -> np.ndarray:
@@ -103,7 +106,7 @@ def time_estimate(values, work):
     solve = (te.HostStream(48.0 * work.unknowns), te.PythonCalls(10)) + (
         (te.Transfer(16.0 * work.unknowns),) if gpu else ())
     return te.TimeEstimate((
-        te.TimeItem('banded factorisations', 'factorisation', float(work.factorizations), work.factorizations_kind,
+        te.TimeItem(FACTORISATIONS_ITEM, 'factorisation', float(work.factorizations), work.factorizations_kind,
                     factor, per_step=work.factor_per_step, counter=work.counter('factorizations')),
-        te.TimeItem('banded solves', 'solve', float(work.solves), work.solves_kind, solve, per_step=work.per_step,
+        te.TimeItem(SOLVES_ITEM, 'solve', float(work.solves), work.solves_kind, solve, per_step=work.per_step,
                     counter=work.counter('solves'))))

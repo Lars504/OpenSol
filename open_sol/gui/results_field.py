@@ -140,9 +140,10 @@ class FieldTabMixin:
             self._show_message(f'Field data written to {path}', error=False)
             return
         n_window_x, n_window_y = field_data.native_shape
-        self._show_message(f'Field data written to {path}: nearest-cell display resampling of the {n_window_x} × '
-                           f'{n_window_y} window cells (flagged in the metadata). For native cells show the current '
-                           f'state (not a snapshot or live frame) and export again.', error=False)
+        self._show_message(f'Field data written to {path}: the displayed field, resampled from the {n_window_x} × '
+                           f'{n_window_y} simulation cells (noted in the file). For the values on the simulation '
+                           f'cells show the current state (not a snapshot or live frame) and export again.',
+                           error=False)
 
     def _ask_figure_path(self):
         """Save dialog of a canvas figure file ('' when cancelled)."""

@@ -90,8 +90,8 @@ def register(registry):
                 'spectrum, 900-1100 nm: 8/9 of the incoming power.')
     registry.register_template(
         'gold_nanodisk_hz', GOLD_NANODISK_HZ_LABEL, GOLD_NANODISK_HZ_DESCRIPTION, gold_nanodisk_hz_spec,
-        summary='Gold nanodisk lit by a plane-wave pulse with its electric field in the plane. Plasmon near-field '
-                'intensity and far-field pattern, 400-900 nm.')
+        summary='Gold nanodisk lit by a plane-wave pulse with its electric field in the plane. Intensity near the '
+                'disk, where its electrons resonate (a plasmon), and far-field pattern, 400-900 nm.')
     registry.register_template(
         'directional_coupler', DIRECTIONAL_COUPLER_LABEL, DIRECTIONAL_COUPLER_DESCRIPTION, directional_coupler_spec,
         summary='Two silicon waveguides in silica with a 4 micrometre long coupling section, fed by a guided mode at '

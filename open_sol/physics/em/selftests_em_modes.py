@@ -252,7 +252,7 @@ EM_MODES_SELFTEST_CASES = (
                     f'to {_BLOCH_TOLERANCE:g} k0^2), and the run summary must record the shifted role as line_block '
                     'with batched_operators 3 (modes), 3 (dispersion), 1 (Bloch) and rejected_factor_solves 0 (a '
                     'rejection redoes that eigen-solve on SuperLU). measured = error = the worst item in tolerance '
-                    'units, tolerance 1. Not yet confirmed by a run.',
+                    'units, tolerance 1.',
         specs=_line_block_specs,
         check=_check_line_block),
 )

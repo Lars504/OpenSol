@@ -108,8 +108,9 @@ templates, describe. Current state, no changelog.
   go through `cudss_eigen_comparison`.
 - Timing: a study of several runs (sweep values, refinement levels, parity sectors, estimation points) sums ticks /
   study_seconds and merges time_check through `study.summed_runs` (a new multi-run loop uses it too; `solvers` stays
-  the last run's), and `run_study` sums builds into `build_seconds_total`, else the selftest split counts only the
-  last run. Record fields (timing, vram, counts) and the CLI deviation line: api `_run_timing` / `_run_vram` /
+  the last run's; the merged time_check keeps each run's own groups in `runs`), and `run_study` sums builds into
+  `build_seconds_total` (per ledger stage: `build_stage_seconds_total`, `builds`), else the selftest split counts only
+  the last run. Record fields (timing, vram, counts) and the CLI deviation line: api `_run_timing` / `_run_vram` /
   `_run_counts` / `_set_worst_deviations`, `__main__._deviations_text`.
 - Schema: Param min/max apply only to values evaluating over the parameters (field- / state-dependent floats become
   Expressions, `schema._number`). The builder range-checks material properties instead (`eval_field(bounds_param=)`
@@ -380,6 +381,16 @@ templates, describe. Current state, no changelog.
   value (material values are, by their Param): flag only unbounded params, or check the bounds in the setter (EME
   wavelength, AC frequency > 0, doping >= 0: a ValueError fails that value). `estimate_overheads` prices the one
   build, `estimate_time` still every value's run.
+- Conservation checks (`conservation.py`; summary.json 'conservation', api.run_pipeline `_conservation`): run after
+  every finished run on the live session (`solver_hooks.ConservationSolver`) and the host result dicts (each sweep
+  value). A balance residual is imbalance / gross throughput (sum of the per-cell / per-face / per-carrier
+  magnitudes, never of the net totals: a flow through the model nets to roundoff); CHECKS holds every threshold (a new
+  check is a CHECKS entry, an unknown name or a non-finite residual raises); fail_above turns completed / partial
+  runs 'failed', so a fail threshold stays far above solver precision and is None where a legitimate configuration
+  exceeds it (resonance_q_positive: PML artefacts; mode_fraction_passivity: monitors inside a resonator). A
+  configuration a check cannot judge returns {check, skipped: reason}, never a guessed residual. Result checks key on
+  result content (`s_matrix_*` extras, normalised xy `fraction_*` series, a `q_factor` column, the terminal current /
+  charge column), so a new result reusing those names is checked too. Solver balances cover the last build only.
 - Study catalogue: `study.register` registers time_dependent, stationary, frequency_domain and mode_analysis, then the
   `study_*.py` modules in registry order; which physics types run a study is `PhysicsType.supported_studies`
   (api_reference per type), what a study does its `StudyType.description` and the module docstrings. frequency_domain
@@ -509,21 +520,85 @@ templates, describe. Current state, no changelog.
 - Solve flow (`solve_flow.py`; layout and placing rules in its module docstring): estimate item labels, role
   recipes' `work.counter(...)` paths and the builder's `ledger.track` owner names are its interface. A new label
   prefix needs a rule in `_Builder._memory_step` / `_time_step` and in `meshing.memory_item_owner`, a new or renamed
-  owner one in `_ledger_step`, a new study type its steps in `_study_steps` (else a generic step with a note):
-  unmatched items land in the red 'Unplaced estimate items' step, never dropped. Memory goes to a solver job's box
-  only for items its physics estimator tags (`core.memory_estimate.solver_job_items(role, items)`; so far the EM
-  resonance searches: em_fdfd_3d and the `em.memory_estimates` eigen branches); untagged factors show at the physics.
-  A step's memory figure is its device items alive at the estimate's peak (`MemoryEntry.at_peak`, the rule of
-  `MemoryEstimate.peak_items`) and, apart, its host items: the steps add up to `device_peak` and `host`. Never sum a
-  step's listed items (card + processor memory and phases that never overlap: a figure no total matches). The
-  Measured column holds measurements only, with one marked exception: the outside-pool row shows cuDSS's own plan
-  estimate ("cuDSS's figure"; nothing measures memory outside the pool during a run). Sums of a measurement and an
-  estimate (`_card_bound_note`: pool high-water + cuDSS's figure, an upper bound of the card's peak) go in the
-  notes, never in that column.
-- Memory issues (`validate.check_memory`, the sweep value check, `_host_memory_text`) name the same steps:
-  `meshing.memory_by_owner` of `estimate.peak_items()` / `host_items` (owner = `memory_item_owner`, the label part
-  the solve flow places by). Judge and list from that one estimate; a second count of the model's memory in an issue
-  drifts from the chart.
+  owner one in `_ledger_step`, a new
+  study type its steps in `_study_steps` with the solver job classes each runs (else a generic step with a note).
+  Costs sit where they happen: a physics has one set-up box in the build (key 'physics:<name>', kind 'setup': the
+  ledger stages of its solvers, itself, its features and its finalize; its and its jobs' 'kept' items; its processor
+  memory, which no item dates), the physics and each of its jobs a work box in the rows of the study step they work in
+  (study memory, run time, timers; keys 'work:<physics>', 'solver:<physics>:<role>'), so nothing of the study is
+  booked at a build box. A box's memory figures are one basis, estimated and measured alike (`FlowStep.pool_bytes` /
+  `factor_bytes` against `measured_pool_bytes` / `reported_factor_bytes`: the arrays at the step's peak = kept +
+  study-long + its largest phase, the factors beside them), never a sum over phases or over graphics card and
+  processor; the totals' peak row is the sum of its part rows in every column. Unmatched items land in the red
+  'Unplaced estimate items' step, never dropped. Its measured build / output groups also read the 'domain' owner,
+  `builder.CHECK_MESHING_STAGE` and the run summary's wall_time / build_seconds_total / build_stage_seconds_total /
+  study_seconds: renaming one edits `place_measured_overheads` too. Times are one basis, the whole run: a repeated
+  study (sweep values, sectors, evaluations) shows every pass summed, estimated (whole-study estimates matched to the
+  one-pass items by their '<pass>: ' prefix, `place_repeats`) and measured (time_check passes, every build), each
+  pass a part; never one pass beside a sum, never 'run' for one pass (the user's run is the whole sweep). A measured value shown is one a counter recorded for exactly what its row
+  names: in the items table only the held-from-the-build block sum (the step's ledger stages), the sums of the run
+  phases the study measured (summary phase_memory) and the whole-model rows (`SolveFlow.model_memory`: the study's
+  pool high-water mark, the cuDSS factors), never split over steps or items by a guess. A solver job's box shows what the
+  job holds and the work done with it, the physics' work box the physics' own arrays and work (assembly, right-hand sides,
+  field updates), so a reader connects a big array to its computation. Solver memory: an estimator tags what a solver
+  job holds with `core.memory_estimate.solver_item(role, ...)`; place_memory books it at the job's box. A run phase is
+  measured whole, so it is never split over boxes: a phase in which exactly one job has items sits whole at that job's
+  work box (the physics' own arrays of the phase labelled with the physics), any other phase at the physics' work box
+  (job items labelled with their job), and the measured phase record follows it. A job's 'kept' items are allocated in its physics' build stages, so they
+  sit in the physics' set-up box (label with the job's tag), where the ledger measures them with the physics. Solver time: placed by `TimeItem.role`
+  (set by `TimeContext.solver_work` on every item of the role's recipe), else by a role seconds counter, never by a
+  count counter (heat's assembly is counted by the role's factorisations but is the physics' work). A job's item with
+  no job box stays at the physics' work box with the "solver '<role>': " tag, as memory items do. Untagged memory
+  estimators (solid mechanics, elastic_waves) still book everything at the physics' boxes; a tag may follow the
+  prefixes of the physics' own parts (nlfd: "channel <name>: solver 'linear': ...", `_SOLVER_TAG`). Phase names of the same work are one
+  constant (`direct_estimates.CUDSS_SOLVE_PHASE` / `CUDSS_REFACTOR_PHASE`), never a local spelling; a job's memory and
+  time items name what they act on in the same words (multigrid hierarchy, line-block, mixed-precision CG). Summary external_memory comes from cuDSS's plan memory estimates (`cudss_factor._track_external`), so it is
+  'reported', never 'measured'; so are the whole-run factor rows, from each physics' solver counters
+  (`solve_flow._CUDSS_PERMANENT_COUNTERS`: a new cuDSS runtime's permanent-bytes counter joins that tuple), shown
+  only on a step booking no phase-bound factors (those report the same counters).
+- Solve flow boxes: a box is a place where something is done or held, so the couplings box exists only for a model
+  with coupling nodes (`_Builder.build_tail`: what the study follows); without it the run set-up's ledger stages
+  (runner prepare, build temporaries freed, untracked) go to the model step, as the rest of the build. A study step
+  has no box either: it is a `FlowStage` (title, explanation, the study's facts on the first) naming the physics
+  work / solver job boxes at work in it, and the work box carries its name (subtitle, first sentence of its
+  explanation); a step with no such box (Flush, Resonance snapshots) shows in the overview only. A set-up box says
+  what is done in it (`FlowStep.actions`, `_Builder.place_set_up_actions`: solvers chosen, physics placed on its
+  mesh, features applied), never the solve steps of the study: what the build already fixes or computes for a
+  solve is the estimator's `SolveMethod.set_up` sentence (em_fdfd_3d: finalize builds no matrix), and a physics
+  without one gets the generic "may already assemble here" line. The measured study time no solver timer covers (time_check group 'study') is no step's: with one
+  physics it shows at that physics' work box (`FlowStep.study_rest`), else in the overview (`SolveFlow.study_rest`).
+- Solve methods (`core.solve_method`; drawn by the solve flow as the steps table and the "in memory at the same
+  time" grid of a physics' study boxes): a memory estimator returns the steps of its solve with its estimate
+  (`MemoryEstimate.from_items(methods=)`), built from the same resolved values as its items, so the texts and
+  lifetimes mirror the solver's branches like the bytes do. A step names the memory items it creates by their exact
+  estimator labels (take them from the item tuples, never retype a label; `from_items` raises on a label it does
+  not book) and its run-time items by the recipe's label constant (`arpack_shift_invert.APPLICATIONS_ITEM`, ...: a
+  missing one is a flow note). Every item of the physics belongs to a step: what no step names shows under "in no
+  step of the list". Step texts are for a user who knows the mesh, the materials and the physics but not the
+  numerics: a title in their words, one or two short sentences on what happens to the model with its numbers
+  (unknowns, matrix, candidates), no theory. Method names (Krylov-Schur, LDL^T, ...) go in the title's brackets and
+  are explained once, in a sentence or two, in `solve_method.TERMS` (the step lists the keys). The steps of a solver job are worded once, in
+  `solvers.solve_steps` (direct, pcg, banded, line-block, shift-invert, nedelec_krylov, frequency sweeps): an
+  estimator puts them between its own steps and never rewrites them. A run-time item the recipe prices only in
+  some runs (plans, transfers) goes in `MethodStep.also_work` (no note when absent). An estimate combined from
+  parts takes its method by `MemoryEstimate.with_methods`. Memory a feature books is no step's (a physics method
+  cannot name it): the flow lists it apart (`FlowMethod.feature_memory`), and only the physics' own unnamed items
+  (`stepless_memory`) mean a step list to complete. Declared for every physics type x study the example models
+  use (each physics sub file names its builders); still without one, so on the plain item tables: optimization
+  studies of heat / potential, em_fdtd_bor, em_fdfd_bor eigenfrequency and the FEM BOR resonance search, line_block
+  FDFD / BOR solves, the couplings.
+- Measured run phases: `study.measured_phase(session, physics, phase)` wraps a hook call (each phase_start returns
+  the pool's cached blocks: keep it off per-step / per-solve loops) and records it under the phase name its estimator
+  books, a `core.memory_estimate.*_PHASE` constant both sides import (eigen solve: the solve hooks of
+  `_numbered_snapshots` in eigenfrequency and mode analysis; select resonance: each select). An estimator naming that
+  phase books only the arrays of that call; a measured phase no estimate item names shows as a solve flow note.
+  Optomechanics is not wrapped (its mechanical solve also evaluates the g0 tables).
+- Memory issues (`validate.check_memory`, the sweep value check, `_host_memory_text`) name the solve flow's owners:
+  `meshing.memory_by_owner` of `estimate.peak_items()` / `host_items` (owner = `memory_item_owner`: the physics,
+  feature or model prefix, with a job's `solver_item` tag "physics '<p>': solver '<role>'"). Judge and list from that
+  one estimate; a second count of the model's memory in an issue drifts from the chart. The generic build-time items
+  of `time_estimate.estimate_overheads` are one per such owner ('build of <owner>', `BUILD_OWNER_PREFIX`); the solve
+  flow books them at the box of that owner's memory items (a job's: its physics' set-up box).
 
 ## Registry, templates, describe
 - A loop over `spec.physics` that skips unregistered types (validate reports them) takes

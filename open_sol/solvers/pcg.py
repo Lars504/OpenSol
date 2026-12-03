@@ -49,6 +49,13 @@ WARM_START_ITERATION_FRACTION = 0.25
 # against ||b|| the capacity term C/dt u_old dominates and CG stops before the step moves: PHY-1)
 STOP_REFERENCES = ('rhs', 'initial_residual')
 ROUNDOFF_FLOOR_EPSILONS = 16           # 'initial_residual' never asks for less than this x eps(dtype) x ||b||
+# run-time item labels of time_estimate (the solve methods name them: solvers.solve_steps.pcg_solve_steps); the setup
+# item names what it builds (SETUP_BUILT by bound preconditioner; a caller-built one: 'preconditioner')
+ITERATIONS_ITEM = 'CG iterations'
+SOLVES_ITEM = 'CG solves'
+REFINEMENTS_ITEM = 'mixed-precision CG refinements'
+SETUP_ITEM = 'CG setup ({built})'
+SETUP_BUILT = {'multigrid': 'multigrid hierarchy', 'jacobi': 'Jacobi diagonal', 'caller': 'preconditioner'}
 
 # 'multigrid' on an assembled CSR binds the Jacobi inverse diagonal where a hierarchy cannot pay (counter
 # multigrid_jacobi_binds; residual read every CG_CHECK_INTERVAL): (a) the setup found no strong link on a fine level
@@ -1450,10 +1457,10 @@ def time_estimate(values, work):
     solves = float(work.solves)
     cold_solves = min(float(work.cold_solves), solves) if work.warm_start else solves
     total = cold_solves * cold + (solves - cold_solves) * warm
-    items = [te.TimeItem('CG iterations', 'iteration', total, 'guess', iteration,
+    items = [te.TimeItem(ITERATIONS_ITEM, 'iteration', total, 'guess', iteration,
                          limit=solves * limit, per_step=work.per_step, counter=work.counter('cg_iterations'),
                          seconds_counter=work.counter('solve_seconds')),
-             te.TimeItem('CG solves', 'solve', solves, work.solves_kind, per_solve, per_step=work.per_step,
+             te.TimeItem(SOLVES_ITEM, 'solve', solves, work.solves_kind, per_solve, per_step=work.per_step,
                          counter=work.counter('solves'), seconds_counter=work.counter('solve_seconds'))]
     if precision == 'mixed':   # the float64 residual refresh: the matrix-free double product, else a CSR Spmv
         refinement = (work.refinement_ops or (te.Spmv(n_unknowns, work.nnz, 8),)) + (
@@ -1464,18 +1471,19 @@ def time_estimate(values, work):
         warm_replacements = max(1, math.ceil(WARM_START_ITERATION_FRACTION * cold_replacements))
         replacements = cold_solves * cold_replacements + (solves - cold_solves) * warm_replacements
         per_solve_limit = limit // check_interval(preconditioner, work.backend) + 1
-        items.append(te.TimeItem('mixed CG refinements', 'refinement', replacements, 'guess',
+        items.append(te.TimeItem(REFINEMENTS_ITEM, 'refinement', replacements, 'guess',
                                  refinement, limit=solves * per_solve_limit, per_step=work.per_step,
                                  counter=work.counter('refinements'), seconds_counter=work.counter('solve_seconds')))
+    # the setup's label names what it builds, as the memory items of that preconditioner do
     if work.setup_ops:   # a caller-built preconditioner's setup (solid_mechanics_3d geometric multigrid)
-        setup = work.setup_ops
+        setup, built = work.setup_ops, SETUP_BUILT['caller']
     elif multigrid:
         from .multigrid import setup_ops
-        setup = setup_ops(n_unknowns, work.nnz, item_bytes, work.backend)
+        setup, built = setup_ops(n_unknowns, work.nnz, item_bytes, work.backend), SETUP_BUILT['multigrid']
     else:
-        setup = (te.elementwise(n_unknowns, 1, 1, item_bytes),)
+        setup, built = (te.elementwise(n_unknowns, 1, 1, item_bytes),), SETUP_BUILT['jacobi']
     count_name, seconds_name = work.setup_counters or ('factorizations', 'factorize_seconds')
-    items.append(te.TimeItem('CG setup', 'setup', float(work.factorizations), work.factorizations_kind, setup,
-                             per_step=work.factor_per_step, counter=work.counter(count_name),
-                             seconds_counter=work.counter(seconds_name)))
+    items.append(te.TimeItem(SETUP_ITEM.format(built=built), 'setup', float(work.factorizations),
+                             work.factorizations_kind, setup, per_step=work.factor_per_step,
+                             counter=work.counter(count_name), seconds_counter=work.counter(seconds_name)))
     return te.TimeEstimate(tuple(items))

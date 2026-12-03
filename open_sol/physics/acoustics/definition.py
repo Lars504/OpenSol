@@ -8,7 +8,8 @@ import numpy as np
 
 from ...core.constants import DTYPE, EPS0, FACE_LABELS, FACES
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, INT32_BYTES, MemoryEstimate
-from ...core.time_estimate import explicit_step_estimate
+from ...core.solve_method import HeldObject, MethodStep, SolveMethod
+from ...core.time_estimate import explicit_step_estimate, explicit_step_label
 from ...core.mirror import MIRROR_SIGNS, mirror_faces
 from ...core.monitors import probe_result
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, HALF_STORAGE_STEPPER_ROLE,
@@ -19,7 +20,8 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
 from ...model.definition_resonance import ResonanceProbe, point_trace_items, resonance_monitor_feature
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import line_orientation
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, known_physics
+from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, known_physics,
+                             resolve_values)
 from ..mechanics.material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, POISSON_RATIO_PARAM,
                                          YOUNGS_MODULUS_PARAM)
 from .axisymmetric import KERNEL_ROWS, radial_stability_factor
@@ -83,7 +85,7 @@ _GEOMETRY_PARAM = geometry_param(
     'forces and volume rates are per metre of depth.',
     'Forces and volume rates are per metre along the ring a point stands for. Here the Left edge setting must be '
     'Rigid wall, which is the axis condition.',
-    axis_text='bc_x_lo rigid and no other physics padding the grid at x_lo, else validation errors')
+    axis_text='bc_x_lo rigid and no other physics padding the grid at x_lo, else validation errors', axis_tip='')
 _SETTINGS = (_GEOMETRY_PARAM,) + tuple(
     Param(f'bc_{face}', 'choice', 'absorbing', label=FACE_LABELS[face], choices=_BOUNDARY_CHOICES,
           choice_labels=(('absorbing', 'Absorbing'), ('rigid', 'Rigid wall'), ('periodic', 'Periodic'),
@@ -1049,6 +1051,9 @@ def _create(ctx, physics_spec, values):
 
 _GRAPHED_TRACES = ('field_probe', 'resonance_monitor')                         # ProbeRecorder: inside the step graph
 _TABLED_SOURCES = ('force_source', 'volume_source', 'traction_line_source')   # pulse tables unless waveform cw
+# recipe label of explicit_step_estimate and the run-time item it names by it, priced by the solve method's step
+_STEP_RECIPE = 'velocity-stress'
+TIME_STEP_ITEM = explicit_step_label(_STEP_RECIPE)
 
 
 def _time_estimate(settings_values, mesh, context):
@@ -1068,7 +1073,7 @@ def _time_estimate(settings_values, mesh, context):
             or (feature.type in _TABLED_SOURCES and feature.params.get('waveform', 'ricker') != 'cw'))]
     field_launches = 1 if step_graphs else 6
     # cpu: the velocity / stress kernels (CPML fused in) have numba twins (kernels._FIELD_NUMBA_TWINS), the rest numpy
-    return explicit_step_estimate(context, 'velocity-stress', dt, launches=field_launches + 2 * len(features),
+    return explicit_step_estimate(context, _STEP_RECIPE, dt, launches=field_launches + 2 * len(features),
                                   numba_items=_numba_stepped, numba_launches=2)
 
 
@@ -1132,6 +1137,12 @@ def _memory_estimate(settings_values, mesh, context):
                                       axisymmetric, two_way)
     trace_items, trace_growth, host_items = point_trace_items(context, mesh, _POINT_TRACE_FEATURES,
                                                               dt=acoustic_dt or 0.0)   # unknown dt: initial traces
+    strain = ('elastic strain buffers (2 x float32)', 2 * FLOAT32_BYTES * cells)
+    shear = (f'elastic shear strain buffers ({shear_buffers} x float32)', shear_buffers * FLOAT32_BYTES * cells)
+    piezo_drive = ('piezo last field and shear drive (3 x float32)', 3 * FLOAT32_BYTES * cells if piezo else 0)
+    method = _time_loop_method(settings_values, mesh, context, acoustic_dt, strain=strain[0], shear=shear[0],
+                               piezo_drive=piezo_drive[0],
+                               traces=([label for label, _ in trace_growth], [label for label, _ in host_items]))
     # build peak: the stable-step temporaries (_update_time_step) of finalize beside every kept array; parked material
     # arrays (meshing books them nowhere else) stay on the device from the materials stage until the first coefficient
     # build of create (beside the storage choice's bool temporaries), and the fields, the rigid mask, the pressure
@@ -1153,13 +1164,113 @@ def _memory_estimate(settings_values, mesh, context):
                             'approximate)', FLOAT32_BYTES * (n_coefficients + _HOST_REBUILD_TEMPORARIES + downloaded)
                             * cells + (BOOL_BYTES * cells if has_rigid else 0)),)
     return MemoryEstimate.from_items(items + tuple(trace_items), build_extra=build_extra,
-                                     host_items=host_items,
-                                     run_items=[('elastic strain buffers (2 x float32)', 2 * FLOAT32_BYTES * cells),
-                                                (f'elastic shear strain buffers ({shear_buffers} x float32)',
-                                                 shear_buffers * FLOAT32_BYTES * cells),
-                                                ('piezo last field and shear drive (3 x float32)',
-                                                 3 * FLOAT32_BYTES * cells if piezo else 0)]
-                                     + trace_growth)
+                                     host_items=host_items, run_items=[strain, shear, piezo_drive] + trace_growth,
+                                     methods=(method,))
+
+
+_VELOCITY_SOURCES = ('force_source', 'traction_line_source')   # push the velocities (solver._velocity_sources)
+_STRESS_SOURCES = ('volume_source', 'heat_pulse_source')       # act on the stresses (solver._stress_sources)
+
+
+def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piezo_drive, traces):
+    """SolveMethod of the time_dependent study (AcousticPhysics.advance per step) over _memory_estimate's labels:
+    dt = the estimated acoustic step (None: no wave-carrying material), traces = point_trace_items' (run, host) labels
+    (host: the times, then one resonance analysis)."""
+    cells, nx, ny = int(mesh.n_cells), int(mesh.nx), int(mesh.ny)
+    dx_min = min(float(mesh.dx_cells.min()), float(mesh.dy_cells.min()))
+    courant = float(settings_values['courant'])
+    features = [feature for feature in context.physics_spec.features if feature.enabled]
+    labels = {feature.type: (_FEATURES_BY_NAME[feature.type].label or feature.type).lower()
+              for feature in features if feature.type in _FEATURES_BY_NAME}
+    velocity_sources = sorted({labels[name] for name in _VELOCITY_SOURCES if name in labels})
+    stress_sources = sorted({labels[name] for name in _STRESS_SOURCES if name in labels})
+    piezo = any(context.material_sets(name) for name in PIEZO_ARRAYS)
+    name = context.physics_spec.name
+    heated = any(coupling.enabled and coupling.target == name and coupling.type != PIEZO_COUPLING_TYPE_NAME
+                 for coupling in context.spec.couplings)
+    optical = any(coupling.enabled and coupling.source == name and coupling.type == ACOUSTO_OPTIC_COUPLING_TYPE_NAME
+                  for coupling in context.spec.couplings)
+    duration = _study_duration(context)
+    speed = courant / (dt * _cell_weights(mesh, is_axisymmetric(settings_values))[2]) if dt else 0.0
+    if dt:
+        count = (f'The {_seconds_text(duration)} are covered in {math.ceil(duration / dt - 1e-9):,} steps of '
+                 f'{_seconds_text(dt)}' if duration else f'Steps of {_seconds_text(dt)}')
+        limit = (f'the longest step for which the fastest wave ({speed:.4g} m/s) does not cross the smallest cell '
+                 f'({_metres_text(dx_min)}) in one step' + (f', times {courant:.3g}' if courant < 1.0 else ''))
+    else:
+        count, limit = 'Steps', 'set in the build by the fastest wave of the materials and the smallest cell'
+    steps = [MethodStep(
+        'fields', 'Advance the waves by one time step (velocity-stress leap-frog)',
+        f'{count}: {limit}. Each step updates the velocities on the cell faces from the stresses around them, then the '
+        f'stresses in the cell centres from the new velocities, in all {cells:,} cells.',
+        terms=('velocity_stress', 'courant'), work=(TIME_STEP_ITEM,))]
+    pushes = []
+    if velocity_sources:
+        pushes.append(f"{', '.join(velocity_sources)} push the velocities")
+    if stress_sources:
+        pushes.append(f"{', '.join(stress_sources)} act on the stresses, half a step later")
+    if heated:
+        pushes.append('the coupled heating adds its thermal stress')
+    if piezo:
+        pushes.append('a coupled electric field adds its piezoelectric stress at each transfer')
+    if pushes:
+        steps.append(MethodStep('sources', 'Add the sources',
+                                f"Every step the sources act right where they belong: {'; '.join(pushes)}.",
+                                creates=(piezo_drive,) if piezo else ()))
+    absorbing = [FACE_LABELS.get(face, face).lower() for face in FACES if settings_values[f'bc_{face}'] == 'absorbing']
+    if absorbing:
+        steps.append(MethodStep(
+            'layers', 'Absorb the outgoing waves (perfectly matched layer)',
+            f"In the outermost {settings_values['pml_cells']} cells at the {', '.join(absorbing)} the waves are "
+            'damped as they update, so they leave the model without reflecting.', terms=('pml',)))
+    trace_run, trace_host = (tuple(labels_) for labels_ in traces)
+    if trace_run or trace_host[:1]:
+        steps.append(MethodStep('record', 'Record the probes',
+                                'After each step the probes take their values: each keeps its value over time.',
+                                creates=trace_run + trace_host[:1]))
+    steps.append(MethodStep(
+        'strain', 'Work out the strain when it is read',
+        'The strain of each cell is computed from its stresses when a result shows it'
+        + (' or the coupled optical physics reads it' if optical else '') + '; its buffers are kept from then on.',
+        creates=(strain, shear)))
+    if trace_host[1:]:
+        steps.append(MethodStep(
+            'resonances', 'Find the resonances in the probe signals (harmonic inversion)',
+            'After the run each resonance monitor fits its recorded signal by a few decaying oscillations: their '
+            'frequencies and Q factors.', terms=('harmonic_inversion',),
+            creates=tuple(HeldObject(label, until='resonances') for label in trace_host[1:])))
+    set_up = (f'The velocities and stresses sit on the {nx} x {ny} = {cells:,} cells, absorbing layers included. The '
+              'build computes the density and stiffness of every cell and from them the time step: nothing is '
+              'solved, the study only steps.')
+    return SolveMethod(tuple(steps), set_up=set_up)
+
+
+def _study_duration(context):
+    """Resolved time_dependent duration [s] of the model's study, None when it has none or does not resolve."""
+    study = context.spec.study
+    try:
+        params = context.registry.study_type(study.type).params
+        values = resolve_values(params, study.settings if isinstance(study.settings, dict) else {}, context.parameters)
+    except (KeyError, ValueError, TypeError):   # reported by validate
+        return None
+    duration = values.get('duration')
+    return float(duration) if isinstance(duration, (int, float)) and duration > 0 else None
+
+
+def _seconds_text(seconds) -> str:
+    """A duration in s / ms / us / ns / ps (3 significant digits)."""
+    for scale, unit in ((1.0, 's'), (1e-3, 'ms'), (1e-6, 'us'), (1e-9, 'ns')):
+        if seconds >= scale:
+            return f'{seconds / scale:.3g} {unit}'
+    return f'{seconds / 1e-12:.3g} ps'
+
+
+def _metres_text(metres) -> str:
+    """A length in m / mm / um / nm (3 significant digits)."""
+    for scale, unit in ((1.0, 'm'), (1e-3, 'mm'), (1e-6, 'um')):
+        if metres >= scale:
+            return f'{metres / scale:.3g} {unit}'
+    return f'{metres / 1e-9:.3g} nm'
 
 
 def _heat_pulse_memory(values, n_selected_cells, mesh):

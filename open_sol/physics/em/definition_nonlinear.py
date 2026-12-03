@@ -80,7 +80,8 @@ def _params():
                    '<< eps. Crystal tensors: em_fdfd_nonlinear; this is for pulsed time-domain cross-checks.'),
         Param('poling', 'float', 1.0, label='Poling', unit='1', field_dependent=True,
               tip='Sign of the crystal domain at each point for the second-order term: 1 keeps it, -1 flips it. A '
-                  'formula such as sign(sin(2*pi*x/period)) gives periodic poling for quasi phase matching.',
+                  'formula such as sign(sin(2*pi*x/period)) flips it periodically (periodic poling), so the second '
+                  'harmonic keeps growing (quasi phase matching).',
               help='Sign of chi2 per cell: >= 0 keeps d_eff, < 0 inverts it (Kerr, TPA, carriers unchanged). Periodic '
                    'poling: sign(sin(2 * pi * x / Lambda)), Lambda = lambda / (2 |n(2 omega) - n(omega)|); H_z faces '
                    'average two cells, so a domain wall on a cell edge gives 0 there. 1 = unpoled.'),

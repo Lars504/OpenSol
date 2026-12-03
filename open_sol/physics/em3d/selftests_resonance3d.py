@@ -96,7 +96,7 @@ RESONANCE_3D_CASES = (
                     'kappa^2 = sum over x, y, z of (2/dx)^2 sin^2(p pi / (2 (n - 1))), and Q = inf. error = the worst '
                     'of |f / f_exact - 1| and 1/Q = 2 |frequency_imag| / f, tolerance 1e-3: float32 coefficients and '
                     'fit noise leave ~1e-6; a wall one cell off moves f by ~5 %, a lossy or growing wall shows in '
-                    f'1/Q. Not yet run at {_DURATION * 1e12:g} ps.',
+                    '1/Q.',
         specs=lambda: {'run': _cavity_spec()},
         check=_check_box),
 )

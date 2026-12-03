@@ -303,8 +303,8 @@ MESHER_SELFTEST_CASES = (
                     'error falls >= 12x per halving of h (order 4); a 4-layer PML ring keeps the area (1e-12) with '
                     'the expected element and corner counts; a MeshSpec refinement bounds the rectangle elements '
                     '(1.3 x its size); the gmsh variant runs only when gmsh is found. error = number of failed '
-                    'sub-checks, tolerance 0. Since 2026-10-20 the checks run on the MeshSpec-path mesh (no '
-                    'explicit-sizing triangulate) and the disc meshes are shared (cached), not yet run that way.',
+                    'sub-checks, tolerance 0. The checks run on the MeshSpec-path mesh (no explicit-sizing '
+                    'triangulate) and the disc meshes are shared (cached).',
         specs=lambda: {},
         check=_check_mesher,
         max_wall_time=300.0),

@@ -434,10 +434,9 @@ EME_3D_SELFTEST_CASES = (
                     'over dual areas dx dy, 2D over dx), E_x and E_z vanish (TE), E vanishes on the PEC columns, the '
                     'absorbed power density 1/2 omega eps0 (-Im eps) times the Gauss cell mean of |E|^2 (the '
                     'em_eme_3d / em_eme q_abs) times dy equals the 2D one, and the absorbed fractions [W / W, W/m / '
-                    f'W/m] agree, relative errors within {_FIELD_TOLERANCE:g} (a first guess: ARPACK eigenvector '
+                    f'W/m] agree, relative errors within {_FIELD_TOLERANCE:g} (ARPACK eigenvector '
                     'accuracy). error = the largest item in its own tolerance units, tolerance 1. Recorded: the 3D '
-                    'absorbed share in the cells outside the 2D line (the wall-pinned outer cells). Not yet run with '
-                    'the S / k items on the lossy wide section.',
+                    'absorbed share in the cells outside the 2D line (the wall-pinned outer cells).',
         specs=lambda: {},
         check=_check_field_reduces_to_slab,
         max_wall_time=60.0),
@@ -455,9 +454,7 @@ EME_3D_SELFTEST_CASES = (
                     f'|S21|^2 / |S11|^2 (lossless port media), within {_MODEL_TOLERANCE:g}; the integral of '
                     'absorbed_power over the layer (1/2 omega eps0 (-Im eps) times the 3-point Gauss z mean of |E|^2 '
                     'per cell) must equal the absorbed fraction 1 - |S11|^2 - |S21|^2 of the 1 W input within '
-                    f'{_LOSSY_3D_TOLERANCE:g}. error = the largest item in its own tolerance units, tolerance 1. Not '
-                    f'yet run with the merged lossless-stack items (S entries at {_MODEL_TOLERANCE:g} on the lossy '
-                    'stack).',
+                    f'{_LOSSY_3D_TOLERANCE:g}. error = the largest item in its own tolerance units, tolerance 1.',
         specs=lambda: {'run': _film_model_spec()},
         check=_check_lossy_film_3d),
     SelfTestCase(
@@ -474,7 +471,7 @@ EME_3D_SELFTEST_CASES = (
                     f'{_PEC_MODEL_TOLERANCE:g}, and a device '
                     'factor must have been made (eigen_factor_device_bytes > 0). Recorded: the eigen role and physics '
                     'counters (mode_factor_seconds / mode_eigen_seconds / max_factor_device_bytes, refinement steps). '
-                    'Skipped without nvmath-python. Written, not run.',
+                    'Skipped without nvmath-python.',
         specs=_cudss_pec_specs,
         check=_check_cudss_pec_model_3d,
         backends=('gpu',)),

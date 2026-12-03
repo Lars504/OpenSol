@@ -215,7 +215,7 @@ FDFD_BACKEND_SELFTEST_CASES = (
                      'em_fdfd_fresnel_transmission_graded, the rotated eps_xy slab of em_fdfd_hz_rotated_slab, the two '
                      'em_fdfd_conducting_sheet device strips, the ez odd half of em_fdfd_mirror_unfold (x_lo '
                      'antisymmetric mirror) and the two em_fdfd_focused_beam_power runs (focused_beam TFSF line, '
-                     'flux monitors). Not yet confirmed by a run with this set. Per model the largest '
+                     'flux monitors). Per model the largest '
                      'relative difference of the out-of-plane phasor fields (Re, Im), of every probe / flux / mode '
                      'monitor / far-field / resonance-table result entry (phases: wrapped difference / pi) and of '
                      f'the derived values, in units of {_TOLERANCE:g} ({_JOULE_TOLERANCE:g} for the Joule chain, '

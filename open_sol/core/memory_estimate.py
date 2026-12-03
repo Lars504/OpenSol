@@ -1,6 +1,7 @@
 """CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters.
 Pure Python (no cupy): GUI-thread safe. Physics / feature estimators count their own allocations from the code."""
 import math
+import re
 from dataclasses import dataclass, replace
 
 FLOAT32_BYTES = 4
@@ -23,24 +24,40 @@ LU_3D_ENTRIES_PER_UNKNOWN_4_3 = 30.0
 # (uncalibrated guess: compare with the eigen solve's factor_host_bytes in the study log)
 LU_VECTOR_3D_ENTRIES_PER_UNKNOWN_4_3 = 60.0
 FLOAT64_CSR_ENTRY_BYTES = FLOAT64_BYTES + INT32_BYTES
-# label tag of an item a solver job (role runtime) holds: '<role> solver: <item>' (solver_job_items / solver_job_of)
-SOLVER_JOB_TAG = ' solver: '
+# Run phases (transient_items) the studies measure around their hook calls (model.study.measured_phase): an estimator
+# naming one of these must book exactly the arrays of that hook call (eigen solve: solve_eigenfrequencies* /
+# solve_modes; select resonance: select_resonance)
+EIGEN_SOLVE_PHASE = 'eigen solve'
+SELECT_RESONANCE_PHASE = 'select resonance'
+# run phases of diffusion_system_estimate whose temporaries re-assemble the system (its solve method's assembly step:
+# fem.diffusion.diffusion_item_groups)
+REASSEMBLY_PHASE = 're-assembly'
+CAPACITY_REFRESH_PHASE = 'capacity refresh'
+# Label tag of an item a solver job (PhysicsType.solver_roles key) holds: its factor, Krylov / Arnoldi work, preconditioner
+# (solver_item); the solve flow books tagged items at that job's box (model sub file "Solve flow")
+SOLVER_ITEM_PREFIX = "solver '{role}': "
+_SOLVER_ITEM = re.compile(r"^solver '([^']+)': (.*)$", re.S)
 # MemoryEstimate.peak_items labels of the device bytes no item lists: the build's temporaries on top of the kept
 # arrays, and the largest factorisation's bytes on top of its factor (external_extra)
 BUILD_TEMPORARIES_LABEL = 'build temporaries (build caches and the largest build step)'
 FACTORISATION_EXTRA_LABEL = 'direct-solver factorisation, on top of its factor'
 
 
-def solver_job_items(role, items) -> list:
-    """Copies of (label, bytes) / (phase, label, bytes) items labelled '<role> solver: <label>': memory the role's
-    solver job holds while it solves (factor, factor copies, Krylov basis); the solve flow books it at that job."""
-    return [(*item[:-2], f'{role}{SOLVER_JOB_TAG}{item[-2]}', item[-1]) for item in items]
+def solver_item(role, label) -> str:
+    """Label of a memory item held by the solver job `role` of the estimated physics."""
+    return SOLVER_ITEM_PREFIX.format(role=role) + label
 
 
-def solver_job_of(label) -> tuple:
-    """(role, item label) of a solver_job_items label; ('', label) of any other."""
-    role, tag, item_label = str(label).partition(SOLVER_JOB_TAG)
-    return (role, item_label) if tag and role.isidentifier() else ('', label)
+def solver_items(role, items) -> list:
+    """(label, bytes) or (phase, label, bytes) items with their labels tagged by solver_item(role, ...)."""
+    return [(solver_item(role, item[0]), item[1]) if len(item) == 2 else (item[0], solver_item(role, item[1]), item[2])
+            for item in items]
+
+
+def solver_item_of(label) -> tuple:
+    """(role, item label) of a solver_item label; ('', label) of any other."""
+    match = _SOLVER_ITEM.match(str(label))
+    return (match.group(1), match.group(2)) if match else ('', label)
 
 
 def phase_before_items(phase_bytes, later_bytes) -> int:
@@ -69,7 +86,9 @@ class MemoryEstimate:
     transient_items ((phase, label, bytes): freed when the phase ends; phases never overlap), never seen by the build
     ledger), device outside the pool (gpu_external: cuDSS factors alive through the run, external_transient_items:
     factors alive only in one run phase, + external_extra: the largest factorisation's peak on top), host (CPU
-    factorisations, analyses); items / host_items / run_items / external_items = ((label, bytes), ...)."""
+    factorisations, analyses); items / host_items / run_items / external_items = ((label, bytes), ...); a label of
+    memory a solver job holds carries solver_item's tag. methods: the core.solve_method.SolveMethod of each physics
+    that declares its solve steps (from_items checks their item labels; the solve flow draws them)."""
     gpu_steady: int = 0
     gpu_build_peak: int = 0
     host: int = 0
@@ -82,8 +101,10 @@ class MemoryEstimate:
     external_extra: int = 0
     external_items: tuple = ()
     external_transient_items: tuple = ()
+    methods: tuple = ()
 
     def __post_init__(self):
+        object.__setattr__(self, 'methods', tuple(self.methods))
         object.__setattr__(self, 'gpu_steady', int(self.gpu_steady))
         object.__setattr__(self, 'gpu_build_peak', max(int(self.gpu_build_peak), int(self.gpu_steady)))
         for name in ('host', 'gpu_run', 'gpu_external', 'external_extra'):
@@ -96,23 +117,34 @@ class MemoryEstimate:
 
     @classmethod
     def from_items(cls, items=(), build_extra=0, host_items=(), run_items=(), transient_items=(), external_items=(),
-                   external_extra=0, external_transient_items=()):
+                   external_extra=0, external_transient_items=(), methods=()):
         """Estimate whose gpu_steady / host / gpu_external are the sums of the items (zero-byte items dropped), gpu_run
         = run_items + the largest transient phase; gpu_build_peak = gpu_steady + build_extra, the transient device bytes
         of this part's own build step; external_extra = the transient cuDSS bytes of its largest factorisation;
         external_transient_items ((phase, label, bytes)): factors alive only in that run phase (a factor alive in
-        several phases is listed once per phase)."""
+        several phases is listed once per phase). methods (core.solve_method.SolveMethod): the solve steps over these
+        items; a step naming a label no item here has raises, zero-byte items leave the steps too."""
+        groups = [list(group) for group in (items, host_items, run_items, external_items)]
+        phase_groups = [list(group) for group in (transient_items, external_transient_items)]
+        given = ({str(label) for group in groups for label, _ in group}
+                 | {str(label) for group in phase_groups for _, label, _ in group})
+        for method in methods:
+            unknown = [label for label in method.labels() if label not in given]
+            if unknown:
+                raise ValueError('solve method: its steps name memory items the estimate does not book: '
+                                 + '; '.join(unknown))
         items, host_items, run_items, external_items = (
-            tuple((label, int(size)) for label, size in group if int(size) > 0)
-            for group in (items, host_items, run_items, external_items))
+            tuple((label, int(size)) for label, size in group if int(size) > 0) for group in groups)
         transient_items, external_transient_items = (
             tuple((phase, label, int(size)) for phase, label, size in group if int(size) > 0)
-            for group in (transient_items, external_transient_items))
+            for group in phase_groups)
+        kept = ({str(label) for group in (items, host_items, run_items, external_items) for label, _ in group}
+                | {str(label) for group in (transient_items, external_transient_items) for _, label, _ in group})
         steady = sum(size for _, size in items)
         return cls(steady, steady + max(int(build_extra), 0), sum(size for _, size in host_items), items, host_items,
                    sum(size for _, size in run_items) + largest_phase(transient_items)[1], run_items, transient_items,
                    sum(size for _, size in external_items), max(int(external_extra), 0), external_items,
-                   external_transient_items)
+                   external_transient_items, tuple(method.with_items(kept) for method in methods))
 
     @property
     def build_extra(self) -> int:
@@ -170,8 +202,23 @@ class MemoryEstimate:
         extra = ((FACTORISATION_EXTRA_LABEL, self.external_extra),) if self.external_extra else ()
         return pool_items + self.external_items + extra
 
+    def with_methods(self, methods, given=None):
+        """Copy with the solve methods added, for an estimate combined from parts (which no single from_items
+        checks): their steps keep only the labels booked here; with `given` (the labels of the zero-byte items the
+        parts dropped), a step naming a label neither booked nor given raises."""
+        booked = ({label for group in (self.items, self.host_items, self.run_items, self.external_items)
+                   for label, _ in group}
+                  | {label for group in (self.transient_items, self.external_transient_items) for _, label, _ in group})
+        if given is not None:
+            allowed = booked | {str(label) for label in given}
+            unknown = [label for method in methods for label in method.labels() if label not in allowed]
+            if unknown:
+                raise ValueError('solve method: its steps name memory items the estimate does not book: '
+                                 + '; '.join(unknown))
+        return replace(self, methods=self.methods + tuple(method.with_items(booked) for method in methods))
+
     def labelled(self, prefix):
-        """Copy with every item label (and transient phase) prefixed by '<prefix>: '."""
+        """Copy with every item label (and transient phase) prefixed by '<prefix>: ', its methods' owner alike."""
         def prefixed(group):
             return tuple((f'{prefix}: {label}', size) for label, size in group)
 
@@ -180,7 +227,8 @@ class MemoryEstimate:
         return replace(self, items=prefixed(self.items), host_items=prefixed(self.host_items),
                        run_items=prefixed(self.run_items), external_items=prefixed(self.external_items),
                        transient_items=phased(self.transient_items),
-                       external_transient_items=phased(self.external_transient_items))
+                       external_transient_items=phased(self.external_transient_items),
+                       methods=tuple(method.labelled(prefix) for method in self.methods))
 
     def as_dict(self) -> dict:
         """JSON-ready record (check.json memory_estimate): byte totals and the items, largest first."""
@@ -205,7 +253,7 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
     """Sum of parts built one after another: steady, host, run, external and items add; the build peak = total steady +
     the build caches alive during the whole build (build_cache_bytes) + the largest transient extra of a single part;
     transient run phases (pool and phase-bound factors) and the external factorisation extra: the largest of all parts
-    (they never overlap)."""
+    (they never overlap); the parts' solve methods are kept."""
     estimates = list(estimates)
     steady = sum(estimate.gpu_steady for estimate in estimates)
     largest_extra = max((estimate.build_extra for estimate in estimates), default=0)
@@ -220,7 +268,8 @@ def combine(estimates, build_cache_bytes=0) -> MemoryEstimate:
                           run_items, transient_items,
                           sum(size for _, size in external_items),
                           max((estimate.external_extra for estimate in estimates), default=0), external_items,
-                          tuple(item for estimate in estimates for item in estimate.external_transient_items))
+                          tuple(item for estimate in estimates for item in estimate.external_transient_items),
+                          tuple(method for estimate in estimates for method in estimate.methods))
 
 
 def grid_transfer_estimate(source_edges, target_edges, kind) -> tuple:
@@ -356,7 +405,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
                               dimensions=2, mixed=False, multigrid=False, direct=False,
                               azimuthal=False, wrap=False, flux=False, dissipation=False,
                               backend=None, conformal=False, pcg=True, refactorizes=False, polar=False,
-                              caller_arrays=0) -> MemoryEstimate:
+                              caller_arrays=0, role='linear') -> MemoryEstimate:
     """DiffusionSystem (core.fv_diffusion) on window_cells (3D: all window voxels, dimensions=3): prepare buffers, CSR
     pattern, the one kept operator (A_solve: no A_eff CSR is kept) and assembly vectors (steady; azimuthal: the kept
     azimuthal diagonal of an (r, z) order m != 0; ONE assembly: a re-assembly drops its predecessor first,
@@ -381,7 +430,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     (the run re-assembles: k / C/dt follow a state or t): a re-assembly's temporaries (phase 're-assembly') and
     (multigrid) the solver re-setup (phase 'refactorisation') beside the run items; transient: the in-place C/dt
     refresh of a step of another length (phase 'capacity refresh'; its multigrid re-setup stays within the build's
-    setup peak)."""
+    setup peak). The CG, multigrid and direct-factor items are tagged as the solver job `role`'s (solver_item)."""
     value_bytes = FLOAT64_BYTES if precision == 'float64' else FLOAT32_BYTES
     ndim = 3 if dimensions == 3 else 2
     cross = bool(cross_term) and ndim == 2   # 3D: the 7-point operator (core.fv_diffusion_3d), no cross term
@@ -400,9 +449,9 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     workspace = (3 if pcg else 0) * value_bytes
     buffers = prepared + workspace + 1
     # free, rhs_offset, fixed_values, rhs_drive, the conduction diagonal, per axis a face conductance array and the
-    # assembled coefficient copy (+ pcg: inverse diagonal, + C/dt, + azimuthal diagonal); the loss-anchor mask (bool);
-    # the kept c_xy quad coefficients and their bool mask
-    assembly = ((5 + 2 * ndim + int(bool(pcg)) + int(transient) + int(azimuthal) + int(cross)) * value_bytes
+    # assembled coefficient copy (+ pcg: inverse diagonal, + C/dt and the step's source rhs_source, + azimuthal
+    # diagonal); the loss-anchor mask (bool); the kept c_xy quad coefficients and their bool mask
+    assembly = ((5 + 2 * ndim + int(bool(pcg)) + 2 * int(transient) + int(azimuthal) + int(cross)) * value_bytes
                 + (1 + int(cross)) * BOOL_BYTES)
     # A_solve data (the pattern's indices shared); A_eff is never kept (DiffusionSystem.full_operator rebuilds it)
     operators = entries_per_row * value_bytes
@@ -444,13 +493,13 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
              ('assembled operator (A_solve)', operators * cells), ('assembly vectors', assembly * cells)]
     if mixed:
         from ..solvers.pcg import mixed_extra_bytes   # numpy only (the fv_diffusion exception of the core rule)
-        items.append(('mixed-precision CG (float32 operator copy, refinement vectors)',
+        items.append((solver_item(role, 'mixed-precision CG (float32 operator copy, refinement vectors)'),
                       mixed_extra_bytes(cells, entries_per_row * cells)))
     host_items = []
     setup = 0
     if multigrid:
         from ..solvers import multigrid as amg   # numpy only (the fv_diffusion exception of the core rule)
-        items.append(('multigrid hierarchy (operators, prolongations, vectors)',
+        items.append((solver_item(role, 'multigrid hierarchy (operators, prolongations, vectors)'),
                       amg.hierarchy_bytes(cells, value_bytes, entries_per_row)))
         # one setup above every kept array. The first one runs before the CG residual and direction exist (2 vectors
         # less), but a later one without a booked phase (the factorize of an in-place refresh, a lagged setup inside a
@@ -460,8 +509,11 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
         if not (backend == 'gpu' and amg.DEVICE_AGGREGATION):   # the device twin holds no host copy of the CSR
             host_items.append(('multigrid aggregation (transient)', amg.aggregation_host_bytes(cells, entries_per_row)))
         # aggregates and tentative prolongators between setups: numpy arrays (on the cpu backend beside its hierarchy)
-        kept_host = ('multigrid aggregates and tentative prolongators (host, kept)', amg.kept_host_bytes(cells))
-        (items if backend == 'cpu' else host_items).append(kept_host)
+        kept_host = 'multigrid aggregates and tentative prolongators (host, kept)'
+        if backend == 'cpu':
+            items.append((solver_item(role, kept_host), amg.kept_host_bytes(cells)))
+        else:   # tagged with the other host items below
+            host_items.append((kept_host, amg.kept_host_bytes(cells)))
     if direct:   # solvers.diffusion_direct.DiffusionDirectSolver: one factor per assembly, the previous one dropped
         from ..solvers import host_direct   # numpy only (a function-level exception of the core rule)
         if direct in host_direct.HOST_DIRECT_BACK_ENDS:   # real SPD: PARDISO Cholesky / MUMPS LDL^T
@@ -484,17 +536,18 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     # caller's arrays still held; a multigrid setup runs above it
     kept_total = sum(size for _, size in items)
     build_extra = max(max(first_assembly.values()) * cells - kept_total, through_assemble * cells, setup)
+    host_items = solver_items(role, host_items)   # multigrid aggregation, direct factor: all the linear solver's
     run_items, transient_items = [], []
     if reassembly:
-        transient_items.append(('re-assembly', 'DiffusionSystem re-assembly temporaries (run)', reassembly))
+        transient_items.append((REASSEMBLY_PHASE, 'DiffusionSystem re-assembly temporaries (run)', reassembly))
         if multigrid:   # every re-assembly's factorize (fresh or lagged setup): the build's setup peak, in the run
-            transient_items.append(('refactorisation', 'multigrid re-setup (run)', setup))
+            transient_items.append(('refactorisation', solver_item(role, 'multigrid re-setup (run)'), setup))
     if transient:   # DiffusionSystem.refresh_capacity re-eliminates the kept assembly; mixed: the new float32 operator
         # copy, both CSR products and the float32 Jacobi diagonal beside the bound ones while pcg factorizes
         refresh = _REFRESH_ARRAYS * value_bytes
         if mixed:
             refresh = max(refresh, value_bytes + (entries_per_row + 2) * FLOAT32_BYTES)
-        transient_items.append(('capacity refresh', 'C/dt refresh temporaries (a step of another length)',
+        transient_items.append((CAPACITY_REFRESH_PHASE, 'C/dt refresh temporaries (a step of another length)',
                                 refresh * cells))
     if flux:   # freed when the caller's post-processing returns
         n_flux = _FLUX_ARRAYS[ndim] + (_CROSS_FLUX_ARRAYS if cross else 0)

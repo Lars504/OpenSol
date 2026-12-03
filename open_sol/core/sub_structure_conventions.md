@@ -26,7 +26,7 @@ coordinate rules stay in the root file.
   not budget - pool used: the budget never sees outside-pool memory (cuDSS factors of other physics). A mid-run release
   of the pool's cached blocks goes through `release_cached_blocks()` (also inside pool_room_bytes), never a bare
   `free_all_blocks()`: it keeps the reserved high water that the run memory measurement (`pool_high_water_bytes`)
-  reads. Between jobs: `release_all` (gc + cuFFT plan cache, cleared only when non-empty: cupy's `clear()` of an
+  and the open phase measurements (`phase_start` / `phase_end`, model.study.measured_phase) read. Between jobs: `release_all` (gc + cuFFT plan cache, cleared only when non-empty: cupy's `clear()` of an
   empty cache is a full `gc.collect`).
 - Outside the cupy pool: the cusolver_qr workspace (`direct_estimates.check_solver_size`), every cuDSS factor (its own
   plan estimate `direct_estimates.factor_device_bytes`; estimated as MemoryEstimate gpu_external) and MUMPS / PARDISO
@@ -69,7 +69,9 @@ A new accepted sync joins this list.
   sigma_e change, mu_r / sigma_m uniform per H rebuild, none once per cell; parked arrays: their x-row block uploads
   per rebuild); em_fdtd_3d: the chunk uploads of parked material arrays per index rebuild, one face kind's geometry
   upload per subpixel refresh; elastic_waves with parked materials: the host coefficient rebuild (downloads, uploads)
-  per rebuild (build, a new runner dt).
+  per rebuild (build, a new runner dt); the power-balance terms of every driven FDFD solve
+  (`fdfd_power_balance`, four scalars).
+- Run end: the conservation checks (`model.conservation`, after the study): solver balances and result tables.
 - laminar_flow: the velocity check once per lattice check interval (>= 100 steps).
 - em_fdtd_3d spectrum_precision mixed (`em3d.monitors3d.SpectrumStore`): per fold (every SPECTRUM_BLOCK_SAMPLES
   samples of a store) one event wait on the async block copy queued a fold earlier (complete unless the host ran a

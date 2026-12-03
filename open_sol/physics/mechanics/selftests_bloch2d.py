@@ -69,7 +69,8 @@ def _band_error(measured, expected):
 # Runs: tensor (Q1, a / 32), triangles (P2, h a / 8), shifted (tensor at k + (2 pi / a, 0): the same discrete bands),
 # guided (tensor, axial_wavenumber k_z = 0.4 pi / a: c |(k + G, k_z)| with the transverse line twice), gamma_tensor /
 # gamma_triangles (k = 0, target 0.5 c_T / a: the two free translations counted and dropped, the 4-fold c_T 2 pi / a
-# band, 6 modes asked: with 4 ARPACK may return only 3 copies of the exactly degenerate Q1 band). Tolerances first estimates from the measured errors (Q1 ~2.5e-3 at the 6th band, P2 ~1e-4).
+# band, 6 modes asked: with 4 ARPACK may return only 3 copies of the exactly degenerate Q1 band). Tolerances from the
+# measured errors (Q1 ~2.5e-3 at the 6th band, P2 ~1e-4).
 _BULK_SIZE = 1.0 * UM
 _BULK_K = (0.3 * math.pi / _BULK_SIZE, 0.17 * math.pi / _BULK_SIZE)
 _BULK_KZ = 0.4 * math.pi / _BULK_SIZE
@@ -175,8 +176,8 @@ def _check_rayleigh(results_by_name):
 # Plate 0.5 um thick, period L = 1 um along x, no supports, k = pi / (2 L): the 3 lowest modes against the roots of the
 # Rayleigh-Lamb equations (symmetric (q^2 - k^2)^2 cos(p h/2) sin(q h/2) / q + 4 k^2 p sin(p h/2) cos(q h/2) = 0,
 # antisymmetric (q^2 - k^2)^2 sin(p h/2) / p cos(q h/2) + 4 k^2 q sin(q h/2) cos(p h/2) = 0, p^2 = omega^2 / c_L^2 - k^2,
-# q^2 = omega^2 / c_T^2 - k^2, real for imaginary p, q) at k and k +- 2 pi / L: A0, S0 and the folded A0. Tolerances
-# (first estimates): triangles P2 h / 4 3e-4 (measured 1.8e-4), tensor Q1 h / 16 5e-3 (3e-3).
+# q^2 = omega^2 / c_T^2 - k^2, real for imaginary p, q) at k and k +- 2 pi / L: A0, S0 and the folded A0. Tolerances:
+# triangles P2 h / 4 3e-4 (measured 1.8e-4), tensor Q1 h / 16 5e-3 (3e-3).
 _PLATE_THICKNESS = 0.5 * UM
 _PLATE_RUNS = {'triangles': (TRIANGLE_MESH, _PLATE_THICKNESS / 4.0, 3e-4),
                'tensor': (TENSOR_MESH, _PLATE_THICKNESS / 16.0, 5e-3)}
@@ -238,12 +239,14 @@ def _check_lamb(results_by_name):
 # normal): period L = 1 um at k = pi / (2 L), substrate 8 um deep with a Fixed bottom (D_n = 0 there), Q1 cells of L /
 # 16, piezoelectric, no electrode (k != 0 excludes a constant potential). Runs free (3 um of void dielectric eps0 above
 # the surface: the open surface) and metallised (an electrode at 0 V on the surface y_hi). Reference: the literature
-# YZ LN SAW speeds v_free = 3488 m/s, v_metal = 3404 m/s (the crystal data are transcribed: a sanity check, tolerance
-# 2e-2; measured +0.5 % / +0.3 %); details also K^2 = 2 (v_free - v_metal) / v_free (literature ~4.8 %). Run grating:
+# YZ LN SAW speeds v_free = 3488 m/s, v_metal = 3404 m/s (the crystal set is Warner 1967 with the measured density, not
+# the set behind those speeds: a sanity check, tolerance 2e-2; measured +0.5 % / +0.3 % with the former density 4700
+# kg/m^3, the density 4642.8 adds ~0.6 % to every speed); details also K^2 = 2 (v_free - v_metal) / v_free (literature
+# ~4.8 %). Run grating:
 # one IDT-like period p = L of a shorted strip (electrode_domain at 0 V on the top cell row, metallisation 0.5, no mass),
 # 6 um deep, at the zone edge k = pi / p (real phase -1): the two lowest modes are the stopband edges v = 2 p f; no
 # closed form here, so the check is a band: both edges within [0.98 v_metal, 1.02 v_free] of the references and a
-# relative gap in (0.1 %, 5 %) (measured 3404.5 / 3441.8 m/s, gap 1.1 %).
+# relative gap in (0.1 %, 5 %) (measured 3404.5 / 3441.8 m/s, gap 1.1 %, with the former density 4700 kg/m^3).
 _SAW_DEPTH = 8.0 * UM
 _SAW_VACUUM = 3.0 * UM
 _SAW_STEP = _SLAB_PERIOD / 16.0
@@ -447,7 +450,7 @@ BLOCH_2D_CASES = (
                      'gamma_triangles (k = 0, target 0.5 c_T / a: the two free translations counted and dropped, the '
                      '4-fold c_T 2 pi / a band). Pins both periodic identifications (sides, corners), the complex '
                      'Hermitian pencil, the periodic rigid-mode counts and the guided Bloch pencil. measured = error = '
-                     'the worst deviation in tolerance units, tolerance 1 (first estimates).'),
+                     'the worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {run: _bulk_spec(run) for run in _BULK_RUNS}, check=_check_bulk),
     SelfTestCase(
         name='solid_bloch_rayleigh_2d', label='Solid mechanics 2D: Rayleigh wave of a periodic slab',
@@ -465,7 +468,7 @@ BLOCH_2D_CASES = (
                      '(period 1 um, k = pi / (2 L)), no supports: the 3 lowest modes (A0, S0, the folded A0) against '
                      'the Rayleigh-Lamb roots at k and k +- 2 pi / L (brentq on an omega scan). Runs triangles (P2 h / '
                      f"4; {_PLATE_RUNS['triangles'][2]:g}) and tensor (Q1 h / 16; {_PLATE_RUNS['tensor'][2]:g}). "
-                     'measured = error = the worst deviation in tolerance units, tolerance 1 (first estimates).'),
+                     'measured = error = the worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {run: _plate_spec(run) for run in _PLATE_RUNS}, check=_check_lamb),
     SelfTestCase(
         name='solid_bloch_ln_saw_2d', label='Solid mechanics 2D: YZ lithium niobate SAW on a periodic cell',

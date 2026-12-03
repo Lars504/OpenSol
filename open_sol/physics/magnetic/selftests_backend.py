@@ -103,8 +103,7 @@ BACKEND_SELFTEST_CASES = (
                      f'closed-form error is scaled by its own case tolerance onto {_TOLERANCE:g}; the sheet iterations '
                      "are reported. Pins the backends and the 'table' material property path (validation, build "
                      'regions, add_bh_curve), the origin row, the interpolated secant nu(|H|), the saturated '
-                     'extension and the loop on a table. Without a usable GPU the gpu run is skipped. Not run yet '
-                     'with the cpu sheet on SuperLU (was numpy pcg) and the gpu sheet closed-form check.'),
+                     'extension and the loop on a table. Without a usable GPU the gpu run is skipped.'),
         specs=_backend_runs, check=_check_backends),
 )
 

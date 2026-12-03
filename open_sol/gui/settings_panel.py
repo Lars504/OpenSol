@@ -21,8 +21,9 @@ from ..model.definition_helpers import DISCRETIZATION_SETTING
 from ..model.spec import AdaptationSpec, SweepSpec
 from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdit, ExpressionEdit,
                     FormContext, IntSpinBox, MarkdownTextEdit, NameEdit, NumberEdit, ParamForm, SelectionPicker, StoredCutsEdit,
-                    ValueComboBox, display_number, error_label, growing_form, hint_label, param_row_label,
-                    parse_number_or_text, rich_tooltip, selection_entries, tip_label, value_text, wrapped_label)
+                    ValueComboBox, display_number, error_label, face_labels_3d, growing_form, hint_label,
+                    param_row_label, parse_number_or_text, rich_tooltip, selection_entries, tip_label, value_text,
+                    wrapped_label)
 from .canvas import DRAGGABLE_KINDS
 from .document import ESTIMATION_NODE, MESHES_NODE, harmonic_channel_names, issue_node_path, solver_users
 from .estimation_form import EstimationFormMixin
@@ -898,14 +899,17 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
 
     def _shown_physics_settings(self, physics, physics_type):
         """Settings Params of the physics form: element-mesh-only settings (FEM 'discretization') only on a triangle /
-        tetrahedron mesh, elsewhere only while stored (to clear them)."""
+        tetrahedron mesh, elsewhere only while stored (to clear them); in a 3D model the face names of settings shared
+        with 2D read as 3D faces (forms.face_labels_3d)."""
+        spec = self._document.spec
         try:
-            on_elements = self._document.spec.mesh_of(physics).kind in FREE_MESH_KINDS
+            on_elements = spec.mesh_of(physics).kind in FREE_MESH_KINDS
         except KeyError:   # unknown mesh name: the validation names it; show everything
             on_elements = True
         stored = physics.settings if isinstance(physics.settings, dict) else {}
-        return tuple(param for param in physics_type.settings
-                     if on_elements or param.name not in _ELEMENT_MESH_SETTINGS or param.name in stored)
+        shown = tuple(param for param in physics_type.settings
+                      if on_elements or param.name not in _ELEMENT_MESH_SETTINGS or param.name in stored)
+        return tuple(face_labels_3d(param) for param in shown) if spec.is_3d else shown
 
     def _physics_mesh_row(self, physics_name):
         """Mesh combo of a physics (the model's meshes, then 'New mesh for this physics') beside a swatch in the
@@ -970,7 +974,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             form.addRow(tip_label(SOLVER_ROLES[role], f'How this physics solves its {SOLVER_ROLES[role].lower()}.'),
                         combo)
         if form.rowCount() == 0:
-            form.addRow(hint_label('This physics uses no exchangeable solver in the current study.'))
+            form.addRow(hint_label('This physics has no solver to choose in the current study.'))
         layout.addWidget(box)
 
     def _solver_entries(self, spec, physics_type, role, solver_role, grid):
@@ -1212,14 +1216,14 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
                                      solver_role, solver_backend(spec), solver_grid(spec, physics),
                                      spec.study.type)[0])))
         layout.addWidget(_group('In use', hint_label('\n'.join(lines) if lines else
-                                                     'No physics of this model hands out a solver job in the current '
+                                                     'No physics of this model has a solver to choose in the current '
                                                      'study.')))
         flow_button = QtWidgets.QPushButton('Show solve flow…')
         flow_button.setToolTip(rich_tooltip(
-            'A flow chart of every step of a run of this model: meshes, materials, the solver each physics job '
-            'uses and why, the physics, couplings, the study loop and the results.',
-            'Each step shows the memory and run time the estimates book at it; click a step to see the items and '
-            'what they are computed from.'))
+            'A flow chart of every step of a run of this model: meshes, materials, the solver each physics uses '
+            'and why, the physics, couplings, the study loop and the results.',
+            'Each step shows its estimated memory and run time; click a step to see the items and what they are '
+            'computed from.'))
         _on_click(flow_button, lambda: show_solve_flow(self._document, self))
         flow_row = QtWidgets.QHBoxLayout()
         flow_row.addWidget(flow_button)

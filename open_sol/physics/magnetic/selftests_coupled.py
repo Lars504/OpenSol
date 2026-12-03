@@ -139,8 +139,8 @@ def _check_lorentz(results_by_name):
 # induction_billet: aluminium billet r = 20 mm, 60 mm tall on the axis of a 20-turn stranded copper coil (r 28 .. 34 mm,
 # 70 mm tall) at 1 kHz (skin depth in the billet ~2.7 mm), in an 80 x 120 mm (r, z) air box of magnetic insulation
 # (the return flux is squeezed by the box: a template, not a calibrated heater). Transient axisymmetric heat over 20 s,
-# T0 on the outer faces; the coil's own Joule loss is not coupled. Mesh: base 2 mm, billet 0.5 mm. Not run yet: the
-# loss (~1 kW estimate) and the rise (~100 K) are unverified.
+# T0 on the outer faces; the coil's own Joule loss is not coupled. Mesh: base 2 mm, billet 0.5 mm. Hand
+# estimates: loss ~1 kW, rise ~100 K.
 INDUCTION_BILLET_LABEL = 'Induction heating of a billet'
 INDUCTION_BILLET_DESCRIPTION = (
     'Magnetic fields AC + heat, axisymmetric, time-dependent: a 20-turn coil carrying I = 300 A peak at f = 1 kHz '

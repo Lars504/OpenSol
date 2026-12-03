@@ -15,6 +15,7 @@ from ..core.backend import array_module_of, cp, to_host
 from ..core.constants import C0, TENSOR_MESH
 from ..core.damped_iteration import AndersonHistory
 from ..core.kernels import axis_first_reduce, twin
+from ..core.memory_estimate import EIGEN_SOLVE_PHASE
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
 from ..core.monitors import park_probe_rows
 from ..core.renderer import primary_field_info
@@ -268,12 +269,17 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
     wall_start = time.perf_counter()
     latest_session = None
     build_seconds_total = 0.0   # every build of the study (sweep values, refinement levels, parity sectors)
+    build_stage_seconds_total = {}   # build ledger stage -> wall seconds summed over every build
+    builds = 0
 
     def track_session(session):
-        nonlocal latest_session, build_seconds_total
+        nonlocal latest_session, build_seconds_total, builds
         latest_session = session
         if session is not None:
             build_seconds_total += session.build_seconds
+            builds += 1
+            for owner, seconds in (session.build_memory or {}).get('seconds', ()):
+                build_stage_seconds_total[owner] = build_stage_seconds_total.get(owner, 0.0) + float(seconds)
         if on_session is not None:
             on_session(session)
 
@@ -315,6 +321,8 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
     if summary is not None:
         summary['wall_time'] = time.perf_counter() - wall_start
         summary['build_seconds_total'] = build_seconds_total
+        summary['build_stage_seconds_total'] = [[owner, seconds] for owner, seconds in build_stage_seconds_total.items()]
+        summary['builds'] = builds
         summary['session_live'] = latest_session is not None   # False: a sweep's last value failed, nothing to query
         emit(StudyFinished(summary))
     return latest_session
@@ -824,6 +832,7 @@ def _run_built(session, spec, registry, emit, control, service):
     values = resolve_values(study_type.params, spec.study.settings, session.parameters)
     session.keep_solutions = control.keep_solutions
     solvers_at_start = _solver_records(session)   # counter-timed work done at build (a factorisation in finalize)
+    session.phase_memory = {}   # this run's measured_phase records
     study_start = time.perf_counter()
     try:
         additions = study_type.run(session, values, emit, control, service) or {}
@@ -866,7 +875,7 @@ def _run_built(session, spec, registry, emit, control, service):
                'fixed_point': None,
                'study_seconds': study_seconds, 'solvers': _solver_records(session),
                'solvers_at_study_start': solvers_at_start, 'run_memory': run_memory,
-               'external_memory': external_memory,
+               'external_memory': external_memory, 'phase_memory': session.phase_memory,
                'parameters': {name: float(value) for name, value in session.parameters.items()}}
     summary.update(additions)
     summary['time_check'] = _time_check(session, summary, emit)
@@ -1701,13 +1710,14 @@ def _solve_mode_snapshots(session, mode_physics, recorder, live, emit, control, 
 
     return _numbered_snapshots(session, mode_physics, solve, lambda solver, number: solver.select_mode(number),
                                reselect, 'mode', 'mode solve', recorder, live, emit, control, service,
-                               final_last=final_last)
+                               final_last=final_last, solve_phase=EIGEN_SOLVE_PHASE)
 
 
 def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit, recorder, live, emit, control,
-                        service, final_last=True):
+                        service, final_last=True, solve_phase=None, select_phase=None):
     """solve(name, solver) of every named physics -> its numbered solutions' label texts (cancel checks between
-    solves), then per number k one snapshot labelled '<noun> k: <text>' (several physics: '<name> <text>' joined;
+    solves; measured as run phase solve_phase, each select as select_phase: measured_phase), then per number k one
+    snapshot labelled '<noun> k: <text>' (several physics: '<name> <text>' joined;
     mirror faces add their parity, '<noun> k [x_lo symmetric]: ...') after select(solver, k) of each physics with a
     k-th solution, the fields of the others NaN (they hold another number); the last final unless final_last is
     False; then reselect(solver, count) -> the number left selected (None: none), whose snapshot is flagged live when
@@ -1726,7 +1736,8 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
         emit(_count_progress(runner, index / len(solvers), index, wall_start,
                              f'Solving the {noun}s of {_physics_text(session, name)}; stopping waits for this solve',
                              tick_unit))
-        texts[name] = solve(name, solver)
+        with measured_phase(session, name, solve_phase):
+            texts[name] = solve(name, solver)
         solver_warnings.check()
     count = max((len(entries) for entries in texts.values()), default=0)
     if count == 0:
@@ -1736,7 +1747,7 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
         parts, blank, selections = [], set(), {}
         for name, solver in solvers.items():
             if number <= len(texts[name]):
-                _select(session, name, solver, select, number)
+                _select(session, name, solver, select, number, select_phase)
                 selections[name] = (select, number)
                 text = texts[name][number - 1]
                 parts.append(text if len(solvers) == 1 else f'{name} {text}')
@@ -1763,11 +1774,35 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
     return 'completed', count
 
 
-def _select(session, name, solver, select, key):
-    """select(solver, key) of physics `name`, noted as its live selection (Session.live_selections: a snapshot read
-    of another selection shows this one again afterwards)."""
-    select(solver, key)
+def _select(session, name, solver, select, key, phase=None):
+    """select(solver, key) of physics `name` (measured as run phase `phase` when given), noted as its live selection
+    (Session.live_selections: a snapshot read of another selection shows this one again afterwards)."""
+    with measured_phase(session, name, phase):
+        select(solver, key)
     session.live_selections[name] = SelectedSolution(select, key)
+
+
+@contextmanager
+def measured_phase(session, name, phase):
+    """Measure the block as run phase `phase` of physics `name` (core.memory_estimate.*_PHASE, the estimators' name of
+    the same arrays) into session.phase_memory: the pool's growth (gpu_memory.phase_end: measured), the free chunk
+    remainders it may have reused unseen and cuDSS's reported bytes, each the largest of every entry. Nothing on the
+    cpu backend, without a pool baseline or phase None."""
+    if phase is None or session.pool_baseline_bytes is None or session.domain.backend.name == 'cpu':
+        yield
+        return
+    pool_mark, external_mark = gpu_memory.phase_start(), cudss_factor.external_phase_start()
+    try:
+        yield
+    finally:
+        growth, unseen = gpu_memory.phase_end(pool_mark)
+        external = cudss_factor.external_phase_end(external_mark)
+    record = session.phase_memory.setdefault(name, {}).setdefault(
+        phase, {'measured_bytes': 0, 'unseen_bytes': 0, 'reported_external_bytes': 0, 'entries': 0})
+    record['measured_bytes'] = max(record['measured_bytes'], int(growth))
+    record['unseen_bytes'] = max(record['unseen_bytes'], int(unseen))
+    record['reported_external_bytes'] = max(record['reported_external_bytes'], int(external))
+    record['entries'] += 1
 
 
 def _select_harmonic_frequency(solver, index):
@@ -2175,10 +2210,9 @@ def register(registry):
         time_counts=_fixed_point_counts))
     registry.register_study(StudyType(
         FREQUENCY_DOMAIN_STUDY, 'Frequency domain',
-        summary='Solves the frequency-domain wave physics at a list of wavelengths. Any heat or current physics is '
-                'first solved to a steady state, which every wavelength then shares; when the absorbed light heats '
-                'the model back, each wavelength is solved together with the heat instead, continuing from the '
-                'previous wavelength.',
+        summary='Solves the frequency-domain wave physics at a list of wavelengths. Heat or current physics are first '
+                'solved to a steady state shared by every wavelength; when the absorbed light heats the model back, '
+                'each wavelength is solved together with the heat, continuing from the previous one.',
         description='Time-harmonic solves (exp(+j omega t), omega = 2 pi c / wavelength) of every harmonic physics '
                     'once per wavelength, in list order; the study wavelengths override the wavelength setting '
                     '(em_modes: n_modes modes per wavelength, its mode_number mode in the snapshot, mode_dispersion '

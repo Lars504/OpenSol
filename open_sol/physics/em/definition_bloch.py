@@ -178,12 +178,12 @@ def register(registry):
     templates and the Bloch selftest loader (FDTD and FDFD)."""
     registry.register_template(
         'bloch_band_diagram', BAND_DIAGRAM_LABEL, BAND_DIAGRAM_DESCRIPTION, bloch_band_diagram_spec,
-        summary='Band diagram of a photonic crystal of dielectric rods: one unit cell, the phase step between cells '
-                'swept from the centre to the edge of the first zone, and the resonance finder listing the band '
+        summary='Band diagram of a photonic crystal of dielectric rods: one unit cell, the phase step between '
+                'neighbouring cells swept from zero to half a cycle, and the resonance finder listing the band '
                 'frequencies at each step.')
     registry.register_template(
         'fdfd_band_diagram', FDFD_BAND_DIAGRAM_LABEL, FDFD_BAND_DIAGRAM_DESCRIPTION, fdfd_band_diagram_spec,
         summary='Band diagram of the same photonic crystal solved directly: one unit cell, the phase step between '
-                'cells swept across the first zone, and the eigenfrequency study listing the band frequencies at '
-                'each step.')
+                'neighbouring cells swept from zero to half a cycle, and the eigenfrequency study listing the band '
+                'frequencies at each step.')
     registry.register_selftests(_selftest_cases)

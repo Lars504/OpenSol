@@ -229,6 +229,10 @@ first bring the background physics (those without the study's hook) to a station
   changes between snapshots (time stepping, per-wavelength / per-frequency / per-iteration solves) implements
   `solver_hooks.SolutionStateSolver`, else its intermediate snapshots show only the stored fields; a new renderer
   input changed during a study joins its `solution_state`.
+- Conservation (`model.conservation`, model sub file): every finished run writes summary.json 'conservation'; a
+  check above its failure threshold fails the run. A solver with a cheap balance of its own (power, heat, charge)
+  implements `solver_hooks.ConservationSolver`; a change to an operator, source or loss of a checked solver keeps
+  its identity exact (physics sub files), else every run of it warns.
 - Work counters: a new quasi-static solver adds `work_counters()` (not on the ABC; summary.json `solvers`, model sub
   file "Timing") with cumulative, machine-independent counts (iterations, factorisations) besides any seconds, on its
   role runtime when the solve is a solver role, else on the physics (never both).
@@ -275,8 +279,12 @@ first bring the background physics (those without the study's hook) to a station
   that depends on the space goes in `Param.space_units`. A gotcha a user can hit belongs in a help text or validation
   message, not only here.
 - GUI texts (`Param.tip`, `choice_labels`, every `summary`, `PhysicsType.mesh_method`; empty falls back to help /
-  description; describe ignores them) are for a first-time user: no abbreviations, formulas or snake_case keys, refer
-  to settings by their label. Labels appear in both.
+  description; describe ignores them) are for a first-time user, a physics or engineering undergraduate: no
+  abbreviations, formulas or snake_case keys, refer to settings by their label. Say what a setting does and when to
+  change it, not how the code does it (that is help; the description shows only under 'Technical details'). A
+  method's or theory's name (GMRES, perfectly matched layer, Bloch, Drude) stays only where the user meets it
+  elsewhere, with a few words on what it does ('GMRES, the iterative solver,'); else say what it does instead. Keep
+  them short: an explanation replaces jargon, it does not pile on top of it. Labels appear in both.
 - Shared names (industry-standard if any): magnitudes `<name>_abs` (u_abs, e_abs, heat_flux_abs); resonance tables
   resonance_number / frequency / frequency_imag [Hz, > 0 decays] / q_factor (+ region_energy_fraction last); mode
   results n_eff (real part) / n_eff_imag; 1-based mode choices `mode_number`; a body force feature `body_force`
@@ -309,7 +317,8 @@ first bring the background physics (those without the study's hook) to a station
   `sweep_field(index, name)` (helpers: `model.selftest_helpers`). Backends: `SelfTestCase.backends` (model sub file);
   another backend or solver precision with its own tolerance is a `SelfTestCase.variants` entry (solvers sub file),
   not a copied case. Set `SelfTestCase.heavy` on a case that took >= 5 s (record wall_time). Case and template notes
-  live in the sub files.
+  live in the sub files. Case descriptions, example descriptions and docs state tolerances and settings as they are:
+  no 'not yet run', 'to be confirmed by a first run' or 'first estimate' notes (a failing run shows it).
 - Self-test modules never rebind a module-level constant later in the file (later cases silently read the new value).
 - Self-test runs store only the final state (`StudyType.final_state_settings`): a case whose check reads
   intermediate snapshots sets output_interval / n_snapshots itself, an example names the snapshot in an analytic
@@ -366,12 +375,16 @@ first bring the background physics (those without the study's hook) to a station
   build temporaries are the part's build_extra). Factors outside the pools: cuDSS an external item from
   `direct_estimates.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
   MUMPS / PARDISO a host item from `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus
-  `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring. Run, transient,
-  external and host items a solver role's runtime holds while it solves (its factor and copies, a Krylov basis) are
-  tagged `solver_job_items(role, items)`, so the solve flow books them at that job; never a kept item the physics
-  create allocates (the ledger compares kept items per build stage). Memory shown per part of a model (validate's
-  memory issues, the solve flow boxes) is one breakdown: `MemoryEstimate.peak_items()` (the device items alive at
-  `device_peak`) and `host_items`, grouped by `meshing.memory_by_owner`; card and processor bytes are never added.
+  `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring. An item a solver
+  job holds (factor, its copies, Krylov / Arnoldi vectors, preconditioner) is labelled
+  `memory_estimate.solver_item(role, ...)` (the solve flow shows it at that job beside the job's time items, tagged by
+  `TimeContext.solver_work`: model sub file "Solve flow"); a job's memory and time items name the object they act on
+  in the same words, and a phase of the same work is one shared constant. An estimator that declares its solve steps
+  (`MemoryEstimate.methods`, `core.solve_method`: what the solve flow explains to the user, with what is in memory
+  at the same time) keeps them current with the solver: a changed branch, lifetime or item changes its step (model
+  sub file "Solve methods"). Memory shown per part of a model outside the solve flow (validate's memory issues) is
+  one breakdown: `MemoryEstimate.peak_items()` (the device items alive at `device_peak`) and `host_items`, grouped by
+  `meshing.memory_by_owner`; card and processor bytes are never added.
   A new physics / solver type adds its run-time recipe (`PhysicsType.time_estimate` / `SolverType.time_estimate`:
   machine-independent op counts, never seconds; iteration counts derived a priori, never fitted to run counters: a
   count deviation is a lead on the solver; a kernel bound by arithmetic also counts its `Elementwise.flops`, since
@@ -537,7 +550,7 @@ first bring the background physics (those without the study's hook) to a station
   meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
   Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
   studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
-  estimation, run-time estimate rules, solve flow); registry / templates / describe; import contracts.
+  estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,

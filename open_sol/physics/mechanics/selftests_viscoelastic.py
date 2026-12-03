@@ -74,8 +74,8 @@ _TERMS_MU = 0.5                         # coefficient of j w on D2
 _TERMS_OMEGAS = (2.0e3, 1.5e4, 6.0e4)   # rad/s (K - w^2 M indefinite at the last two)
 _TERMS_HELD = 1e-3
 _TERMS_ROWS = (0, 7, 20, 39)            # product_at_rows check rows (+ the first pressure row in 'saddle')
-_TERMS_TOLERANCE = 1e-10                # relative max |dx| / max |x| of host SuperLU (first estimate)
-_TERMS_DIRECT_TOLERANCE = 1e-9          # MUMPS / PARDISO / cuDSS (refined factors; first estimate)
+_TERMS_TOLERANCE = 1e-10                # relative max |dx| / max |x| of host SuperLU
+_TERMS_DIRECT_TOLERANCE = 1e-9          # MUMPS / PARDISO / cuDSS (refined factors)
 
 
 def _shear_coefficient(omega):
@@ -441,7 +441,7 @@ _STRIP_MATERIAL = {name: float32_value(value) for name, value in (
     ('shear_relaxation_time_1', 5e-5), ('viscosity', 20.0), ('bulk_relaxation_modulus_1', 5e6),
     ('bulk_relaxation_time_1', 2e-4), ('bulk_viscosity', 10.0), ('mechanical_loss_factor', 0.02))}
 _STRIP_RUNS = ('triangles', 'triangles_mixed', 'axisymmetric', 'tetrahedra', 'tetrahedra_mixed')
-_STRIP_TOLERANCE = {'u': 2e-3, 'stress': 1e-2, 'reaction': 2e-3,   # of |u(L)|, |t|, relative (first estimates)
+_STRIP_TOLERANCE = {'u': 2e-3, 'stress': 1e-2, 'reaction': 2e-3,   # of |u(L)|, |t|, relative
                     'work': 1e-9}   # W = X F_x of the moved anchor: an identity of the held rows (round-off)
 _STRIP_SHIFT = 1e-9                     # m: the tetrahedra runs' x_lo anchor u_x (~|u(L)| of the traction at 0.5 f1)
 
@@ -594,7 +594,7 @@ _STOKES_DEPTHS = (1.0 / 3.0, 1.0 / 8.0)   # delta / H
 _STOKES_FRACTIONS = (0.25, 0.5, 0.75)   # y / H of the probes
 _STOKES_H_TRIANGLES = _STOKES_H / 40.0
 _STOKES_H_TETRAHEDRA = _STOKES_H / 32.0
-# first estimates; pressure: max |p| of the exact-zero field is P2 / P1 discretisation of the exponential profile on an
+# pressure: max |p| of the exact-zero field is P2 / P1 discretisation of the exponential profile on an
 # unstructured mesh (cpu SuperLU runs: 3.1e-3 of the wall shear at H / 40 on triangles and two_layers, 3.9e-3 on
 # tetrahedra at H / 32, 8.0e-4 at H / 80: ~4x per halving), not solver error
 _STOKES_TOLERANCE = {'u': 2e-3, 'reaction': 2e-3, 'stress': 1e-2, 'pressure': 1e-2}
@@ -605,7 +605,7 @@ _STOKES_LAYER_RUNS = ('two_layers', 'enclosed_layers')
 _STOKES_RUNS = ('triangles', 'tetrahedra', *_STOKES_LAYER_RUNS)
 # the cpu variant leaves out tetrahedra: a 3D P2 saddle point on host SuperLU (12288 tets: 67 s, 2.0 GB factor)
 _STOKES_CPU_RUNS = tuple(run for run in _STOKES_RUNS if run != 'tetrahedra')
-# enclosed_layers (exact up to round-off): of X, relative, of the pressure rise (float32 fields); first estimates
+# enclosed_layers (exact up to round-off): of X, relative, of the pressure rise (float32 fields)
 _STOKES_ENCLOSED_TOLERANCE = {'u': 1e-6, 'reaction': 1e-6, 'pressure': 1e-5}
 
 
@@ -856,7 +856,7 @@ _SPHERE_RATIOS = (0.5, 2.0)             # a / delta
 _SPHERE_BEAD = {'youngs_modulus': float32_value(3.5e9), 'poisson_ratio': float32_value(0.34),
                 'rho': float32_value(1050.0)}
 _SPHERE_RUNS = ('m0', 'm1')
-_SPHERE_TOLERANCE = {'drag': 2e-2, 'm0 vs m1': 5e-3, 'axis pressure': 1e-9, 'pressure': 2e-2,   # first estimates
+_SPHERE_TOLERANCE = {'drag': 2e-2, 'm0 vs m1': 5e-3, 'axis pressure': 1e-9, 'pressure': 2e-2,
                      'work': 1e-9}   # W = X F of a rigid translation: an identity of the held rows (round-off)
 _SPHERE_PRESSURE_DISTANCE = 1.5         # r / a of the pressure points (front, back on the axis, side at z = R)
 
@@ -988,7 +988,7 @@ VISCOELASTIC_CASES = (
                      f"{', '.join(f'{omega:g}' for omega in _TERMS_OMEGAS)} rad/s with the private SuperLU, "
                      'scipy_splu, MUMPS / PARDISO when installed (the HostPencil extra slots) and, with a GPU and '
                      'nvmath-python, cuDSS (the DevicePencil extra slots): x and A x against the dense solve '
-                     f'({_TERMS_TOLERANCE:g} SuperLU, {_TERMS_DIRECT_TOLERANCE:g} refined factors; first estimates), '
+                     f'({_TERMS_TOLERANCE:g} SuperLU, {_TERMS_DIRECT_TOLERANCE:g} refined factors), '
                      'product_at_rows exact at the output rows and 0 elsewhere, the rows-only solve (fields False) '
                      'and its last_solution against the dense solve (the saddle variant equilibrates SuperLU too: the '
                      'scaled factor must hand out the unscaled solution), plan_reduced refusing the terms, '
@@ -1006,8 +1006,8 @@ VISCOELASTIC_CASES = (
                      'laminar_flow sharing the viscosity, more than 32 parameter groups, the nearly incompressible '
                      'info) must report its severity and key phrase, two valid models none; and the enclosed-volume '
                      'check on the solid_fem_patch mesh (P2, every boundary dof held, one liquid group): one gauge, a '
-                     'rigid translation passes, a uniform expansion is refused (relative tolerance 1e-9, first '
-                     'estimate); the same with two touching incompressible liquids (an oil drop of 4x viscosity in '
+                     'rigid translation passes, a uniform expansion is refused (relative tolerance 1e-9); the same '
+                     'with two touching incompressible liquids (an oil drop of 4x viscosity in '
                      'water): one gauge for their union, neither being enclosed alone. error = number of failed '
                      'sub-checks.'),
         specs=dict, check=_check_rules),
@@ -1027,8 +1027,8 @@ VISCOELASTIC_CASES = (
                      f"kL) within {_STRIP_TOLERANCE['reaction']:g} relative (A = W per m, pi W^2, W^2), the tetrahedra "
                      f"reaction work W = X F_x within {_STRIP_TOLERANCE['work']:g}, Re sigma at L / 2 of the "
                      f"last frequency within {_STRIP_TOLERANCE['stress']:g} of |t| (node-averaged; pins the "
-                     'complex-correct stress). Tolerances are first estimates (P2 error ~ (k h)^3). measured = error = '
-                     'the worst deviation in tolerance units.'),
+                     'complex-correct stress). Tolerances: P2 error ~ (k h)^3. measured = error = the worst deviation '
+                     'in tolerance units.'),
         specs=lambda: {run: _strip_spec(run) for run in _STRIP_RUNS}, check=_check_strip),
     SelfTestCase(
         name='solid_stokes_second_problem',
@@ -1057,8 +1057,7 @@ VISCOELASTIC_CASES = (
                      f"(H - h1)) within {_STOKES_ENCLOSED_TOLERANCE['reaction']:g} relative, the pressure rise "
                      'p(3 H / 4) - p(H / 4) (dp/dy = rho w^2 X per layer) within '
                      f"{_STOKES_ENCLOSED_TOLERANCE['pressure']:g} relative (exact in P2 / P1: round-off and float32 "
-                     'fields). Tolerances are first estimates. measured = error = the worst deviation in tolerance '
-                     'units.'),
+                     'fields). measured = error = the worst deviation in tolerance units.'),
         specs=lambda: {run: _stokes_spec(run) for run in _STOKES_RUNS}, check=_check_stokes,
         backends=('gpu',), variants=(SelfTestVariant('cpu', tolerance=1.0, backend='cpu', runs=_STOKES_CPU_RUNS),)),
     SelfTestCase(
@@ -1079,7 +1078,7 @@ VISCOELASTIC_CASES = (
                      'front minus back on the axis, free of the enclosed water\'s pressure gauge; m1: the cos(phi) '
                      f"amplitude beside the bead) within {_SPHERE_TOLERANCE['pressure']:g} relative; the reaction "
                      'table work W = sum R u_held is X times the reaction (W = X F_y; m1 X R_r - X R_phi = X F_x) '
-                     f"within {_SPHERE_TOLERANCE['work']:g}. Tolerances are first estimates. measured = error = the "
-                     'worst deviation in tolerance units.'),
+                     f"within {_SPHERE_TOLERANCE['work']:g}. measured = error = the worst deviation in tolerance "
+                     'units.'),
         specs=lambda: {run: _sphere_spec(run) for run in _SPHERE_RUNS}, check=_check_sphere),
 )

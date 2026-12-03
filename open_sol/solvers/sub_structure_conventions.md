@@ -82,6 +82,12 @@ Root rules: structure_conventions.md "Solver roles".
 - Run-time recipes: every SolverType sets `time_estimate(values, SolverWork)` (explicit_kernels none: the physics counts
   its steps); its items' `counter` / `seconds_counter` name its own work_counters, timers only at existing syncs; a new
   counter or timer joins work_counters and the recipe in the same edit (iteration counts: pcg.py header).
+- Solve-method steps of a job (`solve_steps.py`: direct, shift-invert, pcg, banded, line_block, sweeps,
+  nedelec_krylov) name the recipe's items by the runtime's label constants (`pcg.ITERATIONS_ITEM` / `SETUP_ITEM`,
+  `nedelec_krylov.ITERATIONS_ITEM`, `banded.*_ITEM`, `line_block.*_ITEM`, `block_eigen.ITERATIONS_ITEMS`,
+  `arpack_shift_invert.*_ITEM`, `direct_estimates.time_item_labels`; a reduced sweep's `REDUCED_*_ITEM` live in
+  `solve_steps.py` itself, the model's recipe imports them): a recipe item is never a bare literal, and a renamed or
+  new item changes its builder in the same edit (else the solve flow notes a missing item).
 
 ## pcg (`PCGSolver`)
 - `factorize` options after (operator, preconditioner, n_unknowns) exist only on PCGSolver (sparse_direct, banded and
@@ -338,6 +344,14 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
   estimator subtracting index arrays shared with its own maps subtracts one set, `fem.diffusion`). Refit the
   factor rule from cudss_permanent_bytes / eigen_permanent_bytes and *_lu_entries, never from *_factor_device_bytes
   (those include the pool copies the estimators book as items: counted twice).
+- Run-time application count: a caller whose search is a Krylov-Schur run (`solve_resonances`: device or host twin)
+  passes `SolverWork.restarts`; the recipe counts with `krylov_schur_applications`, the function of the code's own
+  `krylov_schur_keep`, so only the restarts are a guess (a PML widening is never in the central count: known only
+  from the run). `applications_per_basis` is for host ARPACK / Lanczos; passing both raises. Converted so far: the
+  polished search of em_fdfd_3d; the other `solve_resonances` callers still price per basis.
+- A recipe caller that sizes its work at an equivalent `unknowns` (em_fdfd_3d on tetrahedra: Yee-equivalent) also
+  passes `SolverWork.operator_rows`: the `*_mixed` size rule (MIXED_EIGEN_MIN_UNKNOWNS) reads the factored rows in the
+  runtime, so the estimate must too.
 
 ## block_eigen (`BlockEigenSolver`; role 'eigen', opt-in)
 Layout, iteration, mixed phases, stall rules, the dense path and the callback contract: block_eigen.py header,
@@ -395,7 +409,10 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
   `nedelec_krylov.memory_items` inside the em3d driven estimate (the SolverType memory_estimate is empty, as every
   solver whose size the physics knows); the size rule at validation counts the coarse factor
   (definition_fdfd3d `_krylov_issues`, `coarse_yee_unknowns`); time recipe ITERATIONS_GUESS / COARSE_YEE_FRACTION
-  (no shell share: the time recipe sees no mesh): uncalibrated, compare the summary's iterations.
+  (no shell share: the time recipe sees no mesh): uncalibrated, compare the summary's iterations. Its solve-method
+  steps (`solve_steps.nedelec_krylov_steps`) sort the memory items by the label constants (`GMRES_BASIS_ITEM`,
+  `SMOOTHER_VECTORS_ITEM`: made per solve; the rest by prepare; `COARSE_FACTOR_ITEM` kept on cuDSS / host direct):
+  a new item of `memory_items` takes such a constant or lands in prepare.
 - Open: block / Gauss-Seidel smoothers, device-resident coarse solves (one host round trip per V-cycle on the gpu), a
   Hiptmair-Xu auxiliary-space level for low-frequency / quasi-static models (not built), recycled Krylov subspaces
   across columns / frequencies.

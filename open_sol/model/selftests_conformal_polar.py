@@ -23,20 +23,20 @@ _T_INNER, _T_OUTER = 350.0, 300.0
 _FLUX = 1e8                            # W/m^2 into the conductor at rho = a (rise q a ln(b / a) ~ 7.5 K at k = 1)
 _HELD_TOLERANCE = 5e-3                 # Shortley-Weller cut cells (second order everywhere), as conformal_heat_annulus
 _FLUX_TOLERANCE = 1e-2                 # far band beyond _FAR_CELLS (the exact total of the local (dr, r dphi) chords);
-#                                        the ring is first order as in conformal_heat_outline; estimated, not measured
+#                                        the ring is first order as in conformal_heat_outline
 # ---- outline geometry (CPU) on the same logical cells (unit-free: lengths in m) ----
 _N_RADIAL, _N_ANGLE = 60, 80
 _ARC_RADIUS = 1.2337e-6                # an arc about the origin: exact (a coordinate line in the local frame)
 _ARC_TOLERANCE = 1e-8
-_CIRCLE_LENGTH_TOLERANCE = 1e-3        # 2 pi a of the off-origin circle from the local-frame chords (estimated)
-_STAIRCASE_LENGTH_TOLERANCE = 3e-2     # staircased metric perimeter weights (~2 % like the Cartesian ones; estimated)
+_CIRCLE_LENGTH_TOLERANCE = 1e-3        # 2 pi a of the off-origin circle from the local-frame chords
+_STAIRCASE_LENGTH_TOLERANCE = 3e-2     # staircased metric perimeter weights (~2 % like the Cartesian ones)
 # ---- spherical window: r from 0.5 to 1.5 um, theta from 0 to 0.6 rad; spheres about the axis point (0, 1 um) ----
 _SPHERE_RADIUS_MIN = 0.5e-6
 _SPHERE_DEPTH = 1.0e-6
 _SPHERE_ANGLE_SPAN = 0.6
 _SPHERE_CENTRE_HEIGHT = 1.0e-6
 _V_INNER = 1.0
-_SPHERE_TOLERANCE = 1e-2               # 1 / rho profile, held cut-cell edges; estimated, not measured
+_SPHERE_TOLERANCE = 1e-2               # 1 / rho profile, held cut-cell edges
 
 
 def _polar_map(x_logical, y_logical, radius_min=_RADIUS_MIN):
@@ -227,8 +227,8 @@ CONFORMAL_POLAR_SELFTEST_CASES = (
                     f'um) gives its length r x span, radial normals and offsets r - r_c exactly ({_ARC_TOLERANCE:g}); '
                     'the inner circle gives 2 pi a from the local (dr, r dphi) chords '
                     f'({_CIRCLE_LENGTH_TOLERANCE:g}) and from the staircased metric perimeter weights summed over '
-                    f'the cell volumes ({_STAIRCASE_LENGTH_TOLERANCE:g}; symmetry 2.16 item 3). Tolerances estimated, '
-                    'not measured. error = number of failed sub-checks, tolerance 0.',
+                    f'the cell volumes ({_STAIRCASE_LENGTH_TOLERANCE:g}; symmetry 2.16 item 3). error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_polar_outline_geometry),
     SelfTestCase(
@@ -244,8 +244,8 @@ CONFORMAL_POLAR_SELFTEST_CASES = (
                     f'{_FAR_CELLS:g} cells reported (measured 0.021), the far band within {_FLUX_TOLERANCE:g} (the '
                     'exact total flux sets it; fitted flux ratio in the details). conformal_boundaries on (held edges at '
                     'their drawn position, outline chords in the local frame; the locator maps the logical cells to '
-                    'the drawing plane; the staircase gave held 3.9e-2, flux far band 1.8e-2). Tolerances '
-                    'estimated, not measured. error = number of failed sub-checks, tolerance 0.',
+                    'the drawing plane; the staircase gave held 3.9e-2, flux far band 1.8e-2). error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=_polar_heat_specs,
         check=_check_polar_heat),
     SelfTestCase(
@@ -256,7 +256,7 @@ CONFORMAL_POLAR_SELFTEST_CASES = (
                     'about the axis point 1 um above the origin held at 1 V and everything beyond a concentric sphere '
                     'of radius 20.61 cells held at 0 V (terminals), conformal_boundaries on: the free cells '
                     'against V_a (1 / rho - 1 / b) / (1 / a - 1 / b), relative to V_a; tolerance '
-                    f'{_SPHERE_TOLERANCE:g} for the cut cells (estimated, not measured; staircase 5.2e-2).',
+                    f'{_SPHERE_TOLERANCE:g} for the cut cells (staircase 5.2e-2).',
         specs=lambda: {'on': _sphere_spec()},
         check=_check_sphere),
 )

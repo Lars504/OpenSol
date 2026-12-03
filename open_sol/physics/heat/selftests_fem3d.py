@@ -25,7 +25,7 @@ POWER_DENSITY = 1e15               # W/m^3: Q L^2 / (8 k) ~ 89 K
 TRANSFER_COEFFICIENT = 2e6         # W/(m^2 K): h L / k ~ 1.4
 PROBE_X = {'centre': 0.5 * UM, 'quarter': 0.25 * UM}
 # quadratic: exact (P2 holds the parabola); linear: nodally exact on the uniform Kuhn split (its P1 stiffness is the
-# 7-point stencil, the consistent load Q h^3 per node); float32 probes ~1e-7: first estimates
+# 7-point stencil, the consistent load Q h^3 per node); float32 probes ~1e-7
 SLAB_TOLERANCE = 1e-5              # relative probe-rise error
 
 # ---- heat_fem3d_interface: object 'right' (x > L / 2) held at T0 on its interface faces, x_lo at T0 + dT ----
@@ -41,7 +41,7 @@ TRANSIENT_STEPS = 30
 TRANSIENT_WINDOW = (20, 30)
 INITIAL_RISE = 100.0               # K
 # relative decay-rate error: P2 eigenvalue at h = L / 8 ~ (pi h / L)^4 / 1440 ~ 2e-5 (1D estimate), third mode at
-# step 20 ~7e-6, float32 probes ~4e-6: first estimate
+# step 20 ~7e-6, float32 probes ~4e-6
 TRANSIENT_TOLERANCE = 3e-4
 
 _BACKEND_TOLERANCE = 1e-5          # relative probe-rise difference cpu vs gpu (float32 T, exact solves)
@@ -205,7 +205,7 @@ FEM_3D_SELFTEST_CASES = (
                      '(quadratic): probe rises at x = L / 4 and L / 2 (mesh nodes) against Q x (L - x) / (2 k) / the '
                      'Robin parabola. Quadratic elements hold the parabola exactly; linear ones are nodally exact on '
                      'the uniform Kuhn split (7-point stiffness). error = largest relative probe error, tolerance '
-                     f'{SLAB_TOLERANCE:g} (float32 probes; first estimate, not yet run).'),
+                     f'{SLAB_TOLERANCE:g} (float32 probes).'),
         specs=lambda: {run: slab_spec(*settings) for run, settings in _SLAB_RUNS.items()}, check=_check_slab),
     SelfTestCase(
         name='heat_fem3d_interface', label='Heat on tetrahedra: temperature on object interface faces',
@@ -213,7 +213,7 @@ FEM_3D_SELFTEST_CASES = (
                      'feature on the object (Dirichlet on its interface faces, mesh.object_faces), x_lo at T0 + '
                      f'{INTERFACE_RISE:g} K: the left half carries a linear profile (probe at L / 4: dT / 2; at L / '
                      '2, on the interface: 0), quadratic and linear elements. error = largest deviation / dT, '
-                     f'tolerance {INTERFACE_TOLERANCE:g} (first estimate, not yet run).'),
+                     f'tolerance {INTERFACE_TOLERANCE:g}.'),
         specs=lambda: {order: _interface_spec(order) for order in ('quadratic', 'linear')}, check=_check_interface),
     SelfTestCase(
         name='heat_fem3d_transient_slab', label='Heat on tetrahedra: transient slab decay rate',
@@ -222,7 +222,7 @@ FEM_3D_SELFTEST_CASES = (
                      f'{TRANSIENT_SIZE[2] * 1e3:g} mm slab (k = 1, rho cp = 1e6), T0 held on x_lo / x_hi, initial T0 '
                      f'+ {INITIAL_RISE:g} K: the centre decay rate between steps {TRANSIENT_WINDOW[0]} and '
                      f'{TRANSIENT_WINDOW[1]} against ln(1 + mu dt) / dt of the continuum mode mu = D pi^2 / L^2. '
-                     f'Tolerance {TRANSIENT_TOLERANCE:g} (first estimate, not yet run).'),
+                     f'Tolerance {TRANSIENT_TOLERANCE:g}.'),
         specs=_transient_runs, check=_check_transient),
     SelfTestCase(
         name='heat_fem3d_cpu_gpu', label='Heat on tetrahedra: CPU backend vs GPU',

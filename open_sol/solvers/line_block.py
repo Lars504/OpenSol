@@ -42,6 +42,9 @@ KEPT_SWEEP_PRODUCTS_PER_BLOCK = 3
 KEPT_SWEEP_LAUNCHES_PER_BLOCK = 5
 KEPT_SWEEP_KERNEL_MAX_BYTES = 64 << 20  # one SM streams them: ~25 GB/s on an RTX 3050, ~2.5 ms at the cap
 KEPT_SWEEP_THREADS = 256
+# run-time item labels of time_estimate (the solve methods name them: solvers.solve_steps.line_block_solve_steps)
+FACTORISATIONS_ITEM = 'line-block factorisations'
+SWEEPS_ITEM = 'line-block sweeps'
 
 
 # --- CPU helpers (no cupy: estimators) ----------------------------------------------------------------------------
@@ -62,9 +65,9 @@ def time_estimate(values, work):
     shifts = float(work.solves)
     sweeps = 1.0 + _refinement_sweeps(values.get('precision'))
     return te.TimeEstimate((
-        te.TimeItem('line-block factorisations', 'shift', shifts, work.solves_kind, factor, per_step=work.per_step,
+        te.TimeItem(FACTORISATIONS_ITEM, 'shift', shifts, work.solves_kind, factor, per_step=work.per_step,
                     counter=work.counter('shifts')),
-        te.TimeItem('line-block sweeps', 'sweep', shifts * sweeps, 'guess', sweep,
+        te.TimeItem(SWEEPS_ITEM, 'sweep', shifts * sweeps, 'guess', sweep,
                     limit=shifts * (1 + MAX_REFINEMENTS), per_step=work.per_step)))
 
 

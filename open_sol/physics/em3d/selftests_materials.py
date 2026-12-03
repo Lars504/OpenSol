@@ -385,8 +385,7 @@ MATERIAL_CASES = (
                      'the vacuum eta0 k0^2 (I l)^2 / (12 pi): z (optic axis) sqrt(eps_t) = 1.5, x 3/4 sqrt(eps_t) + '
                      '1/4 eps_z / sqrt(eps_t) = 1.79 (ordinary + extraordinary waves). Error = worst relative error, '
                      'tolerance 5e-2 (lattice dispersion at >= 22 cells per wavelength ~1-2 %). Isotropic eps 2.25 or '
-                     '4 everywhere, or swapped components, miss the x run by >= 16 % or the z run by 33 %. Not yet '
-                     f'run at {_UNIAXIAL_DURATION * 1e15:g} fs.'),
+                     '4 everywhere, or swapped components, miss the x run by >= 16 % or the z run by 33 %.'),
         specs=_uniaxial_specs, check=_check_uniaxial),
     SelfTestCase(
         name='em3d_heat_chain',
@@ -402,9 +401,7 @@ MATERIAL_CASES = (
                      'at T0 + 300 K (uniform T), heat_em_thermo_optic: the flux-box power of a gaussian dipole (1.5 '
                      'um) vs n eta0 k0^2 (I l)^2 / (12 pi) with n = 1.5. Error = worst relative error, tolerance '
                      '5e-2 (FDTD near field at >= 7.5 cells ~1 %, CPML reflection, lattice dispersion); a missing '
-                     'or doubled cell share, a wrong window mean or an unheated index (n = 1.2: 20 %) fails. Not yet '
-                     f'run at {_HEAT_HALF_PERIODS} half periods per window / thermo_optic '
-                     f'{_THERMO_DURATION * 1e15:g} fs.'),
+                     'or doubled cell share, a wrong window mean or an unheated index (n = 1.2: 20 %) fails.'),
         specs=_chain_specs, check=_check_chain),
     SelfTestCase(
         name='em3d_material_requantisation',

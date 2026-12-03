@@ -181,7 +181,6 @@ TIME_SELFTEST_CASES = (
                      'Re(U e^(i omega t) cosh(kappa (H - y)) / cosh(kappa H)) over the last period. error = max |u - '
                      f'u_exact| / peak over both runs; tolerance {DRIVE_TOLERANCE:g} (estimate: the half-step lag of '
                      f'the published velocity, omega dt / 2 = pi / {FORCE_PERIOD_STEPS} in run force, and the lattice '
-                     f'error at {WALL_DELTA_CELLS} cells per delta; constant values would miss by O(1)). Not yet '
-                     'confirmed by a run.'),
+                     f'error at {WALL_DELTA_CELLS} cells per delta; constant values would miss by O(1)).'),
         specs=_drive_specs, check=_check_drives),
 )

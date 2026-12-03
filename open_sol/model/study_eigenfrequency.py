@@ -4,6 +4,7 @@ snapshot per
 resonance number."""
 import math
 
+from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, MultiShiftEigenSolver
 from .study import (_PARITY_SECTORS_PARAM, _background_fixed_point_params, _background_stage, _log_eigen_solve,
@@ -86,7 +87,8 @@ def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, co
         return [resonance.text() for resonance in eigen_solve.resonances]
 
     return _numbered_snapshots(session, solved, solve, lambda solver, number: solver.select_resonance(number),
-                               _reselect_first_resonance, 'resonance', 'eigen solve', recorder, live, emit, control, service)
+                               _reselect_first_resonance, 'resonance', 'eigen solve', recorder, live, emit, control, service,
+                               solve_phase=EIGEN_SOLVE_PHASE, select_phase=SELECT_RESONANCE_PHASE)
 
 
 def _validate_eigenfrequency(vctx, values):
@@ -125,9 +127,9 @@ _EIGENFREQUENCY_PARAMS = (
                'solid_mechanics, solid_mechanics_3d on tetrahedra and membrane: the n + 4 eigenvalues omega^2 nearest '
                '(2 pi target_frequency)^2 (2 n + 4 complex ones with a loss factor or PML; a free solid adds its '
                'rigid motions, dropped); solid_mechanics_3d on a tensor mesh: the n + 4 lowest.',
-          tip='How many resonances to find, starting with the one closest to the wavelength set in the wave '
-              'physics.\n\nFewer may be found. 1 to 10 is typical. With several targets: per target; with a band: '
-              'per step through the band.'),
+          tip='How many resonances to find, starting with the one closest to the target set in the physics '
+              '(its wavelength or target frequency).\n\nFewer may be found. 1 to 10 is typical. With several '
+              'targets: per target; with a band: per step through the band.'),
     Param('search', 'choice', 'nearest', label='Search', choices=SEARCH_CHOICES,
           choice_labels=(('nearest', 'Nearest the target of each physics'), ('targets', 'Nearest several targets'),
                          ('band', 'Every resonance in a band')),
@@ -229,10 +231,10 @@ def register(registry):
     """Register the 'eigenfrequency' StudyType (background study 'stationary')."""
     registry.register_study(StudyType(
         STUDY_NAME, 'Eigenfrequency',
-        summary='Finds the resonances of a frequency-domain wave model near the wavelength set in the wave physics: '
-                'resonance wavelength, quality factor and field shape. Heat or current physics are first solved to '
-                'a steady state. Accurate only near that wavelength. For solid mechanics and membranes it finds the vibration '
-                'frequencies and mode shapes.',
+        summary='Finds the resonances of a frequency-domain wave model near the wavelength set in the wave physics '
+                '(resonance wavelength, quality factor and field shape; accurate only near that wavelength), or the '
+                'vibration frequencies and mode shapes of solids and membranes. Heat or current physics are first '
+                'solved to a steady state.',
         description=_DESCRIPTION,
         params=_EIGENFREQUENCY_PARAMS, background_study=STATIONARY_STUDY, run=_run_eigenfrequency,
         validate=_with_parity_sectors(_validate_eigenfrequency), supports_adaptation=True,

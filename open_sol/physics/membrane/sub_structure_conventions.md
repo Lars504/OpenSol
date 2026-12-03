@@ -22,6 +22,15 @@ coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_
   inject_source, restore_solution) only sets `_coefficients_dirty`, so the next solve re-applies the coefficients on
   the kept system.
 
+## Solve methods (model sub file "Solve methods")
+- `_response_method` (frequency_response: assemble at the first frequency, ports, combine,
+  `solve_steps.frequency_sweep_steps`, fields) and `_eigen_method` (assemble, what is searched,
+  `solve_steps.shift_invert_steps`, filter with a PML, squeeze films, fields) are built in `_memory_estimate` from the
+  `names` dict it fills beside each item: a new item goes into `names` (factor / solve / pencil / basis / assembled /
+  shown / reduced / modes) or it shows as "in no step". The job items carry `solver_item(role, ...)`, role 'linear'
+  in frequency_response, 'eigen' in eigenfrequency. `_build_items` reads `context.physics_spec.name` (not
+  `context.name`) because the memory estimator calls it too, for the build labels.
+
 ## Self-tests
 - Case notes: the comment above each case in selftests*.py.
 - Not built: error indicator, scalar outputs, mode_projection on plate modes, eigenfrequency with ports, line forces

@@ -385,7 +385,7 @@ def mode_port_fresnel_case(polarization):
                     f"does not enter){text['fresnel_note']} and CPML reflection; leak 1e-3 for the one-sided launch "
                     'away from 1 um (the incident phase step k h across the half cell before the line is exact only '
                     'at the source wavelength: (Delta k h / 2)^2 < 1e-5 here) and normal-incidence CPML reflections '
-                    f'(< 1e-4 of the power). Run length {_FRESNEL_DURATION * 1e15:g} fs, not yet confirmed by a run.',
+                    f'(< 1e-4 of the power). Run length {_FRESNEL_DURATION * 1e15:g} fs.',
         specs=lambda: _fresnel_specs(polarization),
         check=_check_fresnel)
 
@@ -414,7 +414,7 @@ def mode_port_slab_case(polarization):
                     'reflection; n_eff 0.01 for the FDTD-consistent mode against the continuum: discrete dispersion '
                     'along x ((k dx)^2 / 24 ~ 0.25%), transverse discretisation at 14 cells across the slab (~0.1%'
                     f"{text['slab_note']}) and the numerical frequency (~0.01%). Run length "
-                    f'{_SLAB_DURATION * 1e15:g} fs, not yet confirmed by a run.',
+                    f'{_SLAB_DURATION * 1e15:g} fs.',
         specs=lambda: _slab_specs(polarization),
         check=lambda results_by_name: _check_slab(results_by_name, polarization))
 
@@ -434,8 +434,7 @@ COUPLER_AGREEMENT_CASE = SelfTestCase(
                 'frequency by (omega dt)^2 / 24 ~ 1.3e-4 (< 1e-3 in the fractions), the CPML / DFT truncation (the '
                 'pulse and its ~170 fs group delay end by ~220 fs) stays below 1e-3; the spatial grid, the port '
                 'modes and the materials are shared. error = largest difference / 0.02, tolerance 1; measured / '
-                'expected = cross / (through + cross) at 1.55 um of FDTD / FDFD. Shorter FDTD run not yet '
-                'confirmed by a run.',
+                'expected = cross / (through + cross) at 1.55 um of FDTD / FDFD.',
     specs=_coupler_specs,
     check=_check_coupler)
 

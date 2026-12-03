@@ -9,7 +9,7 @@ from ..model.selftest_helpers import SubChecks
 from .selftests_elasticity3d import graded_box_mesh
 
 _LENGTH = 1e-6                      # box / rectangle side scale [m]
-_RTOL = 1e-13                       # same formulas, other summation order (first estimate)
+_RTOL = 1e-13                       # same formulas, other summation order
 _DISPLACEMENT = 1e-2 * _LENGTH      # random displacement amplitude: ~1 % strains, Green-Lagrange terms visible
 _INITIAL_STRESS = 1e8               # Pa, random prescribed and thermal S0 per element
 _FREE_FRACTION = 0.8
@@ -135,8 +135,8 @@ def _check_tangent_assembler(_):
 
 # ---- fem3d_tangent_assembler_gpu: the device TangentAssembler3D against the host one on the same box, and
 # CudssFactorization.refactorize_device_values against a host-refreshed cuDSS factor and SuperLU
-_DEVICE_RTOL = 1e-12   # same formulas, atomic (unordered) summation on the device (first estimate)
-_SOLVE_RTOL = 1e-9     # solves of two factors of values equal to round-off: ~ cond x eps (first estimate)
+_DEVICE_RTOL = 1e-12   # same formulas, atomic (unordered) summation on the device
+_SOLVE_RTOL = 1e-9     # solves of two factors of values equal to round-off: ~ cond x eps
 _MIXED_SOLVE_RTOL = 1e-8
 
 
@@ -434,7 +434,7 @@ TANGENT_ASSEMBLER_SELFTEST_CASES = (
                     'reduced CSR is canonical; the pattern equals the structural pattern of the element blocks and is '
                     'the same at u = 0; 3D also with the gradient cache off (cache_bytes 0), and the element kernel '
                     '(tangent_kernel3d host twin, the default) against element_kernel=False. error = number of failed '
-                    'sub-checks, tolerance 0 (first estimates, not yet run).',
+                    'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_tangent_assembler,
         max_wall_time=120.0),
@@ -451,7 +451,7 @@ TANGENT_ASSEMBLER_SELFTEST_CASES = (
                     'nvmath-python: a P2 SPD reduced tangent planned at one displacement and refreshed at another by CudssFactorization.refactorize_device_values (double and mixed): plan '
                     f'reused, operator norm within {_DEVICE_RTOL:g}, solves against SuperLU within {_SOLVE_RTOL:g} '
                     f'(mixed {_MIXED_SOLVE_RTOL:g}) and against a host-refreshed cuDSS factor. error = number of '
-                    'failed sub-checks, tolerance 0 (first estimates, not yet run).',
+                    'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_device_assembler,
         backends=('gpu',),
@@ -465,7 +465,7 @@ TANGENT_ASSEMBLER_SELFTEST_CASES = (
                     'nodes, 1 point) and P2-sized (10 nodes, 14 points), with and without S0, force with the tangent '
                     'and alone; measured = error = the worst max |numba - numpy| relative to the peak of each output, '
                     f'tolerance {_NUMBA_TOLERANCE:g}. Details: ms per call of both on {_NUMBA_SPEED_ELEMENTS} P2 '
-                    'elements. Without numba nothing is compared (error 0). Not yet run.',
+                    'elements. Without numba nothing is compared (error 0).',
         specs=lambda: {},
         check=_check_kernel_numba,
         backends=('cpu',),
@@ -480,8 +480,7 @@ TANGENT_ASSEMBLER_SELFTEST_CASES = (
                     'a slot search per dof pair, no kept slots) against numba=False (searchsorted + bincount) on the '
                     'same blocks; measured = error = the worst max |numba - bincount| '
                     f'relative to the peak, tolerance {_NUMBA_TOLERANCE:g}. Details: ms per call of both on '
-                    f'{_ROW_SUM_SPEED_ELEMENTS} elements (5.5e6 block entries). Without numba nothing is compared. '
-                    'Not yet run.',
+                    f'{_ROW_SUM_SPEED_ELEMENTS} elements (5.5e6 block entries). Without numba nothing is compared.',
         specs=lambda: {},
         check=_check_row_sum_numba,
         backends=('cpu',),
@@ -495,7 +494,7 @@ TANGENT_ASSEMBLER_SELFTEST_CASES = (
                     f'gaps) out of {_PATTERN_NODES} in two groups: identical patterns; assemble_elastic_stiffness_3d with '
                     'element_kernel=True (tangent_kernel3d at u = 0, no S0) against element_kernel=False (batched '
                     f'B^T C B): same pattern, values within {_NUMBA_TOLERANCE:g} relative. error = failed sub-checks. '
-                    'Details: ms of both builds on the random set. Without numba nothing is compared. Not yet run.',
+                    'Details: ms of both builds on the random set. Without numba nothing is compared.',
         specs=lambda: {},
         check=_check_elastic_assembly_numba,
         backends=('cpu',),

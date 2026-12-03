@@ -44,6 +44,15 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   operator holds: the loop state moves on after the last solve, so B / |B| never read exp(state)); every reader of
   nu goes through `_reluctivities`. MagneticPhysics3D likewise keeps views. Compact reads of a view take
   `unravel_index` (a ravel of a window view copies the window).
+- Solve methods (model sub file "Solve methods"): magnetostatics / magnetostatics_3d (every mesh kind) through
+  `definition_magnetostatics.magnetostatics_solve_method` = `fem.diffusion.diffusion_solve_method` + a 'saturate' step
+  before 'fields'; `diffusion_item_groups` places items by kind only, so the estimator names its own drive / loop /
+  post-processing items (sources / loop / fields) and the method moves them; a new own item that is not assembly goes
+  into one of those. The kept preconditioner and the saturation loop's multigrid setups are the 'linear' job's items
+  (`KEPT_PRECONDITIONER_ITEM`, `solver_item('linear', ...)`).
+  magnetic_fields_ac: `definition_ac._harmonic_method` mirrors RecycledFactor (tensor: host system built in the study;
+  triangles: in finalize, run time of the 'linear' job only); its run-time labels are definition_ac's `_*_ITEM`
+  constants.
 
 ## MagneticPhysics (2D tensor)
 - Axisymmetric unknown psi = r A_phi on the PLANAR DiffusionSystem (`axisymmetric=False`, c = nu / r_c): never the

@@ -1843,16 +1843,14 @@ def brillouin_time_items(context, settings_values, mesh, *, unknowns, vector_dof
         if _kept_operator_bytes(drive, form):   # the one build of the kept strain operator (B and its vector dofs)
             setup_bytes += (2.0 * drive.points * (_operator_point_bytes(form) + _geometry_point_bytes(form))
                             + 2.0 * drive.elements * form.components * form.local * _INT64_BYTES)
-    items.append(te.TimeItem('Brillouin drives: solid inputs, drive points, samplers and interface search', 'setup',
-                             1.0, 'exact', (te.HostStream(setup_bytes),
-                                            te.PythonCalls(_SETUP_CALLS_GUESS
-                                                           + _SETUP_CALLS_PER_ARRAY_GUESS * form.material_arrays))))
+    items.append(te.TimeItem(_SETUP_ITEM, 'setup', 1.0, 'exact',
+                             (te.HostStream(setup_bytes),
+                              te.PythonCalls(_SETUP_CALLS_GUESS + _SETUP_CALLS_PER_ARRAY_GUESS * form.material_arrays))))
     if sweep['method'] == 'direct':
-        items.append(te.TimeItem('Brillouin drives: functional readout W^H x of every column', 'frequency',
-                                 frequencies, 'exact', (te.HostStream((columns + 2.0) * vector),)))
+        items.append(te.TimeItem(_READOUT_ITEM, 'frequency', frequencies, 'exact',
+                                 (te.HostStream((columns + 2.0) * vector),)))
     else:   # _reduced_functionals: (W P)^T, its conjugate and the (k, basis) block once per model
-        items.append(te.TimeItem('Brillouin drives: reduced-model functional block', 'setup', 1.0, 'exact',
-                                 (te.HostStream(4.0 * columns * vector),)))
+        items.append(te.TimeItem(_REDUCED_BLOCK_ITEM, 'setup', 1.0, 'exact', (te.HostStream(4.0 * columns * vector),)))
     extra = frequencies * (columns - 1.0) if sweep['method'] == 'direct' else 0.0
     if extra:
         passes = _COLUMN_DEVICE_HOST_PASSES if device else _COLUMN_HOST_PASSES
@@ -1860,10 +1858,10 @@ def brillouin_time_items(context, settings_values, mesh, *, unknowns, vector_dof
         if device:   # the dot with the kept device weights
             ops += (te.Elementwise(2.0 * vector, _COMPLEX_BYTES, launches=2, flops=8.0 * vector / _COMPLEX_BYTES,
                                    flop_bytes=_FLOAT_BYTES),)
-        items.append(te.TimeItem('Brillouin drives: column solves (free rhs, solution expansion, readout)', 'solve',
-                                 extra, 'exact', ops, counter=('solvers', context.name, 'counters', 'column_solves')))
+        items.append(te.TimeItem(_COLUMN_SOLVES_ITEM, 'solve', extra, 'exact', ops,
+                                 counter=('solvers', context.name, 'counters', 'column_solves')))
     for drive in counts:
-        label = f"Brillouin '{drive.feature.name}': "
+        label = _DRIVE_ITEM_PREFIX.format(name=drive.feature.name)
         positions = float(drive.positions)
         optical = drive.field_components
         stress = 2.0 * _STRESS_PEAK_VALUES[form.axisymmetric] * _COMPLEX_BYTES
@@ -1899,32 +1897,52 @@ def brillouin_time_items(context, settings_values, mesh, *, unknowns, vector_dof
                     + drive.edge_points * (edge_samples + 2.0 * _EDGE_POSITION_VALUES * _COMPLEX_BYTES)
                     + 2.0 * drive_vector + 2.0 * drive.cells[0] * _LOCAL_WINDOW_BYTES + window_drive
                     + centre_steps)
-        items.append(te.TimeItem(label + 'drive assembly (samples, optical stress, B^T sigma, edge tractions, local q)',
-                                 'position', positions, 'exact', (te.HostStream(position),) + ops))
+        items.append(te.TimeItem(label + _DRIVE_ITEMS[0], 'position', positions, 'exact',
+                                 (te.HostStream(position),) + ops))
         if form.pressure_dofs:   # mixed: the projected dilation per stress drive (fem.elastic_drives), a priori CG count
             iterations = float(projection_iterations())
             solve = iterations * (form.pressure_entries * _CSR_ENTRY_BYTES
                                   + form.pressure_dofs * _PROJECTION_PASS_BYTES)
             projected = (solve + form.coupling_entries * _CSR_ENTRY_BYTES + drive_vector
                          + 2.0 * drive.points * (form.rows + 1) * _COMPLEX_BYTES)
-            items.append(te.TimeItem(label + 'projected dilation (pressure-mass CG, B^T pi)', 'position', positions,
+            items.append(te.TimeItem(label + _DRIVE_ITEMS[1], 'position', positions,
                                      'exact', (te.HostStream(projected),
                                                te.PythonCalls(iterations * _PROJECTION_CALLS_PER_ITERATION_GUESS))))
         reference = drive.values['reference']
         if reference == 'local':   # per position and frequency the line of every kept bin
-            items.append(te.TimeItem(label + 'local reference spectra', 'position', positions, 'exact',
+            items.append(te.TimeItem(label + _DRIVE_ITEMS[2], 'position', positions, 'exact',
                                      (te.HostStream(2.0 * frequencies * drive.bins() * _LOCAL_CHUNK_ARRAYS
                                                     * _FLOAT_BYTES), te.PythonCalls(_LOCAL_REFERENCE_CALLS_GUESS))))
         elif reference == 'homogeneous':   # 3 padded FFTs, then per frequency the two terms over every wavevector
             padded = float(drive.padded)
             fft = 3.0 * padded * _COMPLEX_BYTES * 2.0 * max(math.log2(max(padded, 2.0)), 1.0)
-            items.append(te.TimeItem(label + 'homogeneous reference spectra', 'position', positions, 'exact',
+            items.append(te.TimeItem(label + _DRIVE_ITEMS[3], 'position', positions, 'exact',
                                      (te.HostStream(fft + 2.0 * padded * _HOMOGENEOUS_SPECTRUM_BYTES
                                                     + 2.0 * frequencies * padded * _HOMOGENEOUS_CHUNK_ARRAYS
                                                     * _FLOAT_BYTES),
                                       te.PythonCalls(_HOMOGENEOUS_REFERENCE_CALLS_GUESS))))
         if drive.values['fit_peak']:
             fits = positions * (1.0 if reference == 'none' else 2.0)
-            items.append(te.TimeItem(label + 'damped-oscillator peak fits', 'fit', fits, 'exact',
+            items.append(te.TimeItem(label + _DRIVE_ITEMS[4], 'fit', fits, 'exact',
                                      (te.PythonCalls(_DHO_FIT_CALLS_GUESS),)))
     return te.TimeEstimate(tuple(items)), extra
+
+
+# labels of brillouin_time_items (the solid's solve method names them: brillouin_work_labels)
+_SETUP_ITEM = 'Brillouin drives: solid inputs, drive points, samplers and interface search'
+_READOUT_ITEM = 'Brillouin drives: functional readout W^H x of every column'
+_REDUCED_BLOCK_ITEM = 'Brillouin drives: reduced-model functional block'
+_COLUMN_SOLVES_ITEM = 'Brillouin drives: column solves (free rhs, solution expansion, readout)'
+_DRIVE_ITEM_PREFIX = "Brillouin '{name}': "
+_DRIVE_ITEMS = ('drive assembly (samples, optical stress, B^T sigma, edge tractions, local q)',
+                'projected dilation (pressure-mass CG, B^T pi)', 'local reference spectra',
+                'homogeneous reference spectra', 'damped-oscillator peak fits')
+
+
+def brillouin_work_labels(physics_spec) -> tuple:
+    """Every run-time label brillouin_time_items may price for the solid's enabled brillouin_scattering features (which
+    a run prices depends on its sweep, references and fits)."""
+    names = [feature.name for feature in physics_spec.features
+             if feature.enabled and feature.type == BRILLOUIN_SCATTERING_FEATURE.name]
+    return ((_SETUP_ITEM, _READOUT_ITEM, _REDUCED_BLOCK_ITEM, _COLUMN_SOLVES_ITEM)
+            + tuple(_DRIVE_ITEM_PREFIX.format(name=name) + item for name in names for item in _DRIVE_ITEMS))

@@ -4,7 +4,7 @@ estimate (E8)."""
 import math
 from dataclasses import replace
 
-from ...core.constants import FACE_LABELS, FACES_3D, TENSOR_MESH
+from ...core.constants import FACE_LABELS_3D, FACES_3D, TENSOR_MESH
 from ...core.domain import containing_cell
 from ...core.memory_estimate import COMPLEX64_BYTES, FLOAT32_BYTES, BOOL_BYTES, MemoryEstimate
 from ...core.kernels import numba_available
@@ -27,7 +27,8 @@ from ..em.definition_common import (EM_FAMILY, FLUX_PARAMS, POINT_SOURCE_SIGN, _
                                     spectral_params, steps_in_time, waveform_params)
 from ..em.definition_harmonic_fdtd import HARMONIC_FDTD_TEXT, make_validate_harmonic_fdtd
 from ..em.definition_resonance import RESONANCE_SUMMARY, em_resonance_probe
-from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items
+from ..em.fdtd_solve_methods import YEE_3D_RECIPE, YEE_3D_STEP_ITEM, fdtd_solve_method
+from ..em.memory_estimates import _harmonic_wavelength_count, _point_trace_items, _study_values
 from .boundaries3d import AXES, FACE_TYPES_3D, BoundaryConfig3D, cpml_psi_bytes
 from .definition_sources3d import (SOURCE_FEATURES, SPECTRUM_BLOCK_ITEM, box_corners, box_edge_issues,
                                    box_face_spectra_memory, domain_sizes, face_types, flux_box_sharers,
@@ -102,7 +103,7 @@ _PML_VISIBLE_3D = tuple((f'bc_{face}', ('cpml',)) for face in FACES_3D)
 def _settings():
     """bc_<face> for the six faces, the shared pml_* settings (visible with any cpml face), courant_factor and
     track_absorption."""
-    faces = tuple(Param(f'bc_{face}', 'choice', 'cpml', label=FACE_LABELS[face], choices=FACE_TYPES_3D,
+    faces = tuple(Param(f'bc_{face}', 'choice', 'cpml', label=FACE_LABELS_3D[face], choices=FACE_TYPES_3D,
                         help=_BC_HELP, tip=_BC_TIP, choice_labels=_BC_CHOICE_LABELS) for face in FACES_3D)
     pml = tuple(replace(param, visible_if=_PML_VISIBLE_3D) for param in boundary_settings_params(_BC_HELP)
                 if param.name.startswith('pml_'))
@@ -129,10 +130,11 @@ _BLOCH_HELP = (
     'expressions and couplings read the real set. Refused with k != 0: the TFSF plane wave (normal incidence only) '
     'and absorbed power (track_absorption, q_accum, em_heat_joule). Typical k = k0 sin(theta) (vacuum incidence '
     'angle) or pi / L (zone edge).')
-_BLOCH_TIP = ('Phase step of the wave from one period to the next along {axis}, in radians per metre, for periodic '
-              'faces.\n\n'
-              '0 means no phase step. Swept with a resonance finder it gives a band diagram. Any other value doubles '
-              'memory and time per step, and the absorbed power result is then not available.')
+_BLOCH_TIP = ('Phase change per metre along {axis}, for periodic faces: from one period to the next the phase of the '
+              'wave steps by this value times the period.\n\n'
+              '0 means no phase step; pi divided by the period is the largest distinct one. Swept with a resonance '
+              'finder it gives a band diagram. A value other than 0 doubles memory and time per step, and the '
+              'absorbed power result is then not available.')
 _BLOCH_PARAMS = tuple(Param(f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
                             visible_if=((f'bc_{axis}_lo', ('periodic',)),),
                             help=_BLOCH_HELP.format(axis=axis), tip=_BLOCH_TIP.format(axis=axis))
@@ -703,7 +705,7 @@ def _time_estimate(settings_values, mesh, context):
     n_sets = 2 if _bloch_active(settings_values) else 1
     launches, numba_launches = _step_launches(settings_values, context, n_sets)
     numpy_twins = context.backend == 'cpu' and not numba_available()
-    estimate = explicit_step_estimate(context, 'Yee 3D', mesh.dt, launches=launches, numba=not numpy_twins,
+    estimate = explicit_step_estimate(context, YEE_3D_RECIPE, mesh.dt, launches=launches, numba=not numpy_twins,
                                       numba_items=_numba_stepped, numba_launches=numba_launches)
     estimate = replace(estimate, items=estimate.items + _spectrum_fold_items(context))
     if not numpy_twins:
@@ -767,20 +769,22 @@ def _memory_estimate(settings_values, mesh, context):
     if q_accum:
         items.append(('absorption accumulator (q_accum, float32 on the loss box)', FLOAT32_BYTES * loss_cells))
     trace_items, run_items, host_items = _point_trace_items(context, mesh)
-    transient_items = []
+    traces = ([label for label, _ in run_items], [label for label, _ in host_items])   # the solve method's
+    transient_items, absorption, harmonic = [], ('', ''), ''
     if q_accum:   # reset_q_accum keeps the last window on the host; a transfer reads the full-grid state()['q_accum']
         # copy and take_absorbed_power returns a new full-grid mean (a coupling out of this physics reads both)
-        host_items = tuple(host_items) + (('last absorption window (float32 on the loss box)',
-                                           FLOAT32_BYTES * loss_cells),)
+        absorption = ('last absorption window (float32 on the loss box)',
+                      'full-grid q_accum copy and mean power density (float32)')
+        host_items = tuple(host_items) + ((absorption[0], FLOAT32_BYTES * loss_cells),)
         name = context.physics_spec.name
         transfers = any(coupling.enabled and coupling.source == name for coupling in context.spec.couplings)
-        transient_items.append(('absorbed power transfer', 'full-grid q_accum copy and mean power density (float32)',
+        transient_items.append(('absorbed power transfer', absorption[1],
                                 (2 if transfers else 1) * FLOAT32_BYTES * n_cells))
     n_wavelengths = _harmonic_wavelength_count(context)
     if n_wavelengths:
         window = math.prod(mesh.window_axis_cells)
-        run_items.append((f'harmonic accumulators (3 x {n_wavelengths} wavelengths x complex64)',
-                          3 * n_wavelengths * COMPLEX64_BYTES * window))
+        harmonic = f'harmonic accumulators (3 x {n_wavelengths} wavelengths x complex64)'
+        run_items.append((harmonic, 3 * n_wavelengths * COMPLEX64_BYTES * window))
     index_bytes_per_cell = (_INDEX_VARYING_BYTES_PER_CELL if _materials_vary(context, n_cells)
                             else _INDEX_UNIFORM_BYTES_PER_CELL)
     chunk_cells = min(n_cells, _INDEX_CHUNK_CELLS)
@@ -804,8 +808,12 @@ def _memory_estimate(settings_values, mesh, context):
             part_cells = min(window, max(1, ENERGY_CHUNK_CELLS // plane_x) * plane_x)
             transient_items.append(('harmonic energy check', 'eps_r and mu_r x-slab uploads (float32)',
                                     2 * FLOAT32_BYTES * part_cells))
+    method = fdtd_solve_method(
+        context, settings_values, mesh, study_values=_study_values(context), step_item=YEE_3D_STEP_ITEM,
+        coefficients_text='gives every cell a material number pointing to its update coefficients', traces=traces,
+        absorption=absorption, harmonic=harmonic, poles=pole_bytes > 0, bloch=n_sets == 2)
     return MemoryEstimate.from_items(items + trace_items, build_extra=build_extra, host_items=host_items,
-                                     run_items=run_items, transient_items=transient_items)
+                                     run_items=run_items, transient_items=transient_items, methods=(method,))
 
 
 def _allocated_arrays(context) -> frozenset:

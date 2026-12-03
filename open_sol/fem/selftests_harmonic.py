@@ -609,7 +609,7 @@ HARMONIC_SELFTEST_CASES = (
                     'the device path (system.solve, host assembly of the rhs included) and of the former host path '
                     '(factorize_host of the host A(omega) on the same plan, probe included, + solve_host) and their '
                     'ratio (machine-dependent, not judged). Passes as skipped without a GPU or '
-                    'nvmath-python. error = number of failed sub-checks, tolerance 0. Written, not run.',
+                    'nvmath-python. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_device_pencil,
         max_wall_time=180.0,

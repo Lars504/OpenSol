@@ -169,7 +169,7 @@ ANISOTROPY_SELFTEST_CASES = (
                      'E_y = -eps_xy / eps_xx (E_y / E_x = -eps_xy / eps_yy): D_x = 0, which pins the sign, size and '
                      'centre averaging of each face coupling. error = the largest relative H_z (Re, Im) difference '
                      f'and probe-ratio error; tolerance {_SLAB_TOLERANCE:g} (float32 rounding of the equivalent '
-                     'permittivity). cpu backend (not yet confirmed by a run there).'),
+                     'permittivity). cpu backend.'),
         specs=lambda: cpu_specs(_slab_specs()), check=_check_slab),
     SelfTestCase(
         name='em_fdfd_hz_anisotropic_reciprocity',
@@ -181,7 +181,6 @@ ANISOTROPY_SELFTEST_CASES = (
                      'discretely exact because the eps_xy face couplings are area-weighted transposes of each other '
                      '(the operator times the cell areas stays complex symmetric). error = |H(B; A) - H(A; B)| / '
                      f'|H(B; A)|, tolerance {_PAIR_TOLERANCE:g}; inf unless eps_xy changes H(B; A) by more than '
-                     f'{_PAIR_MIN_CHANGE:g} against the same block without it (from_a only). cpu backend (not yet '
-                     'confirmed by a run there).'),
+                     f'{_PAIR_MIN_CHANGE:g} against the same block without it (from_a only). cpu backend.'),
         specs=_pair_specs, check=_check_pair),
 )

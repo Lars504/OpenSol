@@ -2,7 +2,7 @@
 module; no cupy import, so definition3d can import the names."""
 from ...core.constants import DTYPE
 from .fields import PRESSURE_FIELDS
-from .kernels3d import OUTPUT_ARRAYS_3D
+from .kernels3d import OUTPUT_ARRAYS_3D  # noqa: F401 (re-exported: solver_fem3d, renderer3d)
 
 # Piezoelectric outputs (tetrahedra only, 0 without the setting piezoelectric; a tensor mesh renders them as 0 and keeps
 # no arrays): potential [V], E = -grad phi [V/m], D = e S + eps0 eps E [C/m^2].

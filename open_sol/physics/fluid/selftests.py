@@ -344,7 +344,7 @@ FLUID_CASES = (
                      'wall half a cell off gives ~10 %). error = max(max |u_x - u_exact|, max |u_y|) / peak over all '
                      f'cells; measured = max u_x; tolerance {_FORCE_TOLERANCE:g}. This pins the viscosity (relaxation '
                      'time), the Guo body force, periodic faces, the wall location and the lattice -> SI velocity '
-                     'scale. Not yet confirmed by a run.'),
+                     'scale.'),
         specs=_force_specs, check=_check_force),
     startup_case('half_storage'),
     SelfTestCase(
@@ -356,8 +356,7 @@ FLUID_CASES = (
                      'error = max(max |u_x - u_exact| / peak, max |u_y| / peak, max |p - p_exact| / dp); measured = '
                      f'Q from the mean column sum of u_x dy; tolerance {_PRESSURE_TOLERANCE:g} (pressure faces and '
                      'the weak compressibility of the lattice, density deviation ~3e-4). This pins the pressure faces, '
-                     'the lattice -> SI pressure scale and the He-Luo incompressible equilibrium. Not yet confirmed by '
-                     'a run.'),
+                     'the lattice -> SI pressure scale and the He-Luo incompressible equilibrium.'),
         specs=_pressure_specs, check=_check_pressure),
     SelfTestCase(
         name='fluid_heat_convection_plug', label='Laminar flow + heat: plug-flow advection-diffusion',
@@ -376,7 +375,7 @@ FLUID_CASES = (
                      f'tolerance {_PLUG_TOLERANCE:g} (second-order central advection, the one-sided inflow face cell). '
                      'This pins the advective source, its sign and the Dirichlet inflow face, the slip and velocity '
                      'faces and the E13 contribution to volumetric_power (not the build-up from rest of a velocity '
-                     'inlet). Not yet confirmed by a run.'),
+                     'inlet).'),
         specs=_plug_specs, check=_check_plug),
 )
 SELFTEST_CASES = tuple(case for case in FLUID_CASES if case.name not in _COVERED_BY_EXAMPLES)

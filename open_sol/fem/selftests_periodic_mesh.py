@@ -1,7 +1,6 @@
 """Self-tests of periodic / Bloch triangle meshes (CPU, specs() empty, check({}) meshes directly):
 matching opposite window sides (built-in mesher, mirror + periodic, gmsh when installed), P1 / P2 periodic dof
-partners and Bloch masters, and the P2 Bloch Laplacian band of a square cell vs |k + G|^2. Written, not run:
-tolerances are first estimates."""
+partners and Bloch masters, and the P2 Bloch Laplacian band of a square cell vs |k + G|^2."""
 import math
 
 import numpy as np
@@ -201,7 +200,7 @@ PERIODIC_MESH_SELFTEST_CASES = (
             'half refused; Bloch masters of a generic k: the top-right corner stands for the origin with e^{-j (k_x '
             '+ k_y) a}, x_hi nodes for their x_lo partners with e^{-j k_x a}, no master on a hi side; an absorbing '
             'ring on a periodic axis refused. gmsh variant skipped (noted) without gmsh. error = failed sub-checks, '
-            'tolerance 0. Written, not run.'),
+            'tolerance 0.'),
         specs=lambda: {},
         check=_check_periodic_mesh,
         max_wall_time=300.0),
@@ -213,8 +212,7 @@ PERIODIC_MESH_SELFTEST_CASES = (
             'Laplacian (homogeneous: the disc and bar only shape the mesh), reduced by fem.dofs.bloch_masters / '
             'bloch_prolongation (P^H K P, P^H M P) at Gamma, X, M and k = (0.3, 0.17) pi / a; the 6 lowest '
             'eigenvalues (scipy eigsh shift-invert below the band) vs the 6 smallest |k + G|^2: worst error / (2 pi / '
-            f'a)^2 <= {_BAND_TOLERANCE:g} (first estimate), reduced stiffness Hermitian to '
-            f'{_HERMITIAN_TOLERANCE:g}. Written, not run.'),
+            f'a)^2 <= {_BAND_TOLERANCE:g}, reduced stiffness Hermitian to {_HERMITIAN_TOLERANCE:g}.'),
         specs=lambda: {},
         check=_check_bloch_band,
         max_wall_time=300.0),

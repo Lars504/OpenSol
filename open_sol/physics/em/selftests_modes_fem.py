@@ -267,7 +267,7 @@ def _check_leaky(results_by_name):
 # ---- em_modes_fem_cudss: the leaky-slab pencil (complex symmetric, PML ring) factorised by cuDSS vs host SuperLU.
 # Only the leaky core mode is compared: the other modes of the list lie far from the shift at the edge of the wanted set
 # (one with n_eff ~1e-7, whose relative error is meaningless), so which ones ARPACK keeps depends on the factor rounding.
-_CUDSS_TOLERANCE = 1e-9   # relative n_eff difference of the leaky mode to the SuperLU solve (first estimate)
+_CUDSS_TOLERANCE = 1e-9   # relative n_eff difference of the leaky mode to the SuperLU solve
 
 
 def _check_fem_cudss(results_by_name):
@@ -482,7 +482,7 @@ _BOX_WAVELENGTH = 1.0e-6
 _BOX_MODES = 3
 _BOX_H = 40e-9
 _BOX_NODE = 'eigen_cudss_mixed'
-_BOX_TOLERANCE = 1e-9   # relative n_eff to the SuperLU run (first estimate, as em_modes_fem_cudss)
+_BOX_TOLERANCE = 1e-9   # relative n_eff to the SuperLU run (as em_modes_fem_cudss)
 
 
 def _cudss_box_spec(factorization):
@@ -543,7 +543,7 @@ MODES_FEM_SELFTEST_CASES = (
                     f'{_SLAB_TOLERANCE:g} relative with quadratic elements at h = 15 nm (interfaces on mesh edges), '
                     '|power| = 1 W, te_fraction 0 (TE) / 1 (TM); linear elements at h = 30 / 15 nm converge with order '
                     f'>= {_LINEAR_MIN_ORDER:g} in h. measured = error = the worst item in tolerance units, tolerance '
-                    '1. Written, not run.',
+                    '1.',
         specs=lambda: {},
         check=_check_slab),
     SelfTestCase(
@@ -569,7 +569,7 @@ MODES_FEM_SELFTEST_CASES = (
                     'exact leaky root (layer transfer with an outgoing substrate wave, complex secant) to '
                     f'{_LEAKY_TOLERANCES[0]:g} relative in Re n_eff and {_LEAKY_TOLERANCES[1]:g} relative in Im n_eff '
                     '(< 0: loss). Deviation from the plan: the reference is this closed form, not a tensor run. '
-                    'measured = error = the worst item in tolerance units, tolerance 1. Written, not run.',
+                    'measured = error = the worst item in tolerance units, tolerance 1.',
         specs=lambda: {},
         check=_check_leaky),
     SelfTestCase(
@@ -579,14 +579,13 @@ MODES_FEM_SELFTEST_CASES = (
                     'PML ring) solved with the eigen factorization superlu, cudss and cudss_mixed. Expected: the '
                     'SuperLU mode nearest the exact leaky n_eff matched by the nearest mode of each cuDSS solve to '
                     f'{_CUDSS_TOLERANCE:g} relative (the other modes lie far from the shift at the edge of the wanted '
-                    'set and are only recorded; a first estimate: cudss = ARPACK at machine precision on solves '
+                    'set and are only recorded; cudss = ARPACK at machine precision on solves '
                     'accurate to the probe residual; cudss_mixed = one float64 refinement step per solve, ARPACK to '
                     '1e-6, then the float64 Rayleigh quotients of the complex symmetric pencil, error ~ (1e-6)^2), both '
                     'cuDSS factors the LDL^T (symmetry check passed, fem_modes row_scale equilibration) and the '
                     'cudss_mixed solve polished. Recorded: unrefined complex64 residual, Rayleigh change of n_eff^2, '
                     'refinement steps of a full-accuracy solve, device bytes, applications and times. Skipped without '
-                    'nvmath-python. measured = error = the worst item in tolerance units, tolerance 1. Written, not '
-                    'run.',
+                    'nvmath-python. measured = error = the worst item in tolerance units, tolerance 1.',
         specs=lambda: {},
         check=_check_fem_cudss,
         backends=('gpu',)),
@@ -597,11 +596,10 @@ MODES_FEM_SELFTEST_CASES = (
                     'triangles, 3 modes (TE10, TE20, TE01), once with the default eigen solver on the cpu backend (host '
                     'SuperLU) and once with an arpack_shift_invert node of factorization cudss_mixed on the gpu backend '
                     '(complex64 LDL^T, loose solves, float64 Rayleigh quotients). Expected: every SuperLU mode-table '
-                    f'n_eff matched by the nearest cudss_mixed one to {_BOX_TOLERANCE:g} relative (first estimate), '
+                    f'n_eff matched by the nearest cudss_mixed one to {_BOX_TOLERANCE:g} relative, '
                     'and the eigen role counters show a device factor that is an LDL^T. Pins the role plumbing '
                     '(eigen_role mixed_factorization, no host size rule, the summary text). Skipped without '
-                    'nvmath-python. measured = error = the worst item in tolerance units, tolerance 1. Written, not '
-                    'run.',
+                    'nvmath-python. measured = error = the worst item in tolerance units, tolerance 1.',
         specs=_cudss_box_specs,
         check=_check_cudss_box,
         backends=('gpu',)),
@@ -614,7 +612,7 @@ MODES_FEM_SELFTEST_CASES = (
                     '(k_c / k0)^2 with k_c a = 1.841184 for modes 1 and 2 (the degenerate TE11 pair) and 2.404826 for '
                     f'mode 3 (TM01), relative {_PIPE_TOLERANCE:g}: pins the builder path (element PEC masks, curved '
                     'isoparametric wall, mode table). measured = error = the worst item in tolerance units, tolerance '
-                    '1. Not yet run with the 1.3 um window.',
+                    '1.',
         specs=lambda: {'run': _pipe_spec()},
         check=_check_pipe),
     SelfTestCase(
@@ -642,7 +640,7 @@ MODES_FEM_SELFTEST_CASES = (
                     'uniform eps shifts beta^2 by k0^2 delta eps on any mesh, so expected n_eff_hot^2 - n_eff_cold^2 = '
                     f'(n0 + dndT dT)^2 - n0^2 (float32) to {_STRIP_TOLERANCES[0]:g} relative, and the hot mean T = T0 '
                     f'+ dT to {_STRIP_TOLERANCES[1]:g}. measured = error = the worst item in tolerance units, '
-                    'tolerance 1. Written, not run.',
+                    'tolerance 1.',
         specs=lambda: {'cold': _heated_strip_spec(0.0), 'hot': _heated_strip_spec(_STRIP_RISE)},
         check=_check_heated_strip),
 )

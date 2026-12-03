@@ -155,7 +155,6 @@ PRESTRESS_STRING_CASES = (
                      'rho A omega^2 w), the equibiaxial 1 GPa film (B) released by the static state gives sigma_xx = '
                      f'sigma0 (1 - nu) = 0.770 GPa at mid-span (a stationary run, {_STRESS_TOLERANCE:g}) and f1 .. '
                      f'f{_MODES_B}; frequencies within {_FREQUENCY_TOLERANCE:g}, the computed roots against the plan '
-                     f'table within {_REFERENCE_TOLERANCE:g}. measured = error in tolerance units, tolerance 1 (first '
-                     'estimates, not yet run).'),
+                     f'table within {_REFERENCE_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
         specs=_specs, check=_check),
 )
