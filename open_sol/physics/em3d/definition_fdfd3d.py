@@ -641,8 +641,6 @@ def _memory_estimate(settings_values, mesh, context):
         ('system vectors (face eps, 1 / mu, mass, weights, solve vectors)', 8 * vector_bytes),
         # 3 background eps + the complex loss term + 3 complex cell eps (+ the smoothing deltas, 3 per cell)
         ('host material copies (float64 / complex128)', 12 * FLOAT64_BYTES * n_cells),
-        # fdfd3d: the selected resonance's E / H stay on the host on either backend (renderer: one float32 upload)
-        ('resonance fields (6 x complex64, host)', 6 * COMPLEX64_BYTES * n_cells),
     )
     # fdfd3d: the selected resonance's E / H stay on the host on either backend (renderer: one float32 upload);
     # select_resonance writes them (no device upload)

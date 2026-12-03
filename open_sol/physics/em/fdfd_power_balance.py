@@ -215,7 +215,8 @@ def _hz_interior_face_loss(xp, system, ex_faces, ey_faces, window, periodic_x, p
 
 
 def _absorbed_total(system, ex_faces, ey_faces, window):
-    """Window total [W/m] of absorbed_power_hz of these face fields (no conducting sheets)."""
-    density = absorbed_power_hz(system.omega, system.cell_eps_xx, system.cell_eps_yy, ex_faces, ey_faces,
+    """Window total [W/m] of absorbed_power_hz of these face fields (no conducting sheets), from the same float32
+    Im(eps) as q_abs (HarmonicSystem.loss_eps_imag), so q_abs minus it is the sheet loss alone."""
+    density = absorbed_power_hz(system.omega, *system.loss_eps_imag, ex_faces, ey_faces,
                                 system.periodic_x, system.periodic_y)
     return (density[window.slices].astype(np.float64) * window.area).sum()
