@@ -314,8 +314,11 @@ type's vocabulary and refusals are in its help texts and validation.
   reads `loss_eps_imag` (float32 Im eps on the device; `absorbed_power_*` take Im eps and refuse a complex array):
   the assembly refuses a non-zero |Im eps| outside float32's normal range. The KeptYeeOperators entry maps and the
   Helmholtz
-  plan's terms wait in pinned host memory between assemblies (`operators._ParkedInt32`, one upload per `at` /
-  `operator` call); an array read only per assembly joins that park, never the run-resident set. A system's `ops`
+  plan's terms wait in pinned host memory between assemblies (`operators._ParkedInt32`, uploaded per `at` /
+  `operator` call array by array: one buffer-sized upload is larger than every freed block and grows the pool); an
+  array read only per assembly joins that park, never the run-resident set. The plan build ends with
+  `release_cached_blocks()` (once per grid): its sort's freed chunks would otherwise sit beside the first operator's
+  larger term buffer. A system's `ops`
   (and the `_yee_ops` cache) hold dx_e / dy_e as matrix-free `operators.EDifference` (`@` one flat vector, `.T`;
   O(nx + ny), entries those of the CSR: em_operators_consistency): the e CSR exists only inside `_assemble` (plan,
   eps_xy couplings; a reassembly at that omega gathers it again, its kept indices in the park), so a new reader

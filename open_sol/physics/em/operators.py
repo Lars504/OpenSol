@@ -341,9 +341,11 @@ def yee_e_differences(cell_widths, boundary_config, pml_dx, omega=None, xp=np, p
 
 class _ParkedInt32:
     """int32 arrays (xp, or numpy built on the host) read only once per assembly: on the gpu parked in one pinned host
-    buffer (the device copies dropped) and uploaded as one device array per use; on the cpu kept as they are."""
-    # One host-to-device copy of ~180 B per cell per assembly (Helmholtz term plan + Yee entry maps; ~20 ms per 1e6 cells
+    buffer (the device copies dropped) and uploaded array by array per use; on the cpu kept as they are."""
+    # Host-to-device copies of ~180 B per cell per assembly (Helmholtz term plan + Yee entry maps; ~20 ms per 1e6 cells
     # over PCIe) beside a factorisation of seconds, for ~180 B per cell less device memory in every other phase.
+    # One device array per parked array, never one of the whole buffer: cupy never merges freed blocks of separate
+    # chunks, so a single 16 MiB upload grew the pool beside 78 MiB of free 2-12 MiB blocks (directional coupler).
 
     def __init__(self, arrays, xp):
         arrays = tuple(arrays)
@@ -373,13 +375,12 @@ class _ParkedInt32:
         return 0 if self._host is None else int(self._host.nbytes)
 
     def upload(self):
-        """The arrays on xp in their order (gpu: views of one fresh device copy, freed with the last view)."""
+        """The arrays on xp in their order (gpu: one fresh device copy each, so they fit freed pool blocks)."""
         if self._host is None:
             return self._arrays
-        device = self.xp.asarray(self._host)
         parts, start = [], 0
         for size in self.sizes:
-            parts.append(device[start:start + size])
+            parts.append(self.xp.asarray(self._host[start:start + size]))
             start += size
         return tuple(parts)
 
@@ -446,7 +447,7 @@ class KeptYeeOperators:
             del parts
         n_unknowns = self.nx * self.ny
         csr_matrix = _sparse_module(self.xp).csr_matrix
-        parked = self._entry_maps.upload()   # gpu: one device copy, alive while the e CSR built on it are
+        parked = self._entry_maps.upload()   # gpu: device copies; the e patterns live while the e CSR built on them do
         entry_maps, e_patterns = parked[:4], iter(parked[4:])
         patterns = [(next(e_patterns), next(e_patterns)) if index in _E_PARTS else part[1:]
                     for index, part in enumerate(self._parts)]
@@ -529,14 +530,21 @@ class _HelmholtzPlan:
         rank = xp.arange(order.size, dtype=xp.int32) - xp.flatnonzero(first).astype(xp.int32)[entry_of_term]
         first_terms = order[first].astype(xp.int32)
         levels = []   # (output entries, terms) of the 2nd, 3rd, ... term of the entries that have one
+        at_level = None
         for level in range(1, int(rank.max()) + 1):
             at_level = rank == level
             levels.append((entry_of_term[at_level], order[at_level].astype(xp.int32)))
-        del rank, order, first, entry_of_term
+        del rank, order, first, entry_of_term, at_level
         self.n_levels = len(levels)
         # [x left entries, faces, right entries, the same of y, first terms, (level entries, level terms) per level]
         self._terms = _ParkedInt32((*x_terms, *y_terms, first_terms,
                                     *(array for pair in levels for array in pair)), xp)
+        del x_terms, y_terms, first_terms, levels, cells
+        if xp is not np:
+            # once per grid: the sort's freed blocks (separate chunks, never merged by cupy) go back to the device, so
+            # the first operator's term buffer and uploads (larger than any of them) reuse the memory, not grow the pool
+            from ...core.gpu_memory import release_cached_blocks
+            release_cached_blocks()
 
     def operator(self, ops, weight_hi_x_faces, weight_hi_y_faces, cell_term):
         """CSR (scipy / cupyx) of helmholtz_operator's sum at these ops and weights, canonical on the kept pattern."""
@@ -547,7 +555,7 @@ class _HelmholtzPlan:
         cell_term = _flat_values(cell_term, n_unknowns, xp, 'helmholtz_operator cell_term')
         dtype = np.result_type(ops.dx_e.dtype, ops.dx_h.dtype, ops.dy_e.dtype, ops.dy_h.dtype, weight_x.dtype,
                                weight_y.dtype, cell_term.dtype)
-        parked = self._terms.upload()   # gpu: one host-to-device copy of the plan's terms, freed on return
+        parked = self._terms.upload()   # gpu: host-to-device copies of the plan's terms, freed on return
         x_terms, y_terms, first_terms = parked[0:3], parked[3:6], parked[6]
         levels = [(parked[7 + 2 * level], parked[8 + 2 * level]) for level in range(self.n_levels)]
         del parked

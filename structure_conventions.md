@@ -396,7 +396,8 @@ first bring the background physics (those without the study's hook) to a station
   only one the GUI thread calls. cupy's pool runs under a budget: overruns raise OutOfMemoryError. Pool releases go
   through `gpu_memory`, never a bare `free_all_blocks`, and never in step loops: `release_all` between jobs / builds /
   sweep values, `release_cached_blocks` (or `pool_room_bytes(release_cached=True)`) mid-run before sizing to the free
-  device memory (core sub file "GPU memory").
+  device memory or after a once-per-grid build whose freed chunks are smaller than what follows (the FDFD term plan;
+  cupy never merges freed chunks) (core sub file "GPU memory").
 - Memory outside the cupy pool (a cuDSS factor, the cusolver_qr workspace) or outside numpy (a MUMPS / PARDISO
   `host_direct.HostDirectFactorization`) is invisible to the budget and the ledgers: code holding a factor (a
   ModalPencil, a harmonic system's factor) calls its `release()` before dropping or replacing it, or passes it as
