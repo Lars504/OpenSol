@@ -42,8 +42,8 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `canvas_texts` (legend, banner, mesh badge, titles, readouts: plain text, the Qt canvas escapes it; badge /
   materials lines are rich text), `canvas_field` (colour scale, detail window, field title / readout, colour bar
   ticks), `canvas_sweep` (sweep slider rows, shown sweep value, status line), `canvas_edit` (canvas tools, Add object
-  kinds, ROI target / handles / read-back, draw tool shapes, select click, default profile line: scene units, `pixel`
-  = one screen pixel in scene units), `mesh_store` (`ElementMeshStore`: built
+  kinds, ROI target / handles / read-back, draw tool shapes, select click, default profile line, Edit > Delete node
+  target `delete_target`: scene units, `pixel` = one screen pixel in scene units), `mesh_store` (`ElementMeshStore`: built
   meshes and previews) and `result_pages` (View in browser
   target, page folder / path, `MODE_PAGE_ASK_BYTES`, `file_stem`). The data side of the result views (snapshot reads,
   sweep plots, derived-value texts and checks) is not front-end state: it lives in model (`session.read_snapshot_field`,

@@ -86,12 +86,17 @@ there and in `static/` together.
   (`canvas_field`), sweep sliders (`canvas_sweep`), colours, glyphs, highlight and hit tests (`canvas_scene`); the Qt
   canvas imports the same. canvas.js keeps only the view choices (mode, view, layer, cuts, last side view, sweep
   choice: sent with every scene GET), pan / zoom, drawing and the node-view switch state. Still mirrored from
-  gui.canvas (change both): the `_draw_entities` highlight split.
+  gui.canvas (change both): the `_draw_entities` highlight split; the plot frame rule (`placePlot` = `_place_plot`:
+  tight to the fitted box aspect, each side at least MIN_FRAME_FRACTION of its largest, the text box below, the colour
+  bar space always kept); the scale bar layout (`scaleBarLayout` / `scaleBarOrigin` = viz.curve_figure
+  `scale_bar_layout` / `scale_bar_origin`, style from scene `scale_bar_style`), placed in a corner of the drawn images
+  only (pyqtgraph childrenBounds: overlays never count).
 - Colormaps reach the page as a 255-entry lookup table with uint8 colour indices (255 = not finite), never as JS
   colormap copies; the field view's style (colour limits, log) is a query of the field image / detail GETs.
-- The canvas field shows what the Results panel shows: results.js dispatches the DOM event `os:field-shown`, canvas.js
-  posts it to `/api/scene/field` (read again on the worker), SSE `scene_field` switches every page to the field view.
-  The server keeps ONE shown field per process (`app.scene_field`, cleared on document replace).
+- The canvas field shows what the Results panel shows: results.js dispatches the DOM event `os:field-shown` with its
+  whole GET /api/results/field query (snapshot, kept, live, dft included), canvas.js posts it to `/api/scene/field`
+  (one post in flight, the latest next), read again by `app.read_results_field`; SSE `scene_field` switches every page
+  to the field view. The server keeps ONE shown field per process (`app.scene_field`, cleared on document replace).
 - Fit decisions: the server sends `fit` keys (`canvas_model.fit_state` as JSON strings) and the box; canvas.js only
   compares strings (another sweep value keeps the zoom).
 - Edits mutate `document.spec` in place: read under doc_lock into `spec.copy()`, evaluate outside it; evaluated
@@ -114,6 +119,14 @@ there and in `static/` together.
   release; the rubber band preview is one request in flight (latest position next).
 - Stretch z: the view has two scales (`view.s`, `view.t` px per metre); mesh Path2Ds are transformed with a DOMMatrix
   into device pixels and stroked untransformed (an anisotropic canvas transform would distort line widths).
+- Server-event reloads (`scheduleReload`: scene_sweep, mesh_store, issues, results_meshes) never cancel a scene load
+  in flight (they wait for it): a newer load supersedes an older one, so events faster than a load would show nothing.
+- Labels are boxed as pg.TextItem (`drawText`: translucent fill, anchored by align / baseline in the text's frame);
+  recorded for the export at the box centre (ha / va 'center', the box colour as `background`). The domain outline and
+  mesh lines stay dark over a dark field (only object outlines turn light, as gui.canvas); the dark theme draws them
+  light.
+- Del on the focused canvas posts `/api/scene/delete` (`canvas_edit.delete_target`, the Qt Edit > Delete node rule
+  that gui.model_tree uses too); a refusal is the server's notice. app.js's tree Del still deletes the tree node.
 - Export plot redraws with `rec` set: the drawing primitives (strokeRun / strokePoints / drawSymbol / drawText /
   drawImageAt / fillBox / strokeBox / drawMesh) record what they draw in metres; draw anything new through them or
   it is missing from exports. Overlays (ROI, rubber band, polygon, profile line) are left out, as in Qt. The colour
@@ -121,9 +134,11 @@ there and in `static/` together.
 - A running sweep's value is server state (`app.scene_running`, set by the `sweep_step` hook, cleared on study end /
   document replace): the hook broadcasts `scene_sweep` itself after setting it (hooks run after the broadcast that
   triggered them). A finished sweep's results value comes with the shown field (`POST /api/scene/field`
-  `sweep_value`).
+  `sweep_value`, else from its `kept` index); the session's own field of a finished sweep shows the model values (Qt:
+  the session parameters).
 - Cross-panel canvas events are local OS events (`OS.emit`): `profile_line`, `field_cut_requested`, `canvas_tool`
-  out; `profile_line_set`, `highlight` in (canvas.js header). The 3D preview panel (`preview3d`) renders on the
+  out; `profile_line_set` ({p0: null, p1: null}: start the profile tool), `results_meshes`, `highlight` in (canvas.js
+  header). The 3D preview panel (`preview3d`) renders on the
   server (one matplotlib render at a time) and only while visible (ResizeObserver).
 
 ## Plots (`static/plot.js`, `plot_export`)
