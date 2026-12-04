@@ -16,6 +16,9 @@ worker through app.worker_call; every rule is app_state's (results_field / resul
   POST /api/results/compare_file {path, tags}
   POST /api/results/export_{field,volume,figure,curves,result,derived} {..., path}
   POST /api/results/export_html {field | what, dft?, fields?}; GET /page/<id>
+  POST /api/results/export_profile {request, path}   Raw profile of a Line profile view request
+  POST /api/results/keep_adapted_mesh {}              Convergence: the last level's meshes become model meshes
+  POST /api/results/use_fitted {}                     Estimation: the parameters set to the fitted values
 """
 import copy
 import dataclasses
@@ -37,19 +40,29 @@ from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colorm
                                        snapshot_label, snapshot_plane, snapshot_start, stored_snapshot_problem,
                                        unstored_cut_message, volume_export_text, PLANE_AXIS_LABELS)
 from ..app_state.results_plots import EXPORT_ERRORS, compared_file_choices, curve_data_export
+from ..app_state.results_profile import NO_PROFILE, PROFILE_CHOICE_TIP, ProfileRefused, profile_choices, profile_result
+from ..app_state import results_study
+from ..app_state.results_study import (adapted_level_spec, can_keep_adapted_meshes, convergence_info,
+                                       convergence_report, convergence_table, estimation_data_rows,
+                                       estimation_parameter_rows, estimation_report, estimation_state_text,
+                                       estimation_statistics_text, keep_adapted_mesh_text, last_level,
+                                       level_label_text, richardson_text, use_fitted_values)
 from ..app_state.results_tabs import dft_field_data, dft_intensity_choices, key_text, wavelength_labels
-from ..app_state.results_text import (built_text, field_choice_text, field_list_tip, field_title, out_of_date_text,
-                                      physics_text, study_finished_text, study_lost_reason)
+from ..app_state.results_text import (SECTORS_TIP, built_text, field_choice_text, field_list_tip, field_title,
+                                      out_of_date_text, physics_text, sectors_table, study_finished_text,
+                                      study_lost_reason)
 from ..app_state.tree import derived_operation_text
 from ..model.analytic import split_key
-from ..model.expressions import error_message
+from ..model.expressions import ExpressionError, error_message
 from .jsonify import ARRAY_KEY
-from .results_views import ComparedFiles, ResultsState, build_context, build_view, tab_keys, view_payload
+from .results_views import (ComparedFiles, ResultsState, build_context, build_view, line_profile, tab_keys,
+                            view_payload)
 
 ROUTE_PREFIX = '/api/results'
 PAGE_PREFIX = '/page/'
 FPS_RANGE = (1, 60)   # replay frame rates offered (the Qt spin box range)
 _NO_BUILD = 'No results yet: build or compute the model first.'
+USER_EDIT_ERRORS = (ValueError, KeyError, ExpressionError)   # a refused document edit (gui.helpers.USER_ERRORS)
 _BUSY = 'A job is running: results are fetched when it has finished.'
 _TABLE_SUFFIXES = ('.npz', '.csv')
 _PLOT_SUFFIXES = ('.pdf', '.svg', '.eps', '.png')
@@ -59,8 +72,12 @@ _TEXTS = {name.lower(): getattr(module, name) for module, names in (
                      'PLAY_TIP', 'FIXED_LIMITS_TIP', 'EXPORT_VOLUME_TIP', 'EXPORT_TABLE_TIP', 'NO_SNAPSHOTS')),
     (results_tabs, ('RESULT_LIST_TIP', 'SPECTRUM_SHOW_TIP', 'SPECTRUM_PLOT_TIP', 'DFT_NOTE', 'DFT_TIP', 'TABLE_X_TIP',
                     'XY_SERIES_TIP', 'POLAR_TITLE', 'SPECTRUM_SHOW_CHOICES')),
-    (results_plots, ('COMPARE_TIP', 'EXPORT_DATA_TIP'))) for name in names}
-_TEXTS['derived_headers'] = list(results_field.DERIVED_HEADERS)
+    (results_plots, ('COMPARE_TIP', 'EXPORT_DATA_TIP')),
+    (results_study, ('CONVERGENCE_TABLE_TIP', 'CONVERGENCE_PLOT_TIP', 'KEEP_MESH_TIP', 'PARAMETERS_TABLE_TIP',
+                     'DATA_TABLE_TIP', 'USE_FITTED_TIP'))) for name in names}
+_TEXTS.update(derived_headers=list(results_field.DERIVED_HEADERS), sectors_tip=SECTORS_TIP,
+              profile_choice_tip=PROFILE_CHOICE_TIP, parameter_columns=list(results_study.PARAMETER_COLUMNS),
+              data_columns=list(results_study.DATA_COLUMNS))
 
 
 def register(app):
@@ -113,7 +130,8 @@ class _ResultsRoutes:
                     '/export_field': self._export_field, '/export_volume': self._export_volume,
                     '/export_figure': self._export_figure, '/export_curves': self._export_curves,
                     '/export_result': self._export_result, '/export_derived': self._export_derived,
-                    '/export_html': self._export_html}
+                    '/export_html': self._export_html, '/export_profile': self._export_profile,
+                    '/keep_adapted_mesh': self._keep_adapted_mesh, '/use_fitted': self._use_fitted}
         return self._dispatch(app, req, handlers, 'POST')
 
     @staticmethod
@@ -154,6 +172,7 @@ class _ResultsRoutes:
             registry = document.registry
             has_derived_values = bool(document.spec.derived_values)
             has_derived_curves = bool(document.spec.derived_curves)
+            choices = profile_choices(document.spec)
         with state.lock:
             lost_reason, progress, running = state.lost_reason, state.progress_text, state.running
             live_sweep, wavelength_keys, errors = state.live_sweep, set(state.wavelength_xy_keys), state.result_errors
@@ -165,9 +184,13 @@ class _ResultsRoutes:
                  'banner': out_of_date_text(spec, lost_reason) if shows_results and not current else '',
                  'tabs': {**{name: bool(keys) for name, keys in tabs.items()},
                           'derived_values': has_derived_values, 'derived_curves': has_derived_curves,
-                          'sweep': bool(sweep)},
+                          'sweep': bool(sweep), 'sectors': bool((study or {}).get('parity_sectors')),
+                          'convergence': convergence_report(study) is not None,
+                          'estimation': estimation_report(study) is not None},
                  'keys': tabs, 'colormaps': [FIELD_DEFAULT_COLORMAP, *COLORMAPS], 'texts': _TEXTS,
-                 'derived_series': bool((study or {}).get('derived_series'))}
+                 'derived_series': bool((study or {}).get('derived_series')),
+                 'profile_choices': [{'curve': name, 'label': label} for name, label in choices],
+                 **_study_views(study, names_spec)}
         if build is None:
             reply.update(message=lost_reason and out_of_date_text(None, lost_reason) or _NO_BUILD, physics=[],
                          fields=[], planes=None, snapshots=None, kept_values=[], far_field={}, dft={},
@@ -389,9 +412,20 @@ class _ResultsRoutes:
         body = req.json or {}
         bridge = _bridge_snapshot(app)
         refusal = _session_refusal(bridge, self._state)
-        context = build_context(app, self._state, bridge, refusal)
+        context = self._context(app, bridge, refusal)
         compared, files = self._files.resolve(body.get('compared'))
         return view_payload(app, build_view(context, body), compared, files)
+
+    def _context(self, app, bridge, refusal):
+        """results_views.build_context with the Field tab's read (a drawn line profile reads the field it was drawn
+        on: unfolded as shown)."""
+        def read_field(body):
+            query = _field_body(body)
+            field, problem = self._read_field(app, bridge, query)
+            if problem:
+                raise ProfileRefused(problem)
+            return self._unfolded(bridge, field, query)[0]
+        return build_context(app, self._state, bridge, refusal, read_field)
 
     def _compare_file(self, app, req):
         """Compare data choices of a curve data file: [{label, plot (None = all), tag}] (tags unique against tags)."""
@@ -422,7 +456,7 @@ class _ResultsRoutes:
         body = req.json or {}
         path = _export_path(body, _TABLE_SUFFIXES if not body.get('all') else _TABLE_SUFFIXES[:1])
         bridge = _bridge_snapshot(app)
-        context = build_context(app, self._state, bridge, _session_refusal(bridge, self._state))
+        context = self._context(app, bridge, _session_refusal(bridge, self._state))
         view = build_view(context, body['request'])
         if body.get('all'):
             plots = {name: xy for name, xy in view.plots if xy is not None}
@@ -584,6 +618,67 @@ class _ResultsRoutes:
                 self._page_ids[written], self._pages[page_id] = page_id, written
         return {'available': True, 'too_large': False, 'what': what, 'path': written, 'page_id': page_id,
                 'url': f'{PAGE_PREFIX}{page_id}'}
+
+
+    # ---- Line profile, Convergence, Estimation ----
+    def _export_profile(self, app, req):
+        """Raw profile… of a Line profile view request (export_result of profile_result)."""
+        body = req.json or {}
+        path = _export_path(body, _TABLE_SUFFIXES)
+        bridge = _bridge_snapshot(app)
+        context = self._context(app, bridge, _session_refusal(bridge, self._state))
+        try:
+            profile = line_profile(context, body.get('request') or {})
+        except ProfileRefused as refused:
+            raise _Refused(str(refused)) from None
+        if profile is None:
+            raise _Refused(NO_PROFILE)
+        return self._write_result(app, bridge, profile_result(profile)[0], path)
+
+    def _keep_adapted_mesh(self, app, req):
+        """'Keep adapted mesh' (document.keep_adapted_meshes of the last study's convergence report)."""
+        report = convergence_report(_bridge_snapshot(app).last_study_summary)
+        if not can_keep_adapted_meshes(report):
+            raise _Refused('Keep adapted mesh: the last study has no refined mesh level.')
+        try:
+            with app.doc_lock:
+                names = app.document.keep_adapted_meshes(report.get('adapted_meshes') or [])
+        except USER_EDIT_ERRORS as exc:
+            raise _Refused(f'Keep adapted mesh: {error_message(exc)}') from None
+        return {'available': True, 'message': keep_adapted_mesh_text(names)}
+
+    def _use_fitted(self, app, req):
+        """'Use fitted values' (results_study.use_fitted_values: one 'parameters' edit)."""
+        report = estimation_report(_bridge_snapshot(app).last_study_summary)
+        try:
+            with app.doc_lock:
+                message = use_fitted_values(app.document, report)
+        except USER_EDIT_ERRORS as exc:
+            raise _Refused(f'{results_study.USE_FITTED_LABEL}: {error_message(exc)}') from None
+        return {'available': True, 'message': message}
+
+
+def _study_views(study, spec):
+    """Parity sectors, Convergence and Estimation tab contents of a study summary (app_state results_text /
+    results_study), the refinement level line and the adapted meshes of the last level (OS 'results_meshes')."""
+    sectors_info, sectors_headers, sectors_rows = sectors_table(study)
+    report = convergence_report(study)
+    convergence_text, convergence_color = convergence_info(report)
+    headers, rows = convergence_table(report, spec)
+    _level_spec, adapted = adapted_level_spec(spec, report)
+    estimation = estimation_report(study)
+    estimation_text, estimation_color = estimation_state_text(estimation)
+    return {'level_label': level_label_text(study, spec),
+            'sectors': {'info': sectors_info, 'headers': sectors_headers, 'rows': sectors_rows},
+            'convergence': {'info': convergence_text, 'color': convergence_color, 'headers': headers, 'rows': rows,
+                            'richardson': richardson_text(report), 'can_keep': can_keep_adapted_meshes(report)},
+            'results_meshes': {'level': last_level(report) if adapted else 0, 'meshes': adapted,
+                               'text': f'mesh refinement level {last_level(report)}' if adapted else ''},
+            'estimation': {'info': estimation_text, 'color': estimation_color,
+                           'statistics': estimation_statistics_text(estimation),
+                           'parameters': estimation_parameter_rows(estimation),
+                           'data': estimation_data_rows(estimation),
+                           'can_use': bool(estimation and estimation.get('fitted'))}}
 
 
 # ---- helpers ----

@@ -1,10 +1,17 @@
 /* open_sol web GUI: Results panel (the browser's gui/results*.py). Every rule, text and number comes from the server's
    /api/results routes (open_sol/web/results_api.py, results_views.py: app_state rules); big arrays arrive as binary
    through /array/<id>. This file only lays out the controls, draws (field map, OSPlot curves, the far-field polar
-   plot) and keeps the choices. Tabs (hidden without content, Field always): Field, Probes, Spectra, Far field, DFT,
-   Curves & tables, Derived values, Derived curves, Sweep. Each curve plot is a PlotView (gui.plot_view.ResultPlotView:
-   plot / unit / series choice, Export curve data, Compare data, Export plot). Listens to OS 'field_cut_requested'
-   {axis, position} (a cut chosen in another view, gui ResultsPanel._on_canvas_cut_requested). */
+   plot) and keeps the choices. Tabs (hidden without content, Field and Line profile always): Field, Probes, Spectra,
+   Far field, DFT, Curves & tables, Derived values, Derived curves, Sweep, Parity sectors, Convergence, Estimation,
+   Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView: plot / unit / series choice, Export
+   curve data, Compare data, Export plot, the settings box OSPlot.createControls over the shared 'curve_plot_style').
+   OS events: listens to 'field_cut_requested' {axis, position} (a cut chosen in another view, gui
+   ResultsPanel._on_canvas_cut_requested) and 'profile_line' {p0: [u, v], p1: [u, v], z?} (the canvas profile line,
+   metres in the shown field's axes: a drawn-line profile of the shown field); emits 'profile_line_set' {p0: null,
+   p1: null} (Draw profile line: start the canvas profile tool with its default line) and 'results_meshes' {level,
+   text, meshes: [names]} after every views load that changes it (the meshes of the last refinement level the results
+   live on, level 0 / [] = the model's: gui canvas.set_results_meshes; the server-side rule is
+   app_state.results_study.adapted_mesh_estimates). */
 'use strict';
 
 (() => {
@@ -52,18 +59,38 @@
   }
   const selectedValues = (select) => [...select.selectedOptions].map((o) => o.value);
 
-  // the shared curve PlotStyle (app_settings 'curve_plot_style', as the Qt _SharedPlotStyle)
-  let plotStyle = null, plotStylePromise = null;
-  function loadPlotStyle() {
-    if (!plotStylePromise) {
-      plotStylePromise = OS.api('/api/settings').then((reply) => {
-        const stored = reply.settings.curve_plot_style;
-        if (!stored || typeof stored !== 'object') throw new Error('settings: curve_plot_style is not an object');
-        plotStyle = Object.fromEntries(Object.entries(stored).filter(([, v]) => v !== null));
-      }).catch((e) => { plotStylePromise = null; throw e; });
-    }
-    return plotStylePromise;
-  }
+  // the shared curve PlotStyle (app_settings 'curve_plot_style', as the Qt _SharedPlotStyle): ONE object edited by
+  // every plot's settings box; an edit is stored first (POST /api/settings merges per field, null = default), then
+  // every listener (each box and its plot) follows
+  const STYLE_KEY = 'curve_plot_style';
+  const styleStore = {
+    style: null, promise: null, listeners: [],
+    load() {
+      if (!this.promise) {
+        this.promise = OS.api('/api/settings').then((reply) => {
+          this.accept(reply.settings[STYLE_KEY]);
+        }).catch((e) => { this.promise = null; throw e; });
+      }
+      return this.promise;
+    },
+    accept(stored) {
+      if (!stored || typeof stored !== 'object') throw new Error(`settings: ${STYLE_KEY} is not an object`);
+      this.style = Object.fromEntries(Object.entries(stored).filter(([, v]) => v !== null));
+      for (const fn of this.listeners.slice()) fn(this.style);
+    },
+    async set(changes) {
+      let reply;
+      try { reply = await OS.post('/api/settings', { key: STYLE_KEY, value: changes }); }
+      catch (e) { setMessage(`Plot settings: ${e.message}`, true); throw e; }
+      this.accept(reply.value);
+    },
+    reset(names) { return this.set(Object.fromEntries(names.map((name) => [name, null]))); },
+    on(fn) {
+      this.listeners.push(fn);
+      return () => { const i = this.listeners.indexOf(fn); if (i >= 0) this.listeners.splice(i, 1); };
+    },
+  };
+  const loadPlotStyle = () => styleStore.load();
 
   /* dropdown menu of a button: items() -> [{label, action, disabled} | {label, items: [...]} | 'sep'] */
   let openMenu = null;
@@ -166,7 +193,9 @@
   const R = { views: null, tab: 'field', root: null, msg: null, tabs: {}, pages: {}, loading: 0, texts: {} };
   const TABS = [['field', 'Field'], ['probes', 'Probes'], ['spectra', 'Spectra'], ['far_field', 'Far field'],
                 ['dft', 'DFT'], ['xy', 'Curves & tables'], ['derived_values', 'Derived values'],
-                ['derived_curves', 'Derived curves'], ['sweep', 'Sweep']];
+                ['derived_curves', 'Derived curves'], ['sweep', 'Sweep'], ['sectors', 'Parity sectors'],
+                ['convergence', 'Convergence'], ['estimation', 'Estimation'], ['profile', 'Line profile']];
+  const ALWAYS_SHOWN = new Set(['field', 'profile']);
   const views = [];   // every PlotView (redrawn when shown / when the results change)
 
   function setMessage(text, bad) {
@@ -198,11 +227,21 @@
       this.plotHost = el('div', { class: 'res-plot' });
       this.note = el('div', { class: 'res-note' });
       this.error = el('div', { class: 'res-error' });
+      this.controlsHost = el('div');
       this.root = el('div', { class: 'res-view' },
         el('div', { class: 'res-row' }, ...leading, this.plotSel, this.unitSel, this.seriesSel,
           el('span', { class: 'res-grow' }), exportData, compare, exportPlot),
-        this.plotHost, this.note, this.error);
+        this.plotHost, this.note, this.error, this.controlsHost);
       host.append(this.root);
+      this.logModesKey = null;      // [plot name, log_x, log_y] last put on the Log boxes (the plot's own choice)
+      this.inflight = false;        // one view request at a time; a request during it asks again once after
+      this.again = false;
+      this.controls = OSPlot.createControls(this.controlsHost, {
+        store: styleStore, logAxes: true,
+        onLog: () => this.draw(), onCurves: () => this.draw(),
+        onExport: () => this.exportPlot(),
+        chooseExport: () => saveDialog('Export plot file', `${this.shownPlot() ? this.shownPlot().export_stem : 'plot'}.pdf`, PLOT_SUFFIXES),
+      });
       views.push(this);
     }
 
@@ -215,12 +254,18 @@
 
     async refresh() {
       this.dirty = false;
+      if (this.inflight) { this.again = true; return; }   // e.g. a dragged profile line: the latest request next
       const request = this.request();
       const token = ++this.token;
       if (!request) { this.payload = null; this.fill(); return; }
       let reply;
+      this.inflight = true;
       try { reply = await OS.post('/api/results/view', { ...request, compared: this.compared }); }
       catch (e) { if (token === this.token) { this.error.textContent = e.message; } return; }
+      finally {
+        this.inflight = false;
+        if (this.again) { this.again = false; this.refresh(); }
+      }
       if (token !== this.token) return;
       if (!reply.available) { this.payload = null; this.fill(); this.error.textContent = reply.message || ''; return; }
       this.payload = reply;
@@ -302,10 +347,14 @@
         series = await Promise.all(entries.map(async (e) => ({ ...e, x: await this.array(e.x), y: await this.array(e.y) })));
       } catch (e) { failed('Results: curves not fetched', e); return; }
       if (token !== this.token || plot !== this.shownPlot()) return;
+      if (plot.has_log) {   // the plot's own log axes; a user toggle stays until they change (Qt rule)
+        const key = JSON.stringify([plot.name, plot.log_x, plot.log_y]);
+        if (key !== this.logModesKey) { this.logModesKey = key; this.controls.setLogModes(plot.log_x, plot.log_y); }
+      }
+      const logs = this.controls.logModes();
       const options = { xlabel: plot.x_label, xunit: plot.x_units || '', ylabel: group.y_label,
-                        yunit: group.y_units || '', xlog: plot.has_log && plot.log_x, ylog: plot.has_log && plot.log_y,
-                        title: '' };
-      drawPlot(this.plotHost, this.holder, options, series);
+                        yunit: group.y_units || '', xlog: logs.x, ylog: logs.y, title: '' };
+      drawPlot(this.plotHost, this.holder, options, series, this.controls, plot.name);
     }
 
     exportItems() {
@@ -326,9 +375,11 @@
       await postExport('export_curves', { request, all, plot: plot ? plot.name : null, path });
     }
 
-    async exportRaw(raw) {
+    async exportRaw(raw) {   // Raw result… (export_result {key}) / Raw profile… (export_profile of the same request)
       const path = await saveDialog('Export result', raw.name, raw.name.endsWith('.csv') ? ['.csv', '.npz'] : TABLE_SUFFIXES);
-      if (path) await postExport('export_result', { key: raw.key, path });
+      if (!path) return;
+      const body = raw.route === 'export_profile' ? { request: this.request() } : raw.body;
+      await postExport(raw.route, { ...body, path });
     }
 
     compareItems() {
@@ -362,34 +413,38 @@
       this.refresh();
     }
 
-    async exportPlot() {
+    async exportPlot() {   // the Exports tab's file when set (overwritten without asking), else a dialog
       const holder = this.holder, plot = this.shownPlot();
       if (!holder.plot || !holder.series) { setMessage(`No plot to export yet: ${this.payload ? this.payload.empty_text : 'compute first'}.`, true); return; }
-      const path = await saveDialog('Export plot', `${plot ? plot.export_stem : 'plot'}.pdf`, PLOT_SUFFIXES);
+      const path = this.controls.exportPath()
+        || await saveDialog('Export plot', `${plot ? plot.export_stem : 'plot'}.pdf`, PLOT_SUFFIXES);
       if (path) exportOSPlot(holder, path);
     }
   }
 
   // one OSPlot per host, recreated only when its axes change (labels, units, log modes): data changes go through
   // setSeries so the user's zoom survives a redraw (the Qt rule)
-  function drawPlot(host, holder, options, series) {
+  // controls (OSPlot.createControls) apply the Curves tab settings of `context`, the style and the axis limits
+  function drawPlot(host, holder, options, series, controls, context) {
     const { xlabel, ylabel, xunit, yunit, xlog, ylog } = options;
     const key = JSON.stringify({ xlabel, ylabel, xunit, yunit, xlog, ylog });
     if (!holder.plot || holder.key !== key) {
       if (holder.plot) holder.plot.destroy();
       host.replaceChildren();
-      holder.plot = OSPlot.create(host, { ...options, style: plotStyle || {} });
+      holder.plot = OSPlot.create(host, { ...options, style: styleStore.style || {} });
       holder.key = key;
     } else {
       holder.plot.setOptions(options);
     }
     holder.series = series;
-    holder.plot.setSeries(series);
+    if (controls) controls.apply(holder.plot, context, series);
+    else holder.plot.setSeries(series);
   }
 
   async function exportOSPlot(holder, path) {
-    // the data of the view_state series in their order (plot_export matches them by position)
-    const series = holder.series.map((s) => ({ name: String(s.name ?? ''), x: Array.from(s.x), y: Array.from(s.y) }));
+    // the data of the view_state series in their order (plot_export matches them by position), binary
+    const series = holder.series.map((s) => ({ name: String(s.name ?? ''), x: OSPlot.encodeArray(s.x),
+                                               y: OSPlot.encodeArray(s.y) }));
     let reply;
     try { reply = await OS.post('/api/plot/export', { view_state: holder.plot.viewState(), series, path }); }
     catch (e) { setMessage(`Export failed: ${e.message}`, true); return; }
@@ -401,6 +456,7 @@
     R.root = root;
     R.banner = el('div', { class: 'res-banner', hidden: true });
     R.progress = el('div', { class: 'res-progress', hidden: true });
+    R.level = el('div', { class: 'res-progress', hidden: true });
     R.msg = el('div', { class: 'res-msg' });
     const bar = el('div', { class: 'res-tabs', role: 'tablist' });
     const body = el('div', { class: 'res-body' });
@@ -410,7 +466,7 @@
       bar.append(R.tabs[id]);
       body.append(R.pages[id]);
     }
-    root.replaceChildren(el('div', { class: 'res' }, R.banner, R.progress, bar, body, R.msg));
+    root.replaceChildren(el('div', { class: 'res' }, R.banner, R.progress, R.level, bar, body, R.msg));
     loadViews(true, true);
   }
 
@@ -427,6 +483,10 @@
     buildDerived(R.pages.derived_values);
     buildDerivedCurves(R.pages.derived_curves);
     buildSweep(R.pages.sweep);
+    buildSectors(R.pages.sectors);
+    buildConvergence(R.pages.convergence);
+    buildEstimation(R.pages.estimation);
+    buildProfile(R.pages.profile);
   }
 
   function selectTab(id) {
@@ -451,11 +511,17 @@
     R.banner.hidden = !v.banner;
     R.progress.textContent = v.progress;
     R.progress.hidden = !v.progress;
+    R.level.textContent = v.level_label;
+    R.level.hidden = !v.level_label;
     if (first || newResults) setMessage(v.message);   // an edit reload keeps the last export / error message
-    for (const [id] of TABS) R.tabs[id].hidden = id !== 'field' && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);
+    for (const [id] of TABS) R.tabs[id].hidden = !ALWAYS_SHOWN.has(id) && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);
     if (R.tabs[R.tab].hidden) R.tab = 'field';
     fillField(newResults);
     fillLists();
+    fillStudyTabs(v);
+    fillProfileChoices(v);
+    const meshes = JSON.stringify(v.results_meshes);
+    if (meshes !== R.resultsMeshes) { R.resultsMeshes = meshes; OS.emit('results_meshes', v.results_meshes); }
     for (const view of views) view.dirty = true;
     loadDerived();
     selectTab(R.tab);
@@ -657,6 +723,7 @@
 
   function showField(shown) {
     F.shown = shown;
+    if (PR.line && PR.choice && !PR.choice.value) { PR.field = shownFieldQuery(); PR.view.requestRedraw(); }
     if (shown.reply.note) setMessage(shown.reply.note, true);
     if (F.symmetric === null) F.symmetricBox.checked = shown.reply.levels.default_symmetric;
     drawField();
@@ -1022,7 +1089,7 @@
     if (lines !== FF.polar) return;
     if (!FF.holder.plot) {
       FF.polarHost.replaceChildren();
-      FF.holder.plot = OSPlot.create(FF.polarHost, { polar: true, title: R.texts.polar_title, style: plotStyle || {} });
+      FF.holder.plot = OSPlot.create(FF.polarHost, { polar: true, title: R.texts.polar_title, style: styleStore.style || {} });
     }
     FF.holder.plot.setSeries(series);
   }
@@ -1121,6 +1188,117 @@
                                   request: () => (R.views.tabs.sweep ? { view: 'sweep' } : null),
                                   onPayload: (reply) => { W.info.textContent = reply.info; } });
   }
+
+  /* ============================================================ Parity sectors / Convergence / Estimation */
+  const SC = {}, CV = {}, ES = {}, PR = { line: null, field: null, curves: [] };
+  function buildSectors(page) {
+    SC.info = el('div', { class: 'res-msg' });
+    SC.table = el('div', { style: 'overflow:auto', title: R.texts.sectors_tip });
+    page.append(SC.info, SC.table);
+  }
+
+  function buildConvergence(page) {
+    CV.info = el('div', { class: 'res-msg' });
+    CV.table = el('div', { style: 'overflow:auto; max-height: 40%', title: R.texts.convergence_table_tip });
+    CV.richardson = el('div', { class: 'res-msg' });
+    CV.keep = el('button', { text: 'Keep adapted mesh', title: R.texts.keep_mesh_tip, disabled: true,
+                             onclick: () => studyAction('keep_adapted_mesh') });
+    page.append(CV.info, CV.table);
+    CV.view = new PlotView(page, { plotTip: R.texts.convergence_plot_tip,
+                                   request: () => (R.views.tabs.convergence ? { view: 'convergence' } : null) });
+    page.append(CV.richardson, el('div', { class: 'res-row' }, CV.keep));
+  }
+
+  function buildEstimation(page) {
+    ES.info = el('div', { class: 'res-msg' });
+    ES.parameters = el('div', { style: 'overflow:auto', title: R.texts.parameters_table_tip });
+    ES.data = el('div', { style: 'overflow:auto', title: R.texts.data_table_tip });
+    ES.statistics = el('div', { class: 'res-msg' });
+    ES.use = el('button', { text: 'Use fitted values', title: R.texts.use_fitted_tip, disabled: true,
+                            onclick: () => studyAction('use_fitted') });
+    page.append(ES.info, ES.parameters, ES.data);
+    ES.view = new PlotView(page, { request: () => (R.views.tabs.estimation ? { view: 'estimation' } : null) });
+    page.append(ES.statistics, el('div', { class: 'res-row' }, ES.use));
+  }
+
+  function infoLine(node, text, color) {
+    node.textContent = text || '';
+    node.style.color = color || '';
+  }
+
+  function fillStudyTabs(v) {   // contents of the study summary tabs (app_state results_text / results_study)
+    infoLine(SC.info, v.sectors.info);
+    SC.table.replaceChildren(...(v.sectors.headers.length ? [tableElement(v.sectors.headers, v.sectors.rows)] : []));
+    const c = v.convergence;
+    infoLine(CV.info, c.info, c.color);
+    CV.table.replaceChildren(...(c.headers.length ? [tableElement(c.headers, c.rows)] : []));
+    CV.richardson.textContent = c.richardson;
+    CV.keep.disabled = !c.can_keep;
+    const e = v.estimation;
+    infoLine(ES.info, e.info, e.color);
+    ES.parameters.replaceChildren(tableElement(R.texts.parameter_columns, e.parameters));
+    ES.data.replaceChildren(tableElement(R.texts.data_columns, e.data));
+    ES.statistics.textContent = e.statistics;
+    ES.use.disabled = !e.can_use;
+  }
+
+  async function studyAction(route) {   // Keep adapted mesh / Use fitted values: one document edit on the server
+    let reply;
+    try { reply = await OS.post(`/api/results/${route}`, {}); }
+    catch (e) { setMessage(e.message, true); return; }
+    setMessage(reply.message, !reply.available);
+    if (reply.available) OS.refresh();
+  }
+
+  /* ====================================================================================== Line profile */
+  function buildProfile(page) {
+    PR.info = el('div', { class: 'res-msg' });
+    PR.choice = el('select', { title: R.texts.profile_choice_tip, onchange: () => PR.view.requestRedraw() });
+    const draw = el('button', { text: 'Draw profile line', title: 'Draw a line over the field view (the canvas '
+      + 'profile tool); its profile is plotted here', onclick: () => {
+      if (!F.shown) { setMessage('The line profile needs a field: show a result first.', true); return; }
+      OS.emit('profile_line_set', { p0: null, p1: null });
+    } });
+    page.append(PR.info);
+    PR.view = new PlotView(page, {
+      leading: [PR.choice, draw],
+      request: () => {
+        if (PR.choice.value) return { view: 'profile', curve: PR.choice.value, plane: currentPlane() };
+        return PR.line ? { view: 'profile', line: PR.line, field: PR.field } : { view: 'profile' };
+      },
+      onPayload: (reply) => { PR.info.textContent = reply.info; } });
+  }
+
+  // the drawn line, then the line curves (kept by name; when the curve list changes while no line is drawn, the
+  // first curve: gui _update_profile_choices)
+  function fillProfileChoices(v) {
+    const current = PR.choice.value;
+    const names = v.profile_choices.filter((c) => c.curve).map((c) => c.curve);
+    let chosen = '';
+    if (current && names.includes(current)) chosen = current;
+    else if (!PR.line && names.length && JSON.stringify(names) !== JSON.stringify(PR.curves)) chosen = names[0];
+    PR.curves = names;
+    fillSelect(PR.choice, v.profile_choices.map((c) => [c.curve || '', c.label]), chosen);
+    PR.choice.value = chosen;
+  }
+
+  function shownFieldQuery() {   // the query of the shown field (the one the canvas draws the profile line on)
+    if (!F.shown) return null;
+    const query = { ...F.shown.query, unfold: F.unfold.checked };
+    delete query.mesh;
+    return query;
+  }
+
+  // the canvas profile line (metres in the shown field's axes): a drawn-line profile of the shown field
+  OS.on('profile_line', (d) => {
+    if (!PR.view || !d || !Array.isArray(d.p0) || !Array.isArray(d.p1)) return;
+    const field = shownFieldQuery();
+    if (!field) { setMessage('The line profile needs a field: show a result first.', true); return; }
+    PR.line = { p0: d.p0.map(Number), p1: d.p1.map(Number) };
+    PR.field = field;
+    PR.choice.value = '';   // a drawn line replaces the chosen curve's line
+    PR.view.requestRedraw();
+  });
 
   /* lists / choices of the result tabs after a views load (selections kept by key) */
   function fillLists() {
