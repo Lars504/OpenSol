@@ -24,7 +24,7 @@ Built-in protocol (the front end in static/ is written against it):
                          startup_errors, startup_notices}
   GET  /api/describe     model.describe.describe(as_dict=True) (?topic=<describe topic> for one topic)
   POST /api/command      {op, args} -> {ok: true, result} | {ok: false, error} (ops: COMMANDS below)
-  GET  /api/files?dir=   {dir, parent, entries: [{name, is_dir, size, mtime}]} (hidden names skipped)
+  GET  /api/files?dir=   {dir, parent, entries: [{name, is_dir, size, size_text, mtime}]} (hidden names skipped)
   GET  /array/<id>       raw little-endian C-order bytes (headers X-Array-Shape, X-Array-Dtype)
 Arrays inside any JSON payload are {'$array': id, 'shape', 'dtype'} references (jsonify.ArrayStore), never lists.
 
@@ -81,6 +81,7 @@ from ..model.expressions import error_message
 from ..model.schema import ISSUE_LEVELS, get_registry, with_gui_run_features
 from ..model.templates import make_template
 from . import model_view
+from ..core.gpu_memory import format_bytes
 from .app_settings import AppSettings
 from .jsonify import ArrayStore, to_jsonable
 from .worker_pump import WorkerPump
@@ -434,7 +435,7 @@ class WebApp:
                 except OSError:
                     continue                   # broken link / vanished
                 entries.append({'name': entry.name, 'is_dir': is_dir, 'size': None if is_dir else stat.st_size,
-                                'mtime': stat.st_mtime})
+                                'size_text': '' if is_dir else format_bytes(stat.st_size), 'mtime': stat.st_mtime})
         entries.sort(key=lambda item: (not item['is_dir'], item['name'].casefold()))
         parent = os.path.dirname(directory)
         return {'dir': directory, 'parent': parent if parent != directory else None, 'entries': entries}
@@ -577,11 +578,18 @@ class WebApp:
             self.document.new_model(template)
 
     def _cmd_open(self, file):
-        with self.doc_lock:
-            self.document.open(os.path.expanduser(file))
-            path = self.document.path
+        """Open a model file; a missing one leaves the recent files (gui.main_window._open_path). Returns the status
+        text."""
+        file = os.path.abspath(os.path.expanduser(file))
+        try:
+            with self.doc_lock:
+                self.document.open(file)
+                path = self.document.path
+        except FileNotFoundError:
+            self.app_settings.remove_recent_file(file)
+            raise
         self._remember_model_file(path)
-        return path
+        return f'Opened {path}'
 
     def _cmd_open_example(self, file):
         """Untitled copy of an examples/ model (`file`: an entry of GET /api/examples). Save asks for a name, never
@@ -590,13 +598,15 @@ class WebApp:
         path = model_view.example_path(file)
         with self.doc_lock:
             self.document.new_from_file(path)
+        return f'Opened example {path} as an untitled model (Save As keeps your changes)'
 
     def _cmd_save(self, file=None):
+        """Save (file: Save As); returns the status text (gui.main_window._save_to)."""
         with self.doc_lock:
             self.document.save(os.path.expanduser(file) if file else None)
             path = self.document.path
         self._remember_model_file(path)
-        return path
+        return f'Saved {path} (results are not saved with the model: File > Save run)'
 
     def _remember_model_file(self, path):
         """Recent files and the model folder after Open / Save (gui.main_window); outside doc_lock (file lock)."""

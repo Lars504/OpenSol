@@ -10,8 +10,8 @@ server answers with its URL once it is there, so the page sends its pre-opened t
 is blocked as a popup). Through an ssh tunnel each window's port needs its own forward.
 
 Routes:
-  GET  /api/windows                 {windows: [{pid, url, port, model, started, current}], note}: the running
-                                    windows (entries of dead processes are dropped)
+  GET  /api/windows                 {windows: [{pid, url, port, model, started, current}], note, window_tip}: the
+                                    running windows (entries of dead processes are dropped)
   POST /api/windows/new {mode: 'new' | 'open' | 'duplicate', path}   -> {url, pid}: start a window (open: the model
                                     file `path`, also a recent file; duplicate: this model with its unsaved edits as
                                     an untitled copy, through file_rules.write_window_copy); RuntimeError (500) when it
@@ -160,7 +160,7 @@ def register(app):
 
     def windows(_app, _req):
         _reap(app)
-        return {'windows': running_windows(app), 'note': WINDOWS_NOTE}
+        return {'windows': running_windows(app), 'note': WINDOWS_NOTE, 'window_tip': WINDOW_TIP}
 
     def new_window(_app, req):
         body = req.json if isinstance(req.json, dict) else {}

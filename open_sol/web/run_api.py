@@ -4,7 +4,7 @@ app.run_status (app_state.run_status.RunStatus) follows the pump's events throug
 order on the hook thread; after each change the server sends:
   run_status {label, label_tip, overall, stage_fraction, bar_text, fields: [[key, label, text]], build_memory:
              [[stage, size]], memory: {fraction, percent, text, warning} | null, memory_tip, memory_legend,
-             save_run: {enabled, reason}, build_memory_tip}
+             save_run: {enabled, reason}, build_memory_tip, build_memory_headers, bar_tip, memory_starting}
   status     {text, tab: 'log' | 'issues' | null}: a status-bar message (Qt show_status) and the bottom tab to raise
 and the RunStatus log lines as `log` events (so they also go to app.job_log, the saved run's log.txt). A build's
 warnings and a failed build's issues are app.build_issues (revision, [Issue]): /api/state lists them with the
@@ -26,7 +26,8 @@ from types import SimpleNamespace
 
 from ..app_state.file_rules import (EXISTING_FOLDER_INFO, EXISTING_FOLDER_TITLE, NO_RUN_TO_SAVE, check_run_folder,
                                     default_run_name, run_folder_target_text, run_saved_text)
-from ..app_state.run_status import BUILD_MEMORY_TIP, RunStatus
+from ..app_state.run_status import (BUILD_MEMORY_HEADERS, BUILD_MEMORY_TIP, MEMORY_STARTING, PROGRESS_BAR_TIP,
+                                     RunStatus)
 from ..model.schema import Issue
 
 _JOB_LABELS = {'build': 'Building…', 'run': 'Starting…'}
@@ -65,7 +66,8 @@ class RunFollower:
         with self.app.doc_lock:
             data = self.status.snapshot()
             data['save_run'] = self.save_run_state()
-        data['build_memory_tip'] = BUILD_MEMORY_TIP
+        data.update(build_memory_tip=BUILD_MEMORY_TIP, build_memory_headers=list(BUILD_MEMORY_HEADERS),
+                    bar_tip=PROGRESS_BAR_TIP, memory_starting=MEMORY_STARTING)
         return data
 
     def _publish(self, lines=(), status=None, tab=None):
