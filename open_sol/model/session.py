@@ -182,6 +182,7 @@ class Session:
         self.phase_memory = {}              # physics -> run phase -> its measured record (study.measured_phase)
         self.build_memory = None            # builder memory record: MemoryLedger.as_record() + 'estimate' (or None)
         self.time_estimate = None           # core.time_estimate.TimeEstimate of one study run (None: no profile)
+        self.reruns = 0                     # reset_run_records calls: a rerun's solver counters start at the last run's
         self.closed = False
         self._parent = None                 # a mesh view: the Session it acts for (None: this is the Session)
         self._mesh_views = {}               # mesh name -> mesh view (other meshes than the first)
@@ -240,9 +241,11 @@ class Session:
 
     def reset_run_records(self):
         """Before a rerun of this kept build: drop the snapshots, set the runner clock to 0 and call every physics'
-        reset_records() (solver_hooks.RerunSolver; take the kept snapshots first)."""
+        reset_records() (solver_hooks.RerunSolver; take the kept snapshots first). Solver work counters stay cumulative:
+        the rerun's time_check subtracts its start counters (reruns > 0)."""
         self._require_open()
         root = self._parent or self
+        root.reruns += 1
         root.snapshots.clear()   # in place: mesh views share the list
         root.live_selections.clear()
         root.runner.t, root.runner.tick = 0.0, 0

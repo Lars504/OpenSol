@@ -5,11 +5,12 @@ from dataclasses import dataclass
 
 import numpy as np
 from ...core.backend import array_module_or_default, cp, to_host
-from ...core.kernels import twin
+from ...core.kernels import REAL_C_TYPES, twin
 
 from ...core.constants import C0, ETA0
 from ...core.mirror import image_sign
 from ...core.monitors import FieldProbe
+from ...core.step_tables import sample_times
 from .yee_grid import lower_face
 
 __all__ = ['FieldProbe', 'DFTMonitor', 'FluxMonitor', 'NearToFarField', 'NearToFarGeometry', 'near_to_far_geometry',
@@ -227,28 +228,163 @@ def _check_frequencies(frequencies, label='frequencies'):
     return frequencies
 
 
+# gpu: every spectrum and field set of a _LineSpectra in ONE launch. Block row = frequency (thread 0 forms the phase
+# exactly as dft_phase: (float)(cos(-omega t) m dt), (float)(sin(...) m dt)), threads over the concatenated spectrum
+# columns; per spectrum the layout row (first column, samples, offset, stride, lower offset or -1, lower stride) in
+# elements of the field arrays (pointer table: spectrum s of set k at fields[k n_spectra + s]); the real set adds
+# ph F, the imaginary set j ph F_im after it, in complex128 (as the line twins). TABLED: t read from a
+# core.step_tables.StepTable row at its device step index, NaN = no sample this step (fixed arguments: capturable).
+_LINE_DFT_SOURCE = r'''
+#if TABLED
+#define TIME_PARAMETERS const double* __restrict__ times, const int* __restrict__ step_index
+#define LOAD_TIME const double t = times[step_index[0]]; if (isnan(t)) return;
+#else
+#define TIME_PARAMETERS const double t
+#define LOAD_TIME
+#endif
+extern "C" __global__
+void line_dft(const unsigned long long* __restrict__ fields, const long long* __restrict__ layout,
+              const int n_spectra, const int n_columns, const int n_sets, const double* __restrict__ omega,
+              const double weight_dt, double* __restrict__ spectra, TIME_PARAMETERS)
+{
+    LOAD_TIME
+    __shared__ double phase[2];
+    const int frequency = blockIdx.y;
+    if (threadIdx.x == 0) {
+        const double p = -omega[frequency] * t;
+        phase[0] = (double)(float)(cos(p) * weight_dt);
+        phase[1] = (double)(float)(sin(p) * weight_dt);
+    }
+    __syncthreads();
+    const int column = blockIdx.x * blockDim.x + threadIdx.x;
+    if (column >= n_columns) return;
+    int s = 0;
+    while (s + 1 < n_spectra && layout[6 * (s + 1)] <= column) ++s;
+    const long long* entry = layout + 6 * s;
+    const long long k = column - entry[0];
+    double* target = spectra + 2 * ((long long)frequency * n_columns + column);
+    double re = target[0], im = target[1];
+    for (int set = 0; set < n_sets; ++set) {
+        const real_t* field = (const real_t*)fields[set * n_spectra + s];
+        double sample = (double)field[entry[2] + k * entry[3]];
+        if (entry[4] >= 0) sample = 0.5 * (sample + (double)field[entry[4] + k * entry[5]]);
+        if (set == 0) {
+            re += phase[0] * sample;
+            im += phase[1] * sample;
+        } else {
+            re += -phase[1] * sample;
+            im += phase[0] * sample;
+        }
+    }
+    target[0] = re;
+    target[1] = im;
+}
+'''
+_LINE_DFT_THREADS = 256
+_LINE_DFT_KERNELS = {}   # (field dtype, tabled) -> RawKernel (gpu only: the cpu path keeps the line twins)
+
+
+def _line_dft_kernel(dtype, tabled):
+    """line_dft compiled for a float32 / float64 field dtype, scalar-time or TABLED, built at the first use."""
+    key = (np.dtype(dtype), bool(tabled))
+    kernel = _LINE_DFT_KERNELS.get(key)
+    if kernel is None:
+        preamble = f'typedef {REAL_C_TYPES[key[0]]} real_t;\n#define TABLED {int(key[1])}\n'
+        kernel = _LINE_DFT_KERNELS[key] = cp.RawKernel(preamble + _LINE_DFT_SOURCE, 'line_dft')
+    return kernel
+
+
+def _element_offset(view, field):
+    """(offset, stride) in elements of the 1D basic-index view `view` of the C-contiguous cupy `field`."""
+    itemsize = field.itemsize
+    offset, remainder = divmod(view.data.ptr - field.data.ptr, itemsize)
+    stride, stride_remainder = divmod(view.strides[0], itemsize)
+    if remainder or stride_remainder or not 0 <= offset < field.size:
+        raise ValueError('line DFT: a sample view is not a basic-index view of its field array')
+    return offset, stride
+
+
 class _LineSpectra:
     """complex128 running DFTs (n_freqs, n_samples) of line samples phased at the E sample time t (flux, NF2FF, mode
     monitors); per spectrum (component, cells, lower_cells or None = no face mean onto the centres, n_samples); xp = the
-    run backend's array module (None = the default backend)."""
+    run backend's array module (None = the default backend). The spectra are column blocks of one buffer: on the gpu
+    one line_dft launch updates them all (step_launch: its StepTable form), the cpu runs the line twins per spectrum."""
 
     def __init__(self, samples, frequencies, dt, xp=None):
         xp = array_module_or_default(xp)
         self.frequencies = frequencies
         self.dt = float(dt)
         self._samples = tuple(samples)
-        self.spectra = tuple(xp.zeros((frequencies.size, n_samples), dtype=np.complex128)
-                             for _, _, _, n_samples in self._samples)
+        n_columns = sum(n_samples for *_, n_samples in self._samples)
+        self._buffer = xp.zeros((frequencies.size, n_columns), dtype=np.complex128)
+        first_columns = np.cumsum([0] + [n_samples for *_, n_samples in self._samples])
+        self.spectra = tuple(self._buffer[:, int(first):int(first) + n_samples]
+                             for first, (*_, n_samples) in zip(first_columns, self._samples))
+        self._first_columns = first_columns[:-1]
         self._omega_dev = xp.asarray(2.0 * np.pi * frequencies)   # float64, on the run backend
         self._phases = xp.empty(frequencies.size, dtype=np.complex64)
         self._launches = None   # (fields, [(kernel, args)]): basic-index views, valid while the arrays live in place
+        self._device_launch = None   # gpu: (fields, (grid, block, leading line_dft arguments)) of _line_dft_launch
 
     def update(self, fields, t, sample_interval):
+        if not isinstance(self._buffer, np.ndarray):
+            grid, block, arguments = self._line_dft_launch(fields)
+            _line_dft_kernel(fields.dtype, False)(grid, block, arguments + (np.float64(self.dt * sample_interval),
+                                                                            self._buffer, np.float64(t)))
+            return
         _dft_phase(self._omega_dev, t, self.dt * sample_interval, self._phases)
         if self._launches is None or self._launches[0] is not fields:
             self._launches = (fields, self._launch_list(fields))
         for kernel, arguments in self._launches[1]:
             kernel(*arguments)
+
+    def step_launch(self, fields, table, sample_interval):
+        """gpu: zero-argument line_dft launch with fixed arguments sampling every sample_interval-th step from a
+        StepTable row of sample times (core.step_tables.sample_times); None on the cpu (update samples there)."""
+        if isinstance(self._buffer, np.ndarray):
+            return None
+        interval = int(sample_interval)
+        times = table.row(('line_dft', id(self), interval),
+                          lambda start_times, steps: sample_times(start_times, steps, interval), np.float64)
+        grid, block, arguments = self._line_dft_launch(fields)
+        kernel = _line_dft_kernel(fields.dtype, True)
+        arguments = arguments + (np.float64(self.dt * interval), self._buffer, times, table.step_index)
+
+        def launch():
+            kernel(grid, block, arguments)
+        return launch
+
+    def _line_dft_launch(self, fields):
+        """(grid, block, leading arguments up to omega) of line_dft over the real set and fields.imag (if any), built
+        once per fields object (the field arrays live in place: their pointers stay valid)."""
+        if self._device_launch is not None and self._device_launch[0] is fields:
+            return self._device_launch[1]
+        field_sets = [fields] if getattr(fields, 'imag', None) is None else [fields, fields.imag]
+        pointers, layout = [], []
+        for field_set in field_sets:
+            for component, *_ in self._samples:
+                field = getattr(field_set, component)
+                if not field.flags.c_contiguous:
+                    raise ValueError(f'line DFT: field {component} is not C-contiguous')
+                pointers.append(field.data.ptr)
+        for first, (component, cells, lower_cells, n_samples) in zip(self._first_columns, self._samples):
+            field = getattr(fields, component)
+            entry = [int(first), int(n_samples)]
+            for view_cells in (cells, lower_cells):
+                if view_cells is None:
+                    entry += [-1, 0]
+                    continue
+                view = field[view_cells]
+                if view.shape != (n_samples,):
+                    raise ValueError(f'line DFT: {component} samples have shape {view.shape}, expected ({n_samples},)')
+                entry += list(_element_offset(view, field))
+            layout.append(entry)
+        n_columns = self._buffer.shape[1]
+        grid = ((n_columns + _LINE_DFT_THREADS - 1) // _LINE_DFT_THREADS, self.frequencies.size)
+        arguments = (cp.asarray(np.array(pointers, dtype=np.uint64)), cp.asarray(np.array(layout, dtype=np.int64)),
+                     np.int32(len(self._samples)), np.int32(n_columns), np.int32(len(field_sets)), self._omega_dev)
+        self._device_launch = (fields, (grid, (_LINE_DFT_THREADS,), arguments))
+        return self._device_launch[1]
 
     def _launch_list(self, fields):
         """[(accumulate kernel, its arguments)] of every spectrum and field set (views built once per field set)."""
@@ -496,6 +632,10 @@ class FluxMonitor:
     def update(self, fields, t: float):
         self._spectra.update(fields, t, self.sample_interval)
 
+    def step_launch(self, fields, table):
+        """gpu: fixed zero-argument launch of update from a StepTable row of sample times; None on the cpu."""
+        return self._spectra.step_launch(fields, table, self.sample_interval)
+
     def flux(self):
         """Spectral power per unit z length (n_freqs,) float64: the normal Re(E x H*) summed over the line, E averaged
         over steps n, n+1 to the H time n+1/2. Host float64: the products underflow float32 (~1e-40)."""
@@ -690,6 +830,10 @@ class NearToFarField:
 
     def update(self, fields, t: float):
         self._spectra.update(fields, t, self.sample_interval)
+
+    def step_launch(self, fields, table):
+        """gpu: fixed zero-argument launch of update from a StepTable row of sample times; None on the cpu."""
+        return self._spectra.step_launch(fields, table, self.sample_interval)
 
     def far_field(self, angles, freq_index=None):
         """Complex far-field pattern sqrt(rho) E_z ('ez') or sqrt(rho) eta0 H_z ('hz') of the dt-weighted spectra (a.u.)

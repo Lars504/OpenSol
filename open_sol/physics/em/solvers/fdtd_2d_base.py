@@ -9,23 +9,29 @@ from ....core.backend import check_backend_array, host_copy, to_host, write_host
 from ....core.constants import DTYPE, MU0
 from ....core.monitors import FieldProbe, FieldProbeRows
 from ....core.solver_base import PhysicsSolver
-from ....core.sources import PointSource
+from ....core.sources import LineSource, PointSource
 from ....core.step_graphs import StepGraphCache
+from ....core.step_tables import StepTable
 from ..materials import register_em_arrays
 from ..placement import PERMITTIVITY_SLOTS
 from ..sources import ElectricDipoleSource, MagneticLineCurrentSource
 from ..yee_grid import grid_cell_widths, yee_inverse_spacings
 from . import fdtd_ez_2d_kernels as _kernels
 
-# gpu: the fixed-argument launches of a step (H: Yee + conformal + H CPML + fused H rows of every field set; E: Yee +
-# E CPML + fused E rows per set, with the pole updates / corrections when nothing eager sits between) replay as CUDA
-# graphs (as em3d engine3d), the FieldProbes' record (core.monitors.FieldProbeRows) at the end of the real set's E graph;
-# the wall re-pins after the sources (skipped when _walls_need_repin finds them no-ops), media pole paths (an
-# accumulating pole adds its dissipation inside its update launch: in the graph), the loss passes after the sources,
-# sources, the probe re-sample after them and the other monitors stay eager (and the row copies of a grid too small for the fused rows: a column-row copy
-# overlaps its source in cupy's bounds check, which copies the input: an allocation inside a capture)
+# gpu: the fixed-argument launches of a step replay as CUDA graphs (as em3d engine3d). H: one Yee + H CPML launch over
+# every field set, then per set the conformal faces and fused H rows; E: the nonlinear E^n store, every set's pole
+# updates, one Yee + E CPML launch over every set + fused E rows, the pole corrections and the nonlinear correction
+# (without gain media and with fused rows), the FieldProbes' record (core.monitors.FieldProbeRows) at its end. A quiet
+# step (_quiet_step: every source has StepTable launches, no source array, gain medium or row copies) appends its tails:
+# the tabled magnetic injections and H re-pins to the H graph; per set the tabled electric injections, E re-pins and
+# PEC keep, after the last set the line monitors' DFT launches and the table's step count to the E graph
+# (_StepSchedule). advance_ticks replays runs of quiet steps as one graph each (_advance_block). Otherwise the
+# injections, re-pins, PEC keep, the probe re-sample and the monitors run eager after the graphs (and the row copies of
+# a grid too small for the fused rows: a column-row copy overlaps its source in cupy's bounds check, which copies the
+# input: an allocation inside a capture). The loss passes after the step stay eager.
 STEP_GRAPHS = True
-_MAX_STEP_GRAPHS = 8   # graph keys kept (stale ones belong to replaced conformal tables)
+_MAX_STEP_GRAPHS = 16   # graph keys kept (H, E, the advance_steps blocks of 32 .. 2 steps; stale: replaced tables)
+STEP_BLOCK_STEPS = 32   # steps per advance_steps graph at most (as acoustics STEP_GRAPH_TICKS)
 
 
 def _bounding_box(weight):
@@ -151,9 +157,10 @@ def _curl_spacings(cell_dx, cell_dy, cpml, xp, dtype=DTYPE):
 
 
 class _FieldSet:
-    """One real field set the Yee kernels step: index (0 real part, 1 imaginary part), its fields, its BoundaryManager
-    (own CPML psi), the partner set's fields read at Bloch wraps and the signed wrap sines (+sin(k L) real set,
-    -sin(k L) imaginary set; 0 and partner = itself in a real-only engine), in the field dtype."""
+    """One real field set the Yee kernels step: index (0 real part, 1 imaginary part), its fields, the engine's
+    BoundaryManager (outer-face rows; the CPML psi of every set live in its CPMLSided), the partner set's fields read at
+    Bloch wraps and the signed wrap sines (+sin(k L) real set, -sin(k L) imaginary set; 0 and partner = itself in a
+    real-only engine), in the field dtype."""
 
     __slots__ = ('index', 'fields', 'boundary_mgr', 'partner_fields', 'wrap_sin_x', 'wrap_sin_y')
 
@@ -167,10 +174,40 @@ class _FieldSet:
         self.wrap_sin_y = real(wrap_sin_y)
 
 
+class _StepSchedule:
+    """Per-step launches of one source and monitor list on its own StepTable: per source (magnetic, electric,
+    imaginary electric) zero-argument launches with fixed arguments, or None (injected eagerly); the line monitors'
+    DFT launches (gpu); the table's count launch (None without rows). key = (source id, step_launch_version) and
+    (monitor id, sample_interval) per entry; the schedule keeps its sources and monitors alive (their ids stay unique)."""
+
+    __slots__ = ('key', 'monitors', 'table', 'entries', 'tabled', 'magnetic', 'electric_by_set', 'monitor_launches',
+                 'scheduled_monitors', 'count')
+
+    def __init__(self, engine, sources, monitors, key):
+        self.key = key
+        self.monitors = tuple(monitors)
+        self.table = table = StepTable(engine.xp, engine.dt)
+        self.entries = [(source, engine._source_step_launches(source, table)) for source in sources]
+        self.tabled = all(launches is not None for _, launches in self.entries)
+        launched = [launches for _, launches in self.entries if launches is not None]
+        self.magnetic = [launch for launches in launched for launch in launches[0]]
+        self.electric_by_set = ([launch for launches in launched for launch in launches[1]],
+                                [launch for launches in launched for launch in launches[2]])
+        self.monitor_launches, scheduled = [], []
+        for monitor in monitors:
+            step_launch = getattr(monitor, 'step_launch', None) if hasattr(monitor, 'update') else None
+            launch = None if step_launch is None else step_launch(engine.fields, table)
+            if launch is not None:
+                self.monitor_launches.append(launch)
+                scheduled.append(monitor)
+        self.scheduled_monitors = frozenset(id(monitor) for monitor in scheduled)
+        self.count = None if table.empty else table.count_launch()
+
+
 class _YeeEngine2DBase(PhysicsSolver):
     """Shared part of the 2D FDTD engines: curl spacings, launch scalars, field sets (Bloch), da / db, solver contract,
     J.E window. Subclasses set polarization, _E_COEFFICIENT_MATERIALS / _E_COMPONENTS, _rebuild_e_coefficients,
-    _update_e_set and _accumulate_e_new_half, plus the hooks _permittivity_written / _nonlinear_added / _sigma_e_changed
+    _e_yee_launch, _e_media_before / _after and _accumulate_e_new_half, plus the hooks _permittivity_written / _nonlinear_added / _sigma_e_changed
     where they differ (never a copy of the shared code). Field dtype (stepper precision) = the fields' (float32 single,
     float64 double): every field-side array (coefficients, spacings, CPML, poles) and kernel scalar is in it;
     materials and q_accum stay float32, PEC keep masks bool on the PEC box (_pec_box).
@@ -255,10 +292,24 @@ class _YeeEngine2DBase(PhysicsSolver):
             fields.imag = imaginary
             sin_x, sin_y = math.sin(phase_x), math.sin(phase_y)
             self._field_sets = (_FieldSet(0, fields, boundary_manager, imaginary, sin_x, sin_y),
-                                _FieldSet(1, imaginary, boundary_manager.partner(), fields, -sin_x, -sin_y))
+                                _FieldSet(1, imaginary, boundary_manager, fields, -sin_x, -sin_y))
         else:
             fields.imag = None
             self._field_sets = (_FieldSet(0, fields, boundary_manager, fields, 0.0, 0.0),)
+        # One Yee launch steps every set (gridDim.z = n_sets; kernel headers): set 0 / set 1 fields (set 1 = set 0 in a
+        # real-only engine), the real set's wrap sines, the CPML rows of the H and E kernels (psi of every set).
+        n_sets = len(self._field_sets)
+        cpml = boundary_manager.cpml
+        if cpml is not None and cpml.n_sets != n_sets:
+            raise ValueError(f'{type(self).__name__}: the CPML holds psi of {cpml.n_sets} field set(s), the engine steps '
+                             f'{n_sets}')
+        self._k_grid_sets = _kernels.launch(self.nx, self.ny, n_sets)[0]
+        self._n_sets_i32 = np.int32(n_sets)
+        self._set_fields = (fields, self._field_sets[-1].fields)
+        self._wrap_sin_x, self._wrap_sin_y = self._field_sets[0].wrap_sin_x, self._field_sets[0].wrap_sin_y
+        h_kind, e_kind = ('h', 'e') if self.polarization == 'ez' else ('e', 'h')
+        self._cpml_h_arguments = boundary_manager.cpml_arguments(h_kind)
+        self._cpml_e_arguments = boundary_manager.cpml_arguments(e_kind)
 
         # Coefficient storage (class docstring): (da, db, int32 uniform flag) of _rebuild_h_coefficients and (ca...,
         # int32 uniform flag) of _ca_layout, rewritten in place within a layout (the tuples' ids are in the step graph
@@ -296,8 +347,11 @@ class _YeeEngine2DBase(PhysicsSolver):
         # phase key -> CUDA graph of its fixed launches (_fixed_block; gpu only)
         self._step_graphs = StepGraphCache(self.xp, _MAX_STEP_GRAPHS, f'em_fdtd_{self.polarization}',
                                            enabled=STEP_GRAPHS)
+        self.n_block_steps = 0   # steps run inside advance_steps graphs (_advance_block; selftest em_fdtd_step_blocks)
         # (source tuple, whether its injections can reach a wall row) of the last source list (_walls_need_repin)
         self._repin_check = None
+        # _StepSchedule of the last source / monitor list (_step_schedule)
+        self._schedule = None
         # gpu: the FieldProbes among the monitors, sampled by one launch per step at the end of the real set's E graph
         # (taken over at their first step; (id, length) of the monitor list last scanned); _step_probes = this step's
         # launch until the E graph takes it, _probes_recorded = taken this step (stamp in _finish_step)
@@ -406,9 +460,6 @@ class _YeeEngine2DBase(PhysicsSolver):
     def _rebuild_e_coefficients(self):
         raise NotImplementedError
 
-    def _update_e_set(self, field_set):
-        raise NotImplementedError
-
     def _accumulate_e_new_half(self):
         raise NotImplementedError
 
@@ -454,11 +505,104 @@ class _YeeEngine2DBase(PhysicsSolver):
         """Whether a Bloch phase k != 0 made the engine step an imaginary field set (fields.imag)."""
         return len(self._field_sets) > 1
 
-    def update_e(self):
-        """Per field set: poles from E^n (+ their E^n loss half while accumulating), Yee E update with CPML / BC post,
-        pole corrections (_update_e_set); the E^{n+1} loss half follows in advance()."""
-        for field_set in self._field_sets:
-            self._update_e_set(field_set)
+    def update_e(self, tails=None):
+        """E half of a step: media before the Yee E step (_e_media_before), one Yee E + CPML launch over every set and
+        the fused E rows, the corrections (_e_media_after), then a quiet step's tails (tails[k] of _e_tail per set):
+        one step graph without gain media and with fused rows, else the media run eager around the Yee graph (gain
+        between them); the E^{n+1} loss half follows in advance()."""
+        if not self.gain_media and self.boundary_mgr.fused_walls:
+            self._fixed_block(*self._e_graph_parts(tails))
+            return
+        if tails is not None:
+            raise RuntimeError(f'em_fdtd_{self.polarization}: a quiet-step tail with gain media or eager wall rows '
+                               f'(_quiet_step)')
+        # Gain media (eager polarisation / population updates around the E step) or eager wall rows: only the Yee E
+        # step is a graph; the gain populations see the final E^{n+1} of the update.
+        accumulate = self._enable_q_accum
+        self._e_media_before(accumulate)
+        for gain in self.gain_media:   # four-level gain: a Lorentz pole driven by N1 - N2 (fdtd_gain)
+            gain.update_polarization()
+        self._fixed_block(*self._probe_recorded_parts(('e_yee',), (), self._e_yee_block))
+        if not self.boundary_mgr.fused_walls:
+            for field_set in self._field_sets:   # the outer-face rows as row copies (eager)
+                self._repin_e_walls(field_set)
+        self._e_media_after(accumulate, before_nonlinear=self._gain_correct_fields)
+        for gain in self.gain_media:
+            gain.update_populations()
+
+    def _e_yee_block(self) -> None:
+        """Yee E + E CPML of every set (one launch) + the fused E rows: fixed arguments only."""
+        self._e_yee_launch()
+        if self.boundary_mgr.fused_walls:
+            for field_set in self._field_sets:
+                self._repin_e_walls(field_set)
+
+    def _e_graph_parts(self, tails=None):
+        """(key, kept, block) of the E graph without gain media and with fused rows (the probe record taken: see
+        _probe_recorded_parts)."""
+        # The media before (nonlinear E^n store, pole updates from E^n with their fused dissipation while accumulating),
+        # the Yee step, the media after (pole corrections, the Kerr / TPA / free-carrier correction implicit in E^{n+1}
+        # on top of every linear correction: fdtd_nonlinear) and a quiet step's tails, in this order (fixed arrays
+        # rewritten in place). Gain and nonlinear media refuse Bloch k != 0, so with two sets only the per-set poles run
+        # around the shared Yee launch: each set's media read and write that set alone, and every set's tail follows
+        # every Yee step, as in the eager path.
+        accumulate = self._enable_q_accum   # never with two field sets (enable_q_accum refuses Bloch k != 0)
+        tails = tails or ()
+
+        def media_block():
+            self._e_media_before(accumulate)
+            self._e_yee_block()
+            self._e_media_after(accumulate)
+            for tail in tails:
+                tail[0]()
+        media_key, media_kept = self._media_key(accumulate)
+        tail_key = tuple(part for tail in tails for part in tail[1])
+        return self._probe_recorded_parts(('e',) + media_key + tail_key,
+                                          (media_kept, tuple(tail[2] for tail in tails)), media_block)
+
+    def update_h(self, tail=None):
+        """Yee H update + CPML of every field set (one launch), then per set the conformal table and the fused
+        outer-face rows as one step graph on the gpu (row copies after it), then a quiet step's tail (_h_tail: fused
+        rows only) in the same graph."""
+        self._fixed_block(*self._h_graph_parts(tail))
+        if not self.boundary_mgr.fused_walls:
+            for field_set in self._field_sets:
+                self._repin_h_walls(field_set)
+
+    def _h_graph_parts(self, tail=None):
+        """(key, kept, block) of the H graph: _h_block, then a quiet step's tail (block, key part, kept)."""
+        conformal, coefficients = getattr(self, self._CONFORMAL_TABLE), self._h_coefficients
+        key, kept = ('h', id(conformal), id(coefficients)), (conformal, coefficients)
+        if tail is None:
+            return key, kept, self._h_block
+        tail_block, tail_key, tail_kept = tail
+
+        def block():
+            self._h_block()
+            tail_block()
+        return key + tail_key, kept + (tail_kept,), block
+
+    def _h_block(self) -> None:
+        """H Yee + H CPML of every set (one launch), then per set the conformal table and the fused H rows (engine)."""
+        raise NotImplementedError
+
+    def _gain_correct_fields(self) -> None:
+        """Gain media's E corrections (between the pole and the nonlinear corrections; eager path only)."""
+        for gain in self.gain_media:
+            gain.correct_field()
+
+    def _e_yee_launch(self) -> None:
+        """The Yee E + E CPML launch over every field set (engine kernel)."""
+        raise NotImplementedError
+
+    def _e_media_before(self, accumulate) -> None:
+        """Media before the Yee E step: the nonlinear E^n store, then the pole updates of every set (engine)."""
+        raise NotImplementedError
+
+    def _e_media_after(self, accumulate, before_nonlinear=None) -> None:
+        """Media after the Yee E step: the pole corrections of every set, before_nonlinear() (gain, eager path), then
+        the nonlinear correction (engine)."""
+        raise NotImplementedError
 
     def add_nonlinear(self, mask, **params):
         """chi2 / Kerr / TPA / free-carrier medium on the run-backend bool (nx, ny) cell `mask` (fdtd_nonlinear.
@@ -500,13 +644,97 @@ class _YeeEngine2DBase(PhysicsSolver):
         return cells is not None and all(field_set.boundary_mgr.clear_of_walls(i, j)
                                          for field_set in self._field_sets for i, j in cells)
 
-    def _inject_imaginary_sources(self, sources, t_half) -> None:
-        """Electric injection of the imaginary set (Bloch line sources, inject_electric_imaginary) at t_half."""
+    def _inject_imaginary_sources(self, schedule, t_half) -> None:
+        """Electric injection of the imaginary set (Bloch line sources: their tabled launches, else
+        inject_electric_imaginary at t_half), in source order."""
         if len(self._field_sets) > 1:
             imaginary = self._field_sets[1].fields
-            for source in sources:
-                if hasattr(source, 'inject_electric_imaginary'):
+            for source, launches in schedule.entries:
+                if launches is not None:
+                    for launch in launches[2]:
+                        launch()
+                elif hasattr(source, 'inject_electric_imaginary'):
                     source.inject_electric_imaginary(imaginary, t_half)
+
+    # --- StepTable schedule ---------------------------------------------------
+
+    def _step_schedule(self, sources, monitors):
+        """The _StepSchedule of this source / monitor list (rebuilt when an entry, a step_launch_version or a
+        sample_interval changed), its table prepared for the step from (n_step, time)."""
+        key = (tuple((id(source), getattr(source, 'step_launch_version', 0)) for source in sources),
+               tuple((id(monitor), getattr(monitor, 'sample_interval', 0)) for monitor in monitors))
+        schedule = self._schedule
+        if schedule is None or schedule.key != key:
+            schedule = self._schedule = _StepSchedule(self, sources, monitors, key)
+        if schedule.count is not None:
+            schedule.table.prepare(self.n_step, float(self.time))
+        return schedule
+
+    def _source_step_launches(self, source, table):
+        """(magnetic, electric, imaginary electric) fixed launches of a source on `table` (its step_launches; an exact
+        core PointSource / LineSource of the ez engine onto E_z), None for one injected eagerly."""
+        step_launches = getattr(source, 'step_launches', None)
+        if step_launches is not None:
+            return step_launches(self, table)
+        if self.polarization == 'ez' and type(source) in (PointSource, LineSource):
+            return [], [source.table_launch(table, self.fields.ez, True)], []
+        return None
+
+    def _quiet_step(self, schedule) -> bool:
+        """Whether the step's injections, re-pins, PEC keeps and line DFTs join the step graphs: every source tabled,
+        no source array, no gain medium (eager between the E step and the corrections), every set's rows fused."""
+        return (schedule.tabled and self._out_of_plane_source is None and not self.gain_media
+                and all(field_set.boundary_mgr.fused_walls for field_set in self._field_sets))
+
+    def _h_tail(self, schedule, repin_walls):
+        """(block, key part, kept) of a quiet step's H graph tail: the tabled magnetic injections, then the H re-pins
+        of every set."""
+        launches, field_sets = schedule.magnetic, self._field_sets
+
+        def block():
+            for launch in launches:
+                launch()
+            if repin_walls:
+                for field_set in field_sets:
+                    self._repin_h_walls(field_set)
+        return block, ('quiet', id(schedule), repin_walls), schedule
+
+    def _e_tail(self, schedule, repin_walls, field_set):
+        """(block, key part, kept) of a quiet step's E graph tail of one field set: its tabled electric injections,
+        E re-pins and PEC keep; the last set adds the line monitors' DFT launches and the table's step count."""
+        launches = schedule.electric_by_set[field_set.index]
+        last = field_set.index == len(self._field_sets) - 1
+        monitor_launches = schedule.monitor_launches if last else ()
+        count = schedule.count if last else None
+        keeps = self._pec_keeps()
+
+        def block():
+            for launch in launches:
+                launch()
+            if repin_walls:
+                self._repin_e_walls(field_set)
+            self._apply_pec_keeps(field_set)
+            for launch in monitor_launches:
+                launch()
+            if count is not None:
+                count()
+        return block, ('quiet', id(schedule), repin_walls) + tuple(id(keep) for keep in keeps), (schedule, keeps)
+
+    def _repin_h_walls(self, field_set) -> None:
+        """Outer-face re-pin of the set's H components after the magnetic injections."""
+        raise NotImplementedError
+
+    def _repin_e_walls(self, field_set) -> None:
+        """Outer-face re-pin of the set's E components after the electric injections."""
+        raise NotImplementedError
+
+    def _pec_keeps(self) -> tuple:
+        """The PEC keep masks (on _pec_box) the E components are multiplied by after injection; () without PEC."""
+        raise NotImplementedError
+
+    def _apply_pec_keeps(self, field_set) -> None:
+        """E components of the set *= their PEC keeps on _pec_box (pec_keep kernel: capturable); nothing without PEC."""
+        raise NotImplementedError
 
     # --- loss accounting ------------------------------------------------------
 
@@ -634,9 +862,10 @@ class _YeeEngine2DBase(PhysicsSolver):
 
     # --- time stepping --------------------------------------------------------
 
-    def _finish_step(self, t_full, monitors, resample_probes=False) -> None:
+    def _finish_step(self, t_full, monitors, resample_probes, schedule, quiet) -> None:
         """End of advance: E^{n+1} loss half while accumulating, clock to t_full, then the monitors at t_full (the
-        FieldProbeRows row recorded in the E graph: re-sampled first when resample_probes, then stamped)."""
+        FieldProbeRows row recorded in the E graph: re-sampled first when resample_probes, then stamped); the
+        schedule's line DFTs and step count ran in the E graph of a quiet step, else they run here."""
         if self._enable_q_accum:
             self._accumulate_e_new_half()
         self.n_step += 1
@@ -646,17 +875,80 @@ class _YeeEngine2DBase(PhysicsSolver):
             if resample_probes:
                 self._probe_rows.rewrite_last_row()
             self._probe_rows.stamp(t_full)
-        fields = self.fields
+        fields, scheduled = self.fields, schedule.scheduled_monitors
         for monitor in monitors:
             if not hasattr(monitor, 'update'):
                 if not getattr(monitor, 'recorded_by_rows', False):
                     monitor.record(fields, t_full)
-            elif self.n_step % monitor.sample_interval == 0:   # DFT monitors sample every sample_interval steps
-                monitor.update(fields, t_full)
+            elif id(monitor) not in scheduled and self.n_step % monitor.sample_interval == 0:
+                monitor.update(fields, t_full)   # DFT monitors sample every sample_interval steps
+        if schedule.count is not None:
+            if not quiet:   # the tabled DFTs skip the steps between samples on the device (NaN sample times)
+                for launch in schedule.monitor_launches:
+                    launch()
+                schedule.count()
+            schedule.table.advance_host()
 
-    def _take_probe_launch(self, monitors) -> None:
+    def advance_steps(self, n_steps, sources=(), monitors=()) -> None:
+        """n_steps advance()s (EMPhysics.advance_ticks: the runner's hand-off); on the gpu runs of quiet steps
+        (_block_steps) replay as one graph each (_advance_block), the same launches in the same order."""
+        done = 0
+        while done < n_steps:
+            self._begin_step(sources)
+            schedule = self._step_schedule(sources, monitors)
+            block = self._block_steps(n_steps - done, schedule, monitors)
+            if block > 1:
+                self._advance_block(block, sources, monitors, schedule)
+            else:
+                self.advance(sources, monitors)
+            done += block
+
+    def _begin_step(self, sources) -> None:
+        """Hook at the start of advance (hz: the lazy E rebuild and the source protocol check)."""
+        return
+
+    def _block_steps(self, remaining, schedule, monitors) -> int:
+        """Steps from now (a power of two up to STEP_BLOCK_STEPS and `remaining`) that run as one graph: gpu step
+        graphs, a quiet step (_quiet_step), no loss accumulation (its host window clock), no monitor recording eagerly
+        within them (a FieldProbe the probe rows did not take, a box DFT sample due); 1 otherwise."""
+        if remaining < 2 or not self.use_step_graphs or self._enable_q_accum or not self._quiet_step(schedule):
+            return 1
+        limit = min(remaining, STEP_BLOCK_STEPS)
+        for monitor in monitors:
+            if not hasattr(monitor, 'update'):
+                if not getattr(monitor, 'recorded_by_rows', False):
+                    return 1
+            elif id(monitor) not in schedule.scheduled_monitors:
+                # _finish_step samples it after the step with (n_step + 1 + offset) % sample_interval == 0
+                limit = min(limit, (-(self.n_step + 1)) % int(monitor.sample_interval))
+        return 1 if limit < 2 else 1 << (limit.bit_length() - 1)
+
+    def _advance_block(self, n_block, sources, monitors, schedule) -> None:
+        """n_block quiet steps as one step graph of the raw H and E blocks repeated (a nested graph cannot be
+        captured), the StepTable prepared for all of them first; then per step the host clock, step count, probe stamp
+        and table mirror (_finish_step), as advance's quiet path."""
+        repin_walls = self._walls_need_repin(sources)
+        if schedule.count is not None:
+            schedule.table.prepare(self.n_step, float(self.time), steps_ahead=n_block)
+        self._take_probe_launch(monitors, rows=n_block)
+        h_key, h_kept, h_block = self._h_graph_parts(self._h_tail(schedule, repin_walls))
+        e_key, e_kept, e_block = self._e_graph_parts(
+            [self._e_tail(schedule, repin_walls, field_set) for field_set in self._field_sets])
+
+        def block():
+            for _ in range(n_block):
+                h_block()
+                e_block()
+        self._fixed_block(('steps', n_block, h_key, e_key), (h_kept, e_kept), block)
+        self.n_block_steps += n_block
+        recorded = self._probes_recorded
+        for _ in range(n_block):   # the clock sums of advance: t_full = t_start + dt per step
+            self._probes_recorded = recorded
+            self._finish_step(float(self.time) + float(self.dt), monitors, False, schedule, True)
+
+    def _take_probe_launch(self, monitors, rows=1) -> None:
         """Start of advance (gpu): this step's probe_rows launch over the FieldProbes among monitors (taken over at
-        their first step: float32 / float64 cupy fields of this engine), None without."""
+        their first step: float32 / float64 cupy fields of this engine; room for `rows` steps), None without."""
         self._step_probes = None
         if self.xp is np:
             return
@@ -670,17 +962,17 @@ class _YeeEngine2DBase(PhysicsSolver):
                     if self._probe_rows.accepts(monitor):
                         self._probe_rows.add(monitor)
         if self._probe_rows is not None:
-            self._step_probes = self._probe_rows.next_launch()
+            self._step_probes = self._probe_rows.next_launch(rows=rows)
 
-    def _e_graph(self, k, key, block) -> None:
-        """_fixed_block of field set k's E launches, the ca storage tuple's id in the key; the real set's (k 0) ends
-        with this step's probe record (its launch id in the key, the launch kept with the entry)."""
+    def _probe_recorded_parts(self, key, kept, block):
+        """(key, kept, block) of the step's E launches for _fixed_block: the ca storage tuple's id in the key (`kept`:
+        further objects whose ids the key holds), ending with this step's probe record when one was taken (its launch
+        id in the key, the launch kept with the entry; the probes read the real set; _probes_recorded set)."""
         ca_coefficients = self._ca_coefficients
         key = key + (id(ca_coefficients),)
-        launch = self._step_probes if k == 0 else None
+        launch = self._step_probes
         if launch is None:
-            self._fixed_block(key, (ca_coefficients,), block)
-            return
+            return key, (ca_coefficients, kept), block
         self._step_probes = None
         self._probes_recorded = True
         kernel, grid, threads, args = launch
@@ -688,18 +980,26 @@ class _YeeEngine2DBase(PhysicsSolver):
         def recorded_block():
             block()
             kernel(grid, threads, args)
+        return key + (id(launch),), (launch, ca_coefficients, kept), recorded_block
 
-        self._fixed_block(key + (id(launch),), (launch, ca_coefficients), recorded_block)
+    def _media_key(self, accumulate):
+        """(key part, kept) of the media launches in an E graph: pole counts (poles are only appended, their arrays
+        rewritten in place), accumulate, the nonlinear component list (reassigned by every medium added) and carriers."""
+        nonlinear = self.nonlinear
+        components = None if nonlinear is None else nonlinear.components
+        key = (len(self.drude_poles), len(self.lorentz_poles), bool(accumulate), id(components),
+               None if nonlinear is None else nonlinear.has_carriers)
+        return key, components
 
     def _probes_need_resample(self, sources, t_half, repin_walls, source_array_writes_e) -> bool:
-        """Whether this step's probe record (inside the E graph) may be stale: a probe reads an E component and an
-        eager write after the graph may have changed one (wall re-pin, PEC keep, non-fused rows (poles then correct
-        after the graph too), media, a source array, or a source injection; an exact point source only while its
-        float32 value at t_half is non-zero, the value its injection skips at)."""
+        """Whether this step's probe record (inside the E graph) may be stale after an eager (not quiet) tail: a probe
+        reads an E component and an eager write after the graph may have changed one (wall re-pin, PEC keep, non-fused
+        rows (media then correct after the graph too), gain media, a source array, or a source injection; an exact
+        point source only while its float32 value at t_half is non-zero, the value its injection adds)."""
         if not self._probes_recorded or self._probe_rows.components.isdisjoint(self._E_COMPONENTS):
             return False
         if (repin_walls or source_array_writes_e or self._pec_box is not None or self.gain_media
-                or self.nonlinear is not None or not self._field_sets[0].boundary_mgr.fused_walls):
+                or not self._field_sets[0].boundary_mgr.fused_walls):
             return True
         return not all(self._e_injection_skipped(source, t_half) for source in sources)
 
@@ -715,13 +1015,6 @@ class _YeeEngine2DBase(PhysicsSolver):
         elif source_type is not PointSource:
             return False
         return DTYPE(source.amplitude * source.temporal(t)) == 0
-
-    def _cpml_post(self, field_set, kind, *arrays):
-        """CPML psi update + correction of one field set (BoundaryManager.apply_*_post without its outer-face rows):
-        kind 'h' / 'e' (ez) or 'hz' / 'exy' (hz), arrays as the CPMLSided method takes them; nothing without CPML."""
-        cpml = field_set.boundary_mgr.cpml
-        if cpml:
-            getattr(cpml, f'apply_{kind}')(*arrays)
 
     def _fixed_block(self, key, kept, block):
         """Run block() (launches with fixed arguments) through the step-graph cache (core.step_graphs): key holds the

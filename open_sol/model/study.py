@@ -171,8 +171,11 @@ class StudyFinished:
     the live session renders from a kept solution: Session.snapshot_field), stored_fields, stored_cuts, derived,
     derived_reference / derived_error (derived values with a reference), derived_series (the source-free derived
     values at every time_dependent / frequency_domain snapshot as an 'xy' dict of lists, None below 2 points),
-    fixed_point (solve_stationary's record or None), study_seconds, solvers (_solver_records), solvers_at_study_start
-    (the same at the study's start: counter-timed work done at build), run_memory (builder.run_memory_record or None), external_memory
+    fixed_point (solve_stationary's record or None), study_seconds, results_seconds (the derived values and a sweep
+    value's feature results after its study: output time; a subset of wall_time), solvers (_solver_records),
+    solvers_at_study_start
+    (the same at the study's start: counter-timed work done at build, or on a rerun of a kept build the earlier runs'
+    work), rerun (a reused sweep build's later value: its counters are end - start), run_memory (builder.run_memory_record or None), external_memory
     (builder.external_memory_record: cuDSS outside the pool, or None), parameters
     (of the session these values come from), sweep, sweep_index (the value they belong to; None without a sweep), session_live
     (False when no session is left to query: a sweep whose last value failed); frequency_domain adds wavelengths,
@@ -515,7 +518,7 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
             def finish(run_session, summary):   # -> (feature results, warm state for the next value)
                 if summary['status'] == 'cancelled':
                     return {}, warm_state
-                results = _feature_results(run_session, emit, unavailable_results)
+                results = _feature_results(run_session, emit, unavailable_results, summary)
                 return results, _warm_start_state(run_session, value, warm_state) if warm_start else warm_state
 
             outcome = _build_and_run(value_spec, registry, build, emit, control, service, on_session,
@@ -641,19 +644,24 @@ def _append_derived_row(table, derived_names, reference_names, spec, value_spec,
 
 
 def summed_runs(labelled_summaries):
-    """{ticks, study_seconds, time_check} summed over the run summaries [(label, summary)] of one study (sweep values,
-    refinement levels, parity sectors); time_check merged with item labels '<label>: <item>'."""
+    """{ticks, study_seconds, results_seconds, time_check} summed over the run summaries [(label, summary)] of one
+    study (sweep values, refinement levels, parity sectors); time_check merged with item labels '<label>: <item>'."""
     pairs = list(labelled_summaries)
     return {'ticks': sum(int(summary.get('ticks') or 0) for _, summary in pairs),
             'study_seconds': sum(float(summary.get('study_seconds') or 0.0) for _, summary in pairs),
+            'results_seconds': sum(float(summary.get('results_seconds') or 0.0) for _, summary in pairs),
             'time_check': merge_time_checks((label, summary.get('time_check')) for label, summary in pairs)}
 
 
 def sweep_value_spec(spec, parameter, value):
     """Copy of spec at one sweep value: the parameter set to it, no sweep, no analytic curves targeting 'sweep' (they
-    belong to the whole sweep: api / GUI draw them from spec, else each value warns about them)."""
+    belong to the whole sweep: api / GUI draw them from spec, else each value warns about them). A reuse_build sweep
+    stays readable as study.reused_sweep (definition_helpers.reused_sweep: the estimates' per-value re-setups)."""
     value_spec = spec.copy()
     value_spec.parameter(parameter).expression = repr(float(value))
+    sweep = value_spec.study.sweep
+    if sweep is not None and sweep.reuse_build is True:
+        value_spec.study.reused_sweep = sweep
     value_spec.study.sweep = None
     value_spec.analytic_curves = [curve for curve in value_spec.analytic_curves if curve.target != 'sweep']
     return value_spec
@@ -859,8 +867,10 @@ def _run_built(session, spec, registry, emit, control, service):
             max(cudss_factor.external_high_water_bytes() - session.external_baseline_bytes, 0))
     if external_memory_message:
         emit(LogEvent('warning', external_memory_message))
+    results_start = time.perf_counter()   # post-study result work (resonance fits, ...): 'results_seconds'
     derived = session.derived_values()
     references, errors, messages = derived_references(spec.derived_values, session.parameters, derived)
+    results_seconds = time.perf_counter() - results_start
     for message in messages:
         emit(LogEvent('warning', message))
     stored_keys = _stored_field_keys(session)
@@ -873,8 +883,9 @@ def _run_built(session, spec, registry, emit, control, service):
                'meshes': session.mesh_records(), 'field_meshes': field_meshes(session, stored_keys),
                'derived': derived, 'derived_reference': references, 'derived_error': errors, 'derived_series': None,
                'fixed_point': None,
-               'study_seconds': study_seconds, 'solvers': _solver_records(session),
-               'solvers_at_study_start': solvers_at_start, 'run_memory': run_memory,
+               'study_seconds': study_seconds, 'results_seconds': results_seconds,
+               'solvers': _solver_records(session),
+               'solvers_at_study_start': solvers_at_start, 'rerun': session.reruns > 0, 'run_memory': run_memory,
                'external_memory': external_memory, 'phase_memory': session.phase_memory,
                'parameters': {name: float(value) for name, value in session.parameters.items()}}
     summary.update(additions)
@@ -930,10 +941,22 @@ def _solver_records(session):
     return records
 
 
-def _feature_results(session, emit, reported):
+def _feature_results(session, emit, reported, summary=None):
     """'physics.feature' -> result dict of every result feature (dft_fields: metadata only, no freq_index); a result
     that cannot be produced (an FDFD probe in an eigenfrequency sweep) is left out with a warning (once per key in
-    `reported`); a GPU OOM still raises."""
+    `reported`); a GPU OOM still raises. The wall seconds are added to the run summary's 'results_seconds' (output
+    time, not study time)."""
+    results_start = time.perf_counter()
+    try:
+        return _collected_feature_results(session, emit, reported)
+    finally:
+        if summary is not None:
+            summary['results_seconds'] = (float(summary.get('results_seconds') or 0.0)
+                                          + time.perf_counter() - results_start)
+
+
+def _collected_feature_results(session, emit, reported):
+    """_feature_results without the timing."""
     results = {}
     for physics, feature in _result_features(session, RESULT_KINDS):
         key = f'{physics}.{feature}'
@@ -1604,6 +1627,9 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
     accumulators = {name: solver.attach_harmonic(frequencies) for name, solver in solvers.items()}
     dt = runner.dt_sync
     schedule = [(solver, runner.strides[name], runner.strides[name] * dt) for name, solver in solvers.items()]
+    # all at stride 1: each pulsed solver takes the chunk in one call (advance_ticks: multi-step graphs; the frozen
+    # physics and couplings do not step here, so nothing runs between their ticks)
+    uncoupled = all(stride == 1 for _, stride, _ in schedule)
     source_end = max(accumulator.source_end for accumulator in accumulators.values())
     auto_shutoff, max_duration = values['auto_shutoff'], values['max_duration']
     t_start, tick_start = runner.t, runner.tick
@@ -1618,12 +1644,15 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
             control.checkpoint(service)
             chunk_start = time.perf_counter()
             n_ticks = max(1, min(chunk_ticks, math.ceil((t_start + max_duration - runner.t) / dt)))
-            for _ in range(n_ticks):
-                tick, t = runner.tick, runner.t
-                for solver, stride, span in schedule:
-                    if tick % stride == 0:
-                        solver.step(t, span)
-                runner.t, runner.tick = t + dt, tick + 1
+            if uncoupled:
+                runner.advance_uncoupled(tuple(solvers.values()), n_ticks, dt)
+            else:
+                for _ in range(n_ticks):
+                    tick, t = runner.tick, runner.t
+                    for solver, stride, span in schedule:
+                        if tick % stride == 0:
+                            solver.step(t, span)
+                    runner.t, runner.tick = t + dt, tick + 1
             # one host sync per chunk: the energy reduction
             energy = sum(float(accumulator.field_energy(solvers[name])) for name, accumulator in accumulators.items())
             park_probe_rows()   # after that sync: long traces wait on the host

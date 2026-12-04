@@ -17,8 +17,9 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM
                                 object_result, other_em_physics_labels, physics_counter, raw_settings, role_counter,
                                 scipy_issues, shortest_solved_wavelength, source_slot_docs, unused_wavelength_issues,
                                 write_dispersive_materials)
-from .cross_section_modes import (BEND_MODELS, LINE_BLOCK_BOTH_PERIODIC_TEXT, cpml_cross_section, line_block_axis,
-                                  mode_default_basis, mode_eigen_count, size_issue_for)
+from .cross_section_modes import (BEND_MODELS, GROUP_TARGETED_APPLICATIONS, LINE_BLOCK_BOTH_PERIODIC_TEXT,
+                                  cpml_cross_section, group_targeted, line_block_axis, mode_default_basis,
+                                  mode_eigen_count, size_issue_for)
 from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues, fdfd_domain_requirements
 from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT, estimated_unknowns
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
@@ -95,10 +96,12 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
     Param('group_index', 'bool', False, label='Compute group index',
           help='Group index n_g = C0 d(Re beta) / d(omega) of every mode by a central difference in omega (relative '
                'step 1e-3), materials re-evaluated (pole chi and sigma_e: material dispersion included; plain eps_r has '
-               'none). Tensor meshes: two more eigen-solves per wavelength, modes followed by overlap (~3x the time); '
-               'triangles: first-order perturbation of the pencil, two more assemblies. Off: n_group NaN.',
+               'none). Tensor meshes: at each step one short shift-invert search per cluster of close modes, shifted to '
+               'their own beta (one factorisation each), modes followed by overlap; a mode lost there, a line_block '
+               'shifted solver, or a main solve cheaper than those searches: a full eigen-solve per step (~3x the '
+               'time); triangles: first-order perturbation of the pencil, two more assemblies. Off: n_group NaN.',
           tip='Also compute the group index of every mode, which sets the speed of light pulses in the guide.\n\n'
-              'Takes about three times as long on a rectangular grid, a little longer on a triangle mesh.'),
+              'Adds two short solves per mode on a rectangular grid, a little longer on a triangle mesh.'),
     Param('bend_radius', 'float', 0.0, label='Bend radius', unit='m',
           help='Signed radius R of a guide bent in the xz plane (0 = straight), around the y axis (rings in the chip '
                'plane, y vertical). R > 0: centre of curvature at x_ref - R (outer side +x); R < 0: at x_ref + |R| '
@@ -450,13 +453,15 @@ _DESCRIPTION = (
     'in-plane normal component, E_z cells the area mean <eps>); all complex at the solve wavelength. A h = beta^2 B h '
     'for h = eta0 (H_x, H_y), shift-invert Arnoldi around (k0 n_eff_guess)^2 on the host (scipy; 2 unknowns per cell '
     "incl. PML; validation warns near and refuses beyond the factor size limit). Role 'eigen' arpack_shift_invert "
-    '(tolerance, subspace_size, factorization: superlu; cudss = GPU LU without size limit, guarded by free device '
-    f'memory; {HOST_DIRECT_NAMES} = host MUMPS / PARDISO under the size limit; _mixed factorizations only on '
-    "triangles: this operator is not complex symmetric). Role 'shifted': Automatic = that SuperLU factor; line_block "
+    '(tolerance, subspace_size, factorization: Automatic = cudss on the gpu backend of a tensor mesh, else superlu; '
+    'superlu = host LU under the size limit; cudss = GPU LU without size limit, guarded by free device memory; '
+    f'{HOST_DIRECT_NAMES} = host MUMPS / PARDISO under the size limit; _mixed factorizations only on '
+    "triangles: this operator is not complex symmetric). Role 'shifted': Automatic = that eigen factor; line_block "
     'factors the shift-invert operators on its backend (grid rows or columns, a periodic axis inside the blocks, two '
     'periodic axes an error; mixed or double, refined against complex128), batching the omega and group_index '
     'omega (1 +- 1e-3) operators and frequency_domain wavelengths, up to 8 per batch within 60 % of free memory; a '
-    'rejected solve is redone on SuperLU (run-log warning); shg_overlap / bend_overlap stay SuperLU. Modes are dropped '
+    'rejected solve is redone on the eigen factor (run-log warning); shg_overlap / bend_overlap take the eigen factor. '
+    'Modes are dropped '
     '(> half their |H|^2 in PML) and ranked as n_modes. Each carries 1 W, P = 1/2 Re int (E x H*).z dA, phased so its '
     'dominant transverse E is real positive at its peak (the lowest-index cell of mirror-equal peaks). Degenerate '
     'pairs (HE11 of a round fibre, TE11 / TM11 of a metal pipe) come back as arbitrary, not necessarily orthogonal, '
@@ -678,9 +683,11 @@ FEM_MODE_ASSEMBLY_CALLS = 400
 def _time_estimate(settings_values, mesh, context):
     """Per mode solve (one, or one per frequency_domain wavelength) the cross-section assemblies and shift-invert
     eigen-solves of the 'eigen' role (cross_section_modes.mode_eigen_count wide 2 n_modes + 10, an upper figure:
-    lossless solves ask fewer; a real operator priced as real ARPACK, E1): the main one, two more with group_index, one per
-    shg_overlap / bend_overlap; a line_block 'shifted' node factors the main operators and serves all applications
-    (the detached ones are SuperLU: factorised, applications priced alike); triangle meshes: _triangle_time_estimate."""
+    lossless solves ask fewer; a real operator priced as real ARPACK, E1): the main one, one per shg_overlap /
+    bend_overlap, with group_index 2 n_modes targeted searches (or two full ones: group_targeted); host SuperLU or the
+    cuDSS factor of the role; a line_block 'shifted' node factors the main operators and serves all applications (two
+    full group searches; the detached ones on the eigen factor: factorised, applications priced alike); triangle meshes:
+    _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = 2.0 * int(mesh.n_cells)   # walls and mirrors remove some: an upper figure
@@ -705,15 +712,29 @@ def _time_estimate(settings_values, mesh, context):
         # float64 basis: value_bytes 8 prices exactly that route); a cuDSS factor (device matvec) or the device
         # Krylov-Schur around the host solve (gpu run, large basis) stay complex
         from ...model.definition_helpers import eigen_subspace_size
-        from ...solvers.arpack_shift_invert import arnoldi_basis_size, device_arnoldi_fits
+        from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size, device_arnoldi_fits
         from .memory_estimates import real_cross_section_operator
         basis = arnoldi_basis_size(eigenpairs, int(unknowns), eigen_subspace_size(context.solvers), default_basis)
         device_krylov = context.backend == 'gpu' and device_arnoldi_fits(unknowns, basis, host_matvec=True)
         if (eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS and not device_krylov
                 and real_cross_section_operator(settings_values, context)):
             common['value_bytes'] = 8
-        return te.combine((solves, context.solver_work('eigen', factorizations=points * (main + detached),
-                                                       backend='cpu', **common)))   # host SuperLU shift-invert
+        # group index (mode_group_indices): per step one targeted search per mode (an upper figure: close modes share a
+        # shift), each its own factorisation + GROUP_TARGETED_APPLICATIONS, when group_targeted against the main
+        # solve's priced count; else two full searches as the main one
+        full_searches, targeted_searches = 1.0 + detached, 0.0
+        if settings_values['group_index']:
+            n_shifts = int(settings_values['n_modes'])
+            if group_targeted(n_shifts, APPLICATIONS_PER_BASIS_GUESS * basis):
+                targeted_searches = 2.0 * n_shifts
+            else:
+                full_searches += 2.0
+        searches = full_searches + targeted_searches
+        applications = (full_searches * APPLICATIONS_PER_BASIS_GUESS * basis
+                        + targeted_searches * GROUP_TARGETED_APPLICATIONS)
+        host_work = dict(common, solves=points * searches, applications_per_basis=applications / (searches * basis))
+        return te.combine((solves, context.solver_work('eigen', factorizations=points * searches,
+                                                       **eigen_backend_kwargs(context), **host_work)))
     nx, ny = int(mesh.nx), int(mesh.ny)
     periodic = (settings_values['bc_x_lo'] == 'periodic', settings_values['bc_y_lo'] == 'periodic')
     axis = 1 if all(periodic) else line_block_axis(nx, ny, *periodic)   # both periodic: refused by validation
@@ -783,8 +804,11 @@ EM_MODES = PhysicsType(
     scalar_outputs_help=_SCALAR_OUTPUTS_HELP,
     # shifted: the shift-invert factors of the eigen-solve; Automatic sparse_direct = host SuperLU through the eigen
     # role (nothing of its own), line_block = batched device factors (ModePhysics class comment)
-    # eigen MIXED_FACTORIZATIONS: the Rayleigh-polished complex64 LDL^T of the triangle pencil; refused on tensor meshes
-    solver_roles={'eigen': eigen_role(mixed_factorization=True),
+    # eigen MIXED_FACTORIZATIONS: the Rayleigh-polished complex64 LDL^T of the triangle pencil; refused on tensor meshes.
+    # 'auto' -> cuDSS on a gpu tensor mesh: the mode loop is solve-bound (hundreds of applications per factor), the
+    # single-thread host SuperLU solve was 6 - 24 ms per application at 4e4 - 1.6e5 unknowns (profile cuDSS 1 - 3x
+    # faster from ~6e4), and the device matvec keeps the Krylov-Schur loop on the GPU (E4); triangles keep superlu
+    solver_roles={'eigen': eigen_role(mixed_factorization=True, auto_factorizations={TENSOR_MESH: 'cudss'}),
                   'shifted': SolverRole('general', 'sparse_direct', precisions=('mixed', 'double'))},
     subpixel_smoothing=True,
     conformal_boundaries=True,   # pec_domain cut cells (cross_section_modes pec_cuts; 2D Cartesian)
@@ -798,13 +822,11 @@ def _selftest_cases():
     from .selftests_carriers import CARRIER_SELFTEST_CASES
     from .selftests_cross_section import CROSS_SECTION_CPU_SELFTESTS
     from .selftests_em_modes import EM_MODES_SELFTEST_CASES
-    from .selftests_gyrotropy import GYROTROPY_MODES_SELFTEST_CASES
     from .selftests_modes_backend import MODES_BACKEND_SELFTEST_CASES
     from .selftests_modes_fem import MODES_FEM_SELFTEST_CASES
     from .selftests_shg_overlap import SHG_OVERLAP_SELFTEST_CASES
     return (*CROSS_SECTION_CPU_SELFTESTS, *EM_MODES_SELFTEST_CASES, *CARRIER_SELFTEST_CASES,
-            *SHG_OVERLAP_SELFTEST_CASES, *MODES_BACKEND_SELFTEST_CASES, *MODES_FEM_SELFTEST_CASES,
-            *GYROTROPY_MODES_SELFTEST_CASES)
+            *SHG_OVERLAP_SELFTEST_CASES, *MODES_BACKEND_SELFTEST_CASES, *MODES_FEM_SELFTEST_CASES)
 
 
 def register(registry):

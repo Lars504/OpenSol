@@ -5,6 +5,7 @@ import numpy as np
 from ....core.constants import EPS0
 from ..placement import PERMITTIVITY_ARRAYS
 from ..yee_grid import face_average, face_pec, face_shares
+from . import fdtd_ez_2d_kernels as _ez_kernels
 from . import fdtd_hz_2d_kernels as _kernels
 from ..materials import material_state
 from .fdtd_2d_base import _YeeEngine2DBase, _box_overlap, _bounding_box, _union_box
@@ -23,6 +24,7 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
     _CA_NAMES = ('ca_x', 'ca_y')
     subpixel_smoothing = None   # physics/em/subpixel_smoothing.SubpixelSmoothing (EMPhysics.set_subpixel_smoothing)
     _conformal_cells = None     # (cell, extra device arrays, launch) of set_conformal_cells, None = off
+    _CONFORMAL_TABLE = '_conformal_cells'   # its id joins the H graph key (_h_graph_parts)
 
     def __init__(self, grid, fields, materials, boundary_manager):
         # Base: polarization check of the BoundaryManager, eps_xx / eps_yy registered (what E_x / E_y see), curl
@@ -165,22 +167,29 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
         """One iteration: H_z update, magnetic sources at t, hz_source, H_z walls, E update, electric sources at
         t+dt/2 (each source at the centre time of its update), E walls, PEC, E^{n+1} loss half, then monitors at
         t+dt. Sources drive the real field set (Bloch line sources also the imaginary one); walls and PEC act on every
-        set."""
-        self.refresh_coefficients()
-        if len(sources) != self._checked_source_count:
-            self._check_source_protocol(sources)
-
+        set. A quiet step (_quiet_step) runs all of it but the loss half inside the step graphs (StepTable source
+        values)."""
+        self._begin_step(sources)
         fields = self.fields
         t_start = float(self.time)
         t_half = t_start + 0.5 * float(self.dt)
         t_full = t_start + float(self.dt)
         # point sources clear of the pinned rows, no poles / media: the re-pins below would rewrite equal values
         repin_walls = self._walls_need_repin(sources)
+        schedule = self._step_schedule(sources, monitors)
         self._take_probe_launch(monitors)   # recorded at the end of the real set's E graph
+        if self._quiet_step(schedule):
+            self.update_h(self._h_tail(schedule, repin_walls))
+            self.update_e([self._e_tail(schedule, repin_walls, field_set) for field_set in self._field_sets])
+            self._finish_step(t_full, monitors, False, schedule, True)
+            return
 
         self.update_h()
-        for source in sources:
-            if hasattr(source, 'inject_magnetic'):
+        for source, launches in schedule.entries:   # tabled launches or the eager injection, in source order
+            if launches is not None:
+                for launch in launches[0]:
+                    launch()
+            elif hasattr(source, 'inject_magnetic'):
                 source.inject_magnetic(fields, t_start)
         if self._out_of_plane_source is not None:   # inject_source('hz_source', ...)
             fields.hz += self._out_of_plane_source
@@ -188,25 +197,45 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
         # mirror plane radiates nothing and a mirror image follows a source next to its plane.
         if repin_walls:
             for field_set in self._field_sets:
-                field_set.boundary_mgr.apply_hz_walls(field_set.fields.hz)
+                self._repin_h_walls(field_set)
 
         self.update_e()
-        for source in sources:
-            if hasattr(source, 'inject_electric'):
+        for source, launches in schedule.entries:
+            if launches is not None:
+                for launch in launches[1]:
+                    launch()
+            elif hasattr(source, 'inject_electric'):
                 source.inject_electric(fields, t_half)
-        self._inject_imaginary_sources(sources, t_half)
+        self._inject_imaginary_sources(schedule, t_half)
         # ca = cb = 0 already pins the PEC faces through the update; the keep catches injections and wall re-pins there.
-        pec_box = self._pec_box
         for field_set in self._field_sets:
-            set_fields = field_set.fields
             if repin_walls:
-                field_set.boundary_mgr.apply_exy_walls(set_fields.ex, set_fields.ey)
-            if pec_box is not None:   # in place on the views (no setitem copy back); bool keeps cast in the kernel
-                for field, keep in ((set_fields.ex, self._keep_x), (set_fields.ey, self._keep_y)):
-                    pinned = field[pec_box]
-                    self.xp.multiply(pinned, keep, out=pinned)
+                self._repin_e_walls(field_set)
+            self._apply_pec_keeps(field_set)
         # hz_source and the magnetic injections write H_z before the E graph: only E-side writes can stale the record
-        self._finish_step(t_full, monitors, self._probes_need_resample(sources, t_half, repin_walls, False))
+        self._finish_step(t_full, monitors, self._probes_need_resample(sources, t_half, repin_walls, False), schedule,
+                          False)
+
+    def _begin_step(self, sources) -> None:
+        """Pending E rebuild (eps_*_update), then the source protocol check of a new source list."""
+        self.refresh_coefficients()
+        if len(sources) != self._checked_source_count:
+            self._check_source_protocol(sources)
+
+    def _repin_h_walls(self, field_set) -> None:
+        field_set.boundary_mgr.apply_hz_walls(field_set.fields.hz)
+
+    def _repin_e_walls(self, field_set) -> None:
+        field_set.boundary_mgr.apply_exy_walls(field_set.fields.ex, field_set.fields.ey)
+
+    def _pec_keeps(self) -> tuple:
+        return () if self._keep_x is None else (self._keep_x, self._keep_y)
+
+    def _apply_pec_keeps(self, field_set) -> None:
+        pec_box = self._pec_box
+        if pec_box is not None:   # in place on the views; the bool keeps cast in the kernel
+            _ez_kernels.pec_keep(self._keep_x, field_set.fields.ex[pec_box])
+            _ez_kernels.pec_keep(self._keep_y, field_set.fields.ey[pec_box])
 
     def _check_source_protocol(self, sources) -> None:
         """TypeError for a source with neither inject_magnetic nor inject_electric (host-only)."""
@@ -216,101 +245,71 @@ class FDTDEngine2D_Hz(_YeeEngine2DBase):
                                 f"inject_magnetic(fields, t) / inject_electric(fields, t)")
         self._checked_source_count = len(sources)
 
-    def update_h(self):
-        """Yee H_z update + CPML / BC post of every field set (each reads only E, so the order of the sets is free):
-        Yee, conformal cells, CPML and the fused outer-face rows as one step graph on the gpu (row copies after it)."""
-        conformal, coefficients = self._conformal_cells, self._h_coefficients
-        self._fixed_block(('h', id(conformal), id(coefficients)), (conformal, coefficients), self._h_block)
-        for field_set in self._field_sets:
-            if not field_set.boundary_mgr.fused_walls:
-                field_set.boundary_mgr.apply_hz_walls(field_set.fields.hz)
-
     def _h_block(self):
-        """H_z Yee (+ the conformal cells), the H_z CPML and the fused H_z rows of every field set: fixed arguments
-        only (_fixed_block)."""
-        da, db, h_uniform = self._h_coefficients   # storage + flag (self.db: the full-grid view the CPML reads)
+        """H_z Yee + H_z CPML of every field set (one launch), then per set the conformal cells and the fused H_z rows:
+        fixed arguments only (_fixed_block)."""
+        da, db, h_uniform = self._h_coefficients   # storage + flag
+        real, imaginary = self._set_fields
+        _kernels.update_hz_kernel(
+            self._k_grid_sets, self._k_block,
+            (real.hz, real.ex, real.ey, imaginary.hz, imaginary.ex, imaginary.ey, da, db,
+             self._inv_dx_e_1d, self._inv_dy_e_1d,
+             self._nx_i32, self._ny_i32, self._periodic_x_i32, self._periodic_y_i32, h_uniform, self._n_sets_i32,
+             self._wrap_cos_x, self._wrap_sin_x, self._wrap_cos_y, self._wrap_sin_y, *self._cpml_h_arguments))
         for field_set in self._field_sets:
-            fields, partner = field_set.fields, field_set.partner_fields
-            _kernels.update_hz_kernel(
-                self._k_grid, self._k_block,
-                (fields.hz, fields.ex, fields.ey, da, db,
-                 self._inv_dx_e_1d, self._inv_dy_e_1d,
-                 self._nx_i32, self._ny_i32, self._periodic_x_i32, self._periodic_y_i32, h_uniform,
-                 partner.ex, partner.ey, self._wrap_cos_x, field_set.wrap_sin_x, self._wrap_cos_y,
-                 field_set.wrap_sin_y))
+            fields = field_set.fields
             if self._conformal_cells is not None:
                 cell, cell_extra, (grid, block, count) = self._conformal_cells
                 conformal_hz(grid, block, (fields.hz, fields.ex, fields.ey, db, self._inv_dx_e_1d,
                                            self._inv_dy_e_1d, cell, cell_extra, count, self._ny_i32, h_uniform))
-            self._cpml_post(field_set, 'hz', fields.ex, fields.ey, fields.hz, self.db)
             if field_set.boundary_mgr.fused_walls:   # one launch, no temporary: capturable
                 field_set.boundary_mgr.apply_hz_walls(fields.hz)
 
-    def _update_e_set(self, field_set):
-        """update_e of one field set (the E kernel reads only H_z, so the sets may follow each other)."""
-        fields, k = field_set.fields, field_set.index
-        ex, ey, hz = fields.ex, fields.ey, fields.hz
-        partner = field_set.partner_fields
-        accumulate = self._enable_q_accum   # never with two field sets (enable_q_accum refuses Bloch k != 0)
-        with_pole_power = accumulate and self._pole_power_x is not None
-        # Outside the union pole / medium boxes the totals are never written, so they stay 0 from allocation.
+    def _e_yee_launch(self) -> None:
+        """Yee E_x / E_y + their CPML of every field set in one launch (ca storage + flag: its id joins the E graph
+        key)."""
+        ca_x, ca_y, ca_uniform = self._ca_coefficients
+        real, imaginary = self._set_fields
+        _kernels.update_exy_kernel(
+            self._k_grid_sets, self._k_block,
+            (real.ex, real.ey, real.hz, imaginary.ex, imaginary.ey, imaginary.hz, ca_x, self.cb_x, ca_y, self.cb_y,
+             self._inv_dx_h_1d, self._inv_dy_h_1d,
+             self._nx_i32, self._ny_i32, self._periodic_x_i32, self._periodic_y_i32, ca_uniform, self._n_sets_i32,
+             self._wrap_cos_x, self._wrap_sin_x, self._wrap_cos_y, self._wrap_sin_y, *self._cpml_e_arguments))
+
+    def _power_flags(self, accumulate):
+        """(with_pole_power, with_nonlinear_power): whether this step writes the face pole / nonlinear power totals."""
+        return (accumulate and self._pole_power_x is not None, accumulate and self._nonlinear_power_x is not None)
+
+    def _media_key(self, accumulate):
+        key, kept = super()._media_key(accumulate)
+        return key + self._power_flags(accumulate), kept
+
+    def _e_media_before(self, accumulate) -> None:
+        """The power-total zero fills, the nonlinear E^n store, then every set's pole updates from E^n (+ their
+        dissipation into the face pole power totals while accumulating)."""
+        with_pole_power, with_nonlinear_power = self._power_flags(accumulate)
+        # outside the union pole / medium boxes the totals stay 0 from allocation
         if with_pole_power:
             for component, box in self._pole_power_boxes.items():
                 self._component_arrays(component)[2][box].fill(0)
-        if accumulate and self._nonlinear_power_x is not None:
+        if with_nonlinear_power:
             for component, box in self._nonlinear_power_boxes.items():
                 self._nonlinear_totals(component)[box].fill(0)
-        nonlinear = self.nonlinear   # never with two field sets (add_nonlinear refuses Bloch k != 0)
-        boundary_mgr = field_set.boundary_mgr
-        # Poles alone (no gain, nonlinear media or eager row copies between them and the Yee E step): the pole updates
-        # (with their fused dissipation into the face power totals while accumulating: fixed arrays rewritten in
-        # place), the E step and the pole corrections replay as one step graph, in the same order.
-        poles_in_graph = (bool(self.drude_poles or self.lorentz_poles) and nonlinear is None
-                          and not self.gain_media and boundary_mgr.fused_walls)
-        if nonlinear is not None:
-            nonlinear.store_previous()
-        if not poles_in_graph:
-            self._pole_updates(k, with_pole_power)
-            for gain in self.gain_media:   # four-level gain: a Lorentz pole driven by N1 - N2 per face set (fdtd_gain)
-                gain.update_polarization()
+        if self.nonlinear is not None:
+            self.nonlinear.store_previous()
+        for field_set in self._field_sets:
+            self._pole_updates(field_set.index, with_pole_power)
 
-        ca_x, ca_y, ca_uniform = self._ca_coefficients   # storage + flag; its id joins the E graph key (_e_graph)
-
-        def e_block():   # Yee E_x / E_y + their CPML (+ the fused E rows): fixed arguments only (_fixed_block)
-            _kernels.update_exy_kernel(
-                self._k_grid, self._k_block,
-                (ex, ey, hz, ca_x, self.cb_x, ca_y, self.cb_y,
-                 self._inv_dx_h_1d, self._inv_dy_h_1d,
-                 self._nx_i32, self._ny_i32, self._periodic_x_i32, self._periodic_y_i32, ca_uniform,
-                 partner.hz, self._wrap_cos_x, field_set.wrap_sin_x, self._wrap_cos_y, field_set.wrap_sin_y))
-            self._cpml_post(field_set, 'exy', hz, ex, ey, self.cb_x, self.cb_y)
-            if boundary_mgr.fused_walls:
-                boundary_mgr.apply_exy_walls(ex, ey)
-
-        if poles_in_graph:
-            def pole_block():   # pole updates from E^n, Yee E (+ CPML, fused rows), pole corrections (_fixed_block)
-                self._pole_updates(k, with_pole_power)
-                e_block()
-                self._pole_corrections(k)
-
-            # poles are only appended (face arrays and cached views rewritten in place): the counts name the launch
-            # set; the power totals are allocated once (their views cached on the faces)
-            self._e_graph(k, ('e', k, len(self.drude_poles), len(self.lorentz_poles), with_pole_power), pole_block)
-            return
-        self._e_graph(k, ('e', k), e_block)
-        if not boundary_mgr.fused_walls:
-            boundary_mgr.apply_exy_walls(ex, ey)   # apply_exy_post's outer-face rows (eager without fused walls)
-        self._pole_corrections(k)
-        for gain in self.gain_media:
-            gain.correct_field()
-
-        # Kerr / TPA / free carriers last, per E face set: implicit in E^{n+1} on top of every linear correction; the
-        # TPA / FCA power goes to the face nonlinear power totals (fdtd_nonlinear). Then the gain populations see
-        # E^{n+1}.
-        if nonlinear is not None:
-            nonlinear.correct(accumulate)
-        for gain in self.gain_media:
-            gain.update_populations()
+    def _e_media_after(self, accumulate, before_nonlinear=None) -> None:
+        """Every set's pole corrections, before_nonlinear() (gain), then the Kerr / TPA / free-carrier correction per E
+        face set (its TPA / FCA power into the face nonlinear power totals: fdtd_nonlinear)."""
+        for field_set in self._field_sets:
+            self._pole_corrections(field_set.index)
+        if before_nonlinear is not None:
+            before_nonlinear()
+        if self.nonlinear is not None:
+            self.nonlinear.correct(accumulate)
 
     def _pole_updates(self, k, with_pole_power):
         """Drude J / Lorentz P of field set k from the pre-update E^n on each face box (+ each pole's dissipation density

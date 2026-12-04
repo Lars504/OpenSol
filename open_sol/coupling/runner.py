@@ -27,7 +27,7 @@ class MultiphysicsRunner:
         self._trailing_schedule = ()
         self._after_trailing = ()
         self._covered_tick = {}   # trailing solver name -> tick its last step reached
-        self._hand_off = None   # the one solver advance hands whole chunks to (advance_ticks), None = tick loop
+        self._hand_off = None   # the uncoupled stride-1 solvers advance hands whole chunks to in turn, None = tick loop
         self.prepare_warnings = []
 
     def add(self, name: str, solver, every: int = 1):
@@ -108,11 +108,15 @@ class MultiphysicsRunner:
             for coupling, after in zip(self.couplings, follows) if not after)
         self._after_trailing = tuple((coupling, int(coupling.every))
                                      for coupling, after in zip(self.couplings, follows) if after)
-        # one solver at stride 1 and no coupling (time updates and dynamic materials are couplings too): no per-tick
-        # work besides its step, so a solver with advance_ticks takes whole chunks (the same ticks and clock)
-        solver, stride, _ = self._schedule[0] if len(self._schedule) == 1 else (None, 0, 0)
-        self._hand_off = (solver if stride == 1 and not self._coupling_schedule and not self._trailing_schedule
-                          and callable(getattr(solver, 'advance_ticks', None)) else None)
+        # solvers all at stride 1, no coupling and no trailing solver (time updates and dynamic materials are couplings
+        # too): no per-tick work besides their steps and nothing between them, so each takes whole chunks in turn
+        # (attach order; the same ticks and clock): advance_ticks where it has one, else the tick loop (_step_ticks);
+        # only worth it with at least one advance_ticks solver
+        uncoupled = (self._schedule and not self._coupling_schedule and not self._trailing_schedule
+                     and all(stride == 1 for _, stride, _ in self._schedule))
+        solvers = tuple(solver for solver, _, _ in self._schedule)
+        self._hand_off = (solvers if uncoupled and any(callable(getattr(solver, 'advance_ticks', None))
+                                                       for solver in solvers) else None)
         self._prepared = True
         return self.prepare_warnings
 
@@ -203,10 +207,8 @@ class MultiphysicsRunner:
             raise ValueError("nothing steps in time (every physics has an infinite dt_limit); "
                              "use a stationary study")
         stop_time = math.inf if t_end is None else t_end - 0.5 * dt_sync
-        if self._hand_off is not None:   # the solver runs the tick loop below itself: t += dt_sync per tick
-            n_done, self.t = self._hand_off.advance_ticks(int(n_ticks), self.t, dt_sync, stop_time)
-            self.tick += n_done
-            return n_done
+        if self._hand_off is not None:   # each solver runs the tick loop below itself: t += dt_sync per tick
+            return self.advance_uncoupled(self._hand_off, n_ticks, dt_sync, stop_time)
         schedule = self._schedule
         coupling_schedule = self._coupling_schedule
         trailing_schedule = self._trailing_schedule
@@ -235,6 +237,36 @@ class MultiphysicsRunner:
                         coupling.apply(physics)
             n_done += 1
         return n_done
+
+    def advance_uncoupled(self, solvers, n_ticks, dt, stop_time=math.inf) -> int:
+        """Up to n_ticks ticks of dt (while t < stop_time) for `solvers` at stride 1 that nothing couples within the
+        chunk: each runs the whole chunk in turn (advance_ticks, else _step_ticks), then the clock and tick move;
+        RuntimeError when two solvers ran different chunks. Returns ticks run."""
+        chunk = None
+        for solver in solvers:
+            advance_ticks = getattr(solver, 'advance_ticks', None)
+            ran = (advance_ticks(int(n_ticks), self.t, dt, stop_time) if callable(advance_ticks)
+                   else self._step_ticks(solver, int(n_ticks), self.t, dt, stop_time))
+            if chunk is not None and ran != chunk:
+                raise RuntimeError(f'runner hand-off: {type(solver).__name__} ran (ticks, t) = {ran}, an earlier '
+                                   f'solver {chunk} over the same chunk')
+            chunk = ran
+        if chunk is None:
+            return 0
+        n_done, self.t = chunk
+        self.tick += n_done
+        return n_done
+
+    @staticmethod
+    def _step_ticks(solver, n_ticks, t, dt, stop_time):
+        """The tick loop of one hand-off solver without advance_ticks: step(t, dt) per tick while fewer than n_ticks
+        ran and t < stop_time, t += dt; returns (ticks run, t after them)."""
+        n_run = 0
+        while n_run < n_ticks and t < stop_time:
+            solver.step(t, dt)
+            t = t + dt
+            n_run += 1
+        return n_run, t
 
     def _step_trailing(self, name, solver):
         """Step a trailing solver over the ticks since its last step (a whole window, or the rest of one), ending at

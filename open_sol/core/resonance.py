@@ -25,6 +25,13 @@ _UNDECIMATED_STOP = 3.0   # x the band half-width: stopband edge of the low pass
 _SINGULAR_TOLERANCE = 1e-6    # singular values above this fraction of the largest set the model order
 _MAX_MODEL_ORDER = 200
 MATCH_TOLERANCE = 1e-2    # |s_a - s_b| / omega between the two pencil sizes above which a pole counts as noise
+# pencil parameters L = n_samples // divisor: the poles come from N/3 (Hua-Sarkar: least variance between N/3 and N/2);
+# the consistency check that sets each pole's error re-fits at N/5 (QR + SVD ~(N/5)^3 vs ~(N/2)^3 at N/2: ~3x less fit
+# time; a true pole moves by ~1e-6 of omega there, far below MATCH_TOLERANCE), or at N/2 when the N/3 model order
+# does not fit below N/5 (short traces)
+_PENCIL_DIVISOR = 3
+_CHECK_PENCIL_DIVISOR = 5
+_FALLBACK_CHECK_DIVISOR = 2
 AMPLITUDE_FLOOR = 1e-4    # in-band resonances below this fraction of the strongest one are dropped
 _MAX_GROWTH = 2.0         # poles growing by more than this over the analysed window are dropped
 BAND_KINDS = ('wavelength', 'frequency')   # band in vacuum wavelengths [m] (EM) or in frequencies [Hz]
@@ -105,6 +112,71 @@ def _pencil_poles(channels, pencil):
     return np.linalg.eigvals(shift)
 
 
+def check_pencil(n_samples, model_order) -> int:
+    """Pencil parameter of the consistency re-fit: n_samples // _CHECK_PENCIL_DIVISOR while the main fit's model order
+    fits below it (its order cap is pencil - 1), else n_samples // _FALLBACK_CHECK_DIVISOR."""
+    pencil = int(n_samples) // _CHECK_PENCIL_DIVISOR
+    return pencil if int(model_order) < pencil - 1 else int(n_samples) // _FALLBACK_CHECK_DIVISOR
+
+
+def pencil_pair(scaled):
+    """(poles, check_poles) of harmonic_inversion on the scaled decimated channels (n_channels, n_samples): the N/3
+    pencil and the consistency re-fit at check_pencil (none when the first finds no pole)."""
+    empty = np.zeros(0, dtype=np.complex128)
+    n_samples = scaled.shape[1]
+    poles = _pencil_poles(scaled, n_samples // _PENCIL_DIVISOR) if scaled.shape[0] else empty
+    check_poles = _pencil_poles(scaled, check_pencil(n_samples, poles.size)) if poles.size else empty
+    return poles, check_poles
+
+
+FIT_BENCHMARK_SAMPLES = (250, 500, 1000, MAX_SAMPLES)   # time_profile 'resonance_fit' sizes (quick: all but the last)
+_BENCHMARK_DECAY = 2e-3       # per decimated sample of the benchmark's poles (e^-4 over MAX_SAMPLES)
+_BENCHMARK_NOISE = 1e-9       # relative noise of the benchmark trace: a few poles above the order threshold
+
+
+def fit_benchmark(n_samples):
+    """Zero-argument call of pencil_pair on a normalised single-channel ring-down of n_samples (5 damped in-band
+    poles + noise; deterministic): the machine profile's 'resonance_fit' curve times it."""
+    rng = np.random.default_rng(0)
+    steps = np.arange(int(n_samples))
+    angles = np.linspace(-0.2, 0.2, 5) * math.pi   # inside the decimated pass band (|f| <= W at rate 8 W)
+    trace = (np.exp((-_BENCHMARK_DECAY + 1j * angles)[:, None] * steps[None, :])
+             * np.exp(2j * math.pi * rng.random(5))[:, None]).sum(axis=0)
+    trace += _BENCHMARK_NOISE * (rng.standard_normal(steps.size) + 1j * rng.standard_normal(steps.size))
+    scaled = (trace / np.abs(trace).max())[None, :]
+    return lambda: pencil_pair(scaled)
+
+
+def _pencil_flops(n_samples, n_channels, pencil) -> float:
+    """Real flops of one _pencil_poles: complex QR (R only) of the (n_channels (N - L), L + 1) stacked Hankel and the
+    complex divide-and-conquer SVD with both vector sets of R (numpy: LAPACK gesdd, ~8 n^3: bidiagonalisation 8/3 n^3
+    + two back-transformations), x4 real flops per complex one."""
+    rows, columns = float(n_channels) * (int(n_samples) - int(pencil)), float(int(pencil) + 1)
+    qr = 2.0 * rows * columns ** 2 - (2.0 / 3.0) * columns ** 3 if rows >= columns else 2.0 * columns * rows ** 2
+    return 4.0 * (qr + 8.0 * columns ** 3)
+
+
+def analysis_flops(n_samples, n_channels=1) -> float:
+    """Real flops of one harmonic_inversion's matrix pencils at n_samples decimated samples (the run-time estimate of
+    the fit): the main N/3 pencil and the N/5 check pencil (the N/2 fallback of a model order above N/5 not counted);
+    the mixing, FIR and amplitude fit (O(N) / O(N poles^2)) are left out."""
+    n_samples = int(n_samples)
+    if n_samples < MIN_SAMPLES:
+        return 0.0
+    return (_pencil_flops(n_samples, n_channels, n_samples // _PENCIL_DIVISOR)
+            + _pencil_flops(n_samples, n_channels, n_samples // _CHECK_PENCIL_DIVISOR))
+
+
+def decimated_samples_bound(window_seconds, frequency_min, frequency_max) -> int:
+    """Decimated samples a window of window_seconds gives the pencil (decimation_interval): the preferred rate ~
+    _OVERSAMPLE x the band half-width, capped at MAX_SAMPLES; an undecimated short trace has fewer (an upper figure
+    that needs no dt)."""
+    half_width = 0.5 * (float(frequency_max) - float(frequency_min))
+    if not (window_seconds > 0.0 and half_width > 0.0):
+        return 0
+    return int(min(MAX_SAMPLES, math.ceil(_OVERSAMPLE * half_width * float(window_seconds))))
+
+
 def harmonic_inversion(signal, dt, frequency_min, frequency_max):
     """Resonances of a real signal sampled every dt (n = 0 the reference time) in [frequency_min, frequency_max] Hz; a
     2D signal (n_channels, n_steps) holds several probes fitted with shared poles. Dict of float64 arrays frequency,
@@ -138,9 +210,7 @@ def harmonic_inversion(signal, dt, frequency_min, frequency_max):
     samples = np.stack([_valid_convolution(row * mixer, taps)[::sample_interval][:n_samples] for row in used])
     peaks = np.abs(samples).max(axis=1)
     scaled = samples[peaks > 0.0] / peaks[peaks > 0.0, None]   # equal weight per probe in the joint pencil
-    empty = np.zeros(0, dtype=np.complex128)
-    poles = _pencil_poles(scaled, n_samples // 3) if scaled.shape[0] else empty
-    check_poles = _pencil_poles(scaled, n_samples // 2) if scaled.shape[0] else empty
+    poles, check_poles = pencil_pair(scaled)
     result['model_order'] = int(poles.size)
     # drop strongly growing poles before the amplitude fit (their powers overflow and they are noise anyway)
     poles = poles[(np.abs(poles) > 0.0) & (np.log(np.abs(poles) + 1e-300) * (n_samples - 1) <= math.log(1e6))]

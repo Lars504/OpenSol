@@ -105,7 +105,8 @@ def profile_path(backend) -> str:
 # there (host / device routes, refresh kernels, probes) outdates them too (any edit of those files does); the rules
 # that are no benchmark (size, memory, fill, time: solvers.direct_estimates; solvers.diffusion_direct) live elsewhere
 _TIMED_SOURCES = (os.path.join('..', 'solvers', 'sparse_direct.py'), os.path.join('..', 'solvers', 'cudss_factor.py'),
-                  os.path.join('..', 'solvers', 'host_direct.py'))   # host_direct: the pardiso_* curves
+                  os.path.join('..', 'solvers', 'host_direct.py'),   # host_direct: the pardiso_* curves
+                  'resonance.py')   # the resonance_fit curve (core.resonance.fit_benchmark)
 
 
 _CODE_HASHES = {}        # {((path, mtime_ns, size) of every hashed source): hash}: one stat per call, not a re-read
@@ -521,6 +522,16 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
         points.append((16.0 * elements, _best_seconds(lambda: np.copyto(target, source), lambda: None)))   # noqa: F821 (called before the del)
         del source, target
     curves['host_stream'] = tuple(points)
+
+    # host LAPACK QR / SVD at n ~ N / 3 runs well above the 64 x 64 host_gemm rate: the fit itself is timed (~2 s)
+    report('resonance fit (host matrix pencils)')
+    from .resonance import FIT_BENCHMARK_SAMPLES, fit_benchmark
+    points = []
+    for n_samples in FIT_BENCHMARK_SAMPLES[:-1] if quick else FIT_BENCHMARK_SAMPLES:
+        fit = fit_benchmark(n_samples)
+        points.append((float(n_samples), _best_seconds(fit, lambda: None, repeats=3)))
+        del fit
+    curves['resonance_fit'] = tuple(points)
 
     if backend == 'cpu':   # host direct curves: the gpu profile borrows them (with_host_curves)
         curves.update(_superlu_curves(quick, report))

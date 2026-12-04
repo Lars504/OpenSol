@@ -713,7 +713,7 @@ FDTD_CASE = SelfTestCase(
     specs=_fdtd_specs,
     check=_check_fdtd_energy)
 
-# CASE and CURRENTS_CASE run only inside coupling_cpu_gpu (selftests_backend): examples/multiphysics
+# Every case here runs only inside coupling_cpu_gpu / coupling_fdtd_cpu_gpu (selftests_backend), whose cpu half grades
+# it with its own check (each case runs once). CASE and CURRENTS_CASE also have example twins: examples/multiphysics
 # analytic_lossy_slab_heating (em_heat_joule balance and profile) and analytic_thermo_optic_phase_shifter
-# (currents_heat_joule current / power / profile identities, the em_fdfd_ez thermo-optic phase) check the same chains.
-SELFTEST_CASES = (HZ_CASE, FDTD_CASE)
+# (currents_heat_joule current / power / profile identities, the em_fdfd_ez thermo-optic phase).

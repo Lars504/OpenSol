@@ -126,5 +126,4 @@ SUPERPOSITION_CASE = SelfTestCase(
                 'peaks in K (equal only when the peaks coincide, informative).',
     specs=_superposition_specs,
     check=_check_superposition)
-
-SLOT_SUM_CASES = (SUPERPOSITION_CASE,)
+# run only inside coupling_cpu_gpu (selftests_backend)

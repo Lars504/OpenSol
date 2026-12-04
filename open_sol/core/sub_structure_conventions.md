@@ -289,6 +289,19 @@ A new accepted sync joins this list.
   half-width still runs, so strong out-of-band modes do not set the pencil's model order.
 - `result` never raises for a short run (the study end computes every table result, `_feature_results`): failures go
   to the 'note' extra with empty rows.
+- Cost: the two complex QR + SVD pencils dominate (O(L^3) each, N <= MAX_SAMPLES 2000; with an N/2 check pencil
+  the Bragg band example paid ~0.45 s per fit), once per run: a 10-value sweep pays it 10x as output time
+  (`results_seconds`). The poles come from N/3; the consistency
+  re-fit that sets each pole's `error` runs at N/5 (`check_pencil`; N/2 only when the model order needs it, as all
+  pencils did before: ~3x the fit time). `pencil_pair` is the one place both pencils run: harmonic_inversion and the
+  profile benchmark `fit_benchmark` (curve 'resonance_fit' over n_samples, so the output estimate's `ResonanceFit`
+  op is measured, not flop-guessed: LAPACK QR / gesdd at n ~ 700 run several times the 64 x 64 'host_gemm' rate, which
+  over-priced Bragg's 10 fits ~10x). resonance.py is a timed source: an edit outdates the stored profiles. A change
+  of pencil sizes or of the SVD keeps `analysis_flops` (the fallback without the curve and the channel ratio of
+  stacked probes) in step and is judged by em_resonance_harmonic_inversion
+  / em_resonance_joint_fit / em_resonance_nodal_line (Q up to 5000, absent-mode rejection). Not adopted: right
+  vectors from an eigh of R^H R (squares the 1e-6 order threshold to 1e-12) or a randomized / FFT-Hankel truncated
+  SVD (vector accuracy depends on the gap at the threshold).
 - Memory: `analysis_host_bytes` (host temporaries of one analysis); the growable probe traces are counted by the
   physics estimator through `model.definition_resonance.point_trace_items` (a FeatureType estimator does not see the
   study duration). The row's apply hands each point to the physics' `add_probe` as a one-object selection, so
@@ -326,6 +339,10 @@ A new accepted sync joins this list.
 - `time_check` groups items by `seconds_counter`; an item without one joins 'study' = study_seconds minus every counted
   group, so a role timer must not also sit inside another group's timer (mechanics 3D eigenfrequency clears its eigen
   items' seconds counter: the PCG timer already holds them).
+- Solver work counters are cumulative over a Session's life, never reset: a rerun of a kept sweep build (summary
+  'rerun', `Session.reruns`) is measured as end minus `solvers_at_study_start`. A per-step item without a counter is
+  measured by 'ticks' (`with_steps`), which assumes it runs every step: a physics that solves only after an input
+  changed books per-step items only when one can change (em_fdfd `re_solves_per_step`, kind 'bounded').
 
 ## Step graphs (`step_graphs`; capture rules: root "Performance")
 - The CUDA graph cache of every launch-bound stepper (em_fdtd_ez / _hz `_fixed_block`, em_fdtd_3d, laminar_flow,
@@ -336,6 +353,12 @@ A new accepted sync joins this list.
   the caller and `run`; a label that can change after the cache is built is reassigned (laminar_flow: at finalize,
   the runner names solvers after create). An engine freeing an array a graph may hold drops those entries first
   (`drop_kept(predicate on kept)`: laminar_flow `_drop_cell_arrays`); a graph replayed on a freed pointer is silent.
+- Per-step values inside a graph come from a `step_tables.StepTable` (2D FDTD sources and line DFT times; acoustics
+  keeps its own pulse tables): rows of fixed identity read at the device `step_index`, advanced by `count_launch`
+  exactly once per step (inside the graph or eager) and mirrored by `advance_host` outside any capture; `prepare`
+  refills when the window runs out, n_step does not follow or the host clock moved (restore_solution). The window's
+  times are the sequential float64 sum t + dt (`np.add.accumulate`), so a row's times equal the engine clock's bit
+  for bit; a row function must vectorise over the times (the waveforms of `sources` do).
 
 ## Damped iteration (`damped_iteration`)
 - The one loop driver of nonlinear DiffusionSystem physics (potential electrolyte Newton, magnetic B-H Picard /

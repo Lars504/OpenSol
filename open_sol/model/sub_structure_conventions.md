@@ -101,7 +101,10 @@ templates, describe. Current state, no changelog.
   solve it computes itself, e.g. em3d_conformal_pec_cavity's host ARPACK operators) plus per-run plumbing
   (release_session's `gc.collect()`, validation, estimates, run directory). A large 'other' on few runs is the check:
   a reference solve of its own, or its reads, usually tetrahedron point location (check code sampling its own lattice
-  per component re-pays it; read through the Session or reuse one `locate` result).
+  per component re-pays it; read through the Session or reuse one `locate` result). 'output' = run() after the study
+  plus the summary `results_seconds`: the derived values evaluated right after each `_run_built` study and a sweep
+  value's `_feature_results` (resonance fits), timed outside `study_seconds`. A new post-study result pass inside the
+  study loop is timed into `results_seconds` too (pass the summary to `_feature_results`), else it lands in 'other'.
 - `SelfTestCase.backends`: without a usable GPU the check gets the cpu runs only (a cpu-vs-gpu check must cope); with
   none left the variants still judge the case (record `variants_only`, report warning). A check({}) case using cupy
   declares ('gpu',); one comparing both backends itself declares ('cpu', 'gpu') and skips its gpu half by
@@ -396,7 +399,9 @@ templates, describe. Current state, no changelog.
   build, `estimate_time` still every value's run. A repainted operator coefficient re-assembles and sets the solver up
   inside the run (a multigrid re-setup reaches the build peak): memory estimators book their run re-assembly phases
   when `definition_helpers.material_follows_sweep` says so (potential, heat; others still only for state-following
-  materials).
+  materials). The build sees only the value spec (`sweep_value_spec`: study.sweep None), so an estimator asking
+  whether a sweep reuses its build reads `definition_helpers.reused_sweep` (the value spec's
+  `StudySpec.reused_sweep`, a plain attribute that is never saved), never `study.sweep`.
 - Conservation checks (`conservation.py`; summary.json 'conservation', api.run_pipeline `_conservation`): run after
   every finished run on the live session (`solver_hooks.ConservationSolver`) and the host result dicts (each sweep
   value). A balance residual is imbalance / gross throughput (sum of the per-cell / per-face / per-carrier
@@ -522,10 +527,14 @@ templates, describe. Current state, no changelog.
   `definition_helpers.eigen_search_counts` / `frequency_sweep_counts` / `reduced_sweep_time_items` /
   `reduced_sweep_memory_items` (eigenfrequency / frequency_response), `scalar_harmonic_build_items` /
   `harmonic_frequency_items` (fem.harmonic systems on triangles), `coupling_target` / `material_follows_state`
-  (re-solves on change, counted 'bounded'). Items counted from another module's code (those helpers from fem.dofs /
+  (re-solves on change, counted 'bounded'), `TimeContext.static_solves` (stationary fixed point: the loop graph of
+  `fixed_point_physics` holds the couplings and the state-dependent material values, a value reading a physics'
+  field feeding every physics as study._stationary_roles' DynamicMaterialUpdate). Items counted from another module's code (those helpers from fem.dofs /
   elements / assembly / harmonic, `snapshot_read_items` from fem.sampling's PointLocator) change with that code.
   `estimate_overheads` (build and output) stays outside estimate_time, so time_check and study totals never include
-  it; calibrate its guesses from the selftest time split. Its build part is one generic item per owner of the memory
+  it; calibrate its guesses from the selftest time split. Its output part also prices every run's post-study
+  results (`definition_resonance.resonance_fit_items`: one resonance fit per monitor and run, also for reused builds,
+  priced on the profile's measured 'resonance_fit' curve), which the summary measures as `results_seconds` ("CLI time split"). Its build part is one generic item per owner of the memory
   items ('build of <owner>', `meshing.memory_item_owner`: a stage per kept / host item, passes over their bytes), so a
   host item a physics allocates only in the study is still priced as build work there (a lead when the ledger's stage
   seconds of that step disagree). Counter-timed study work done at build (a factorisation in

@@ -955,11 +955,14 @@ def _make_memory_estimate(kind):
         if spec.coefficient_scale != 1.0:   # eps0 eps_dc: scaled float32 windows alive through assemble (currents: views)
             scaled_bytes = len(spec.coefficient_arrays) * FLOAT32_BYTES * window_cells
             system = replace(system, gpu_build_peak=system.gpu_build_peak + scaled_bytes)
-            if refactorizes:   # also beside a run re-assembly and its multigrid re-setup (the phases of `system`)
+            if refactorizes:   # also beside a run re-assembly and its multigrid re-setup (the phases of `system`);
+                # one label per phase: the solve method puts the phases in different steps (assembly / prepare)
                 label = 'eps0-scaled coefficient windows (3 x float32)'
-                phases = ('re-assembly', 'refactorisation') if linear_solver_multigrid(context) else ('re-assembly',)
+                phases = ((('re-assembly', label),)
+                          + ((('refactorisation', f'{label}, through the solver re-setup'),)
+                             if linear_solver_multigrid(context) else ()))
                 scaled.append(MemoryEstimate.from_items(
-                    transient_items=tuple((phase, label, scaled_bytes) for phase in phases)))
+                    transient_items=tuple((phase, text, scaled_bytes) for phase, text in phases)))
         parts = [fields, system, *scaled]
         if cudss:   # DiffusionDirectSolver factorises the kept A_solve
             parts.append(cudss_diffusion_estimate(window_cells, (9 if cross_term else 5) * window_cells, 2, cudss,

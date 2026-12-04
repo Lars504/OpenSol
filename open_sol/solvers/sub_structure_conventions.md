@@ -209,7 +209,10 @@ PARDISO: section "host_direct". Rules across files:
   factorising must hint first, or it gets the SuperLU branch. Measured 2026-12-01 (crossover script, 24 examples + the
   Brillouin operators, each run's own factor / solve counts): SuperLU 2 - 7x faster below 1e4, even at 1e4 - 5e4,
   PARDISO 2 - 30x from 1.2e5 when factor-dominated; ARPACK / modes (400 - 2400 solves per factor) SuperLU 0.6 - 0.94x
-  even at 1.6e5, so arpack_shift_invert 'auto' stays superlu. Residuals equal. Size and memory rules keep SuperLU's
+  even at 1.6e5, so arpack_shift_invert 'auto' stays superlu on the cpu (the 2D profile curves agree: PARDISO's
+  solve 2.4x / 1.7x SuperLU's at 4e3 / 1.6e4 unknowns, 0.77x at 6.5e4; analysis + factor 2x / 1.4x / 0.7x its LU);
+  on the gpu the roles with `auto_factorizations` take cuDSS (2D solve 3.0 ms vs SuperLU 6.2 / PARDISO 4.8 ms at
+  6.5e4). Residuals equal. Size and memory rules keep SuperLU's
   for 'auto' (conservative); the time recipe prices it as PARDISO (Time recipe below). PARDISO runs on at most `host_direct.PARDISO_MAX_THREADS` (8) unless
   MKL_NUM_THREADS / MKL_DOMAIN_NUM_THREADS is set: 8 = 16 idle, 1.5 - 4x faster than 16 with 12 busy processes at
   1e4 - 5e4. Unmeasured: real SPD diffusion (heat / potential / FEM statics: PARDISO Cholesky) and 3D / BOR eigen.
@@ -306,6 +309,9 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
 - Tolerance floors (`tolerance_floor=`; grep `ARPACK_TOLERANCE_FLOOR`, each with its reason at the constant) only
   where nothing needs round-off eigenvalues: PML / CPML problems whose PML-mode clusters run into MAX_RESTARTS at
   machine precision, Rayleigh-polished solves. Everything else passes 0 (machine precision).
+- A search that may continue with more eigenpairs (em_modes' CPML widening) calls `eigs_resumable(wider_basis=)`:
+  its route is decided for the wider basis and the device rows reserved for it, so `resume=` the returned state is
+  valid; off that route it calls `self.eigs` (subclass overrides included) and returns no state (a restart).
 - `eigs_device(single_basis=True)` / `eigs(single_basis=True)` (complex64 basis on the device Krylov-Schur; host
   ARPACK ignores it) only on a tolerance >= SINGLE_BASIS_MIN_TOLERANCE (ValueError below, on every path, so a misuse
   fails at any size): its Arnoldi relation holds to fp32 x |theta_max| (SINGLE_BASIS_RELATION), while the Ritz test

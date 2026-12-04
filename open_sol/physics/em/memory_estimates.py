@@ -12,7 +12,7 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYT
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import (eigen_factorization, eigen_subspace_size, host_direct_back_end,
                                          linear_solver_cudss, resolved_back_end, resolved_stepper_precision,
-                                         spec_merged_materials)
+                                         reused_sweep, spec_merged_materials)
 from ...model.definition_resonance import point_trace_items
 from ...model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, resolve_values, solver_backend
 from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
@@ -83,9 +83,11 @@ EIGEN_PHASE = EIGEN_SOLVE_PHASE             # solve_resonances / a mode solve: o
 FILTER_PHASE = 'resonance filter'
 REFACTOR_PHASE = CUDSS_REFACTOR_PHASE        # refactorize on the planned pattern (a later frequency / order / iteration)
 # fdtd_memory_estimate item names (the label before ' (') the cpu numba Yee twins stream (definition_fdtd prices only
-# these as numba): fields, update coefficients and the Bloch imaginary set (its bulk is fields)
+# these as numba): fields, update coefficients, the CPML psi (fused into the Yee twins) and the Bloch imaginary set
+# (its bulk is fields)
 FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_BLOCH_ITEM = 'fields', 'update coefficients', 'Bloch imaginary field set'
-FDTD_NUMBA_STREAMED_ITEMS = (FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_BLOCH_ITEM)
+FDTD_CPML_ITEM = 'CPML psi slabs'
+FDTD_NUMBA_STREAMED_ITEMS = (FDTD_FIELDS_ITEM, FDTD_COEFFICIENTS_ITEM, FDTD_CPML_ITEM, FDTD_BLOCH_ITEM)
 _REDUCED_PHASE = 'reduced solve'          # one reduced try of a reduced wavelength sweep: A V, Q, R
 ADJOINT_PHASE = 'adjoint solve'             # one eps_sensitivity: transposed-solve temporaries and the gradients
 FOCUSED_BEAM_RHS_PHASE = 'focused beam right-hand side'   # one TFSF rhs of a focused beam (FocusedBeamPhasor)
@@ -508,10 +510,10 @@ def _host_factor_items(name, superlu_label, superlu_bytes, unknowns, entries, sy
 
 def later_factorisations(context) -> bool:
     """Whether the study factorises the operator again after its first solve (refactorize on the planned pattern):
-    more than one study wavelength, an optimization, a time-dependent study or a reused sweep build."""
+    more than one study wavelength, an optimization, a time-dependent study or a reused sweep build (also seen from
+    one value's build)."""
     study = context.spec.study
-    sweep = getattr(study, 'sweep', None)
-    if sweep is not None and getattr(sweep, 'reuse_build', False):
+    if reused_sweep(context.spec) is not None:
         return True
     if study.type == FREQUENCY_DOMAIN_STUDY:
         return _harmonic_wavelength_count(context) > 1
@@ -573,7 +575,7 @@ def _point_trace_items(context, mesh):
 
 def _cpml_psi_bytes(mesh, settings_values, value_bytes=FLOAT32_BYTES):
     """Two psi slabs (e and h rows, value_bytes per entry: float32, float64 for the double stepper) of npml x the other
-    axis per CPML side (boundaries.CPMLSided; a mirror face's padding is its ghost cell, no layer)."""
+    axis per CPML side and field set (boundaries.CPMLSided; a mirror face's padding is its ghost cell, no layer)."""
     sides = mesh.npml_sides
     total = 0
     for side, npml in sides.items():
@@ -631,7 +633,7 @@ def fdtd_memory_estimate(polarization):
         items = [(f'{FDTD_FIELDS_ITEM} (3 x {real_name})', 3 * real_bytes * n_cells),
                  (f'{FDTD_COEFFICIENTS_ITEM} ({n_coefficients} x {real_name})',
                   n_coefficients * real_bytes * n_cells),
-                 ('CPML psi slabs', _cpml_psi_bytes(mesh, settings_values, real_bytes))]
+                 (FDTD_CPML_ITEM, _cpml_psi_bytes(mesh, settings_values, real_bytes))]
         # hz loss split: one bool cell mask and (accumulating) two full-grid face power totals per kind present (pole
         # dissipation, nonlinear TPA / FCA power: fdtd_hz_2d _pole_cell / _nonlinear_cell)
         hz_power_kinds = int(bool(regions)) + int(nonlinear) if polarization == 'hz' else 0
@@ -1238,6 +1240,9 @@ def modes_memory_estimate(settings_values, mesh, context):
     transient_items, room_sized = [], []
     shifted = (context.solvers or {}).get('shifted')
     line_block = shifted is not None and shifted.solver_type.name == 'line_block'
+    if settings_values.get('group_index') and not line_block:   # mode_group_indices: reshifted_problem beside its step's
+        host_items.append(('group-index operator reshifted to a tracked mode (sparse complex128)',
+                           9 * COMPLEX128_CSR_ENTRY_BYTES * unknowns))
     # E1: an own factor of a real operator is float64 and host ARPACK runs real (float64 basis)
     real = not line_block and real_cross_section_operator(settings_values, context)
     n_transient = len(transient_items)

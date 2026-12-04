@@ -197,13 +197,14 @@ _LOCATE_POINT_BYTES = 400   # PointLocator3D candidates and distances per locate
 def _coil_memory(values, n_selected_cells, mesh):
     """The coil's float64 window T per ampere, kept on the HOST (solver3d.CoilRegion3D: uploaded per assembly and
     scalars read, inside the drive and scalar transients), with the winding mask and ramp of add_coil; build extra:
-    the device window mask. Tetrahedra: the host float64 edge dofs of T per ampere; build extra the winding lattice at
-    its cap."""
+    the device window mask. Tetrahedra: the host float64 edge dofs of T per ampere and the winding lattice at its cap
+    with one point-location chunk (coils3d: numpy / scipy, no device bytes)."""
     if mesh.kind == TETRAHEDRON_MESH:
         from .coils3d import LATTICE_MAX_POINTS, LOCATE_CHUNK   # lazy: coils3d imports scipy
-        return MemoryEstimate.from_items(
-            build_extra=LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES,
-            host_items=(('coil T per ampere (float64 edge integrals, host)', FLOAT64_BYTES * int(mesh.n_edges)),))
+        return MemoryEstimate.from_items(host_items=(
+            ('coil T per ampere (float64 edge integrals, host)', FLOAT64_BYTES * int(mesh.n_edges)),
+            ('coil winding lattice and point location (host, transient; the lattice at its cap)',
+             LATTICE_MAX_POINTS * _LATTICE_POINT_BYTES + LOCATE_CHUNK * _LOCATE_POINT_BYTES)))
     window_cells = math.prod(mesh.window_axis_cells)
     return MemoryEstimate.from_items(
         build_extra=BOOL_BYTES * window_cells,

@@ -6,30 +6,30 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 34-38
 - open_sol/api/: lines 40-48
-- open_sol/core/: lines 50-92
-- open_sol/coupling/: lines 94-121
-- open_sol/fem/: lines 123-198
-- open_sol/gui/: lines 200-235
-- open_sol/io/: lines 237-241
-- open_sol/materials/: lines 243-261
-- open_sol/mesh_study/: lines 263-273
-- open_sol/model/: lines 275-349
-- open_sol/physics/: lines 351-353
-- open_sol/physics/acoustics/: lines 355-373
-- open_sol/physics/em/: lines 375-501
-- open_sol/physics/em/solvers/: lines 503-527
-- open_sol/physics/em3d/: lines 529-581
-- open_sol/physics/eme/: lines 583-601
-- open_sol/physics/fluid/: lines 603-614
-- open_sol/physics/heat/: lines 616-641
-- open_sol/physics/magnetic/: lines 643-674
-- open_sol/physics/mechanics/: lines 676-772
-- open_sol/physics/membrane/: lines 774-792
-- open_sol/physics/nlfd/: lines 794-814
-- open_sol/physics/potential/: lines 816-833
-- open_sol/physics/semiconductor/: lines 835-848
-- open_sol/solvers/: lines 850-871
-- open_sol/viz/: lines 873-884
+- open_sol/core/: lines 50-93
+- open_sol/coupling/: lines 95-122
+- open_sol/fem/: lines 124-199
+- open_sol/gui/: lines 201-236
+- open_sol/io/: lines 238-242
+- open_sol/materials/: lines 244-262
+- open_sol/mesh_study/: lines 264-274
+- open_sol/model/: lines 276-350
+- open_sol/physics/: lines 352-354
+- open_sol/physics/acoustics/: lines 356-374
+- open_sol/physics/em/: lines 376-502
+- open_sol/physics/em/solvers/: lines 504-528
+- open_sol/physics/em3d/: lines 530-582
+- open_sol/physics/eme/: lines 584-602
+- open_sol/physics/fluid/: lines 604-615
+- open_sol/physics/heat/: lines 617-642
+- open_sol/physics/magnetic/: lines 644-675
+- open_sol/physics/mechanics/: lines 677-773
+- open_sol/physics/membrane/: lines 775-793
+- open_sol/physics/nlfd/: lines 795-815
+- open_sol/physics/potential/: lines 817-834
+- open_sol/physics/semiconductor/: lines 836-849
+- open_sol/solvers/: lines 851-872
+- open_sol/viz/: lines 874-885
 
 ## open_sol/
 
@@ -86,6 +86,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_base.py`: PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements. quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf).
 - `sources.py`: Temporal envelopes (GaussianPulse, ContinuousWave, RickerWavelet), their sampled DFT spectra and the soft PointSource / LineSource field injections of the FDTD steppers.
 - `step_graphs.py`: StepGraphCache: the CUDA graph cache of the launch-bound steppers (fixed-argument launch blocks replayed as graphs after one eager run per key; a failed capture warns and stays eager).
+- `step_tables.py`: StepTable: per-step values of an explicit stepper (source waveforms, DFT sample times) tabulated ahead in fixed device rows read at a device step index, so every per-step launch keeps fixed arguments (CUDA step graphs).
 - `time_estimate.py`: CPU run-time estimates: the op catalogue, TimeItem / TimeEstimate, pricing by a machine profile and the post-run time_check
 - `time_profile.py`: Machine profile of the run-time estimate: microbenchmarks per backend, stored as measured (size, seconds) curves in the user's cache folder and priced by log-log interpolation
 - `touchstone.py`: Touchstone network files (.sNp, versions 1.0 and 2.0; RI / MA / DB data, frequency units, per-port real reference impedances) of S-parameter sweeps, their reader, and the power-wave network conversions S -> Z / Y and the renormalisation to ...
@@ -306,7 +307,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_3d_core.py`: Self-test of the B1 3D model core (spec v2, 3D geometry, mesh estimate, dimension validation, per-slab material painting on a Domain3D); no model run (specs() is empty, check({}) builds a bare Domain3D through builder internals).
 - `selftests_adaptation.py`: Self-tests of the S7.7 mesh refinement levels: CPU checks of the stop rule, Richardson fit, report, indicators (interpolation, Kelly face jumps, energy-weighted EM, a cpu-backend heat solve; triangles: residual / flux jumps, edge-element ...
 - `selftests_analytic.py`: Self-tests of the post-processing calculus of model.analytic on synthetic 1D results (CPU, no model run): derived-curve gradient / cumtrapz and references, windowed reductions, fits (two-term, Richardson), far field, harmonic probe record; ...
-- `selftests_conformal.py`: Self-tests of solver_defaults.conformal_boundaries: exact cut geometry and the conformal PEC operators of a disk cavity (CPU) and the heat cut cells at a held curved edge (GPU model run); the insulated-ring spec is graded in ...
+- `selftests_conformal.py`: Self-tests of solver_defaults.conformal_boundaries: exact cut geometry and the conformal PEC operators of a disk cavity (CPU); the heat cut-cell specs here (held disc, insulated ring) are graded in selftests_conformal_cuts (k_switch).
 - `selftests_conformal_cuts.py`: Self-tests of the later cut-cell parts of solver_defaults.conformal_boundaries: outline pieces and dual-cell cuts (CPU), perimeter heat_flux / convection on a drawn curved edge and insulated walls, static and following k(T) (GPU heat ...
 - `selftests_conformal_polar.py`: Self-tests of solver_defaults.conformal_boundaries on polar / spherical domains (symmetry 2.16 item 3): outline pieces and staircased perimeter weights on the logical (r, phi) cells (CPU), held cut-cell edges and a perimeter heat flux of ...
 - `selftests_diffusion_adjoint.py`: Self-tests of the diffusion adjoint (core.fv_adjoint) and of the optimization study on the diffusion physics: the adjoint dJ/d density of heat (planar, axisymmetric), electric_currents and electrostatics models against central differences ...
@@ -470,7 +471,6 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_fdtd_bor_media.py`: Self-tests of the em_fdtd_bor media and ports (symmetry 2.3, fdtd_bor / fdtd_bor_ports): Drude / Lorentz poles (CPU: a lossy dispersive PEC cavity vs em_fdfd_bor at omega_tilde with the stepped susceptibility; a cpu-backend model run vs ...
 - `selftests_fdtd_bor_orders.py`: Self-tests of the body-of-revolution FDTD driven order sum (symmetry 2.3, fdtd_bor.BOROrderSum): a CPU check of an off-axis z + y (phi) dipole pair against the em_fdfd_bor order sum at omega_tilde and the closed forms, and a cpu-backend ...
 - `selftests_focused_beam.py`: Self-tests of the focused_beam source: em_fdfd_ez / em_fdfd_hz power balance and one-sided launch, the focal field against the continuum angular-spectrum integral, and solve_moved_beam against a rebuilt focus together with the discrete ...
-- `selftests_gain_threshold.py`: C5 gain-threshold self-test of the gain_medium feature (em_fdtd_ez): a lossy PEC-walled cavity filled with the four-level gain medium rings down after a pulse; the resonance_monitor decay rates of a cold and a half-inverted run give the ...
 - `selftests_gyrotropy.py`: Model-run self-tests of the gyrotropic (magneto-optic) permittivity: em_fdfd_hz gyration_z (non-reciprocal point-source pairs through a lossless block, reciprocity with the magnetisation reversed, the flux balance around the block; the ...
 - `selftests_harmonic_fdtd.py`: Self-tests of the harmonic FDTD (frequency_domain study of em_fdtd_*): em_fdtd_ez against em_fdfd_ez on one model, an em_fdtd_hz slab against the Airy transmission off the pulse carrier; the 'cylinder_harmonic_fdtd' template.
 - `selftests_hz.py`: Analytic H_z-polarisation EM self-tests (plane wave, Fresnel, dielectric and Drude Mie cylinders) and the 'gold_nanodisk_hz' template; the plane-wave, Fresnel and Drude cylinder cases are polarisation-generic (`plane_wave_case`, ...
@@ -491,6 +491,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_resonance_region.py`: Self-tests of the resonance region energy fraction: eigenfrequency.solve_resonances and fem.harmonic_resonances on two decoupled Dirichlet chains (CPU, no model run), and the em_fdfd_ez resonance_table region on a PEC box split by a ...
 - `selftests_shg_overlap.py`: Self-tests of the em_modes shg_overlap feature (nonlinear_overlap): plane-wave modes of a fully periodic anisotropic cross-section as a model run with the Voigt contraction, and the fixed ring crystal on CPU; exact references.
 - `selftests_sphere.py`: Self-tests of the spherically symmetric FDFD (em_fdfd_sphere): CPU checks of physics/em/spherical_multipoles (Mie coefficients and cross sections of a dielectric sphere, a PEC sphere cavity vs Bessel zeros, dipole powers in vacuum and the ...
+- `selftests_step_blocks.py`: em_fdtd_step_blocks: the gpu advance_steps graphs (runs of quiet steps replayed as one graph, fdtd_2d_base _advance_block) must reproduce the per-step path bit for bit; registered through selftests_backend.
 - `selftests_symmetry.py`: Model-run self-tests of the symmetry tools of the 2D EM types: mirror unfolding and totals (half vs full domain, symmetry 2.5), TFSF boxes opening onto a mirror plane (FDFD and FDTD), parity sectors (scripted, inside one study, with a ...
 - `sheet_conductivity.py`: 2D-material sheet conductivity sigma_s(omega) [S] of the FDFD conducting_sheet (host numpy, scipy inside a function): 'constant' or 'graphene_kubo' (Kubo intraband Drude + interband with temperature smearing), and the ConductingSheet ...
 - `slab_modes.py`: 1D slab (line-cut) eigenmodes of the 2D Yee stencil for mode sources and monitors (A3): numpy and scipy (imported inside functions), never cupy. exp(+j omega t): a mode toward +normal varies as exp(-j k s), Im k < 0 (decaying; Re k > 0 ...

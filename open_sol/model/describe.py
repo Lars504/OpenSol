@@ -948,6 +948,8 @@ _RESULTS_NOTES = (
         'build_seconds_total (s: every build of the study summed: sweep values, refinement levels, parity sectors; '
         'one build: build.build_seconds) or null; study_seconds (s: the study runs on the built sessions, without '
         'build and post-processing; summed over sweep values, refinement levels and parity sectors) or null; '
+        'results_seconds (s: derived values and sweep feature results right after each study run, e.g. resonance '
+        'fits; summed like study_seconds; part of wall_time, not of study_seconds) or null; '
         'time_check (null without a machine profile) the run-time estimate against the runs, merged over sweep values '
         '/ levels / sectors with item labels "<run>: <item>" and runs [{label, study_seconds, seconds_at_build, '
         'groups}] each run\'s own (several runs only); solvers {physics: {roles {role: {type, solver (the solver node, null = Automatic), backend, '
@@ -1146,7 +1148,7 @@ _RESULTS_NOTES = (
         '<case>/variant_<name>/<run>/) and judges the same check against its own tolerance; a failed or erroring '
         'variant fails the case, a gpu variant without a usable GPU is skipped.',
         'timing {build_seconds (summary build_seconds_total), study_seconds, output_seconds (run() after the study: '
-        'summary, host copies, files), '
+        'summary, host copies, files; plus summary results_seconds: derived values and sweep feature results), '
         'n_cells, ticks, cell_ticks_per_second (time_dependent: n_cells * '
         'ticks / study_seconds, else null), solvers} from the run summary, or null when the run raised: a '
         'performance baseline, comparable only between reports of one machine (the first run of an engine in a '

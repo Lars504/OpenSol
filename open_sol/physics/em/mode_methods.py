@@ -75,9 +75,9 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
     tolerance of the main solves (0 = machine precision), the eigen factorization, symmetric (an LDL^T pencil),
     krylov_schur / basis_on_device (where the basis lives), and the labels
     the estimate books: assembled (assembly_work: its run-time labels), the factor, the basis, one application's
-    vectors, the mode candidates and the shown fields. group_index: two more solves at omega (1 +- group_step)
-    (triangles: assemblies only); real: a real own factor; line_block: (precision, operators per batch) of a 'shifted'
-    line-block node (its factor labels in `factor`); detached: shg / bend overlap solves on SuperLU beside it."""
+    vectors, the mode candidates and the shown fields. group_index: targeted solves at omega (1 +- group_step), full
+    ones under line_block (triangles: assemblies only); real: a real own factor; line_block: (precision, operators per
+    batch) of a 'shifted' line-block node (its factor labels in `factor`); detached: shg / bend overlap solves beside it."""
     per_wavelength = 3 if group_index and not triangles else 1
     wavelength = wavelength_text(wavelengths)
     polished = triangles and eigen_back_end(factorization, unknowns) in MIXED_FACTORIZATIONS and symmetric
@@ -124,7 +124,11 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
             (f'The matrices are built again at frequencies {group_step:.1%} above and below; how they change gives '
              'the group index of each mode, without a new search.') if triangles else
             (f'The search repeats at frequencies {group_step:.1%} above and below, starting from the modes just found, '
-             'and follows each mode by its overlap. The group index comes from how its effective index changes.')))
+             'and follows each mode by its overlap. The group index comes from how its effective index changes.')
+            if line_block is not None else
+            (f'At frequencies {group_step:.1%} above and below, a short search centred on each mode finds it again '
+             '(close modes share one), followed by its overlap; a mode lost there, or a main search cheaper than '
+             'these, takes the full search. The group index comes from how its effective index changes.')))
     steps.append(MethodStep(
         'fields', 'Write the fields back to the mesh',
         f'Mode {int(mode_index)} becomes the field on the mesh: the result you plot. Choosing another mode repeats '

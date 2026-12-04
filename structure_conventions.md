@@ -469,7 +469,7 @@ first bring the background physics (those without the study's hook) to a station
   entry keeps it alive; every scalar is fixed for the engine's life or in the key. Inside a block: no host sync, no
   allocation (also not cupy's copy of an input that overlaps the output, e.g. `a[:, 0] = a[:, 1]`), no kernel with
   per-step scalars (sources, poles, walls, monitors stay outside, unless a device counter replaces the scalar: probe
-  rows `core.monitors.FieldProbeRows`, pulse tables), no timed profiler part. A new kernel argument of a captured
+  rows `core.monitors.FieldProbeRows`, pulse tables: `core.step_tables.StepTable`), no timed profiler part. A new kernel argument of a captured
   launch follows these rules.
 - A per-frequency (or per-iteration) refactorisation of a fixed-pattern pencil goes through
   `SparseDirectSolver.pencil` + `factorize_pencil` (a cuDSS DevicePencil; a HostPencil on MUMPS / PARDISO), never a

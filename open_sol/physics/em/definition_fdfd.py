@@ -10,9 +10,10 @@ from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, MemoryEstimate, window_cell_count
 from ...core.renderer import FieldInfo
 from ...core.mirror import mirror_faces
-from ...model.definition_helpers import (FDFD_LINEAR_ROLE, eigen_factorization, eigen_role, evaluates_to,
-                                         host_direct_back_end, linear_solver_cudss, merged_materials,
-                                         optimization_evaluations, resolved_back_end, selected_material_sets,
+from ...model.definition_helpers import (FDFD_LINEAR_ROLE, coupling_target, eigen_factorization, eigen_role,
+                                         evaluates_to, host_direct_back_end, linear_solver_cudss,
+                                         material_follows_state, merged_materials, optimization_evaluations,
+                                         resolved_back_end, selected_material_sets, time_following_values,
                                          validate_points_inside)
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, coupling_writes, feature_path, known_physics,
@@ -1003,11 +1004,23 @@ def _source_count(context) -> int:
                if feature.enabled and physics_type.feature_type(feature.type).category == 'source')
 
 
+def re_solves_per_step(context) -> bool:
+    """time_dependent study: whether the physics can re-solve per step of its stride. fdfd_2d.step solves only when
+    its system or a source changed: a coupling writing into it, a material value of a state field or t it reads, a
+    feature value of t; otherwise the first step's solve serves the whole run."""
+    if not context.time_dependent:
+        return False
+    physics_type = context.registry.physics_type(context.physics_spec.type)
+    return (coupling_target(context) or time_following_values(context.physics_spec) > 0
+            or material_follows_state(context, tuple(prop.name for prop in physics_type.material_properties)))
+
+
 def _driven_points(context) -> tuple:
-    """(count, count_kind, limit) of the driven solves: one per step of a time_dependent stride, the static solves x
-    the frequency_domain wavelengths, else the static solves."""
+    """(count, count_kind, limit) of the driven solves: at most one per step of a time_dependent stride when an input
+    can change (re_solves_per_step; else the one solve of the run), the static solves x the frequency_domain
+    wavelengths, else the static solves."""
     if context.time_dependent:
-        return 1.0, 'exact', None
+        return (1.0, 'bounded', None) if re_solves_per_step(context) else (1.0, 'exact', None)
     solves, kind, limit = context.static_solves()
     if context.study.type == FREQUENCY_DOMAIN_STUDY:
         points = context.count('harmonic_points', 1)
@@ -1028,8 +1041,8 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     """Per solved wavelength the Helmholtz assembly (host scipy; fdfd_assembly_ops) and one factorisation of the
     'linear' role with one solve per enabled source; eigen-solved: one shift-invert of the 'eigen' role (2 n_resonances
     + 10 eigenpairs); optimization: per iteration (bounded) a forward and an adjoint solve (on a general cuDSS LU two
-    factorisations: memory_estimates.fdfd_general_lu); time_dependent: a re-solve
-    per step of its stride; brillouin_scattering scans: one more solve per extra position and the drive-field reads
+    factorisations: memory_estimates.fdfd_general_lu); time_dependent: at most a re-solve per step of its stride when
+    an input can change (re_solves_per_step), else one solve; brillouin_scattering scans: one more solve per extra position and the drive-field reads
     (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
@@ -1051,7 +1064,7 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
                                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis)))
-    per_step, rhs = context.time_dependent, float(max(sources, 1))
+    per_step, rhs = re_solves_per_step(context), float(max(sources, 1))
     if context.study.type == OPTIMIZATION_STUDY:
         (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve
     else:
@@ -1069,7 +1082,7 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
         factorizations = 2.0 * points
     # brillouin_scattering scan positions: one more solve each on the kept factor (solve_moved_beam), once after the
     # background stage (never per step or per point)
-    scan_solves = 0.0 if per_step else float(brillouin_scan_solves(context.spec, context.name))
+    scan_solves = 0.0 if context.time_dependent else float(brillouin_scan_solves(context.spec, context.name))
     # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
     reduced = (context.study.type == FREQUENCY_DOMAIN_STUDY and context.study.values.get('sweep_method') == 'reduced')
     return te.combine((te.TimeEstimate((assembly,), not_estimated=(
@@ -1113,7 +1126,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
                                                    eigen_factorization(context.solvers), unknowns, not host, True,
                                                    spectral_map='shift_invert'),
                                                **host)))
-    per_step = context.time_dependent
+    per_step = re_solves_per_step(context)
     points, kind, limit = _driven_points(context)
     assembly = te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,
                            per_step=per_step)

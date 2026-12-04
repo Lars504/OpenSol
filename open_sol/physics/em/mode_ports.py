@@ -17,6 +17,7 @@ from ...core.kernels import twin
 
 from ...core.constants import C0, DTYPE, MU0
 from ...core.sources import WaveformSpectrumCache
+from ...core.step_tables import half_step_times
 from .boundaries import MIRROR_TYPES, PINNED_FACE_TYPES, WALL_SIGNS, BCType, cpml_axis_profiles
 from .dispersion import complex_permittivity
 from .monitors import _check_frequencies, _LineSpectra
@@ -91,6 +92,22 @@ _port_correction = twin('em.mode_port_correction', cp.ElementwiseKernel(
     'T field',
     'field += coefficient * (T)(incident_re * signal + incident_im * quadrature)',
     'mode_port_correction'), _port_correction_host)
+
+
+# The same with s(t), s_q(t) from core.step_tables.StepTable rows at its device step index (fixed arguments: the 2D
+# engines replay it in their step graphs).
+def _port_correction_table_host(coefficient, incident_re, incident_im, signal, quadrature, step_index, field):
+    step = int(step_index[0])
+    field += coefficient * (incident_re * signal[step] + incident_im * quadrature[step])
+
+
+_port_correction_table = twin('em.mode_port_correction_table', cp.ElementwiseKernel(
+    'T coefficient, float32 incident_re, float32 incident_im, raw float32 signal, raw float32 quadrature, '
+    'raw int32 step_index',
+    'T field',
+    'const int step = step_index[0]; '
+    'field += coefficient * (T)(incident_re * signal[step] + incident_im * quadrature[step])',
+    'mode_port_correction_table'), _port_correction_table_host)
 
 
 def _check_mode_number(mode_number) -> int:
@@ -450,6 +467,26 @@ class _LineCorrection:
         _port_correction(getattr(self.engine, self.coefficient)[self.index], self.incident_re, self.incident_im,
                          in_phase, quadrature, getattr(fields, self.component)[self.index])
 
+    def table_launch(self, table, temporal, half_step):
+        """Zero-argument launch of add on the engine's real field set with s(t), s_q(t) from StepTable rows (at the
+        step start, or its centre when half_step); the coefficient view is taken at the call (a step graph captures it:
+        the engines key their graphs on the coefficient storage)."""
+        def row(kind, waveform):
+            def values(start_times, steps):
+                times = half_step_times(start_times, table.dt) if half_step else start_times[:-1]
+                return np.asarray(waveform(times), dtype=np.float64).astype(DTYPE)
+            return table.row(('mode_port', id(self), kind, bool(half_step)), values, DTYPE)
+
+        signal, quadrature = row('signal', temporal), row('quadrature', temporal.quadrature)
+        step_index, field = table.step_index, getattr(self.engine.fields, self.component)[self.index]
+        engine, coefficient, index = self.engine, self.coefficient, self.index
+        incident_re, incident_im = self.incident_re, self.incident_im
+
+        def launch():
+            _port_correction_table(getattr(engine, coefficient)[index], incident_re, incident_im, signal, quadrature,
+                                   step_index, field)
+        return launch
+
 
 class ModeSource:
     """One-sided TFSF slab-mode source on a line: total field downstream from the line cell, scattered field upstream;
@@ -483,6 +520,7 @@ class ModeSource:
         self._magnetic = None
         self._electric = None
         self._table = None
+        self.step_launch_version = 0   # bumped by every (re-)solve: the engines rebuild the step launches
         self._spectrum_cache = WaveformSpectrumCache()   # waveform_spectrum's incremental S(omega)
 
     @property
@@ -537,6 +575,7 @@ class ModeSource:
         self.mode = mode
         self.modes = modes
         self._table = None
+        self.step_launch_version += 1   # new line corrections: the engines rebuild the step launches
 
     def inject_magnetic(self, fields, t: float):
         """Magnetic correction from the incident E-type field at t, the H update's centre (nothing before the solve)."""
@@ -547,6 +586,14 @@ class ModeSource:
         """Electric correction from the incident H-type field at t, the E update's centre (nothing before the solve)."""
         if self._electric is not None:
             self._electric.add(fields, self.temporal, t)
+
+    def step_launches(self, engine, table):
+        """(magnetic, electric, imaginary electric) fixed launches of inject_magnetic / inject_electric from StepTable
+        rows (none before the solve)."""
+        if self._magnetic is None:
+            return [], [], []
+        return ([self._magnetic.table_launch(table, self.temporal, False)],
+                [self._electric.table_launch(table, self.temporal, True)], [])
 
     def mode_table(self):
         """Rows [mode number, Re n_eff, Im n_eff, loss dB/cm, Re n_group, edge field, selected] of the solved modes
@@ -601,6 +648,10 @@ class ModeMonitor:
 
     def update(self, fields, t: float):
         self._spectra.update(fields, t, self.sample_interval)
+
+    def step_launch(self, fields, table):
+        """gpu: fixed zero-argument launch of update from a StepTable row of sample times; None on the cpu."""
+        return self._spectra.step_launch(fields, table, self.sample_interval)
 
     def solve(self, physics, centre_reference=None):
         """Modes at every frequency: mode_number (or, with centre_reference, the mode overlapping it most) picks the mode

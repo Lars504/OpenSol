@@ -18,11 +18,14 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   run right after its step (`_after_trailing`): the update still sees the start time of its next window.
   `_covered_tick` tracks what each one has stepped; `flush()` steps the partial window, and a clock reset
   (`Session.reset_run_records`) realigns it. Any trailing solver disables the hand-off.
-- Runner hand-off: with one solver at stride 1 and an empty coupling schedule (time updates and dynamic materials are
-  couplings) a solver with `advance_ticks(n_ticks, t, dt_sync, stop_time) -> (ticks run, t)` takes the whole
-  `advance` chunk. It must run exactly the tick loop (step(t, dt_sync) while fewer than n_ticks ran and t < stop_time,
-  t += dt_sync per tick), so outputs and stop times land on the same ticks. Only elastic_waves has it (physics/acoustics
-  sub file).
+- Runner hand-off: with every solver at stride 1 and an empty coupling schedule (time updates and dynamic materials are
+  couplings) and at least one solver with `advance_ticks(n_ticks, t, dt_sync, stop_time) -> (ticks run, t)`, each
+  solver in turn takes the whole `advance` chunk (`advance_uncoupled`; the others step tick by tick, `_step_ticks`;
+  a different (ticks, t) between solvers raises). It must run exactly the tick loop (step(t, dt_sync) while fewer than
+  n_ticks ran and t < stop_time, t += dt_sync per tick), so outputs and stop times land on the same ticks. Solvers
+  without a coupling never read each other, so the order within a chunk does not change a result.
+  `study._run_harmonic_pulse` uses `advance_uncoupled` for its stride-1 solvers too. elastic_waves and em_fdtd_ez / _hz
+  have it (physics/acoustics, physics/em sub files).
 - `prepare`'s stride-cost `prepare_warnings` are warned only by `Simulation.run` (the model path validates strides).
   The runner never calls `solver.prepare` / `finalize` (`Simulation.finalize` does: builder, first `run`).
 - `flush()` (end of every time-dependent run, also after a cancel): the other couplings, the trailing solvers' partial

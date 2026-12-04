@@ -8,8 +8,9 @@ import numpy as np
 from ....core.backend import cp
 from ....core.kernels import real_raw_twin, twin
 
-from .fdtd_ez_2d_kernels import (_DISSIPATION_LINE, _add_pole_dissipation_host, drude_e_correction, h_coefficients,
-                                 host_coefficient, launch, lorentz_e_correction, numba_coefficient)
+from .fdtd_ez_2d_kernels import (CPML_DEVICE, _DISSIPATION_LINE, _add_pole_dissipation_host, drude_e_correction,
+                                 h_coefficients, host_coefficient, host_cpml_step, host_field_sets, launch,
+                                 lorentz_e_correction, numba_coefficient)
 from ..yee_grid import face_partner
 
 
@@ -24,92 +25,135 @@ __all__ = [
 # faces (spacing dy_j -> inv_dy_e[j]), E_y[i, j] / E_y[i-1, j] on its hi / lo x faces (inv_dx_e[i]). The j = 0 / i = 0
 # lo-face samples wrap to E_x[i, ny-1] / E_y[nx-1, j] on periodic axes and read 0 otherwise (tangential E = 0 half a
 # cell beyond the outermost centres, PEC, like the never-updated last face row / column). da / db from h_coefficients;
-# CPML kappa is folded into inv_d*_e. Bloch wraps (lo samples): this * wrap_cos - partner * wrap_sin, as the E_z
-# kernels (fdtd_ez_2d_kernels header; a real-only engine passes partner = this, cos 1, sin 0).
-_UPDATE_HZ_SOURCE = r"""
+# CPML kappa is folded into inv_d*_e. Bloch wraps (lo samples): this * wrap_cos - partner * wrap_sin; field sets and
+# the fused CPML (H_z -= db psi(dEy/dx) on x layers, += db psi(dEx/dy) on y layers) as the E_z kernels
+# (fdtd_ez_2d_kernels header).
+_UPDATE_HZ_SOURCE = CPML_DEVICE + r"""
 extern "C" __global__
 void update_hz_kernel(
-    real_t* __restrict__ hz,
-    const real_t* __restrict__ ex,
-    const real_t* __restrict__ ey,
+    real_t* hz_0, const real_t* ex_0, const real_t* ey_0,
+    real_t* hz_1, const real_t* ex_1, const real_t* ey_1,
     const real_t* __restrict__ da,
     const real_t* __restrict__ db,
     const real_t* __restrict__ inv_dx_e,
     const real_t* __restrict__ inv_dy_e,
-    int nx, int ny, int periodic_x, int periodic_y, int h_uniform,
-    const real_t* __restrict__ ex_partner,
-    const real_t* __restrict__ ey_partner,
-    real_t wrap_cos_x, real_t wrap_sin_x, real_t wrap_cos_y, real_t wrap_sin_y)
+    int nx, int ny, int periodic_x, int periodic_y, int h_uniform, int n_sets,
+    real_t wrap_cos_x, real_t wrap_sin_x, real_t wrap_cos_y, real_t wrap_sin_y,
+    CPML_AXIS_PARAMS(x), CPML_AXIS_PARAMS(y))
 {
     int j = blockIdx.x * blockDim.x + threadIdx.x;
     int i = blockIdx.y * blockDim.y + threadIdx.y;
-    if (i >= nx || j >= ny) return;
+    int s = blockIdx.z;
+    if (i >= nx || j >= ny || s >= n_sets) return;
+    real_t* __restrict__ hz = s ? hz_1 : hz_0;
+    const real_t* __restrict__ ex = s ? ex_1 : ex_0;
+    const real_t* __restrict__ ey = s ? ey_1 : ey_0;
+    const real_t* __restrict__ ex_partner = s ? ex_0 : ex_1;
+    const real_t* __restrict__ ey_partner = s ? ey_0 : ey_1;
+    real_t sin_x = s ? -wrap_sin_x : wrap_sin_x;
+    real_t sin_y = s ? -wrap_sin_y : wrap_sin_y;
     int idx = i * ny + j;
-    real_t curl = 0;
-    if (j >= 1)          curl += (ex[idx] - ex[idx - 1])             * inv_dy_e[j];
+    real_t d_y, d_x;   // the curl's dEx (y) and dEy (x) differences, read again by the CPML psi
+    if (j >= 1)          d_y = ex[idx] - ex[idx - 1];
     else if (periodic_y) {
         int wrapped = idx + ny - 1;
-        curl += (ex[idx] - (ex[wrapped] * wrap_cos_y - ex_partner[wrapped] * wrap_sin_y)) * inv_dy_e[j];
+        d_y = ex[idx] - (ex[wrapped] * wrap_cos_y - ex_partner[wrapped] * sin_y);
     }
-    else                 curl += ex[idx]                             * inv_dy_e[j];
-    if (i >= 1)          curl -= (ey[idx] - ey[idx - ny])            * inv_dx_e[i];
+    else                 d_y = ex[idx];
+    real_t curl = d_y * inv_dy_e[j];
+    if (i >= 1)          d_x = ey[idx] - ey[idx - ny];
     else if (periodic_x) {
         int wrapped = (nx - 1) * ny + j;
-        curl -= (ey[idx] - (ey[wrapped] * wrap_cos_x - ey_partner[wrapped] * wrap_sin_x)) * inv_dx_e[i];
+        d_x = ey[idx] - (ey[wrapped] * wrap_cos_x - ey_partner[wrapped] * sin_x);
     }
-    else                 curl -= ey[idx]                             * inv_dx_e[i];
+    else                 d_x = ey[idx];
+    curl -= d_x * inv_dx_e[i];
     int hc = h_uniform ? 0 : idx;
-    hz[idx] = da[hc] * hz[idx] + db[hc] * curl;
+    real_t b = db[hc];
+    real_t value = da[hc] * hz[idx] + b * curl;
+    int r;
+    if (nr_x && (r = rm_x[i]) >= 0)   // x layers: H_z -= db psi(dEy/dx)
+        value -= b * cpml_psi_step(psi_x, (s * nr_x + r) * ny + j, cf_x, nr_x, r, d_x);
+    if (nr_y && (r = rm_y[j]) >= 0)   // y layers: H_z += db psi(dEx/dy)
+        value += b * cpml_psi_step(psi_y, (s * nx + i) * nr_y + r, cf_y, nr_y, r, d_y);
+    hz[idx] = value;
 }
 """
 
 
-def _update_hz_host(hz, ex, ey, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform, ex_partner,
-                    ey_partner, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y):
-    da, db = (host_coefficient(values, h_uniform, hz.shape) for values in (da, db))
-    curl = np.empty_like(hz)
-    curl[:, 1:] = (ex[:, 1:] - ex[:, :-1]) * inv_dy_e[1:]
-    if periodic_y:
-        curl[:, 0] = (ex[:, 0] - (ex[:, -1] * wrap_cos_y - ex_partner[:, -1] * wrap_sin_y)) * inv_dy_e[0]
-    else:
-        curl[:, 0] = ex[:, 0] * inv_dy_e[0]
-    curl[1:] -= (ey[1:] - ey[:-1]) * inv_dx_e[1:, None]
-    if periodic_x:
-        curl[0] -= (ey[0] - (ey[-1] * wrap_cos_x - ey_partner[-1] * wrap_sin_x)) * inv_dx_e[0]
-    else:
-        curl[0] -= ey[0] * inv_dx_e[0]
-    hz *= da
-    curl *= db
-    hz += curl
+def _update_hz_host(hz_0, ex_0, ey_0, hz_1, ex_1, ey_1, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y,
+                    h_uniform, n_sets, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y,
+                    rm_x, cf_x, psi_x, nr_x, rm_y, cf_y, psi_y, nr_y):
+    da, db = (host_coefficient(values, h_uniform, hz_0.shape) for values in (da, db))
+    for s, (hz, ex, ey), (_, ex_partner, ey_partner), sin_x, sin_y in host_field_sets(
+            n_sets, (hz_0, ex_0, ey_0), (hz_1, ex_1, ey_1), wrap_sin_x, wrap_sin_y):
+        curl = np.empty_like(hz)
+        curl[:, 1:] = (ex[:, 1:] - ex[:, :-1]) * inv_dy_e[1:]
+        if periodic_y:
+            curl[:, 0] = (ex[:, 0] - (ex[:, -1] * wrap_cos_y - ex_partner[:, -1] * sin_y)) * inv_dy_e[0]
+        else:
+            curl[:, 0] = ex[:, 0] * inv_dy_e[0]
+        curl[1:] -= (ey[1:] - ey[:-1]) * inv_dx_e[1:, None]
+        if periodic_x:
+            curl[0] -= (ey[0] - (ey[-1] * wrap_cos_x - ey_partner[-1] * sin_x)) * inv_dx_e[0]
+        else:
+            curl[0] -= ey[0] * inv_dx_e[0]
+        hz *= da
+        curl *= db
+        hz += curl
+        layer = host_cpml_step(rm_x, cf_x, psi_x, nr_x, s, 0, lambda rows: ey[rows] - ey[rows - 1])
+        if layer is not None:
+            rows, psi = layer
+            hz[rows] -= db[rows] * psi
+        layer = host_cpml_step(rm_y, cf_y, psi_y, nr_y, s, 1, lambda rows: ex[:, rows] - ex[:, rows - 1])
+        if layer is not None:
+            rows, psi = layer
+            hz[:, rows] += db[:, rows] * psi
 
 
 def _update_hz_numba(numba):
     @numba.njit(parallel=True, cache=True)
-    def kernel(hz, ex, ey, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform, ex_partner,
-               ey_partner, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y):
+    def kernel(s, hz, ex, ey, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform, ex_partner,
+               ey_partner, wrap_cos_x, sin_x, wrap_cos_y, sin_y, rm_x, cf_x, psi_x, nr_x, rm_y, cf_y, psi_y, nr_y):
         for prange_i in numba.prange(nx):
             i = np.int64(prange_i)   # the parfor gufunc types the prange index uint64: mixed with int64 -> float64
             for j in range(ny):
                 if j >= 1:
-                    curl = (ex[i, j] - ex[i, j - 1]) * inv_dy_e[j]
+                    d_y = ex[i, j] - ex[i, j - 1]
                 elif periodic_y:
-                    curl = (ex[i, j] - (ex[i, ny - 1] * wrap_cos_y - ex_partner[i, ny - 1] * wrap_sin_y)) * inv_dy_e[j]
+                    d_y = ex[i, j] - (ex[i, ny - 1] * wrap_cos_y - ex_partner[i, ny - 1] * sin_y)
                 else:
-                    curl = ex[i, j] * inv_dy_e[j]
+                    d_y = ex[i, j]
+                curl = d_y * inv_dy_e[j]
                 if i >= 1:
-                    curl -= (ey[i, j] - ey[i - 1, j]) * inv_dx_e[i]
+                    d_x = ey[i, j] - ey[i - 1, j]
                 elif periodic_x:
-                    curl -= (ey[i, j] - (ey[nx - 1, j] * wrap_cos_x - ey_partner[nx - 1, j] * wrap_sin_x)) * inv_dx_e[i]
+                    d_x = ey[i, j] - (ey[nx - 1, j] * wrap_cos_x - ey_partner[nx - 1, j] * sin_x)
                 else:
-                    curl -= ey[i, j] * inv_dx_e[i]
-                if h_uniform:
-                    hz[i, j] = da[0, 0] * hz[i, j] + db[0, 0] * curl
-                else:
-                    hz[i, j] = da[i, j] * hz[i, j] + db[i, j] * curl
+                    d_x = ey[i, j]
+                curl -= d_x * inv_dx_e[i]
+                a = da[0, 0] if h_uniform else da[i, j]
+                b = db[0, 0] if h_uniform else db[i, j]
+                value = a * hz[i, j] + b * curl
+                if nr_x > 0 and rm_x[i] >= 0:
+                    r = rm_x[i]
+                    psi = cf_x[0, r] * psi_x[s, r, j] + cf_x[1, r] * d_x * cf_x[2, r]
+                    psi_x[s, r, j] = psi
+                    value -= b * psi
+                if nr_y > 0 and rm_y[j] >= 0:
+                    r = rm_y[j]
+                    psi = cf_y[0, r] * psi_y[s, i, r] + cf_y[1, r] * d_y * cf_y[2, r]
+                    psi_y[s, i, r] = psi
+                    value += b * psi
+                hz[i, j] = value
 
-    def call(hz, ex, ey, da, db, *args):   # uniform storage (1,) -> (1, 1): every indexed array is 2D (numba trap)
-        uniform = args[6]
-        kernel(hz, ex, ey, numba_coefficient(da, uniform), numba_coefficient(db, uniform), *args)
+    def call(hz_0, ex_0, ey_0, hz_1, ex_1, ey_1, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform,
+             n_sets, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y, *cpml):
+        da, db = numba_coefficient(da, h_uniform), numba_coefficient(db, h_uniform)   # (1, 1): 2D (numba trap)
+        for s, (hz, ex, ey), (_, ex_partner, ey_partner), sin_x, sin_y in host_field_sets(
+                n_sets, (hz_0, ex_0, ey_0), (hz_1, ex_1, ey_1), wrap_sin_x, wrap_sin_y):
+            kernel(s, hz, ex, ey, da, db, inv_dx_e, inv_dy_e, nx, ny, periodic_x, periodic_y, h_uniform, ex_partner,
+                   ey_partner, wrap_cos_x, sin_x, wrap_cos_y, sin_y, *cpml)
     return call
 
 
@@ -121,56 +165,90 @@ update_hz_kernel = real_raw_twin('em2d.update_hz', _UPDATE_HZ_SOURCE, 'update_hz
 # eps_y dEy/dt = -dHz/dx - sigma_y Ey on the hi-x face: -(H_z[i+1, j] - H_z[i, j]) inv_dx_h[i].
 # The last face row / column wraps to H_z of cell 0 on periodic axes (inv_d*_h[n-1] = 1 / wrap spacing) and is never
 # updated otherwise (stays 0). ca_* / cb_* from e_face_coefficients; CPML kappa is folded into inv_d*_h. Bloch wraps
-# (hi samples): this * wrap_cos + partner * wrap_sin.
-_UPDATE_EXY_SOURCE = r"""
+# (hi samples): this * wrap_cos + partner * wrap_sin; field sets and the fused CPML (E_x += cb_x psi(dHz/dy) on y
+# layers, E_y -= cb_y psi(dHz/dx) on x layers) as the E_z kernels.
+_UPDATE_EXY_SOURCE = CPML_DEVICE + r"""
 extern "C" __global__
 void update_exy_kernel(
-    real_t* __restrict__ ex,
-    real_t* __restrict__ ey,
-    const real_t* __restrict__ hz,
+    real_t* ex_0, real_t* ey_0, const real_t* hz_0,
+    real_t* ex_1, real_t* ey_1, const real_t* hz_1,
     const real_t* __restrict__ ca_x,
     const real_t* __restrict__ cb_x,
     const real_t* __restrict__ ca_y,
     const real_t* __restrict__ cb_y,
     const real_t* __restrict__ inv_dx_h,
     const real_t* __restrict__ inv_dy_h,
-    int nx, int ny, int periodic_x, int periodic_y, int ca_uniform,
-    const real_t* __restrict__ hz_partner,
-    real_t wrap_cos_x, real_t wrap_sin_x, real_t wrap_cos_y, real_t wrap_sin_y)
+    int nx, int ny, int periodic_x, int periodic_y, int ca_uniform, int n_sets,
+    real_t wrap_cos_x, real_t wrap_sin_x, real_t wrap_cos_y, real_t wrap_sin_y,
+    CPML_AXIS_PARAMS(x), CPML_AXIS_PARAMS(y))
 {
     int j = blockIdx.x * blockDim.x + threadIdx.x;
     int i = blockIdx.y * blockDim.y + threadIdx.y;
-    if (i >= nx || j >= ny) return;
+    int s = blockIdx.z;
+    if (i >= nx || j >= ny || s >= n_sets) return;
+    real_t* __restrict__ ex = s ? ex_1 : ex_0;
+    real_t* __restrict__ ey = s ? ey_1 : ey_0;
+    const real_t* __restrict__ hz = s ? hz_1 : hz_0;
+    const real_t* __restrict__ hz_partner = s ? hz_0 : hz_1;
+    real_t sin_x = s ? -wrap_sin_x : wrap_sin_x;
+    real_t sin_y = s ? -wrap_sin_y : wrap_sin_y;
     int idx = i * ny + j;
     int ac = ca_uniform ? 0 : idx;
     real_t h = hz[idx];
-    if (j < ny - 1)      ex[idx] = ca_x[ac] * ex[idx] + cb_x[idx] * (hz[idx + 1]  - h) * inv_dy_h[j];
+    int r;
+    if (j < ny - 1) {
+        real_t difference = hz[idx + 1] - h;
+        real_t c = cb_x[idx];
+        real_t value = ca_x[ac] * ex[idx] + c * difference * inv_dy_h[j];
+        if (nr_y && (r = rm_y[j]) >= 0)   // y layers: E_x += cb_x psi(dHz/dy)
+            value += c * cpml_psi_step(psi_y, (s * nx + i) * nr_y + r, cf_y, nr_y, r, difference);
+        ex[idx] = value;
+    }
     else if (periodic_y) ex[idx] = ca_x[ac] * ex[idx] + cb_x[idx]
-                                   * (hz[i * ny] * wrap_cos_y + hz_partner[i * ny] * wrap_sin_y - h) * inv_dy_h[j];
-    if (i < nx - 1)      ey[idx] = ca_y[ac] * ey[idx] - cb_y[idx] * (hz[idx + ny] - h) * inv_dx_h[i];
+                                   * (hz[i * ny] * wrap_cos_y + hz_partner[i * ny] * sin_y - h) * inv_dy_h[j];
+    if (i < nx - 1) {
+        real_t difference = hz[idx + ny] - h;
+        real_t c = cb_y[idx];
+        real_t value = ca_y[ac] * ey[idx] - c * difference * inv_dx_h[i];
+        if (nr_x && (r = rm_x[i]) >= 0)   // x layers: E_y -= cb_y psi(dHz/dx)
+            value -= c * cpml_psi_step(psi_x, (s * nr_x + r) * ny + j, cf_x, nr_x, r, difference);
+        ey[idx] = value;
+    }
     else if (periodic_x) ey[idx] = ca_y[ac] * ey[idx] - cb_y[idx]
-                                   * (hz[j] * wrap_cos_x + hz_partner[j] * wrap_sin_x - h) * inv_dx_h[i];
+                                   * (hz[j] * wrap_cos_x + hz_partner[j] * sin_x - h) * inv_dx_h[i];
 }
 """
 
 
-def _update_exy_host(ex, ey, hz, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x, periodic_y,
-                     ca_uniform, hz_partner, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y):
-    ca_x, ca_y = (host_coefficient(values, ca_uniform, hz.shape) for values in (ca_x, ca_y))
-    ex[:, :-1] = ca_x[:, :-1] * ex[:, :-1] + cb_x[:, :-1] * (hz[:, 1:] - hz[:, :-1]) * inv_dy_h[:-1]
-    if periodic_y:
-        ex[:, -1] = ca_x[:, -1] * ex[:, -1] + cb_x[:, -1] * (
-            hz[:, 0] * wrap_cos_y + hz_partner[:, 0] * wrap_sin_y - hz[:, -1]) * inv_dy_h[-1]
-    ey[:-1] = ca_y[:-1] * ey[:-1] - cb_y[:-1] * (hz[1:] - hz[:-1]) * inv_dx_h[:-1, None]
-    if periodic_x:
-        ey[-1] = ca_y[-1] * ey[-1] - cb_y[-1] * (
-            hz[0] * wrap_cos_x + hz_partner[0] * wrap_sin_x - hz[-1]) * inv_dx_h[-1]
+def _update_exy_host(ex_0, ey_0, hz_0, ex_1, ey_1, hz_1, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x,
+                     periodic_y, ca_uniform, n_sets, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y,
+                     rm_x, cf_x, psi_x, nr_x, rm_y, cf_y, psi_y, nr_y):
+    ca_x, ca_y = (host_coefficient(values, ca_uniform, hz_0.shape) for values in (ca_x, ca_y))
+    for s, (ex, ey, hz), (_, _, hz_partner), sin_x, sin_y in host_field_sets(
+            n_sets, (ex_0, ey_0, hz_0), (ex_1, ey_1, hz_1), wrap_sin_x, wrap_sin_y):
+        ex[:, :-1] = ca_x[:, :-1] * ex[:, :-1] + cb_x[:, :-1] * (hz[:, 1:] - hz[:, :-1]) * inv_dy_h[:-1]
+        if periodic_y:
+            ex[:, -1] = ca_x[:, -1] * ex[:, -1] + cb_x[:, -1] * (
+                hz[:, 0] * wrap_cos_y + hz_partner[:, 0] * sin_y - hz[:, -1]) * inv_dy_h[-1]
+        ey[:-1] = ca_y[:-1] * ey[:-1] - cb_y[:-1] * (hz[1:] - hz[:-1]) * inv_dx_h[:-1, None]
+        if periodic_x:
+            ey[-1] = ca_y[-1] * ey[-1] - cb_y[-1] * (
+                hz[0] * wrap_cos_x + hz_partner[0] * sin_x - hz[-1]) * inv_dx_h[-1]
+        layer = host_cpml_step(rm_x, cf_x, psi_x, nr_x, s, 0, lambda rows: hz[rows + 1] - hz[rows])
+        if layer is not None:
+            rows, psi = layer
+            ey[rows] -= cb_y[rows] * psi
+        layer = host_cpml_step(rm_y, cf_y, psi_y, nr_y, s, 1, lambda rows: hz[:, rows + 1] - hz[:, rows])
+        if layer is not None:
+            rows, psi = layer
+            ex[:, rows] += cb_x[:, rows] * psi
 
 
 def _update_exy_numba(numba):
     @numba.njit(parallel=True, cache=True)
-    def kernel(ex, ey, hz, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x, periodic_y,
-               ca_uniform, hz_partner, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y):
+    def kernel(s, ex, ey, hz, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x, periodic_y,
+               ca_uniform, hz_partner, wrap_cos_x, sin_x, wrap_cos_y, sin_y, rm_x, cf_x, psi_x, nr_x, rm_y, cf_y, psi_y,
+               nr_y):
         for prange_i in numba.prange(nx):
             i = np.int64(prange_i)   # the parfor gufunc types the prange index uint64: mixed with int64 -> float64
             for j in range(ny):
@@ -178,19 +256,39 @@ def _update_exy_numba(numba):
                 a_y = ca_y[0, 0] if ca_uniform else ca_y[i, j]
                 h = hz[i, j]
                 if j < ny - 1:
-                    ex[i, j] = a_x * ex[i, j] + cb_x[i, j] * (hz[i, j + 1] - h) * inv_dy_h[j]
+                    difference = hz[i, j + 1] - h
+                    c = cb_x[i, j]
+                    value = a_x * ex[i, j] + c * difference * inv_dy_h[j]
+                    if nr_y > 0 and rm_y[j] >= 0:
+                        r = rm_y[j]
+                        psi = cf_y[0, r] * psi_y[s, i, r] + cf_y[1, r] * difference * cf_y[2, r]
+                        psi_y[s, i, r] = psi
+                        value += c * psi
+                    ex[i, j] = value
                 elif periodic_y:
                     ex[i, j] = a_x * ex[i, j] + cb_x[i, j] * (
-                        hz[i, 0] * wrap_cos_y + hz_partner[i, 0] * wrap_sin_y - h) * inv_dy_h[j]
+                        hz[i, 0] * wrap_cos_y + hz_partner[i, 0] * sin_y - h) * inv_dy_h[j]
                 if i < nx - 1:
-                    ey[i, j] = a_y * ey[i, j] - cb_y[i, j] * (hz[i + 1, j] - h) * inv_dx_h[i]
+                    difference = hz[i + 1, j] - h
+                    c = cb_y[i, j]
+                    value = a_y * ey[i, j] - c * difference * inv_dx_h[i]
+                    if nr_x > 0 and rm_x[i] >= 0:
+                        r = rm_x[i]
+                        psi = cf_x[0, r] * psi_x[s, r, j] + cf_x[1, r] * difference * cf_x[2, r]
+                        psi_x[s, r, j] = psi
+                        value -= c * psi
+                    ey[i, j] = value
                 elif periodic_x:
                     ey[i, j] = a_y * ey[i, j] - cb_y[i, j] * (
-                        hz[0, j] * wrap_cos_x + hz_partner[0, j] * wrap_sin_x - h) * inv_dx_h[i]
+                        hz[0, j] * wrap_cos_x + hz_partner[0, j] * sin_x - h) * inv_dx_h[i]
 
-    def call(ex, ey, hz, ca_x, cb_x, ca_y, *args):   # uniform storage (1,) -> (1, 1) (numba trap: 2D arrays only)
-        uniform = args[7]
-        kernel(ex, ey, hz, numba_coefficient(ca_x, uniform), cb_x, numba_coefficient(ca_y, uniform), *args)
+    def call(ex_0, ey_0, hz_0, ex_1, ey_1, hz_1, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x,
+             periodic_y, ca_uniform, n_sets, wrap_cos_x, wrap_sin_x, wrap_cos_y, wrap_sin_y, *cpml):
+        ca_x, ca_y = numba_coefficient(ca_x, ca_uniform), numba_coefficient(ca_y, ca_uniform)   # (1, 1): 2D
+        for s, (ex, ey, hz), (_, _, hz_partner), sin_x, sin_y in host_field_sets(
+                n_sets, (ex_0, ey_0, hz_0), (ex_1, ey_1, hz_1), wrap_sin_x, wrap_sin_y):
+            kernel(s, ex, ey, hz, ca_x, cb_x, ca_y, cb_y, inv_dx_h, inv_dy_h, nx, ny, periodic_x, periodic_y,
+                   ca_uniform, hz_partner, wrap_cos_x, sin_x, wrap_cos_y, sin_y, *cpml)
     return call
 
 

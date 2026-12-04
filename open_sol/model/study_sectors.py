@@ -70,7 +70,7 @@ def _run_sectors(spec, registry, build, emit, control, service, on_session, prev
     session = previous_session
 
     def finish(run_session, summary):   # feature results of a sector run (none of a cancelled one)
-        return {} if summary['status'] == 'cancelled' else _feature_results(run_session, emit, unavailable)
+        return {} if summary['status'] == 'cancelled' else _feature_results(run_session, emit, unavailable, summary)
 
     for index, (label, sector_spec) in enumerate(sectors):
         if index > 0 and control.checkpoint_cancelled(service):

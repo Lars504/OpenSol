@@ -181,6 +181,22 @@ class EMPhysics(PhysicsSolver):
             self._calibrate_sources()
         self.engine.advance(self.sources, self.monitors)
 
+    def advance_ticks(self, n_ticks, t, dt, stop_time):
+        """MultiphysicsRunner hand-off (stride 1, no coupling: nothing writes a slot between ticks): the runner's tick
+        loop in one call, one step per tick while fewer than n_ticks ran and t < stop_time, t += dt (the engine keeps
+        its own clock, as step); the engine replays runs of quiet steps as one graph each (advance_steps). Returns
+        (ticks run, t after them)."""
+        n_run = 0
+        while n_run < n_ticks and t < stop_time:
+            t = t + dt
+            n_run += 1
+        if n_run:
+            self.engine.refresh_coefficients()
+            if self._calibration_dirty:
+                self._calibrate_sources()
+            self.engine.advance_steps(n_run, self.sources, self.monitors)
+        return n_run, t
+
     def dt_limit(self) -> float:
         return self.engine.dt_limit()
 
