@@ -92,6 +92,7 @@ _TEXTS.update(derived_headers=list(results_field.DERIVED_HEADERS), sectors_tip=S
 def register(app):
     routes = _ResultsRoutes(app)
     app.read_results_field = routes.read_shown_field   # scene_api's canvas field view: the Field tab's read
+    app.results_state = routes._state                  # _bridge_snapshot: whose session the bridge holds
     app.route('GET', ROUTE_PREFIX, routes.get)
     app.route('POST', ROUTE_PREFIX, routes.post)
     app.route('GET', PAGE_PREFIX, routes.page)
@@ -183,6 +184,7 @@ class _ResultsRoutes:
         results = state.session_results(bridge, refusal)
         with app.doc_lock:
             document = app.document
+            generation = app.document_generation
             current = document.results_current(spec)
             names_spec = (spec or document.spec).copy()
             registry = document.registry
@@ -195,7 +197,8 @@ class _ResultsRoutes:
             shows_results = build is not None or bool(state.results) or bool(state.live_series)
         tabs = tab_keys(build, wavelength_keys)
         sweep = (study or {}).get('sweep') or live_sweep
-        reply = {'available': build is not None and spec is not None, 'busy': bridge.busy, 'running': running,
+        reply = {'available': build is not None and spec is not None, 'generation': generation,
+                 'busy': bridge.busy, 'running': running,
                  'finished': study is not None, 'progress': progress,
                  'banner': out_of_date_text(spec, lost_reason) if shows_results and not current else '',
                  'tabs': {**{name: bool(keys) for name, keys in tabs.items()},
@@ -763,9 +766,13 @@ def _study_views(study, spec):
 # ---- helpers ----
 def _bridge_snapshot(app):
     """results_spec, last_build_summary, last_study_summary and busy of app.bridge_state read together under doc_lock
-    (the pump changes them under it): one consistent view of the last job's results."""
+    (the pump changes them under it): one consistent view of the last job's results. A session of the model before
+    the last New / Open reads as none (ResultsState.stale_build), as gui ResultsPanel drops its summary."""
     with app.doc_lock:
         state = app.bridge_state
+        if state.last_build_summary is app.results_state.stale_build:
+            return types.SimpleNamespace(results_spec=None, last_build_summary=None, last_study_summary=None,
+                                         busy=bool(state.busy))
         return types.SimpleNamespace(results_spec=state.results_spec, last_build_summary=state.last_build_summary,
                                      last_study_summary=state.last_study_summary, busy=bool(state.busy))
 

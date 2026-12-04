@@ -75,6 +75,11 @@ class ResultsState:
         self.lock = threading.RLock()
         self._fetch_lock = threading.Lock()
         self._generation = None
+        # the bridge's build summary when the document was last replaced (or of a replaced model's later build):
+        # while app.bridge_state still holds it, its session is the old model's and the Results show nothing (gui
+        # ResultsPanel._on_document_replaced drops its summary). Written under app.doc_lock, never under self.lock.
+        self.stale_build = None
+        app.document.replaced.connect(self._on_replaced)
         self._reset()
         for event_type, handler in (('built', self._on_built), ('build_failed', self._on_build_failed),
                                     ('study_started', self._on_study_started),
@@ -110,6 +115,10 @@ class ResultsState:
                 self._generation = generation
                 self._reset()
 
+    def _on_replaced(self):
+        """New / open (document signal, under doc_lock): the worker's session is the old model's until a build."""
+        self.stale_build = self._app.bridge_state.last_build_summary
+
     # ---- pump events (hook thread) ----
     def _current(self, data):
         self.sync()
@@ -117,6 +126,8 @@ class ResultsState:
 
     def _on_built(self, data, job):
         if not self._current(data):
+            with self._app.doc_lock:   # a replaced model's job built after the replace: not this model's session
+                self.stale_build = data['summary']
             return
         with self.lock:
             self.fetched_for, self.results, self.result_errors, self.parameters = None, {}, [], None

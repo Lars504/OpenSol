@@ -159,7 +159,8 @@
     .res-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .res-row select { max-width: 100%; }
     .res-grow { flex: 1; }
-    .res-view { display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 240px; }
+    /* never shrunk below its content (two views on one page overlapped): the page scrolls instead */
+    .res-view { display: flex; flex-direction: column; gap: 3px; flex: 1 0 auto; min-height: 240px; }
     .res-plot { flex: 1; min-height: 200px; position: relative; }
     .res-polar { min-height: 260px; height: 300px; position: relative; }
     .res-list { min-height: 3.2em; max-height: 90px; }
@@ -500,6 +501,7 @@
     let v;
     try { v = await OS.api('/api/results'); } catch (e) { failed('Results: could not list the result views', e); return; }
     if (token !== R.loading) return;
+    if (R.views && v.generation !== R.views.generation) forgetResults();
     R.views = v;
     R.texts = v.texts;
     buildTabs();
@@ -522,6 +524,22 @@
     for (const view of views) view.dirty = true;
     loadDerived();
     selectTab(R.tab);
+  }
+
+  /* New / Open (a new document generation): every shown result was the old model's (gui ResultsPanel
+     _on_document_replaced) */
+  function forgetResults() {
+    stopReplay();
+    F.shown = null;
+    F.frames = null;
+    F.dft = null;
+    F.cutCentres = null;
+    F.viewRange = null;
+    F.readout.textContent = '';
+    drawField();
+    PR.line = null;
+    PR.field = null;
+    setMessage('');
   }
 
   /* ================================================================================================= Field */
