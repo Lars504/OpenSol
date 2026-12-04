@@ -10,6 +10,11 @@ Routes (register):
   GET  /api/mesh/status        ?mesh=: the mesh form's Build mesh status line -> {mesh, element, pending, text}
   POST /api/mesh/memory_override {on: bool} -> {on}: solver_defaults.memory_check 'warning' (on) / 'error', one
                                undoable 'all' edit (the mesh form's 'Override memory warning' tick box).
+  GET  /api/mesh/adapted       the last mesh refinement run's refined meshes (summary 'convergence' of the last study):
+                               {level, level_text ('' without), meshes [the names the canvas field view draws for
+                               'Show mesh' (scene_api)], can_keep (gui.results_convergence: Keep adapted mesh)}
+  POST /api/mesh/keep_adapted  {} -> {names}: 'Keep adapted mesh' (document.keep_adapted_meshes, one undoable edit;
+                               400 when the last run has none or a refined mesh is gone)
 The store (app.mesh_store, also drawn by scene_api's mesh view) is driven like gui.mesh_preview: its worker calls are
 pump calls (callbacks under doc_lock, dropped after a document replace), built / build_failed / study_finished /
 study_failed of current jobs reach it through app.on_event hooks (which take doc_lock), its auto-preview timer is a
@@ -19,6 +24,7 @@ Element counts reach the document only through the store (set_element_counts), a
 """
 import threading
 
+from ..app_state.canvas_model import adapted_mesh_estimates, convergence_last_level
 from ..app_state.document import EstimateFailure
 from ..app_state.mesh_store import AUTO_PREVIEW_DELAY_S, ElementMeshStore
 from ..app_state.mesh_texts import mesh_color
@@ -52,6 +58,8 @@ def register(app):
     app.route('POST', '/api/mesh/build', _post_build)
     app.route('GET', '/api/mesh/status', _get_status)
     app.route('POST', '/api/mesh/memory_override', _post_memory_override)
+    app.route('GET', '/api/mesh/adapted', _get_adapted, exact=True)
+    app.route('POST', '/api/mesh/keep_adapted', _post_keep_adapted, exact=True)
     if 'mesh.js' not in app.static_scripts:   # index.html also lists it statically
         app.static_scripts.append('mesh.js')
 
@@ -284,3 +292,32 @@ def _post_memory_override(app, req):
         app.document.mutate('all', lambda spec: setattr(spec.solver_defaults, 'memory_check', level),
                             'Set solver default memory_check')
         return {'on': memory_check_level(app.document.spec) != 'error'}
+
+
+# ---- mesh refinement: the last level's refined meshes ----
+def _convergence_report(app):
+    """(summary 'convergence' of the last study or None, results spec, registry), read under doc_lock."""
+    with app.doc_lock:
+        study, results_spec = app.bridge_state.last_study_summary, app.bridge_state.results_spec
+        return (study or {}).get('convergence') or None, results_spec, app.document.registry
+
+
+def _get_adapted(app, _req):
+    report, results_spec, registry = _convergence_report(app)
+    level = convergence_last_level(report)
+    estimates, level_text = adapted_mesh_estimates(report, results_spec, registry)
+    return {'level': level, 'level_text': level_text, 'meshes': sorted(estimates),
+            'can_keep': bool(report and level > 0 and report.get('adapted_meshes'))}
+
+
+def _post_keep_adapted(app, _req):
+    """gui.results_convergence._keep_adapted_meshes."""
+    report = _convergence_report(app)[0]
+    if report is None:
+        raise ValueError('Keep adapted mesh: the last run was no mesh refinement study')
+    with app.doc_lock:
+        try:
+            names = app.document.keep_adapted_meshes(report.get('adapted_meshes') or [])
+        except KeyError as exc:
+            raise ValueError(f'Keep adapted mesh: {exc}') from None
+    return {'names': list(names)}
