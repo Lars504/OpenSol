@@ -87,6 +87,12 @@
     return plotStylePromise;
   }
 
+  // a holder's OSPlot destroyed (it observes the document root and the colour scheme) -> an empty holder
+  function dropPlot(holder) {
+    if (holder && holder.plot) holder.plot.destroy();
+    return {};
+  }
+
   // one OSPlot per host element, recreated only when its axes change (labels, log modes): data and title changes go
   // through setOptions / setSeries so the user's zoom survives a redraw (the Qt rule)
   function drawPlot(host, holder, data) {
@@ -532,7 +538,7 @@
 
   async function drawCurves() {
     const plot = C.data && C.data.plots[Number(C.plotChoice.value) || 0];
-    if (!plot) { C.plot.replaceChildren(el('div', { class: 'res-msg', text: 'Nothing to draw.' })); R.curves.holder = {}; return; }
+    if (!plot) { C.plot.replaceChildren(el('div', { class: 'res-msg', text: 'Nothing to draw.' })); R.curves.holder = dropPlot(R.curves.holder); return; }
     try { drawPlot(C.plot, R.curves.holder, await plotSeries(plot)); }
     catch (e) { failed('Results: curve not drawn', e); }
   }
@@ -565,7 +571,7 @@
     try { reply = await OS.api(`/api/results/sweep?${qs({ index: W.choice.value })}`); }
     catch (e) { failed('Results: sweep plot not fetched', e); return; }
     if (token !== sweepToken) return;
-    if (!reply.available) { W.plot.replaceChildren(el('div', { class: 'res-msg', text: reply.message })); R.sweep.holder = {}; return; }
+    if (!reply.available) { W.plot.replaceChildren(el('div', { class: 'res-msg', text: reply.message })); R.sweep.holder = dropPlot(R.sweep.holder); return; }
     try { drawPlot(W.plot, R.sweep.holder, await plotSeries(reply.plot)); }
     catch (e) { failed('Results: sweep plot not drawn', e); }
   }
@@ -612,7 +618,7 @@
       D.seriesPlot.hidden = false;
       try { drawPlot(D.seriesPlot, R.derived.seriesHolder, await plotSeries(reply.series_plot)); }
       catch (e) { failed('Results: derived series not drawn', e); }
-    } else { D.seriesPlot.hidden = true; D.seriesPlot.replaceChildren(); R.derived.seriesHolder = {}; }
+    } else { D.seriesPlot.hidden = true; D.seriesPlot.replaceChildren(); R.derived.seriesHolder = dropPlot(R.derived.seriesHolder); }
   }
 
   async function drawDerivedCurve() {
@@ -622,7 +628,7 @@
     const errors = Object.entries(entry.errors).map(([name, text]) => `${name}: ${text}`);
     D.curveNotes.textContent = [...entry.notes, ...(errors.length ? ['Not drawn: ' + errors.join('; ')] : [])].join('\n');
     D.curveNotes.classList.toggle('bad', errors.length > 0);
-    if (!entry.xy) { D.curvePlot.replaceChildren(); R.derived.holder = {}; return; }
+    if (!entry.xy) { D.curvePlot.replaceChildren(); R.derived.holder = dropPlot(R.derived.holder); return; }
     try { drawPlot(D.curvePlot, R.derived.holder, await plotSeries(entry.xy)); }
     catch (e) { failed('Results: derived curve not drawn', e); }
   }

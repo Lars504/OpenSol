@@ -27,7 +27,10 @@ def _document_path(app, req):
     if path:
         return path
     document = getattr(app, 'document', None)
-    return getattr(document, 'path', None) if document is not None else None
+    if document is None:
+        return None
+    with app.doc_lock:   # the document is read only under it (server.py contract)
+        return document.path
 
 
 def register(app):

@@ -10,8 +10,8 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
-from ..app_state.canvas_scene import (CATEGORY_COLORS, FACE_LABEL_COLOR as _FACE_LABEL_COLOR,  # noqa: F401 (re-exported)
-                                      HIGHLIGHT_COLOR, MATERIAL_COLORS, CellFrame as _CellFrame,
+from ..app_state.canvas_scene import CATEGORY_COLORS, MATERIAL_COLORS  # noqa: F401 (re-exported: preview_3d)
+from ..app_state.canvas_scene import (FACE_LABEL_COLOR as _FACE_LABEL_COLOR, HIGHLIGHT_COLOR, CellFrame as _CellFrame,
                                       absent_from_layer as _absent_from_layer, channel_glyph_type,
                                       enabled_features as _enabled_features, face_texts, glyph_color,
                                       glyph_geometry, glyph_symbol, highlight_request,
@@ -20,15 +20,13 @@ from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.mesh import has_uniform_spacing
 from ..model.expressions import error_message
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
-                              expand_entities, is_array_copy, line_orientation, material_preview, outline, point_z,
-                              preview_pixel_centers, rasterize, rasterize_window, resolve_geometry, section_mask,
+                              expand_entities, is_array_copy, material_preview, outline, preview_pixel_centers, rasterize, rasterize_window, resolve_geometry, section_mask,
                               vertical_section, z_extent)
 from ..model.interface_sampling import interface_objects, interface_selection, object_outline
-from ..model.schema import fill_defaults, known_physics
-from ..model.spec import outer_faces
+from ..model.schema import known_physics
 from ..viz.common import containing_cells, edges_from_centers, length_unit, tetrahedron_mesh_cut
 from ..viz.visualization import DARK_CMAPS
-from .document import COMPUTED_RESULTS_NODE, MESHES_NODE, harmonic_channel_polarizations, mesh_of_node
+from .document import COMPUTED_RESULTS_NODE, MESHES_NODE, mesh_of_node
 from .forms import face_cell_counts_text, format_quantity, rich_tooltip, wrapped_label
 from .helpers import coupling_mesh_text, field_mesh_name, mesh_badge_html, mesh_color, mesh_summary_text, several_meshes
 from .mesh_preview import AUTO_PREVIEW_MAX_ELEMENTS, AUTO_PREVIEW_MAX_TETRAHEDRA
