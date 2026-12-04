@@ -1,6 +1,5 @@
 """TensorAccess (Cartesian 2D / 3D windows), MappedAccess (polar / spherical windows, cylindrical sectors) and
 LineAccess (1D models): the FieldAccess of tensor-grid Session views."""
-import itertools
 import math
 
 import numpy as np
@@ -9,7 +8,6 @@ from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TENSOR_MESH
 from ..core.grid_transfer import GridTransfer
 from ..core.metric import window_metric, window_metric_3d
-from ..core.mirror import field_parity, image_sign, mirror_faces, touch_factor
 from .analytic import segment_cells, segment_trilinear_weights
 from .field_access import DISPLAY_MAX_PIXELS, FieldAccess, cut_plane, mode_volume_ratio
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData, host_float32
@@ -269,7 +267,8 @@ class TensorAccess(FieldAccess):
     # ---- derived values ----
     def evaluate(self, compiled, selection, operation, point, earlier):
         """Area-weighted reductions over the window cells (axisymmetric solvers: ring volumes 2 pi r_c dx dy; 3D one
-        z plane at a time); an 'interface' selection reduces one-sided outline samples (_evaluate_interface)."""
+        z plane at a time) and the mirror images of the selection (the unfolded model; FieldAccess._mirror_images); an
+        'interface' selection reduces one-sided outline samples (_evaluate_interface)."""
         interface = interface_selection(self.view.spec, selection)
         if interface is not None:
             return self._evaluate_interface(compiled, interface, operation, earlier)
@@ -285,26 +284,32 @@ class TensorAccess(FieldAccess):
         mask = self._selection_mask(selection, window_shape)
         if mask is not None and not bool(mask.any()):
             raise ValueError(f'selection {list(selection)} covers no cell of the physical window')
+        images = self._mirror_images(compiled.names, self._touched_faces(mask), operation, earlier)
         if by_planes:
-            return self._evaluate_planes(compiled, namespace, mask, operation, point)
+            return self._evaluate_planes(compiled, namespace, mask, operation, point, images)
         values = xp.broadcast_to(xp.asarray(compiled.evaluate(namespace, xp=xp)), window_shape)
+        drawn_and_images = [values] + [xp.broadcast_to(xp.asarray(compiled.evaluate(image, xp=xp)), window_shape)
+                                       for image in images.namespaces(namespace)]
         if operation in ('max', 'min'):
-            return self._window_extreme(compiled, namespace, values, mask, operation)
+            return self._window_extreme(drawn_and_images, mask, operation)
         cell_area = self._cell_measures(window_shape, compiled.names)
-        weighted = values * cell_area
-        if mask is not None:
-            weighted = xp.where(mask, weighted, 0.0)
-            cell_area = xp.where(mask, cell_area, 0.0)
-        integral = float(weighted.sum())
+
+        def total(array):   # device scalar of the area-weighted sum under the mask
+            weighted = array * cell_area
+            return (weighted if mask is None else xp.where(mask, weighted, 0.0)).sum()
+        integral = images.unchanged * total(values)   # the unfolded integral: every image of the selection
+        for image_values in drawn_and_images[1:]:
+            integral = integral + total(image_values)
+        integral = float(integral)
         if operation == 'mean':
-            return integral / float(cell_area.sum())
-        integral *= touch_factor(mirror_faces(self.view.spec), self._touched_faces(mask))
+            measure = cell_area if mask is None else xp.where(mask, cell_area, 0.0)
+            return integral / (images.count * float(measure.sum()))
         if operation == 'integral':
             return integral
         if point:   # mode_volume, the field-at-point definition
             reference = self._value_at_point(values, point)
         else:
-            reference = self._window_extreme(compiled, namespace, values, mask, 'max')
+            reference = self._window_extreme(drawn_and_images, mask, 'max')
         return mode_volume_ratio(integral, reference)
 
     def _reduces_by_planes(self):
@@ -334,78 +339,23 @@ class TensorAccess(FieldAccess):
             - x_edges[window_x.start]
         return self.domain.xp.asarray(self.view._ring_angle(names) * radii)[:, None]
 
-    def _window_extreme(self, compiled, namespace, values, mask, operation) -> float:
-        """'max' / 'min' of window-shaped `values` (the compiled expression on namespace) under mask (None: all) and of
-        the expression over the mirror images the selection reaches (_image_namespaces): the unfolded extreme."""
+    def _window_extreme(self, arrays, mask, operation) -> float:
+        """'max' / 'min' under mask (None: all) of window-shaped device arrays: the drawn values and those of their
+        mirror images (FieldAccess._mirror_images), so the unfolded extreme."""
         xp = self.domain.xp
         fill = -math.inf if operation == 'max' else math.inf
         extremes = []
-        images = self._image_namespaces(compiled.names, namespace, mask)
-        for image_values in [values] + [xp.broadcast_to(xp.asarray(compiled.evaluate(image, xp=xp)), values.shape)
-                                        for image in images]:
-            masked = image_values if mask is None else xp.where(mask, image_values, fill)
+        for array in arrays:
+            masked = array if mask is None else xp.where(mask, array, fill)
             extremes.append(masked.max() if operation == 'max' else masked.min())
         stacked = xp.stack([xp.asarray(extreme) for extreme in extremes])   # one host sync
         return float(stacked.max() if operation == 'max' else stacked.min())
 
-    def _image_namespaces(self, names, namespace, mask) -> list:
-        """Namespaces of the mirror images of the window (or of a selection reaching mirror planes; symmetry 2.5) for
-        extremes over the unfolded model: one per non-empty set of the reached mirror faces, each field times its
-        image sign (core.mirror.image_sign of its FieldInfo parity; a phase gains pi), coordinates reflected about the
-        planes; images equal to the drawn half are left out. ValueError for a field of unknown parity, coordinates on
-        a polar / spherical window or a coordinate of an axis mirrored on both faces (the unfolding repeats)."""
-        spec = self.view.spec
-        faces = mirror_faces(spec)
-        reached = self._touched_faces(mask)
-        touched = [face for face in sorted(faces) if face in reached]
-        if not touched:
-            return []
-        xp = self.domain.xp
-        coordinates = [axis for axis in COORDINATE_AXES if axis in names and axis in namespace
-                       and any(face[0] == axis for face in touched)]
-        if coordinates and self.domain_map.mapped:
-            raise ValueError('max / min over mirror images: coordinates x, y on a polar / spherical window are not '
-                             'supported')
-        for axis in coordinates:
-            if f'{axis}_lo' in touched and f'{axis}_hi' in touched:
-                raise ValueError(f'max / min of an expression of {axis} with mirror planes on both {axis} faces: the '
-                                 'unfolded model repeats without end, so its extreme is not defined here')
-        windows, edges = self.domain.physical_window(), self.domain.cell_edges()
-        planes = {}   # face -> plane position [m] (the window edge)
-        for face in touched:
-            axis_index = COORDINATE_AXES.index(face[0])
-            window = windows[axis_index]
-            planes[face] = float(edges[axis_index][window.start if face.endswith('lo') else window.stop])
-        field_names = self.view._field_names
-        field_signs = {}   # name -> ({face: image sign}, phase)
-        for name in names:
-            if name in COORDINATE_AXES or name not in field_names or not isinstance(namespace.get(name), xp.ndarray):
-                continue
-            physics, field_name = field_names[name]
-            info = self.view.renderer(physics).field_infos.get(field_name)
-            if info is None:
-                raise ValueError(f"max / min over mirror images: field '{name}' has no renderer description, so its "
-                                 'mirror parity is unknown')
-            parity = field_parity(info)
-            physics_faces = mirror_faces(spec, physics)
-            field_signs[name] = ({face: image_sign(parity, face[0], physics_faces.get(face, 1)) for face in touched},
-                                 parity.startswith('phase_'))
-        images = []
-        for count in range(1, len(touched) + 1):
-            for subset in itertools.combinations(touched, count):
-                image, changed = dict(namespace), False
-                for name, (signs, phase) in field_signs.items():
-                    if math.prod(signs[face] for face in subset) < 0:
-                        value = namespace[name]
-                        image[name] = xp.where(value > 0, value - math.pi, value + math.pi) if phase else -value
-                        changed = True
-                for face in subset:
-                    if face[0] in coordinates:
-                        image[face[0]] = 2.0 * planes[face] - namespace[face[0]]
-                        changed = True
-                if changed:
-                    images.append(image)
-        return images
+    def _mirror_plane(self, face) -> float:
+        """The window cell edge on `face` [m] (the coordinates' frame)."""
+        axis_index = COORDINATE_AXES.index(face[0])
+        window = self.domain.physical_window()[axis_index]
+        return float(self.domain.cell_edges()[axis_index][window.start if face.endswith('lo') else window.stop])
 
     def _value_at_point(self, values, point):
         """float of window-shaped device values in the window cell containing point object `point` (pos_to_cell)."""
@@ -433,19 +383,21 @@ class TensorAccess(FieldAccess):
 
     def _plane_values(self, compiled, namespace, layer):
         """Device (wx, wy) values of the compiled expression on window z layer `layer`."""
+        return self._evaluated_plane(compiled, self._plane_namespace(namespace, layer))
+
+    def _evaluated_plane(self, compiled, plane_namespace):
+        """Device (wx, wy) values of the compiled expression on a _plane_namespace."""
         xp = self.domain.xp
-        plane_shape = self.window_shape()[:2]
-        return xp.broadcast_to(xp.asarray(compiled.evaluate(self._plane_namespace(namespace, layer), xp=xp)),
-                               plane_shape)
+        return xp.broadcast_to(xp.asarray(compiled.evaluate(plane_namespace, xp=xp)), self.window_shape()[:2])
 
     def _plane_value_at_point(self, compiled, namespace, point):
         """3D 'at': the expression on the z layer holding point object `point`, read at its cell."""
         i, j, k = self._point_window_index(point)
         return float(self._plane_values(compiled, namespace, k)[i, j])
 
-    def _evaluate_planes(self, compiled, namespace, mask, operation, point):
-        """3D evaluate() reductions over the window volume (or the selection mask) one z plane at a time, so no
-        full-grid float64 temporaries appear (values, cell volumes, their product and masked copies)."""
+    def _evaluate_planes(self, compiled, namespace, mask, operation, point, images):
+        """3D evaluate() reductions over the window volume (or the selection mask) and its MirrorImages one z plane at
+        a time, so no full-grid float64 temporaries appear (values, image fields, cell volumes, products, masks)."""
         xp = self.domain.xp
         windows, widths = self.domain.physical_window(), self.domain.cell_widths()
         area_xy = xp.asarray(widths[0][windows[0]])[:, None] * xp.asarray(widths[1][windows[1]])[None, :]
@@ -453,20 +405,26 @@ class TensorAccess(FieldAccess):
         wants_extreme = operation in ('max', 'min') or (operation == 'mode_volume' and not point)
         wants_integral = operation not in ('max', 'min')
         fill = math.inf if operation == 'min' else -math.inf
-        images = self._image_namespaces(compiled.names, namespace, mask) if wants_extreme else []
         extremes, integral, volume = [], 0.0, 0.0
         for layer, z_width in enumerate(z_widths):
-            values = self._plane_values(compiled, namespace, layer)
+            plane_namespace = self._plane_namespace(namespace, layer)
+            values = self._evaluated_plane(compiled, plane_namespace)
+            image_planes = [self._evaluated_plane(compiled, image) for image in images.namespaces(plane_namespace)]
             selected = None if mask is None else mask[:, :, layer]
             if wants_extreme:   # the drawn part and its mirror images (the unfolded extreme)
-                for plane_values in [values] + [self._plane_values(compiled, image, layer) for image in images]:
+                for plane_values in [values] + image_planes:
                     masked = plane_values if selected is None else xp.where(selected, plane_values, fill)
                     extremes.append(masked.min() if operation == 'min' else masked.max())
             if wants_integral:
-                weighted, areas = values * area_xy, area_xy
-                if selected is not None:
-                    weighted, areas = xp.where(selected, weighted, 0.0), xp.where(selected, area_xy, 0.0)
-                integral = integral + weighted.sum() * float(z_width)   # device scalars: one sync at the end
+                areas = area_xy if selected is None else xp.where(selected, area_xy, 0.0)
+
+                def total(plane_values):
+                    weighted = plane_values * area_xy
+                    return (weighted if selected is None else xp.where(selected, weighted, 0.0)).sum()
+                layer_total = images.unchanged * total(values)   # the unfolded integral: every image of the selection
+                for plane_values in image_planes:
+                    layer_total = layer_total + total(plane_values)
+                integral = integral + layer_total * float(z_width)   # device scalars: one sync at the end
                 volume = volume + areas.sum() * float(z_width)
         if wants_extreme:
             stacked = xp.stack(extremes)
@@ -475,8 +433,7 @@ class TensorAccess(FieldAccess):
                 return extreme
         integral = float(integral)
         if operation == 'mean':
-            return integral / float(volume)
-        integral *= touch_factor(mirror_faces(self.view.spec), self._touched_faces(mask))
+            return integral / (images.count * float(volume))
         if operation == 'integral':
             return integral
         reference = self._plane_value_at_point(compiled, namespace, point) if point else extreme
@@ -486,8 +443,8 @@ class TensorAccess(FieldAccess):
         """Reduce a compiled expression over the one-sided outline samples of an 'interface' selection (2D models):
         fields read from selection.side (interface_sampling), x, y and the normal / tangent per sample (polar /
         spherical: along the radial / angular field components); mean / integral weigh by outline length
-        (axisymmetric: times 2 pi r), integral per unit z length doubled per mirror face within a cell of a usable
-        sample."""
+        (axisymmetric: times 2 pi r), integral per unit z length; a mirror face within a cell of a usable sample adds
+        the outline's mirror images (FieldAccess._mirror_images: fields signed, x, y, normal and tangent reflected)."""
         if self.domain.dimensions != 2:
             raise ValueError(f"interface selection '{selection.name}' needs a 2D model")
         if operation not in INTERFACE_OPERATIONS:
@@ -510,20 +467,14 @@ class TensorAccess(FieldAccess):
                           if isinstance(value, xp.ndarray) and value.ndim else value)
                    for name, value in namespace.items()}
         samples.update(stencil.variables())   # they shadow parameters
-        values = np.broadcast_to(np.asarray(compiled.evaluate(samples, xp=np), dtype=np.float64),
-                                 stencil.lengths.shape)
+
+        def sample_values(sample_namespace):
+            return np.broadcast_to(np.asarray(compiled.evaluate(sample_namespace, xp=np), dtype=np.float64),
+                                   stencil.lengths.shape)
+        values = sample_values(samples)
         kept = stencil.usable & np.isfinite(values)
         if not kept.any():
             raise ValueError(f"interface selection '{selection.name}': no usable outline sample has a finite value")
-        values = values[kept]
-        if operation in ('max', 'min'):
-            return float(values.max() if operation == 'max' else values.min())
-        weights = stencil.lengths[kept]
-        if self.view._has_axisymmetric_solver(compiled.names):
-            axis_distance = stencil.points[kept, 0] - (0.0 if mapped else box[0])   # (r, z): from the x_lo edge
-            weights = weights * self.view._ring_angle(compiled.names) * axis_distance
-        if operation == 'mean':
-            return float(np.sum(values * weights) / np.sum(weights))
         reaches = [1.5 * float(np.diff(axis).min()) for axis in centres]   # per logical axis on a polar window
         if not mapped:
             reaches = [min(reaches)] * 2
@@ -531,7 +482,23 @@ class TensorAccess(FieldAccess):
         touched = {face for face, axis, edge in (('x_lo', 0, box[0]), ('x_hi', 0, box[1]), ('y_lo', 1, box[2]),
                                                  ('y_hi', 1, box[3]))
                    if bool(np.any(np.abs(points[:, axis] - edge) <= reaches[axis]))}
-        return float(np.sum(values * weights)) * touch_factor(mirror_faces(self.view.spec), touched)
+        images = self._mirror_images(compiled.names, touched, operation, earlier, frame=True)
+        image_values = [sample_values(image) for image in images.namespaces(samples)]
+        image_kept = [stencil.usable & np.isfinite(image) for image in image_values]
+        if operation in ('max', 'min'):   # the drawn outline and its mirror images (the unfolded extreme)
+            pick = np.max if operation == 'max' else np.min
+            return float(pick([pick(array[usable]) for array, usable in zip([values] + image_values,
+                                                                             [kept] + image_kept) if usable.any()]))
+        weights = stencil.lengths
+        if self.view._has_axisymmetric_solver(compiled.names):
+            axis_distance = stencil.points[:, 0] - (0.0 if mapped else box[0])   # (r, z): from the x_lo edge
+            weights = weights * self.view._ring_angle(compiled.names) * axis_distance
+        integral = images.unchanged * float(np.sum(values[kept] * weights[kept]))   # the unfolded integral
+        for array, usable in zip(image_values, image_kept):
+            integral += float(np.sum(array[usable] * weights[usable]))
+        if operation == 'mean':
+            return integral / (images.count * float(np.sum(weights[kept])))
+        return integral
 
     def _touched_faces(self, mask):
         """Outer faces whose window edge layer a selection mask (None = the whole window) reaches."""

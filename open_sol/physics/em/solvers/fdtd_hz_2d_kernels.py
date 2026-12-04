@@ -8,15 +8,15 @@ import numpy as np
 from ....core.backend import cp
 from ....core.kernels import real_raw_twin, twin
 
-from .fdtd_ez_2d_kernels import (drude_e_correction, h_coefficients, host_coefficient, launch, lorentz_e_correction,
-                                 numba_coefficient, q_accum_je_half)
+from .fdtd_ez_2d_kernels import (_DISSIPATION_LINE, _add_pole_dissipation_host, drude_e_correction, h_coefficients,
+                                 host_coefficient, launch, lorentz_e_correction, numba_coefficient)
 from ..yee_grid import face_partner
 
 
 __all__ = [
     'launch', 'h_coefficients', 'lorentz_p_update', 'lorentz_e_correction',
     'update_hz_kernel', 'update_exy_kernel', 'e_face_coefficients', 'drude_j_update', 'drude_e_correction',
-    'drude_j_update_power', 'lorentz_p_update_power', 'q_accum_je_half', 'q_accum_hz',
+    'drude_j_update_power', 'lorentz_p_update_power', 'q_accum_hz',
 ]
 
 
@@ -334,62 +334,61 @@ lorentz_p_update = twin('em2d.hz_lorentz_p_update', cp.ElementwiseKernel(
     'hz_lorentz_p_update'), _lorentz_p_update_host)
 
 
-# Face pole power density [W/m^3] on a pole box, added to the full-grid face totals q_accum_hz splits, as two halves of
-# the time-centred work (E^n half fused into the pole update below, E^{n+1} half via the shared q_accum_je_half after
-# every E correction): Drude J^{n+1/2} (E^n + E^{n+1}) / 2 (scale 1), Lorentz (P^{n+1} - P^n) / dt (E^n + E^{n+1}) / 2
-# (scale 1 / dt, dp from lorentz_p_update). Pairing with E^{n+1} alone biases the loss (see fdtd_ez_2d_kernels).
-# Fused pole update + E^n power half (one launch instead of two while accumulating), the same arithmetic as
-# q_accum_je_half (half_inv_dt = 0.5 / dt).
-def _drude_j_update_power_host(damping, drive, weight, e, current, power):
+# Face pole dissipation density [W/m^3] on a pole box, added to the full-grid face totals q_accum_hz splits, fused into
+# the pole update (one launch while accumulating): (-d / D_f) xbar^2 / dt with the face drive D_f = drive x weight
+# (dissipation form and its identity: fdtd_ez_2d_kernels "Pole loss in dissipation form"); power_factor = -damping
+# (Drude) or -damping / dt (Lorentz). The update itself is the plain kernel's arithmetic, so J / P match it bit for bit.
+def _drude_j_update_power_host(damping, drive, weight, power_factor, e, current, power):
+    previous = current.copy()
     _drude_j_update_host(damping, drive, weight, e, current)
-    power += 0.5 * current * e
+    _add_pole_dissipation_host(power_factor, drive * weight, previous, current, power)
 
 
 drude_j_update_power = twin('em2d.hz_drude_j_update_power', cp.ElementwiseKernel(
-    'T damping, T drive, T weight, T e',
-    'T current, T power',
-    '''
-    current += damping * current + drive * weight * e;
-    power += (T)0.5 * current * e;
-    ''',
+    'T damping, T drive, T weight, T loss_factor, T e',
+    'T current, T q',
+    'T previous = current;\nT drive_cell = drive * weight;\ncurrent += damping * current + drive * weight * e;\n'
+    + _DISSIPATION_LINE.format(current='current', q_type='T'),
     'hz_drude_j_update_power'), _drude_j_update_power_host)
 
 
-def _lorentz_p_update_power_host(damping, restoring, drive, weight, half_inv_dt, e, p, dp, power):
+def _lorentz_p_update_power_host(damping, restoring, drive, weight, power_factor, e, p, dp, power):
+    previous = dp.copy()
     _lorentz_p_update_host(damping, restoring, drive, weight, e, p, dp)
-    power += dp * half_inv_dt * e
+    _add_pole_dissipation_host(power_factor, drive * weight, previous, dp, power)
 
 
 lorentz_p_update_power = twin('em2d.hz_lorentz_p_update_power', cp.ElementwiseKernel(
-    'T damping, T restoring, T drive, T weight, T half_inv_dt, T e',
-    'T p, T dp, T power',
-    '''
-    dp += damping * dp - restoring * p + drive * weight * e;
-    p += dp;
-    power += dp * half_inv_dt * e;
-    ''',
+    'T damping, T restoring, T drive, T weight, T loss_factor, T e',
+    'T p, T dp, T q',
+    'T previous = dp;\nT drive_cell = drive * weight;\ndp += damping * dp - restoring * p + drive * weight * e;\n'
+    'p += dp;\n' + _DISSIPATION_LINE.format(current='dp', q_type='T'),
     'hz_lorentz_p_update_power'), _lorentz_p_update_power_host)
 
 
-# Loss accounting q += dt * (cell share of sigma_f E_f^2 + P_f) over the up to four E faces of cell (i, j), P_f = the
-# face pole power total: X_hi = ex[i, j] (partner cell (i, j+1)), X_lo = ex[i, j-1], Y_hi = ey[i, j] (partner
-# (i+1, j)), Y_lo = ey[i-1, j]; lo faces wrap on periodic axes and are absent at index 0 otherwise. The face's dual
-# cell covers w_self / 2 of each adjacent cell (h_f = (w_self + w_partner) / 2 across the face), and sigma_f / pole
-# weights are the matching width-weighted face_average, so its ohmic loss splits exactly as 0.5 sigma_cell E_f^2 per
-# cell; its pole power density P_f gives the cell m_self h_f / (m_self w_self + m_partner w_partner) (pole membership m;
-# 0.5 when neither cell has a pole), i.e. the face energy by pole-covered dual area. A non-periodic last face (its own
-# partner, the cell itself) goes wholly to the cell, so every face's loss is assigned exactly once. has_pole_power = 0:
-# no poles (pole_power_x / pole_power_y / pole_cell are dummies and never read). cell_dx / cell_dy = cell widths [m].
-# q float32 (q_accum); fields, pole power totals, widths and dt real_t (dtype from ex: argument 1). Runs on the cell
-# box (i0, j0, box_nx, box_ny) that can receive loss (FDTDEngine2D_Hz._loss_box_launch); the twin adds on it alone.
-# sigma_e (float32, read at the cell itself only): the full grid, or with sigma_on_box = 1 a C-contiguous
-# (box_nx, box_ny) copy of the loss box (a parked MaterialGrid sigma_e).
+# Loss accounting q += dt * (cell share of sigma_f E_f^2 + P_f + N_f) over the up to four E faces of cell (i, j), P_f =
+# the face pole power total, N_f = the face nonlinear (TPA / FCA) power total: X_hi = ex[i, j] (partner cell (i, j+1)),
+# X_lo = ex[i, j-1], Y_hi = ey[i, j] (partner (i+1, j)), Y_lo = ey[i-1, j]; lo faces wrap on periodic axes and are
+# absent at index 0 otherwise. The face's dual cell covers w_self / 2 of each adjacent cell (h_f = (w_self + w_partner)
+# / 2 across the face), and sigma_f / pole / medium weights are the matching width-weighted face_average, so its ohmic
+# loss splits exactly as 0.5 sigma_cell E_f^2 per cell; its pole power density P_f gives the cell m_self h_f / (m_self
+# w_self + m_partner w_partner) (pole membership m; 0.5 when neither cell has a pole), i.e. the face energy by
+# pole-covered dual area; N_f likewise by nonlinear-medium membership (its own mask: a metal | Kerr face gives the pole
+# power to the metal cell and the TPA power to the Kerr cell). A non-periodic last face (its own partner, the cell
+# itself) goes wholly to the cell, so every face's loss is assigned exactly once. has_pole_power / has_nonlinear_power
+# = 0: those totals and their mask are dummies, never read. cell_dx / cell_dy = cell widths [m]. q float32 (q_accum);
+# fields, power totals, widths and dt real_t (dtype from ex: argument 1). Runs on the cell box (i0, j0, box_nx, box_ny)
+# that can receive loss (FDTDEngine2D_Hz._loss_box_launch); the twin adds on it alone. sigma_e (float32, read at the
+# cell itself only): the full grid, or with sigma_on_box = 1 a C-contiguous (box_nx, box_ny) copy of the loss box (a
+# parked MaterialGrid sigma_e).
 _Q_ACCUM_HZ_SOURCE = r"""
-__device__ __forceinline__ real_t pole_share(
-    const bool* pole_cell, int self_idx, int partner_idx, real_t w_self, real_t w_partner)
+// Share of a face's power density for cell self_idx by membership (own_face: the whole face).
+__device__ __forceinline__ real_t member_share(
+    const bool* member_cell, int self_idx, int partner_idx, real_t w_self, real_t w_partner, bool own_face)
 {
-    real_t m_self = pole_cell[self_idx] ? (real_t)1 : (real_t)0;
-    real_t m_partner = pole_cell[partner_idx] ? (real_t)1 : (real_t)0;
+    if (own_face) return (real_t)1;
+    real_t m_self = member_cell[self_idx] ? (real_t)1 : (real_t)0;
+    real_t m_partner = member_cell[partner_idx] ? (real_t)1 : (real_t)0;
     real_t covered_width = m_self * w_self + m_partner * w_partner;
     return (covered_width > (real_t)0) ? m_self * (real_t)0.5 * (w_self + w_partner) / covered_width : (real_t)0.5;
 }
@@ -397,15 +396,16 @@ __device__ __forceinline__ real_t pole_share(
 // Power density [W/m^3] one face assigns to cell self_idx; own_face = non-periodic last face (partner = the cell);
 // w_self / w_partner = the two cells' widths across the face.
 __device__ __forceinline__ real_t face_loss(
-    real_t e, const real_t* pole_power, int face_idx, real_t half_sigma,
-    const bool* pole_cell, int self_idx, int partner_idx, real_t w_self, real_t w_partner, bool own_face,
-    int has_pole_power)
+    real_t e, int face_idx, real_t half_sigma, int self_idx, int partner_idx, real_t w_self, real_t w_partner,
+    bool own_face, const real_t* pole_power, const bool* pole_cell, int has_pole_power,
+    const real_t* nonlinear_power, const bool* nonlinear_cell, int has_nonlinear_power)
 {
     real_t loss = (own_face ? (real_t)2 : (real_t)1) * half_sigma * e * e;
-    if (has_pole_power) {
-        real_t share = own_face ? (real_t)1 : pole_share(pole_cell, self_idx, partner_idx, w_self, w_partner);
-        loss += share * pole_power[face_idx];
-    }
+    if (has_pole_power)
+        loss += member_share(pole_cell, self_idx, partner_idx, w_self, w_partner, own_face) * pole_power[face_idx];
+    if (has_nonlinear_power)
+        loss += member_share(nonlinear_cell, self_idx, partner_idx, w_self, w_partner, own_face)
+                * nonlinear_power[face_idx];
     return loss;
 }
 
@@ -418,9 +418,12 @@ void q_accum_hz(
     const real_t* __restrict__ pole_power_y,
     const float* __restrict__ sigma_e,
     const bool* __restrict__ pole_cell,
+    const real_t* __restrict__ nonlinear_power_x,
+    const real_t* __restrict__ nonlinear_power_y,
+    const bool* __restrict__ nonlinear_cell,
     const real_t* __restrict__ cell_dx,
     const real_t* __restrict__ cell_dy,
-    int nx, int ny, int periodic_x, int periodic_y, int has_pole_power, real_t dt,
+    int nx, int ny, int periodic_x, int periodic_y, int has_pole_power, int has_nonlinear_power, real_t dt,
     int i0, int j0, int box_nx, int box_ny, int sigma_on_box)
 {
     int box_j = blockIdx.x * blockDim.x + threadIdx.x;
@@ -435,26 +438,30 @@ void q_accum_hz(
     // X_hi: ex[i, j], partner (i, j+1); the last column wraps to (i, 0) or is the cell's own face.
     bool own_x = (j == ny - 1) && !periodic_y;
     int partner_j = (j < ny - 1) ? j + 1 : (own_x ? j : 0);
-    power += face_loss(ex[idx], pole_power_x, idx, half_sigma, pole_cell, idx, i * ny + partner_j,
-                       cell_dy[j], cell_dy[partner_j], own_x, has_pole_power);
+    power += face_loss(ex[idx], idx, half_sigma, idx, i * ny + partner_j, cell_dy[j], cell_dy[partner_j], own_x,
+                       pole_power_x, pole_cell, has_pole_power, nonlinear_power_x, nonlinear_cell,
+                       has_nonlinear_power);
     // X_lo: ex[i, j-1] (wraps to ex[i, ny-1]); the face index equals its partner cell's index.
     if (j >= 1 || periodic_y) {
         int lo_j = (j >= 1) ? j - 1 : ny - 1;
         int lo_x = i * ny + lo_j;
-        power += face_loss(ex[lo_x], pole_power_x, lo_x, half_sigma, pole_cell, idx, lo_x,
-                           cell_dy[j], cell_dy[lo_j], false, has_pole_power);
+        power += face_loss(ex[lo_x], lo_x, half_sigma, idx, lo_x, cell_dy[j], cell_dy[lo_j], false,
+                           pole_power_x, pole_cell, has_pole_power, nonlinear_power_x, nonlinear_cell,
+                           has_nonlinear_power);
     }
     // Y_hi: ey[i, j], partner (i+1, j); the last row wraps to (0, j) or is the cell's own face.
     bool own_y = (i == nx - 1) && !periodic_x;
     int partner_i = (i < nx - 1) ? i + 1 : (own_y ? i : 0);
-    power += face_loss(ey[idx], pole_power_y, idx, half_sigma, pole_cell, idx, partner_i * ny + j,
-                       cell_dx[i], cell_dx[partner_i], own_y, has_pole_power);
+    power += face_loss(ey[idx], idx, half_sigma, idx, partner_i * ny + j, cell_dx[i], cell_dx[partner_i], own_y,
+                       pole_power_y, pole_cell, has_pole_power, nonlinear_power_y, nonlinear_cell,
+                       has_nonlinear_power);
     // Y_lo: ey[i-1, j] (wraps to ey[nx-1, j]).
     if (i >= 1 || periodic_x) {
         int lo_i = (i >= 1) ? i - 1 : nx - 1;
         int lo_y = lo_i * ny + j;
-        power += face_loss(ey[lo_y], pole_power_y, lo_y, half_sigma, pole_cell, idx, lo_y,
-                           cell_dx[i], cell_dx[lo_i], false, has_pole_power);
+        power += face_loss(ey[lo_y], lo_y, half_sigma, idx, lo_y, cell_dx[i], cell_dx[lo_i], false,
+                           pole_power_y, pole_cell, has_pole_power, nonlinear_power_y, nonlinear_cell,
+                           has_nonlinear_power);
     }
     q[idx] += (float)(power * dt);
 }
@@ -462,8 +469,8 @@ void q_accum_hz(
 
 
 def _pole_share_host(self_member, partner_member, self_width, partner_width):
-    """pole_share of the cuda source in the widths' dtype: m_self (w_self + w_partner) / 2 / covered width, 0.5 when
-    uncovered."""
+    """member_share of the cuda source (not own face) in the widths' dtype: m_self (w_self + w_partner) / 2 / covered
+    width, 0.5 when uncovered."""
     real = self_width.dtype.type
     m_self = self_member.astype(self_width.dtype)
     m_partner = partner_member.astype(self_width.dtype)
@@ -472,8 +479,29 @@ def _pole_share_host(self_member, partner_member, self_width, partner_width):
     return np.where(covered > 0.0, m_self * 0.5 * (self_width + partner_width) / safe, real(0.5))
 
 
-def _q_accum_hz_host(q, ex, ey, pole_power_x, pole_power_y, sigma_e, pole_cell, cell_dx, cell_dy, nx, ny,
-                     periodic_x, periodic_y, has_pole_power, dt, i0, j0, box_nx, box_ny, sigma_on_box):
+def _member_power_host(power_x, power_y, member_cell, cell_dx, cell_dy, partner_i, partner_j, own_x, own_y,
+                       lo_x_valid, lo_y_valid):
+    """Per-cell power density of the face totals (power_x on E_x, power_y on E_y faces) shared by membership
+    (member_share of the cuda source) over the four faces of every cell."""
+    dx_rows, dy_columns = cell_dx[:, None], cell_dy[None, :]
+    lo_cell_x = np.roll(member_cell, 1, axis=1)
+    lo_cell_y = np.roll(member_cell, 1, axis=0)
+    share = np.where(own_x, np.float32(1.0),
+                     _pole_share_host(member_cell, member_cell[:, partner_j], dy_columns, cell_dy[partner_j][None, :]))
+    power = share * power_x
+    share = np.where(own_y, np.float32(1.0),
+                     _pole_share_host(member_cell, member_cell[partner_i], dx_rows, cell_dx[partner_i][:, None]))
+    power += share * power_y
+    lo_share = _pole_share_host(member_cell, lo_cell_x, dy_columns, np.roll(cell_dy, 1)[None, :])
+    power += np.where(lo_x_valid, lo_share * np.roll(power_x, 1, axis=1), np.float32(0.0))
+    lo_share = _pole_share_host(member_cell, lo_cell_y, dx_rows, np.roll(cell_dx, 1)[:, None])
+    power += np.where(lo_y_valid, lo_share * np.roll(power_y, 1, axis=0), np.float32(0.0))
+    return power
+
+
+def _q_accum_hz_host(q, ex, ey, pole_power_x, pole_power_y, sigma_e, pole_cell, nonlinear_power_x, nonlinear_power_y,
+                     nonlinear_cell, cell_dx, cell_dy, nx, ny, periodic_x, periodic_y, has_pole_power,
+                     has_nonlinear_power, dt, i0, j0, box_nx, box_ny, sigma_on_box):
     nx, ny = int(nx), int(ny)
     box = (slice(int(i0), int(i0) + int(box_nx)), slice(int(j0), int(j0) + int(box_ny)))
     if sigma_on_box:   # the loss-box copy: 0 off the box, whose cells are never added below
@@ -481,7 +509,6 @@ def _q_accum_hz_host(q, ex, ey, pole_power_x, pole_power_y, sigma_e, pole_cell, 
         full[box] = sigma_e
         sigma_e = full
     half_sigma = 0.5 * sigma_e.astype(ex.dtype, copy=False)
-    dx_rows, dy_columns = cell_dx[:, None], cell_dy[None, :]
     # hi faces: partner j + 1 / i + 1; the non-periodic last face is the cell's own (factor 2, share 1)
     partner_j, partner_i = _partner_index(ny, periodic_y), _partner_index(nx, periodic_x)
     own_x = np.zeros(ny, dtype=bool)
@@ -503,19 +530,11 @@ def _q_accum_hz_host(q, ex, ey, pole_power_x, pole_power_y, sigma_e, pole_cell, 
         lo_y_valid[0] = False
     power += np.where(lo_x_valid, half_sigma * lo_ex * lo_ex, np.float32(0.0))
     power += np.where(lo_y_valid, half_sigma * lo_ey * lo_ey, np.float32(0.0))
+    geometry = (cell_dx, cell_dy, partner_i, partner_j, own_x, own_y, lo_x_valid, lo_y_valid)
     if has_pole_power:
-        lo_cell_x = np.roll(pole_cell, 1, axis=1)
-        lo_cell_y = np.roll(pole_cell, 1, axis=0)
-        share = np.where(own_x, np.float32(1.0),
-                         _pole_share_host(pole_cell, pole_cell[:, partner_j], dy_columns, cell_dy[partner_j][None, :]))
-        power += share * pole_power_x
-        share = np.where(own_y, np.float32(1.0),
-                         _pole_share_host(pole_cell, pole_cell[partner_i], dx_rows, cell_dx[partner_i][:, None]))
-        power += share * pole_power_y
-        lo_share = _pole_share_host(pole_cell, lo_cell_x, dy_columns, np.roll(cell_dy, 1)[None, :])
-        power += np.where(lo_x_valid, lo_share * np.roll(pole_power_x, 1, axis=1), np.float32(0.0))
-        lo_share = _pole_share_host(pole_cell, lo_cell_y, dx_rows, np.roll(cell_dx, 1)[:, None])
-        power += np.where(lo_y_valid, lo_share * np.roll(pole_power_y, 1, axis=0), np.float32(0.0))
+        power += _member_power_host(pole_power_x, pole_power_y, pole_cell, *geometry)
+    if has_nonlinear_power:
+        power += _member_power_host(nonlinear_power_x, nonlinear_power_y, nonlinear_cell, *geometry)
     q[box] += (power * dt)[box]
 
 

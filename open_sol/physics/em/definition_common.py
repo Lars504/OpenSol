@@ -129,9 +129,9 @@ PERIODIC_BC_HELP = ('periodic: on both faces of the axis; period = the meshed wi
 MIRROR_BC_HELP = ('symmetric / antisymmetric: mirror plane on the edge itself, E mirror-even (PMC) / -odd (PEC); a '
                   'ghost cell outside (edge-cell width and material) holds the image, so draw the structure about the '
                   'edge (x = 0 for x_lo); the other physics and both polarisations share plane and parity; a '
-                  'source in the outermost cell is mirrored. Results count the unfolded structure: flux lines and '
-                  'derived integrals reaching a mirror face double per face (extra mirror_factor; integrands assumed '
-                  'even), far fields add the image (at most one mirror per axis), Results.field(unfold=True) and the '
+                  'source in the outermost cell is mirrored. Results count the unfolded structure: flux lines '
+                  'reaching a mirror face double per face (extra mirror_factor), derived values reaching it add the '
+                  'signed image (an odd field integrates to 0), far fields add the image (at most one mirror per axis), Results.field(unfold=True) and the '
                   'GUI unfold; mode-port powers, source powers and probes stay those of the drawn part. ez / hz walls '
                   'are half a cell apart (E_z pec, H_z pmc at the outermost cell centre; E_z pmc, H_z pec on its inner '
                   'face): a cavity is one cell wider or narrower in the other polarisation.')
@@ -1391,9 +1391,12 @@ mode_monitor_result_callback = object_result(mode_monitor_result, with_solver=Tr
 
 def make_far_field_result_callback(far_field_feature_params, result_function=far_field_result):
     """Far-field result callback resolving n_angles with the feature type's params, then result_function(monitor,
-    n_angles=...) (FDTD results.far_field_result; FDFD fdfd_monitors.harmonic_far_field_result)."""
+    n_angles=...) (FDFD fdfd_monitors.harmonic_far_field_result); the default 2D FDTD results.far_field_result also
+    gets physics=solver (its power_per_cw)."""
     def far_field_result_callback(session, solver, monitor, feature_spec, options):
         n_angles = resolve_values(far_field_feature_params, feature_spec.params, session.parameters)['n_angles']
+        if result_function is far_field_result:
+            return far_field_result(monitor, n_angles=n_angles, physics=solver)
         return result_function(monitor, n_angles=n_angles)
     return far_field_result_callback
 

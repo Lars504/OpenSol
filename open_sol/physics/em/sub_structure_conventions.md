@@ -18,8 +18,8 @@ type's vocabulary and refusals are in its help texts and validation.
 - Root rule "allocate where needed": poles comply in E_z, H_z and FDFD (masks cropped to their box), FDTD PEC keeps
   (bool on the PEC box), H_z `eps_x` / `eps_y` (only for a nonlinear medium), da / db / ca (one value while uniform),
   ez `jz_total` (on the Drude union box; state() expands a full-grid copy per read, so a reader never keeps it live);
-  not yet: 2D q_accum (full grid, unlike em3d), hz pole power totals (full grid while accumulating), TFSF outline
-  masks, FDFD CSR matrices.
+  not yet: 2D q_accum (full grid, unlike em3d), hz pole / nonlinear power totals and their cell masks (full grid),
+  TFSF outline masks, FDFD CSR matrices.
 
 ## Imports (inside physics/em; the cross-package rules are in the root file)
 - `physics/em/__init__` imports solvers.fdfd_2d / modes_2d last (they import most siblings; `solvers/__init__` leaves
@@ -109,8 +109,10 @@ type's vocabulary and refusals are in its help texts and validation.
   `boundaries`): fields, psi, ca / cb / da / db, the 1D spacings, the conformal arrays and the H_z pole face totals are
   rewritten in place only, never reassigned (graphs and the H_z pole face views hold them); a new replaceable input of
   a block joins its key (a new `set_conformal_*` tuple changes the H key, the coefficient storage tuples' ids are in
-  the H / E keys; poles are only appended, their counts are in the E key). Poles join the E graph unless loss accumulation, a gain / nonlinear medium or the eager row copies
-  (`fused_walls` False: < 3 cells along a pinned axis) sit between them. A change of what is captured updates
+  the H / E keys; poles are only appended, their counts and the accumulate flag are in the E key). Poles join the E
+  graph unless a gain / nonlinear medium or the eager row copies (`fused_walls` False: < 3 cells along a pinned axis)
+  sit between them; an accumulating pole adds its dissipation inside its update launch (q_accum / the hz face totals
+  are allocated once and reset in place), so a new pole loss term must stay inside that launch or make the poles eager. A change of what is captured updates
   `definition_fdtd.fdtd_time_step_estimate` (gpu: 1 + n_sets launches, no probe launches).
 - FDTD probes (gpu): FieldProbes are recorded at the end of the real set's E graph (`core.monitors.FieldProbeRows`) and
   re-sampled after the eager tail per `_probes_need_resample`: a new eager E-side writer after the E graph joins it.
@@ -134,9 +136,12 @@ type's vocabulary and refusals are in its help texts and validation.
   `definition_common._q_accum_referenced`); `absorbed_power` = the current window, else `last_q_accum`, else zeros;
   without em_heat_joule the window is the whole run. `last_q_accum` is a HOST array (gpu: pinned, filled by an async
   copy at each `reset_q_accum`, no sync): read it only through `host_last_q_accum()` (waits for the copy).
-- Poles (em3d too): the velocity-form ADE, the cb factor of the E correction and the two time-centred loss halves are
-  derived in the `fdtd_ez_2d_kernels` / `fdtd_hz_2d_kernels` comments; a new pole path follows them (never J from the
-  predictor E^{n+1}, never a1 P^n + a2 P^{n-1} in float32).
+- Poles (em3d too): the velocity-form ADE and the cb factor of the E correction are derived in the
+  `fdtd_ez_2d_kernels` / `fdtd_hz_2d_kernels` comments; a new pole path follows them (never J from the predictor
+  E^{n+1}, never a1 P^n + a2 P^{n-1} in float32). 2D pole loss is the dissipation form (-d / D) xbar^2 of the discrete
+  ADE (fdtd_ez_2d_kernels "Pole loss in dissipation form": exact for the rounded coefficients, no stored polarisation
+  energy as heat, cw cycle mean = the J.E work's); em3d still counts the two time-centred J.E work halves. A new pole
+  kind derives its own identity (its dissipation term), never the J.E work.
 - Boundaries (`boundaries.py`; config checks, CPML row layout, psi coefficient rule and wall / mirror rows are stated
   there): CPML rows only from `cpml_side_rows` / `cpml_axis_profiles` (em3d `cpml_slabs` too), never re-derived. ez
   and hz walls are half a cell apart. A mirror face's `npml_sides` padding is one ghost cell, not CPML: code sizing
@@ -160,8 +165,10 @@ type's vocabulary and refusals are in its help texts and validation.
 - Every scripting line feature takes `(axis, position, span)`, axis 'x' = line along x at y = position; the flux
   monitor objects (FDTD, FDFD, BOR, conical) store the flux direction as `.normal`, never `.axis`. `flux()` = Yee discrete Re(E x H*) (no 1/2)
   through the line cell's hi face, > 0 toward +x/+y. DFT phases use the actual sample time (hz H_z: t - dt/2). hz
-  DFT / renderer E collocate to centres, hz `state()` omits staggered ex / ey; probes stay raw (H dt/2 older); ez
-  renderer hx / hy stay raw face samples.
+  DFT / renderer E collocate to centres (the harmonic accumulator keeps the raw faces: DFTMonitor `face_samples`,
+  collocated on read), hz `state()` omits staggered ex / ey; probes stay raw (H dt/2 older); ez renderer hx / hy stay
+  raw face samples. A loss from hz E is face-wise (cell share x |E_f|^2), never |centre mean|^2: E_normal jumps at
+  metal interfaces.
 - Every physics/em renderer exposes e_abs, e_intensity and h_abs at centres (`renderer._MODULUS_FIELD_INFOS`).
   Renderers of centre-field dicts subclass `renderer.CentreFieldRenderer`; the FDTD pair dispatches in
   `_FDTDRendererBase._fdtd_field`.
@@ -221,8 +228,9 @@ type's vocabulary and refusals are in its help texts and validation.
 - The TPA conductivity must be time-centred (`_correction_kernel`): a lagged (E^n)^2 gives a Kerr phase error that
   loss-only checks miss. A dispersion-free slab phase-matches the third harmonic, which with TPA cascades back as
   extra phase loss (analytic_nonlinear_tpa_kerr_slab).
-- Loss: TPA + FCA work goes into q_accum (ez) / the face pole power totals (hz; a pole face next to a nonlinear-only
-  cell splits its pole power with it). Gain work is not counted; both media are outside the build Courant check,
+- Loss: TPA + FCA work goes into q_accum (ez) / the hz face nonlinear power totals, split by the medium's own cell
+  mask (`_nonlinear_cell`, beside the poles' `_pole_cell`: a metal | Kerr face gives each power to its own cell). Gain
+  work is not counted; both media are outside the build Courant check,
   sheet calibrations and port mode solves.
 - A tight gain-threshold reference must use the leap-frog line (W = (2 / dt) sin(omega dt / 2), gamma sin(omega dt) /
   dt, sigma cos(omega dt / 2)): the continuous line is 7 % off at omega dt 0.22 (analytic_gain_threshold_cavity).
@@ -249,7 +257,8 @@ type's vocabulary and refusals are in its help texts and validation.
   solvers/fdtd_bor), so phasors follow the FDFD convention (phase 0 = DFT / S); changing the accumulator's sample grid
   breaks that. Feature monitors keep unnormalised spectra. Renderer fields carry `requires_study` (`schema.FREQUENCY_DOMAIN_STUDY`, also the BOR FDTD's);
   `harmonic_primary` is the default stored field; `absorbed_power_harmonic` takes the continuous chi at the centres
-  (hz per component, unlike the FDFD face mean). A calibrated sheet source is exact at f0 only (elsewhere its
+  (hz per component: -Im eps_cell x the face mean of |E_f|^2 of the raw face phasors, the q_accum_hz split and the
+  FDFD q_abs form; the non-periodic grid-edge lo face counts 0). A calibrated sheet source is exact at f0 only (elsewhere its
   |eta / cos| mismatch).
 - Self-tests em_harmonic_fdtd_vs_fdfd (pins both source signs), em_hz_harmonic_fdtd_slab (only the last wavelength
   stays live: read stored snapshots); template cylinder_harmonic_fdtd. Result `harmonic_pulse` -> summary.json (api).

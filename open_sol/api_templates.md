@@ -4972,7 +4972,7 @@ thermal_noise study of a 480 x 220 nm silicon strip in silica (library materials
         "bc_y_lo": "cpml",
         "bc_y_hi": "cpml",
         "wavelength": 1.55e-06,
-        "n_modes": 2
+        "n_modes": 1
       },
       "features": [],
       "every": 1,

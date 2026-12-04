@@ -25,7 +25,7 @@ from .viscoelastic import DISPLACEMENT, FORMULATIONS, MIXED
 
 LOCKING_POISSON_RATIO = 0.45   # bilinear / trilinear elements grow too stiff (volumetric locking) above about this
 # core.mirror.MIRROR_FEATURES of both solid types: a Roller (the even mirror of the displacement) whose outer faces are
-# model mirror planes (unfolded fields, integrals x 2, max / min over the images); a support like the Roller
+# model mirror planes (unfolded fields, derived values over the signed images); a support like the Roller
 SYMMETRY_FEATURE = 'symmetry'
 ROLLER_FEATURES = ('roller', SYMMETRY_FEATURE)   # hold the normal displacement of their outer faces (the Roller apply)
 MIRROR_HOLDERS = (*ROLLER_FEATURES, 'fixed')     # hold a model mirror plane (the even mirror of u: normal u 0)
@@ -439,8 +439,12 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
                'K_T = int (B + B_NL)^T C (B + B_NL) dV + K_sigma(S) over load_steps equal increments (typically 3-6 '
                'iterations each). Boundary loads and body forces are dead loads (fixed direction, reference area); the '
                'steps scale them, prescribed displacements and coupled body forces; initial stress and thermal strain '
-               'enter in full every step. Outputs: strain_* Green-Lagrange, stress_* second Piola-Kirchhoff (= Cauchy '
-               'to first order); support reactions = int (B + B_NL)^T S dV - f at the held dofs (not K u - f). '
+               'enter in full every step. Outputs: strain_* Green-Lagrange, stress_* second Piola-Kirchhoff S, both '
+               'on the undeformed mesh in material axes: the Cauchy stress is J^-1 F S F^T ~ R S R^T (R the local '
+               'rotation), so von_mises equals the Cauchy one to first order in the strain, but at large rotations '
+               'the components are not the Cauchy ones along fixed x / y (z) (a part turned by 90 deg shows its '
+               'axial stress in stress_xx, Cauchy in sigma_yy); support reactions = int (B + B_NL)^T S dV - f at the '
+               'held dofs (not K u - f). '
                'Eigenfrequency linearises about the nonlinear state (K_T, stress stiffening included whatever '
                'stress_stiffening says); frequency_response about the state of the initial stress alone (holds at 0). '
                'A Bloch cell, elastic PML or free body has no static solve: K + K_sigma of the initial stress. Not '
@@ -566,8 +570,9 @@ _SHEAR_PRESTRESS_NAMES = ('initial_stress_xy', 'initial_stress_xz', 'initial_str
 SYMMETRY_HELP = (   # the part of the symmetry help both solid types share (after their own first sentences)
     'Fields unfold across the plane as the even mirror of the displacement (the normal displacement and the shear '
     'components with one index along the normal flip, everything else keeps: Unfold mirror planes, '
-    'Results.field(unfold=True)); field derived integrals reaching the plane count twice (the unfolded structure), '
-    'max / min include the image, a mean is unchanged. It counts as a support for the rigid-body checks (it holds the '
+    'Results.field(unfold=True)); field derived values reaching the plane add the signed image (the unfolded '
+    'structure: even fields integrate x 2 with an unchanged mean, odd ones to 0; max / min include the image). It '
+    'counts as a support for the rigid-body checks (it holds the '
     'normal direction). Every load, material, initial stress and coupled field of the drawn part has its mirror image '
     'in the unfolded model, so they need nothing on the plane. Results the solid reports itself are those of the '
     'drawn part: support reaction tables (this one: the normal force the mirrored part exerts across the plane on '

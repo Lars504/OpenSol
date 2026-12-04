@@ -5,8 +5,8 @@ from dataclasses import replace
 
 from ...core.backend import to_host
 from ...core.constants import FREE_MESH_KINDS, N_A, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
-                                     diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
+from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, RoomSized,
+                                     combine, diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
                                      solver_item, window_cell_count)
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
@@ -34,7 +34,8 @@ from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE
                              FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
-from ...solvers.line_block import (MAX_CHUNK_SHIFTS, operator_bytes as line_block_operator_bytes,
+from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
+                                   operator_bytes as line_block_operator_bytes,
                                    shift_bytes as line_block_shift_bytes)
 from .boundaries import BCSide, HeatBoundaryConfig
 from .materials import THERMAL_PROPERTY_ARRAYS, THERMAL_SCHEMA
@@ -1255,15 +1256,16 @@ def _line_block_noise_estimate(mesh, context):
     entries = entries_per_row * cells
     # LineBlockSolver.chunk_size takes min(shifts, MAX_CHUNK_SHIFTS, MEMORY_FRACTION x pool room / per shift) (room:
     # budget - pool used, at most the free device memory), so a chunk never outgrows the budget: one shift is what must
-    # fit (as the FDFD wavelength batch books one)
+    # fit, the run check takes the chunk the room holds (RoomSized)
     chunk = min(MAX_CHUNK_SHIFTS, max(n_frequencies * samples, 1))
+    chunk_label = solver_item('shifted', f'thermal noise line-block chunk (1 of up to {chunk} shifts, sized to the '
+                                         'free memory at run time)')
+    shift_bytes = line_block_shift_bytes(n_blocks, block_size, cells, n_rhs, precision)
     return MemoryEstimate.from_items(
         run_items=((solver_item('shifted', 'thermal noise line-block operator'),
                     line_block_operator_bytes(n_blocks, block_size, cells, entries, 2, precision)),),
-        transient_items=(('thermal noise chunk',
-                          solver_item('shifted', f'thermal noise line-block chunk (1 of up to {chunk} shifts, sized to '
-                                                 'the free memory at run time)'),
-                          line_block_shift_bytes(n_blocks, block_size, cells, n_rhs, precision)),
+        room_sized=(RoomSized(chunk_label, shift_bytes, chunk, LINE_BLOCK_MEMORY_FRACTION),),
+        transient_items=(('thermal noise chunk', chunk_label, shift_bytes),
                          # HarmonicHeatOperator: the system keeps no A_eff CSR, full_operator rebuilds it once
                          ('thermal noise operator', 'rebuilt A_eff of the heat system (DiffusionSystem.full_operator)',
                           diffusion_full_operator_bytes(cells, entries_per_row, entries_per_row,
@@ -1507,8 +1509,8 @@ _FEATURES = (
                         'that is the same on both sides of them needs to be drawn.',
                 description='Even mirror plane on outer faces: the face stays insulated (the solve is unchanged) and '
                             'becomes a model mirror plane: fields unfold T even across it '
-                            '(Results.field(unfold=True)), field derived integrals reaching it count twice, max / min '
-                            'include the image. A heat source on the plane is half the source of the unfolded model; a '
+                            '(Results.field(unfold=True)), field derived values reaching it add the signed image (T '
+                            'integrates x 2, the normal heat flux to 0; max / min include the image). A heat source on the plane is half the source of the unfolded model; a '
                             'plane held at T_face is a temperature face instead. Errors: another heat face feature on '
                             'the same face, the x_lo axis of geometry axisymmetric (it unfolds without a feature) and '
                             'its x_hi cylinder, a polar / spherical domain (a 1D slab mirrors), an EM physics whose '

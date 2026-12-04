@@ -249,6 +249,56 @@ drude_j_update_store = twin('em2d.drude_j_update_store', cp.ElementwiseKernel(
     'drude_j_update_store'), _drude_j_update_store_host)
 
 
+# Pole loss in dissipation form (both engines, both pole kinds; em3d still counts the J.E work). For the velocity-form
+# step x+ = x- + d x- (- r P^n) + D E^n (Drude x = J^{n+1/2}, D = drive; Lorentz x = dp^{n+1/2} = P^{n+1} - P^n), the exact
+# discrete identity, for any rounded d and D,
+#   E^n xbar = (1 + d / 2) (x+^2 - x-^2) / (2 D) [+ (r / D) P^n xbar] + (-d / D) xbar^2,   xbar = (x+ + x-) / 2,
+# splits the work E^n xbar (Drude x dt, Lorentz x per step = J.E dt) into stored kinetic / restoring energy (telescoping
+# sums) and the dissipation (-d / D) xbar^2 = gamma J^2 / (eps0 wp^2) dt (Drude), gamma (dP/dt)^2 / (eps0 delta_eps w0^2)
+# dt (Lorentz). Counting only the dissipation keeps stored polarisation energy out of the heat over any window, and its
+# steady cw cycle mean equals that of the work (the discrete Im chi loss). loss_factor = -d dt (Drude energy [J/m^3]),
+# -d (Lorentz energy), -d (hz Drude power [W/m^3]), -d / dt (hz Lorentz power); D = the cell / face drive (0 off the pole:
+# no loss there). One launch with the pole update (x- held in a register).
+def _add_pole_dissipation_host(loss_factor, drive, previous, current, q):
+    """q += loss_factor xbar^2 / drive where drive != 0 (numpy twins of the fused loss variants)."""
+    mean = 0.5 * (previous + current)
+    nonzero = drive != 0
+    loss = loss_factor * mean * mean / np.where(nonzero, drive, 1)
+    q += np.where(nonzero, loss, 0).astype(q.dtype, copy=False)
+
+
+_DISSIPATION_LINE = ('T mean = (T)0.5 * (previous + {current});\n'
+                     'if (drive_cell != (T)0) q += ({q_type})(loss_factor * mean * mean / drive_cell);')
+
+
+def _drude_j_update_total_loss_host(damping, drive, loss_factor, ez, jz, jz_total, q):
+    previous = jz.copy()
+    _drude_j_update_total_host(damping, drive, ez, jz, jz_total)
+    _add_pole_dissipation_host(loss_factor, drive, previous, jz, q)
+
+
+drude_j_update_total_loss = twin('em2d.drude_j_update_total_loss', cp.ElementwiseKernel(
+    'T damping, T drive, T loss_factor, T ez',
+    'T jz, T jz_total, float32 q',
+    'T previous = jz;\nT drive_cell = drive;\njz += damping * jz + drive * ez;\njz_total += jz;\n'
+    + _DISSIPATION_LINE.format(current='jz', q_type='float'),
+    'drude_j_update_total_loss'), _drude_j_update_total_loss_host)
+
+
+def _drude_j_update_store_loss_host(damping, drive, loss_factor, ez, jz, jz_total, q):
+    previous = jz.copy()
+    _drude_j_update_store_host(damping, drive, ez, jz, jz_total)
+    _add_pole_dissipation_host(loss_factor, drive, previous, jz, q)
+
+
+drude_j_update_store_loss = twin('em2d.drude_j_update_store_loss', cp.ElementwiseKernel(
+    'T damping, T drive, T loss_factor, T ez',
+    'T jz, T jz_total, float32 q',
+    'T previous = jz;\nT drive_cell = drive;\njz += damping * jz + drive * ez;\njz_total = jz;\n'
+    + _DISSIPATION_LINE.format(current='jz', q_type='float'),
+    'drude_j_update_store_loss'), _drude_j_update_store_loss_host)
+
+
 # Shared with the H_z engine (per face box there, with the summed jz_total on cells here) and em3d.
 def _drude_e_correction_host(current, cb, e):
     e -= cb * current
@@ -279,6 +329,21 @@ lorentz_p_update = twin('em2d.lorentz_p_update', cp.ElementwiseKernel(
     'lorentz_p_update'), _lorentz_p_update_host)
 
 
+# + the Lorentz dissipation (-d / D) dpbar^2 [J/m^3] into q (loss_factor = -damping; pole dissipation comment above).
+def _lorentz_p_update_loss_host(damping, restoring, drive, loss_factor, ez, pz, dpz, q):
+    previous = dpz.copy()
+    _lorentz_p_update_host(damping, restoring, drive, ez, pz, dpz)
+    _add_pole_dissipation_host(loss_factor, drive, previous, dpz, q)
+
+
+lorentz_p_update_loss = twin('em2d.lorentz_p_update_loss', cp.ElementwiseKernel(
+    'T damping, T restoring, T drive, T loss_factor, T ez',
+    'T pz, T dpz, float32 q',
+    'T previous = dpz;\nT drive_cell = drive;\ndpz += damping * dpz - restoring * pz + drive * ez;\npz += dpz;\n'
+    + _DISSIPATION_LINE.format(current='dpz', q_type='float'),
+    'lorentz_p_update_loss'), _lorentz_p_update_loss_host)
+
+
 # Lorentz E correction E^{n+1} = E_pred - (cb / dt) (P^{n+1} - P^n): from eps dE/dt + sigma_e E + dP/dt = curl H with
 # the same semi-implicit sigma_e factor as the Yee update (cb / dt = 1 / (eps (1 + k))), so a lossy cell keeps chi.
 # dp = P^{n+1} - P^n straight from lorentz_p_update (no float32 difference of two P buffers).
@@ -293,25 +358,10 @@ lorentz_e_correction = twin('em2d.lorentz_e_correction', cp.ElementwiseKernel(
     'lorentz_e_correction'), _lorentz_e_correction_host)
 
 
-# Drude work [J/m^3] is the time-centred J^{n+1/2} (E^n + E^{n+1}) / 2 dt as two q_accum_je_half calls (on the Drude
-# union box): with E^n right after the J update and with E^{n+1} after every correction. J^{n+1/2} E^{n+1} alone adds
-# (dt / 2) J dE/dt, -omega^2 dt / (2 gamma) of the loss per cycle. Shared with the H_z engine's face pole power
-# densities [W/m^3] (scale 1 for Drude J, 1 / dt for Lorentz dp); here scale = dt. q: float32 q_accum (Q) or the
-# real-typed hz pole power totals.
-def _q_accum_je_half_host(current, e, scale, q):
-    q += (0.5 * scale) * current * e
-
-
-q_accum_je_half = twin('em2d.q_accum_je_half', cp.ElementwiseKernel(
-    'T current, T e, T scale',
-    'Q q',
-    'q += (Q)((T)0.5 * scale * current * e)',
-    'q_accum_je_half'), _q_accum_je_half_host)
-
-
 # Ohmic sigma (E^{n+1})^2 dt on the bounding box of the sigma_e > 0 cells (float32 sigma_e, q). Not time-centred: the
 # semi-implicit update dissipates sigma ((E^n + E^{n+1}) / 2)^2 dt, so a cw cell counts 1 / cos^2(omega dt / 2), i.e.
 # + tan^2(omega dt / 2) (~1 % at omega dt 0.2) too much; centring needs an E^n copy on the box (hz q_accum_hz likewise).
+# (Poles count their dissipation form at the pole update: no E^{n+1} pole half exists any more.)
 def _q_accum_ohmic_host(sigma, ez, dt, q):
     q += dt * sigma * ez * ez
 
@@ -321,21 +371,6 @@ q_accum_ohmic = twin('em2d.q_accum_ohmic', cp.ElementwiseKernel(
     'float32 q',
     'q += (float)(dt * sigma * ez * ez)',
     'q_accum_ohmic'), _q_accum_ohmic_host)
-
-
-# Lorentz work [J/m^3] is the time-centred (P^{n+1} - P^n) (E^n + E^{n+1}) / 2 as two halves, both from the dPz buffer:
-# with E^n right after lorentz_p_update and with E^{n+1} after every correction.
-# (P^{n+1} - P^n) E^{n+1} alone counts reactive power ~ tan(omega dt / 2) Re(chi) as loss: ~6x for a weakly damped
-# dielectric at omega dt ~ 0.04.
-def _q_accum_lorentz_half_host(dp, ez, q):
-    q += 0.5 * dp * ez
-
-
-q_accum_lorentz_half = twin('em2d.q_accum_lorentz_half', cp.ElementwiseKernel(
-    'T dp, T ez',
-    'float32 q',
-    'q += (float)((T)0.5 * dp * ez)',
-    'q_accum_lorentz_half'), _q_accum_lorentz_half_host)
 
 
 # Semi-implicit cell coefficients of eps dE/dt = curl H - sigma E - J: eps = eps_r eps0 [F/m], k = sigma dt / (2 eps),

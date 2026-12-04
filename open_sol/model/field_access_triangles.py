@@ -6,8 +6,7 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
-from ..core.mirror import mirror_faces, touch_factor
-from .field_access import ElementAccess, mode_volume_ratio
+from .field_access import ElementAccess, evaluated_points as _evaluated, mode_volume_ratio
 from .field_data import FieldData
 from .interface_sampling import interface_selection
 
@@ -117,8 +116,8 @@ class TriangleAccess(ElementAccess):
     def evaluate(self, compiled, selection, operation, point, earlier):
         """Degree-4 quadrature samples of the window elements (or the selected ones, by centroid as the build masks):
         mean / integral weighted by w det J (axisymmetric: x ring_angle r), max / min over the samples, 'at' the value
-        at the point; integrals doubled per mirror face the selection touches. Not yet: interface selections, max /
-        min over mirror images."""
+        at the point; every reduction but 'at' also over the mirror images of the selection (the unfolded model,
+        FieldAccess._mirror_images). Not yet: interface selections."""
         view = self.view
         if interface_selection(view.spec, selection) is not None:
             raise ValueError('interface selections are not evaluated on triangle meshes yet')
@@ -128,32 +127,36 @@ class TriangleAccess(ElementAccess):
         if not elements.any():
             raise ValueError(f'selection {list(selection)} covers no element of the physical window')
         samples, located = self.domain.quadrature_located(4, elements)
-        values = self._values(compiled, np.column_stack([samples.x, samples.y]), earlier, located)
-        faces = mirror_faces(view.spec)
-        touched = self._touched_faces(elements)
-        wants_extreme = operation in ('max', 'min') or (operation == 'mode_volume' and not point)
-        if wants_extreme and any(face in touched for face in faces):
-            raise ValueError('max / min over the mirror images of a triangle mesh are not evaluated yet')
+        points = np.column_stack([samples.x, samples.y])
+        namespace = self._namespace(compiled.names, points, earlier, located)
+        images = self._mirror_images(compiled.names, self._touched_faces(elements), operation, earlier)
+        drawn_and_images = [_evaluated(compiled, sample_namespace, len(points))
+                            for sample_namespace in [namespace] + images.namespaces(namespace)]
+        values = drawn_and_images[0]
         if operation in ('max', 'min'):
-            return float(values.max() if operation == 'max' else values.min())
+            pick = np.max if operation == 'max' else np.min
+            return float(pick([pick(array) for array in drawn_and_images]))
         weights = samples.weight
         if view._has_axisymmetric_solver(compiled.names):
             weights = weights * view._ring_angle(compiled.names) * samples.x   # (r, z): x = r from the window's x_lo edge
-        integral = float(np.sum(values * weights))
+        integral = images.unchanged * float(np.sum(values * weights))   # the unfolded integral
+        integral += sum(float(np.sum(array * weights)) for array in drawn_and_images[1:])
         if operation == 'mean':
-            return integral / float(np.sum(weights))
-        integral *= touch_factor(faces, touched)
+            return integral / (images.count * float(np.sum(weights)))
         if operation == 'integral':
             return integral
         reference = (float(self._values(compiled, np.array([self._point_xy(point)]), earlier)[0]) if point
-                     else float(values.max()))
+                     else float(max(array.max() for array in drawn_and_images)))
         return mode_volume_ratio(integral, reference)
 
     def _values(self, compiled, points, earlier, location=None):
         """float64 (n,) values of the compiled expression at (n, 2) points [m] of this triangle mesh (location: their
         fem LocatedPoints, reused for this mesh's fields)."""
+        return _evaluated(compiled, self._namespace(compiled.names, points, earlier, location), len(points))
+
+    def _namespace(self, names, points, earlier, location=None):
+        """Evaluation namespace at (n, 2) points [m]: the mesh-free names, x / y and the fields (host float64)."""
         view = self.view
-        names = compiled.names
         namespace = view._plain_namespace(names, earlier)
         for axis, name in enumerate(('x', 'y')):
             if name in names:
@@ -166,8 +169,7 @@ class TriangleAccess(ElementAccess):
             source = view._physics_view(physics)
             namespace[name] = source.access.values_at(physics, field_name, points,
                                                       location if source is view else None, states)
-        values = np.asarray(compiled.evaluate(namespace, xp=np), dtype=np.float64)
-        return np.broadcast_to(values, (len(points),))
+        return namespace
 
     def values_at(self, physics, field_name, points, location, states):
         """FE evaluation (at the quadrature LocatedPoints when given: geometry order 2 fields, and order 1 fields when no

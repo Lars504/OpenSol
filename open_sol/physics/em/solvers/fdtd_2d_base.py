@@ -20,8 +20,9 @@ from . import fdtd_ez_2d_kernels as _kernels
 # gpu: the fixed-argument launches of a step (H: Yee + conformal + H CPML + fused H rows of every field set; E: Yee +
 # E CPML + fused E rows per set, with the pole updates / corrections when nothing eager sits between) replay as CUDA
 # graphs (as em3d engine3d), the FieldProbes' record (core.monitors.FieldProbeRows) at the end of the real set's E graph;
-# the wall re-pins after the sources (skipped when _walls_need_repin finds them no-ops), accumulating / media pole
-# paths, sources, the probe re-sample after them and the other monitors stay eager (and the row copies of a grid too small for the fused rows: a column-row copy
+# the wall re-pins after the sources (skipped when _walls_need_repin finds them no-ops), media pole paths (an
+# accumulating pole adds its dissipation inside its update launch: in the graph), the loss passes after the sources,
+# sources, the probe re-sample after them and the other monitors stay eager (and the row copies of a grid too small for the fused rows: a column-row copy
 # overlaps its source in cupy's bounds check, which copies the input: an allocation inside a capture)
 STEP_GRAPHS = True
 _MAX_STEP_GRAPHS = 8   # graph keys kept (stale ones belong to replaced conformal tables)
@@ -692,14 +693,13 @@ class _YeeEngine2DBase(PhysicsSolver):
 
     def _probes_need_resample(self, sources, t_half, repin_walls, source_array_writes_e) -> bool:
         """Whether this step's probe record (inside the E graph) may be stale: a probe reads an E component and an
-        eager write after the graph may have changed one (wall re-pin, PEC keep, non-fused rows, poles with the loss
-        halves, media, a source array, or a source injection; an exact point source only while its float32 value at
-        t_half is non-zero, the value its injection skips at)."""
+        eager write after the graph may have changed one (wall re-pin, PEC keep, non-fused rows (poles then correct
+        after the graph too), media, a source array, or a source injection; an exact point source only while its
+        float32 value at t_half is non-zero, the value its injection skips at)."""
         if not self._probes_recorded or self._probe_rows.components.isdisjoint(self._E_COMPONENTS):
             return False
         if (repin_walls or source_array_writes_e or self._pec_box is not None or self.gain_media
-                or self.nonlinear is not None or not self._field_sets[0].boundary_mgr.fused_walls
-                or ((self.drude_poles or self.lorentz_poles) and self._enable_q_accum)):
+                or self.nonlinear is not None or not self._field_sets[0].boundary_mgr.fused_walls):
             return True
         return not all(self._e_injection_skipped(source, t_half) for source in sources)
 

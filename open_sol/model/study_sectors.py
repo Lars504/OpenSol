@@ -258,7 +258,8 @@ def _merged_summary(spec, session, runs, eigen, complete, emit) -> dict:
         if by_rule[None]:
             emit(LogEvent('warning', f"parity sectors: no sector combination for {', '.join(by_rule[None])} (NaN: max "
                                      '/ min / mode volume, phases, or neither linear in signed fields nor quadratic; '
-                                     'a feature result without a combination rule); see summary parity_sectors.derived'))
+                                     'a quadratic one weighted by a coordinate of a mirrored axis; a feature result '
+                                     'without a combination rule); see summary parity_sectors.derived'))
     else:
         derived = {name: math.nan for name in names}
         if names:
@@ -324,8 +325,10 @@ _PROBE_RTOL = 1e-9
 def _field_sector_rule(derived_spec, session):
     """'linear', 'quadratic' or None for a field derived value (source None), probed numerically on random field
     values: no field read -> 'linear' (equal in every sector); signed fields only: odd and additive -> 'linear', an even
-    quadratic form -> 'quadratic'; unsigned (even) fields only: additive -> 'quadratic'; phases, a mix, scalar outputs
-    or another form -> None. The operation must fit the rule (_LINEAR / _QUADRATIC_SECTOR_OPERATIONS)."""
+    quadratic form -> 'quadratic'; unsigned (even) fields only: additive -> 'quadratic'; phases, a mix, scalar outputs,
+    a quadratic one reading a coordinate of a mirrored axis or another form -> None. The operation must fit the rule
+    (_LINEAR / _QUADRATIC_SECTOR_OPERATIONS). Sector values are over the unfolded model (signed mirror images), so the
+    'linear' sector mean is exact for integral / mean as well as at a point."""
     try:
         compiled = compile_expression(derived_spec.expression)
     except ExpressionError:
@@ -386,6 +389,9 @@ def _field_sector_rule(derived_spec, session):
         rule = 'quadratic'
     else:
         return None
+    mirrored_axes = {face[0] for face in mirror_faces(session.spec)}
+    if rule == 'quadratic' and any(axis in compiled.names for axis in mirrored_axes):
+        return None   # a weight odd about a plane keeps the sectors' cross terms: mean / 2^k misses them
     operations = _LINEAR_SECTOR_OPERATIONS if rule == 'linear' else _QUADRATIC_SECTOR_OPERATIONS
     return rule if derived_spec.operation in operations else None
 

@@ -552,9 +552,10 @@ class Session:
         point object `point`); 3D models: over the window volume; a model with an axisymmetric solver: over ring
         volumes ring_angle r_c dx dy (2 pi, pi at an azimuthal order m != 0: the angle of the physics whose fields it
         reads, ValueError for orders that weigh differently, _ring_angle); polar / spherical: over the core.metric
-        sector areas / shell volumes. An integral is doubled per mirror face the selection reaches (the unfolded total
-        of a mirror-even integrand); max / min (and the mode_volume maximum) include the mirror images there (field
-        parities). An 'interface' selection reduces one-sided outline samples instead (no images). Several meshes
+        sector areas / shell volumes. Every operation but 'at' covers the unfolded selection: the drawn part plus its
+        signed images over the mirror faces it reaches (field parities, coordinates reflected), so an odd integrand
+        integrates to 0 (FieldAccess._mirror_images). An 'interface' selection reduces one-sided outline samples
+        instead (with their images, normal / tangent reflected). Several meshes
         (D3): on the mesh of the first physics (model order) whose fields the expression names, the other fields
         interpolated onto it; a triangle mesh reduces degree-4 quadrature samples, a tetrahedron mesh renderer samples
         at quadrature points (FieldAccess.evaluate of the mesh's kind)."""

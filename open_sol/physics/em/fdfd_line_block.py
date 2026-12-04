@@ -7,13 +7,14 @@ counts; numpy at module level."""
 # axis goes inside the blocks (periodic x -> 0, periodic y -> 1) and two periodic axes are refused.
 import numpy as np
 
-from ...solvers.line_block import LineBlockLayout, operator_bytes, shift_bytes
+from ...solvers.line_block import LineBlockLayout, operator_bytes, operator_shift_bytes, shift_bytes
 
 BOTH_PERIODIC_TEXT = ('the line_block linear solver cannot take two periodic axes (a periodic wrap along the line axis '
                       'is not block-tridiagonal)')
 LINE_BLOCK_TEXT = 'line-block'   # solve_summary / last_linear_text of a line-block solve
 # frequency_domain wavelengths factorised in one factorize_operators batch (Part II stage 3), at most what
-# line_block.MEMORY_FRACTION of the free memory holds at run time; the memory estimate counts one wavelength
+# line_block.MEMORY_FRACTION of the free memory holds at run time; the memory estimate books one wavelength (what must
+# fit) and the batch as a RoomSized item (the run check)
 MAX_BATCH_WAVELENGTHS = 8
 
 
@@ -43,6 +44,17 @@ def fdfd_line_block_bytes(nx, ny, periodic_x, periodic_y, precision, entries_per
     return (operator_bytes(n_blocks, block_size, n_unknowns, entries_per_row * n_unknowns, 0, precision,
                            complex_operator=True),
             shift_bytes(n_blocks, block_size, n_unknowns, 1, precision, kept=True))
+
+
+def fdfd_batch_operator_bytes(nx, ny, periodic_x, periodic_y, precision, entries_per_row=5):
+    """Bytes of one operator of a factorize_operators wavelength batch on the solver's device (its block caches,
+    residual CSR and kept inverses: line_block.batch_size's per-operator figure; CPU, memory estimate)."""
+    nx, ny = int(nx), int(ny)
+    axis = fdfd_block_axis(nx, ny, periodic_x, periodic_y, refuse=False)
+    n_blocks, block_size = (ny, nx) if axis == 0 else (nx, ny)
+    n_unknowns = nx * ny
+    return (operator_shift_bytes(n_blocks, block_size, n_unknowns, entries_per_row * n_unknowns, precision)
+            + shift_bytes(n_blocks, block_size, n_unknowns, 1, precision, kept=True))
 
 
 class WavelengthBatchPlan:

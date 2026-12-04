@@ -16,20 +16,20 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/model/: lines 275-349
 - open_sol/physics/: lines 351-353
 - open_sol/physics/acoustics/: lines 355-373
-- open_sol/physics/em/: lines 375-500
-- open_sol/physics/em/solvers/: lines 502-526
-- open_sol/physics/em3d/: lines 528-580
-- open_sol/physics/eme/: lines 582-600
-- open_sol/physics/fluid/: lines 602-613
-- open_sol/physics/heat/: lines 615-640
-- open_sol/physics/magnetic/: lines 642-673
-- open_sol/physics/mechanics/: lines 675-771
-- open_sol/physics/membrane/: lines 773-791
-- open_sol/physics/nlfd/: lines 793-813
-- open_sol/physics/potential/: lines 815-832
-- open_sol/physics/semiconductor/: lines 834-847
-- open_sol/solvers/: lines 849-870
-- open_sol/viz/: lines 872-883
+- open_sol/physics/em/: lines 375-501
+- open_sol/physics/em/solvers/: lines 503-527
+- open_sol/physics/em3d/: lines 529-581
+- open_sol/physics/eme/: lines 583-601
+- open_sol/physics/fluid/: lines 603-614
+- open_sol/physics/heat/: lines 616-641
+- open_sol/physics/magnetic/: lines 643-674
+- open_sol/physics/mechanics/: lines 676-772
+- open_sol/physics/membrane/: lines 774-792
+- open_sol/physics/nlfd/: lines 794-814
+- open_sol/physics/potential/: lines 816-833
+- open_sol/physics/semiconductor/: lines 835-848
+- open_sol/solvers/: lines 850-871
+- open_sol/viz/: lines 873-884
 
 ## open_sol/
 
@@ -474,6 +474,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_gyrotropy.py`: Model-run self-tests of the gyrotropic (magneto-optic) permittivity: em_fdfd_hz gyration_z (non-reciprocal point-source pairs through a lossless block, reciprocity with the magnetisation reversed, the flux balance around the block; the ...
 - `selftests_harmonic_fdtd.py`: Self-tests of the harmonic FDTD (frequency_domain study of em_fdtd_*): em_fdtd_ez against em_fdfd_ez on one model, an em_fdtd_hz slab against the Airy transmission off the pulse carrier; the 'cylinder_harmonic_fdtd' template.
 - `selftests_hz.py`: Analytic H_z-polarisation EM self-tests (plane wave, Fresnel, dielectric and Drude Mie cylinders) and the 'gold_nanodisk_hz' template; the plane-wave, Fresnel and Drude cylinder cases are polarisation-generic (`plane_wave_case`, ...
+- `selftests_loss_accounting.py`: Self-tests of the 2D FDTD loss accounting: the pole dissipation form of the Drude / Lorentz kernels (cpu twins and CUDA), the H_z harmonic absorbed power at a metal interface against the FDFD flux balance and the H_z metal | Kerr split of ...
 - `selftests_material_fit.py`: CPU self-test of the A7 nk_fit (physics/em/material_fit, materials.effective_material_data): analytic round trip and the library tables (no model run).
 - `selftests_mode_ports.py`: Model-run self-tests of the mode source and mode monitor (Fresnel plane-wave ports, silicon slab, directional coupler FDTD vs FDFD) and the 'directional_coupler' template (em_fdtd_hz); no physics imports, every spec is built fresh on each ...
 - `selftests_modes.py`: CPU self-tests of the 1D slab mode solver (A3): analytic slab dispersion, exact discrete eigenvalues and operator residuals, normalisation and modal projections; no model run (specs() is empty, check({}) computes everything).

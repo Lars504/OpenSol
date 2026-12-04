@@ -154,8 +154,9 @@ first bring the background physics (those without the study's hook) to a station
   of every non-EM type, membrane / pressure_acoustics also `antisymmetry`: `core.mirror.MIRROR_FEATURES`; validated
   through `definition_helpers.mirror_feature_issues`): code listing them calls `mirror_faces(spec[, physics])`, never
   reads bc settings or feature types; displays unfold over `unfold_faces(spec, physics)`. Results count the unfolded
-  structure: a new signed renderer field declares `FieldInfo.parity`, a new total over a selection / line uses
-  `touch_factor`, a new far-field result keeps its complex amplitude, a new result kind that parity sectors combine
+  structure: a new signed renderer field declares `FieldInfo.parity`, a new feature total of a mirror-even quantity
+  over a selection / line uses `touch_factor` (derived values never: they add the signed images,
+  `FieldAccess._mirror_images`), a new far-field result keeps its complex amplitude, a new result kind that parity sectors combine
   gets its `combine_sector_result` rule (core sub file "Mirror planes").
 - `geometry.resolve_geometry` returns more names than `spec.geometry`: array copies ('<array>[i,j]',
   `geometry.is_array_copy`) are resolved shapes of their own, so meshers and outlines see every copy; code listing
@@ -376,7 +377,8 @@ first bring the background physics (those without the study's hook) to a station
   (`builder.estimate_verdict`). A new allocation in an engine updates its estimator (else the build ledger warns);
   anything allocated lazily after `finalize` is a run item, or a transient item of its phase when it is freed again
   (phases never overlap, the estimate takes the largest: split a solve into phases in the order the code allocates;
-  build temporaries are the part's build_extra). Factors outside the pools: cuDSS an external item from
+  build temporaries are the part's build_extra). Memory a solver sizes to the free memory at run time (line-block
+  chunks, wavelength batches) is booked at its smallest size plus a `RoomSized` entry (core sub file "GPU memory"). Factors outside the pools: cuDSS an external item from
   `direct_estimates.factor_device_bytes` (`definition_helpers.cudss_external(phases=)` when released after its solve),
   MUMPS / PARDISO a host item from `host_direct.factor_host_bytes` (or SuperLU x `superlu_bytes_scale`) plus
   `solver_host_bytes` (uncalibrated). Item kinds: `core.memory_estimate.MemoryEstimate` docstring. An item a solver

@@ -152,8 +152,10 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         if weight_box is not None:
             box, weight = weight_box
             real = self._real
+            # loss_factor = -damping dt: the dissipation (-d / D) Jbar^2 dt per step (fdtd_ez_2d_kernels)
             self.drude_poles.append({'pole': drude_pole, 'box': box, 'damping': real(damping),
                                      'drive': weight * real(drive),
+                                     'loss_factor': real(-float(real(damping)) * float(self.dt)),
                                      'j': self._set_buffers(weight.shape)})
             self._grow_drude_box(box)
 
@@ -178,6 +180,7 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         self.lorentz_poles.append({
             'pole': lorentz_pole, 'box': box,
             'damping': real(damping), 'restoring': real(restoring), 'drive': weight * real(drive),
+            'loss_factor': -real(damping),   # the dissipation (-d / D) dpbar^2 per step (fdtd_ez_2d_kernels)
             'p': self._set_buffers(weight.shape), 'dp': self._set_buffers(weight.shape),
         })
 
@@ -323,9 +326,10 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         accumulate = self.enable_q_accum   # never with two field sets (enable_q_accum refuses Bloch k != 0)
         nonlinear = self.nonlinear   # never with two field sets either (add_nonlinear refuses Bloch k != 0)
         boundary_mgr = field_set.boundary_mgr
-        # Poles alone (no loss halves, gain, nonlinear media or eager row copies between them and the Yee E step): the
-        # pole updates, the E step and the pole corrections replay as one step graph, in the same order.
-        poles_in_graph = (bool(self.drude_poles or self.lorentz_poles) and not accumulate and nonlinear is None
+        # Poles alone (no gain, nonlinear media or eager row copies between them and the Yee E step): the pole updates
+        # (with their fused dissipation into q_accum while accumulating: fixed arrays rewritten in place), the E step
+        # and the pole corrections replay as one step graph, in the same order.
+        poles_in_graph = (bool(self.drude_poles or self.lorentz_poles) and nonlinear is None
                           and not self.gain_media and boundary_mgr.fused_walls)
         if nonlinear is not None:
             nonlinear.store_previous()
@@ -350,12 +354,13 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
 
         if poles_in_graph:
             def pole_block():   # pole updates from E^n, Yee E (+ CPML, fused rows), pole corrections (_fixed_block)
-                self._pole_updates(k, ez, jz_total, False)
+                self._pole_updates(k, ez, jz_total, accumulate)
                 e_block()
                 self._pole_corrections(k, ez, jz_total)
 
-            # poles are only appended (their arrays rewritten in place): the counts name the launch set
-            self._e_graph(k, ('e', k, len(self.drude_poles), len(self.lorentz_poles)), pole_block)
+            # poles are only appended (their arrays rewritten in place): the counts name the launch set; q_accum is
+            # allocated once and reset in place
+            self._e_graph(k, ('e', k, len(self.drude_poles), len(self.lorentz_poles), accumulate), pole_block)
             return
         self._e_graph(k, ('e', k), e_block)
         if not boundary_mgr.fused_walls:
@@ -372,32 +377,44 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             gain.update_populations()
 
     def _pole_updates(self, k, ez, jz_total, accumulate):
-        """Drude J / Lorentz P of field set k from the pre-update E^n on their boxes (+ the E^n loss halves)."""
+        """Drude J / Lorentz P of field set k from the pre-update E^n on their boxes (+ each pole's dissipation while
+        accumulating, fused into its update launch)."""
         # Kernel notes in fdtd_ez_2d_kernels: Drude leap-frog J^{n+1/2} = J^{n-1/2} + damping J^{n-1/2} + drive E^n
         # summed into jz_total (on _drude_box; mask and PEC keep folded into drive, so cells outside the metal keep J =
-        # 0); Lorentz in velocity form, dp = P^{n+1} - P^n from (dp, p, E^n), then p = P^{n+1}. While accumulating, the
-        # E^n half of each time-centred pole work is added here (the E^{n+1} half at the end of advance, after every
-        # correction, injection and wall re-pin).
+        # 0); Lorentz in velocity form, dp = P^{n+1} - P^n from (dp, p, E^n), then p = P^{n+1}. While accumulating, each
+        # pole adds its dissipation (-d / D) xbar^2 (the old and new J / dp of this update) into q_accum: stored
+        # polarisation energy never counts as heat, and no E^{n+1} half is needed.
         drude_box = self._drude_box
         if drude_box is not None:
             if len(self.drude_poles) == 1:
                 # One pole: its box is drude_box, so jz_total = J needs no zero fill.
                 drude = self.drude_poles[0]
-                _kernels.drude_j_update_store(drude['damping'], drude['drive'], ez[drude_box], drude['j'][k],
-                                              jz_total)
+                if accumulate:
+                    _kernels.drude_j_update_store_loss(drude['damping'], drude['drive'], drude['loss_factor'],
+                                                       ez[drude_box], drude['j'][k], jz_total, self.q_accum[drude_box])
+                else:
+                    _kernels.drude_j_update_store(drude['damping'], drude['drive'], ez[drude_box], drude['j'][k],
+                                                  jz_total)
             else:
                 jz_total.fill(0)
                 for drude in self.drude_poles:
-                    _kernels.drude_j_update_total(drude['damping'], drude['drive'], ez[drude['box']], drude['j'][k],
-                                                  jz_total[drude['total']])
-            if accumulate:
-                _kernels.q_accum_je_half(jz_total, ez[drude_box], self._dt_real, self.q_accum[drude_box])
+                    box = drude['box']
+                    if accumulate:
+                        _kernels.drude_j_update_total_loss(drude['damping'], drude['drive'], drude['loss_factor'],
+                                                           ez[box], drude['j'][k], jz_total[drude['total']],
+                                                           self.q_accum[box])
+                    else:
+                        _kernels.drude_j_update_total(drude['damping'], drude['drive'], ez[box], drude['j'][k],
+                                                      jz_total[drude['total']])
         for lorentz in self.lorentz_poles:
             box = lorentz['box']
-            _kernels.lorentz_p_update(lorentz['damping'], lorentz['restoring'], lorentz['drive'], ez[box],
-                                      lorentz['p'][k], lorentz['dp'][k])
             if accumulate:
-                _kernels.q_accum_lorentz_half(lorentz['dp'][k], ez[box], self.q_accum[box])
+                _kernels.lorentz_p_update_loss(lorentz['damping'], lorentz['restoring'], lorentz['drive'],
+                                               lorentz['loss_factor'], ez[box], lorentz['p'][k], lorentz['dp'][k],
+                                               self.q_accum[box])
+            else:
+                _kernels.lorentz_p_update(lorentz['damping'], lorentz['restoring'], lorentz['drive'], ez[box],
+                                          lorentz['p'][k], lorentz['dp'][k])
 
     def _pole_corrections(self, k, ez, jz_total):
         """Drude and Lorentz E corrections of field set k after the Yee E step (and its outer-face rows)."""
@@ -426,18 +443,10 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
         return self.q_accum[box], self._dt_real
 
     def _accumulate_e_new_half(self):
-        """Loss with the final E^{n+1} (after injection, walls, PEC) [J/m^3], each on its box: Drude half, ohmic
-        sigma_e E^2 dt, each Lorentz half (dp = P^{n+1} - P^n), so the time-centred work telescopes across steps (real
-        field set only: accumulation refuses Bloch k != 0)."""
-        ez = self.fields.ez
-        drude_box = self._drude_box
-        if drude_box is not None:
-            _kernels.q_accum_je_half(self._jz_totals[0], ez[drude_box], self._dt_real, self.q_accum[drude_box])
+        """Ohmic loss sigma_e E^2 dt [J/m^3] with the final E^{n+1} (after injection, walls, PEC) on its box (the poles
+        counted their dissipation at the update; real field set only: accumulation refuses Bloch k != 0)."""
         ohmic_box = self._ohmic_box
         if ohmic_box is not None:
             sigma_e = self.materials.sigma_e[ohmic_box] if self._ohmic_sigma_e is None else self._ohmic_sigma_e
-            _kernels.q_accum_ohmic(sigma_e, ez[ohmic_box], self._dt_real, self.q_accum[ohmic_box])
-        for lorentz in self.lorentz_poles:
-            box = lorentz['box']
-            _kernels.q_accum_lorentz_half(lorentz['dp'][0], ez[box], self.q_accum[box])
+            _kernels.q_accum_ohmic(sigma_e, self.fields.ez[ohmic_box], self._dt_real, self.q_accum[ohmic_box])
         self.q_accum_time += float(self.dt)

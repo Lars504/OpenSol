@@ -207,11 +207,12 @@ _CAVITY_CELL = 20e-9                             # m
 _MIRROR_CELLS = (51, 61)
 _MIRROR_SIDE = (0.4e-6, 0.2e-6, 0.8e-6, 1.0e-6)   # m, x0, y0, x1, y1 of 'side' (cells 20..39 x 10..49, off the plane)
 _MIRROR_EXTREME_TOLERANCE = 1e-6                 # relative to max |E_z| (the same float32 values)
+_MIRROR_EVEN_TOLERANCE = 1e-5                    # relative: integral of (Re E_z)^2 (float32 squares, float64 widths)
 
 
 def _mirror_extremes_spec():
-    """Antisymmetric-x_lo half PEC box (eigenfrequency, cpu) with max / min of Re E_z and of x over the window and
-    the max of Re E_z over 'side' (off the plane: no images)."""
+    """Antisymmetric-x_lo half PEC box (eigenfrequency, cpu) with max / min of Re E_z and of x over the window, the
+    max of Re E_z over 'side' (off the plane: no images) and the unfolded integral / mean of Re E_z and (Re E_z)^2."""
     settings = {'bc_x_lo': 'antisymmetric', 'bc_x_hi': 'pec', 'bc_y_lo': 'pec', 'bc_y_hi': 'pec',
                 'wavelength': 1.55e-6}
     x0, y0, x1, y1 = _MIRROR_SIDE
@@ -229,12 +230,16 @@ def _mirror_extremes_spec():
                         DerivedValueSpec('Ez_min', field_name, operation='min'),
                         DerivedValueSpec('x_max', 'x', operation='max'),
                         DerivedValueSpec('x_min', 'x', operation='min'),
-                        DerivedValueSpec('Ez_max_side', field_name, selection=['side'], operation='max')])
+                        DerivedValueSpec('Ez_max_side', field_name, selection=['side'], operation='max'),
+                        DerivedValueSpec('Ez_integral', field_name, operation='integral'),
+                        DerivedValueSpec('Ez_mean', field_name, operation='mean'),
+                        DerivedValueSpec('Ez2_integral', f'{field_name}**2', operation='integral')])
 
 
 def _check_mirror_extremes(results_by_name):
     """Unfolded extremes vs the drawn-half field: max = max(f, -f), min = -max, x_min = -x_max (the plane at x = 0),
-    'side' = the plain maximum of its cells; error = worst item in tolerance units."""
+    'side' = the plain maximum of its cells; unfolded integral / mean of the odd f = 0, integral of f^2 = 2 x the
+    half's; error = worst item in tolerance units."""
     results = results_by_name['half']
     derived = {name: float(value) for name, value in results.summary()['derived'].items()}
     values = np.asarray(results.field(f'{_PHYSICS}.ez_re').values, dtype=np.float64)
@@ -251,8 +256,21 @@ def _check_mirror_extremes(results_by_name):
               for item in expected}
     errors['one_signed_half'] = 0.0 if min(float(values.max()), -float(values.min())) < 0.05 * scale else math.inf
     tolerances = dict.fromkeys(errors, _MIRROR_EXTREME_TOLERANCE)
+    cell_area = _CAVITY_CELL ** 2
+    half_abs_integral = float(np.sum(np.abs(values))) * cell_area   # scale of the odd integral (no cancellation)
+    half_square_integral = float(np.sum(values ** 2)) * cell_area
+    for item in ('Ez_integral', 'Ez_mean', 'Ez2_integral'):
+        measured[item] = float(derived[item])
+    expected.update(Ez_integral=0.0, Ez_mean=0.0, Ez2_integral=2.0 * half_square_integral)
+    errors['Ez_integral'] = abs(measured['Ez_integral']) / half_abs_integral if half_abs_integral > 0.0 else math.inf
+    errors['Ez_mean'] = abs(measured['Ez_mean']) / scale if scale > 0.0 else math.inf
+    errors['Ez2_integral'] = (abs(measured['Ez2_integral'] / (2.0 * half_square_integral) - 1.0)
+                              if half_square_integral > 0.0 else math.inf)
+    tolerances.update(Ez_integral=_MIRROR_EXTREME_TOLERANCE, Ez_mean=_MIRROR_EXTREME_TOLERANCE,
+                      Ez2_integral=_MIRROR_EVEN_TOLERANCE)
     return scaled_worst_result(errors, tolerances, measured=measured, expected=expected, field_scale=scale,
-                               folded_max=float(values.max()), folded_min=float(values.min()))
+                               folded_max=float(values.max()), folded_min=float(values.min()),
+                               half_integral=float(np.sum(values)) * cell_area)
 
 
 INTERFACE_SELFTEST_CASES = (
@@ -293,15 +311,17 @@ INTERFACE_SELFTEST_CASES = (
         check=_check_polar),
     SelfTestCase(
         name='em_fdfd_mirror_extremes',
-        label='EM FDFD: max / min over mirror images',
+        label='EM FDFD: max / min, integral and mean over mirror images',
         description=f'em_fdfd_ez (cpu) PEC box halved by an antisymmetric x_lo mirror ({_MIRROR_CELLS[0]} x '
                     f'{_MIRROR_CELLS[1]} cells of {_CAVITY_CELL * 1e9:g} nm), eigenfrequency study near 1.55 um: the '
                     '(2, 1) mode, odd about the plane, so the drawn half holds one sign of E_z (checked: the smaller '
                     'side extreme below 5 % of max |E_z|). Derived max / min of Re E_z over the window must include '
                     'the mirror image -E_z: max = max(max f, -min f), min = -max; max / min of x include the reflected '
                     'x (plane at x = 0): x_min = -x_max = -(N - 1/2) h; the max over a rectangle off the plane is '
-                    'the plain maximum of its cells (no image). error = the worst deviation / scale in tolerance '
-                    f'units ({_MIRROR_EXTREME_TOLERANCE:g}: the same float32 values).',
+                    'the plain maximum of its cells (no image). Integral and mean of Re E_z over the window sum its '
+                    'signed image: 0 (scale: the half integral of |E_z|; mean: max |E_z|); the integral of (Re E_z)^2 '
+                    f'is twice the half one ({_MIRROR_EVEN_TOLERANCE:g} relative). error = the worst deviation / scale '
+                    f'in tolerance units ({_MIRROR_EXTREME_TOLERANCE:g}: the same float32 values).',
         specs=lambda: {'half': _mirror_extremes_spec()},
         check=_check_mirror_extremes),
 )

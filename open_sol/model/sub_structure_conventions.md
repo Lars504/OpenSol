@@ -63,7 +63,7 @@ templates, describe. Current state, no changelog.
   DerivedValueSpec.expression), no own code.
 - Interface selections (`interface_sampling.py`; SelectionSpec kind 'interface' + side, 2D only): a derived value whose
   selection is exactly one interface selection reduces one-sided outline samples (INTERFACE_VARIABLES shadow
-  parameters; no mirror images). Line curves with `AnalyticCurveSpec.interface` sample host FieldData through
+  parameters; mirror images reflect normal_* / tangent_* too). Line curves with `AnalyticCurveSpec.interface` sample host FieldData through
   `interface_line_profile` (api and GUI alike; polar: live / GUI read `field(native=True)`, saved results and snapshots
   the image); `projection` reads the x component and its `partner_component` (validate checks it is an output field).
   A side thinner than ~4 cells has no usable samples (error).
@@ -320,6 +320,11 @@ templates, describe. Current state, no changelog.
   within ~2 %, rectangles exact; the raw staircase is +27 % on circles).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
+- Derived values over the unfolded model: every access kind reduces the drawn selection plus its images over the
+  mirror faces it touches through `FieldAccess._mirror_images` (one rule; core sub file "Mirror planes"): an image
+  equal to the drawn part reuses its sum (even integrands cost nothing), mean = unfolded integral / (2^k drawn
+  measure). Every field read there needs a parity (renderer FieldInfo, else the type's state_fields entry; none:
+  ValueError), so a new field read by mirrored derived values declares `FieldInfo.parity`.
 - Ring angle of a derived value (`Session._ring_angle`; mean / integral / mode_volume, `RING_WEIGHTED_OPERATIONS`): the
   ring_angle of the axisymmetric physics whose fields the expression reads (no field read: every one on the mesh).
   Orders differ only for an `ORDER_SPLIT_READERS` pair (`azimuthal_order_issues`: an info, both read one physics

@@ -1815,7 +1815,8 @@ _FEATURES = (
                             'held by clamped / simply_supported / antisymmetry is held (warning). This run gives the '
                             'even modes, a second with antisymmetry the odd ones. A port or mode_projection guide '
                             'ending here takes the wall as free (half-guide profiles). Its outer faces are model mirror '
-                            'planes: fields unfold w even across them, integrals touching them count twice, and the '
+                            'planes: fields unfold w even across them, derived values touching them add the signed '
+                            'image (an integral of w x 2), and the '
                             'study setting parity_sectors swaps symmetry / antisymmetry on them per sector run.',
                 apply=_apply_symmetry, validate=_validate_boundary_feature, grids=_GRIDS),
     FeatureType('antisymmetry', 'Antisymmetry', 'boundary_condition', 'boundary',
@@ -1823,8 +1824,9 @@ _FEATURES = (
                         'half (or a quarter) of a symmetric membrane needs to be drawn.',
                 description='Odd mirror plane, w(mirrored) = -w: the hold of simply_supported (w = 0, slope free). On '
                             'outer faces (1D: x_lo / x_hi) and straight object outlines; not on a PML or periodic face. '
-                            'Its outer faces are model mirror planes: fields unfold w odd across them, integrals '
-                            'touching them count twice, parity_sectors swaps the feature per sector run. A '
+                            'Its outer faces are model mirror planes: fields unfold w odd across them, derived values '
+                            'touching them add the signed image (an integral of w gives 0, of w^2 x 2), '
+                            'parity_sectors swaps the feature per sector run. A '
                             'squeeze_film_damping film vents on its faces (odd pressure).',
                 apply=_apply_antisymmetry, validate=_validate_boundary_feature, grids=_GRIDS),
     FeatureType('pressure_load', 'Pressure load', 'source', 'domain', params=_PRESSURE_PARAMS,

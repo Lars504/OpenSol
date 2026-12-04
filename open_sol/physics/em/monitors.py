@@ -277,11 +277,14 @@ class DFTMonitor:
     collocated to the cell centres ('hz'; periodic_x / periodic_y wrap the partner face of grid cell 0, times e^{+j k L}
     on a Bloch-phased axis: wrap_angles = (kx Lx, ky Ly), BoundaryConfig.bloch_phase_angles); downsample s > 1 records
     only every s-th cell along x and y (x_samples / y_samples, dft_sample_slice); xp = the run backend's array module
-    (None = the default backend)."""
+    (None = the default backend). face_samples ('hz', downsample 1): Ex / Ey spectra keep the raw faces instead,
+    ex_dft (n, mx, my + 1) / ey_dft (n, mx + 1, my) = the lo face of every box cell, then the last cell's hi face; slot
+    0 of cell 0 on a periodic axis is the wrapped last face x e^{+j k L}, on a non-periodic one absent (0, as the Yee
+    edge reads it: lo_face_absent); centre_spectrum / face_intensity_mean read them."""
 
     def __init__(self, x_slice: slice, y_slice: slice, frequencies, dt: float, polarization: str = 'ez',
                  periodic_x: bool = False, periodic_y: bool = False, downsample: int = 1, xp=None,
-                 wrap_angles=(0.0, 0.0)):
+                 wrap_angles=(0.0, 0.0), face_samples: bool = False):
         xp = array_module_or_default(xp)
         for label, cells in (('x_slice', x_slice), ('y_slice', y_slice)):
             if cells.step not in (None, 1) or cells.stop is None or not (cells.start or 0) < cells.stop:
@@ -303,8 +306,36 @@ class DFTMonitor:
 
         spectrum_shape = (self.n_freqs, self.mx, self.my)
         self._wrap_rows = []
+        self.face_samples = bool(face_samples)
+        self._face_rows = []          # face mode: (component, face cells, spectrum slots, wrap phase buffer or None)
+        self._face_wrap_phases = []   # face mode: (e^{+j k L}, phase buffer) of each Bloch-phased wrap slot
+        self.lo_face_absent = {}
+        if self.face_samples and (polarization != 'hz' or self.downsample != 1):
+            raise ValueError(f"DFTMonitor face_samples needs polarization 'hz' and downsample 1, got "
+                             f"{polarization!r} / {self.downsample}")
         if polarization == 'ez':
             self.ez_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
+        elif self.face_samples:
+            self.hz_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
+            self.ex_dft = xp.zeros((self.n_freqs, self.mx, self.my + 1), dtype=np.complex64)
+            self.ey_dft = xp.zeros((self.n_freqs, self.mx + 1, self.my), dtype=np.complex64)
+            self._phases_h = xp.empty(self.n_freqs, dtype=np.complex64)   # Hz sample time t - dt/2
+            # Ex faces along y, Ey along x: one launch over the box cells' lo faces and the last hi face when the box
+            # starts past cell 0, else the cells' own hi faces into slots 1.. plus (periodic) the wrapped last face
+            for component, cells, periodic, angle in (('ex', y_slice, periodic_y, wrap_angles[1]),
+                                                      ('ey', x_slice, periodic_x, wrap_angles[0])):
+                start, stop = cells.start or 0, cells.stop
+                self.lo_face_absent[component] = start == 0 and not periodic
+                if start >= 1:
+                    self._face_rows.append((component, slice(start - 1, stop), slice(None), None))
+                    continue
+                self._face_rows.append((component, slice(0, stop), slice(1, None), None))
+                if periodic:
+                    wrap_phases = None
+                    if float(angle) != 0.0:
+                        wrap_phases = xp.empty(self.n_freqs, dtype=np.complex64)
+                        self._face_wrap_phases.append((np.complex64(np.exp(1j * float(angle))), wrap_phases))
+                    self._face_rows.append((component, slice(-1, None), slice(0, 1), wrap_phases))
         else:
             self.hz_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
             self.ex_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
@@ -343,6 +374,8 @@ class DFTMonitor:
             self._xp.multiply(self._phases, np.complex64(0.5), out=self._half_phases)
             for row, wrapped_phases in zip(self._wrap_rows, self._wrapped_phases):
                 self._xp.multiply(self._phases, row[4], out=wrapped_phases)
+        for factor, wrap_phases in self._face_wrap_phases:   # face mode: the Bloch-phased wrap slots
+            self._xp.multiply(self._phases, factor, out=wrap_phases)
         if self._launches is None or self._launches[0] is not fields:
             self._launches = (fields, self._launch_list(fields))
         for kernel, arguments in self._launches[1]:
@@ -359,6 +392,14 @@ class DFTMonitor:
                 continue
             launches.append((accumulate, (field_set.hz[xs, ys][None, :, :], self._phases_h[:, None, None],
                                           self.hz_dft)))
+            if self.face_samples:   # raw faces: one accumulate per face row (centre_spectrum collocates on read)
+                for component, faces, slots, wrap_phases in self._face_rows:
+                    field = getattr(field_set, component)
+                    rows = (xs, faces) if component == 'ex' else (faces, ys)
+                    target = self.ex_dft[:, :, slots] if component == 'ex' else self.ey_dft[:, slots, :]
+                    row_phases = phases if wrap_phases is None else wrap_phases[:, None, None]
+                    launches.append((accumulate, (field[rows][None, :, :], row_phases, target)))
+                continue
             for faces, partners, box in self._ex_pairs:
                 launches.append((accumulate_pair, (field_set.ex[xs, faces][None, :, :],
                                                    field_set.ex[xs, partners][None, :, :], phases,
@@ -376,6 +417,35 @@ class DFTMonitor:
                 launches.append((accumulate, (field[wrapped_rows][None, :, :], wrapped_phases[:, None, None],
                                               target)))
         return launches
+
+    def _face_pair(self, component, index):
+        """(lo, hi) face views (mx, my) of the raw face spectrum `component` at frequency `index` (face_samples)."""
+        if not self.face_samples:
+            raise ValueError('DFTMonitor raw face spectra exist only with face_samples=True')
+        faces = getattr(self, f'{component}_dft')[index]
+        if component == 'ex':
+            return faces[:, :-1], faces[:, 1:]
+        return faces[:-1], faces[1:]
+
+    def centre_spectrum(self, component, index):
+        """New complex64 (mx, my) 'ex' / 'ey' spectrum at the cell centres from the raw faces (face_samples): mean of
+        each cell's lo and hi face (non-periodic cell 0 without a lo face: its hi face, as the collocated monitor)."""
+        lo, hi = self._face_pair(component, index)
+        centre = (lo + hi) * np.complex64(0.5)
+        if self.lo_face_absent[component]:
+            first = (slice(None), 0) if component == 'ex' else (0, slice(None))
+            centre[first] = hi[first]
+        return centre
+
+    def face_intensity_mean(self, component, index):
+        """New float64 (mx, my) mean of |E_f|^2 over each cell's lo and hi 'ex' / 'ey' face (face_samples; an absent lo
+        face counts 0, as the Yee edge): the face-wise loss weight of a cell, unlike |centre mean|^2."""
+        lo, hi = self._face_pair(component, index)
+        xp = self._xp
+        mean = xp.abs(lo).astype(np.float64) ** 2
+        mean += xp.abs(hi).astype(np.float64) ** 2
+        mean *= 0.5
+        return mean
 
 
 class FluxMonitor:

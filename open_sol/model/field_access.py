@@ -1,14 +1,53 @@
 """FieldAccess: the grid-kind part of the Session reads of one mesh view (fields, cuts, profiles, volumes, derived-value
 reductions), implemented per kind by field_access_tensor, field_access_triangles and field_access_tetrahedra."""
+import itertools
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
-from .field_data import PLANE_AXES
+from ..core.backend import array_module_of
+from ..core.mirror import field_parity, field_plane_signs, image_sign, mirror_faces
+from .field_data import COORDINATE_AXES, PLANE_AXES
 from .geometry import GEOMETRY_KINDS, expand_entities
+from .schema import INTERFACE_VARIABLES
 from .spec import OUTER_FACES_3D, RESERVED_ENTITY_NAMES
 
 DISPLAY_MAX_PIXELS = 250_000   # Session.display_field default (also the canvas fallback)
+_PHASE_PARITY_PREFIX = 'phase_'   # = core.mirror's FieldInfo.parity prefix of phasor arguments
+
+
+@dataclass(frozen=True, eq=False)
+class MirrorImages:
+    """The `count` = 2^k images of an expression over the k mirror planes a selection touches (the drawn part
+    included): `unchanged` of them equal the drawn part, `changes` the others as ({field: phase} to negate,
+    {name: plane position [m] to reflect about, None = negate})."""
+    count: int
+    unchanged: int
+    changes: tuple
+
+    def namespaces(self, namespace) -> list:
+        """Namespaces of the changed images of `namespace` (an array per name, or a 3D plane of them)."""
+        images = []
+        for negated, reflected in self.changes:
+            image = dict(namespace)
+            for name, phase in negated.items():
+                image[name] = _negated(namespace[name], phase)
+            for name, position in reflected.items():
+                image[name] = -namespace[name] if position is None else 2.0 * position - namespace[name]
+            images.append(image)
+        return images
+
+
+def _negated(value, phase):
+    """The odd image of a field value: -value; a phase [rad] gains pi instead (wrapped to (-pi, pi])."""
+    if not phase:
+        return -value
+    if isinstance(value, (int, float, np.number)):
+        value = float(value)
+        return value - math.pi if value > 0 else value + math.pi
+    xp = array_module_of(value)
+    return xp.where(value > 0, value - math.pi, value + math.pi)
 
 
 class FieldAccess:
@@ -71,6 +110,73 @@ class FieldAccess:
     def evaluate(self, compiled, selection, operation, point, earlier) -> float:
         """Reduce a compiled expression over the window or a selection (Session.evaluate checked the operation)."""
         raise NotImplementedError
+
+    def _mirror_images(self, names, touched, operation, earlier=None, frame=False) -> MirrorImages:
+        """MirrorImages of an expression of `names` over the model mirror faces in `touched` (symmetry 2.5): per subset
+        of them each field read takes its image sign (core.mirror.image_sign of its FieldInfo parity / plane_signs; a
+        phase gains pi) and x, y, z are reflected about the planes; frame: also the interface normal_* / tangent_*
+        (the tangent is the normal turned +90 deg). ValueError for a field of unknown parity, a coordinate on a mapped
+        window or a coordinate of an axis mirrored on both faces (the unfolded model repeats without end)."""
+        spec = self.view.spec
+        faces = mirror_faces(spec)
+        touched = [face for face in sorted(faces) if face in touched]
+        if not touched:
+            return MirrorImages(1, 1, ())
+        what = f'{operation} over the mirror images'
+        coordinates = [axis for axis in COORDINATE_AXES if axis in names and any(face[0] == axis for face in touched)]
+        frame_names = [name for name in INTERFACE_VARIABLES if name in names] if frame else []
+        if (coordinates or frame_names) and self.domain_map.mapped:
+            raise ValueError(f'{what}: coordinates (x, y, normal_*, tangent_*) on a polar / spherical window are not '
+                             'supported')
+        for axis in coordinates:
+            if f'{axis}_lo' in touched and f'{axis}_hi' in touched:
+                raise ValueError(f'{what}: an expression of {axis} with mirror planes on both {axis} faces: the '
+                                 'unfolded model repeats without end, so the value is not defined here')
+        planes = {face: self._mirror_plane(face) for face in touched if face[0] in coordinates}
+        view = self.view
+        plain = (set(view.parameters) | set(earlier or ()) | set(view._scalar_names) | {'t'} | set(COORDINATE_AXES)
+                 | set(frame_names))   # names the evaluation namespace does not read as fields
+        field_signs = {}   # name -> ({face: image sign}, phase)
+        for name in names:
+            if name in plain or name not in view._field_names:
+                continue
+            physics, field_name = view._field_names[name]
+            info = self._field_info(physics, field_name, what)
+            parity = field_parity(info)
+            plane_signs = field_plane_signs(mirror_faces(spec, physics), info)
+            field_signs[name] = ({face: image_sign(parity, face[0], plane_signs.get(face, 1)) for face in touched},
+                                 parity.startswith(_PHASE_PARITY_PREFIX))
+        changes, unchanged = [], 0
+        for count in range(len(touched) + 1):
+            for subset in itertools.combinations(touched, count):
+                negated = {name: phase for name, (signs, phase) in field_signs.items()
+                           if math.prod(signs[face] for face in subset) < 0}
+                reflected = {face[0]: planes[face] for face in subset if face[0] in coordinates}
+                for name in frame_names:   # normal_<a> flips across a plane normal to a, tangent_<a> across the other
+                    kind, axis = name.split('_')
+                    if sum((face[0] == axis) == (kind == 'normal') for face in subset) % 2:
+                        reflected[name] = None
+                if negated or reflected:
+                    changes.append((negated, reflected))
+                else:
+                    unchanged += 1
+        return MirrorImages(2 ** len(touched), unchanged, tuple(changes))
+
+    def _mirror_plane(self, face) -> float:
+        """Position [m] of the mirror plane on outer face `face`: its window edge (Domain.physical_extent)."""
+        axis = COORDINATE_AXES.index(face[0])
+        return float(self.domain.physical_extent()[2 * axis + int(face.endswith('hi'))])
+
+    def _field_info(self, physics, field_name, what):
+        """FieldInfo of a field read: the renderer's, else its PhysicsType state_fields entry; ValueError without one."""
+        info = self.view.renderer(physics).field_infos.get(field_name)
+        if info is None:
+            info = next((candidate for candidate in self.view._physics_type(physics).state_fields
+                         if candidate.name == field_name), None)
+        if info is None:
+            raise ValueError(f"{what}: field '{physics}.{field_name}' has no renderer or state-field description, so "
+                             'its mirror parity is unknown')
+        return info
 
     def values_at(self, physics, field_name, points, location, states):
         """float64 values of a field of a physics on this mesh at (n, 2) points [m] (triangle-mesh evaluations)."""
@@ -146,6 +252,11 @@ def cut_plane(plane, size_z):
     if not (isinstance(plane, (tuple, list)) and len(plane) == 2 and plane[0] in PLANE_AXES):
         raise ValueError(f"plane must be (axis 'x' | 'y' | 'z', position in m), got {plane!r}")
     return plane
+
+
+def evaluated_points(compiled, namespace, count) -> np.ndarray:
+    """float64 (count,) host values of a compiled expression on a namespace of `count` points (element meshes)."""
+    return np.broadcast_to(np.asarray(compiled.evaluate(namespace, xp=np), dtype=np.float64), (count,))
 
 
 def mode_volume_ratio(integral, reference) -> float:

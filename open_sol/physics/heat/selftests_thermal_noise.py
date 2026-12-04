@@ -410,9 +410,11 @@ def waveguide_thermal_noise_spec():
                                                       'y1': WAVEGUIDE_BOX + strip_height})],
         materials=[MaterialSpec('silica', library='silica', selection=['all']),
                    MaterialSpec('silicon', library='silicon', selection=['strip'])],
+        # n_modes 1: the antisymmetric half guides one mode; asking for 2 sent the eigen-solve wide into the PML cluster
+        # (2144 operator applications, 14.6 s)
         physics=[PhysicsSpec(MODE_PHYSICS_NAME, MODE_TYPE_NAME, settings={
                      'bc_x_lo': 'antisymmetric', 'bc_x_hi': 'cpml', 'bc_y_lo': 'cpml', 'bc_y_hi': 'cpml',
-                     'wavelength': WAVEGUIDE_WAVELENGTH, 'n_modes': 2}),
+                     'wavelength': WAVEGUIDE_WAVELENGTH, 'n_modes': 1}),
                  PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, settings={'T0': SINK_TEMPERATURE}, features=[
                      FeatureSpec('substrate', 'temperature', ['y_lo'], {'temperature': SINK_TEMPERATURE}),
                      FeatureSpec('backscatter', NOISE_FEATURE_TYPE, ['all'], {

@@ -23,7 +23,11 @@ coordinate rules stay in the root file.
   `budget_device_info()` reuses its memory query: one per run. Pool counters are process-wide
   (`BuildSummary.session_gpu_bytes` is one build's share); `memory_status()` is a driver query: <= ~1 Hz.
 - Sizing to the free memory at run time (line_block chunks, eigen batches) asks `pool_room_bytes(release_cached=True)`,
-  not budget - pool used: the budget never sees outside-pool memory (cuDSS factors of other physics). A mid-run release
+  not budget - pool used: the budget never sees outside-pool memory (cuDSS factors of other physics). Its estimate item
+  books the smallest size that runs (the budget check) and a `memory_estimate.RoomSized` entry (unit bytes, max units,
+  the solver's room fraction, items a batch replaces) whose `units` rule is the solver's: the run check compares
+  `MemoryEstimate.at_room(budget)` (builder `gpu_run_at_budget`), so a change to a solver's sizing rule changes its
+  RoomSized in the same commit. A mid-run release
   of the pool's cached blocks goes through `release_cached_blocks()` (also inside pool_room_bytes), never a bare
   `free_all_blocks()`: it keeps the reserved high water that the run memory measurement (`pool_high_water_bytes`)
   and the open phase measurements (`phase_start` / `phase_end`, model.study.measured_phase) read. Between jobs: `release_all` (gc + cuFFT plan cache, cleared only when non-empty: cupy's `clear()` of an
@@ -186,8 +190,11 @@ A new accepted sync joins this list.
   only for odd staggered components); `plane_signs` (`plane_signs_text`) replaces the face signs for one field (the
   nlfd channels, nlfd sub file). Fields are never mirrored twice: `FieldData.unfolded` (parity-sector snapshots are
   stored unfolded; results_io saves it).
-- Every total over a selection, line, plane or box touching a plane goes through `touch_factor` (2 per touched face;
-  mirror-even integrands; callers: grep `touch_factor`). heat reports no feature totals.
+- A feature total of a mirror-even quantity over a selection, line, plane or box touching a plane goes through
+  `touch_factor` (2 per touched face; callers: grep `touch_factor`; heat reports no feature totals). An integrand of
+  either parity (derived values: integral, mean, mode_volume, max / min) never takes it: it sums the 2^k signed images
+  of the touched faces (`model.field_access` `FieldAccess._mirror_images`: fields times `image_sign`, coordinates
+  reflected), so an odd one gives 0.
 - Parity sectors: `sector_specs` = 2^k spec copies (MIRROR_FEATURES swapped and split per face by
   `_swap_mirror_features`; a type without features of both signs (heat and the other symmetry-only types) raises,
   reported by study validation

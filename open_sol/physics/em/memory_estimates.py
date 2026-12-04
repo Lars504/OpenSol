@@ -7,7 +7,8 @@ from functools import lru_cache
 from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
                                      EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate,
-                                     host_lu_bytes, phase_before_items, solver_item, solver_items, window_cell_count)
+                                     RoomSized, host_lu_bytes, phase_before_items, solver_item, solver_items,
+                                     window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import (eigen_factorization, eigen_subspace_size, host_direct_back_end,
                                          linear_solver_cudss, resolved_back_end, resolved_stepper_precision,
@@ -23,6 +24,7 @@ from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
                                          solve_peak_bytes)
 from ...solvers.host_direct import (HOST_DIRECT_FACTORIZATIONS, factor_label, host_direct_precision, solver_host_bytes,
                                     superlu_bytes_scale)
+from ...solvers.line_block import MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS
 from .bor_focused_beam import CHUNK_VALUES as _DEBYE_CHUNK_VALUES, QUADRATURE_BYTES_PER_VALUE
 from .definition_bloch import bloch_active_axes
@@ -616,8 +618,8 @@ def fdtd_memory_estimate(polarization):
         any_drude = any(n_drude for _, n_drude, _ in regions)
         q_accum = bool(settings_values.get('track_absorption')) or _q_accum_referenced(
             context.spec, context.physics_spec.name, context.registry)
-        # C5 nonlinear_medium (its own arrays: the feature estimator): hz adds its cells to the pole cell mask, its
-        # power to the pole power totals and needs the face eps
+        # C5 nonlinear_medium (its own arrays: the feature estimator): hz keeps its own cell mask and (accumulating)
+        # face power totals beside the poles' (fdtd_hz_2d) and needs the face eps
         nonlinear = any(feature.enabled and feature.type == 'nonlinear_medium'
                         for feature in context.physics_spec.features)
         n_coefficients = fdtd_coefficient_arrays(polarization, context, nonlinear)
@@ -625,10 +627,13 @@ def fdtd_memory_estimate(polarization):
                  (f'{FDTD_COEFFICIENTS_ITEM} ({n_coefficients} x {real_name})',
                   n_coefficients * real_bytes * n_cells),
                  ('CPML psi slabs', _cpml_psi_bytes(mesh, settings_values, real_bytes))]
-        if q_accum:   # float32 q_accum (+ hz pole power totals while a pole or nonlinear medium exists)
-            pole_totals = 2 if polarization == 'hz' and (regions or nonlinear) else 0
-            items.append((f'absorption accumulator (float32 + {pole_totals} x {real_name})',
-                          (FLOAT32_BYTES + pole_totals * real_bytes) * n_cells))
+        # hz loss split: one bool cell mask and (accumulating) two full-grid face power totals per kind present (pole
+        # dissipation, nonlinear TPA / FCA power: fdtd_hz_2d _pole_cell / _nonlinear_cell)
+        hz_power_kinds = int(bool(regions)) + int(nonlinear) if polarization == 'hz' else 0
+        if q_accum:   # float32 q_accum (+ the hz face power totals)
+            power_totals = 2 * hz_power_kinds
+            items.append((f'absorption accumulator (float32 + {power_totals} x {real_name})',
+                          (FLOAT32_BYTES + power_totals * real_bytes) * n_cells))
         pole_bytes = 0
         for box_cells, n_drude, n_lorentz in regions:
             masks = (n_drude + n_lorentz) * BOOL_BYTES * box_cells   # dispersive_regions cropped masks
@@ -639,9 +644,11 @@ def fdtd_memory_estimate(polarization):
         # ez jz_total: on the union bounding box of the Drude regions (fdtd_ez_2d _drude_box)
         jz_total_cells = _drude_box_cells(context, n_cells) if polarization == 'ez' and any_drude else 0
         pole_bytes += real_bytes * jz_total_cells
-        if regions or nonlinear:
-            pole_bytes += (BOOL_BYTES if polarization == 'hz' else 0) * n_cells                 # pole cell mask
+        if polarization == 'hz' and regions:
+            pole_bytes += BOOL_BYTES * n_cells   # pole cell mask of the loss split
         items.append(('dispersive poles', pole_bytes))
+        if polarization == 'hz' and nonlinear:   # the medium's own cell mask of the loss split (add_nonlinear)
+            items.append(('nonlinear medium cell mask (bool, loss split)', BOOL_BYTES * n_cells))
         if bloch_active_axes(settings_values):   # Bloch k != 0: imaginary fields, CPML psi and pole buffers
             imaginary_pole_bytes = sum((1 if polarization == 'ez' else 2) * (n_drude + 2 * n_lorentz) * real_bytes
                                        * box_cells for box_cells, n_drude, n_lorentz in regions)
@@ -661,7 +668,12 @@ def fdtd_memory_estimate(polarization):
         if n_wavelengths:   # harmonic_fdtd.HarmonicAccumulator (attach_harmonic in the study): a window DFTMonitor
             n_spectra = _DFT_SPECTRA[polarization]
             harmonic = f'harmonic accumulators ({n_spectra} x {n_wavelengths} wavelengths x complex64)'
-            run_items.append((harmonic, n_spectra * n_wavelengths * COMPLEX64_BYTES * window_cell_count(mesh)))
+            spectrum_values = n_spectra * window_cell_count(mesh)
+            if polarization == 'hz':   # raw E faces (face_samples): one more face column (E_x) / row (E_y)
+                sides = mesh.npml_sides
+                spectrum_values += (int(mesh.nx) - sides['x_lo'] - sides['x_hi']
+                                    + int(mesh.ny) - sides['y_lo'] - sides['y_hi'])
+            run_items.append((harmonic, n_wavelengths * COMPLEX64_BYTES * spectrum_values))
         method = fdtd_solve_method(
             context, settings_values, mesh, study_values=_study_values(context), step_item=YEE_2D_STEP_ITEM,
             coefficients_text='computes the update coefficients of every cell from its materials', traces=traces,
@@ -820,7 +832,7 @@ def fdfd_memory_estimate(polarization):
         off_diagonal_run, off_diagonal_host = (_off_diagonal_items(context, n_cells, sparse_row)
                                                if polarization == 'hz' else ([], []))
         entries = (9 if off_diagonal_run else 5) * n_cells   # eps_xy: 4 more entries per row
-        line_block_items = _line_block_run_items(settings_values, mesh, context, polarization)
+        line_block_items, line_block_room = _line_block_run_items(settings_values, mesh, context, polarization)
         operator_copy = (5 * COMPLEX128_CSR_ENTRY_BYTES + sparse_row) * n_cells
         back_end = resolved_back_end(context.solvers)
         superlu_host = False   # host items with a SuperLU factor: the eps_xy fill below adds to them
@@ -956,7 +968,7 @@ def fdfd_memory_estimate(polarization):
             methods = () if method is None else (method,)
         return MemoryEstimate.from_items(items, host_items=host_items, run_items=run_items,
                                          transient_items=transient_items, external_items=external_items,
-                                         external_extra=external_extra, methods=methods)
+                                         external_extra=external_extra, methods=methods, room_sized=line_block_room)
     return estimate
 
 
@@ -1128,19 +1140,28 @@ def _fdfd_fem_method(settings_values, context, order, unknowns, factorization, a
 
 
 def _line_block_run_items(settings_values, mesh, context, polarization):
-    """Run items of a line_block 'linear' solver (fdfd_line_block): the bound operator and one kept factor; [] for any
-    other solver. A rejected or adjoint solve's host SuperLU is not counted, nor a frequency_domain wavelength batch
-    (it takes only what line_block.MEMORY_FRACTION of the free memory holds at run time)."""
+    """(run items, room-sized items) of a line_block 'linear' solver (fdfd_line_block): the bound operator and one kept
+    factor, which a frequency_domain wavelength batch (factorize_operators, as many operators as
+    line_block.MEMORY_FRACTION of the pool room holds: RoomSized on the factor item) replaces; ([], []) for any other
+    solver. A rejected or adjoint solve's host SuperLU is not counted."""
     resolved = (context.solvers or {}).get('linear')
     if resolved is None or resolved.solver_type.name != 'line_block':
-        return []
-    from .fdfd_line_block import fdfd_line_block_bytes
+        return [], []
+    from .fdfd_line_block import MAX_BATCH_WAVELENGTHS, fdfd_batch_operator_bytes, fdfd_line_block_bytes
     precision = resolved.values.get('precision', 'mixed')
-    operator, factor = fdfd_line_block_bytes(mesh.nx, mesh.ny, settings_values['bc_x_lo'] == 'periodic',
-                                             settings_values['bc_y_lo'] == 'periodic', precision,
-                                             entries_per_row=9 if polarization == 'hz' else 5)
-    return solver_items('linear', [(f'line-block operator ({precision})', operator),
-                                   (f'line-block factor ({precision})', factor)])
+    grid = (mesh.nx, mesh.ny, settings_values['bc_x_lo'] == 'periodic', settings_values['bc_y_lo'] == 'periodic',
+            precision)
+    entries_per_row = 9 if polarization == 'hz' else 5
+    operator, factor = fdfd_line_block_bytes(*grid, entries_per_row=entries_per_row)
+    n_batch = min(_harmonic_wavelength_count(context), MAX_BATCH_WAVELENGTHS)   # 0 outside frequency_domain
+    factor_text = (f'line-block factor ({precision})' if n_batch < 2 else
+                   f'line-block factor ({precision}), or a wavelength batch of up to {n_batch} operators (block '
+                   'caches, residual CSRs, factors; sized to the free memory at run time)')
+    items = solver_items('linear', [(f'line-block operator ({precision})', operator), (factor_text, factor)])
+    room_sized = ([] if n_batch < 2 else
+                  [RoomSized(items[1][0], fdfd_batch_operator_bytes(*grid, entries_per_row=entries_per_row), n_batch,
+                             LINE_BLOCK_MEMORY_FRACTION, replaces=(items[0][0],))])
+    return items, room_sized
 
 
 def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished_double=False):
@@ -1209,7 +1230,7 @@ def modes_memory_estimate(settings_values, mesh, context):
                   ('rendered fields of the selected mode (7 x float32: E, H, h_abs)', 7 * FLOAT32_BYTES * n_cells),
                   materials_item]
     run_items, external_items, external_extra = [], [], 0
-    transient_items = []
+    transient_items, room_sized = [], []
     shifted = (context.solvers or {}).get('shifted')
     line_block = shifted is not None and shifted.solver_type.name == 'line_block'
     # E1: an own factor of a real operator is float64 and host ARPACK runs real (float64 basis)
@@ -1243,10 +1264,13 @@ def modes_memory_estimate(settings_values, mesh, context):
         per_solve = 3 if settings_values.get('group_index') else 1
         n_operators = min(MAX_BATCH_WAVELENGTHS, per_solve * max(_harmonic_wavelength_count(context), 1))
         precision = shifted.values.get('precision', 'mixed')
-        run_items.append((solver_item('shifted', f'line-block batch ({n_operators} shift-invert operators, '
-                                                 f'{precision}; sized to the free memory at run time)'),
-                          line_block_bytes(mesh.nx, mesh.ny, settings_values['bc_x_lo'] == 'periodic',
-                                           settings_values['bc_y_lo'] == 'periodic', precision, n_operators)))
+        # WavelengthBatchPlan.batch_count: as many operators as line_block.MEMORY_FRACTION of the pool room holds, at
+        # most n_operators; one is what must fit (RoomSized: the run check takes the batch the room holds)
+        per_operator = line_block_bytes(mesh.nx, mesh.ny, settings_values['bc_x_lo'] == 'periodic',
+                                        settings_values['bc_y_lo'] == 'periodic', precision)
+        run_items.append((solver_item('shifted', f'line-block batch (1 of up to {n_operators} shift-invert operators, '
+                                                 f'{precision}; sized to the free memory at run time)'), per_operator))
+        room_sized.append(RoomSized(run_items[-1][0], per_operator, n_operators, LINE_BLOCK_MEMORY_FRACTION))
         host_items.append((solver_item('shifted', f'kept problems of the batch ({n_operators} x operators A - shift '
                                                   'B, A)'), (n_operators - 1) * operator_bytes))
         factor_labels += [run_items[-1][0], host_items[-1][0]]
@@ -1280,7 +1304,8 @@ def modes_memory_estimate(settings_values, mesh, context):
     return MemoryEstimate.from_items((('state fields of the selected mode (e_intensity, sz: 2 x float32)',
                                        2 * FLOAT32_BYTES * n_cells),),
                                      host_items=host_items, run_items=run_items, transient_items=transient_items,
-                                     external_items=external_items, external_extra=external_extra, methods=(method,))
+                                     external_items=external_items, external_extra=external_extra, methods=(method,),
+                                     room_sized=room_sized)
 
 
 def fem_modes_polished(factorization, unknowns) -> bool:
@@ -1753,23 +1778,32 @@ def bor_memory_estimate(settings_values, mesh, context):
         else:       # host_fdfd keeps the driven factor and refactorises it at the next order / wavelength
             kept_cudss_items(run_items, transient_items, unknowns, entries, mixed,
                              later_factorisations(context) or (order_sum and n_listed > 1), role='linear')
+    room_sized = []
     if line_block and (eigen or order_sum):   # bor_line_block.order_factorizations: the bound order family, its factors
+        # chunk_size(kept=True) of each axis class: one order's factor is what must fit (RoomSized: the run check takes
+        # the chunk the room holds, the operator caches bound before it)
         from .bor_line_block import line_block_bytes
-        from ...solvers.line_block import MAX_CHUNK_SHIFTS
-        operator, factors = line_block_bytes((int(mesh.nx), int(mesh.ny)), shifted.values['precision'],
-                                             min(n_orders, MAX_CHUNK_SHIFTS))
+        max_orders = min(n_orders, MAX_CHUNK_SHIFTS)
+        operator, factor = line_block_bytes((int(mesh.nx), int(mesh.ny)), shifted.values['precision'])
         run_items += solver_items('shifted', [
             ('line-block operator caches (K0 - k0^2 M, K1, K2)', operator),
-            (f'line-block kept factors ({min(n_orders, MAX_CHUNK_SHIFTS)} orders, chunked to the budget)', factors)])
+            (f'line-block kept factors (1 of up to {max_orders} orders, sized to the free memory at run time)',
+             factor)])
+        room_sized.append(RoomSized(run_items[-1][0], factor, max_orders, LINE_BLOCK_MEMORY_FRACTION))
     elif line_block:   # fdfd_bor._solve_line_block: whole operators, no order family (K1 / K2 caches) bound
+        # one bound operator and its factor; from two planned wavelengths a factorize_operators batch of as many as
+        # the room holds (WavelengthBatchPlan.batch_count; RoomSized: the run check takes that batch)
         from .bor_line_block import driven_line_block_bytes
         from .fdfd_line_block import MAX_BATCH_WAVELENGTHS
         n_operators = max(min(_harmonic_wavelength_count(context), MAX_BATCH_WAVELENGTHS), 1)
-        label = (f'line-block wavelength batch ({n_operators} operators: block caches, residual CSRs, factors; sized '
-                 'to the free memory at run time)' if n_operators > 1 else 'line-block bound operator and its factor')
-        run_items.append((solver_item('shifted', label),
-                          driven_line_block_bytes((int(mesh.nx), int(mesh.ny)), shifted.values['precision'],
-                                                  n_operators, entries)))
+        shape, precision = (int(mesh.nx), int(mesh.ny)), shifted.values['precision']
+        label = ('line-block bound operator and its factor' if n_operators == 1 else
+                 f'line-block bound operator and its factor, or a wavelength batch of up to {n_operators} operators '
+                 '(block caches, residual CSRs, factors; sized to the free memory at run time)')
+        run_items.append((solver_item('shifted', label), driven_line_block_bytes(shape, precision, 1, entries)))
+        if n_operators > 1:
+            room_sized.append(RoomSized(run_items[-1][0], driven_line_block_bytes(shape, precision, 2, entries) // 2,
+                                        n_operators, LINE_BLOCK_MEMORY_FRACTION))
     methods = ()
     if not eigen and not line_block:   # the driven solve on the 'linear' factor (fdfd_bor._solve, _solve_order_sum)
         factor = ([label for label, _ in factor_items + run_items + external_items]
@@ -1787,7 +1821,8 @@ def bor_memory_estimate(settings_values, mesh, context):
     return MemoryEstimate.from_items(((f'state fields (e_intensity, q_abs: {len(BOR_DEVICE_FIELDS)} x float32)',
                                        len(BOR_DEVICE_FIELDS) * FLOAT32_BYTES * n_cells),),
                                      host_items=host_items, run_items=run_items, transient_items=transient_items,
-                                     external_items=external_items, external_extra=external_extra, methods=methods)
+                                     external_items=external_items, external_extra=external_extra, methods=methods,
+                                     room_sized=room_sized)
 
 
 def _bor_driven_method(settings_values, context, unknowns, row_entries, factorization, summed_orders, *, assembled,

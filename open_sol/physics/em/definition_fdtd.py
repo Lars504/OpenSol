@@ -227,7 +227,9 @@ _TFSF_DESCRIPTION = ('Plane wave along +x on the outline of a total-field box: t
 _FAR_FIELD_DESCRIPTION = (
     'Near-to-far-field transform of the out-of-plane field and the in-plane one on a rectangle outline: power per '
     'angle rho |E|^2 / eta0 of the far-field |E| (H_z: |eta0 H_z|; a.u.: dt-weighted spectra without the 1/2, so its '
-    'angle integral matches a closed flux box) versus angle counter-clockwise from +x, per wavelength. Enclose every '
+    'angle integral matches a closed flux box) versus angle counter-clockwise from +x, per wavelength; when every '
+    'source shares one waveform also power_per_cw [W/(m rad)] = rho |E|^2 / (2 eta0) of the cw source (the em_fdfd '
+    "far field's 'power'; NaN outside the source spectrum). Enclose every "
     'scatterer; with a TFSF source keep the box outside the TFSF box, in the scattered field: x0 / y0 edges at least '
     'one cell before those of the TFSF box, x1 / y1 edges in the last TFSF cell or beyond (validation warns '
     'otherwise). The contour runs through the centres of the first box cells and of the cells one beyond x1 / y1 '
@@ -484,8 +486,13 @@ _WALL_ROW_FACES = {'ez': (('pmc',), ('pec', 'pmc', 'symmetric', 'antisymmetric')
 _REPIN_SOURCE_FEATURES = frozenset({'line_source', 'gaussian_beam', 'plane_wave_tfsf', 'mode_source'})
 _POST_WALL_MEDIA = frozenset({'nonlinear_medium', 'gain_medium'})   # eager after the E step: poles stay eager too
 _PEC_KEEP_LAUNCHES = {'ez': 1, 'hz': 2}   # per field set: ez[pec_box] *= keep / ex, ey on their keeps (advance)
-# per field set and pole: J / P update + E correction (hz: x and y faces); inside the E step graph on the gpu
+# per field set and pole: J / P update + E correction (hz: x and y faces); inside the E step graph on the gpu (an
+# accumulating pole adds its dissipation in its update launch)
 _POLE_LAUNCHES = {'ez': 2, 'hz': 4}
+# eager loss passes per step while accumulating (absorption accumulator item): ez the ohmic E^{n+1} pass; hz
+# q_accum_hz, plus the zero fill of each face power total kind (pole, nonlinear) on its x and y face boxes
+_LOSS_LAUNCHES = {'ez': 1, 'hz': 1}
+_LOSS_FILL_LAUNCHES = 2
 
 
 def fdtd_time_step_estimate(polarization, settings_values, mesh, context):
@@ -510,10 +517,15 @@ def fdtd_time_step_estimate(polarization, settings_values, mesh, context):
     step_graphs = context.backend == 'gpu' and STEP_GRAPHS
     # the post's rows (inside the step graphs on the gpu) + the re-pin after the sources
     wall_rows = wall_kinds * ((0 if step_graphs else 1) + int(repin))
-    # poles replay inside the E step graph unless loss accumulation or a nonlinear / gain medium runs between
-    eager_poles = poles and not (step_graphs and not media and not settings_values.get('track_absorption'))
+    # poles replay inside the E step graph unless a nonlinear / gain medium runs between
+    eager_poles = poles and not (step_graphs and not media)
     per_set = (wall_rows + (_PEC_KEEP_LAUNCHES[polarization] if pec else 0)
                + (_POLE_LAUNCHES[polarization] if eager_poles else 0))
+    accumulating = any(label.startswith('absorption accumulator') for label, _ in memory_items)
+    if accumulating:   # the loss passes (real set only: accumulation refuses Bloch k != 0)
+        nonlinear = any(feature.type == 'nonlinear_medium' for feature in features)
+        fills = int(poles) + int(nonlinear) if polarization == 'hz' else 0
+        per_set += _LOSS_LAUNCHES[polarization] + _LOSS_FILL_LAUNCHES * fills
     numba_launches = _FIELD_LAUNCH_WEIGHT * n_sets * 2
     if context.backend == 'gpu' and STEP_GRAPHS:   # one H graph of every set + one E graph per set (fdtd_2d_base)
         field_launches = 1 + n_sets
