@@ -1,6 +1,5 @@
 /* open_sol web GUI: mesh preview and model estimates (ports gui/mesh_preview.py and the mesh form's estimate texts).
-   Server side: open_sol/web/mesh_api.py (GET /api/estimates, POST /api/mesh/preview | built_counts |
-   memory_override). Panels:
+   Server side: open_sol/web/mesh_api.py (GET /api/estimates, POST /api/mesh/preview | memory_override). Panels:
      'estimates' (middle, order 50): memory bars against the budgets (red over budget), the memory verdict and the
                  'Override memory warning' tick box, tables of the meshes, memory by mesh / physics / owner, run times.
      'mesh'      (right, order 10): Preview draws the selected mesh's edges (element meshes: segments meshed on the
@@ -121,15 +120,7 @@
   }
   OS.on('issues', scheduleEstimates);   // set_element_counts, budget moves: issues_invalidated
 
-  // built element meshes (and those a failed build kept) -> set_element_counts (mesh_preview._on_built)
-  async function fetchBuiltCounts(data) {
-    if (data && data.current === false) return;
-    try { await OS.post('/api/mesh/built_counts', {}); }
-    catch (err) { OS.showError(`Built mesh counts: ${err.message}`, err.traceback); }
-  }
-  OS.on('built', fetchBuiltCounts);
-  OS.on('build_failed', fetchBuiltCounts);
-  OS.on('study_finished', fetchBuiltCounts);
+  // built element counts reach the document server-side (mesh_api: app.on_event hook), then an 'issues' event
 
   /* -------------------------------------------------------------------------------------- Estimates panel */
   const estHost = h('div', { class: 'mesh-est' }, h('div', { class: 'mesh-dim', text: 'Estimating…' }));

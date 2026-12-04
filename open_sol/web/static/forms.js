@@ -23,7 +23,7 @@
     root: null, path: null, key: '', version: null, descText: '', structure: '', desc: null,
     committed: new Map(),    // field key -> last committed / server text
     errors: new Map(),       // field key -> refusal message of the last commit
-    fetching: null, refetch: false, generic: null,
+    fetching: null, refetch: false, host: null, swapping: false, detailsOpen: false,
   };
 
   const pathKey = (path) => JSON.stringify(path ?? null);
@@ -324,7 +324,7 @@
     if (field.enabled === false) select.disabled = true;
     select.addEventListener('change', () => {
       const choice = field.choices[Number(select.value)];
-      if (choice) commit(field, { value: choice.value });
+      if (choice) commit(field, { value: choice.value }).then((ok) => { if (!ok) revert(select); });
     });
     return select;
   }
@@ -345,7 +345,7 @@
     const box = h('input', { type: 'checkbox' });
     box.checked = field.value === true;
     if (field.enabled === false) box.disabled = true;
-    box.addEventListener('change', () => commit(field, { value: box.checked }));
+    box.addEventListener('change', () => commit(field, { value: box.checked }).then((ok) => { if (!ok) revert(box); }));
     return box;
   }
 
@@ -366,10 +366,20 @@
         let value = (field.value || []).slice();
         if (box.checked) value = field.single ? [choice.value] : value.concat([choice.value]);
         else value = value.filter((v) => v !== choice.value);
-        commit(field, { value });
+        commit(field, { value }).then((ok) => { if (!ok) revert(list); });
       });
       return h('label', { class: choice.missing ? 'missing' : null, title: choice.tip || null }, box, choice.label);
     }));
+  }
+
+  // show the stored value again after a refused value edit (the row's current field description)
+  function revert(node) {
+    const row = node.closest('.fs-row');
+    const field = row && row._field;
+    if (!field) return;
+    if (field.kind === 'choice') fillChoices(row.querySelector('select'), field);
+    else if (field.kind === 'bool') row.querySelector('input[type=checkbox]').checked = field.value === true;
+    else fillChecks(row.querySelector('.fs-checks'), field);
   }
 
   function editorOf(field) {
@@ -546,7 +556,7 @@
       if (text !== S.descText || !S.root || !S.root.isConnected) show(host, text);
     }).catch((e) => {
       if (key !== S.key) return;
-      if (/HTTP 400|no node/.test(e.message) || e.message.startsWith('no node')) return;   // node gone: tree reselects
+      if (e.message.includes('no node')) return;   // the node was deleted: the tree selects another one
       reportError('Settings form failed', e.message, e.traceback);
     }).finally(() => {
       S.fetching = null;
