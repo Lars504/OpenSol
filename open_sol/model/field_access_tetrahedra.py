@@ -37,7 +37,8 @@ class TetrahedraAccess(ElementAccess):
     def field(self, physics, component, plane, native):
         return self._field_data(physics, component, self.view.renderer(physics), plane)
 
-    def display_field(self, physics, component, max_pixels, plane):
+    def display_field(self, physics, component, max_pixels, plane, mode=None):
+        """The sample-lattice cut (its own resolution: nothing to reduce)."""
         return self._field_data(physics, component, self.view.renderer(physics), plane)
 
     def _plane(self, renderer, component, axis, index) -> np.ndarray:

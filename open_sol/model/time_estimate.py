@@ -62,7 +62,9 @@ DOMAIN_SETUP_HOST_BYTES_PER_ELEMENT = 150.0
 # bucket * n_elements + owner keys), per pixel the bucket lookup and the P2 basis (TriangleDomain.located keeps both:
 # once per mesh and run), per locate candidate the affine map, depths, gathers and the segmented argmax (two reduceat,
 # the max repeat, the index mask; no sort); per read the raster points, their hash, evaluate and the float32 copy per
-# pixel, the display triangulation per element
+# pixel, the display triangulation per element; above _SNAPSHOT_PIXELS elements (display_field) also the node
+# reduction of display_reduce: per display node (P2 ~2 per element) the sorted value gather (8-byte index, 4-byte
+# value), fmax / fmin.reduceat reads and the pixel scatter, per mesh once the node binning (an argsort)
 LOCATE_CANDIDATES_PER_PIXEL = 4.0     # bucket entries per bucket: an element's box covers ~(1 + 1.4)^2 mean buckets
 LOCATOR_BYTES_PER_ELEMENT = 300.0
 LOCATOR_BYTES_PER_BUCKET_ENTRY = 72.0
@@ -72,6 +74,8 @@ LOCATE_CALLS_PER_CHUNK = 40
 READ_BYTES_PER_PIXEL = 420.0
 TRIANGULATION_BYTES_PER_ELEMENT = 200.0
 READ_CALLS = 30
+DISPLAY_NODES_PER_ELEMENT = 2.0
+NODE_REDUCE_BYTES_PER_NODE = 40.0
 
 
 @dataclass(frozen=True)
@@ -552,16 +556,20 @@ def snapshot_read_items(spec, meshes, study) -> tuple:
     for name, count in fields.items():
         elements = float(meshes[name].n_elements)
         low, high = TRIANGLE_FIELD_PIXELS
-        pixels = min(high, max(low, 4.0 * elements)) if elements <= _SNAPSHOT_PIXELS else float(_SNAPSHOT_PIXELS)
+        reduced = elements > _SNAPSHOT_PIXELS   # display_field: the raster plus the node reduction
+        pixels = float(_SNAPSHOT_PIXELS) if reduced else min(high, max(low, 4.0 * elements))
+        nodes = DISPLAY_NODES_PER_ELEMENT * elements if reduced else 0.0
         entries = LOCATE_CANDIDATES_PER_PIXEL * elements   # bucket entries (buckets ~ elements)
         locate = (LOCATOR_BYTES_PER_ELEMENT * elements
                   + entries * (LOCATOR_BYTES_PER_BUCKET_ENTRY + SORT_PASS_BYTES * math.log2(max(entries, 2.0)))
-                  + LOCATE_BYTES_PER_PIXEL * pixels + LOCATE_CANDIDATES_PER_PIXEL * pixels * LOCATE_BYTES_PER_CANDIDATE)
+                  + LOCATE_BYTES_PER_PIXEL * pixels + LOCATE_CANDIDATES_PER_PIXEL * pixels * LOCATE_BYTES_PER_CANDIDATE
+                  + nodes * SORT_PASS_BYTES * math.log2(max(nodes, 2.0)))
         label = f"snapshots on mesh '{name}': "
         items += [TimeItem(f'{label}raster point location', 'mesh', 1.0, 'exact', (
                       HostStream(locate), (LOCATE_CALLS_PER_CHUNK * math.ceil(pixels / POINT_CHUNK), HostStream(1.0)))),
                   TimeItem(f'{label}field reads ({int(pixels):,} pixels)', 'read', snapshots * count, kind, (
-                      HostStream(READ_BYTES_PER_PIXEL * pixels + TRIANGULATION_BYTES_PER_ELEMENT * elements),
+                      HostStream(READ_BYTES_PER_PIXEL * pixels + TRIANGULATION_BYTES_PER_ELEMENT * elements
+                                 + NODE_REDUCE_BYTES_PER_NODE * nodes),
                       (READ_CALLS, HostStream(1.0))))]
     return tuple(items)
 
