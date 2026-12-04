@@ -56,6 +56,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `results_profile.line_curve_fetch` returns a plan dict and `read_line_curve(session, plan)` is the worker-side read
   (both front ends run it through their worker call), so profile rules never touch a session directly;
   `ProfileRefused.error` says whether a refusal is an error (plot error line) or an info text.
+  `results_plots.axis_tick_strings` is the one curve-axis tick text rule (pyqtgraph's, which the Qt axes use; web
+  plot.js mirrors it and plot_export refuses a differing label). `results_field.field_element_edges` takes the
+  tetrahedron cut as a callable so each front end keeps its own `canvas_model.TetrahedronCutCache`.
 - `canvas_model.evaluate` leaves the canvas' own state to the caller: keep `model.layer` as the edited layer unless
   `model.field_cut` (a field's z cut picks its layer), and the view 'xy' when `model.size_z is None`.
   `EvaluatedModel` caches preview masks: the server shares one cached model between request threads.

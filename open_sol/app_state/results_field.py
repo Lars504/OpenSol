@@ -342,35 +342,46 @@ def colormap_table(name):
 
 
 def field_color_levels(values, signed, color_range=None):
-    """{'plain': [low, high], 'symmetric': [low, high]} colour limits of a shown field (viz.common.color_limits over
-    every native cell value, or over color_range: the fixed limits of a replay); the view picks one by its Symmetric
-    limits box (default FieldInfo.signed)."""
+    """{'plain': [low, high], 'symmetric': [low, high], 'default_symmetric', 'ticks': {'plain' | 'symmetric': [(value,
+    text)]}} colour limits of a shown field (viz.common.color_limits over every native cell value, or over
+    color_range: the fixed limits of a replay) with their colour bar ticks (canvas_field.colorbar_ticks); the view
+    picks one by its Symmetric limits box (default FieldInfo.signed)."""
     from ..viz.common import color_limits
+    from .canvas_field import colorbar_ticks
     source = values if color_range is None else np.asarray(color_range, dtype=np.float64)
     if source is None:
         raise ValueError('field_color_levels needs values or color_range')
-    return {'plain': [float(limit) for limit in color_limits(source, False)],
-            'symmetric': [float(limit) for limit in color_limits(source, True)], 'default_symmetric': bool(signed)}
+    levels = {kind: [float(limit) for limit in color_limits(source, kind == 'symmetric')]
+              for kind in ('plain', 'symmetric')}
+    return {**levels, 'default_symmetric': bool(signed),
+            'ticks': {kind: [[float(value), text] for value, text in colorbar_ticks(*limits)]
+                      for kind, limits in levels.items()}}
 
 
 
 
-def field_element_edges(field_data, spec, built_drawing):
-    """'Show mesh' of a 2D field on a triangle mesh (gui canvas _draw_field_mesh): [(segment end points float64
-    (2k, 2) [m], alpha)] of the worker session's elements (built_drawing(mesh name) -> mesh_store.MeshDrawing |
-    None), absorbing-ring edges first; None when the field has no built triangles (cut planes and tetrahedra: its
-    cell lines, field_cell_edges)."""
-    from ..core.constants import TRIANGLE_MESH
+def field_element_edges(field_data, spec, built_drawing, tetrahedron_cut):
+    """'Show mesh' of a field on built elements (gui canvas _draw_field_mesh): [(segment end points float64 (2k, 2)
+    [m], alpha)] of the worker session's elements (built_drawing(mesh name) -> mesh_store.MeshDrawing | None),
+    absorbing-ring / PML-shell edges first: a 2D field's triangles, a 3D cut's tetrahedron cross-sections
+    (tetrahedron_cut = a canvas_model.TetrahedronCutCache's `cut`, cut by the field's plane in its axes). None when the
+    field has no built elements (its cell lines: field_cell_edges)."""
+    from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
     from .mesh_texts import field_mesh_name
-    if field_data.plane is not None:
-        return None
     name = field_mesh_name(field_data, spec)
     drawing = built_drawing(name) if name else None
-    if drawing is None or drawing.kind != TRIANGLE_MESH:
+    if drawing is None:
         return None
-    lines = drawing.lines
-    return [(np.asarray(lines.ring_segments, dtype=np.float64).reshape(-1, 2), ELEMENT_RING_ALPHA),
-            (np.asarray(lines.segments, dtype=np.float64).reshape(-1, 2), ELEMENT_EDGE_ALPHA)]
+    if drawing.kind == TETRAHEDRON_MESH and field_data.plane is not None:
+        axis, position = field_data.plane
+        segments, shell = tetrahedron_cut(drawing.lines, axis, float(position), tuple(field_data.axes))
+        ring = shell
+    elif drawing.kind == TRIANGLE_MESH and field_data.plane is None:
+        segments, ring = drawing.lines.segments, drawing.lines.ring_segments
+    else:
+        return None
+    return [(np.asarray(ring, dtype=np.float64).reshape(-1, 2), ELEMENT_RING_ALPHA),
+            (np.asarray(segments, dtype=np.float64).reshape(-1, 2), ELEMENT_EDGE_ALPHA)]
 
 
 def field_cell_edges(field_data, extent, shape):

@@ -1,7 +1,8 @@
 """Result curve plot rules both GUIs share (Qt gui.plot_view.ResultPlotView, browser web.results_api + static/plot.js):
-axis texts and the nm wavelength axis, unit-group texts, the Export curve data table (series on other abscissae on
+axis texts and the nm wavelength axis, curve axis tick texts, unit-group texts, the Export curve data table (series on other abscissae on
 one x, the preview / metadata refusals), the Compare data reading and the analytic-curve overlays of a fetched 1D
 result (which AnalyticCurveSpecs a drawn series takes and their evaluated lines). numpy only."""
+import math
 import os
 
 import numpy as np
@@ -39,6 +40,26 @@ EXPORT_DATA_TIP = ('Save the curves with the model title and the parameter value
                    'curve)\n'
                    '- All plots: every plot of this view in one NPZ file')
 
+
+
+
+def axis_tick_strings(values, scale, spacing, log=False):
+    """Tick texts of a curve axis (pyqtgraph AxisItem.tickStrings, the Qt plots' rule; plot.js draws the same and
+    plot_export writes these): linear values (data units) x scale (the SI prefix factor) with the decimals of the
+    major spacing, '%g' below 1e-3 or from 1e4; a float-noise zero reads '0'. log: values are log10 view
+    coordinates, texts 10ⁿ / m·10ⁿ (canvas_field.log_tick_strings)."""
+    if log:
+        from .canvas_field import log_tick_strings
+        return log_tick_strings(values, scale)
+    step = abs(float(spacing) * float(scale))
+    places = max(0, math.ceil(-math.log10(step) - 1e-9)) if step > 0.0 else 0
+    texts = []
+    for value in values:
+        shown = float(value) * float(scale)
+        if abs(shown) < 1e-6 * step:
+            shown = 0.0
+        texts.append('%g' % shown if shown == 0.0 or abs(shown) < 1e-3 or abs(shown) >= 1e4 else f'{shown:.{places}f}')
+    return texts
 
 def axis_label(label, unit):
     """(label text, axis units or None): units without SI prefixes ('1', 'a.u.', dB, deg) go into the text."""
