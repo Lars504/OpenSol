@@ -211,10 +211,10 @@
       if (token !== fieldToken) return;
       field = { key: data.key, data, lut, image: lutImage(indices, data.image.shape, lut) };
       detail = null;
-      if (ui.limitsNote) {
-        ui.limitsNote.textContent = data.limits_invalid ? 'limits ignored: low must be below high' : '';
-        ui.low.placeholder = fmt(data.auto_low); ui.high.placeholder = fmt(data.auto_high);
-      }
+      // gui.plot_controls show_color_range / mark_color_limits_invalid: the drawn levels as placeholders, a red
+      // outline on both limits while low >= high (they are ignored)
+      [ui.low.placeholder, ui.high.placeholder] = data.auto_texts;
+      for (const input of [ui.low, ui.high]) input.style.borderColor = data.limits_invalid ? 'var(--error)' : '';
       updateInfo();
       // gui.canvas.show_field: the profile line reads the new field (or the tool's first line is placed)
       if (tool === 'profile') { if (profile) emitProfile(true); else ensureProfile(); }
@@ -1747,7 +1747,6 @@
           <label title="Logarithmic colour scale"><input type="checkbox" data-act="log"> Log</label>
           <input data-act="low" size="7" title="Lowest colour value (empty: the field's)">
           <input data-act="high" size="7" title="Highest colour value (empty: the field's)">
-          <span data-role="limits-note" style="color:var(--warning)"></span>
           <label title="Draw the cells of the mesh the field lives on (after mesh refinement: the last level's)"><input
             type="checkbox" data-act="field-mesh"> Show mesh</label>
         </span>
@@ -1792,7 +1791,7 @@
            sweepRows: q('[data-role="sweep-rows"]'), modelValues: q('[data-act="model-values"]'),
            buildMesh: q('[data-act="build-mesh"]'), sweepStatus: q('[data-role="sweep-status"]'),
            fieldStyle: q('[data-role="field-style"]'), log: q('[data-act="log"]'), low: q('[data-act="low"]'),
-           high: q('[data-act="high"]'), limitsNote: q('[data-role="limits-note"]'), modes: [],
+           high: q('[data-act="high"]'), modes: [],
            tool: q('[data-act="tool"]'), addObject: q('[data-act="add-object"]'), browser: q('[data-act="browser"]'),
            fieldMesh: q('[data-act="field-mesh"]'), stretchBox: q('[data-role="stretch-box"]'),
            stretch: q('[data-act="stretch"]') };

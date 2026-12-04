@@ -888,6 +888,7 @@ def _get_field_image(app, req):
     return {'key': key, 'available': True, 'image': _array_ref(app, indices), 'extent': [float(v) for v in extent],
             'lut': _array_ref(app, colormap_lut(name)), 'colormap': name, 'low': scale.low, 'high': scale.high,
             'log': scale.log, 'auto_low': scale.auto_low, 'auto_high': scale.auto_high,
+            'auto_texts': [f'{value:.4g}' for value in (scale.auto_low, scale.auto_high)],   # the Qt placeholders
             'limits_invalid': scale.limits_invalid, 'ticks': colorbar_ticks(scale.low, scale.high, scale.log),
             'title': field_title(field, spec), 'native': native is not None, 'axes': list(field.axes),
             'field': f'{field.physics}.{field.component}', 'plane': None if field.plane is None else list(field.plane),
