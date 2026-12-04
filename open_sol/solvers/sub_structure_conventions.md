@@ -342,8 +342,12 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
   eigen record needs joins that table, never a second count here.
 - cuDSS memory items (this role and sparse_direct): only through the direct_estimates helpers: per plan
   `operator_copy_bytes` + `solve_buffer_bytes` (kept), `solve_peak_bytes` as a transient (CUDSS_SOLVE_PHASE, or inside
-  the phase of an own factor), refreshing callers `index_map_bytes` (run item) + `refresh_peak_bytes` (transient), the
-  factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever the mesh gives one). A mixed
+  the phase of an own factor), refreshing callers `index_map_bytes` (run item) + `refresh_peak_bytes` (transient), or,
+  a symmetric host operator refactorised with symmetric_known on a host-route plan (the fused K2 refresh: no rows /
+  columns / transpose maps, only the uploaded values through the probe), `fused_index_map_bytes` +
+  `fused_refresh_peak_bytes`; the factor an external item from `factor_device_bytes` (a counted `FactorFill` wherever
+  the mesh gives one). A frequency-sweep caller books the solve items beside its DevicePencil too (pressure_acoustics
+  had left them out: mixed GMRES vectors ~40 % of its pool). A mixed
   plan's factor-dtype copy shares the value-dtype copy's index arrays (`operator_copy_bytes` counts one index set; an
   estimator subtracting index arrays shared with its own maps subtracts one set, `fem.diffusion`). Refit the
   factor rule from cudss_permanent_bytes / eigen_permanent_bytes and *_lu_entries, never from *_factor_device_bytes

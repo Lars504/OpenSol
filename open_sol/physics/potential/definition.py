@@ -23,7 +23,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, make_apply_inward_flux, make_point_probe,
-                                         mapped_domain_issues, material_follows_state, merged_materials,
+                                         mapped_domain_issues, material_follows_state, material_follows_sweep,
+                                         merged_materials,
                                          mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
                                          optional_material_param, own_mirror_face_conflicts,
                                          possible_material_names, reports_model_checks, validate_points_inside,
@@ -897,7 +898,8 @@ def _make_memory_estimate(kind):
     """memory_estimate: PotentialFields2D (float32 full grid; + q_joule with currents, + rho_ion with electrostatics)
     plus the window DiffusionSystem (a set xy coefficient: 9-point pattern; electrostatics: + the three eps0-scaled
     float32 coefficient windows PotentialPhysics._coefficients holds through each assembly, on the build peak and, when
-    the run re-assembles (_operator_changes: refactorizes), its re-assembly / re-setup phases) and a
+    the run re-assembles (_operator_changes, or a reused sweep build repainting a coefficient: refactorizes), its
+    re-assembly / re-setup phases) and a
     cuDSS 'linear' factor (fem.diffusion.cudss_diffusion_estimate); element meshes: on the active elements; driven
     terminals: the basis solutions (DC + one per waveform; superposed in place into the fields: run items, first
     step); tetrahedra: the 3D fields (+ E_z and the z flux) per element + the FEM 3D system; a 3D tensor mesh (refused
@@ -907,7 +909,10 @@ def _make_memory_estimate(kind):
 
     def estimate(settings_values, mesh, context):
         cudss = cudss_back_end(context.solvers)
-        refactorizes = _operator_changes(context, spec)
+        follows_state = _operator_changes(context, spec)
+        # a reused sweep build repainting a coefficient re-assembles and sets the solver up per value, in the run
+        swept = material_follows_sweep(context, _coefficient_properties(spec))
+        refactorizes = follows_state or swept
         if mesh.kind in FREE_MESH_KINDS:   # FEMPotentialPhysics[3D]: the fields per element + FEM system
             triangles = mesh.kind == TRIANGLE_MESH
             estimator = fem_diffusion_estimate if triangles else fem_diffusion_estimate_3d
@@ -918,8 +923,9 @@ def _make_memory_estimate(kind):
                                      cudss=cudss, refactorizes=refactorizes, active_fraction=fraction,
                                      precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
             n_dofs, entries = fem_time_system(mesh, order)
-            return _with_potential_method(fem_estimate, kind, settings_values, context, refactorizes,
-                                          active_dofs(n_dofs, fraction), _FEM_UNKNOWNS_TEXTS[order], entries)
+            return _with_potential_method(fem_estimate, kind, settings_values, context, follows_state,
+                                          active_dofs(n_dofs, fraction), _FEM_UNKNOWNS_TEXTS[order], entries,
+                                          swept=swept)
         if context.spec.is_3d:
             return MemoryEstimate()
         n_waveforms = _driven_waveform_count(context.physics_spec) if spec.with_ions else 0
@@ -943,7 +949,8 @@ def _make_memory_estimate(kind):
                                            flux=True, dissipation=spec.with_joule,   # _update_derived_fields per solve
                                            backend=solver_backend(context.spec),
                                            conformal=bool(context.spec.solver_defaults.conformal_boundaries),
-                                           refactorizes=refactorizes)   # Newton / eps(T), sigma(T): run re-setups
+                                           # Newton / eps(T), sigma(T), a repainting sweep: run re-setups
+                                           refactorizes=refactorizes)
         scaled = []
         if spec.coefficient_scale != 1.0:   # eps0 eps_dc: scaled float32 windows alive through assemble (currents: views)
             scaled_bytes = len(spec.coefficient_arrays) * FLOAT32_BYTES * window_cells
@@ -957,9 +964,9 @@ def _make_memory_estimate(kind):
         if cudss:   # DiffusionDirectSolver factorises the kept A_solve
             parts.append(cudss_diffusion_estimate(window_cells, (9 if cross_term else 5) * window_cells, 2, cudss,
                                                   input_copy=False, refactorizes=refactorizes, symmetric_known=True))
-        return _with_potential_method(combine(parts), kind, settings_values, context, refactorizes, window_cells,
+        return _with_potential_method(combine(parts), kind, settings_values, context, follows_state, window_cells,
                                       'one value per cell of the window', 9 if cross_term else 5,
-                                      driven_waveforms=n_waveforms)
+                                      driven_waveforms=n_waveforms, swept=swept)
     return estimate
 
 
@@ -986,11 +993,12 @@ _POTENTIAL_WORDS = {
 
 
 def _with_potential_method(estimate, kind, settings_values, context, refactorizes, unknowns, unknowns_text,
-                           row_entries, driven_waveforms=0):
+                           row_entries, driven_waveforms=0, swept=False):
     """The estimate with the solve method of a potential physics (fem.diffusion.diffusion_solve_method) as
     PotentialPhysics.step runs it: one solve, re-done only when the operator or a source changed (a nonlinear
     electrolyte: damped Newton rounds; driven terminals: one basis solve per waveform and the DC one, superposed at
-    every step). An optimization study (forward and adjoint solves per design) declares none yet."""
+    every step; swept: a reused sweep build repaints a coefficient, so the solver is set up per value). An
+    optimization study (forward and adjoint solves per design) declares none yet."""
     from ...model.schema import solver_backend
     if context.spec.study.type == OPTIMIZATION_STUDY:
         return estimate
@@ -1023,7 +1031,7 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
         repeat = None
     method = diffusion_solve_method(
         estimate, words=words, linear=context.solvers.get('linear'), backend=solver_backend(context.spec),
-        unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes,
+        unknowns=unknowns, unknowns_text=unknowns_text, row_entries=row_entries, refactorizes=refactorizes or swept,
         repeat=repeat, probes=te.diffusion_probe_count(context.physics_spec), solve_text=solve_text)
     if method is not None and nonlinear:   # the Newton rounds: named once, at the step that repeats
         method = replace(method, steps=method.steps[:-1] + (replace(method.steps[-1], terms=('damped_newton',)),))
@@ -1040,8 +1048,13 @@ def _operator_changes(context, spec) -> bool:
     """Whether the run re-assembles the operator: a nonlinear electrolyte (Newton) or a coefficient of the kind that
     follows a state field (a piezo / coupling source leaves the build's factor)."""
     return _has_nonlinear_electrolyte(context.physics_spec) or material_follows_state(
-        context, tuple(name for name, arrays in POTENTIAL_PROPERTY_ARRAYS.items()
-                       if set(arrays) & set(spec.coefficient_arrays)))
+        context, _coefficient_properties(spec))
+
+
+def _coefficient_properties(spec) -> tuple:
+    """Material property names whose arrays are the kind's operator coefficients (eps_dc / sigma_dc and tensors)."""
+    return tuple(name for name, arrays in POTENTIAL_PROPERTY_ARRAYS.items()
+                 if set(arrays) & set(spec.coefficient_arrays))
 
 
 def _active_fraction(context, mesh, kind) -> float:

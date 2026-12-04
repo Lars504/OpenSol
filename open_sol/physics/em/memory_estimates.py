@@ -20,8 +20,8 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATI
                                             arnoldi_basis_bytes, arnoldi_basis_size, device_arnoldi_fits)
 from ...solvers.device_matrices import device_matrix_bytes
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, FactorFill, factor_device_bytes,
-                                         index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
-                                         solve_peak_bytes)
+                                         fused_index_map_bytes, fused_refresh_peak_bytes, index_map_bytes,
+                                         operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
 from ...solvers.host_direct import (HOST_DIRECT_FACTORIZATIONS, factor_label, host_direct_precision, solver_host_bytes,
                                     superlu_bytes_scale)
 from ...solvers.line_block import MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION
@@ -427,20 +427,25 @@ def cudss_own_factor_bytes(n_unknowns, entries, mixed=False, symmetric=True) -> 
             + solve_peak_bytes(n_unknowns, COMPLEX128_BYTES, mixed))
 
 
-def kept_cudss_items(run_items, transient_items, n_unknowns, entries, mixed, refactorises, *, role):
+def kept_cudss_items(run_items, transient_items, n_unknowns, entries, mixed, refactorises, *, role,
+                     symmetric_known=False):
     """Append a kept (driven) cuDSS factor's pool items, the solver job `role`'s: its copies (run), one solve
     (CUDSS_SOLVE_PHASE) and, when it refactorises on the planned pattern, its index maps (run) and refresh peak
-    (REFACTOR_PHASE)."""
+    (REFACTOR_PHASE); symmetric_known: a symmetric host operator refactorised with symmetric_known (em3d fem3d), whose
+    refreshes take the fused route (no symmetry check: direct_estimates.fused_index_map_bytes /
+    fused_refresh_peak_bytes)."""
     run_items.append((solver_item(role, 'cuDSS operator copies, rhs buffer and row scale'),
                       cudss_kept_bytes(n_unknowns, entries, mixed)))
     transient_items.append((CUDSS_SOLVE_PHASE, solver_item(role, 'cuDSS solve vectors (one solve or probe)'),
                             solve_peak_bytes(n_unknowns, COMPLEX128_BYTES, mixed)))
     if refactorises:
-        run_items.append((solver_item(role, 'cuDSS index maps of the refactorisations'),
-                          index_map_bytes(n_unknowns, entries)))
+        maps = (fused_index_map_bytes(n_unknowns, entries) if symmetric_known else
+                index_map_bytes(n_unknowns, entries))
+        peak = (fused_refresh_peak_bytes(entries, n_unknowns, COMPLEX128_BYTES, mixed) if symmetric_known else
+                refresh_peak_bytes(entries, n_unknowns=n_unknowns, mixed=mixed))
+        run_items.append((solver_item(role, 'cuDSS index maps of the refactorisations'), maps))
         transient_items.append((REFACTOR_PHASE, solver_item(role, 'cuDSS refactorisation on the planned pattern '
-                                                                  '(refresh peak)'),
-                                refresh_peak_bytes(entries, n_unknowns=n_unknowns, mixed=mixed)))
+                                                                  '(refresh peak)'), peak))
 
 
 def eigen_mixed(factorization, unknowns) -> bool:

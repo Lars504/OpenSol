@@ -393,7 +393,10 @@ templates, describe. Current state, no changelog.
   it (the next value builds anew); table `builds` counts builds. Feature values / settings are not range-checked per
   value (material values are, by their Param): flag only unbounded params, or check the bounds in the setter (EME
   wavelength, AC frequency > 0, doping >= 0: a ValueError fails that value). `estimate_overheads` prices the one
-  build, `estimate_time` still every value's run.
+  build, `estimate_time` still every value's run. A repainted operator coefficient re-assembles and sets the solver up
+  inside the run (a multigrid re-setup reaches the build peak): memory estimators book their run re-assembly phases
+  when `definition_helpers.material_follows_sweep` says so (potential, heat; others still only for state-following
+  materials).
 - Conservation checks (`conservation.py`; summary.json 'conservation', api.run_pipeline `_conservation`): run after
   every finished run on the live session (`solver_hooks.ConservationSolver`) and the host result dicts (each sweep
   value). A balance residual is imbalance / gross throughput (sum of the per-cell / per-face / per-carrier

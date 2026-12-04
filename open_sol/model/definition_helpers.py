@@ -506,6 +506,20 @@ def material_follows_state(context, property_names) -> bool:
     return next(dynamic_material_values(context.spec, context.registry, property_names), None) is not None
 
 
+def material_follows_sweep(context, property_names) -> bool:
+    """Whether a reused sweep build (SweepSpec.reuse_build) repaints one of property_names per sweep value: a spec
+    material sets it to an expression of the swept parameter (or one depending on it), so the run re-assembles the
+    operator and sets its solver up again (memory estimates: their run re-assembly / re-setup phases)."""
+    sweep = getattr(context.spec.study, 'sweep', None)
+    if sweep is None or not sweep.reuse_build:
+        return False
+    from .sweep_reuse import live_parameter_names, value_names
+    live = live_parameter_names(context.spec, sweep.parameter)
+    return any(name in property_names and not value_names(value).isdisjoint(live)
+               for material in context.spec.materials if isinstance(material.properties, dict)
+               for name, value in material.properties.items())
+
+
 def resolved_stepper_precision(solvers) -> str:
     """Precision of the resolved 'stepper' solver ({role: ResolvedSolver} of MemoryContext / ValidationContext, or
     None), 'single' without one."""

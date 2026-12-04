@@ -272,6 +272,22 @@ def refresh_peak_bytes(entries, value_bytes=16, symmetry_check=True, n_unknowns=
     return max(refresh, probe)
 
 
+def fused_index_map_bytes(n_unknowns, entries) -> int:
+    """Pool bytes of the index maps the fused refresh of a symmetric kind reads (cudss_factor._fused_refresh, K2: a
+    host operator refactorised with symmetric_known on a plan of the host route): the lower take, its rows and
+    indices (int32 per lower entry), the int64 diagonal slots and has_diagonal; a run item once the first refresh made
+    them."""
+    n_unknowns, entries = int(n_unknowns), int(entries)
+    return 12 * ((entries + n_unknowns) // 2) + 9 * n_unknowns
+
+
+def fused_refresh_peak_bytes(entries, n_unknowns, value_bytes=16, mixed=False) -> int:
+    """Transient pool bytes of a fused refresh (K2) and its probe: the uploaded full-pattern values stay referenced
+    through the probe solve (solve_peak_bytes), beside the checked float64 row scale."""
+    return (int(value_bytes) * int(entries) + 8 * int(n_unknowns)
+            + solve_peak_bytes(n_unknowns, value_bytes, mixed))
+
+
 # cuDSS factor size rule (outside the cupy pool: permanent_device_memory of the plan), fitted on one RTX 3050 to the
 # selftest counters cudss_factor_device_bytes / eigen_factor_device_bytes (2026-11): 2D complex symmetric 5-point FDFD
 # (900 .. 115,600 unknowns) ~ 54 B x n log2 n, 3D em_fdfd_3d curl-curl (13 per row, 1,440 .. 73,167 unknowns) ~ 95 B x

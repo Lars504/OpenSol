@@ -170,7 +170,10 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   cudss_mixed on the gpu), `factorize_host(symmetric_known=)` on the canonical operator; a cuDSS / MUMPS / PARDISO
   factor is kept in `FEMPhysics3D._kept_factor` and refactorised in place at the next frequency (`release()` frees
   it); all columns go through one `solve_host_block` (solvers sub file "sparse_direct"). The driven system is
-  assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target.
+  assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target. symmetric_known
+  makes every cuDSS refresh the fused one: the estimate passes `kept_cudss_items(symmetric_known=)` with the same
+  flag. Open: `nedelec_unknowns` counts the dofs before PEC / surface_impedance conductor elements leave (the mesh
+  estimate counts elements per material, not per object): fem_lossy_waveguide_walls_3d books ~2.9x its unknowns.
 - Reduced sweep (frequency_domain sweep_method 'reduced'; `FEMPhysics3D.start_reduced` / `finish_reduced`): S(omega)
   is assembled exactly at every wavelength (ports prepared and `matrix(omega)` called per frequency: their modes
   change), then all columns are tried on the residual-checked basis (solvers sub file "reduced_basis"); a miss
