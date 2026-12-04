@@ -12,13 +12,14 @@ from dataclasses import fields
 import numpy as np
 
 from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
-                                CurveData, PlotStyle, save_curve_figure)
+                                ColorbarData, CurveData, ImageLayer, PlotStyle, SceneData, save_curve_figure)
 
 CSS_PX_PER_INCH = 96.0                 # plot.js sizes are CSS px
 PX_PER_PT = CSS_PX_PER_INCH / 72.0     # plot.js widths / marker sizes are px, CurveData's pt
 FORMATS = ('pdf', 'svg', 'eps', 'png')   # as gui.plot_view.PLOT_FILE_TYPES
 # plot.js dash -> matplotlib line style ('' = no line), pyqtgraph symbol -> matplotlib marker (gui plot_controls)
-_LINE_STYLES = {'solid': '-', 'dash': '--', 'dot': ':', 'dashdot': '-.', 'none': ''}
+_LINE_STYLES = {'solid': '-', 'dash': '--', 'dot': ':', 'dashdot': '-.',
+                'dashdotdot': (0, (3.7, 1.6, 0.6, 1.6, 0.6, 1.6)), 'none': ''}
 _MARKERS = {'': '', 'o': 'o', 's': 's', 't': 'v', 't1': '^', 't2': '>', 't3': '<', 'd': 'd', '+': 'P', 'x': 'X'}
 _REQUEST_KEYS = {'view_state', 'series', 'path', 'format', 'style'}
 _VIEW_KEYS = {'xrange', 'yrange', 'y2range', 'xlog', 'ylog', 'series', 'labels', 'scales', 'ticks', 'size', 'legend',
@@ -198,3 +199,44 @@ def _bool(value, what):
     if not isinstance(value, bool):
         raise ValueError(f'view_state.{what} must be true or false')
     return value
+
+
+# ---- field map figure (results.js Field tab: Export figure) ----
+FIELD_FIGURE_SIZE = (640.0, 480.0)   # CSS px when the browser sends no view size
+
+
+def save_field_figure(app, path, field, title, cmap, levels, view):
+    """Write a field map as the Field tab shows it: its display image coloured by cmap over levels [low, high], the
+    colour bar, equal aspect, the shown view range (view: {xrange, yrange, width, height} in m / CSS px; missing:
+    the whole field) and the canvas plot style (app_settings 'canvas_plot_style')."""
+    from ..app_state.canvas_scene import display_grid
+    from ..app_state.results_field import colormap_table
+    from ..viz.common import length_unit
+    values, extent, _native = display_grid(field)
+    low, high = levels
+    if not high > low:
+        raise ValueError(f'colour limits must rise, got {levels}')
+    table = colormap_table(cmap).astype(np.float64) / 255.0
+    lut = np.column_stack([table, np.ones(len(table))])
+    scaled = np.clip((np.asarray(values, dtype=np.float64) - low) / (high - low), 0.0, 1.0)
+    index = np.round(np.nan_to_num(scaled) * (len(table) - 1)).astype(np.intp)
+    rgba = lut[index.T]                       # rows from the lowest v up: [v, u, 4]
+    rgba[~np.isfinite(np.asarray(values).T)] = 0.0
+    x0, x1, y0, y1 = extent
+    scale, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
+    u_name, v_name = (str(axis) for axis in field.axes)
+    axes = AxesData(x_label=f'{u_name} ({unit})', y_label=f'{v_name} ({unit})',
+                    x_range=None if view.get('xrange') is None else _range(view['xrange'], 'xrange'),
+                    y_range=None if view.get('yrange') is None else _range(view['yrange'], 'yrange'),
+                    x_scale=1.0 / scale, y_scale=1.0 / scale)
+    style = app.app_settings.plot_style('canvas_plot_style')
+    if not style.title:
+        style.title = title
+    width = _positive(view.get('width', FIELD_FIGURE_SIZE[0]), 'view.width')
+    height = _positive(view.get('height', FIELD_FIGURE_SIZE[1]), 'view.height')
+    scene = SceneData(images=(ImageLayer(rgba=rgba, extent=(x0, x1, y0, y1)),),
+                      colorbar=ColorbarData(lut=lut, low=float(low), high=float(high)), equal_aspect=True)
+    try:
+        save_curve_figure(path, [], axes, style, (width / CSS_PX_PER_INCH, height / CSS_PX_PER_INCH), scene)
+    except OSError as exc:
+        raise ValueError(f'cannot write {path}: {exc}') from exc

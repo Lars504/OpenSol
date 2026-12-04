@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-70
-- open_sol/core/: lines 72-114
-- open_sol/coupling/: lines 116-143
-- open_sol/fem/: lines 145-220
-- open_sol/gui/: lines 222-257
-- open_sol/io/: lines 259-263
-- open_sol/materials/: lines 265-283
-- open_sol/mesh_study/: lines 285-295
-- open_sol/model/: lines 297-372
-- open_sol/physics/: lines 374-376
-- open_sol/physics/acoustics/: lines 378-396
-- open_sol/physics/em/: lines 398-523
-- open_sol/physics/em/solvers/: lines 525-549
-- open_sol/physics/em3d/: lines 551-603
-- open_sol/physics/eme/: lines 605-623
-- open_sol/physics/fluid/: lines 625-636
-- open_sol/physics/heat/: lines 638-663
-- open_sol/physics/magnetic/: lines 665-696
-- open_sol/physics/mechanics/: lines 698-794
-- open_sol/physics/membrane/: lines 796-814
-- open_sol/physics/nlfd/: lines 816-836
-- open_sol/physics/potential/: lines 838-855
-- open_sol/physics/semiconductor/: lines 857-870
-- open_sol/solvers/: lines 872-893
-- open_sol/viz/: lines 895-906
-- open_sol/web/: lines 908-923
+- open_sol/app_state/: lines 52-74
+- open_sol/core/: lines 76-118
+- open_sol/coupling/: lines 120-147
+- open_sol/fem/: lines 149-224
+- open_sol/gui/: lines 226-261
+- open_sol/io/: lines 263-267
+- open_sol/materials/: lines 269-287
+- open_sol/mesh_study/: lines 289-299
+- open_sol/model/: lines 301-376
+- open_sol/physics/: lines 378-380
+- open_sol/physics/acoustics/: lines 382-400
+- open_sol/physics/em/: lines 402-527
+- open_sol/physics/em/solvers/: lines 529-553
+- open_sol/physics/em3d/: lines 555-607
+- open_sol/physics/eme/: lines 609-627
+- open_sol/physics/fluid/: lines 629-640
+- open_sol/physics/heat/: lines 642-667
+- open_sol/physics/magnetic/: lines 669-700
+- open_sol/physics/mechanics/: lines 702-798
+- open_sol/physics/membrane/: lines 800-818
+- open_sol/physics/nlfd/: lines 820-840
+- open_sol/physics/potential/: lines 842-859
+- open_sol/physics/semiconductor/: lines 861-874
+- open_sol/solvers/: lines 876-897
+- open_sol/viz/: lines 899-910
+- open_sol/web/: lines 912-928
 
 ## open_sol/
 
@@ -66,6 +66,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_texts.py`: Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh ...
 - `node_forms.py`: Qt-free rules of the node settings forms both GUIs share (gui.settings_panel / mesh_form import them, web.forms_schema describes its forms with them): node titles, tips, the domain Params, Param rewrites (prism axes, feature channels and ...
 - `result_pages.py`: View in browser rules both GUIs share (Qt gui.main_window, browser web.results_api): the page target of a shown field, the temporary page folder and file name, the mode-page size above which the user picks the kept groups, and the ...
+- `results_field.py`: Field tab and Derived values rules both GUIs share (Qt gui.results_field / gui.results, browser web.results_api): cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate, export ...
+- `results_plots.py`: Result curve plot rules both GUIs share (Qt gui.plot_view.ResultPlotView, browser web.results_api + static/plot.js): axis texts and the nm wavelength axis, unit-group texts, the Export curve data table (series on other abscissae on one x, ...
+- `results_tabs.py`: Data of the Probes, Spectra, Far field, DFT and Curves & tables result views both GUIs share (Qt gui.results_spectra / gui.results, browser web.results_api): which results each tab lists, their plots as xy dicts ...
+- `results_text.py`: Texts of the results views both GUIs share (Qt gui.results* / gui.helpers, browser web.results_api): display labels, durations, study and build summaries, the out-of-date banner causes, the running sweep value / mesh refinement level ...
 - `signals.py`: Qt-free synchronous signals for the shared model document: `Signal(*types)` as a class attribute gives every instance its own signal with connect / disconnect / emit (the QtCore.Signal call shape the Qt GUI uses); no threads, no queue.
 - `tree.py`: Model tree and its context menus as data, Qt-free and shared by both GUIs: the nodes in display order (labels, mesh-size texts, plain-text tooltips, mesh colours, disabled state), issue placement on them, and per node the menu entries ...
 
@@ -249,8 +253,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `results_convergence.py`: Results panel Convergence tab (a ResultsPanel mixin): the mesh refinement levels of summary 'convergence' as a table and plots, the adapted meshes shown on the canvas and Keep adapted mesh (GUI thread).
 - `results_field.py`: Results panel Field tab (a ResultsPanel mixin): field and cut plane choice, session fields shown on the canvas, snapshots, kept sweep values, snapshot replay and the field / volume export writers (GUI thread; session reads through ...
 - `results_profile.py`: Results panel Line profile tab (a ResultsPanel mixin): profiles along an analytic curve's line or the canvas' drawn line, read from the session or a snapshot on the worker, and their export (GUI thread).
-- `results_spectra.py`: Results panel Probes, Spectra, Far field and DFT tabs (a ResultsPanel mixin): their plots, overlays, controls and texts (GUI thread; DFT maps fetched through bridge.call).
-- `results_sweep.py`: Results panel Sweep tab (a ResultsPanel mixin): plots of the sweep values' results (analytic.sweep_quantities) with their analytic and reference overlays (GUI thread).
+- `results_spectra.py`: Results panel Probes, Spectra, Far field and DFT tabs (a ResultsPanel mixin): their plots, overlays, controls and texts (GUI thread; DFT maps fetched through bridge.call)
+- `results_sweep.py`: Results panel Sweep tab (a ResultsPanel mixin): plots of the sweep values' results (analytic.sweep_quantities) with their analytic and reference overlays (GUI thread)
 - `settings_panel.py`: SettingsPanel: the editor form of the document's current model-tree node (GUI thread, CPU only)
 - `settings_widgets.py`: Small form builders shared by SettingsPanel and its form mixins (mesh_form, material_form, result_settings_form): slots, button rows, group boxes and the issue level colours (GUI thread).
 - `solve_flow_view.py`: Solve flow window (Solvers > Show solve flow): the model.solve_flow chart of the document drawn as boxes and arrows, and for the clicked step its solver choice, memory items and run-time items with the ops they are priced from.
@@ -916,7 +920,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic parameter ...
 - `plot_export.py`: Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
-- `results_api.py`: Results routes of the web server: the result views of the current run (fields, feature curves, tables, sweep plots, derived values / curves), session field images as binary arrays and the View in browser page (api export_html), ported from ...
+- `results_api.py`: Results routes of the web server (the data side of gui.results* and MainWindow's View in browser): the result views of the current run, session / snapshot / kept sweep value / live / DFT field images as binary arrays with their colour ...
+- `results_views.py`: Server half of the browser Results panel's curve views (gui.plot_view.ResultPlotView and the tab hooks of gui.results / results_spectra / results_sweep): the session's feature results fetched once per build / study, the live probe series, ...
 - `scene_api.py`: Model canvas of the browser (gui.canvas.ModelCanvas without Qt): the geometry, mesh and field views of the document, every rule from app_state (canvas_model: evaluation, views, drawing data; canvas_texts: legend, banner, mesh badge, ...
 - `server.py`: Local HTTP server of the browser GUI: one ModelDocument and one BackendWorker per process (one browser window = one server process, as one Qt window = one process); the browser is a thin view, every decision is made here.
 - `settings_api.py`: Settings routes of the browser GUI: user settings (app_settings.AppSettings, the QSettings of the Qt GUI), recent files, file-dialog start folders and the Examples menu tree

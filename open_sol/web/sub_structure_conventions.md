@@ -50,6 +50,20 @@ there and in `static/` together.
 - `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.
 - No local mirror of Qt-module code: snapshot reads (`model.session.read_snapshot_field`), sweep plots and derived
   texts / checks (`model.result_views`) and View in browser rules (`app_state.result_pages`) are the Qt GUI's own.
+- `results_views.ResultsState` is the server-side ResultsPanel: event hooks (hook thread) keep the live series,
+  progress, kept values and the last `_LIVE_FRAMES_KEPT` live frames; fetched results are cached per (build, study)
+  object identity and dropped on a new `document_generation` (`sync()`). Read its fields under `state.lock`.
+- A curve view is one `POST /api/results/view` request (`{view, ...choices, compared}`); every ResultPlotView rule
+  (unit groups, colours, markers, overlays per drawn series, compared lines, export stems) is computed there.
+  results.js only filters what the shown unit / series choice draws: series by `group`, overlays by `series` tag
+  (else `group`, else always), compared lines by `group`. Export curve data re-sends the same request, so the server
+  rebuilds exactly the view the user sees.
+- Compared sets live in the browser (`[{kind: 'file' | 'run', path?, plot, tag}]`, not saved); files are re-read
+  server-side per request (cached by mtime) and tags made unique there.
+- Field images: `levels` is `{plain, symmetric, default_symmetric}`, replay frames add `fixed_levels` (one range over
+  all frames); colours come from `OS.colormap(name)` (server LUT, never a JS colormap). A live-frame id can be
+  evicted before it is read: that refusal is expected (the next frame follows), not an error.
+- `window.open` for View in browser must run inside the click, before any await (popup blockers).
 
 ## Model canvas (`scene_api`, `static/canvas.js`)
 

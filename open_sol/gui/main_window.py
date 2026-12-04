@@ -14,8 +14,9 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
-from ..app_state.result_pages import (MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES, mode_shape_keys, page_path,
-                                      page_target)
+from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES,
+                                      MODE_PAGE_TITLE, mode_page_groups, mode_page_total_text, mode_shape_keys,
+                                      page_path, page_target)
 from ..core.gpu_memory import format_bytes
 from ..io.model_io import save_model
 from ..model.expressions import error_message
@@ -58,8 +59,6 @@ _MESSAGES_MIN_WRAP_COLUMNS = 80   # Messages lines wrap at the view width, never
 _MESSAGES_HANGING_INDENT_COLUMNS = 9   # wrapped / continuation lines start below the text after 'HH:MM:SS '
 _MESSAGES_GAP_PX = 4                   # space between two messages
 _COMPUTE_ICON_COLOR = '#2e9d44'
-_MODE_GROUP_LABELS = {'stress': 'Stress: von Mises, principal stresses, pressure, components',
-                      'strain': 'Strain: components, volumetric strain, strain energy density (with stress)'}
 _STOP_ICON_COLOR = '#d32f2f'
 _PROGRESS_FIELDS = (('status', 'Status'), ('stage', 'Current stage'), ('stages', 'Stages'),
                     ('time', 'Simulated time'), ('tick', 'Step / iteration / wavelength'),
@@ -175,29 +174,24 @@ class _WorkerWaitDialog(QtWidgets.QDialog):
 
 
 def _ask_mode_page_fields(parent, sizes):
-    """Modal choice of the kept groups a large mode page takes (viz.mode_player.ModePageTooLarge.sizes: bytes per
-    group; the potential travels with the stress); the chosen PAGE_FIELDS list, or None when cancelled."""
+    """Modal choice of the kept groups a large mode page takes (app_state.result_pages.mode_page_groups); the chosen
+    PAGE_FIELDS list, or None when cancelled."""
     dialog = QtWidgets.QDialog(parent)
-    dialog.setWindowTitle('Mode page size')
+    dialog.setWindowTitle(MODE_PAGE_TITLE)
     layout = QtWidgets.QVBoxLayout(dialog)
-    layout.addWidget(QtWidgets.QLabel(
-        f"The web page with every kept field would hold about {format_bytes(sum(sizes.values()))} of mode data, slow "
-        'to open in a browser.\nChoose what to colour by besides the displacement '
-        f"({format_bytes(sizes['displacement'])}):"))
-    group_sizes = {group: sizes[group] + (sizes.get('potential', 0) if group == 'stress' else 0)
-                   for group in _MODE_GROUP_LABELS if group in sizes}
+    intro, groups = mode_page_groups(sizes)
+    layout.addWidget(QtWidgets.QLabel(intro))
     boxes = {}
-    for group, size in group_sizes.items():
-        box = QtWidgets.QCheckBox(f'{_MODE_GROUP_LABELS[group]}  ({format_bytes(size)})')
-        box.setChecked(group == 'stress')
+    for group, text, _size in groups:
+        box = QtWidgets.QCheckBox(text)
+        box.setChecked(group in MODE_DEFAULT_GROUPS)
         layout.addWidget(box)
         boxes[group] = box
     total = QtWidgets.QLabel()
     layout.addWidget(total)
 
     def update_total():
-        chosen = sizes['displacement'] + sum(size for group, size in group_sizes.items() if boxes[group].isChecked())
-        total.setText(f'Page mode data: about {format_bytes(chosen)}')
+        total.setText(mode_page_total_text(sizes, [group for group, box in boxes.items() if box.isChecked()]))
     for box in boxes.values():
         box.toggled.connect(lambda _checked: update_total())
     update_total()

@@ -1,8 +1,24 @@
-"""Results routes of the web server: the result views of the current run (fields, feature curves, tables, sweep plots,
-derived values / curves), session field images as binary arrays and the View in browser page (api export_html),
-ported from the data side of gui.results* (session reads on the worker through app.worker_call, CPU data back)."""
+"""Results routes of the web server (the data side of gui.results* and MainWindow's View in browser): the result views
+of the current run, session / snapshot / kept sweep value / live / DFT field images as binary arrays with their colour
+limits and cell lines, replay frames, colormap tables, the curve views (results_views), derived values, every export
+(field, volume, figure, curve data, raw result, derived table) and the View in browser page. Session reads go to the
+worker through app.worker_call; every rule is app_state's (results_field / results_tabs / results_text / result_pages).
+
+  GET  /api/results                         views of the current run (choices, tabs, banners, snapshots)
+  GET  /api/results/field?physics&component&plane&snapshot&kept&unfold&mesh&live&dft...   one field image
+  GET  /api/results/frames?physics&component&plane&kept&unfold   every replay frame + fixed colour limits
+  GET  /api/results/snapshot_label?physics&component&plane&index&kept
+  GET  /api/results/cut_centres?physics     3D, several meshes: the physics' own cut positions
+  GET  /api/results/colormap?name           (256, 3) uint8 table (binary)
+  GET  /api/results/derived                 Derived values rows of the stored values
+  POST /api/results/evaluate                evaluate the derived values (current definitions) -> rows
+  POST /api/results/view {view, ...}        a curve view (results_views.VIEWS)
+  POST /api/results/compare_file {path, tags}
+  POST /api/results/export_{field,volume,figure,curves,result,derived} {..., path}
+  POST /api/results/export_html {field | what, dft?, fields?}; GET /page/<id>
+"""
 import copy
-import math
+import dataclasses
 import os
 import threading
 import types
@@ -10,72 +26,107 @@ import types
 import numpy as np
 
 from ..app_state.canvas_scene import display_grid
-from ..app_state.result_pages import MODE_PAGE_ASK_BYTES, mode_shape_keys, page_path, page_target
-from ..model.analytic import derived_curve_plots, numeric_table_columns, result_curves, split_key
-from ..model.result_views import (curve_error_notes, derived_expression_text, derived_reference_check,
-                                  evaluate_derived_values, feature_fetcher, operation_text, sweep_plots, sweep_xy)
+from ..app_state import results_field, results_plots, results_tabs
+from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, file_stem,
+                                      mode_page_groups, mode_shape_keys, page_path, page_target)
+from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colormap_table,
+                                       derived_export_table, derived_rows, evaluate_derived_with_definitions,
+                                       field_cell_edges, field_color_levels, field_export_text, frames_range,
+                                       kept_snapshot_list, kept_snapshots, kept_sweep_values, plane_centres,
+                                       plane_choices, raw_result_problem, replay_frames_text, replay_rate_text,
+                                       snapshot_label, snapshot_plane, snapshot_start, stored_snapshot_problem,
+                                       unstored_cut_message, volume_export_text, PLANE_AXIS_LABELS)
+from ..app_state.results_plots import EXPORT_ERRORS, compared_file_choices, curve_data_export
+from ..app_state.results_tabs import dft_field_data, dft_intensity_choices, key_text, wavelength_labels
+from ..app_state.results_text import (built_text, field_choice_text, field_list_tip, field_title, out_of_date_text,
+                                      physics_text, study_finished_text, study_lost_reason)
+from ..app_state.tree import derived_operation_text
+from ..model.analytic import split_key
+from ..model.expressions import error_message
+from .jsonify import ARRAY_KEY
+from .results_views import ComparedFiles, ResultsState, build_context, build_view, tab_keys, view_payload
 
 ROUTE_PREFIX = '/api/results'
 PAGE_PREFIX = '/page/'
-FIELD_MAX_PIXELS = 250_000          # Session.display_field default (field_access.DISPLAY_MAX_PIXELS)
-_CURVE_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'line_profile', 'xy', 'table')   # result_curves kinds
-_VIEW_GROUPS = {'timeseries': 'Probes', 'flux_spectrum': 'Spectra', 'far_field': 'Far field', 'xy': 'Curves',
-                'line_profile': 'Curves', 'table': 'Tables'}
+FPS_RANGE = (1, 60)   # replay frame rates offered (the Qt spin box range)
 _NO_BUILD = 'No results yet: build or compute the model first.'
 _BUSY = 'A job is running: results are fetched when it has finished.'
+_TABLE_SUFFIXES = ('.npz', '.csv')
+_PLOT_SUFFIXES = ('.pdf', '.svg', '.eps', '.png')
+# tooltips and fixed texts of the Results tabs (the Qt panel's; JS shows them as given)
+_TEXTS = {name.lower(): getattr(module, name) for module, names in (
+    (results_field, ('PLANE_AXIS_TIP', 'PLANE_POSITION_TIP', 'UNFOLD_TIP', 'SHOW_MESH_TIP', 'SWEEP_VALUE_TIP',
+                     'PLAY_TIP', 'FIXED_LIMITS_TIP', 'EXPORT_VOLUME_TIP', 'EXPORT_TABLE_TIP', 'NO_SNAPSHOTS')),
+    (results_tabs, ('RESULT_LIST_TIP', 'SPECTRUM_SHOW_TIP', 'SPECTRUM_PLOT_TIP', 'DFT_NOTE', 'DFT_TIP', 'TABLE_X_TIP',
+                    'XY_SERIES_TIP', 'POLAR_TITLE', 'SPECTRUM_SHOW_CHOICES')),
+    (results_plots, ('COMPARE_TIP', 'EXPORT_DATA_TIP'))) for name in names}
+_TEXTS['derived_headers'] = list(results_field.DERIVED_HEADERS)
 
 
 def register(app):
-    routes = _ResultsRoutes()
+    routes = _ResultsRoutes(app)
     app.route('GET', ROUTE_PREFIX, routes.get)
     app.route('POST', ROUTE_PREFIX, routes.post)
     app.route('GET', PAGE_PREFIX, routes.page)
 
 
-# ---- worker-side reads (run inside app.worker_call; return CPU data only) ----
-def _fetch_feature_result(session, physics, feature):
-    return session.feature_result(physics, feature)
+# ---- worker-side reads (run inside app.worker_call; CPU data only) ----
+def _state_field(session, physics, component, plane, native_export=False):
+    """The session state as the Qt Show reads it (Session.canvas_field); native_export: a resampled one again on its
+    native cells (Session.field native, the Export data rule)."""
+    field = session.canvas_field(component, physics, plane=plane)
+    if native_export and field.native_shape is not None:
+        return session.field(component, physics, plane=plane, native=True)
+    return field
 
 
-def _read_field(session, physics, component, plane, snapshot, max_pixels):
-    if snapshot is None:
-        return session.display_field(component, physics, max_pixels=max_pixels, plane=plane)
+def _snapshot_frames(session, key, plane):
     from ..model.session import read_snapshot_field
-    return read_snapshot_field(session, snapshot, f'{physics}.{component}', plane)
+    return [read_snapshot_field(session, index, key, plane) for index in range(len(session.snapshots))]
 
 
-def _evaluate_derived(session, derived_specs, curves):
-    """(session parameters, {name: (value, error text or None)}, derived_curve_plots) of the document's derived
-    values and curves (copies); a failing value is NaN with its error (result_views.evaluate_derived_values)."""
-    fetch = feature_fetcher(session)
-    values = {name: (float(value), error)
-              for name, (value, error) in evaluate_derived_values(session, derived_specs, curves, fetch).items()}
-    parameters = {name: float(value) for name, value in session.parameters.items()}
-    plots = derived_curve_plots(curves, fetch, session.parameters) if curves else []
-    return parameters, values, plots
+def _read_snapshot(session, index, key, plane):
+    from ..model.session import read_snapshot_field
+    return read_snapshot_field(session, index, key, plane)
 
 
-# ---- routes ----
+class _Refused(Exception):
+    """A request the results cannot serve now: {available: False, message} (not an error)."""
+
+
 class _ResultsRoutes:
-    def __init__(self):
+    def __init__(self, app):
+        self._state = ResultsState(app)
+        self._files = ComparedFiles()
         self._pages = {}                      # page id -> written html path (served at /page/<id>)
         self._page_ids = {}                   # path -> page id (a rewritten page keeps its id)
         self._pages_lock = threading.Lock()
 
     def get(self, app, req):
-        path = req.path.rstrip('/')
-        handlers = {ROUTE_PREFIX: self._views, f'{ROUTE_PREFIX}/curves': self._curves,
-                    f'{ROUTE_PREFIX}/sweep': self._sweep, f'{ROUTE_PREFIX}/field': self._field,
-                    f'{ROUTE_PREFIX}/derived': self._derived}
-        if path not in handlers:
-            raise KeyError(f'unknown results route {req.path} (GET: {", ".join(sorted(handlers))})')
-        return handlers[path](app, req)
+        handlers = {'': self._views, '/field': self._field, '/frames': self._frames, '/derived': self._derived,
+                    '/snapshot_label': self._snapshot_label, '/cut_centres': self._cut_centres,
+                    '/colormap': self._colormap}
+        return self._dispatch(app, req, handlers, 'GET')
 
     def post(self, app, req):
-        path = req.path.rstrip('/')
-        if path != f'{ROUTE_PREFIX}/export_html':
-            raise KeyError(f'unknown results route {req.path} (POST: {ROUTE_PREFIX}/export_html)')
-        return self._export_html(app, req)
+        handlers = {'/view': self._view, '/evaluate': self._evaluate, '/compare_file': self._compare_file,
+                    '/export_field': self._export_field, '/export_volume': self._export_volume,
+                    '/export_figure': self._export_figure, '/export_curves': self._export_curves,
+                    '/export_result': self._export_result, '/export_derived': self._export_derived,
+                    '/export_html': self._export_html}
+        return self._dispatch(app, req, handlers, 'POST')
+
+    @staticmethod
+    def _dispatch(app, req, handlers, method):
+        sub = req.path.rstrip('/')[len(ROUTE_PREFIX):]
+        handler = handlers.get(sub)
+        if handler is None:
+            raise KeyError(f'unknown results route {req.path} ({method}: '
+                           f'{", ".join(ROUTE_PREFIX + name for name in sorted(handlers))})')
+        try:
+            return handler(app, req)
+        except _Refused as refused:
+            return {'available': False, 'message': str(refused)}
 
     def page(self, app, req):
         page_id = req.path[len(PAGE_PREFIX):].strip('/')
@@ -88,173 +139,417 @@ class _ResultsRoutes:
 
     # ---- GET /api/results ----
     def _views(self, app, req):
-        """Every result view of the current run: fields (+ cut planes, snapshots), feature curves and tables by
-        group, sweep plots, derived values / curves, page targets; available False + message without a session."""
-        state = _bridge_snapshot(app)
-        build, study, spec = state.last_build_summary, state.last_study_summary, state.results_spec
+        """Every choice the Results tabs show for the current run: physics / field choices, cut planes, snapshots and
+        kept sweep values, the result keys of each tab (hidden tabs: none), far-field / DFT choices, banners."""
+        state = self._state
+        state.sync()
+        bridge = _bridge_snapshot(app)
+        build, study, spec = bridge.last_build_summary, bridge.last_study_summary, bridge.results_spec
+        refusal = _session_refusal(bridge, state)
+        results = state.session_results(bridge, refusal)
         with app.doc_lock:
             document = app.document
             current = document.results_current(spec)
-            derived_names = [derived.name for derived in document.spec.derived_values]
-            derived_curve_names = [curve.name for curve in document.spec.derived_curves]
-        reply = {'available': build is not None and spec is not None, 'busy': bool(state.busy),
-                 'finished': study is not None, 'out_of_date': spec is not None and not current,
-                 'derived_values': derived_names, 'derived_curves': derived_curve_names}
-        if not reply['available']:
-            reply['message'] = _lost_reason(study) or _NO_BUILD
-            reply['sweep'] = _sweep_entries(study)   # a sweep whose last value failed still has its table
+            names_spec = (spec or document.spec).copy()
+            registry = document.registry
+            has_derived_values = bool(document.spec.derived_values)
+            has_derived_curves = bool(document.spec.derived_curves)
+        with state.lock:
+            lost_reason, progress, running = state.lost_reason, state.progress_text, state.running
+            live_sweep, wavelength_keys, errors = state.live_sweep, set(state.wavelength_xy_keys), state.result_errors
+            shows_results = build is not None or bool(state.results) or bool(state.live_series)
+        tabs = tab_keys(build, wavelength_keys)
+        sweep = (study or {}).get('sweep') or live_sweep
+        reply = {'available': build is not None and spec is not None, 'busy': bridge.busy, 'running': running,
+                 'finished': study is not None, 'progress': progress,
+                 'banner': out_of_date_text(spec, lost_reason) if shows_results and not current else '',
+                 'tabs': {**{name: bool(keys) for name, keys in tabs.items()},
+                          'derived_values': has_derived_values, 'derived_curves': has_derived_curves,
+                          'sweep': bool(sweep)},
+                 'keys': tabs, 'colormaps': [FIELD_DEFAULT_COLORMAP, *COLORMAPS], 'texts': _TEXTS,
+                 'derived_series': bool((study or {}).get('derived_series'))}
+        if build is None:
+            reply.update(message=lost_reason and out_of_date_text(None, lost_reason) or _NO_BUILD, physics=[],
+                         fields=[], planes=None, snapshots=None, kept_values=[], far_field={}, dft={},
+                         page_targets=[])
             return reply
-        reply['physics'] = [{'name': name, 'label': label} for name, label in build.physics]
-        reply['fields'] = [{'physics': physics, 'name': info.name, 'label': info.label, 'unit': info.unit,
-                            'signed': info.signed, 'cmap': info.cmap, 'primary': info.primary}
-                           for physics, info in build.fields]
-        reply['planes'] = ({axis: [float(value) for value in getattr(build, f'{axis}_centers', ()) or ()]
-                            for axis in 'xyz'} if getattr(build, 'z_centers', ()) else None)
-        results = []
-        for physics, feature, kind in build.feature_results:
-            if kind == 'mode_shapes':     # no panel view: View in browser animates it
-                continue
-            results.append({'key': f'{physics}.{feature}', 'kind': kind,
-                            'group': _VIEW_GROUPS.get(kind, 'Other'), 'curves': kind in _CURVE_KINDS})
-        reply['results'] = results
-        reply['snapshots'] = None if study is None else {
-            'times': [float(time) for time in study.get('snapshot_times') or []],
-            'labels': list(study.get('snapshot_labels') or []), 'live': study.get('live_snapshot'),
-            'stored_fields': list(study.get('stored_fields') or []),
-            'stored_cuts': [[axis, float(position)] for axis, position in study.get('stored_cuts') or []],
-            'solutions': [list(names) for names in study.get('snapshot_solutions') or []]}
-        reply['sweep'] = _sweep_entries(study)
-        reply['derived_series'] = bool((study or {}).get('derived_series'))
-        reply['page_targets'] = _page_targets(build) if study is not None else []
-        reply['message'] = _summary_text(build, study)
+        message = study_finished_text(study) if study is not None else built_text(build)
+        if errors:
+            message += '\nSome results failed: ' + '; '.join(errors)
+        physics_names = list(dict.fromkeys(physics for physics, _info in build.fields))
+        primary = next((physics for physics, info in build.fields if info.primary),
+                       physics_names[0] if physics_names else None)
+        centres = plane_centres(build)
+        reply.update(
+            message=message, primary_physics=primary,
+            physics=[{'name': name, 'text': physics_text(names_spec, registry, name),
+                      'tip': field_list_tip(names_spec, name)} for name in physics_names],
+            fields=[{'physics': physics, 'name': info.name, 'text': field_choice_text(info), 'unit': info.unit,
+                     'signed': bool(info.signed), 'cmap': info.cmap, 'primary': bool(info.primary)}
+                    for physics, info in build.fields],
+            planes=None if not centres['z'] else _plane_json(centres),
+            snapshots=None if study is None else _snapshots_json(study.get('snapshot_times') or [],
+                                                                 study.get('snapshot_labels') or [],
+                                                                 study.get('live_snapshot')),
+            kept_values=[{'label': label, 'index': index,
+                          'snapshots': None if index is None else _snapshots_json(
+                              *kept_snapshot_list(kept_snapshots(study, index)))}
+                         for label, index in kept_sweep_values(study)],
+            far_field={key: wavelength_labels(results.get(split_key(key))) for key in tabs['far_field']},
+            dft={key: {'wavelengths': wavelength_labels(results.get(split_key(key))),
+                       'quantities': [list(choice) for choice in dft_intensity_choices(results.get(split_key(key)))]}
+                 for key in tabs['dft']},
+            page_targets=_page_targets(build) if study is not None else [])
         return reply
 
-    # ---- GET /api/results/curves?key=physics.feature ----
-    def _curves(self, app, req):
-        """result_curves of one feature result: plots with x / y as stored arrays; a table also its columns / rows."""
-        key = _query(req, 'key')
-        if key is None:
-            raise ValueError("GET /api/results/curves needs key='physics.feature'")
-        physics, feature = split_key(key)
-        refusal = _session_refusal(_bridge_snapshot(app))
-        if refusal:
-            return refusal
-        result = app.worker_call(_fetch_feature_result, physics, feature)
-        if not isinstance(result, dict):
-            raise TypeError(f'{key}: feature result is a {type(result).__name__}, not a result dict')
-        kind = result.get('kind')
-        reply = {'available': True, 'key': key, 'kind': kind,
-                 'plots': [_xy_json(app, name or key, xy) for name, xy in result_curves(result).items()]}
-        if kind == 'table':
-            reply['table'] = {'columns': [str(column) for column in result.get('columns') or []],
-                              'rows': [[_cell(value) for value in row] for row in result.get('rows') or []],
-                              'numeric_columns': list(numeric_table_columns(result))}
-        return reply
-
-    # ---- GET /api/results/sweep?index=i ----
-    def _sweep(self, app, req):
-        """Plot of one sweep_quantities entry (index into the /api/results 'sweep' list) as the Sweep tab draws it
-        (model.result_views.sweep_xy, without the Qt overlays); host data of the study summary, no worker call."""
-        study = _bridge_snapshot(app).last_study_summary
-        sweep = (study or {}).get('sweep')
-        if not sweep:
-            return {'available': False, 'message': 'No sweep in the last study.'}
-        plots = sweep_plots(sweep)
-        index = _int_query(req, 'index')
-        if index is None or not 0 <= index < len(plots):
-            raise ValueError(f'sweep index must be 0..{len(plots) - 1}, got {_query(req, "index")!r}')
-        label, quantity = plots[index]
-        xy, _value_results = sweep_xy(sweep, *quantity)
-        if xy is None:
-            return {'available': False, 'message': f'{label}: no value has a curve'}
-        return {'available': True, 'label': label, 'plot': _xy_json(app, label, xy)}
-
-    # ---- GET /api/results/field?physics=&component=&plane=&snapshot=&unfold= ----
+    # ---- GET /api/results/field ----
     def _field(self, app, req):
-        """One field image of the session state (display_field) or of snapshot `snapshot` (0-based); 3D plane
-        'axis:position' or 'axis' (the middle cell centre); unfold=1 mirrors it over the mirror faces. Values are a
-        float32 [u, v] array (u = first plane axis, v up), non-uniform cells resampled to a uniform grid."""
-        physics, component = _query(req, 'physics'), _query(req, 'component')
-        if not physics or not component:
-            raise ValueError('GET /api/results/field needs physics= and component=')
-        state = _bridge_snapshot(app)
-        refusal = _session_refusal(state)
-        if refusal:
-            return refusal
-        plane = _plane_query(_query(req, 'plane'), state.last_build_summary)
-        snapshot = _int_query(req, 'snapshot')
-        if snapshot is not None:
-            times = (state.last_study_summary or {}).get('snapshot_times') or []
-            if not 0 <= snapshot < len(times):
-                return {'available': False, 'message': f'No snapshot {snapshot + 1}: the run has {len(times)}.'}
-        max_pixels = _int_query(req, 'max_pixels') or FIELD_MAX_PIXELS
-        field = app.worker_call(_read_field, physics, component, plane, snapshot, max_pixels)
-        note = ''
-        if _query(req, 'unfold') in ('1', 'true'):
-            from ..core.mirror import unfold_faces, unfold_field
-            try:
-                field = unfold_field(field, unfold_faces(state.results_spec, field.physics))
-            except ValueError as exc:   # a field of unknown parity: shown folded, said so
-                note = f'Not unfolded: {exc}'
-        values, extent, native = display_grid(field)
-        values, resampled = np.ascontiguousarray(values), native is not None
-        info = field.info
-        return {'available': True, 'physics': field.physics, 'component': field.component,
-                'array_id': app.store_array(values), 'shape': list(values.shape), 'dtype': values.dtype.name,
-                'extent': [float(value) for value in extent], 'axes': list(field.axes),
-                'unit': info.unit, 'label': info.label, 'signed': info.signed, 'cmap': info.cmap,
-                'levels': _levels(values if native is None else native.values, info.signed),   # every native cell
-                'time': float(field.time), 'time_label': field.time_label,
-                'plane': None if field.plane is None else [field.plane[0], float(field.plane[1])],
-                'mesh': field.mesh, 'native_shape': None if field.native_shape is None else list(field.native_shape),
-                'resampled': resampled, 'snapshot': snapshot, 'note': note}
+        """One field image: the session state (default), snapshot `snapshot` (0-based) of the session or of kept sweep
+        value `kept`, live frame `live` (an event id) or DFT map `dft` ('physics.feature', freq, quantity);
+        unfold=1 mirrors it, mesh=1 adds its cell lines. Values: [u, v] float32 (DFT float64) on uniform cells."""
+        query = _field_query(req)
+        bridge = _bridge_snapshot(app)
+        field, snapshot_problem = self._read_field(app, bridge, query)
+        if snapshot_problem:
+            return {'available': False, 'message': snapshot_problem, 'snapshot_problem': True}
+        return self._field_json(app, bridge, field, query)
 
-    # ---- GET /api/results/derived ----
+    def _read_field(self, app, bridge, query, native_export=False):
+        """(FieldData, '') of a field query, or (None, why a snapshot / cut is not stored)."""
+        if query.live is not None:
+            payload = self._state.live_frame(query.live)
+            if payload is None:
+                raise _Refused('That live frame is no longer held: the next one is shown.')
+            return _live_field_data(app, payload), ''
+        if query.dft is not None:
+            _refuse_session(bridge, self._state)
+            physics, feature = split_key(query.dft)
+            return app.worker_call(dft_field_data, physics, feature, query.frequency, query.intensity), ''
+        if query.snapshot is None:
+            _refuse_session(bridge, self._state)
+            return app.worker_call(_state_field, query.physics, query.component, query.plane, native_export), ''
+        study = bridge.last_study_summary
+        kept = kept_snapshots(study, query.kept)
+        times = (study or {}).get('snapshot_times') or [] if kept is None else kept
+        if not 0 <= query.snapshot < len(times):
+            raise _Refused(f'No snapshot {query.snapshot + 1}: the run has {len(times)}.')
+        problem = stored_snapshot_problem(study, query.physics, query.component, query.snapshot, kept is not None)
+        if problem:
+            return None, problem
+        plane = snapshot_plane(study, query.plane, query.physics, query.snapshot, kept is not None)
+        if query.plane is not None and plane is None:
+            return None, unstored_cut_message(query.plane[0])
+        key = f'{query.physics}.{query.component}'
+        if kept is not None:   # host data of a kept sweep value: no worker call
+            from ..model.session import nearest_snapshot_cut
+            try:
+                return nearest_snapshot_cut(kept[query.snapshot], key, plane), ''
+            except (KeyError, IndexError) as exc:
+                return None, f'This snapshot of the sweep value holds no {key}: {error_message(exc)}'
+        _refuse_session(bridge, self._state)
+        return app.worker_call(_read_snapshot, query.snapshot, key, plane), ''
+
+    def _unfolded(self, bridge, field, query):
+        """(field unfolded over the mirror faces when asked, note: why not)."""
+        if not query.unfold:
+            return field, ''
+        from ..core.mirror import unfold_faces, unfold_field
+        spec = bridge.results_spec
+        if spec is None:
+            with self._state._app.doc_lock:
+                spec = self._state._app.document.spec.copy()
+        try:
+            return unfold_field(field, unfold_faces(spec, field.physics)), ''
+        except ValueError as exc:   # a field of unknown parity: shown folded, said so
+            return field, f'Not unfolded: {exc}'
+
+    def _field_json(self, app, bridge, field, query, color_range=None):
+        field, note = self._unfolded(bridge, field, query)
+        values, extent, native = display_grid(field)
+        values = np.ascontiguousarray(values)
+        spec = bridge.results_spec
+        if spec is None:
+            with app.doc_lock:
+                spec = app.document.spec.copy()
+        reply = {'available': True, 'physics': field.physics, 'component': field.component,
+                 'array_id': app.store_array(values), 'shape': list(values.shape), 'dtype': values.dtype.name,
+                 'extent': [float(value) for value in extent], 'axes': list(field.axes), 'unit': field.info.unit,
+                 'label': field.info.label, 'cmap': field.info.cmap, 'title': field_title(field, spec),
+                 'levels': field_color_levels(values if native is None else native.values, field.info.signed),
+                 'fixed_levels': None if color_range is None else field_color_levels(None, field.info.signed,
+                                                                                     color_range),
+                 'export_stem': file_stem(f'{field.physics}.{field.component}'),
+                 'time': float(field.time), 'time_label': field.time_label,
+                 'plane': None if field.plane is None else [field.plane[0], float(field.plane[1])],
+                 'native_shape': None if field.native_shape is None else list(field.native_shape),
+                 'resampled': native is not None, 'note': note}
+        if query.mesh:
+            u_edges, v_edges = field_cell_edges(field, extent, values.shape)
+            reply['mesh_lines'] = {'u': app.store_array(u_edges), 'v': app.store_array(v_edges)}
+        return reply
+
+    # ---- GET /api/results/frames ----
+    def _frames(self, app, req):
+        """Every snapshot of the selected field (replay, prefetched once): frame images, their fixed colour limits
+        (frames_range) and the replay message."""
+        query = _field_query(req)
+        bridge = _bridge_snapshot(app)
+        study = bridge.last_study_summary
+        kept = kept_snapshots(study, query.kept)
+        times = ((study or {}).get('snapshot_times') or []) if kept is None else kept
+        if not times:
+            raise _Refused('No snapshots to replay: run a study with an output interval first.')
+        problem = stored_snapshot_problem(study, query.physics, query.component, 'all', kept is not None)
+        if problem:
+            raise _Refused(problem)
+        plane = snapshot_plane(study, query.plane, query.physics, 'all', kept is not None)
+        if query.plane is not None and plane is None:
+            raise _Refused(unstored_cut_message(query.plane[0]))
+        key = f'{query.physics}.{query.component}'
+        if kept is not None:
+            from ..model.session import nearest_snapshot_cut
+            try:
+                frames = [nearest_snapshot_cut(snapshot, key, plane) for snapshot in kept]
+            except (KeyError, IndexError) as exc:
+                raise _Refused(f'Replay failed: {error_message(exc)}') from None
+        else:
+            _refuse_session(bridge, self._state)
+            frames = app.worker_call(_snapshot_frames, key, plane)
+        color_range = frames_range(frames)
+        replies = [self._field_json(app, bridge, frame, query, color_range) for frame in frames]
+        return {'available': True, 'frames': replies, 'message': replay_frames_text(len(frames), key)}
+
+    # ---- GET /api/results/snapshot_label, cut_centres, colormap ----
+    def _snapshot_label(self, app, req):
+        query = _field_query(req)
+        study = _bridge_snapshot(app).last_study_summary
+        kept = kept_snapshots(study, query.kept)
+        if kept is None:
+            times, labels = (study or {}).get('snapshot_times') or [], (study or {}).get('snapshot_labels') or []
+        else:
+            times, labels, _live = kept_snapshot_list(kept)
+        index = _int_query(req, 'index') or 0
+        return {'text': snapshot_label(times, labels, index, study, query.physics, query.component, query.plane,
+                                       kept is not None)}
+
+    def _cut_centres(self, app, req):
+        """Cut positions of a physics' own mesh (3D, several meshes: Session.cut_centers)."""
+        physics = _query(req, 'physics')
+        bridge = _bridge_snapshot(app)
+        _refuse_session(bridge, self._state)
+        centres = app.worker_call(lambda session: {axis: [float(value) for value in session.cut_centers(axis, physics)]
+                                                   for axis in 'xyz'})
+        return {'available': True, 'planes': _plane_json(centres)}
+
+    def _colormap(self, app, req):
+        name = _query(req, 'name')
+        if name is None:
+            raise ValueError('GET /api/results/colormap needs name=')
+        return 'application/octet-stream', colormap_table(name).tobytes()
+
+    # ---- derived values ----
     def _derived(self, app, req):
-        """The document's derived values (evaluated now on the worker from its current definitions, references over
-        the session parameters) and derived curves, plus the last run's derived_series plot."""
-        state = _bridge_snapshot(app)
+        return self._derived_reply(app)
+
+    def _derived_reply(self, app):
+        """Derived values rows (app_state.results_field.derived_rows over the stored values; references over the
+        curve parameters, None without a session)."""
+        bridge = _bridge_snapshot(app)
+        state = self._state
+        state.sync()
         with app.doc_lock:
+            spec = app.document.spec.copy()
+            registry = app.document.registry
+        with state.lock:
+            stored = dict(state.derived_values)
+            parameters = None if bridge.results_spec is None else (
+                dict(state.parameters) if state.parameters is not None else None)
+        if parameters is None and bridge.results_spec is not None:
+            parameters = state.curve_parameters(bridge, spec)
+        rows = derived_rows(spec, registry, stored, parameters, derived_operation_text)
+        return {'available': True, 'rows': [{'texts': list(texts), 'tips': {str(column): tip for column, tip in
+                                                                            tips.items() if tip}}
+                                            for texts, tips, _numbers in rows]}
+
+    def _evaluate(self, app, req):
+        bridge = _bridge_snapshot(app)
+        if bridge.last_build_summary is None:
+            raise _Refused('No results yet: build or compute first.')
+        _refuse_session(bridge, self._state)
+        with app.doc_lock:   # the document's current definitions (copies: evaluated outside the lock)
             derived_specs = copy.deepcopy(app.document.spec.derived_values)
             curves = copy.deepcopy(app.document.spec.derived_curves)
-        series = (state.last_study_summary or {}).get('derived_series')
-        reply = {'available': True, 'series_plot': None if not series else _xy_json(
-            app, 'Derived values along the study', series)}
-        refusal = _session_refusal(state)
-        if refusal:
-            reply.update(refusal)
-            reply['rows'] = [_derived_row(derived, None, None) for derived in derived_specs]
-            reply['curves'] = []
-            return reply
-        if not derived_specs and not curves:
-            reply.update(rows=[], curves=[])
-            return reply
-        parameters, values, plots = app.worker_call(_evaluate_derived, derived_specs, curves)
-        reply['rows'] = [_derived_row(derived, values.get(derived.name), parameters) for derived in derived_specs]
-        tolerances = {curve.name: curve.tolerance for curve in curves}
-        reply['curves'] = [{'plot': name, 'xy': None if xy is None else _xy_json(app, name, xy),
-                            'errors': {str(curve): str(text) for curve, text in errors.items()},
-                            'notes': curve_error_notes(xy, tolerances)}
-                           for name, xy, errors in plots]
-        return reply
+        values = app.worker_call(evaluate_derived_with_definitions, derived_specs, curves)
+        with self._state.lock:
+            self._state.derived_values = dict(values)
+        return self._derived_reply(app)
 
-    # ---- POST /api/results/export_html {what | field, path?, physics?, fields?} ----
+    # ---- curve views ----
+    def _view(self, app, req):
+        body = req.json or {}
+        bridge = _bridge_snapshot(app)
+        refusal = _session_refusal(bridge, self._state)
+        context = build_context(app, self._state, bridge, refusal)
+        compared, files = self._files.resolve(body.get('compared'))
+        return view_payload(app, build_view(context, body), compared, files)
+
+    def _compare_file(self, app, req):
+        """Compare data choices of a curve data file: [{label, plot (None = all), tag}] (tags unique against tags)."""
+        body = req.json or {}
+        path = body.get('path')
+        if not path:
+            raise ValueError('compare_file needs path=')
+        try:
+            stem, choices = compared_file_choices(path, set(body.get('tags') or []))
+        except (OSError, ValueError) as exc:
+            raise _Refused(f'Compare data: {error_message(exc)}') from None
+        return {'available': True, 'stem': stem,
+                'choices': [{'label': label, 'plot': plot, 'tag': tag} for label, plot, tag in choices]}
+
+    # ---- exports ----
+    def _export_metadata(self, app, bridge):
+        """(model title, parameters) of the session the results come from; None once the worker holds none."""
+        spec = bridge.results_spec
+        if spec is None:
+            return None
+        with app.doc_lock:
+            document_spec = app.document.spec.copy()
+        return spec.title, self._state.curve_parameters(bridge, document_spec)
+
+    def _export_curves(self, app, req):
+        """Export curve data of the shown plot (NPZ / CSV) or of every plot (NPZ) of a view request."""
+        from ..io.model_io import export_curve_plots
+        body = req.json or {}
+        path = _export_path(body, _TABLE_SUFFIXES if not body.get('all') else _TABLE_SUFFIXES[:1])
+        bridge = _bridge_snapshot(app)
+        context = build_context(app, self._state, bridge, _session_refusal(bridge, self._state))
+        view = build_view(context, body['request'])
+        if body.get('all'):
+            plots = {name: xy for name, xy in view.plots if xy is not None}
+        else:
+            shown = dict(view.plots).get(body.get('plot'))
+            plots = {} if shown is None else {body.get('plot') or 'plot': shown}
+        try:
+            exported, title = curve_data_export(plots, self._export_metadata(app, bridge), view.empty_text)
+        except ValueError as exc:
+            raise _Refused(str(exc)) from None
+        _write(lambda target: export_curve_plots(exported, target, model=title), path)
+        return {'available': True, 'message': f'Curve data written to {path}', 'path': path}
+
+    def _write_result(self, app, bridge, result, path):
+        from ..io.model_io import export_result
+        metadata = self._export_metadata(app, bridge)
+        if metadata is not None:   # Compare data and readers tell runs apart by these
+            result = dict(result, model=metadata[0], parameters=metadata[1])
+        _write(lambda target: export_result(result, target), path)
+        return {'available': True, 'message': f'Result written to {path}', 'path': path}
+
+    def _export_result(self, app, req):
+        """Raw result export of one fetched result (else its live preview, refused while decimated)."""
+        body = req.json or {}
+        path = _export_path(body, _TABLE_SUFFIXES)
+        key = split_key(body['key'])
+        bridge = _bridge_snapshot(app)
+        state = self._state
+        results = state.session_results(bridge, _session_refusal(bridge, state))
+        result = results.get(key)
+        if result is None:
+            with state.lock:
+                result = state.live_series.get(key)
+        problem = raw_result_problem(key_text(key), result)
+        if problem:
+            raise _Refused(problem)
+        return self._write_result(app, bridge, result, path)
+
+    def _export_derived(self, app, req):
+        """The Derived values table as a 'table' result: the values of the last Evaluate / run."""
+        path = _export_path(req.json or {}, _TABLE_SUFFIXES)
+        bridge = _bridge_snapshot(app)
+        with app.doc_lock:
+            spec = app.document.spec.copy()
+            registry = app.document.registry
+        with self._state.lock:
+            stored = dict(self._state.derived_values)
+        parameters = None if bridge.results_spec is None else self._state.curve_parameters(bridge, spec)
+        try:
+            table = derived_export_table(derived_rows(spec, registry, stored, parameters, derived_operation_text))
+        except ValueError as exc:
+            raise _Refused(str(exc)) from None
+        return self._write_result(app, bridge, table, path)
+
+    def _export_field(self, app, req):
+        """Export data of the shown field (io.model_io.export_field): the session state again on its native cells
+        when the shown one was resampled (not unfolded), else the field as shown."""
+        from ..io.model_io import export_field
+        body = req.json or {}
+        path = _export_path(body, _TABLE_SUFFIXES)
+        query = _field_body(body)
+        bridge = _bridge_snapshot(app)
+        native = query.snapshot is None and query.live is None and query.dft is None and not query.unfold
+        field, problem = self._read_field(app, bridge, query, native_export=native)
+        if problem:
+            raise _Refused(problem)
+        field, _note = self._unfolded(bridge, field, query)
+        _write(lambda target: export_field(field, target), path)
+        return {'available': True, 'message': field_export_text(field, path), 'path': path}
+
+    def _export_volume(self, app, req):
+        """3D: the selected field of the current state on every window cell (Session.volume, export_volume)."""
+        from ..io.model_io import export_volume
+        body = req.json or {}
+        path = _export_path(body, _TABLE_SUFFIXES[:1])
+        bridge = _bridge_snapshot(app)
+        if bridge.last_build_summary is None or not plane_centres(bridge.last_build_summary)['z']:
+            raise _Refused('Volume export needs a built 3D model: build it and select a field first.')
+        if bridge.busy:
+            raise _Refused('Volume export reads the current state: wait until the running job has finished.')
+        _refuse_session(bridge, self._state)
+        physics, component = body['physics'], body['component']
+        volume = app.worker_call(lambda session: session.volume(component, physics))
+        _write(lambda target: export_volume(volume, target), path)
+        return {'available': True, 'message': volume_export_text(volume, path), 'path': path}
+
+    def _export_figure(self, app, req):
+        """Export figure of the shown field map (web.plot_export.save_field_figure: matplotlib, the canvas plot
+        style)."""
+        from .plot_export import save_field_figure
+        body = req.json or {}
+        path = _export_path(body, _PLOT_SUFFIXES)
+        query = _field_body(body)
+        bridge = _bridge_snapshot(app)
+        field, problem = self._read_field(app, bridge, query)
+        if problem:
+            raise _Refused(problem)
+        field, _note = self._unfolded(bridge, field, query)
+        spec = bridge.results_spec
+        if spec is None:
+            with app.doc_lock:
+                spec = app.document.spec.copy()
+        cmap = body.get('cmap') or field.info.cmap
+        levels = body.get('levels')
+        if not (isinstance(levels, list) and len(levels) == 2):
+            raise ValueError('export_figure needs levels=[low, high] (the shown colour limits)')
+        save_field_figure(app, path, field, field_title(field, spec), cmap, [float(value) for value in levels],
+                          body.get('view') or {})
+        return {'available': True, 'message': f'Figure written to {path}', 'path': path}
+
+    # ---- POST /api/results/export_html {what | field, dft?, path?, physics?, fields?} ----
     def _export_html(self, app, req):
         """Write the View in browser page (api.export_session_html on the worker, as MainWindow._view_in_browser) and
-        serve it at /page/<id>; a mode page past MODE_PAGE_ASK_BYTES comes back unwritten with its group sizes
-        (too_large) unless `fields` names the groups to keep."""
+        serve it at /page/<id>; a mode page past MODE_PAGE_ASK_BYTES comes back unwritten with its groups to choose
+        (result_pages.mode_page_groups) unless `fields` names the groups to keep."""
         body = req.json or {}
-        state = _bridge_snapshot(app)
-        if state.busy:
-            return {'available': False, 'message': 'Nothing to view in the browser while a job runs: wait until it '
-                                                   'finishes.'}
-        spec, build, study = state.results_spec, state.last_build_summary, state.last_study_summary
+        bridge = _bridge_snapshot(app)
+        if bridge.busy:
+            raise _Refused('Nothing to view in the browser while a job runs: wait until it finishes.')
+        spec, build, study = bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary
         if spec is None or build is None or study is None:
-            return {'available': False, 'message': (_lost_reason(study) or 'Nothing to view in the browser: compute '
-                                                    'first, then show a field.')}
+            reason = study_lost_reason(study)
+            raise _Refused(out_of_date_text(None, reason) if reason else
+                           'Nothing to view in the browser: compute first, then show a field.')
         field_key = body.get('field')
-        what = body.get('what') or (page_target(build.feature_results, *split_key(field_key, 'physics.component'))
-                                    if field_key else None)
+        what = body.get('what') or (page_target(build.feature_results, *split_key(field_key, 'physics.component'),
+                                                body.get('dft')) if field_key else None)
         if not what:
             raise ValueError("export_html needs what='physics.component' | 'physics.feature' or field=")
         mode_keys = set(mode_shape_keys(build.feature_results))
@@ -262,10 +557,8 @@ class _ResultsRoutes:
         size_cap = MODE_PAGE_ASK_BYTES if what in mode_keys and fields is None else None
         with app.doc_lock:
             model_file = app.document.path
+            log_entries = list(app.job_log)   # the page shows the job log
         path = os.path.abspath(body.get('path') or page_path(model_file, what))
-        # the server may keep the job log as (clock, level, message) entries; the page then shows it
-        with app.doc_lock:   # server.py: app.job_log, copied under the lock
-            log_entries = list(app.job_log)
         physics = body.get('physics')
 
         def export(session):
@@ -276,11 +569,14 @@ class _ResultsRoutes:
                 return export_session_html(path, what, spec, session, build, study, log_entries, model_file,
                                            physics=physics, fields=fields, max_bytes=size_cap)
             except ModePageTooLarge as too_large:   # nothing written: the browser chooses the groups
-                return {'sizes': {str(name): int(size) for name, size in too_large.sizes.items()},
-                        'max_bytes': int(too_large.max_bytes)}
+                return {str(name): int(size) for name, size in too_large.sizes.items()}
         written = app.worker_call(export)
         if isinstance(written, dict):
-            return {'available': True, 'too_large': True, 'what': what, **written}
+            intro, groups = mode_page_groups(written)
+            return {'available': True, 'too_large': True, 'what': what, 'title': MODE_PAGE_TITLE, 'intro': intro,
+                    'groups': [{'group': group, 'text': text, 'bytes': size, 'checked': group in MODE_DEFAULT_GROUPS}
+                               for group, text, size in groups],
+                    'totals': _mode_totals(written, [group for group, _text, _size in groups])}
         with self._pages_lock:
             page_id = self._page_ids.get(written)
             if page_id is None:
@@ -300,32 +596,21 @@ def _bridge_snapshot(app):
                                      last_study_summary=state.last_study_summary, busy=bool(state.busy))
 
 
-def _session_refusal(state):
-    """{available False, message} when no session can be read (none, lost, or a job running), else None; state: a
-    _bridge_snapshot."""
-    if state.results_spec is None or state.last_build_summary is None:
-        return {'available': False, 'message': _lost_reason(state.last_study_summary) or _NO_BUILD}
-    if state.busy:
-        return {'available': False, 'message': _BUSY}
+def _session_refusal(bridge, state):
+    """Why no session can be read now (none, lost, a job running), None when one can."""
+    if bridge.results_spec is None or bridge.last_build_summary is None:
+        with state.lock:
+            reason = study_lost_reason(bridge.last_study_summary) or state.lost_reason
+        return out_of_date_text(None, reason) if reason else _NO_BUILD
+    if bridge.busy:
+        return _BUSY
     return None
 
 
-def _lost_reason(study):
-    """Why a finished run left no session (gui.results._on_study_finished), '' otherwise."""
-    if not study or study.get('session_live', True):
-        return ''
-    if study.get('convergence'):
-        return 'The last mesh refinement level failed: only the convergence table is available.'
-    return 'The last sweep value failed: only the sweep table is available.'
-
-
-def _summary_text(build, study):
-    text = f'Built: {build.n_cells} cells, {len(build.fields)} fields, {len(build.feature_results)} feature results'
-    if study is not None:
-        wall = study.get('wall_time')
-        text += f"; study {study.get('status', 'finished')}" + (
-            f' in {float(wall):.3g} s' if isinstance(wall, (int, float)) and math.isfinite(wall) else '')
-    return text
+def _refuse_session(bridge, state):
+    refusal = _session_refusal(bridge, state)
+    if refusal is not None:
+        raise _Refused(refusal)
 
 
 def _query(req, name):
@@ -345,105 +630,122 @@ def _int_query(req, name):
         raise ValueError(f'{name} must be an integer, got {text!r}') from None
 
 
-def _plane_query(text, build):
-    """(axis, position) of 'axis:position' or 'axis' (its middle window cell centre); None for none (2D: required,
-    3D: the mid-height z cut)."""
+def _plane_value(text):
+    """(axis, position) of 'axis:position', None for none."""
     if text is None:
         return None
-    axis, _, position = text.partition(':')
-    if axis not in ('x', 'y', 'z'):
-        raise ValueError(f"plane must be 'x' | 'y' | 'z'[:position in m], got {text!r}")
-    if position:
-        return axis, float(position)
-    centres = list(getattr(build, f'{axis}_centers', ()) or ())
-    if not centres:
-        raise ValueError(f'plane {axis!r}: the built model has no {axis} cut planes (a 2D model takes none)')
-    return axis, float(centres[len(centres) // 2])
+    axis, _, position = str(text).partition(':')
+    if axis not in ('x', 'y', 'z') or not position:
+        raise ValueError(f"plane must be 'x' | 'y' | 'z':position in m, got {text!r}")
+    return axis, float(position)
 
 
-def _xy_json(app, name, xy, sort=False):
-    """{name, x_label, x_unit, y_label, log_x, log_y, series: [{name, unit, x, y}]} of an analytic xy dict (x / y:
-    store_array ids of float64 arrays; series on the shared x share its id). sort: each series sorted by its x (the
-    Sweep tab's curve_xy rule)."""
-    shared_x = np.asarray(xy['x'], dtype=np.float64)
-    shared_id = None if sort else app.store_array(shared_x)
-    series_x = xy.get('series_x') or {}
-    units = xy.get('series_units') or {}
-    series = []
-    for series_name, values in xy['series'].items():
-        y = np.asarray(values, dtype=np.float64)
-        own_x = series_name in series_x
-        x = np.asarray(series_x[series_name], dtype=np.float64) if own_x else shared_x
-        if sort:
-            order = np.argsort(x, kind='stable')
-            x_id, y = app.store_array(x[order]), y[order]
-        else:
-            x_id = app.store_array(x) if own_x else shared_id
-        series.append({'name': str(series_name), 'unit': str(units.get(series_name, '')), 'x': x_id,
-                       'y': app.store_array(y), 'n': int(y.size)})
-    return {'name': str(name), 'x_label': str(xy.get('x_label', '')), 'x_unit': str(xy.get('x_unit', '')),
-            'y_label': str(xy.get('y_label', '')), 'log_x': bool(xy.get('log_x', False)),
-            'log_y': bool(xy.get('log_y', False)), 'series': series}
+def _flag(value):
+    return value in (True, 1, '1', 'true')
 
 
-def _cell(value):
-    """JSON cell of a table result (numbers finite or None, text otherwise)."""
-    if isinstance(value, (bool, np.bool_)):
-        return bool(value)
-    if isinstance(value, (int, float, np.integer, np.floating)):
-        number = float(value)
-        return number if math.isfinite(number) else None
-    if isinstance(value, complex):
-        return f'{value:.6g}'
-    return None if value is None else str(value)
+def _field_values(get):
+    """The field query of get(name) (query or body reader)."""
+    def integer(name):
+        value = get(name)
+        return None if value in (None, '') else int(value)
+    live = get('live')
+    query = types.SimpleNamespace(physics=get('physics'), component=get('component'), plane=_plane_value(get('plane')),
+                                  snapshot=integer('snapshot'), kept=integer('kept'), unfold=_flag(get('unfold')),
+                                  mesh=_flag(get('mesh')), live=None if live in (None, '') else str(live),
+                                  dft=get('dft') or None, frequency=integer('frequency') or 0,
+                                  intensity=get('intensity') or 'intensity')
+    if query.live is None and query.dft is None and (not query.physics or not query.component):
+        raise ValueError('a field read needs physics= and component= (or live= / dft=)')
+    return query
 
 
-def _sweep_entries(study):
-    """[{kind, name, series, label}] of the Sweep tab plots (model.result_views.sweep_plots) of the study's sweep table
-    ([] without one)."""
-    return [{'kind': kind, 'name': str(name), 'series': str(series), 'label': label}
-            for label, (kind, name, series) in sweep_plots((study or {}).get('sweep'))]
+def _field_query(req):
+    return _field_values(lambda name: _query(req, name))
 
 
-def _levels(values, signed):
-    """[low, high] colour limits of the finite values (symmetric about 0 when signed), None when none is finite."""
-    finite = values[np.isfinite(values)]
-    if not finite.size:
-        return None
-    low, high = float(finite.min()), float(finite.max())
-    if signed:
-        bound = max(abs(low), abs(high))
-        return [-bound, bound]
-    return [low, high]
+def _field_body(body):
+    return _field_values(lambda name: body.get(name))
 
 
-def _derived_row(derived, evaluated, parameters):
-    """One Derived values row (the numbers of gui.results._derived_rows, model.result_views rules): value / error of
-    this evaluation (None: not evaluated), reference over the session parameters (None: no session), relative error
-    and the self-test verdict against tolerance."""
-    value, error = (math.nan, 'not evaluated: no session') if evaluated is None else evaluated
-    reference, reference_error, relative, verdict = derived_reference_check(derived, value, parameters)
-    return {'name': derived.name, 'expression': derived_expression_text(derived), 'operation': operation_text(derived),
-            'value': _finite(value), 'error': error, 'reference': _finite(reference),
-            'reference_error': reference_error, 'relative_error': _finite(relative),
-            'tolerance': None if derived.tolerance is None else float(derived.tolerance), 'verdict': verdict}
+def _plane_json(centres):
+    """{axes: [{axis, text}], positions: {axis: [{text, position}]}} of the cut-plane choices."""
+    return {'axes': [{'axis': axis, 'text': PLANE_AXIS_LABELS[axis]} for axis in 'xyz' if centres.get(axis)],
+            'positions': {axis: [{'text': text, 'position': position} for text, position in
+                                 plane_choices(centres, axis)] for axis in 'xyz'}}
 
 
-def _finite(value):
-    if value is None:
-        return None
-    value = float(value)
-    return value if math.isfinite(value) else None
+def _snapshots_json(times, labels, live):
+    """Snapshot slider data: times, labels, start index and the replay rate text per frame rate."""
+    times = [float(time) for time in times]
+    return {'count': len(times), 'times': times, 'labels': list(labels), 'start': snapshot_start(times, live),
+            'rates': {str(fps): replay_rate_text(times, fps) for fps in range(FPS_RANGE[0], FPS_RANGE[1] + 1)}}
 
 
-def _page_targets_kinds(build):
-    return [(f'{physics}.{feature}', kind) for physics, feature, kind in build.feature_results]
+def _mode_totals(sizes, groups):
+    """{'g1,g2': total text} of every subset of the mode page groups (the ask shows the chosen total)."""
+    from itertools import combinations
+    from ..app_state.result_pages import mode_page_total_text
+    totals = {}
+    for count in range(len(groups) + 1):
+        for chosen in combinations(groups, count):
+            totals[','.join(chosen)] = mode_page_total_text(sizes, list(chosen))
+    return totals
 
 
 def _page_targets(build):
     """View in browser targets: every field 'physics.component', each mode_shapes and dft_fields result."""
     targets = [{'what': f'{physics}.{info.name}', 'kind': 'field', 'label': f'{physics}: {info.label}'}
                for physics, info in build.fields]
-    targets += [{'what': key, 'kind': kind, 'label': key} for key, kind in _page_targets_kinds(build)
-                if kind in ('mode_shapes', 'dft_fields')]
+    targets += [{'what': f'{physics}.{feature}', 'kind': kind, 'label': f'{physics}.{feature}'}
+                for physics, feature, kind in build.feature_results if kind in ('mode_shapes', 'dft_fields')]
     return targets
+
+
+def _export_path(body, suffixes):
+    """Absolute export path of body['path'] ending in one of suffixes (ValueError otherwise)."""
+    path = body.get('path')
+    if not path or not isinstance(path, str):
+        raise ValueError('an export needs path=')
+    path = os.path.abspath(path)
+    if os.path.splitext(path)[1].lower() not in suffixes:
+        raise ValueError(f"Export file {path}: the name must end in {', '.join(suffixes)}.")
+    return path
+
+
+def _write(write, path):
+    """write(path); EXPORT_ERRORS -> 'Export failed: ...' (400)."""
+    try:
+        write(path)
+    except EXPORT_ERRORS as exc:
+        raise ValueError(f'Export failed: {error_message(exc)}') from exc
+
+
+def _live_field_data(app, payload):
+    """FieldData of a live_frame event payload (jsonify.field_payload) from its stored arrays; an evicted array is
+    refused (the next frame is shown)."""
+    from ..core.renderer import FieldInfo
+    from ..model.field_data import FieldData
+    meta = payload['meta']
+
+    def array(reference):
+        stored = app.arrays.get(reference[ARRAY_KEY])
+        if stored is None:
+            raise _Refused('That live frame is no longer held: the next one is shown.')
+        return stored
+
+    def value(item):
+        if isinstance(item, dict) and ARRAY_KEY in item:
+            return array(item)
+        if isinstance(item, list):
+            return tuple(value(part) for part in item)
+        return item
+    values = {'values': array({ARRAY_KEY: payload['id']})}
+    for item in dataclasses.fields(FieldData):
+        if item.name == 'values':
+            continue
+        if item.name == 'info':
+            values['info'] = FieldInfo(**{key: value(part) for key, part in meta['info'].items()})
+        elif item.name in meta:
+            values[item.name] = value(meta[item.name])
+    return FieldData(**values)

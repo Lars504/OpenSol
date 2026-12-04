@@ -1,7 +1,9 @@
 /* open_sol web GUI: self-contained canvas-2D curve plot (no CDN), the browser's gui.plot_view.ResultPlotView.
    API (other modules code against it; keep it):
      const plot = OSPlot.create(container, {xlabel, ylabel, y2label, xunit, yunit, y2unit, xlog, ylog, title,
-                                            style, legend});
+                                            style, legend, polar});
+     polar: a fixed square view of +-1.25 with rings / spokes instead of axes; series are (r cos a, r sin a)
+     (the far-field pattern, gui.results_spectra._draw_polar). dash: solid | dash | dot | dashdot | dashdotdot | none.
      plot.setSeries([{name, x, y, color?, width?, dash?, marker?, markerSize?, axis?: 'left'|'right'}]);
      plot.setOptions({...same keys as create...});
      plot.viewState() -> {xrange, yrange, y2range, xlog, ylog, series: [{name, color, width, dash, marker,
@@ -28,7 +30,11 @@
   const SUPERSCRIPTS = {'0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸',
                         '9': '⁹', '-': '⁻'};
   const MARKERS = ['o', 's', 't', 't1', 't2', 't3', 'd', '+', 'x'];   // pyqtgraph symbol names (plot_export maps)
-  const DASHES = {solid: [], dash: [4, 2], dot: [1, 2], dashdot: [4, 2, 1, 2], none: null};   // x line width
+  const DASHES = {solid: [], dash: [4, 2], dot: [1, 2], dashdot: [4, 2, 1, 2], dashdotdot: [4, 2, 1, 2, 1, 2],
+                  none: null};   // x line width
+  const POLAR_RINGS = [0.25, 0.5, 0.75, 1.0];   // polar mode grid (gui.results_spectra._draw_polar): rings at r,
+  const POLAR_SPOKE_DEG = 30;                    // spokes every 30 deg, labels at 80 deg / 1.13, view +-1.25
+  const POLAR_RANGE = 1.25;
   const LEGEND_LOCATIONS = ['best', 'upper right', 'upper left', 'lower left', 'lower right', 'outside right',
                             'none'];
   const CORNERS = ['upper right', 'upper left', 'lower left', 'lower right'];
@@ -44,7 +50,7 @@
                          scale_bar_font_size: 10.0, scale_bar_bold: true, scale_bar_text_color: '#808080',
                          scale_bar_box: false, dpi: 600, transparent: false};
   const OPTION_KEYS = ['xlabel', 'ylabel', 'y2label', 'xunit', 'yunit', 'y2unit', 'xlog', 'ylog', 'title', 'style',
-                       'legend'];
+                       'legend', 'polar'];
   const SERIES_KEYS = ['name', 'x', 'y', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis'];
   const PAD = 8;                 // px around the drawing
   const HOVER_RADIUS = 40;       // px: nearest point search radius of the readout
@@ -281,7 +287,7 @@
   function create(container, options) {
     if (!(container instanceof HTMLElement)) fail('create needs a container element');
     const opts = {xlabel: '', ylabel: '', y2label: '', xunit: '', yunit: '', y2unit: '', xlog: false, ylog: false,
-                  title: '', style: {}, legend: true};
+                  title: '', style: {}, legend: true, polar: false};
     let style = Object.assign({}, DEFAULT_STYLE);
     let series = [];                    // normalised entries (setSeries)
     const hidden = new Set();           // names toggled off in the legend (kept across setSeries)
@@ -425,6 +431,7 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = theme.bg;
       ctx.fillRect(0, 0, cssW, cssH);
+      if (opts.polar) { drawPolar(); return; }
       ensureRanges();
       const tickPx = style.tick_label_size * PX_PER_PT, labelPx = style.label_size * PX_PER_PT;
       const titlePx = style.title_size * PX_PER_PT, legendPx = style.legend_size * PX_PER_PT;
@@ -484,6 +491,58 @@
       drawn.ticks = {x: toData(xTicks, xa.log), y: toData(yTicks, ya.log), y2: y2a ? toData(y2Ticks, y2a.log) : null};
       drawn.labels = {x: xa.text, y: ya.text, y2: y2a ? y2a.text : '', title};
       drawn.scales = {x: xa.scale, y: ya.scale, y2: y2a ? y2a.scale : 1};
+      finishDraw();
+    }
+
+    // polar mode: series are (r cos a, r sin a) of a pattern normalised to 1; a square view of +-POLAR_RANGE with
+    // rings and spokes instead of axes (no zoom: the view stays fixed)
+    function drawPolar() {
+      const tickPx = style.tick_label_size * PX_PER_PT, titlePx = style.title_size * PX_PER_PT;
+      const legendPx = style.legend_size * PX_PER_PT;
+      const title = style.title || opts.title;
+      const top0 = PAD + (title ? titlePx * 1.5 : 0);
+      const side = Math.min(cssW - 2 * PAD, cssH - top0 - PAD);
+      if (!(side > 10)) { rect = null; finishDraw(); return; }
+      const left = (cssW - side) / 2, top = top0 + (cssH - top0 - PAD - side) / 2;
+      rect = {left, top, w: side, h: side};
+      view.x = [-POLAR_RANGE, POLAR_RANGE]; view.y = [-POLAR_RANGE, POLAR_RANGE]; view.y2 = null;
+      const X = v => left + (v + POLAR_RANGE) / (2 * POLAR_RANGE) * side;
+      const Y = v => top + (1 - (v + POLAR_RANGE) / (2 * POLAR_RANGE)) * side;
+      const unit = side / (2 * POLAR_RANGE);
+      ctx.strokeStyle = theme.grid; ctx.lineWidth = 1; ctx.setLineDash([]);
+      ctx.beginPath();
+      for (const r of POLAR_RINGS) { ctx.moveTo(X(r), Y(0)); ctx.arc(X(0), Y(0), r * unit, 0, 2 * Math.PI); }
+      for (let deg = 0; deg < 360; deg += POLAR_SPOKE_DEG) {
+        const a = deg * Math.PI / 180;
+        ctx.moveTo(X(0), Y(0)); ctx.lineTo(X(Math.cos(a)), Y(Math.sin(a)));
+      }
+      ctx.stroke();
+      ctx.fillStyle = theme.muted; ctx.font = `${tickPx}px ${theme.font}`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+      const ringAngle = 80 * Math.PI / 180;
+      for (const r of POLAR_RINGS) ctx.fillText(String(r), X(r * Math.cos(ringAngle)), Y(r * Math.sin(ringAngle)));
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (let deg = 0; deg < 360; deg += POLAR_SPOKE_DEG) {
+        const a = deg * Math.PI / 180;
+        ctx.fillText(`${deg}°`, X(1.13 * Math.cos(a)), Y(1.13 * Math.sin(a)));
+      }
+      const xa = {range: view.x};
+      const visible = visibleSeries();
+      ctx.save();
+      ctx.beginPath(); ctx.rect(left, top, side, side); ctx.clip();
+      for (const entry of visible) drawSeries(entry, xa, X, Y);
+      ctx.restore();
+      if (title) {
+        ctx.fillStyle = theme.fg; ctx.font = `${titlePx}px ${theme.font}`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(title, cssW / 2, PAD + titlePx * 0.6);
+      }
+      const legend = legendSize(legendPx);
+      drawn.legendHits = [];
+      drawn.legend = legend ? drawLegend(legend, legendPx, visible, X, {left: Y}) : 'none';
+      drawn.ticks = {x: null, y: null, y2: null};
+      drawn.labels = {x: '', y: '', y2: '', title};
+      drawn.scales = {x: 1, y: 1, y2: 1};
       finishDraw();
     }
 
@@ -878,7 +937,7 @@
       checkKeys(changes, OPTION_KEYS, 'option');
       for (const [key, value] of Object.entries(changes)) {
         if (key === 'style') { checkStyle(value); continue; }
-        if (['xlog', 'ylog', 'legend'].includes(key)) {
+        if (['xlog', 'ylog', 'legend', 'polar'].includes(key)) {
           if (typeof value !== 'boolean') fail(`option ${key} must be a boolean`);
         } else if (typeof value !== 'string') fail(`option ${key} must be a string`);
       }

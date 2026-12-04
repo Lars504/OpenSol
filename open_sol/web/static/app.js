@@ -29,6 +29,9 @@
                              a {fallback: true} answer); repeated calls with unchanged data are no-ops (keeps focus)
      OS.nodeMenu(x, y, path) the context menu of node `path` at client (x, y) (the tree's right-click menu: entries
                              and rules from GET /api/tree/actions)
+     OS.fileDialog({mode: 'open' | 'save', title, kind, initialName, filter, startDir}) -> Promise<path | null>
+                             the server-side file browser (paths on the server machine; null = cancelled); start
+                             folder and remembered folder per kind ('model' | 'run' | 'export' | 'import')
      OS.start()              called once by index.html
    Sections below: helpers, state, errors, HTTP, events bus, panels, toolbar, tree, settings form, issues / status,
    log / progress, server events, live-frame heatmap, modals (file browser, template picker), layout, OS, start. */
@@ -177,7 +180,7 @@ async function run(op, args = {}) {
 
 /* ===================================================================================== event bus (OS.on) */
 const listeners = new Map();      // type -> [fn]
-const LOCAL_EVENTS = new Set(['state', 'select', 'theme']);
+const LOCAL_EVENTS = new Set(['state', 'select', 'theme', 'field_cut_requested']);   // OS.emit only, no SSE
 function emit(type, data) {
   for (const fn of listeners.get(type) || []) {
     try { fn(data); } catch (err) { showError(`'${type}' listener failed`, err.message, err.stack); }
@@ -917,17 +920,23 @@ function connect() {
   for (const type of sseTypes) listenSSE(src, type);
 }
 
-/* ============================================================================== live frame: viridis heatmap panel */
-const VIRIDIS = ['#440154', '#472d7b', '#3b528b', '#2c728e', '#21918c', '#28ae80', '#5ec962', '#addc30', '#fde725'];
-const LUT = (() => {   // 256 x rgb, linear between the stops (same stops as viz/page_common.js CMAPS.viridis)
-  const stops = VIRIDIS.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
-  const lut = new Uint8ClampedArray(256 * 3);
-  for (let k = 0; k < 256; k++) {
-    const t = (k / 255) * (stops.length - 1), i = Math.min(Math.floor(t), stops.length - 2), f = t - i;
-    for (let c = 0; c < 3; c++) lut[3 * k + c] = Math.round(stops[i][c] * (1 - f) + stops[i + 1][c] * f);
+/* ============================================================================ live frame: heatmap panel */
+/* OS.colormap(name) -> Promise<Uint8Array(256 * 3)>: a matplotlib colormap table (GET /api/results/colormap, the
+   names pyqtgraph takes, so both GUIs colour alike), fetched once per name */
+const COLORMAPS = new Map();
+function colormapTable(name) {
+  if (!name) throw new Error('colormap: no name');
+  if (!COLORMAPS.has(name)) {
+    const table = getBinary(`/api/results/colormap?name=${encodeURIComponent(name)}`).then((buffer) => {
+      const lut = new Uint8Array(buffer);
+      if (lut.length !== 256 * 3) throw new Error(`colormap ${name}: ${lut.length} bytes, expected 768`);
+      return lut;
+    });
+    table.catch(() => COLORMAPS.delete(name));   // retried by the next frame
+    COLORMAPS.set(name, table);
   }
-  return lut;
-})();
+  return COLORMAPS.get(name);
+}
 const DTYPES = { float32: Float32Array, f4: Float32Array, float64: Float64Array, f8: Float64Array };
 
 const heatCanvas = el('canvas', { class: 'heat' });
@@ -962,6 +971,9 @@ async function fetchFrame(d) {
   const values = new Typed(buffer);
   const nx = shape[0], ny = shape.length > 1 ? shape[1] : 1;
   const meta = d.meta || {};
+  const cmap = meta.info && meta.info.cmap;   // the field's own colormap (FieldInfo.cmap), as the Qt canvas
+  if (!cmap) throw new Error('live frame without meta.info.cmap');
+  const lut = await colormapTable(cmap);
   let vmin = meta.vmin, vmax = meta.vmax;
   if (typeof vmin !== 'number' || typeof vmax !== 'number') {
     let lo = Infinity, hi = -Infinity;
@@ -972,7 +984,7 @@ async function fetchFrame(d) {
   }
   if (!Number.isFinite(vmin) || !Number.isFinite(vmax)) { vmin = 0; vmax = 1; }  // all NaN / inf
   if (vmax === vmin) vmax = vmin + (Math.abs(vmin) || 1) * 1e-6;
-  frame = { values, nx, ny, meta, vmin, vmax, image: frameImage(values, nx, ny, vmin, vmax) };
+  frame = { values, nx, ny, meta, vmin, vmax, lut, image: frameImage(values, nx, ny, vmin, vmax, lut) };
   heatEmpty.hidden = true;
   heatTitle.textContent = [meta.label ?? meta.name ?? meta.quantity ?? '', meta.unit ? `[${meta.unit}]` : '',
                            meta.time !== undefined ? `t = ${fmtNumber(meta.time)}` : '',
@@ -981,7 +993,7 @@ async function fetchFrame(d) {
 }
 
 /* (nx, ny) array, i along x, C order (index i * ny + j) -> nx x ny image with y up; NaN transparent */
-function frameImage(values, nx, ny, vmin, vmax) {
+function frameImage(values, nx, ny, vmin, vmax, LUT) {
   const canvas = document.createElement('canvas');
   canvas.width = nx; canvas.height = ny;
   const ctx = canvas.getContext('2d');
@@ -1035,6 +1047,7 @@ function drawFrame() {
   ctx.strokeRect(x0 - 0.5, y0 - 0.5, pw + 1, ph + 1);
   // colour bar with 5 ticks
   const bx = x0 + pw + barGap, by = y0, bh = Math.max(ph, 60);
+  const LUT = frame.lut;
   for (let k = 0; k < 256; k++) {
     ctx.fillStyle = `rgb(${LUT[3 * k]},${LUT[3 * k + 1]},${LUT[3 * k + 2]})`;
     ctx.fillRect(bx, by + bh * (1 - (k + 1) / 256), barW, bh / 256 + 0.6);
@@ -1092,7 +1105,13 @@ function mountHeatmap(host) {
 }
 
 /* ======================================================================================= modal: file browser */
-function closeModal() { $('modal').hidden = true; $('dialog').replaceChildren(); }
+let modalCancel = null;   // the open dialog's cancel callback (OS.fileDialog resolves null), run once by closeModal
+function closeModal() {
+  $('modal').hidden = true; $('dialog').replaceChildren();
+  const cancel = modalCancel;
+  modalCancel = null;
+  if (cancel) cancel();
+}
 
 /* listing shapes tolerated until the server fixes one: {dir, parent, entries: [{name, is_dir | kind, path, size}]} */
 function normListing(r, asked) {
@@ -1107,8 +1126,9 @@ function normListing(r, asked) {
   };
 }
 
-function openFileDialog({ mode, title, initialName = '', onPick }) {
+function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null, startDir = null, filter = null }) {
   const saving = mode === 'save';
+  const suffixes = Array.isArray(filter) && filter.length ? filter.map((x) => String(x).toLowerCase()) : null;
   let listing = null, chosen = null;
   const dirInput = el('input', { type: 'text' });
   const list = el('div', { class: 'list' });
@@ -1124,7 +1144,9 @@ function openFileDialog({ mode, title, initialName = '', onPick }) {
     localStorage.setItem('open_sol.lastDir', listing.dir || '');
     dirInput.value = listing.dir || '';
     chosen = null;
-    const entries = [...listing.entries].sort((a, b) => (b.isDir - a.isDir) || a.name.localeCompare(b.name));
+    const entries = [...listing.entries].filter((e) => e.isDir || !suffixes
+                                                || suffixes.some((x) => e.name.toLowerCase().endsWith(x)))
+      .sort((a, b) => (b.isDir - a.isDir) || a.name.localeCompare(b.name));
     list.replaceChildren(...(entries.length ? entries.map((e) => {
       const full = e.path ?? joinPath(listing.dir, e.name);
       const row = el('div', { class: 'entry' }, el('span', { text: (e.isDir ? '\u{1F4C1} ' : '') + e.name }),
@@ -1148,6 +1170,7 @@ function openFileDialog({ mode, title, initialName = '', onPick }) {
     if (!file) { fail('Choose a file.'); return; }
     if (saving && listing && listing.entries.some((e) => !e.isDir && e.name === baseName(file))
         && !confirm(`${baseName(file)} exists. Replace it?`)) return;
+    modalCancel = null;   // a pick, not a cancel
     closeModal();
     onPick(file);
   };
@@ -1162,8 +1185,30 @@ function openFileDialog({ mode, title, initialName = '', onPick }) {
     el('footer', {}, el('span', { text: 'File' }), nameInput, el('button', { text: 'Cancel', onclick: closeModal }),
        el('button', { class: 'primary', text: saving ? 'Save' : 'Open', onclick: finish })));
   $('modal').hidden = false;
-  go(S.dirty.path ? dirName(S.dirty.path) : (localStorage.getItem('open_sol.lastDir') || ''));
+  modalCancel = onCancel;
+  go(startDir ?? (S.dirty.path ? dirName(S.dirty.path) : (localStorage.getItem('open_sol.lastDir') || '')));
   (saving ? nameInput : dirInput).focus();
+}
+
+/* OS.fileDialog({mode: 'open' | 'save', title, kind, initialName, filter, startDir}) -> Promise<path | null>: the
+   server-side file browser (paths are the server's). The start folder is startDir, else GET /api/start_dir?kind=
+   (app_settings.start_directory: the model's folder, else the last folder of this kind); a pick is remembered for
+   `kind` (POST /api/start_dir). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import').
+   filter: file suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode asks before
+   replacing an existing file. */
+async function fileDialog({ mode = 'open', title = '', kind = 'model', initialName = '', filter = null,
+                            startDir = null } = {}) {
+  if (mode !== 'open' && mode !== 'save') throw new Error(`OS.fileDialog: mode must be 'open' or 'save', got ${mode}`);
+  if (startDir === null) startDir = (await getJSON(`/api/start_dir?kind=${encodeURIComponent(kind)}`)).directory;
+  const path = await new Promise((resolve) => {
+    if (!$('modal').hidden) closeModal();   // one modal at a time: an open one is cancelled
+    openFileDialog({ mode, title: title || (mode === 'save' ? 'Save file' : 'Open file'), initialName, filter,
+                     startDir, onPick: resolve, onCancel: () => resolve(null) });
+  });
+  if (path !== null) {
+    postJSON('/api/start_dir', { path, kind }).catch((e) => showError('File dialog folder not remembered', e.message, e.traceback));
+  }
+  return path;
 }
 
 /* ==================================================================================== modal: template picker */
@@ -1293,6 +1338,9 @@ const OS = window.OS = {
   refresh,
   genericForm,
   nodeMenu: openNodeMenu,
+  fileDialog,
+  emit,          // OS.emit(type, data): a front-end event to the OS.on listeners (e.g. 'field_cut_requested')
+  colormap: colormapTable,
   start,
 };
 

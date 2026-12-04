@@ -1,35 +1,24 @@
 """Results panel Field tab (a ResultsPanel mixin): field and cut plane choice, session fields shown on the canvas,
 snapshots, kept sweep values, snapshot replay and the field / volume export writers (GUI thread; session reads
-through bridge.call)."""
-import numpy as np
+through bridge.call). Its rules and texts are app_state.results_field (shared with the browser GUI)."""
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.results_field import (COLORMAPS as _COLORMAPS, EXPORT_VOLUME_TIP, FIXED_LIMITS_TIP,
+                                       PLANE_AXIS_LABELS as _PLANE_AXIS_LABELS, PLANE_AXIS_TIP, PLANE_POSITION_TIP,
+                                       PLAY_TIP, SHOW_MESH_TIP, SWEEP_VALUE_TIP, UNFOLD_TIP, field_export_text,
+                                       kept_snapshot_list, kept_snapshots, kept_sweep_values, nearest_index,
+                                       plane_choices, replay_frames_text, replay_rate_text, results_sweep_value,
+                                       snapshot_label, snapshot_plane, snapshot_solution, snapshot_start,
+                                       stored_snapshot_problem, unstored_cut_message, volume_export_text)
+from ..app_state.results_field import frames_range as _frames_range  # noqa: F401 (re-exported)
+from ..app_state.results_text import field_choice_text, field_list_tip, physics_text
 from ..core.mirror import unfold_faces, unfold_field
 from ..io.model_io import export_field, export_volume
 from ..model.expressions import error_message
-from ..viz.common import length_unit
-from .forms import display_label, rich_tooltip, selectable
-from .helpers import ask_save_path, physics_mesh_name, remember_directory, several_meshes
+from .forms import rich_tooltip, selectable
+from .helpers import ask_save_path, remember_directory, several_meshes
 from .plot_view import PLOT_FILE_TYPES, write_export
-from .results_common import _error_text, _session_snapshot_field, _snapshot_field, _time_text
-
-_COLORMAPS = ('viridis', 'inferno', 'magma', 'plasma', 'cividis', 'turbo', 'RdBu_r', 'coolwarm', 'seismic', 'gray',
-              'YlOrBr')
-_PLANE_AXIS_LABELS = {'x': 'Side (yz at x)', 'y': 'Front (xz at y)', 'z': 'Horizontal (xy at z)'}   # cut axis combo
-
-
-def _frames_range(frames):
-    """[min, max] of the finite values over every FieldData in frames (colour limits of a replay), None if none."""
-    lows, highs = [], []
-    for frame in frames:
-        values = frame.values
-        finite = np.isfinite(values)
-        if not finite.all():   # NaN (blank) or infinite cells: a copy of the finite ones
-            values = values[finite]
-        if values.size:
-            lows.append(float(values.min()))
-            highs.append(float(values.max()))
-    return np.array([min(lows), max(highs)]) if lows else None
+from .results_common import _error_text, _session_snapshot_field, _snapshot_field
 
 
 class FieldTabMixin:
@@ -68,15 +57,14 @@ class FieldTabMixin:
     def _fill_plane_positions(self):
         """Position combo of the chosen cut axis: its window cell centres, the middle one selected."""
         axis = self._plane_axis_combo.currentData()
-        centres = self._plane_centres.get(axis, []) if axis is not None else []
+        choices = plane_choices(self._plane_centres, axis) if axis is not None else []
         self._plane_combo.blockSignals(True)
         try:
             self._plane_combo.clear()
-            if centres:
-                scale, unit = length_unit(max(abs(value) for value in centres) or 1e-6)
-                for position in centres:
-                    self._plane_combo.addItem(f'{axis} = {position / scale:.4g} {unit}', position)
-                self._plane_combo.setCurrentIndex(len(centres) // 2)
+            for text, position in choices:
+                self._plane_combo.addItem(text, position)
+            if choices:
+                self._plane_combo.setCurrentIndex(len(choices) // 2)
         finally:
             self._plane_combo.blockSignals(False)
 
@@ -109,8 +97,7 @@ class FieldTabMixin:
         if position is not None:
             self._plane_combo.blockSignals(True)
             try:
-                self._plane_combo.setCurrentIndex(min(range(len(centres)),
-                                                      key=lambda index: abs(centres[index] - position)))
+                self._plane_combo.setCurrentIndex(nearest_index(centres, position))
             finally:
                 self._plane_combo.blockSignals(False)
         return True
@@ -129,21 +116,13 @@ class FieldTabMixin:
     def _write_volume_export(self, volume, path):
         if not write_export(lambda target: export_volume(volume, target), path, self._report):
             return
-        shape = ' × '.join(str(count) for count in volume.values.shape)
-        self._show_message(f'Volume data ({shape} cells) written to {path}', error=False)
+        self._show_message(volume_export_text(volume, path), error=False)
 
     def _write_field_export(self, field_data, path):
         """export_field plus a status message; a display resampling (snapshot, live frame) is named in it."""
         if not write_export(lambda target: export_field(field_data, target), path, self._report):
             return
-        if field_data.native_shape is None:
-            self._show_message(f'Field data written to {path}', error=False)
-            return
-        n_window_x, n_window_y = field_data.native_shape
-        self._show_message(f'Field data written to {path}: the displayed field, resampled from the {n_window_x} × '
-                           f'{n_window_y} simulation cells (noted in the file). For the values on the simulation '
-                           f'cells show the current state (not a snapshot or live frame) and export again.',
-                           error=False)
+        self._show_message(field_export_text(field_data, path), error=False)
 
     def _ask_figure_path(self):
         """Save dialog of a canvas figure file ('' when cancelled)."""
@@ -168,17 +147,10 @@ class FieldTabMixin:
         form.addRow('Field', self._field_combo)
         self._plane_centres = {}   # 3D models: cut axis -> window cell centres [m] (BuildSummary x / y / z_centers)
         self._plane_axis_combo = QtWidgets.QComboBox()   # 3D models: axis the cut plane is normal to
-        self._plane_axis_combo.setToolTip(rich_tooltip(
-            '3D models: direction of the cut through the field.\n\n'
-            '- Horizontal (z): the layout seen from above, at one height.\n'
-            '- Front (y) and Side (x): vertical cuts through the layer stack.\n\n'
-            'Snapshots show the stored cut nearest the one chosen here (the mid-height horizontal cut is always '
-            'stored; vertical cuts only when listed in the stored cut planes of the study); live frames always show '
-            'the mid-height cut. Line curves without their own '
-            'height use the horizontal cut chosen here, or mid-height while a vertical cut is shown.'))
+        self._plane_axis_combo.setToolTip(rich_tooltip(PLANE_AXIS_TIP))
         self._plane_axis_combo.currentIndexChanged.connect(lambda index: self._on_plane_axis_selected())
         self._plane_combo = QtWidgets.QComboBox()   # 3D models: cut position of the shown field (session.field plane)
-        self._plane_combo.setToolTip('3D models: position of the cut through the field (a cell centre)')
+        self._plane_combo.setToolTip(PLANE_POSITION_TIP)
         self._plane_combo.currentIndexChanged.connect(lambda index: self._on_plane_selected())
         self._plane_label = QtWidgets.QLabel('Cut plane')
         self._plane_row = self._row(self._plane_axis_combo, self._plane_combo, None)
@@ -203,25 +175,16 @@ class FieldTabMixin:
         self._shown_field = None
         self._snapshot_shown = False   # _shown_field is a snapshot's (a cut-plane change refetches the snapshot)
         self._unfold_check = QtWidgets.QCheckBox('Unfold mirror planes')
-        self._unfold_check.setToolTip(rich_tooltip(
-            'Show the whole structure: the field is mirrored across every mirror boundary of the domain, with the '
-            'sign each field component takes under that mirror, and an axisymmetric field across its rotation axis '
-            '(heat, electric currents, electrostatics, semiconductors, solids, acoustics, magnetics).\n\n'
-            'Exports and line profiles then use the unfolded field too.'))
+        self._unfold_check.setToolTip(rich_tooltip(UNFOLD_TIP))
         self._unfold_check.toggled.connect(self._on_unfold_toggled)
         form.addRow('', self._unfold_check)
         self._show_mesh_check = QtWidgets.QCheckBox('Show mesh')
-        self._show_mesh_check.setToolTip(rich_tooltip(
-            "Draw the cell lines of the mesh the shown field lives on (its physics' mesh, as the model defines it "
-            'now) over the field.\n\nTriangle meshes: the triangles the results were computed on. After mesh '
-            'refinement: the mesh of the last level.'))
+        self._show_mesh_check.setToolTip(rich_tooltip(SHOW_MESH_TIP))
         self._show_mesh_check.toggled.connect(self._canvas.set_show_field_mesh)
         form.addRow('', self._show_mesh_check)
         self._sweep_value_indices = [None]   # sweep value index per Sweep value combo entry (None: the session)
         self._sweep_value_combo = QtWidgets.QComboBox()
-        self._sweep_value_combo.setToolTip(rich_tooltip(
-            'Sweeps that keep the fields of every value: the sweep value whose stored snapshots the slider shows.\n\n'
-            'The first entry is the current results (the last value); the others are read from the kept snapshots.'))
+        self._sweep_value_combo.setToolTip(rich_tooltip(SWEEP_VALUE_TIP))
         self._sweep_value_combo.currentIndexChanged.connect(lambda index: self._on_sweep_value_selected())
         self._sweep_value_label = QtWidgets.QLabel('Sweep value')
         form.addRow(self._sweep_value_label, self._sweep_value_combo)
@@ -235,11 +198,7 @@ class FieldTabMixin:
         form.addRow('', self._snapshot_label)
         self._play_button = QtWidgets.QPushButton('Play')
         self._play_button.setCheckable(True)
-        self._play_button.setToolTip(rich_tooltip(
-            'Replay the stored snapshots of the selected field in order, one frame per tick.\n\n'
-            "Snapshots are evenly spaced in simulated time (the study's output interval), "
-            'so the replay runs in linear time; only the last frame (the final state) can follow a shorter or, once '
-            'the stored snapshots reach 1 GB, a longer gap.'))
+        self._play_button.setToolTip(rich_tooltip(PLAY_TIP))
         self._play_button.toggled.connect(self._on_play_toggled)
         self._fps_spin = QtWidgets.QSpinBox()
         self._fps_spin.setRange(1, 60)
@@ -249,9 +208,7 @@ class FieldTabMixin:
         self._loop_check = QtWidgets.QCheckBox('Loop')
         self._fixed_limits_check = QtWidgets.QCheckBox('Fixed colour limits')
         self._fixed_limits_check.setChecked(True)
-        self._fixed_limits_check.setToolTip(rich_tooltip(
-            'On: one colour scale over all replay frames, so field strengths compare between frames.\n\n'
-            'Off: each frame scales to its own range, so weak fields (early or late in the run) stay visible.'))
+        self._fixed_limits_check.setToolTip(rich_tooltip(FIXED_LIMITS_TIP))
         self._fixed_limits_check.toggled.connect(self._on_fixed_limits_toggled)
         self._replay_rate_label = QtWidgets.QLabel()
         form.addRow('Replay', self._row(self._play_button, self._fps_spin, self._loop_check, None))
@@ -259,11 +216,7 @@ class FieldTabMixin:
         export_data = QtWidgets.QPushButton('Export data…')
         export_data.clicked.connect(lambda checked=False: self.export_field_data())
         self._export_volume_button = QtWidgets.QPushButton('Export volume…')   # 3D models only
-        self._export_volume_button.setToolTip(rich_tooltip(
-            '3D models: save the selected field of the current state in every cell of the model (not only the cut '
-            'shown) as a NumPy archive (.npz) with the cell centres along x, y and z.\n\n'
-            'Large models need a lot of memory: above 1 GiB of values the export is refused; export cut planes '
-            'instead, or use the scripting interface with a larger limit.'))
+        self._export_volume_button.setToolTip(rich_tooltip(EXPORT_VOLUME_TIP))
         self._export_volume_button.clicked.connect(lambda checked=False: self.export_volume_data())
         self._export_volume_button.hide()
         browser_button = QtWidgets.QPushButton('View in browser')   # as the canvas button (MainWindow._view_in_browser)
@@ -303,16 +256,8 @@ class FieldTabMixin:
         self._fill_field_list(previous)
 
     def _physics_text(self, name):
-        """'name (type label)' of a physics of the built model (the name alone when its type is unknown), plus
-        " – mesh 'm'" when the model has several meshes."""
-        spec = self._bridge.results_spec or self._document.spec
-        mesh_name = physics_mesh_name(spec, name) if several_meshes(spec) else ''
-        mesh_text = f" – mesh '{mesh_name}'" if mesh_name else ''
-        try:
-            label = self._document.registry.physics_type(spec.physics_by_name(name).type).label
-        except KeyError:
-            return f'{name}{mesh_text}'
-        return f'{name} ({label}){mesh_text}'
+        """results_text.physics_text over the built spec (else the document's)."""
+        return physics_text(self._bridge.results_spec or self._document.spec, self._document.registry, name)
 
     def _fill_field_list(self, previous=None):
         """Field combo of the chosen physics (previous kept when listed, else its primary field), then apply it."""
@@ -320,10 +265,8 @@ class FieldTabMixin:
         physics = self._field_physics[index] if 0 <= index < len(self._field_physics) else None
         fields = [(name, info) for name, info in self._summary.fields if name == physics]
         self._field_choices = [(name, info.name) for name, info in fields]
-        spec = self._bridge.results_spec or self._document.spec
-        mesh_name = physics_mesh_name(spec, physics) if physics is not None and several_meshes(spec) else ''
-        self._field_combo.setToolTip(f"Fields of {physics} on its mesh '{mesh_name}'" if mesh_name else '')
-        labels = [info.label + (f' [{info.unit}]' if info.unit and info.unit != '1' else '') for _name, info in fields]
+        self._field_combo.setToolTip(field_list_tip(self._bridge.results_spec or self._document.spec, physics))
+        labels = [field_choice_text(info) for _name, info in fields]
         if previous in self._field_choices:
             select = self._field_choices.index(previous)
         else:
@@ -439,30 +382,20 @@ class FieldTabMixin:
         self._replay_token += 1
         self._snapshot_times = [float(time) for time in times]
         self._snapshot_labels = list(labels)
-        last = max(0, len(self._snapshot_times) - 1)
         self._snapshot_slider.blockSignals(True)
-        self._snapshot_slider.setRange(0, last)
-        self._snapshot_slider.setValue(live if live is not None and 0 <= live <= last else last)
+        self._snapshot_slider.setRange(0, max(0, len(self._snapshot_times) - 1))
+        self._snapshot_slider.setValue(snapshot_start(self._snapshot_times, live))
         self._snapshot_slider.setEnabled(bool(self._snapshot_times))
         self._snapshot_slider.blockSignals(False)
         self._update_snapshot_label()
         self._update_replay_rate()
 
     def _update_snapshot_label(self):
-        if not self._snapshot_times:
-            self._snapshot_label.setText('No snapshots')
-            return
-        index = self._snapshot_slider.value()
-        stored = (self._study_summary or {}).get('stored_fields') or []
         selection = self._selected_field()
-        solution = selection is not None and self._snapshot_solution(selection[0], index)
-        note = ('' if selection is None or solution or f'{selection[0]}.{selection[1]}' in stored
-                else ' (field not stored)')
-        if not note and self._selected_plane() is not None and self._snapshot_plane() is None:
-            note = ' (this vertical cut is not stored: add it to the stored cut planes)'
-        label = self._snapshot_labels[index] if index < len(self._snapshot_labels) else None
-        moment = display_label(label) or f't = {_time_text(self._snapshot_times[index])}'
-        self._snapshot_label.setText(f'{index + 1}/{len(self._snapshot_times)}: {moment}{note}')
+        physics, component = selection if selection is not None else (None, None)
+        self._snapshot_label.setText(snapshot_label(
+            self._snapshot_times, self._snapshot_labels, self._snapshot_slider.value(), self._study_summary, physics,
+            component, self._selected_plane(), self._kept_snapshots() is not None))
 
     def _on_snapshot_moved(self, value):
         self._update_snapshot_label()
@@ -473,17 +406,9 @@ class FieldTabMixin:
             self._snapshot_timer.start()
 
     def _snapshot_solution(self, physics, index=None) -> bool:
-        """True when the live session's snapshot `index` (None: the slider's; 'all': every snapshot) keeps a solution
-        of physics (summary snapshot_solutions): any field and cut renders from it. Never for a kept sweep value."""
-        summary = self._study_summary or {}
-        if self._kept_snapshots() is not None or summary.get('session_live') is False:
-            return False
-        solutions = summary.get('snapshot_solutions') or []
-        if index == 'all':
-            return bool(solutions) and len(solutions) == len(self._snapshot_times) and all(
-                physics in names for names in solutions)
+        """results_field.snapshot_solution of the slider's snapshot (index None), `index` or 'all'."""
         index = self._snapshot_slider.value() if index is None else index
-        return 0 <= index < len(solutions) and physics in solutions[index]
+        return snapshot_solution(self._study_summary, physics, index, self._kept_snapshots() is not None)
 
     def _stored_snapshot_key(self, every_snapshot=False):
         """'physics.component' of the selected field when snapshots store it or (the slider's snapshot; every_snapshot:
@@ -491,26 +416,20 @@ class FieldTabMixin:
         selection = self._selected_field()
         if not self._snapshot_times or selection is None:
             return None
-        key = f'{selection[0]}.{selection[1]}'
-        stored = (self._study_summary or {}).get('stored_fields') or []
-        if key not in stored and not self._snapshot_solution(selection[0], 'all' if every_snapshot else None):
-            self._show_message(f"{key} is not stored in snapshots (stored: {', '.join(stored) or 'none'}); "
-                               f"add it to the study's stored fields.")
+        problem = stored_snapshot_problem(self._study_summary, *selection,
+                                          'all' if every_snapshot else self._snapshot_slider.value(),
+                                          self._kept_snapshots() is not None)
+        if problem:
+            self._show_message(problem)
             return None
-        return key
+        return f'{selection[0]}.{selection[1]}'
 
     def _snapshot_plane(self, every_snapshot=False):
-        """Chosen cut plane for snapshots (stored cuts: each shows its held cut on that axis nearest it,
-        _snapshot_field; a kept solution: exactly this cut); None in 2D or for a vertical axis without a stored cut
-        (summary stored_cuts) or kept solution."""
-        plane = self._selected_plane()
-        if plane is None or plane[0] == 'z':
-            return plane
+        """results_field.snapshot_plane of the chosen cut and field (the slider's snapshot; every_snapshot: all)."""
         selection = self._selected_field()
-        if selection is not None and self._snapshot_solution(selection[0], 'all' if every_snapshot else None):
-            return plane
-        stored = (self._study_summary or {}).get('stored_cuts') or []
-        return plane if any(axis == plane[0] for axis, _ in stored) else None
+        return snapshot_plane(self._study_summary, self._selected_plane(), None if selection is None else selection[0],
+                              'all' if every_snapshot else self._snapshot_slider.value(),
+                              self._kept_snapshots() is not None)
 
     def _unstored_cut_refused(self, every_snapshot=False):
         """True (message shown) when the chosen vertical cut has no stored cut on its axis nor a kept solution: the
@@ -523,8 +442,7 @@ class FieldTabMixin:
         if shown_plane is not None and shown_plane[0] != plane[0]:
             self._set_plane_choice(shown_plane[0], float(shown_plane[1]))
             self._update_snapshot_label()
-        self._show_message(f"Snapshots hold no {plane[0]} cut: add one to the study's stored cut planes and run "
-                           f"again; the current results (live state) can be cut anywhere.")
+        self._show_message(unstored_cut_message(plane[0]))
         return True
 
     def _fetch_snapshot(self):
@@ -548,34 +466,22 @@ class FieldTabMixin:
     def _update_sweep_value_choices(self):
         """Field tab 'Sweep value' combo, shown when the last study kept the snapshots of every sweep value: entry 0 =
         the session (the last value), then each value with kept snapshots; resets the choice to the session."""
-        sweep = (self._study_summary or {}).get('sweep') or {}
-        kept = sweep.get('snapshots') or []
-        labels, self._sweep_value_indices = ['Current results (last value)'], [None]
-        for index, (value, snapshots) in enumerate(zip(sweep.get('values') or [], kept)):
-            if snapshots:
-                labels.append(f"{sweep['parameter']} = {float(value):.6g}")
-                self._sweep_value_indices.append(index)
+        choices = kept_sweep_values(self._study_summary)
+        self._sweep_value_indices = [index for _label, index in choices]
         self._sweep_field_value = None
-        self._fill_combo(self._sweep_value_combo, labels, select=0)
-        shown = len(labels) > 1
+        self._fill_combo(self._sweep_value_combo, [label for label, _index in choices], select=0)
+        shown = len(choices) > 1
         self._sweep_value_label.setVisible(shown)
         self._sweep_value_combo.setVisible(shown)
         self._show_results_sweep_value()
 
     def _show_results_sweep_value(self):
-        """Hand the canvas field view the sweep value of the shown results: the chosen kept value, else the session's
-        value of a finished sweep (its last value; unknown until the session parameters arrive), else none."""
-        sweep = (self._study_summary or {}).get('sweep') or {}
-        parameter, values, value = sweep.get('parameter'), sweep.get('values') or [], None
-        if parameter is not None:
-            if self._sweep_field_value is not None and self._sweep_field_value < len(values):
-                value = values[self._sweep_field_value]
-            elif self._session_parameters is not None:
-                value = self._session_parameters.get(parameter)
-        if value is None:
+        """Hand the canvas field view the sweep value of the shown results (results_field.results_sweep_value)."""
+        shown = results_sweep_value(self._study_summary, self._sweep_field_value, self._session_parameters)
+        if shown is None:
             self._canvas.set_results_sweep_value()
         else:
-            self._canvas.set_results_sweep_value(parameter, value)
+            self._canvas.set_results_sweep_value(*shown)
 
     def _on_sweep_value_selected(self):
         """Point the snapshot slider at the chosen sweep value's kept snapshots (or back at the session's) and show
@@ -590,17 +496,12 @@ class FieldTabMixin:
             self._setup_snapshot_slider(summary.get('snapshot_times') or [], summary.get('snapshot_labels') or [],
                                         summary.get('live_snapshot'))
         else:
-            flagged = [index for index, snapshot in enumerate(kept) if snapshot.live]
-            self._setup_snapshot_slider([snapshot.time for snapshot in kept], [snapshot.label for snapshot in kept],
-                                        flagged[-1] if flagged else None)
+            self._setup_snapshot_slider(*kept_snapshot_list(kept))
         self._fetch_snapshot()
 
     def _kept_snapshots(self):
         """Kept Snapshots of the sweep value chosen in the Field tab, or None (the session's snapshots)."""
-        if self._sweep_field_value is None:
-            return None
-        kept = ((self._study_summary or {}).get('sweep') or {}).get('snapshots') or []
-        return kept[self._sweep_field_value] if self._sweep_field_value < len(kept) else None
+        return kept_snapshots(self._study_summary, self._sweep_field_value)
 
     # ---- snapshot replay ----
     def _selected_replay_frames(self):
@@ -625,10 +526,7 @@ class FieldTabMixin:
 
     def _update_replay_rate(self):
         """'= <simulated time> per second' of the replay: median snapshot spacing x fps ('' without a time axis)."""
-        spacings = np.diff(self._snapshot_times)
-        spacings = spacings[spacings > 0.0]
-        text = '' if not spacings.size else f'= {_time_text(float(np.median(spacings)) * self._fps_spin.value())} per s'
-        self._replay_rate_label.setText(text)
+        self._replay_rate_label.setText(replay_rate_text(self._snapshot_times, self._fps_spin.value()))
 
     def _set_play_button(self, playing):
         self._play_button.blockSignals(True)
@@ -677,7 +575,7 @@ class FieldTabMixin:
         self._replay_key = replay_key
         self._unfolded_frames.clear()
         self._replay_range = _frames_range(frames)
-        self._show_message(f'Replay: {len(frames)} frames of {replay_key[0]}.', error=False)
+        self._show_message(replay_frames_text(len(frames), replay_key[0]), error=False)
         if self._play_button.isChecked():
             self._begin_playback()
 
