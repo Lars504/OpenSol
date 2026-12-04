@@ -16,20 +16,20 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/model/: lines 275-349
 - open_sol/physics/: lines 351-353
 - open_sol/physics/acoustics/: lines 355-373
-- open_sol/physics/em/: lines 375-498
-- open_sol/physics/em/solvers/: lines 500-524
-- open_sol/physics/em3d/: lines 526-578
-- open_sol/physics/eme/: lines 580-598
-- open_sol/physics/fluid/: lines 600-611
-- open_sol/physics/heat/: lines 613-638
-- open_sol/physics/magnetic/: lines 640-671
-- open_sol/physics/mechanics/: lines 673-769
-- open_sol/physics/membrane/: lines 771-789
-- open_sol/physics/nlfd/: lines 791-811
-- open_sol/physics/potential/: lines 813-830
-- open_sol/physics/semiconductor/: lines 832-845
-- open_sol/solvers/: lines 847-868
-- open_sol/viz/: lines 870-881
+- open_sol/physics/em/: lines 375-500
+- open_sol/physics/em/solvers/: lines 502-526
+- open_sol/physics/em3d/: lines 528-580
+- open_sol/physics/eme/: lines 582-600
+- open_sol/physics/fluid/: lines 602-613
+- open_sol/physics/heat/: lines 615-640
+- open_sol/physics/magnetic/: lines 642-673
+- open_sol/physics/mechanics/: lines 675-771
+- open_sol/physics/membrane/: lines 773-791
+- open_sol/physics/nlfd/: lines 793-813
+- open_sol/physics/potential/: lines 815-832
+- open_sol/physics/semiconductor/: lines 834-847
+- open_sol/solvers/: lines 849-870
+- open_sol/viz/: lines 872-883
 
 ## open_sol/
 
@@ -550,7 +550,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `kernels3d.py`: Fused kernels of the 3D Yee engine (layout and conventions: engine3d header): H and E updates with the material-index coefficient lookup and the CPML psi updates of the layer cells, the ohmic J.E loss and the sparse conformal-PEC H ...
 - `material_index3d.py`: uint16 material index of em_fdtd_3d: per MaterialGrid array a set of value levels (its exact distinct values, or bins of a continuous array re-quantised to a level budget, representative = member mean), the joint level combinations ranked ...
 - `mode_ports3d.py`: Mode ports of em_fdtd_3d on a plane normal to x, y or z: A5 cross-section modes (physics.em.cross_section_modes) of one cell layer, the one-sided TFSF ModeSource3D, the ModeMonitor3D decomposition and their result dicts.
-- `monitors3d.py`: Monitors of em_fdtd_3d: point probe, spectral Poynting flux through a cell-edge plane or a closed box, and a DFT field map on a z layer; their result dicts (flux_spectrum / dft_fields / timeseries kinds of the 2D monitors).
+- `monitors3d.py`: Monitors of em_fdtd_3d: point probe, spectral Poynting flux through a cell-edge plane or a closed box, and a DFT field map on a z layer; their result dicts (flux_spectrum / dft_fields / timeseries kinds of the 2D monitors)
 - `near_to_far3d.py`: 3D near-to-far transform of em_fdtd_3d: equivalent currents J = n x H, M = -n x E on the six faces of a closed cell-edge box (FluxBox3D spectra, each pair on its own sample grid), vacuum Green's function, far-field cut planes.
 - `operators3d.py`: Host 3D Yee curl operators of the em3d layout (engine3d header) for frequency-domain solves (em_fdfd_3d) and the conformal-PEC band checks: per-axis 1D differences (physics.em.operators.difference_matrix_1d: graded widths, CPML stretch, ...
 - `physics3d.py`: EMPhysics3D: the PhysicsSolver of em_fdtd_3d (engine3d on a Domain3D) with dipole / plane-wave / mode sources, point probes, flux planes / boxes, DFT layers, mode monitors, far fields, PEC (conformal: conformal_pec3d), poles and the ...

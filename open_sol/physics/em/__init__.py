@@ -464,15 +464,17 @@ class EMPhysics(PhysicsSolver):
     def _conformal_stability_scale(self, dt):
         """Host float64 (nx, ny) factor of the conformal PEC's vacuum leap-frog limit per cell, mu_r (eps - pole term)
         as in _check_courant_stability: ez the cell's eps (its E_z row) x the least mu_r of it and its four neighbours
-        (the H links), hz the least eps - pole term of the five (its E faces) x the cell's mu_r (its H_z row)."""
+        (the H links), hz the least eps - pole term of the five (its E faces) x the cell's mu_r (its H_z row). Parked
+        arrays are read through material_values (a uniform one as a scalar, broadcast back to the grid)."""
         materials = self.domain.materials
-        xp = self.xp
+        shape = (int(self.domain.grid.nx), int(self.domain.grid.ny))
         if self.polarization == 'ez':
-            permittivity = materials.eps_r
+            permittivity = material_values(materials, 'eps_r')
         else:
-            permittivity = xp.minimum(materials.eps_xx, materials.eps_yy)
+            permittivity = self._in_plane_minimum_permittivity()
         pole_term = self._pole_stability_term(dt)
-        margin = to_host(permittivity if pole_term is None else permittivity - pole_term).astype(np.float64)
+        margin = np.broadcast_to(to_host(permittivity if pole_term is None else permittivity - pole_term),
+                                 shape).astype(np.float64)
         mu_r = to_host(materials.mu_r).astype(np.float64)
         if self.polarization == 'ez':
             return margin * cross_minimum(mu_r)
