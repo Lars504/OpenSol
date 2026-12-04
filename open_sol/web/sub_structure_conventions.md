@@ -145,6 +145,8 @@ there and in `static/` together.
   extent, not per field key: live / replay frames of one plane reuse it. canvas.js never cancels a scene load or
   field image in flight on a new frame (coalesced: frames faster than a round trip otherwise show none), keeps the
   last frame drawn until the next lands, and draws the image reply's own `title` (title and image are one frame).
+  An array id evicted before it is fetched (404, `ArrayEvicted`) re-reads the whole reply (`readReply`, 3 tries; a
+  load a waiting one supersedes drops it quietly); only a store too small for one reply shows an error.
 - The scene carries the document `generation`: a new one (New / Open / a copy) makes canvas.js drop every view choice,
   tool state, profile and 3D view (gui: the canvas is reset on document replace).
 - View in browser has ONE handler (results.js `viewInBrowser`): the canvas button emits the local event
