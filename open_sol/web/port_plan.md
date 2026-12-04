@@ -31,10 +31,11 @@ order in `web/model_view.py`: fold into the shared module in sprint 2).
 Sprint-1 duplications to remove in sprint 2 (each a second copy of a rule that already lives in Python):
 | copy | original | fix |
 |---|---|---|
-| `web/app_settings.ExampleCatalog`, `example_folder_nodes`, `examples_menu_tree` AND `web/model_view.examples` / `_example_entry` | `gui/examples.py` (Qt-free) | one shared catalog module; gui, app_settings and model_view import it (two copies inside web/ already) |
-| `web/app_settings.markdown_plain_text` | `gui/forms.markdown_plain_text` | shared texts module |
+| ~~`web/app_settings.ExampleCatalog` / `examples_menu_tree`~~ | `gui/examples.py` | **done**: moved to `app_state/examples.py`; gui/examples and app_settings re-export it |
+| `web/model_view.examples` / `_example_entry` / `EXAMPLES_DIR` (third catalog copy) | `app_state/examples.py` | model_view imports `app_state.examples` (or drops `examples()`: `/api/examples` is the one list) |
+| `app_state.examples.markdown_plain_text` (regex) vs `gui/forms.markdown_plain_text` (Qt QTextDocument render) | - | kept apart on purpose: the gui one needs Qt; the regex one moved with the catalog (example summaries). Revisit with the server-side Markdown renderer |
 | `web/model_view._flat_nodes` tree order | `gui/model_tree._tree_nodes` | shared tree-node list (Qt-free part of model_tree) |
-| `server.DEFAULT_TEMPLATE` | `gui/app.DEFAULT_TEMPLATE` | move the constant to app_state |
+| `server.DEFAULT_TEMPLATE` | `app_state.defaults.DEFAULT_TEMPLATE` (gui/app imports it) | server imports it from app_state (server agent) |
 | app.js `LIST_OF` / `ROOT_OF` (node path -> spec list), node dict resolution | app_state/document node tables | server always sends `state.node`; delete the JS fallback |
 | app.js `parseValue` (number / bool / JSON guess) | `gui/forms.parse_number_or_text`, `parse_list`, `parse_table` | forms_schema: JS sends text, server parses per Param kind |
 | app.js `fmtNumber`, `fmtDuration`, progress/ETA texts | `gui/forms.format_number`, `helpers.format_duration`, main_window `_eta_text` / `_stages_text` | server sends formatted text |
@@ -46,7 +47,7 @@ Sprint-1 duplications to remove in sprint 2 (each a second copy of a rule that a
 |---|---|---|---|---|---|---|---|
 | `__init__` | 3 | PySide6-before-pyqtgraph import order | all | - | `web/__init__` (nothing) | n/a | - |
 | `__main__` | 7 | `python -m open_sol.gui [model]` | - | - | `web/__main__` -> `server.main` | **done** (`web/__main__`, `web/app.py`) | opening the browser, port choice |
-| `app` | 165 | QApplication, excepthook -> Messages, QSettings names, doc/bridge/window wiring, open argv model | QApplication, QSettings, QMessageBox | excepthook text | `server.py` (sys.excepthook -> SSE `message`; app_state handlers raise into it) | partial (`web/app.py` CLI + browser open; excepthook -> `server.report_error` / `error` SSE) | uncaught errors in request threads and pump must reach the page |
+| `app` | 165 | QApplication, excepthook -> Messages, QSettings names, doc/bridge/window wiring, open argv model | QApplication, QSettings, QMessageBox | excepthook text | `server.py` (sys.excepthook -> SSE `message`; app_state handlers raise into it) | partial (`DEFAULT_TEMPLATE` -> `app_state/defaults.py`; `web/app.py` CLI + browser open; excepthook -> `server.report_error` / `error` SSE) | uncaught errors in request threads and pump must reach the page |
 | `document` | 8 | re-export of app_state.document | - | - | `app_state/document.py` | **done** (moved) | - |
 | `canvas_common` | 18 | `_POSITION_PARAMS`, side-view hint, pixel limit, `_PassiveScatter` | `_PassiveScatter` | `_POSITION_PARAMS`, hint, `_DISPLAY_PIXELS_MAX` | `scene_api` | not started | - |
 | `results_common` | 63 | worker snapshot reads, key/time/error texts, reference pen | reference pen | `_session_snapshot_field`, `_snapshot_field`, texts, `_sorted_xy` | `results_api` | not started | snapshot reads must stay worker-side (`pump.call`) |
@@ -55,7 +56,7 @@ Sprint-1 duplications to remove in sprint 2 (each a second copy of a rule that a
 | `estimation_results` | 186 | Estimation tab: fitted values, errors, measured vs model, plots, Use fitted values | widgets | table rows from `analytic.estimation_report` | `results_api` + `results.js` + `plot.js` | not started | - |
 | `canvas_sweep` | 191 | sweep sliders, shown sweep value, `at_sweep_values` estimates, status, Build mesh at value | sliders | `_sweep_axes`, `_nearest_index`, status text | `scene_api` + `canvas.js` | not started | estimates per slider move (CPU) -> debounce |
 | `results_sweep` | 203 | Sweep tab plots + overlays | ResultPlotView | all data via `analytic.sweep_quantities` / `sweep_overlay_xy` | `results_api` + `results.js` | not started | - |
-| `examples` | 217 | Examples catalog (raw JSON scan) | none | whole module | `model_view.examples` (sprint 1 re-implements it) | partial (two web copies: app_settings + model_view) | duplicate catalog: move `gui/examples.py` to shared module, both import it |
+| `examples` | 217 -> 7 | Examples catalog (raw JSON scan) | none | **moved**: `app_state/examples.py` (+ `examples_menu_tree`, thread lock); gui/examples re-exports | `settings_api` `/api/examples` | **done** (model_view still has its own copy) | - |
 | `results_convergence` | 230 | Convergence tab, adapted meshes on canvas, Keep adapted mesh | widgets | table rows, Richardson text | `results_api` + `results.js` | not started | adapted meshes -> `mesh_api` |
 | `preview_3d` | 235 | mplot3d picture, drag to turn, stretch z, field cut planes, Reset, Export image | FigureCanvasQTAgg, mouse drag | redraw from `viz.scene_figure` | `scene_api` `/preview3d.png?azim&elev&stretch&planes` (Agg) + `canvas.js` drag -> throttled re-render | not started | matplotlib render cost per drag step: render small while dragging, full on release |
 | `mesh_preview` | 291 | `ElementMeshStore`: built + preview element meshes, keys, auto previews | QObject signals, QTimer | key/outdated/pending logic, `_built_mesh_drawings` | `mesh_api` + `mesh.js` | not started | tetra meshes: send edges as `$array` float32, cut planes server-side |
@@ -100,7 +101,7 @@ Target column: P = Python route module, J = JS file. Tick when reachable in the 
 | Study > Show geometry / mesh / results | canvas.js mode | [ ] |
 | Study > Line profile tool | canvas.js + results.js | [ ] |
 | View > dock toggles, 3D preview, toolbar toggle | app.js pane toggles | [ ] |
-| Examples menu (folders, spaces, groups; rebuilt on open; README "Naming") | `model_view.examples` (shared catalog) | partial |
+| Examples menu (folders, spaces, groups; rebuilt on open; README "Naming") | `settings_api` `/api/examples` (`app_state.examples`) | partial (server side done; menu UI in app.js) |
 | Help > What's this (tooltips), About | app.js | [ ] |
 | Toolbar progress bar + ETA + stages, Progress tab fields (`_PROGRESS_FIELDS`) | SSE `progress`; texts from Python | partial |
 | Status bar: memory (device info, GPU budget tooltip), run state, file path | SSE `memory`, `device` | partial |

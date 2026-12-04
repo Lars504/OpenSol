@@ -217,7 +217,8 @@ CONTRACTS = (
     Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (gui, '
              'model.selftests_mesh and model.selftests_time inside functions)', importers=('*',), never=tree('api'),
              skip=('__init__', '__main__') + tree('api', 'mesh_study'),
-             allowed=(('gui.*', 'api.*', 'function'), ('model.selftests_mesh', 'api.*', 'function'),
+             allowed=(('gui.*', 'api.*', 'function'), ('web.*', 'api.*', 'function'),
+                      ('model.selftests_mesh', 'api.*', 'function'),
                       ('model.selftests_time', 'api.*', 'function'))),
     Contract('mesh_study_on_demand', "mesh_study is imported only inside __main__'s mesh-study handler",
              importers=('*',), never=tree('mesh_study'), skip=tree('mesh_study'),

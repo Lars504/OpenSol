@@ -45,13 +45,12 @@
       if (data.valid) {
         data.points = await fetchArray(data.lines.points);
         data.starts = await fetchArray(data.lines.starts);
-        materialImage = data.preview ? indexImage(await fetchArray(data.preview.index), data.preview) : null;
-      } else {
-        materialImage = null;
+        data.materialIndex = data.preview ? await fetchArray(data.preview.index) : null;
       }
       if (token !== sceneToken) return;
       const refit = !scene || !view || !sameExtent(scene, data);
       scene = data;
+      materialImage = data.valid && data.preview ? indexImage(data.materialIndex, data.preview) : null;
       if (refit) fitView();
       syncLayerSelect();
       updateInfo();
@@ -98,15 +97,8 @@
 
   function indexImage(index, preview) {
     // (mx, my) C-order index image ([i, j], i along x; 0 = no material) -> an offscreen canvas, row 0 = top
-    const [mx, my] = [preview.extent && index.length ? index.length / (index.length / 1) : 0, 0];
-    void mx; void my;
-    return imageCanvas(index, scene_shape(preview), (value) => value === 0 ? null : rgb(preview.colors[value - 1]),
-                       255);
+    return imageCanvas(index, preview.index.shape, (value) => value === 0 ? null : rgb(preview.colors[value - 1]), 255);
   }
-
-  function scene_shape(preview) { return preview.shape || previewShape(preview); }
-
-  function previewShape(preview) { return preview.index.shape; }
 
   function maskCanvas(mask, shape, color) {
     const colour = rgb(color);
@@ -452,21 +444,15 @@
   }
 
   function materialAt(x, y) {
-    // material of the preview pixel under (x, y) (the index image is kept only as the drawn canvas: read it back)
+    // material of the preview pixel under (x, y)
     const preview = scene.preview;
-    if (!preview || !materialImage) return '';
+    if (!preview || !scene.materialIndex) return '';
     const [u0, u1, v0, v1] = preview.extent;
     const [nx, ny] = preview.index.shape;
     const i = Math.floor((x - u0) / (u1 - u0) * nx), j = Math.floor((y - v0) / (v1 - v0) * ny);
     if (i < 0 || j < 0 || i >= nx || j >= ny) return '';
-    const pixel = materialImage.getContext('2d').getImageData(i, ny - 1 - j, 1, 1).data;
-    if (pixel[3] === 0) return 'no material';
-    const k = preview.colors.findIndex((color) => {
-      const [r, g, b] = rgb(color);
-      return r === pixel[0] && g === pixel[1] && b === pixel[2];
-    });
-    // the colour list repeats after 12 materials: the first holder is named then
-    return k >= 0 ? preview.names[k] : '';
+    const value = scene.materialIndex[i * ny + j];
+    return value === 0 ? 'no material' : preview.names[value - 1];
   }
 
   // ---------------------------------------------------------------- interaction
@@ -531,6 +517,7 @@
       const hit = await OS.api(`/api/scene/hit?x=${x}&y=${y}&px=${1 / view.s}${zQuery('&')}`);
       if (hit.wanted_kind) {
         if (hit.entity != null && (hit.entity === 'all') === control) {
+          if (!selection) return;
           await OS.post('/api/scene/toggle', { path: selection.node, entity: hit.entity });
           setHint('');
           return;
@@ -608,6 +595,7 @@
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('dblclick', () => { fitView(); draw(); });
     new ResizeObserver(resize).observe(wrap);
+    loadScene();   // the first state may have arrived before the mount
     if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
     new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   }

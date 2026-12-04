@@ -1249,6 +1249,7 @@ const OS = window.OS = {
     const reply = await commandReply(op, args);
     if (!reply) throw new Error(`command ${op} failed (see the error banner)`);
     if (!reply.ok) { refused(op, reply.error); throw new Error(String(reply.error)); }
+    refresh();
     return reply.result;
   },
   on,

@@ -1,0 +1,194 @@
+"""Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen
+drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
+
+Request {view_state: plot.viewState(), series: [{name, x, y}] (the data of the view_state series; matched by
+position when the names line up, else by unique name), path, format ('pdf' | 'svg' | 'eps' | 'png'; '' = the path's
+suffix), style: optional PlotStyle fields over the ones the screen used}; reply {ok, path}. Unknown keys, a
+missing series, a right-axis series or a bad path raise ValueError (400)."""
+import math
+import os
+from dataclasses import fields
+
+import numpy as np
+
+from ..viz.curve_figure import AxesData, AxisTicks, CurveData, PlotStyle, save_curve_figure
+
+CSS_PX_PER_INCH = 96.0                 # plot.js sizes are CSS px
+PX_PER_PT = CSS_PX_PER_INCH / 72.0     # plot.js widths / marker sizes are px, CurveData's pt
+FORMATS = ('pdf', 'svg', 'eps', 'png')   # as gui.plot_view.PLOT_FILE_TYPES
+# plot.js dash -> matplotlib line style ('' = no line), pyqtgraph symbol -> matplotlib marker (gui plot_controls)
+_LINE_STYLES = {'solid': '-', 'dash': '--', 'dot': ':', 'dashdot': '-.', 'none': ''}
+_MARKERS = {'': '', 'o': 'o', 's': 's', 't': 'v', 't1': '^', 't2': '>', 't3': '<', 'd': 'd', '+': 'P', 'x': 'X'}
+_REQUEST_KEYS = {'view_state', 'series', 'path', 'format', 'style'}
+_VIEW_KEYS = {'xrange', 'yrange', 'y2range', 'xlog', 'ylog', 'series', 'labels', 'scales', 'ticks', 'size', 'legend',
+              'style'}
+_VIEW_SERIES_KEYS = {'name', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis', 'visible'}
+_DATA_KEYS = {'name', 'x', 'y'}
+_TICK_KEYS = {'major', 'major_labels', 'minor', 'minor_labels'}
+_STYLE_FIELDS = {style_field.name: style_field for style_field in fields(PlotStyle)}
+
+
+def register(app):
+    app.route('POST', '/api/plot/export', export)
+
+
+def export(app, req):
+    body = req.json
+    _check_keys(body, _REQUEST_KEYS, 'request', required={'view_state', 'series', 'path'})
+    view = body['view_state']
+    _check_keys(view, _VIEW_KEYS, 'view_state', required=_VIEW_KEYS - {'y2range'})
+    path = _export_path(body['path'], body.get('format') or '')
+    style = _style(view['style'], body.get('style') or {}, view['legend'], view['labels'].get('title', ''))
+    curves = _curves(view['series'], body['series'])
+    labels, scales, ticks = view['labels'], view['scales'], view['ticks']
+    axes = AxesData(x_label=str(labels.get('x', '')), y_label=str(labels.get('y', '')),
+                    x_log=_bool(view['xlog'], 'xlog'), y_log=_bool(view['ylog'], 'ylog'),
+                    x_range=_range(view['xrange'], 'xrange'), y_range=_range(view['yrange'], 'yrange'),
+                    x_scale=_positive(scales.get('x', 1.0), 'scales.x'),
+                    y_scale=_positive(scales.get('y', 1.0), 'scales.y'),
+                    x_ticks=_ticks(ticks.get('x'), 'x'), y_ticks=_ticks(ticks.get('y'), 'y'))
+    size = view['size']
+    _check_keys(size, {'width', 'height'}, 'view_state.size', required={'width', 'height'})
+    width, height = _positive(size['width'], 'size.width'), _positive(size['height'], 'size.height')
+    try:
+        save_curve_figure(path, curves, axes, style, (width / CSS_PX_PER_INCH, height / CSS_PX_PER_INCH))
+    except OSError as exc:   # the user's path: unwritable folder, full disk
+        raise ValueError(f'cannot write {path}: {exc}') from exc
+    return {'ok': True, 'path': path}
+
+
+def _check_keys(data, allowed, what, required=()):
+    if not isinstance(data, dict):
+        raise ValueError(f'{what} must be an object')
+    unknown = set(data) - set(allowed)
+    if unknown:
+        raise ValueError(f'unknown {what} keys: {sorted(unknown)}')
+    missing = set(required) - set(data)
+    if missing:
+        raise ValueError(f'{what} misses {sorted(missing)}')
+
+
+def _export_path(path, file_format):
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError('path must be a file path')
+    path = os.path.abspath(os.path.expanduser(path.strip()))
+    suffix = os.path.splitext(path)[1].lower().lstrip('.')
+    if not file_format:
+        file_format = suffix
+    if file_format not in FORMATS:
+        raise ValueError(f'format must be one of {FORMATS}, not {file_format!r}')
+    if not suffix:
+        path = f'{path}.{file_format}'
+    elif suffix != file_format:
+        raise ValueError(f'the path ends in .{suffix} but the format is {file_format}')
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):
+        raise ValueError(f'folder {folder} does not exist')
+    return path
+
+
+def _style(screen_style, overrides, legend, title):
+    """PlotStyle of its defaults <- the fields the screen drew with <- the request's; a 'best' legend goes where the
+    screen put it (plot.js picks the corner), a hidden one stays hidden; the plot title unless the style has one."""
+    values = {}
+    for what, source in (('view_state.style', screen_style), ('style', overrides)):
+        _check_keys(source, _STYLE_FIELDS, what)
+        for key, value in source.items():
+            default = getattr(PlotStyle, key)
+            if isinstance(value, bool) != isinstance(default, bool) or not isinstance(value, (type(default), int)):
+                raise ValueError(f'{what}.{key} must be a {type(default).__name__}, not {value!r}')
+            values[key] = type(default)(value)
+    style = PlotStyle(**values)
+    for key, choices in (('tick_direction', ('in', 'out')),):
+        if getattr(style, key) not in choices:
+            raise ValueError(f'style.{key} must be one of {choices}')
+    if legend == 'none':
+        style.legend_location = 'none'
+    elif style.legend_location == 'best':
+        style.legend_location = legend
+    if not style.title and title:
+        style.title = str(title)
+    return style
+
+
+def _curves(view_series, data_series):
+    """CurveData of the visible view_state series with their data (widths px -> pt)."""
+    if not isinstance(view_series, list) or not isinstance(data_series, list):
+        raise ValueError('view_state.series and series must be lists')
+    for entry in view_series:
+        _check_keys(entry, _VIEW_SERIES_KEYS, 'view_state series', required=_VIEW_SERIES_KEYS)
+    for entry in data_series:
+        _check_keys(entry, _DATA_KEYS, 'series', required=_DATA_KEYS)
+    names = [entry['name'] for entry in view_series]
+    data_names = [entry['name'] for entry in data_series]
+    by_position = names == data_names
+    if not by_position and len(set(data_names)) != len(data_names):
+        raise ValueError('series names differ from view_state.series and are not unique: send them in its order')
+    data_by_name = {entry['name']: entry for entry in data_series}
+    curves = []
+    for index, entry in enumerate(view_series):
+        if not entry['visible']:
+            continue
+        name = entry['name']
+        if entry['axis'] != 'left':
+            raise ValueError(f'series {name!r} is on the right axis: the export draws one y axis (hide it first)')
+        data = data_series[index] if by_position else data_by_name.get(name)
+        if data is None:
+            raise ValueError(f'no data for the visible series {name!r}')
+        x, y = _array(data['x'], name, 'x'), _array(data['y'], name, 'y')
+        if x.shape != y.shape:
+            raise ValueError(f'series {name!r}: x has {x.size} values, y {y.size}')
+        if entry['dash'] not in _LINE_STYLES or entry['marker'] not in _MARKERS:
+            raise ValueError(f'series {name!r}: unknown dash {entry["dash"]!r} or marker {entry["marker"]!r}')
+        if not x.size:
+            continue
+        curves.append(CurveData(x=x, y=y, label=name or None, color=str(entry['color']),
+                                line_style=_LINE_STYLES[entry['dash']], marker=_MARKERS[entry['marker']],
+                                marker_color=str(entry['color']) if entry['marker'] else '',
+                                line_width=_positive(entry['width'], f'{name} width') / PX_PER_PT,
+                                marker_size=_positive(entry['markerSize'], f'{name} markerSize') / PX_PER_PT))
+    return curves
+
+
+def _array(values, name, axis):
+    """1-D float64 array of a JSON list (null = NaN: JSON.stringify writes NaN as null)."""
+    if not isinstance(values, list):
+        raise ValueError(f'series {name!r} {axis} must be a list')
+    try:
+        return np.asarray(values, dtype=np.float64)
+    except (TypeError, ValueError):
+        try:
+            return np.asarray([math.nan if value is None else float(value) for value in values], dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'series {name!r} {axis}: {exc}') from exc
+
+
+def _ticks(data, axis):
+    if data is None:
+        return None
+    _check_keys(data, _TICK_KEYS, f'view_state.ticks.{axis}', required=_TICK_KEYS)
+    if len(data['major']) != len(data['major_labels']) or len(data['minor']) != len(data['minor_labels']):
+        raise ValueError(f'view_state.ticks.{axis}: tick and label counts differ')
+    return AxisTicks(major=tuple(float(v) for v in data['major']), major_labels=tuple(map(str, data['major_labels'])),
+                     minor=tuple(float(v) for v in data['minor']), minor_labels=tuple(map(str, data['minor_labels'])))
+
+
+def _range(value, what):
+    if not (isinstance(value, list) and len(value) == 2):
+        raise ValueError(f'view_state.{what} must be [min, max]')
+    low, high = float(value[0]), float(value[1])
+    if not (math.isfinite(low) and math.isfinite(high) and low < high):
+        raise ValueError(f'view_state.{what} {value} is not a finite increasing range')
+    return low, high
+
+
+def _positive(value, what):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+        raise ValueError(f'{what} must be a positive number, not {value!r}')
+    return float(value)
+
+
+def _bool(value, what):
+    if not isinstance(value, bool):
+        raise ValueError(f'view_state.{what} must be true or false')
+    return value

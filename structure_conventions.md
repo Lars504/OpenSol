@@ -53,7 +53,7 @@ open_sol/
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
 ├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
-│                    # estimates) and its plain synchronous signals; gui/document re-exports it
+│                    # estimates) and its plain synchronous signals, Examples catalog, defaults; gui re-exports them
 ├── gui/             # PySide6 + pyqtgraph application
 └── web/             # browser GUI: stdlib HTTP server + SSE, static/ front end; WIP
 ```
