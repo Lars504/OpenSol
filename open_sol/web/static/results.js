@@ -563,6 +563,9 @@
         el('button', { text: 'Export figure…', title: 'Write the field map as shown (PDF, SVG, EPS or PNG)',
                        onclick: () => exportFigure() })),
       F.title, el('div', { class: 'res-map' }, F.image, F.bar), F.readout);
+    // the canvas Figure box (Axes / Labels / Exports of 'canvas_plot_style'; its Export plot writes the canvas), as
+    // the Qt Field tab embeds the canvas PlotPanel
+    if (typeof OS.canvasFigureBox === 'function') OS.canvasFigureBox(page);
   }
 
   const selection = () => (F.physics && F.physics.value && F.component.value
