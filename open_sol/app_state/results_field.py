@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from ..model.result_views import count_text
 from .results_tabs import time_text
 from .results_text import display_label, evaluation_mesh
 
@@ -207,7 +208,7 @@ def replay_rate_text(times, fps):
 
 
 def replay_frames_text(count, key):
-    return f'Replay: {count} frames of {key}.'
+    return f"Replay: {count_text(count, 'frame')} of {key}."
 
 
 # ---- exports ----
