@@ -54,7 +54,7 @@
   const POLAR_SPOKE_DEG = 30;                    // spokes every 30 deg, labels at 80 deg / 1.13, view +-1.25
   const POLAR_RANGE = 1.25;
   const CORNERS = ['upper right', 'upper left', 'lower left', 'lower right'];
-  const BEST_SAMPLES = 400, BEST_SAMPLES_MAX = 20000;   // 'best' legend: points per curve (gui _BEST_SAMPLES; cap: speed)
+  const BEST_SAMPLES = 400;   // 'best' legend: points sampled along a shorter curve (gui _BEST_SAMPLES)
   const OPTION_KEYS = ['xlabel', 'ylabel', 'y2label', 'xunit', 'yunit', 'y2unit', 'xlog', 'ylog', 'title', 'style',
                        'legend', 'polar'];
   const SERIES_KEYS = ['name', 'label', 'x', 'y', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis'];
@@ -723,21 +723,32 @@
         ctx.setLineDash(dash.map(d => d * entry.width));
         ctx.beginPath();
         const count = i1 - i0 + 1;
-        if (xs.monotone && count > 2 * rect.w * dpr) {   // min / max per device pixel column
-          let col = NaN, fx = 0, lx = 0, first = 0, last = 0, mn = 0, mx = 0, pen = false;
+        if (xs.monotone && count > 2 * rect.w * dpr) {
+          // min / max per device pixel column (pyqtgraph clipToView + 'peak' downsampling): the tight loop compares
+          // raw values against the column's end x; pixels are computed once per column (first, min, max, last)
+          const perPixel = (xa.range[1] - xa.range[0]) / rect.w;   // data units per CSS px
+          let open = false, end = -Infinity, firstI = 0, lastI = 0, mn = 0, mx = 0, pen = false;
           const flush = () => {
-            if (Number.isNaN(col)) return;
+            if (!open) return;
+            open = false;
+            const fx = X(xv[firstI]), lx = X(xv[lastI]), first = clamp(Y(ys[firstI])), last = clamp(Y(ys[lastI]));
             if (pen) ctx.lineTo(fx, first); else { ctx.moveTo(fx, first); pen = true; }
-            if (mn !== mx) { ctx.lineTo(fx, mn); ctx.lineTo(fx, mx); }
+            if (mn !== mx) { ctx.lineTo(fx, clamp(Y(mn))); ctx.lineTo(fx, clamp(Y(mx))); }
             ctx.lineTo(lx, last);
           };
           for (let i = i0; i <= i1; i++) {
             const yv = ys[i];
-            if (!Number.isFinite(yv)) { flush(); col = NaN; pen = false; continue; }
-            const px = X(xv[i]), py = clamp(Y(yv));
-            const c = Math.floor(px * dpr);
-            if (c !== col) { flush(); col = c; fx = lx = px; first = last = mn = mx = py; }
-            else { lx = px; last = py; if (py < mn) mn = py; if (py > mx) mx = py; }
+            if (!(yv > -Infinity && yv < Infinity)) { flush(); pen = false; continue; }   // NaN / inf: a gap
+            const xv_ = xv[i];
+            if (!open || xv_ >= end) {   // a new column: its end in data units
+              flush();
+              const c = Math.floor(X(xv_) * dpr);
+              end = xa.range[0] + ((c + 1) / dpr - rect.left) * perPixel;
+              open = true; firstI = lastI = i; mn = mx = yv;
+            } else {
+              lastI = i;
+              if (yv < mn) mn = yv; else if (yv > mx) mx = yv;
+            }
           }
           flush();
         } else {
@@ -851,32 +862,39 @@
     function bestCorner(size, visible, X, Ys) {
       // the corner whose legend box plus gap, from the plot edge, covers the fewest points sampled along the visible
       // curves (gui plot_controls._best_corner: a long segment through a corner counts too; ties keep CORNERS order)
-      const gap = 10, samples = [];
+      // every finite point counts (a curve of fewer than BEST_SAMPLES points: BEST_SAMPLES interpolated along its
+      // index), tested in place: no point arrays (a 1e6-point probe)
+      const gap = 10, bw = size.w + gap, bh = size.h + gap;
+      const leftX = rect.left, rightX = rect.left + rect.w - bw, upperY = rect.top, lowerY = rect.top + rect.h - bh;
+      const counts = {'upper right': 0, 'upper left': 0, 'lower left': 0, 'lower right': 0};
+      const count = (sx, sy) => {
+        const left = sx >= leftX && sx <= leftX + bw, right = sx >= rightX && sx <= rightX + bw;
+        const upper = sy >= upperY && sy <= upperY + bh, lower = sy >= lowerY && sy <= lowerY + bh;
+        if (upper) { if (right) counts['upper right']++; if (left) counts['upper left']++; }
+        if (lower) { if (left) counts['lower left']++; if (right) counts['lower right']++; }
+      };
       for (const entry of visible) {
-        const xv = transformed(entry, 'x').values, yv = transformed(entry, 'y').values;
+        const xs = transformed(entry, 'x'), xv = xs.values, yv = transformed(entry, 'y').values;
         const Y = Ys[entry.axis] || Ys.left;
+        let n = 0;
+        for (let i = 0; i < xv.length; i++) if (Number.isFinite(xv[i]) && Number.isFinite(yv[i])) n++;
+        if (n >= BEST_SAMPLES || n < 2) {   // sorted x: only the points over the plot can be under a corner box
+          const i0 = xs.monotone ? lowerBound(xv, view.x[0]) : 0;
+          const i1 = xs.monotone ? Math.min(xv.length, lowerBound(xv, view.x[1]) + 1) : xv.length;
+          for (let i = i0; i < i1; i++) if (Number.isFinite(yv[i])) count(X(xv[i]), Y(yv[i]));
+          continue;
+        }
         const px = [], py = [];
         for (let i = 0; i < xv.length; i++) {
           if (Number.isFinite(xv[i]) && Number.isFinite(yv[i])) { px.push(X(xv[i])); py.push(Y(yv[i])); }
         }
-        const n = px.length;
-        if (n < 2) { if (n) samples.push([px[0], py[0]]); continue; }
-        const count = Math.max(BEST_SAMPLES, Math.min(n, BEST_SAMPLES_MAX));   // interpolated along the index
-        for (let k = 0; k < count; k++) {
-          const at = k * (n - 1) / (count - 1), i = Math.min(n - 2, Math.floor(at)), f = at - i;
-          samples.push([px[i] + f * (px[i + 1] - px[i]), py[i] + f * (py[i + 1] - py[i])]);
+        for (let k = 0; k < BEST_SAMPLES; k++) {   // linspace(0, n - 1, BEST_SAMPLES) along the index (gui)
+          const at = k * (n - 1) / (BEST_SAMPLES - 1), i = Math.min(n - 2, Math.floor(at)), f = at - i;
+          count(px[i] + f * (px[i + 1] - px[i]), py[i] + f * (py[i + 1] - py[i]));
         }
       }
-      let best = CORNERS[0], fewest = Infinity;
-      for (const corner of CORNERS) {
-        const x0 = corner.endsWith('left') ? rect.left : rect.left + rect.w - size.w - gap;
-        const y0 = corner.startsWith('upper') ? rect.top : rect.top + rect.h - size.h - gap;
-        let count = 0;
-        for (const [sx, sy] of samples) {
-          if (sx >= x0 && sx <= x0 + size.w + gap && sy >= y0 && sy <= y0 + size.h + gap) count++;
-        }
-        if (count < fewest) { fewest = count; best = corner; }
-      }
+      let best = CORNERS[0];
+      for (const corner of CORNERS) if (counts[corner] < counts[best]) best = corner;
       return best;
     }
 
@@ -1125,6 +1143,7 @@
 
     function setSeries(list) {
       if (!Array.isArray(list)) fail('setSeries needs an array');
+      const previous = series;
       series = list.map((item, index) => {
         checkKeys(item, SERIES_KEYS, 'series');
         const name = item.name === undefined || item.name === null ? '' : String(item.name);
@@ -1141,8 +1160,10 @@
         const markerSize = item.markerSize === undefined ? 5 : +item.markerSize;   // gui POINT_OPTIONS symbolSize
         if (!(width > 0) || !(markerSize > 0)) fail(`series '${name}': width and markerSize must be > 0`);
         const label = item.label === undefined || item.label === null ? name : String(item.label);
+        // the same arrays again (a redraw, a style edit): their view arrays, bounds and monotone test are kept
+        const same = previous.find(entry => entry.x === x && entry.y === y);
         return {name, label, x, y, color: item.color || DEFS.series_colors[index % DEFS.series_colors.length], width, dash,
-                marker, markerSize, axis, cache: {}};
+                marker, markerSize, axis, cache: same ? same.cache : {}};
       });
       applyFixed();
       requestDraw(true);
