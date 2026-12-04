@@ -57,14 +57,16 @@ def _node_kind(path) -> str:
 
 
 def issues_json(issues, node_paths) -> list:
-    """[{path, severity, message, missing_package}]: path = the tree node showing the issue (its nearest ancestor
-    in node_paths, as app_state.tree.issues_by_node)."""
+    """[{path, node_text, severity, message, missing_package}]: path = the tree node showing the issue (its nearest
+    ancestor in node_paths, as app_state.tree.issues_by_node); node_text = the issue's own path joined by ' / ' (the
+    Qt Validation tab's Node column)."""
     result = []
     for issue in issues:
         path = issue_node_path(issue)
         while path not in node_paths:
             path = parent_node(path)
-        result.append({'path': list(path), 'severity': issue.level, 'message': issue.message,
+        result.append({'path': list(path), 'node_text': ' / '.join(str(part) for part in issue.path),
+                       'severity': issue.level, 'message': issue.message,
                        'missing_package': issue.missing_package})
     return result
 

@@ -21,6 +21,9 @@
       <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>Undo</button>
       <button id="btnRedo" title="Redo (Ctrl+Y)" disabled>Redo</button>
       <span class="sep"></span>
+      <!-- canvas tools (OS.canvasTools entries with toolbar: true; app.js renderToolButtons) -->
+      <span class="tools" id="toolButtons" hidden></span>
+      <span class="sep" id="toolButtonsSep" hidden></span>
       <button id="btnBuild" title="Set up the model on the graphics card without running the study (F7)">Build</button>
       <button id="btnCompute" class="primary" title="Validate, build and run the study (F8)">Compute</button>
       <button id="btnPause" title="Pause or resume the running study" disabled>Pause</button>
@@ -38,7 +41,7 @@
   <!-- model tree (fixed); the three areas hold tabbed panels (OS.registerPanel) -->
   <section class="pane" id="treePane">
     <h2>Model</h2>
-    <div class="body"><ul class="tree" id="tree"></ul></div>
+    <div class="body"><ul class="tree" id="tree" tabindex="0" aria-label="Model tree"></ul></div>
   </section>
   <div class="split v" id="splitTree" data-var="--tree-w"></div>
 

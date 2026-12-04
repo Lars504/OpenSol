@@ -314,7 +314,7 @@
       area.hidden = true; view.hidden = false;
     };
     view.addEventListener('dblclick', open);
-    view.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+    view.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); open(); } });
     view.tabIndex = 0;
     view.addEventListener('click', (e) => { if (e.target.tagName === 'A') e.stopPropagation(); });
     area.addEventListener('blur', close);
@@ -496,7 +496,8 @@
     if (field.kind === 'note') return noteNode(field);
     const editor = editorOf(field);
     const wide = field.kind === 'grid' || !field.label;
-    const label = wide ? null : h('div', { class: 'fs-label', title: field.tip || null },
+    const label = wide ? null : h('div', { class: 'fs-label', title: field.tip || null,
+                                           dataset: field.help ? { whatsthis: field.help } : null },
                                   field.kind === 'choice' ? null : swatch(field.swatch), labelText(field));
     const row = h('div', { class: `fs-row${wide ? ' wide' : ''}`, dataset: { key: field.key } },
                   label, h('div', { class: 'fs-cell' }, editor, h('div', { class: 'fs-error', hidden: true })));

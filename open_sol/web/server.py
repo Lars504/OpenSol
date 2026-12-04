@@ -18,7 +18,7 @@ Built-in protocol (the front end in static/ is written against it):
                          run_state {built, running, paused, job}, sweep_step / sweep_value_done {event fields,
                          current}, error {message, traceback}. current = False: a job of a replaced document.
                          Extensions add: mesh_store {mesh} (mesh_api), scene_field {key} (scene_api), run_status /
-                         status (run_api), shutdown (windows_api).
+                         status / alert (run_api), shutdown (windows_api).
   GET  /api/state        {spec, tree (model_view.tree nodes), selected, geometry_group, issues,
                          can_undo, can_redo, undo_text, redo_text, dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
                          startup_errors, startup_notices}
@@ -228,8 +228,8 @@ class WebApp:
                 try:
                     self.document.open(model_path)
                 except (OSError, ValueError, KeyError) as exc:
-                    message = (f'Could not open {model_path}: {error_message(exc)}; showing the {DEFAULT_TEMPLATE} '
-                               'template.')
+                    message = (f'Could not open {model_path}: {error_message(exc)}\n'   # gui.app's text
+                               f'Showing the {DEFAULT_TEMPLATE} template.')
                     self.startup_errors.append(message)
                     sys.stderr.write(message + '\n')
             self.pump = WorkerPump(self.doc_lock, self.broadcast, self.arrays, on_memory=self._on_memory,
@@ -527,16 +527,17 @@ class WebApp:
             self.document.new_model(template)
 
     def _cmd_open(self, file):
-        """Open a model file; a missing one leaves the recent files (gui.main_window._open_path). Returns the status
-        text."""
+        """Open a model file; a failure is refused with Qt's text, and a file that does not exist leaves the recent
+        files (gui.main_window._open_path). Returns the status text."""
         file = os.path.abspath(os.path.expanduser(file))
         try:
             with self.doc_lock:
                 self.document.open(file)
                 path = self.document.path
-        except FileNotFoundError:
-            self.app_settings.remove_recent_file(file)
-            raise
+        except (OSError, ValueError, KeyError) as exc:
+            if not os.path.exists(file):
+                self.app_settings.remove_recent_file(file)
+            raise ValueError(f'Could not open {file}:\n{error_message(exc)}') from None
         self._remember_model_file(path)
         return f'Opened {path}'
 
@@ -545,14 +546,23 @@ class WebApp:
         overwrites the example; as gui.main_window._open_example it is not a recent file (a recent entry opens it
         titled, so Save would overwrite the example)."""
         path = model_view.example_path(file)
-        with self.doc_lock:
-            self.document.new_from_file(path)
+        try:
+            with self.doc_lock:
+                self.document.new_from_file(path)
+        except (OSError, ValueError, KeyError) as exc:
+            raise ValueError(f'Could not open {path}:\n{error_message(exc)}') from None
         return f'Opened example {path} as an untitled model (Save As keeps your changes)'
 
     def _cmd_save(self, file=None):
         """Save (file: Save As); returns the status text (gui.main_window._save_to)."""
         with self.doc_lock:
-            self.document.save(os.path.expanduser(file) if file else None)
+            target = os.path.expanduser(file) if file else self.document.path
+            if target is None:
+                self.document.save()      # its ValueError: no file yet (the page asks for a name first)
+            try:
+                self.document.save(target)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f'Could not save {target}:\n{error_message(exc)}') from None
             path = self.document.path
         self._remember_model_file(path)
         return f'Saved {path} (results are not saved with the model: File > Save run)'

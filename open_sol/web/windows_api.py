@@ -14,8 +14,9 @@ Routes:
                                     running windows (entries of dead processes are dropped)
   POST /api/windows/new {mode: 'new' | 'open' | 'duplicate', path}   -> {url, pid}: start a window (open: the model
                                     file `path`, also a recent file; duplicate: this model with its unsaved edits as
-                                    an untitled copy, through file_rules.write_window_copy); RuntimeError (500) when it
-                                    does not start, with the end of its output
+                                    an untitled copy, through file_rules.write_window_copy); refused (400,
+                                    WindowStartError) when it does not start, with the end of its output, or when the
+                                    copy cannot be written (the page shows Qt's '<title> failed' dialog)
   GET  /api/about                   {title, html}: Help > About (app_state.defaults.about_html)
   POST /api/shutdown {force}        Quit: stop the job, wait for the worker (SSE `shutdown` {state: 'waiting' |
                                     'stopped', text}), then stop the server (web.app exits); force: end the process
@@ -34,6 +35,7 @@ from .. import __version__
 from ..app_state.defaults import ABOUT_TITLE, about_html
 from ..app_state.file_rules import WINDOW_TIP, copy_arguments, write_window_copy
 from ..app_state.run_status import QUIT_WAIT_TEXT
+from ..model.expressions import error_message
 from .app_settings import WINDOWS
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]   # folder holding the open_sol package
@@ -42,6 +44,10 @@ _START_POLL_S = 0.2
 _WORKER_POLL_S = 0.25
 _LOG_TAIL_BYTES = 4000
 WINDOWS_NOTE = ('Each window is its own process' + WINDOW_TIP.replace(';', ':', 1) + '.')
+
+
+class WindowStartError(ValueError):
+    """A window that did not start (a user-facing refusal: server USER_ERRORS -> 400 {error})."""
 
 
 def _alive(pid) -> bool:
@@ -98,8 +104,8 @@ def running_windows(app) -> list:
 
 # ---- new windows ----
 def _launch(app, arguments) -> dict:
-    """Start a server process with `arguments`; {url, pid} once it registered. RuntimeError when it exits or does
-    not register within WINDOW_START_TIMEOUT_S (its output, kept in a temp log file, ends the message)."""
+    """Start a server process with `arguments`; {url, pid} once it registered. WindowStartError when it exits or
+    does not register within WINDOW_START_TIMEOUT_S (its output, kept in a temp log file, ends the message)."""
     if not sys.executable:
         raise RuntimeError('the Python interpreter path is unknown (sys.executable is empty)')
     server = getattr(app, 'http_server', None)
@@ -123,10 +129,10 @@ def _launch(app, arguments) -> dict:
         if entry is not None:
             return {'url': entry['url'], 'pid': process.pid}
         if process.poll() is not None:
-            raise RuntimeError(f'the new window exited (code {process.returncode}): {_tail(log_path)}')
+            raise WindowStartError(f'the new window exited (code {process.returncode}): {_tail(log_path)}')
         time.sleep(_START_POLL_S)
-    raise RuntimeError(f'the new window did not start within {WINDOW_START_TIMEOUT_S:g} s (it keeps starting; its '
-                       f'output: {log_path})')
+    raise WindowStartError(f'the new window did not start within {WINDOW_START_TIMEOUT_S:g} s (it keeps starting; '
+                           f'its output: {log_path})')
 
 
 def _tail(path) -> str:
@@ -170,7 +176,7 @@ def register(app):
         if mode == 'open':
             path = os.path.abspath(os.path.expanduser(str(body.get('path') or '')))
             if not os.path.isfile(path):
-                raise FileNotFoundError(f'no model file {path}')
+                raise WindowStartError(f'no model file {path}')
             started = _launch(app, [path])
             app.app_settings.add_recent_file(path)
             app.app_settings.remember_directory(path, 'model')
@@ -179,7 +185,10 @@ def register(app):
             with app.doc_lock:
                 name = os.path.basename(app.document.path) if app.document.path else 'Untitled'
                 spec = app.document.spec
-                copy_path = write_window_copy(spec, name)
+                try:
+                    copy_path = write_window_copy(spec, name)
+                except (OSError, ValueError) as exc:
+                    raise WindowStartError(f'Could not write the model copy: {error_message(exc)}') from None
             try:
                 return _launch(app, copy_arguments(copy_path, name, spec.source_folder))
             except BaseException:
