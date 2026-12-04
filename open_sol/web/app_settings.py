@@ -8,7 +8,7 @@ each other's keys. Keys and their rules: SETTINGS (unknown keys raise; keys of a
 kept, not shown). Dict-valued keys (directories, plot styles, layout) merge per entry; a None entry / value resets it.
 
 The Examples menu catalog (ExampleCatalog, examples_menu_tree) lives in app_state.examples (shared with the Qt GUI);
-it is re-exported here for settings_api."""
+it and EXAMPLES_DIR are re-exported here (settings_api, model_view)."""
 import json
 import math
 import os
@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from ..app_state.examples import ExampleCatalog, examples_menu_tree  # noqa: F401 (re-exported)
+from ..app_state.examples import EXAMPLES_DIR, ExampleCatalog, examples_menu_tree  # noqa: F401 (re-exported)
 from ..model.expressions import error_message
 from ..viz.curve_figure import PlotStyle
 

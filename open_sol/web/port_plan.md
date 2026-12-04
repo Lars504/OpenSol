@@ -40,6 +40,10 @@ Sprint-1 duplications to remove in sprint 2 (each a second copy of a rule that a
 | app.js `parseValue` (number / bool / JSON guess) | `gui/forms.parse_number_or_text`, `parse_list`, `parse_table` | forms_schema: JS sends text, server parses per Param kind |
 | app.js `fmtNumber`, `fmtDuration`, progress/ETA texts | `gui/forms.format_number`, `helpers.format_duration`, main_window `_eta_text` / `_stages_text` | server sends formatted text |
 | app.js `nodeActions` (Add… free-text prompt, Rename / Duplicate / Delete for every node) | `model_tree` context menus (fits, group nodes without rename / delete) | `model_view.context_menu(path)` |
+| `web/results_api._session_snapshot_field` / `_snapshot_held_cut` | `gui/results_common._session_snapshot_field` / `_snapshot_field` | move to model (session reads), both import it |
+| `web/results_api._sweep_plot_label` / `_sweep_xy` / `_sorted` / `_final_value` | `gui/results_sweep._sweep_plot_label` / `_sweep_xy` / `_final_value`, `results_common._sorted_xy` | shared sweep-plot module (data side) |
+| `web/results_api._operation_text` / `_derived_row` / `_curve_error_notes` / `_evaluate_derived` | `gui/results._operation_text` / `_derived_rows` / `_derived_curve_note` / `_evaluate_derived_values` | shared derived-values module |
+| `web/results_api._page_target` / `web_page_directory` / `_file_stem` / `MODE_PAGE_ASK_BYTES` | `gui/main_window._web_page_target` / `web_page_directory` / `_MODE_PAGE_ASK_BYTES`, `plot_view.file_stem` | shared View in browser helpers |
 
 ## 1. Module inventory (open_sol/gui, 19 789 lines)
 
