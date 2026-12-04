@@ -89,12 +89,18 @@ def color_values(values, log_floor):
 def color_indices(values, scale):
     """uint8 colour indices 0..254 of values over [scale.low, scale.high] (log scale applied); 255 = not finite (drawn
     transparent): the browser's image, coloured by a 255-entry lookup table."""
-    shown = np.asarray(color_values(values, scale.log_floor), dtype=np.float64)
+    shown = color_values(values, scale.log_floor)
+    finite = np.isfinite(shown)
+    # float64 (a user's limits need not be float32 numbers), in place on one copy: a 4 M pixel image per request
+    scaled = np.array(shown, dtype=np.float64)
     span = scale.high - scale.low
-    with np.errstate(invalid='ignore'):
-        scaled = (shown - scale.low) * (254.0 / span if span > 0.0 else 0.0)
-    indices = np.clip(np.rint(np.nan_to_num(scaled, nan=0.0, posinf=254.0, neginf=0.0)), 0, 254).astype(np.uint8)
-    indices[~np.isfinite(shown)] = 255
+    with np.errstate(invalid='ignore', over='ignore'):
+        scaled -= scale.low
+        scaled *= 254.0 / span if span > 0.0 else 0.0
+        np.clip(scaled, 0.0, 254.0, out=scaled)
+        np.rint(scaled, out=scaled)
+        indices = scaled.astype(np.uint8)   # NaN casts to anything: set below
+    indices[~finite] = 255
     return indices
 
 
@@ -158,10 +164,18 @@ def time_text(seconds):
 
 def moment_text(label, time):
     """GUI text of a field's or snapshot's moment: its label (display_label) unless it is a time label (starts with
-    't = ': each physics writes its own number format) or missing, then 't = <time_text(time)>'."""
-    if label and not str(label).startswith('t = '):
-        return display_label(label)
-    return f't = {time_text(time)}'
+    't = ': each renderer writes its own number format, e.g. heat's 't = 2e-06 s') or missing, then
+    't = <time_text(time)>' ('t = 2 µs'; a non-finite time keeps the label)."""
+    timed = not label or str(label).startswith('t = ')
+    if timed and math.isfinite(float(time)):
+        return f't = {time_text(time)}'
+    return display_label(label) or ''
+
+
+def field_moment(field_data):
+    """moment_text of a shown field's time label; '' / None without one."""
+    label = field_data.time_label
+    return moment_text(label, field_data.time) if label else label
 
 
 def field_title(field_data, spec, level_text=''):
@@ -169,7 +183,8 @@ def field_title(field_data, spec, level_text=''):
     (names the mesh when it has several); level_text: the results' mesh refinement level ('' without)."""
     info = field_data.info
     unit = f' ({info.unit})' if info.unit and info.unit != '1' else ''
-    moment = f'  |  {moment_text(field_data.time_label, field_data.time)}' if field_data.time_label else ''
+    moment = field_moment(field_data)
+    moment = f'  |  {moment}' if moment else ''
     mesh_name = field_mesh_name(field_data, spec) if several_meshes(spec) else ''
     mesh_text = f"  |  mesh '{mesh_name}'" if mesh_name else ''
     # mesh refinement: the session's state and last-level snapshots (kept earlier levels are labelled 'level k: ')

@@ -277,7 +277,11 @@ class ElementMeshStore:
         def done(kept):
             for name, (key, counts) in kept.items():
                 self._document.set_element_counts(name, key, counts)
-        self._bridge.call_without_session(kept_element_mesh_counts, on_result=done, on_error=lambda _error: None)
+        def failed(error):   # the estimate keeps its own counts: say why the built ones are not used
+            message = str(getattr(error, 'message', error))
+            first = message.splitlines()[0] if message else ''
+            self.message.emit(f'Element counts of the failed build not read: {first}')
+        self._bridge.call_without_session(kept_element_mesh_counts, on_result=done, on_error=failed)
 
     def _fetch_built(self):
         def done(drawings):
