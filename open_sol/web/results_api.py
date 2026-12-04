@@ -28,6 +28,7 @@ import types
 
 import numpy as np
 
+from ..app_state.canvas_model import TetrahedronCutCache
 from ..app_state.canvas_scene import display_grid
 from ..app_state import results_field, results_plots, results_tabs
 from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, file_stem,
@@ -123,6 +124,7 @@ class _ResultsRoutes:
         self._pages = {}                      # page id -> written html path (served at /page/<id>)
         self._page_ids = {}                   # path -> page id (a rewritten page keeps its id)
         self._pages_lock = threading.Lock()
+        self._tetrahedron_cuts = TetrahedronCutCache()   # Show mesh of tetrahedra: used under app.doc_lock only
 
     def get(self, app, req):
         handlers = {'': self._views, '/field': self._field, '/frames': self._frames, '/derived': self._derived,
@@ -328,15 +330,14 @@ class _ResultsRoutes:
             reply.update(self._mesh_json(app, field, spec, extent, values.shape))
         return reply
 
-    @staticmethod
-    def _mesh_json(app, field, spec, extent, shape):
+    def _mesh_json(self, app, field, spec, extent, shape):
         """Show mesh: {mesh_elements: {origin, length, sets: [{segments: float32 (2k, 2) (p - origin) / length
-        (scene_api's mesh view frame), alpha}]}} of a field on built triangles, else {mesh_lines: {u, v}} (its cell
-        edges)."""
+        (scene_api's mesh view frame), alpha}]}} of a field on built triangles / a cut of built tetrahedra, else
+        {mesh_lines: {u, v}} (its cell edges)."""
         store = getattr(app, 'mesh_store', None)
         if store is not None:
             with app.doc_lock:   # the pump replaces the store's built drawings under it
-                edge_sets = field_element_edges(field, spec, store.built_drawing)
+                edge_sets = field_element_edges(field, spec, store.built_drawing, self._tetrahedron_cuts.cut)
             if edge_sets is not None:
                 u0, u1, v0, v1 = (float(value) for value in extent)
                 origin, length = np.array([0.5 * (u0 + u1), 0.5 * (v0 + v1)]), max(u1 - u0, v1 - v0, 1e-300)
