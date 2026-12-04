@@ -1,17 +1,17 @@
-"""Qt-free views of the document for the browser: the model tree (gui.model_tree._tree_nodes order, plainer labels),
-issues mapped to tree nodes, the template list, example file paths and the generic parameter setter of `set`."""
+"""Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt
+tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic
+parameter setter of `set`."""
+import json
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 
-from ..app_state.document import (ANALYTIC_CURVES_NODE, COMPUTED_RESULTS_NODE, DERIVED_CURVES_NODE,
-                                  DERIVED_VALUES_NODE, ESTIMATION_NODE, MESHES_NODE, derived_plot_names,
-                                  issue_node_path, parent_node)
-from ..model.geometry import GEOMETRY_KINDS, consumed_objects
-from ..model.templates import template_entries
+from ..app_state.document import ESTIMATION_NODE, issue_node_path, parent_node
 from ..app_state.examples import EXAMPLES_DIR
+from ..app_state.tree import (issues_by_node, node_actions, run_node_action, tooltip_paragraphs, tree_mesh_estimates,
+                              tree_nodes, worst_issue_level)
+from ..model.templates import template_entries
+from .jsonify import to_jsonable
 
-_SELECTION_KIND_TEXTS = {'domain': 'domain', 'boundary': 'boundary', 'point': 'point', 'line': 'line',
-                         'interface': 'interface'}
 # node kind -> ModelSpec lookup method of its named items (features live in their physics)
 _LOOKUPS = {'parameter': 'parameter', 'geometry': 'geometry_object', 'selection': 'selection',
             'material': 'material', 'physics': 'physics_by_name', 'coupling': 'coupling', 'mesh': 'mesh_by_name',
@@ -28,26 +28,37 @@ _GROUP_KINDS = {'parameters': 'parameters', 'geometry': 'group', 'selections': '
                 'derived_values': 'group', 'analytic_curves': 'group', 'derived_curves': 'group'}
 
 
-# ---- tree ----
-def tree(spec, registry, results_available=False) -> list:
-    """Nested nodes [{path, label, kind, enabled, children}] (one root, ('model',)); paths are lists of strings."""
-    flat = _flat_nodes(spec, registry, results_available)
+# ---- tree (app_state.tree: the Qt tree's nodes and menus) ----
+def tree(document, registry, results_available=False):
+    """(nested nodes, node path set): one root ('model',); each node {path (list of strings), label, kind, disabled,
+    detail (the node's own tooltip text), tooltip (plain text: detail, then one paragraph per issue shown there),
+    color (mesh swatch '#rrggbb' or ''), level (worst issue level shown there or null), children}. Call under
+    doc_lock (mesh labels read the document's cached estimates)."""
+    nodes = tree_nodes(document.spec, registry, results_available, tree_mesh_estimates(document))
+    node_paths = {node.path for node in nodes}
+    node_issues = issues_by_node(document.issues(), node_paths)
     by_path = {}
     roots = []
-    for path, parent, label, kind, enabled in flat:
-        node = {'path': list(path), 'label': label, 'kind': kind, 'enabled': enabled, 'children': []}
-        by_path[path] = node
-        (by_path[parent]['children'] if parent is not None else roots).append(node)
-    return roots
+    for node in nodes:
+        issues = node_issues.get(node.path, ())
+        item = {'path': list(node.path), 'label': node.label, 'kind': _node_kind(node.path),
+                'disabled': not node.enabled, 'detail': node.description,
+                'tooltip': '\n\n'.join(text for text in tooltip_paragraphs(node, issues) if text),
+                'color': node.color, 'level': worst_issue_level(issues), 'children': []}
+        by_path[node.path] = item
+        (by_path[node.parent]['children'] if node.parent is not None else roots).append(item)
+    return roots, node_paths
 
 
-def tree_paths(spec, registry, results_available=False) -> set:
-    return {path for path, *_ in _flat_nodes(spec, registry, results_available)}
+def _node_kind(path) -> str:
+    """'model', 'parameters', 'group' (section and result group nodes), else the path head ('physics', 'feature',
+    'derived_plot', 'computed_results', ...)."""
+    return _GROUP_KINDS.get(path[0], path[0]) if len(path) == 1 else path[0]
 
 
 def issues_json(issues, node_paths) -> list:
     """[{path, severity, message, missing_package}]: path = the tree node showing the issue (its nearest ancestor
-    in node_paths, as gui.model_tree._issues_by_node)."""
+    in node_paths, as app_state.tree.issues_by_node)."""
     result = []
     for issue in issues:
         path = issue_node_path(issue)
@@ -58,89 +69,31 @@ def issues_json(issues, node_paths) -> list:
     return result
 
 
-def _type_label(lookup, name):
-    try:
-        return lookup(name).label
-    except KeyError:
-        return f'unknown type {name!r}'
-
-
-def _flat_nodes(spec, registry, results_available):
-    """[(path, parent, label, kind, enabled)], parents first."""
-    root = ('model',)
-    nodes = [(root, None, spec.title or 'Untitled', 'model', True),
-             (('parameters',), root, f'Parameters ({len(spec.parameters)})', 'parameters', True),
-             (('geometry',), root, 'Geometry', 'group', True)]
-    consumed = consumed_objects(spec)
-    for obj in spec.geometry:
-        kind = GEOMETRY_KINDS.get(obj.kind)
-        kind_label = kind.label if kind is not None else f'unknown kind {obj.kind!r}'
-        used = ', part of a combination' if obj.name in consumed else ''
-        nodes.append((('geometry', obj.name), ('geometry',), f'{obj.name} ({kind_label}{used})', 'geometry', True))
-    nodes.append((('selections',), root, 'Selections', 'group', True))
-    for selection in spec.selections:
-        nodes.append((('selection', selection.name), ('selections',),
-                      f'{selection.name} ({_SELECTION_KIND_TEXTS.get(selection.kind, selection.kind)})',
-                      'selection', True))
-    nodes.append((('materials',), root, 'Materials', 'group', True))
-    for material in spec.materials:
-        label = f'{material.name} ({material.library})' if material.library else material.name
-        nodes.append((('material', material.name), ('materials',), label, 'material', True))
-    for physics in spec.physics:
-        physics_path = ('physics', physics.name)
-        nodes.append((physics_path, root, f'{physics.name} ({_type_label(registry.physics_type, physics.type)})',
-                      'physics', True))
+def register(app):
+    """GET /api/tree/actions?path=<JSON list> -> {path, actions: app_state.tree.node_actions} (the context menu of
+    that node; [] = none); POST /api/tree/action {op, args} runs one entry's op (rename_node: args carries
+    new_name) -> {ok: true, result} | 400 {ok: false, error} for a refused edit."""
+    def actions(app, req):
         try:
-            physics_type = registry.physics_type(physics.type)
-        except KeyError:
-            physics_type = None
-        for feature in physics.features:
-            label = (_type_label(physics_type.feature_type, feature.type) if physics_type is not None
-                     else f'unknown type {feature.type!r}')
-            nodes.append((('feature', physics.name, feature.name), physics_path, f'{feature.name} ({label})',
-                          'feature', bool(feature.enabled)))
-    nodes.append((('couplings',), root, 'Couplings', 'group', True))
-    for coupling in spec.couplings:
-        nodes.append((('coupling', coupling.name), ('couplings',),
-                      f'{coupling.name} ({_type_label(registry.coupling_type, coupling.type)}: '
-                      f'{coupling.source} → {coupling.target})', 'coupling', bool(coupling.enabled)))
-    nodes.append((MESHES_NODE, root, f'Meshes ({len(spec.meshes)})', 'group', True))
-    for mesh in spec.meshes:
-        used = bool(spec.physics_on(mesh.name)) or (not spec.physics and spec.meshes[0] is mesh)
-        nodes.append((('mesh', mesh.name), MESHES_NODE, f'{mesh.name} ({mesh.kind})' + ('' if used else ' (unused)'),
-                      'mesh', used))
-    nodes.append((('solvers',), root, 'Solvers', 'group', True))
-    for solver in spec.solvers:
-        nodes.append((('solver', solver.name), ('solvers',),
-                      f'{solver.name} ({_type_label(registry.solver_type, solver.type)})', 'solver', True))
-    sweep = ' + sweep' if spec.study.sweep is not None else ''
-    refinement = ' + mesh refinement' if spec.study.adaptation is not None else ''
-    nodes.append((('study',), root, f'Study ({_type_label(registry.study_type, spec.study.type)}{sweep}{refinement})',
-                  'study', True))
-    if spec.study.estimation is not None:
-        nodes.append((ESTIMATION_NODE, ('study',), 'Parameter estimation', 'estimation', True))
-    nodes.append((('results',), root, 'Result settings', 'group', True))
-    nodes.append((DERIVED_VALUES_NODE, ('results',), f'Derived values ({len(spec.derived_values)})', 'group', True))
-    for derived in spec.derived_values:
-        nodes.append((('derived', derived.name), DERIVED_VALUES_NODE, f'{derived.name} ({derived.operation})',
-                      'derived', True))
-    nodes.append((ANALYTIC_CURVES_NODE, ('results',), f'Analytic curves ({len(spec.analytic_curves)})', 'group',
-                  True))
-    for curve in spec.analytic_curves:
-        nodes.append((('curve', curve.name), ANALYTIC_CURVES_NODE, f'{curve.name} (on {curve.target})', 'curve',
-                      True))
-    nodes.append((DERIVED_CURVES_NODE, ('results',), f'Derived curves ({len(spec.derived_curves)})', 'group', True))
-    for plot in derived_plot_names(spec):
-        plot_path = ('derived_plot', plot)
-        nodes.append((plot_path, DERIVED_CURVES_NODE, plot, 'derived_plot', True))
-        for curve in spec.derived_curves:
-            if (curve.plot or curve.name) == plot:
-                legend = f' ({curve.label})' if curve.label and curve.label != curve.name else ''
-                nodes.append((('derived_curve', curve.name), plot_path, f'{curve.name}{legend}', 'derived_curve',
-                              True))
-    if results_available:
-        nodes.append((COMPUTED_RESULTS_NODE, root, 'Results', 'computed_results', True))
-    return nodes
+            path = json.loads(req.query.get('path') or '')
+        except json.JSONDecodeError:
+            raise ValueError(f"path must be a JSON list of strings, got {req.query.get('path')!r}") from None
+        if not isinstance(path, list) or not path or not all(isinstance(part, str) for part in path):
+            raise ValueError(f'a node path is a non-empty list of strings, got {path!r}')
+        with app.doc_lock:
+            return to_jsonable({'path': path, 'actions': node_actions(app.document, path)}, app.arrays)
+
+    def action(app, req):
+        body = req.json
+        if not isinstance(body, dict) or not isinstance(body.get('op'), str) or not isinstance(body.get('args', {}),
+                                                                                                dict):
+            raise ValueError('expected a JSON object {"op": ..., "args": {...}}')
+        with app.doc_lock:
+            result = run_node_action(app.document, body['op'], body.get('args'))
+        return {'ok': True, 'result': to_jsonable(result, app.arrays)}
+
+    app.route('GET', '/api/tree/actions', actions)
+    app.route('POST', '/api/tree/action', action)
 
 
 # ---- selected node ----
