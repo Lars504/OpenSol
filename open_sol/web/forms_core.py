@@ -216,7 +216,7 @@ class Form:
                                          else label_of)
 
     def set_key(self, key):
-        """apply(value) of a dotted spec key of this node (model_view.set_value, the 'set' command's function)."""
+        """apply(value) of a dotted spec key of this node (model_view.set_value)."""
         return lambda value: set_value(self.document, self.path, key, value)
 
     def name_field(self, fields):

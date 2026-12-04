@@ -19,10 +19,9 @@ Built-in protocol (the front end in static/ is written against it):
                          current}, error {message, traceback}. current = False: a job of a replaced document.
                          Extensions add: mesh_store {mesh} (mesh_api), scene_field {key} (scene_api), run_status /
                          status (run_api), shutdown (windows_api).
-  GET  /api/state        {spec, tree (model_view.tree nodes), selected, node (model_view.node_dict: null for groups), geometry_group, issues,
+  GET  /api/state        {spec, tree (model_view.tree nodes), selected, geometry_group, issues,
                          can_undo, can_redo, undo_text, redo_text, dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
                          startup_errors, startup_notices}
-  GET  /api/describe     model.describe.describe(as_dict=True) (?topic=<describe topic> for one topic)
   POST /api/command      {op, args} -> {ok: true, result} | {ok: false, error} (ops: COMMANDS below)
   GET  /api/files?dir=   {dir, parent, entries: [{name, is_dir, size, size_text, mtime}]} (hidden names skipped)
   GET  /array/<id>       raw little-endian C-order bytes (headers X-Array-Shape, X-Array-Dtype)
@@ -219,8 +218,6 @@ class WebApp:
         self._event_hooks = {}            # event type -> [fn(data)] (on_event)
         self._hook_queue = queue.Queue()  # (fn, event_type, data, job) for the hook thread; None stops it
         threading.Thread(target=self._hook_loop, name='open_sol-web-hooks', daemon=True).start()
-        self._describe_cache = {}
-        self._describe_lock = threading.Lock()
         # (clock 'HH:MM:SS', level, message) of the messages since the last build / compute start (MainWindow._job_log)
         self.job_log = collections.deque(maxlen=JOB_LOG_MAX_LINES)
         self.document_generation = 0      # bumped on every document replace (new / open); compare, never `is document`
@@ -360,7 +357,6 @@ class WebApp:
         self.route('GET', '/static', lambda app, req: self._static_file(req.path[len('/static/'):]))
         self.route('GET', '/events', lambda app, req: self._serve_events(req.handler))
         self.route('GET', '/api/state', lambda app, req: self.state())
-        self.route('GET', '/api/describe', lambda app, req: self.describe(req.query.get('topic')))
         self.route('POST', '/api/command', lambda app, req: self.command(req.json))
         self.route('GET', '/api/files', lambda app, req: self.list_files(req.query.get('dir')))
         self.route('GET', '/array', lambda app, req: self._array(req.path[len('/array/'):]))
@@ -387,7 +383,6 @@ class WebApp:
                 'spec': document.spec_dict(),
                 'tree': tree,
                 'selected': list(document.current_node),
-                'node': model_view.node_dict(document.spec_dict(), document.current_node),
                 'geometry_group': list(document.geometry_group),
                 'issues': model_view.issues_json(self._issues(), node_paths),
                 'can_undo': document.can_undo(), 'can_redo': document.can_redo(),
@@ -409,14 +404,6 @@ class WebApp:
             issues.extend(issue for issue in build_issues if key(issue) not in known)
         issues.sort(key=lambda issue: ISSUE_LEVELS.index(issue.level))
         return issues
-
-    def describe(self, topic=None):
-        from ..model.describe import describe   # heavy module: loaded on first use
-        with self._describe_lock:
-            if topic not in self._describe_cache:
-                self._describe_cache[topic] = to_jsonable(describe(topic, as_dict=True, registry=self.registry),
-                                                          self.arrays)
-            return self._describe_cache[topic]
 
     def list_files(self, directory=None) -> dict:
         if not directory:
@@ -507,10 +494,6 @@ class WebApp:
             self.document.select(_node_path(path))
             return list(self.document.current_node)
 
-    def _cmd_select_geometry(self, names, current):
-        with self.doc_lock:
-            self.document.select_geometry(names, current)
-
     def _cmd_toggle_geometry_group(self, name):
         with self.doc_lock:
             self.document.toggle_geometry_group(name)
@@ -519,10 +502,6 @@ class WebApp:
         """Tree Shift+click (app_state.tree.select_geometry_range); returns the anchor of the next range."""
         with self.doc_lock:
             return select_geometry_range(self.document, str(name), anchor, bool(add))
-
-    def _cmd_set(self, path, key, value):
-        with self.doc_lock:
-            return model_view.set_value(self.document, path, key, value)
 
     def _cmd_add(self, what, **kwargs):
         """add {what: parameter | geometry | combine_geometry | selection | material | physics | feature | coupling |
@@ -534,31 +513,6 @@ class WebApp:
             method = getattr(self.document, method_name)
             _bind(method, None, kwargs, f'add {what}')
             return method(**kwargs)
-
-    def _cmd_delete(self, path=None, names=None):
-        with self.doc_lock:
-            if names is not None:
-                self.document.delete_geometry(names)
-            elif path is not None:
-                self.document.delete_node(_node_path(path))
-            else:
-                raise ValueError('delete needs path or names (geometry objects)')
-
-    def _cmd_rename(self, path, name):
-        with self.doc_lock:
-            self.document.rename_node(_node_path(path), name)
-
-    def _cmd_duplicate(self, path):
-        with self.doc_lock:
-            return self.document.duplicate_node(_node_path(path))
-
-    def _cmd_move(self, path, delta):
-        with self.doc_lock:
-            self.document.move_node(_node_path(path), int(delta))
-
-    def _cmd_enable(self, path, enabled):
-        with self.doc_lock:
-            self.document.set_enabled(_node_path(path), bool(enabled))
 
     def _cmd_undo(self):
         with self.doc_lock:
@@ -652,14 +606,12 @@ class WebApp:
 
 
 COMMANDS = {
-    'select': WebApp._cmd_select, 'select_geometry': WebApp._cmd_select_geometry,
-    'toggle_geometry_group': WebApp._cmd_toggle_geometry_group,
-    'select_geometry_range': WebApp._cmd_select_geometry_range, 'set': WebApp._cmd_set, 'add': WebApp._cmd_add,
-    'delete': WebApp._cmd_delete, 'rename': WebApp._cmd_rename, 'duplicate': WebApp._cmd_duplicate,
-    'move': WebApp._cmd_move, 'enable': WebApp._cmd_enable, 'undo': WebApp._cmd_undo, 'redo': WebApp._cmd_redo,
-    'new': WebApp._cmd_new, 'open': WebApp._cmd_open, 'open_example': WebApp._cmd_open_example,
-    'save': WebApp._cmd_save, 'build': WebApp._cmd_build, 'compute': WebApp._cmd_compute, 'stop': WebApp._cmd_stop,
-    'pause': WebApp._cmd_pause, 'resume': WebApp._cmd_resume, 'set_live_field': WebApp._cmd_set_live_field,
+    'select': WebApp._cmd_select, 'toggle_geometry_group': WebApp._cmd_toggle_geometry_group,
+    'select_geometry_range': WebApp._cmd_select_geometry_range, 'add': WebApp._cmd_add, 'undo': WebApp._cmd_undo,
+    'redo': WebApp._cmd_redo, 'new': WebApp._cmd_new, 'open': WebApp._cmd_open,
+    'open_example': WebApp._cmd_open_example, 'save': WebApp._cmd_save, 'build': WebApp._cmd_build,
+    'compute': WebApp._cmd_compute, 'stop': WebApp._cmd_stop, 'pause': WebApp._cmd_pause,
+    'resume': WebApp._cmd_resume, 'set_live_field': WebApp._cmd_set_live_field,
     'list_templates': WebApp._cmd_list_templates, 'list_examples': WebApp._cmd_list_examples,
 }
 # add {what} -> ModelDocument method (its keyword arguments come from the command args)
