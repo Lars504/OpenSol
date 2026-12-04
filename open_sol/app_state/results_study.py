@@ -287,8 +287,8 @@ def estimation_state_text(report):
     stop_reason = str(report.get('stop_reason', ''))
     shown = ('The results shown are those of the best run.' if report.get('live_is_best')
              else 'The results shown are those of the last run, not of the best one.')
-    text = (f"{method}, {ESTIMATION_STOP_REASON_TEXTS.get(stop_reason, stop_reason)}: {report.get('message', '')}. "
-            f'{shown}')
+    message = str(report.get('message', '')).rstrip('.')   # scipy's ends with one: no '..'
+    text = f"{method}, {ESTIMATION_STOP_REASON_TEXTS.get(stop_reason, stop_reason)}: {message}. {shown}"
     return text, CONVERGED_COLOR if report.get('converged') else NOT_CONVERGED_COLOR
 
 

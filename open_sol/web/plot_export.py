@@ -5,7 +5,9 @@ Request {view_state: plot.viewState(), series: [{name, x, y}] (the data of the v
 position when the names line up, else by unique name; x / y binary as plot.js OSPlot.encodeArray {$base64, dtype}
 (little-endian float64 / float32), a stored array reference {'$array': id} or a JSON list), path, format ('pdf' | 'svg' | 'eps' | 'png'; '' = the path's
 suffix), style: optional PlotStyle fields over the ones the screen used}; reply {ok, path}. Unknown keys, a
-missing series, a right-axis series or a bad path raise ValueError (400)."""
+missing series, a right-axis series or a bad path raise ValueError (400).
+GET /api/plot/controls: the settings box tables and PlotStyle defaults (app_state.plot_style_form.controls_definitions;
+plot.js OSPlot.load)."""
 import base64
 import binascii
 import math
@@ -14,6 +16,7 @@ from dataclasses import fields
 
 import numpy as np
 
+from ..app_state.plot_style_form import controls_definitions
 from ..app_state.results_plots import axis_tick_strings
 from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
                                 ColorbarData, CurveData, ImageLayer, PlotStyle, SceneData, save_curve_figure)
@@ -40,6 +43,12 @@ _STYLE_FIELDS = {style_field.name: style_field for style_field in fields(PlotSty
 
 def register(app):
     app.route('POST', '/api/plot/export', export)
+    app.route('GET', '/api/plot/controls', controls)
+
+
+def controls(app, req):
+    """The settings box definitions and PlotStyle defaults (app_state.plot_style_form; plot.js OSPlot.load)."""
+    return controls_definitions()
 
 
 def export(app, req):
@@ -47,7 +56,7 @@ def export(app, req):
     _check_keys(body, _REQUEST_KEYS, 'request', required={'view_state', 'series', 'path'})
     view = body['view_state']
     _check_keys(view, _VIEW_KEYS, 'view_state', required=_VIEW_KEYS - {'y2range'})
-    path = _export_path(body['path'], body.get('format') or '')
+    path = export_path(body['path'], body.get('format') or '')
     labels, scales, ticks = view['labels'], view['scales'], view['ticks']
     for what, part in (('labels', labels), ('scales', scales), ('ticks', ticks)):
         _check_keys(part, _AXIS_PART_KEYS[what], f'view_state.{what}')
@@ -58,8 +67,8 @@ def export(app, req):
                     x_range=_range(view['xrange'], 'xrange'), y_range=_range(view['yrange'], 'yrange'),
                     x_scale=_positive(scales.get('x', 1.0), 'scales.x'),
                     y_scale=_positive(scales.get('y', 1.0), 'scales.y'),
-                    x_ticks=_ticks(ticks.get('x'), 'x', scales.get('x', 1.0), view['xlog']),
-                    y_ticks=_ticks(ticks.get('y'), 'y', scales.get('y', 1.0), view['ylog']))
+                    x_ticks=drawn_axis_ticks(ticks.get('x'), 'x', scales.get('x', 1.0), view['xlog']),
+                    y_ticks=drawn_axis_ticks(ticks.get('y'), 'y', scales.get('y', 1.0), view['ylog']))
     size = view['size']
     _check_keys(size, {'width', 'height'}, 'view_state.size', required={'width', 'height'})
     width, height = _positive(size['width'], 'size.width'), _positive(size['height'], 'size.height')
@@ -81,7 +90,9 @@ def _check_keys(data, allowed, what, required=()):
         raise ValueError(f'{what} misses {sorted(missing)}')
 
 
-def _export_path(path, file_format):
+def export_path(path, file_format):
+    """Absolute path of an export file (user folder expanded; the format's suffix added when it has none); the suffix
+    must be the format's (one of FORMATS) and the folder must exist (ValueError otherwise). Also scene_export's."""
     if not isinstance(path, str) or not path.strip():
         raise ValueError('path must be a file path')
     path = os.path.abspath(os.path.expanduser(path.strip()))
@@ -199,10 +210,11 @@ def _array(values, name, axis, arrays):
             raise ValueError(f'series {name!r} {axis}: {exc}') from exc
 
 
-def _ticks(data, axis, scale, log):
-    """AxisTicks of a drawn axis with the Python tick texts (results_plots.axis_tick_strings, each tick at the step of
-    its level: `step` for the major ticks, `minor_steps` per minor tick) where plot.js drew a label; a drawn label that
-    differs from the Python rule raises (plot.js mirrors that rule)."""
+def drawn_axis_ticks(data, axis, scale, log):
+    """AxisTicks of a drawn axis (plot.js `tickJson`; also scene_export's, for the canvas axes) with the Python tick
+    texts (results_plots.axis_tick_strings, each tick at the step of its level: `step` for the major ticks,
+    `minor_steps` per minor tick) where plot.js drew a label; a drawn label that differs from the Python rule raises
+    (plot.js mirrors that rule)."""
     if data is None:
         return None
     _check_keys(data, _TICK_KEYS, f'view_state.ticks.{axis}', required=_TICK_KEYS)

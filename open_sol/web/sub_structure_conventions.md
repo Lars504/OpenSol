@@ -57,6 +57,11 @@ there and in `static/` together.
 - `results_views.ResultsState` is the server-side ResultsPanel: event hooks (hook thread) keep the live series,
   progress, kept values and the last `_LIVE_FRAMES_KEPT` live frames; fetched results are cached per (build, study)
   object identity and dropped on a new `document_generation` (`sync()`). Read its fields under `state.lock`.
+- Read the bridge through `results_api._bridge_snapshot(app)`, never `app.bridge_state` directly: it hides the old
+  model's session after a New / Open (`ResultsState.stale_build`, as gui ResultsPanel drops its summary) and keeps the
+  summary of a run whose session closed (`closed_study`: a sweep whose last value failed; the pump drops it).
+  `stale_build` / `closed_study` are written under doc_lock, never under `state.lock` (lock order). The `GET
+  /api/results` reply carries `generation`: results.js forgets the shown field / profile when it changes.
 - A curve view is one `POST /api/results/view` request (`{view, ...choices, compared}`); every ResultPlotView rule
   (unit groups, colours, markers, overlays per drawn series, compared lines, export stems) is computed there.
   results.js only filters what the shown unit / series choice draws: series by `group`, overlays by `series` tag
@@ -100,8 +105,13 @@ there and in `static/` together.
   gui.canvas (change both): the `_draw_entities` highlight split; the plot frame rule (`placePlot` = `_place_plot`:
   tight to the fitted box aspect, each side at least MIN_FRAME_FRACTION of its largest, the text box below, the colour
   bar space always kept); the scale bar layout (`scaleBarLayout` / `scaleBarOrigin` = viz.curve_figure
-  `scale_bar_layout` / `scale_bar_origin`, style from scene `scale_bar_style`), placed in a corner of the drawn images
-  only (pyqtgraph childrenBounds: overlays never count).
+  `scale_bar_layout` / `scale_bar_origin`, style from `GET /api/scene/figure_style`), placed in a corner of the drawn
+  images only (pyqtgraph childrenBounds: overlays never count).
+- The Figure box (canvas.js `figureBox`, also shown in the Results Field tab through `OS.canvasFigureBox`) is
+  `OSPlot.createControls` mode 'scene' over the `canvas_plot_style` store; every box shares the store and one export
+  file. The toolbar Axes box is the style's `scale_bar` (unchecked = scale bar), not a view choice. canvas.js draws
+  the PlotStyle it gets from `GET /api/scene/figure_style` (fonts, sizes, own colours, axis / tick widths, frame,
+  grid, title, axis label texts); a new drawn PlotStyle field needs canvas.js and scene_export together.
 - Drawing style constants (cut line, layer shade, absorbing fill, highlight alpha, grid lines, label fill, frame
   fraction) live in `app_state.canvas_scene` / `canvas_model` and reach canvas.js as the scene's `style`; never
   retype a gui.canvas colour in JS (only the dark theme's own colours are JS).
@@ -162,8 +172,8 @@ there and in `static/` together.
   drawImageAt / fillBox / strokeBox / drawMesh) record what they draw in metres; draw anything new through them or
   it is missing from exports. Overlays (ROI, rubber band, polygon, profile line) are left out, as in Qt. The colour
   bar, axes ticks and scale bar are rebuilt on the server from flags / the same tick and bar choices. Canvas axis
-  labels come from `OSPlot.linearLabel` (plot.js) and the export sends `step` / `minor_steps` per axis: a change of
-  `plot_export._ticks`' tick dict (scene_export imports it) must change canvas.js `tickData` too.
+  ticks are `OSPlot.computeTicks` (the curve plots' placement, in metres) and the export sends `OSPlot.tickJson`:
+  `plot_export.drawn_axis_ticks` reads both, so a change of its tick dict changes `tickJson` only.
 - A running sweep's value is server state (`app.scene_running`, set by the `sweep_step` hook, cleared on study end /
   document replace): the hook broadcasts `scene_sweep` itself after setting it (hooks run after the broadcast that
   triggered them). A finished sweep's results value comes with the shown field (`POST /api/scene/field`
@@ -187,7 +197,13 @@ there and in `static/` together.
 - Export draws one y axis: a visible right-axis series is refused (400).
 - Fast paths need finite, non-decreasing x (per-pixel min/max decimation, binary-searched hover); anything else is
   drawn and scanned point by point. `viewState().ticks` exist only after the first draw (`change` fires after it).
-- `OSPlot.createControls` is the Qt PlotPanel box (Axes / Curves / Labels / Exports) over a style store
+- PlotStyle defaults, the settings box groups / choices / tips, curve defaults and SERIES_COLORS are
+  `app_state.plot_style_form.controls_definitions()` (the Qt PlotPanel's tables), sent by `GET /api/plot/controls`:
+  `await OSPlot.load()` before `create` / `createControls` / `ownColors` (they throw otherwise); never retype them in JS.
+- `OSPlot.styleStore(key)` is the one store per settings key (`curve_plot_style`, `canvas_plot_style`): every box and
+  plot of a key share it, so an edit anywhere redraws all.
+- `OSPlot.createControls` is the Qt PlotPanel box (Axes / Curves / Labels / Exports; mode 'scene': the canvas box,
+  Axes = axis style + scale bar, no Curves, no apply) over a style store
   (`{style, set, reset, on}`; `style` is null until the settings load). Fixed limits and tick steps apply on edit
   and on new data (`applyFixed`), never per draw (a mouse zoom moves them meanwhile); curve settings are per context
   (plot name) and not saved. Owners call `controls.apply(plot, context, series)` instead of `setSeries`.

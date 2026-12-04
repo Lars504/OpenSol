@@ -10,7 +10,7 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              mesh drawing (mesh view; field view with field_mesh: the field's mesh, a mesh refinement
                              run's last level), legend / banner / badge / title texts, 3D view controls (field view:
                              field_cuts {view: [axis, position | null]} a view choice requests), sweep slider rows and
-                             status (a running sweep's value wins), fit keys, stretched, scale bar lengths and style,
+                             status (a running sweep's value wins), fit keys, stretched, scale bar lengths,
                              edit colours / draw_allowed / edit_hint, node_view of the current node
   GET  /api/scene/selection  highlight of the current node (faces / objects / points, domain fill mask; an interface
                              selection's outline segments + read-side band in 2D top views) and the editable ROI
@@ -32,6 +32,8 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              lookup table, levels, colour bar ticks, title of the shown field
   GET  /api/scene/field_detail ?u0=&u1=&v0=&v1= [m] &px=&py= [m per physical pixel] (+ the colour limits): the zoomed
                              detail image of native non-uniform cells, {window: null} when none is needed
+  GET  /api/scene/figure_style the Figure style (app_settings 'canvas_plot_style', the Figure box edits it): {style:
+                             every PlotStyle field, scale_bar: the bar's style and layout constants (_scale_bar_style)}
   POST /api/scene/build_mesh (view query) {}: Build mesh of the view's active mesh at its shown sweep values
                              (mesh_api's ElementMeshStore) -> {refusal}
 Edit routes (tools, ROI commit, clicks, draw tools): scene_edit; Export plot and the 3D preview: scene_export (both
@@ -103,6 +105,7 @@ def register(app):
     app.route('GET', '/api/scene/field_image', _get_field_image, exact=True)
     app.route('GET', '/api/scene/field_detail', _get_field_detail, exact=True)
     app.route('POST', '/api/scene/build_mesh', _post_build_mesh, exact=True)
+    app.route('GET', '/api/scene/figure_style', _get_figure_style, exact=True)
     with app.doc_lock:
         app.document.replaced.connect(app.scene_field.clear)
         app.document.replaced.connect(lambda *args: _set_running(app, None))
@@ -439,7 +442,6 @@ def _scene_json(app, shown):
             'face_label_color': FACE_LABEL_COLOR, 'field_key': shown.field_key if field is not None else None,
             'dark': mode == 'field' and dark_field(field, shown.colormap),
             'has_field': shown.has_field, 'scale_bar': [list(entry) for entry in scale_bar_lengths(1.0)],
-            'scale_bar_style': _scale_bar_style(app.app_settings.plot_style('canvas_plot_style')),
             'sweep': _sweep_json(shown), 'badge': None, 'legend': [], 'view': _view_json(model, mode),
             'hover_color': HOVER_COLOR, 'edit_colors': {'roi': ROI_COLOR, 'draw': DRAW_COLOR, 'profile': PROFILE_COLOR},
             'style': _STYLE,
@@ -510,10 +512,16 @@ def _scene_json(app, shown):
     return base
 
 
+def _get_figure_style(app, req):
+    """The canvas Figure style as drawn: every PlotStyle field (defaults filled in) and the scale bar's derived style."""
+    style = app.app_settings.plot_style('canvas_plot_style')
+    return {'style': style.to_dict(), 'scale_bar': _scale_bar_style(style)}
+
+
 def _scale_bar_style(style):
     """The canvas_plot_style's scale bar (gui.plot_controls._ScaleBar draws the same; sizes in pt) and the layout
     constants of viz.curve_figure.scale_bar_layout / scale_bar_origin, which canvas.js mirrors."""
-    return {'show': bool(style.scale_bar), 'location': style.scale_bar_location,
+    return {'location': style.scale_bar_location,
             'fraction': 0.01 * style.scale_bar_length, 'width': style.scale_bar_width, 'bar_color': style.bar_color(),
             'font_size': style.scale_bar_font_size, 'bold': bool(style.scale_bar_bold),
             'text_color': style.scale_bar_text_color, 'box': bool(style.scale_bar_box), 'background': style.background,
