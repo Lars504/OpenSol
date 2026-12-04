@@ -158,6 +158,14 @@ def tfsf_outline_warnings(physics, boxes, uniform=False):
     return warnings
 
 
+def _check_pole_values(pole_name, **values):
+    """ValueError unless every value is finite and >= 0 (a negative damping or oscillator strength is gain: unstable
+    in FDTD, Im chi > 0 in the harmonic solvers; gain media are their own feature)."""
+    for name, value in values.items():
+        if not (math.isfinite(float(value)) and float(value) >= 0.0):
+            raise ValueError(f'{pole_name} {name} must be finite and >= 0, got {value!r}')
+
+
 def _python_complex_for_scalar(chi):
     """A Python complex for a 0-d result, else the complex128 numpy array."""
     return complex(chi) if np.ndim(chi) == 0 else chi
@@ -166,6 +174,9 @@ def _python_complex_for_scalar(chi):
 class DrudePole:
 
     def __init__(self, omega_p: float, gamma: float, eps_inf: float = 1.0):
+        _check_pole_values('DrudePole', omega_p=omega_p, gamma=gamma)
+        if not math.isfinite(float(eps_inf)):
+            raise ValueError(f'DrudePole eps_inf must be finite, got {eps_inf!r}')
         self.omega_p = DTYPE(omega_p)
         self.gamma = DTYPE(gamma)
         self.eps_inf = DTYPE(eps_inf)
@@ -194,6 +205,7 @@ class DrudePole:
 class LorentzPole:
 
     def __init__(self, delta_eps: float, omega_0: float, gamma: float):
+        _check_pole_values('LorentzPole', delta_eps=delta_eps, omega_0=omega_0, gamma=gamma)
         self.delta_eps = DTYPE(delta_eps)
         self.omega_0 = DTYPE(omega_0)
         self.gamma = DTYPE(gamma)

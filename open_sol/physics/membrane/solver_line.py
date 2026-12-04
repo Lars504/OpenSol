@@ -8,9 +8,9 @@ LineHarmonicSystem: fem.harmonic.HarmonicSystemBase on a line."""
 # operator, ~1 / h^2 apart, are equilibrated for the factor and ARPACK (line_fem's slope basis is already h x O(1): a
 # scale of h instead of 1 / h widens the gap to 1 / h^4, which broke plate_ports' strip eig); `values` and resonance
 # fields are physical. Units per unit length along y: loads N/m (end forces, point forces), pressure Pa. Bending:
-# clamped ends hold w and w', simply supported ends w only, symmetry ends w' only; the plate Poisson ratio enters only
-# free-end moments, which the energy D (W''^2 + 2 k_y^2 W'^2 + k_y^4 W^2) leaves out (exact for clamped / simply
-# supported ends).
+# clamped ends hold w and w', simply supported ends w only, symmetry ends w' only. The plate energy D (W''^2 + 2 (1 -
+# nu) k_y^2 W'^2 + k_y^4 W^2 - 2 nu k_y^2 W W'') keeps the Poisson coupling as -nu D k_y^2 (C + C^T), C = int phi
+# phi'' (as plate_ports.PlateStrip), so free ends and hole edges get M = -D (W'' - nu k_y^2 W) = 0.
 from dataclasses import dataclass, fields
 
 import numpy as np
@@ -22,7 +22,7 @@ from ...fem.fixed_pattern import scatter_add
 from ...fem.harmonic import (HarmonicCondition, HarmonicEigenPencil, HarmonicSystemBase, dirichlet_values, is_zero,
                              system_positions)
 from ...fem.line_fem import (active_dofs, assemble_line_bending, assemble_line_load, assemble_line_mass,
-                             assemble_line_stiffness, assemble_point_load, dof_points, end_dofs, evaluate_line,
+                             assemble_line_matrix, assemble_line_stiffness, assemble_point_load, dof_points, end_dofs, evaluate_line,
                              line_dofs, line_evaluation_matrix)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, MembraneLineRenderer
 from .solver_common import MembraneBase, complex_amplitude
@@ -72,13 +72,16 @@ class LineHarmonicSystem(HarmonicSystemBase):
         if family == 'hermite':
             self.dof_scale[1::2] = 1.0 / float(np.mean(self.dofs.widths))   # unknown h w' (physical = scaled x this)
         self.bending = 0.0
+        self.curvature_coupling = 0.0   # c of -int c (u v'' + u'' v) dx (plate nu D k_y^2)
         super().__init__(self.dofs.n_dofs, linear_solver, None, 'dirichlet', symmetric, label)
 
-    def set_bending(self, bending) -> None:
-        """Bending coefficient D (number or (n_elements,), complex D (1 + j eta)) of (D u'')'' (Hermite only)."""
-        if self.family != 'hermite' and not is_zero(bending):
+    def set_bending(self, bending, curvature_coupling=0.0) -> None:
+        """Bending coefficient D (number or (n_elements,), complex D (1 + j eta)) of (D u'')'' and the coupling c of
+        -int c (u v'' + u'' v) dx (a plate's nu D k_y^2: free-end moments; Hermite only)."""
+        if self.family != 'hermite' and not (is_zero(bending) and is_zero(curvature_coupling)):
             raise ValueError(f'{self.label()}: bending needs Hermite (C1) line elements')
         self.bending = bending
+        self.curvature_coupling = curvature_coupling
         self.operator_dirty = True
 
     def active_elements(self) -> np.ndarray:
@@ -104,6 +107,10 @@ class LineHarmonicSystem(HarmonicSystemBase):
         stiffness = [restrict(assemble_line_stiffness(dofs, coefficients['a'], elements=active), global_ids)]
         if not is_zero(self.bending):
             stiffness.append(restrict(assemble_line_bending(dofs, self.bending, elements=active), global_ids))
+        if not is_zero(self.curvature_coupling):   # C and C^T as two terms (no csr + csr: pattern stays fixed)
+            coupling = assemble_line_matrix(dofs, self.curvature_coupling, 0, 2, elements=active)
+            stiffness.append(restrict(-coupling, global_ids))
+            stiffness.append(restrict(-coupling.T.tocsr(), global_ids))
         damping, mass = [], []
         for key, terms in (('b', stiffness), ('damping', damping), ('mass', mass)):
             if not is_zero(coefficients[key]):
@@ -245,17 +252,18 @@ class MembraneLinePhysics(MembraneBase):
         return system
 
     def _apply_coefficients(self, system, coefficients) -> None:
-        """a = (T_xx + 2 D k_y^2) (1 + j eta), b = (T_yy k_y^2 + D k_y^4) (1 + j eta), bending D (1 + j eta), mass
-        rho_s per cell; holes inactive (tension_xy unused)."""
+        """a = (T_xx + 2 (1 - nu) D k_y^2) (1 + j eta), b = (T_yy k_y^2 + D k_y^4) (1 + j eta), bending D (1 + j eta),
+        curvature coupling nu D k_y^2 (1 + j eta), mass rho_s per cell; holes inactive (tension_xy unused)."""
         factor = (1.0 + 1j * coefficients.loss) if coefficients.lossy else 1.0
         k_squared = self.axial_wavenumber ** 2
         bending = coefficients.bending
-        stiffness = (coefficients.tension_xx + 2.0 * bending * k_squared) * factor
+        stiffness = (coefficients.tension_xx + 2.0 * (1.0 - coefficients.poisson) * bending * k_squared) * factor
         transverse = (coefficients.tension_yy * k_squared + bending * k_squared ** 2) * factor
         system.set_coefficients(a=stiffness, b=transverse if k_squared != 0.0 else 0.0,
                                 mass=coefficients.density.copy(), damping=0.0)
         if self.line_family == 'hermite':
-            system.set_bending(coefficients.complex_bending())
+            coupling = coefficients.poisson * bending * k_squared * factor
+            system.set_bending(coefficients.complex_bending(), 0.0 if k_squared == 0.0 else coupling)
         system.set_active(~coefficients.hole)
 
     def _probe_value(self, probe, values) -> complex:

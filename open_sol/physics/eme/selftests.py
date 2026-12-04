@@ -311,11 +311,11 @@ def bloch_cosine(cell_lengths, polarization):
     return math.cos(a) * math.cos(b) - 0.5 * (ratio + 1.0 / ratio) * math.sin(a) * math.sin(b)
 
 
-def _plane_wave_bloch_error(multipliers, forward, backward, power, cell_lengths, polarization):
+def _plane_wave_bloch_error(multipliers, forward, backward, cross_power, cell_lengths, polarization):
     """|(lam + 1 / lam) / 2 - cos(K period)| of the one forward Bloch mode carried by cell mode 1 (1 when there is not
     exactly one)."""
     from .cascade import forward_bloch
-    flags = forward_bloch(multipliers, forward, backward, power)
+    flags = forward_bloch(multipliers, forward, backward, cross_power)
     dominant = np.argmax(np.abs(forward) ** 2 + np.abs(backward) ** 2, axis=0)
     plane = np.flatnonzero(flags & (dominant == 0))
     if plane.size != 1:
@@ -329,6 +329,7 @@ def _periodic_errors(cell_lengths, polarization):
     matrix of the explicit stack, and of the plane-wave Bloch multiplier vs cos(K period)."""
     from .cascade import bloch_modes, repeated_link, total_smatrix, unit_cell
     from .interfaces import interface_smatrix
+    from .mode_sets import cross_power_matrix
     media = (_BRAGG_PORTS[0][0], *_BRAGG_INDICES, _BRAGG_PORTS[1][0])
     sets = [_mode_set(_slab_line(np.full(_FILM_LINE_CELLS, index ** 2), _FILM_CELL, ('periodic', 'periodic'),
                                  polarization), 0) for index in media]
@@ -342,7 +343,8 @@ def _periodic_errors(cell_lengths, polarization):
     s22, s12 = stack_reference(indices[::-1], stack_lengths[::-1], polarization)
     errors = {'s11': abs(total.s11[0, 0] - s11), 's21': abs(total.s21[0, 0] - s21),
               's12': abs(total.s12[0, 0] - s12), 's22': abs(total.s22[0, 0] - s22),
-              'bloch_cosine': _plane_wave_bloch_error(*bloch_modes(cell), sets[2].power, cell_lengths, polarization)}
+              'bloch_cosine': _plane_wave_bloch_error(*bloch_modes(cell), cross_power_matrix(sets[2]), cell_lengths,
+                                                      polarization)}
     return {name: float(value) for name, value in errors.items()}
 
 

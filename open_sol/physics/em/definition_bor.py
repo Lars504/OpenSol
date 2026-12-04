@@ -35,7 +35,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGEN
                                 make_validate_physics, mesh_kind, missing_source_issues, mode_line, object_result,
                                 other_em_physics_labels, physics_counter, quasi_static_domain_requirements,
                                 raw_settings, resonance_eigenpairs, resonance_table_study_issues, role_counter,
-                                scaled_ops, scipy_issues, shortest_solved_wavelength, source_slot_docs,
+                                scaled_ops, scipy_issues, shortest_solved_wavelength, single_object, source_slot_docs,
                                 unused_wavelength_issues, validate_driven_point, write_dispersive_materials)
 from .definition_feature_validation import (_box_issues, _focused_beam_row_messages, _line_axes, _line_cells,
                                             _line_issues, _line_material_indices, _line_medium_index,
@@ -51,7 +51,8 @@ from .solve_methods_fdfd import BOR_ASSEMBLY_ITEM, BOR_FOCUSED_BEAM_ITEM, BOR_PO
 from .renderer_bor import BORRenderer
 from .selftests_bor import MICRODISK_DESCRIPTION, MICRODISK_LABEL, MICRODISK_SUMMARY, microdisk_bor_eigenmodes_spec
 from .solvers.fdfd_bor import (BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS, BOR_PERMITTIVITY_SLOTS, BORPhysics,
-                               bor_far_field_result, bor_flux_result, bor_probe_result, bor_resonance_table_result)
+                               bor_far_field_result, bor_flux_result, bor_optical_force_result, bor_probe_result,
+                               bor_resonance_table_result)
 from .solvers.fdfd_bor_fem import FEMBORPhysics
 
 _TYPE_NAME = 'em_fdfd_bor'
@@ -373,6 +374,45 @@ def _validate_far_field(vctx, physics_spec, feature_spec, values):
     return issues + eigen_only_feature_issues(vctx, physics_spec, feature_spec)
 
 
+def _validate_optical_force(vctx, physics_spec, feature_spec, values):
+    """Rectangle inside the domain with one window cell beyond r_hi, z_hi and below z_lo; the eigenfrequency
+    warning."""
+    path = feature_path(physics_spec, feature_spec)
+    issues, inside = _box_issues(vctx, physics_spec, feature_spec)
+    if vctx.mesh is not None:
+        (_, x_edges, _, x_last), (_, y_edges, y_first, y_last) = _window_axes(vctx.mesh)
+        for shape in inside:
+            box = shape.values
+            x_hi = containing_cell(max(box['x0'], box['x1']), x_edges, 0, x_last)
+            y_lo = containing_cell(min(box['y0'], box['y1']), y_edges, y_first, y_last)
+            y_hi = containing_cell(max(box['y0'], box['y1']), y_edges, y_first, y_last)
+            if x_hi >= x_last or y_hi >= y_last or y_lo <= y_first:
+                issues.append(Issue('error', path, f"optical force box '{shape.name}' needs one cell beyond its x1, y1 "
+                                                   f'and below its y0 edge inside the domain: keep x1 < '
+                                                   f'{x_edges[x_last]:.4g} m, y1 < {y_edges[y_last]:.4g} m and y0 >= '
+                                                   f'{y_edges[y_first + 1]:.4g} m'))
+    return issues + eigen_only_feature_issues(vctx, physics_spec, feature_spec)
+
+
+def _apply_optical_force(ctx, solver, feature_spec, values, selection):
+    return solver.add_optical_force(*ctx.rect(single_object(selection, feature_spec, 'rectangle')))
+
+
+_OPTICAL_FORCE_DESCRIPTION = (
+    'Time-averaged optical force F_z [N] on everything inside a rectangle of the (r, z) drawing (a closed cylinder in '
+    '3D: z faces, outer cylinder, inner cylinder when x0 > 0) from the Maxwell stress tensor of the driven solution on '
+    'its faces: T_zz = 1/4 [eps (|E_z|^2 - |E_r|^2 - |E_phi|^2) + mu (|H_z|^2 - |H_r|^2 - |H_phi|^2)] on the z faces, '
+    'T_zr = 1/2 Re(eps E_z E_r* + mu H_z H_r*) on the cylinders, every component sampled at the face points (second '
+    'order). The cells either side of every face must hold one lossless isotropic medium (run error otherwise): draw '
+    'the rectangle around the bead in the sample medium, clear of interfaces and PEC. F_x = F_y = 0 for one azimuthal '
+    'order; a driven order sum adds its orders. Ring weight: the travelling exp(-j m phi) wave (2 pi, as flux_monitor), '
+    'but with a focused_beam (the x-polarised beam is the m = 1 standing wave) the force of that beam (ring_angle(1) = '
+    "pi), so it matches the beam's power. Result 'xy' versus wavelength: series force_z [N] (> 0 pushes toward +z) and "
+    'q_z = F_z c / (n P) (trapping efficiency; NaN without a focused_beam), extras frequency, wavelength, '
+    'medium_index (around the box), beam_power (sum of the focused beams), r_cells, z_cells. Sweep the beam focus (or '
+    'the bead) with a parameter sweep for a force curve; its zero crossing with negative slope is the axial trap, the '
+    'slope there the stiffness. Needs one cell beyond x1 / y1 and below y0 inside the domain; the box covers '
+    f'{BOX_CELLS}.')
 _FLUX_DESCRIPTION = (
     'Time-averaged power [W] through an axis-aligned line per driven solve, ring-weighted for the travelling '
     'exp(-j m phi) wave (a cos(m phi) standing wave carries half for m != 0). Horizontal line (z = const): flux along '
@@ -398,7 +438,7 @@ _FAR_FIELD_DESCRIPTION = (
     f'box covers {BOX_CELLS}.')
 _MODE_TABLE_TEXT = ("Result 'table' of the latest port solve (frequency_domain: the last wavelength), one row per mode "
                     'found (up to max(mode_number + 2, 4)): mode_number, n_eff, n_eff_imag (< 0 = loss), '
-                    'loss_db_per_cm, n_group (pencil derivative, no material dispersion), edge_field (|field| at the '
+                    'loss_db_per_cm, n_group (pencil derivative incl. the material dispersion of eps), edge_field (|field| at the '
                     'line end / peak), selected; extras wavelength [m], power [W], direction, mode_number, phase [deg].')
 _MODE_MONITOR_RESULT_TEXT = (
     "Result 'xy' versus vacuum wavelength: power_positive / power_negative = |a|^2 [W] toward +z / -z (discrete "
@@ -710,6 +750,12 @@ _FEATURES = (
                         'for every angle around the axis). Keep the rectangle in vacuum.',
                 apply=apply_far_field, result=make_far_field_result_callback(_FAR_FIELD_PARAMS, bor_far_field_result),
                 validate=_validate_far_field),
+    FeatureType('optical_force', 'Optical force', 'monitor', 'domain', object_kinds=('rectangle',), max_entities=1,
+                result_kind='xy', description=_OPTICAL_FORCE_DESCRIPTION,
+                summary='The push of the light on what lies inside a rectangle (a bead in optical tweezers) along '
+                        'the axis, at each solved wavelength. Draw the rectangle in the liquid around the bead.',
+                apply=_apply_optical_force, result=object_result(bor_optical_force_result),
+                validate=_validate_optical_force),
     FeatureType('resonance_table', 'Resonance table', 'monitor', None, result_kind='table',
                 description=_RESONANCE_TABLE_DESCRIPTION,
                 summary="Lists the resonances found by an 'Eigenfrequency' study: wavelength, frequency, quality "

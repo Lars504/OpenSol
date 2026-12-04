@@ -137,7 +137,7 @@ _LINE_DESCRIPTION = (
     'conducting_sheet sites (E_z at line-cell centres, tangential E on their hi faces), returned to the same sites '
     '(exact for the discrete equations). Terms join the mixing table (sigma3 as up to two media: THG / TFG under the '
     "feature name, SPM / XPM / FWM as '<name>:kerr'). Add conducting_sheet on the same line for the linear response. "
-    'pump_depleted: sheet SPM / XPM stay in the rhs; their absorption (Re sigma3 > 0) is in nonlinear_absorption and '
+    'pump_depleted: sheet terms stay in the rhs; their absorption (Re sigma3 > 0) is in nonlinear_absorption and '
     'absorbed_power (line cells, heated by em_heat_joule). The adjoint differentiates the sheet terms. The line covers '
     'cells [cell(start), cell(end) + 1); a span end on a cpml edge continues through the PML.')
 

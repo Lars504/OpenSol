@@ -30,7 +30,7 @@ DEFAULT_HEADROOM_BYTES = 512 * 2**20    # left outside the pool: CUDA context, k
 _MAX_CHAIN_LINKS = 10
 # texts of CUDA runtime / driver and cuSPARSE / cuBLAS / cuFFT / cuSOLVER allocation failures
 _OUT_OF_MEMORY_MARKERS = ('cudaErrorMemoryAllocation', 'ALLOC_FAILED', 'CUDA_ERROR_OUT_OF_MEMORY')
-_CUPY_PACKAGES = ('cupy', 'cupy_backends', 'cupyx')
+_CUPY_PACKAGES = ('cupy', 'cupy_backends', 'cupyx', 'nvmath', 'cuda')   # GPU libraries (nvmath: cuDSS ALLOC_FAILED)
 _OUT_OF_MEMORY_REMEDIES = ('Reduce the cell count (mesh dx, domain size), DFT / far-field boxes or their '
                            'n_wavelengths, or close other GPU programs')
 # never walked by owned_bytes (bound methods: their __self__ belongs to another owner)
@@ -371,6 +371,7 @@ class MemoryLedger:
         # free pool bytes free_all_blocks could not return (chunk remainders split around arrays of open Results):
         # not this build's, though its arrays may reuse them
         self.start_free_bytes = int(pool.total_bytes()) - self.start_used_bytes
+        self._start_released_high_water = _released['high_water']   # a rise later: a release_cached_blocks of this build
         self.budget = _budget if backend == 'gpu' else None
         self.entries = []             # [(owner, pool used-bytes change over its stage)]
         self.stage_seconds = []       # [(owner, wall seconds)]: the tracked stages plus add_time phases
@@ -450,8 +451,11 @@ class MemoryLedger:
                 'failed_owner': self.failed_owner, 'kind': self.kind}
 
     def _update_peak(self, pool):
+        reserved = int(pool.total_bytes())
+        if self.kind == 'gpu' and _released['high_water'] > self._start_released_high_water:
+            reserved = max(reserved, _released['high_water'])   # a mid-build release (cuDSS, QR) hid this peak
         self.peak_bytes = max(self.peak_bytes,
-                              int(pool.total_bytes()) - self.start_used_bytes - self.start_free_bytes,
+                              reserved - self.start_used_bytes - self.start_free_bytes,
                               int(pool.used_bytes()) - self.start_used_bytes)
 
 

@@ -3,16 +3,18 @@ q_abs without their lagged Kerr / carrier permittivity part, plus the exact nonl
 of the applied bulk and sheet terms on the stored fields (arrays of the run backend)."""
 # Picard puts the bulk Kerr / carrier diagonal into each channel operator lagged (FDFDPhysics.extra_permittivity), so
 # a channel q_abs holds -Im(delta eps) |E|^2 of the face-collocated fields; newton keeps those terms in the rhs and
-# q_abs holds none. Both are replaced by q_nl = -(omega_k / 2) Im(conj(E_k) . P_k) per cell of the applied SPM / XPM
-# terms and the carrier polarisation (centre fields of the store); sheet SPM / XPM (rhs only in both methods) add their
-# site work per tap in the tap's cell (sheets.sheet_site_absorption). The sum over the cells times the cell areas is
-# exactly nonlinear_absorption + free_carrier_absorption (the scalars), whatever the iteration method.
+# q_abs holds none. Both are replaced by q_nl = -sum_k (omega_k / 2) Im(conj(E_k) . P_k) per cell of every applied term
+# (pump_depleted: the whole table, so Im chi3 of FWM / THG and their back-action count as well as SPM / XPM; the
+# Kleinman-real part cancels per cell) and the carrier polarisation (centre fields of the store); sheet terms (rhs only
+# in both methods) add their site work per tap in the tap's cell (sheets.sheet_site_absorption). The sum over the
+# cells times the cell areas is exactly -sum_k W_k = nonlinear_absorption + free_carrier_absorption (the scalars),
+# whatever the iteration method; a tensor without full permutation symmetry (power_exchange_imbalance > 0) adds its
+# non-conserved exchange to it. Undepleted: 0 (no back-action, so -sum W would count the generated power).
 from ...core.backend import array_module_of
 from ...core.constants import DTYPE
 from ..em.harmonic import absorbed_power_ez, absorbed_power_hz
 from .mixing import POLARIZATION_COMPONENTS
-from .sheets import sheet_site_absorption, sheet_site_polarizations
-from .sources import polarization_density
+from .sheets import sheet_site_absorption
 
 
 def extra_permittivity_loss(physics):
@@ -44,48 +46,14 @@ def _add_work_density(total, omega, field, density):
         total -= (0.5 * float(omega)) * (xp.conj(field[component]) * values).imag
 
 
-def kerr_terms(source, sheet=False) -> tuple:
-    """The applied SPM / XPM (Kerr) terms of a channel phasor: its bulk terms, or (sheet) its sheet terms."""
-    return tuple(term for term in (source.sheet_terms if sheet else source.bulk_terms) if term.kerr)
-
-
-def work_fields(nl, target, kerr, carriers=True) -> dict:
-    """{channel index: stored centre field} the bulk Kerr terms `kerr` read and (carriers, with free carriers) the
-    carrier sources and the target."""
-    indices = {index for term in kerr for index, _ in term.sources}
-    if carriers and nl.free_carriers is not None:
-        indices |= set(nl.free_carriers.source_indices) | {target}
-    return {index: nl.store.centre_vector(index) for index in indices}
-
-
-def kerr_density(nl, target, kerr, fields):
-    """Bulk Kerr polarisation density {component: complex128 full grid} of channel `target`, None without terms."""
-    if not kerr:
-        return None
-    components = POLARIZATION_COMPONENTS[nl.channels[target].polarization]
-    return polarization_density(kerr, fields, {medium.name: medium for medium in nl.media}, components,
-                                nl.store.shape, nl.store.xp)
-
-
-def sheet_kerr_sites(nl, target, sheet_kerr):
-    """(site polarisations, {name: sheet}, {channel index: grid fields}) of the sheet Kerr terms of channel `target`,
-    None without terms."""
-    if not sheet_kerr:
-        return None
-    channel = nl.channels[target]
-    sheets = {sheet.name: sheet for sheet in nl.sheets}
-    grids = {index: nl.store.grid_fields(index) for index in range(len(nl.channels))}
-    sites = sheet_site_polarizations(sheet_kerr, grids, sheets, POLARIZATION_COMPONENTS[channel.polarization],
-                                     channel.omega, nl.store.xp)
-    return sites, sheets, grids
-
-
-def carrier_density(nl, target, fields):
-    """Free-carrier polarisation density {component: complex128 full grid} of channel `target`, None without
-    carriers."""
+def carrier_density(nl, target):
+    """Free-carrier polarisation density {component: complex128 full grid} of channel `target` on the stored fields,
+    None without carriers."""
     if nl.free_carriers is None:
         return None
     store = nl.store
+    indices = set(nl.free_carriers.source_indices) | {target}
+    fields = {index: store.centre_vector(index) for index in indices}
     density = {component: store.xp.zeros(store.shape, dtype=store.xp.complex128)
                for component in POLARIZATION_COMPONENTS[nl.channels[target].polarization]}
     nl.free_carriers.add_density(target, fields, density)
@@ -93,30 +61,24 @@ def carrier_density(nl, target, fields):
 
 
 def nonlinear_absorption_density(nonlinear_physics):
-    """float64 full-grid [W/m^3] absorption of the applied Kerr (SPM / XPM) terms of bulk media and sheets and of the
-    free-carrier polarisation on the stored fields (0 undepleted: no Kerr term acts there)."""
+    """float64 full-grid [W/m^3] -sum_k work density of every applied bulk / sheet term and the free-carrier
+    polarisation on the stored fields (the phasors' cached densities); 0 undepleted."""
     nl = nonlinear_physics
     store = nl.store
     xp = store.xp
     total = xp.zeros(store.shape, dtype=xp.float64)
+    if nl.coupling_mode != 'pump_depleted':
+        return total
+    sheets = {sheet.name: sheet for sheet in nl.sheets}
     for target, source in nl._sources.items():
         channel = nl.channels[target]
         field = store.centre_vector(target)
         if field is None:
             continue
-        sheet_part = sheet_kerr_sites(nl, target, kerr_terms(source, sheet=True))
-        if sheet_part is not None:
-            sites, sheets, grids = sheet_part
-            total += sheet_site_absorption(sites, sheets, grids[target], channel.omega, nl.cell_area, xp)
-            del sites, sheet_part
-        kerr = kerr_terms(source)   # none undepleted
-        fields = work_fields(nl, target, kerr)
-        density = kerr_density(nl, target, kerr, fields)
-        if density is not None:
-            _add_work_density(total, channel.omega, field, density)
-        density = carrier_density(nl, target, fields)
-        if density is not None:
-            _add_work_density(total, channel.omega, field, density)
+        _add_work_density(total, channel.omega, field, source.density())   # bulk terms + carriers
+        sites = source.sheet_sites()
+        if sites:
+            total += sheet_site_absorption(sites, sheets, store.grid_fields(target), channel.omega, nl.cell_area, xp)
     return total
 
 

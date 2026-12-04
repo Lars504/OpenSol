@@ -201,7 +201,7 @@ def element_dissection_pairs(connectivity, node_points, cut_axis='smallest', ele
 
 class MeshDissection:
     """element_dissection_pairs of a built TriangleMesh / TetrahedronMesh per Lagrange order (1: its nodes, 2: nodes
-    and edge midpoints) or Nedelec degree (tetrahedra), counted on first use and kept; holds the mesh's arrays."""
+    and edge midpoints) or Nedelec degree, counted on first use and kept; holds the mesh's arrays."""
 
     def __init__(self, mesh):
         self._cells = mesh.tets if hasattr(mesh, 'tets') else mesh.triangles
@@ -248,21 +248,27 @@ class MeshDissection:
         return self._pairs[key]
 
     def n_nedelec_sites(self, order) -> int:
-        """Nedelec dof sites of the mesh: its edges (degree 1), edges and faces (degree 2)."""
-        return self.n_edges + (self.n_faces if int(order) == 2 else 0)
+        """Nedelec dof sites of the mesh: its edges (degree 1), edges and faces (degree 2 on tetrahedra) or edges and
+        elements (degree 2 on triangles: 2 interior dofs each); 2 dofs per site at degree 2 either way."""
+        if int(order) != 2:
+            return self.n_edges
+        return self.n_edges + (self.n_faces if self._faces is not None else len(self._cells))
 
     def nedelec_cliques(self, order) -> tuple:
         """(element -> dof-site connectivity, site points, element_lowest) of Nedelec elements of this degree (1: edge
-        sites, 2: edge and face sites, at edge midpoints / face centroids; dofs couple exactly when their sites share
-        an element). The cut takes the vertices' lowest coordinate: the sites' lowest lies 1/3 - 1/2 of an element
-        above the layer below it, which split the elements of a layer apart (separators zigzagging through it: 1.77x
-        cuDSS's entries on an 87k-element nanobeam mesh while its node graph counted 0.97x)."""
+        sites, 2: edge and face (triangles: element) sites, at edge midpoints / face / element centroids; dofs couple
+        exactly when their sites share an element). The cut takes the vertices' lowest coordinate: the sites' lowest
+        lies 1/3 - 1/2 of an element above the layer below it, which split the elements of a layer apart (separators
+        zigzagging through it: 1.77x cuDSS's entries on an 87k-element nanobeam mesh while its node graph counted
+        0.97x)."""
         points = np.asarray(self._points, dtype=np.float64)
         cells = np.asarray(self._element_edges, dtype=np.int64)
         sites = points[np.asarray(self._edges, dtype=np.int64)].mean(axis=1)
-        if int(order) == 2:
-            if self._element_faces is None:
-                raise ValueError('Nedelec degree 2 dof sites need a tetrahedron mesh (its faces)')
+        if int(order) == 2 and self._element_faces is None:   # triangles: one interior site per element
+            elements = np.asarray(self._cells, dtype=np.int64)
+            cells = np.hstack([cells, self.n_edges + np.arange(len(elements), dtype=np.int64)[:, None]])
+            sites = np.vstack([sites, points[elements].mean(axis=1)])
+        elif int(order) == 2:
             cells = np.hstack([cells, self.n_edges + np.asarray(self._element_faces, dtype=np.int64)])
             sites = np.vstack([sites, points[np.asarray(self._faces, dtype=np.int64)].mean(axis=1)])
         return cells, sites, self.element_lowest()

@@ -50,7 +50,7 @@ _DESCRIPTION = (
     'realized_gain (linear, 4 pi U over the radiated / accepted / incident power), e_theta / e_phi _re / _im [V] (r E, '
     'e^{-jkr} removed), axial_ratio_db; per wavelength radiated_power (surface Poynting flux, unfolded), '
     'radiated_power_far (pattern integral: compare to judge the grid and the mesh), accepted_power, incident_power '
-    '[W], directivity_max, gain_max, realized_gain_max, radiation_efficiency; extras theta, phi, column.')
+    '[W] (unfolded like radiated_power; NaN for an evanescent port mode), directivity_max, gain_max, realized_gain_max, radiation_efficiency; extras theta, phi, column.')
 
 
 def _apply_far_field(ctx, solver, feature_spec, values, selection):

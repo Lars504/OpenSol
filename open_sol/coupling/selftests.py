@@ -86,10 +86,10 @@ _TRANSFER_TOLERANCE = 1e-3                # relative to the heated dphi: the sam
 
 # fdtd_heat_joule_energy: em_fdtd_hz strip (absorbing slab, no monitors) with a gaussian mode pulse (bandwidth 0.3: tau
 # = 5.5 fs, over by ~50 fs, through the slab by ~85 fs) and transient heat (insulated box, rho cp = 1e-3 J/(m^3 K) so
-# the ~6e-15 J/m absorbed raise it ~4 K) stepped every 200 EM steps (9.3 fs) over 140 fs: the last two windows (never
-# stepped / flushed, from ~121 fs) carry only CPML ripples (light leaving the slab reaches the CPML within ~10 fs), so
-# sum rho cp theta dA must equal the absorbed energy of an em_only run. The heated run checks only eps against its own
-# final T, which holds at any time, so it stops at 100 fs (most of the energy absorbed: theta ~3.5-4 K).
+# the ~6e-15 J/m absorbed raise it ~4 K) stepped every 200 EM steps (9.3 fs) over 140 fs: each heat step runs at the end
+# of its window with that window's power and the flush steps the partial last one, so sum rho cp theta dA must equal
+# the absorbed energy of an em_only run. The heated run checks only eps against its own final T, which holds at any
+# time, so it stops at 100 fs (most of the energy absorbed: theta ~3.5-4 K).
 _FDTD_MODE_SOURCE = {'mode_number': 1, 'direction': 'positive', 'waveform': 'gaussian', 'wavelength': _WAVELENGTH,
                      'bandwidth': 0.3, 'power': 1.0}
 _FDTD_DURATION = 140e-15                  # s, em_only and coupled runs
@@ -101,7 +101,6 @@ _FDTD_SPECIFIC_HEAT = 1e-3                # J/(kg K)
 _FDTD_DNDT = 1e-3                         # 1/K, heated run
 _FDTD_ALPHA = 1e-3                        # 1/K, heated run: 2 alpha theta ~ 7-8e-3 > _EPS_TOLERANCE
 _ENERGY_TOLERANCE = 1e-3                  # relative to the absorbed energy
-_TAIL_LIMIT = 1e-4                        # flushed (never stepped) energy bound relative to the absorbed energy
 
 _RESISTOR_SIGMA = 15.0                    # S/m, DC (sigma_dc)
 _TERMINAL_VOLTAGE = 1.0                   # V on terminal_a (terminal_b at 0 V)
@@ -491,8 +490,8 @@ def _strip_errors(results_by_name, max_ticks, alpha=0.0, eps_fields=(f'{_EM}.eps
 
 
 def _check_fdtd_energy(results_by_name):
-    """Transient heat energy sum rho cp theta dA of the coupled run against the whole-run absorbed energy of em_only
-    (tail of the flushed Q bounded), plus the heated run's eps_xx / eps_yy transform with alpha."""
+    """Transient heat energy sum rho cp theta dA of the coupled run against the whole-run absorbed energy of em_only,
+    plus the heated run's eps_xx / eps_yy transform with alpha."""
     summaries = _summaries(results_by_name)
     cell_area = _CELL * _CELL
     heat_capacity = _FDTD_DENSITY * _FDTD_SPECIFIC_HEAT   # J/(m^3 K)
@@ -502,28 +501,22 @@ def _check_fdtd_energy(results_by_name):
     absorbed_power = _window_field(results_by_name[_EM_ONLY], f'{_EM}.absorbed_power')
     energy_absorbed = float(np.sum(absorbed_power)) * cell_area * t_end
 
-    # 2. coupled: insulated implicit Euler conserves sum rho cp theta dA = the energy of every stepped window
+    # 2. coupled: insulated implicit Euler conserves sum rho cp theta dA = the energy of every window (each stepped at
+    # its end with its own power, the partial last one by the flush)
     coupled = results_by_name[_COUPLED]
     energy_heat = heat_capacity * float(np.sum(_window_field(coupled, f'{_HEAT}.T_rise'))) * cell_area
     err_energy = abs(energy_heat - energy_absorbed) / energy_absorbed
 
-    # 3. the flushed Q (last partial window merged with the previous full one, never stepped) must be negligible
-    window_seconds = _FDTD_HEAT_EVERY * float(summaries[_COUPLED]['t_end']) / int(summaries[_COUPLED]['ticks'])
-    tail_energy = float(np.sum(_window_field(coupled, f'{_HEAT}.Q'))) * cell_area * 2.0 * window_seconds
-    tail_fraction = tail_energy / energy_absorbed
-
-    # 4. heated: eps_xx / eps_yy = ((n0 + dndT theta)(1 + alpha theta))^2 of the final temperature
+    # 3. heated: eps_xx / eps_yy = ((n0 + dndT theta)(1 + alpha theta))^2 of the final temperature
     heated = results_by_name[_HEATED]
     err_eps = _eps_error(heated, f'{_HEAT}.T_rise', _HZ_EPS_FIELDS, _FDTD_DNDT, _FDTD_ALPHA, rise=True)
     energy_heated = heat_capacity * float(np.sum(_window_field(heated, f'{_HEAT}.T_rise'))) * cell_area
 
     failed = _unconverged_failures(summaries) + _eps_failures(_HEATED, err_eps)
-    if not tail_fraction <= _TAIL_LIMIT:   # NaN counts as failed
-        failed.append(f'{_COUPLED}: flushed tail {tail_fraction:.3g} of the absorbed energy > {_TAIL_LIMIT:g}')
     pulse_duration = 1.0 / (math.pi * _FDTD_MODE_SOURCE['bandwidth'] * C0 / _WAVELENGTH)   # tau of the envelope
     energy_pulse = _FDTD_MODE_SOURCE['power'] * pulse_duration * math.sqrt(math.pi / 2.0)
     error = err_energy / _ENERGY_TOLERANCE + len(failed)   # NaN propagates
-    details = {'err_energy': err_energy, 'tail_fraction': tail_fraction, 'err_eps': err_eps, 'unit_energy': 'J/m',
+    details = {'err_energy': err_energy, 'err_eps': err_eps, 'unit_energy': 'J/m',
                'E_absorbed': energy_absorbed, 'E_heat': energy_heat, 'E_heat_heated': energy_heated,
                'E_pulse_closed': energy_pulse, 'absorbed_fraction': energy_absorbed / energy_pulse,
                'theta_max_coupled_K': float(np.max(_window_field(coupled, f'{_HEAT}.T_rise'))),
@@ -704,22 +697,19 @@ FDTD_CASE = SelfTestCase(
     description='The glass strip (n = 1.5, 8.0 x 0.2 um, y-periodic, CPML along x, 20 nm mesh) with the absorbing '
                 'slab x = 2..6 um (sigma_e = 2.0e3 S/m) in em_fdtd_hz: a gaussian mode source (mode 1, positive, '
                 '1.55 um, bandwidth 0.3, 1 W/m at the envelope peak, energy P tau sqrt(pi / 2) ~ 6.9e-15 J/m) at x = '
-                '1.01 um, duration 140 fs (the pulse has crossed the slab by ~85 fs; ~6 heat windows of margin before '
-                'the two never-stepped ones). Runs: em_only (EM alone, '
+                '1.01 um, duration 140 fs (the pulse has crossed the slab by ~85 fs). Runs: em_only (EM alone, '
                 'track_absorption: absorbed_power is the mean over the whole run, so E_abs = integral of '
                 'absorbed_power x t_end), coupled (+ transient heat, rho cp = 1e-3 J/(m^3 K), k = 0.2 W/(m K), all '
                 'faces insulated, every = 200 EM steps, em_heat_joule) and heated (coupled + heat_em_thermo_optic with '
                 'dndT = 1e-3 /K, alpha = 1e-3 /K, stopped at 100 fs: its eps check holds at any time). Checks: err_energy = |E_heat - E_abs| / E_abs with E_heat = sum rho '
                 'cp T_rise dA of the coupled run, tolerance 1e-3: implicit Euler with insulated faces conserves the '
                 'heat exactly and the EM of both runs is identical, so this pins the window means (q_accum / '
-                'q_accum_time), every = the heat every, the W/m^3 scaling and the transient step; the last window and '
-                'the flushed Q are never stepped, so tail_fraction = sum Q dA x 2 W / E_abs of the coupled run '
-                'must stay below 1e-4 (else a failed check: the pulse did not finish). err_eps = max |eps - ((n0 + dndT theta)(1 '
+                'q_accum_time), every = the heat every, the W/m^3 scaling, the transient step at the end of each '
+                'window with its own power and the flushed partial window. err_eps = max |eps - ((n0 + dndT theta)(1 '
                 '+ alpha theta))^2| / eps_r over eps_xx and eps_yy of the heated run (H_z FDTD slots, failed check '
                 'above 1e-3; 2 alpha theta ~ 7-8e-3 at theta ~ 3.5-4 K). No \'did not converge\' warning (heat CG). '
                 'error = err_energy / 1e-3 + the number of failed checks, tolerance 1; measured / expected = E_heat / '
-                'E_abs in J/m. Not covered: the effect of the refreshed H_z coefficients on the fields, and the '
-                'flushed Q value itself.',
+                'E_abs in J/m. Not covered: the effect of the refreshed H_z coefficients on the fields.',
     specs=_fdtd_specs,
     check=_check_fdtd_energy)
 

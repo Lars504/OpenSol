@@ -264,6 +264,17 @@ class HarmonicEigenPencil:
         return np.asarray(abs(self.mass).sum(axis=1), dtype=np.float64).ravel()
 
 
+class _CheckedFactor:
+    """The factor of a harmonic system at one omega as ReducedHarmonicModel uses it: solve_host goes through the
+    system's _solve_free, so a deferred cuDSS / host-direct accuracy check falls back (or raises) as solve() does."""
+
+    def __init__(self, system, omega):
+        self.system, self.omega = system, float(omega)
+
+    def solve_host(self, rhs) -> np.ndarray:
+        return self.system._solve_free(rhs, self.omega, None)[0]
+
+
 # ---- dimension-free system ----
 class HarmonicSystemBase:
     """Dimension-free part of the scalar harmonic systems: coefficients, active selection, conditions by sequence,
@@ -810,7 +821,7 @@ class HarmonicSystemBase:
 
         def factorize(omega):
             self._factorize(omega)
-            return self._factor
+            return _CheckedFactor(self, omega)
         model = ReducedHarmonicModel(terms, loads, factorize, label=self.label())
         if method == 'adaptive':
             info = model.train(omegas, tolerance=tolerance, moments=moments, max_points=max_points, verify=verify)

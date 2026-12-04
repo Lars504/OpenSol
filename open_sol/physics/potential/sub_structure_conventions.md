@@ -28,6 +28,11 @@ electrolytes, snapshots and sweep reuse: the docstrings of `solver.py`, `solver_
   has no apply (the unset face is already the insulated even mirror); a voltage / current_density / surface_charge on
   the type's own symmetry face errors (`own_mirror_face_conflicts`), `mirror_face_issues` warns only on other
   physics' planes.
+- Held-region reactions on element meshes (`FEMPotentialMixin._held_reaction`) sum only the held dofs that region's
+  own condition owns (`system._dof_owner` against the outline / hold handles): a dof two regions share (a corner)
+  counts once, for the later condition, so the terminal currents keep KCL. A new held region passes its handle.
+- Nonlinear electrolytes clip the Boltzmann exponent at `electrolyte.MAX_BOLTZMANN_EXPONENT` (float32 rho_ion stays
+  finite); a Newton state reaching the clip warns (the charge there is capped).
 - Tensor meshes hand `DiffusionSystem.assemble` float32 coefficients (`PotentialPhysics._coefficients`: MaterialGrid
   views, eps0-scaled float32 temporaries for electrostatics), never solve-dtype copies: assemble makes its own, and
   the caller's references live through the factorisation / multigrid setup (the estimate books the scaled windows).

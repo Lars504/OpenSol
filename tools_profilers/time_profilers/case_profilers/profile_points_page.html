@@ -239,8 +239,8 @@ function sample(variant, series, command, panel) {
   const point = (variant.points[series] || {})[command];
   if (!point) return null;
   if (panel.key === 'gpu_peak_bytes' && variant.backend === 'cpu') return null;   // cpu: VRAM not measured
-  if (panel.key === 'run_seconds' && point.timed_out) {
-    return timeout ? { value: timeout.cap, timedOut: true, point } : null;
+  if (panel.key === 'run_seconds' && point.timed_out) {   // a non-positive cap would hang logAxis (log10(0))
+    return timeout && timeout.cap > 0 ? { value: timeout.cap, timedOut: true, point } : null;
   }
   const raw = point[panel.key];
   if (raw === null || raw === undefined || !Number.isFinite(raw)) return null;
@@ -298,6 +298,8 @@ function linearAxis(values, height) {
   return { low: 0, high, ticks, map: value => value / high, log: false };
 }
 function logAxis(values) {
+  values = values.filter(value => value > 0 && Number.isFinite(value));   // log10 of 0 / inf: an endless tick loop
+  if (!values.length) values = [1];
   let low = Math.log10(Math.min(...values)), high = Math.log10(Math.max(...values));
   if (high - low < 0.6) { const mid = (low + high) / 2; low = mid - 0.3; high = mid + 0.3; }
   low -= 0.08; high += 0.08;

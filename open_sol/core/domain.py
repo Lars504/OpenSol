@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from .constants import DTYPE, FACES, TENSOR_MESH
-from .grid import Grid2D, edges_from_widths
+from .grid import Grid2D, edges_from_widths, uniform_cell_count
 from .mesh import MeshConfig, NonUniformGrid2D
 from .material_grid import MaterialGrid
 from .metric import CARTESIAN, Coordinates
@@ -118,9 +118,16 @@ class TensorDomainBase:
     # ------------------------------------------------------- coords -> cells
 
     def _containing(self, axis_index, coord):
-        """Index of the cell containing physical coord along an axis (edge -> upper cell), clamped to the window."""
+        """Index of the cell containing physical coord along an axis (edge -> upper cell), clamped to the window;
+        ValueError more than half an end cell beyond the whole grid (PML included), where no clamp is meaningful (the
+        half cell absorbs the float32 edges: a point on the closing edge of a float64 size is kept)."""
         window = self.physical_window()[axis_index]
-        return containing_cell(coord, self.cell_edges()[axis_index], window.start, window.stop - 1)
+        edges = self.cell_edges()[axis_index]
+        low, high = float(edges[0]), float(edges[-1])
+        if not (low - 0.5 * (float(edges[1]) - low) <= float(coord) <= high + 0.5 * (high - float(edges[-2]))):
+            raise ValueError(f"{self._AXES[axis_index]} = {float(coord):.6g} m lies outside the whole grid "
+                             f"({float(edges[0]):.6g} to {float(edges[-1]):.6g} m incl. padding)")
+        return containing_cell(coord, edges, window.start, window.stop - 1)
 
     def _validate_position(self, position, label):
         """Raise unless position lies in the physical domain, edges included within 1e-9 of the largest side."""
@@ -180,7 +187,10 @@ class Domain(TensorDomainBase):
     def uniform(cls, size_x: float, size_y: float, dx: float,
                 npml: int = 15, courant: float = None, boundary_config=None,
                 verbose: bool = True, backend: str = None):
-        sides = boundary_config.npml_sides if boundary_config is not None else {face: npml for face in FACES}
+        """Square cells of width dx; padding = boundary_config.npml_sides (None: npml on every side); a periodic axis
+        must hold a whole number of cells (ValueError: the period would silently become the meshed width)."""
+        sides = padding_sides(boundary_config, npml, FACES)
+        check_periodic_sizes(boundary_config, {'x': size_x, 'y': size_y}, dx)
 
         total_x = size_x + (sides['x_lo'] + sides['x_hi']) * dx
         total_y = size_y + (sides['y_lo'] + sides['y_hi']) * dx
@@ -198,7 +208,7 @@ class Domain(TensorDomainBase):
     @classmethod
     def from_mesh(cls, mesh_config: MeshConfig, npml: int = 15,
                   boundary_config=None, courant: float = None, verbose: bool = True, backend: str = None):
-        sides = boundary_config.npml_sides if boundary_config is not None else {face: npml for face in FACES}
+        sides = padding_sides(boundary_config, npml, FACES)
 
         # mirror ghosts (EM BoundaryConfig.ghost_faces) take the window edge cell's width
         grid = mesh_config.build(pml_dx=mesh_config.dx_base, npml_sides=sides, courant=courant, verbose=verbose,
@@ -252,24 +262,68 @@ class Domain(TensorDomainBase):
 
     # ------------------------------------------------------------- masks
 
-    def rect_mask(self, x0: float, y0: float, x1: float, y1: float):
-        """Bool backend mask of cells whose centre lies in [x_min, x_max) x [y_min, y_max) (corners in any order)."""
-        X, Y = self.coordinate_grids(False)
-        x_min, x_max = min(x0, x1), max(x0, x1)
-        y_min, y_max = min(y0, y1), max(y0, y1)
-        return (X >= x_min) & (X < x_max) & (Y >= y_min) & (Y < y_max)
+    def _mask_centres(self, clamp_to_physical):
+        """Per-axis float64 host centres of the masks; clamped: PML cells take the nearest window centre (model rule)."""
+        centres = []
+        for axis_centres, window in zip(self.cell_centers(), self.physical_window()):
+            if clamp_to_physical:
+                axis_centres = np.clip(axis_centres, axis_centres[window.start], axis_centres[window.stop - 1])
+            centres.append(axis_centres)
+        return centres
 
-    def circle_mask(self, cx: float, cy: float, radius: float):
-        """Bool backend mask of cells whose centre lies within `radius` of (cx, cy) (boundary included)."""
+    def rect_mask(self, x0: float, y0: float, x1: float, y1: float, clamp_to_physical: bool = True):
+        """Bool backend mask of cells whose float64 centre lies in [x_min, x_max) x [y_min, y_max) (corners in any
+        order); clamped as the model: a rectangle reaching the window edge continues through the PML."""
+        x_centres, y_centres = self._mask_centres(clamp_to_physical)
+        inside_x = (x_centres >= min(x0, x1)) & (x_centres < max(x0, x1))
+        inside_y = (y_centres >= min(y0, y1)) & (y_centres < max(y0, y1))
+        xp = self.xp
+        return xp.asarray(inside_x)[:, None] & xp.asarray(inside_y)[None, :]
+
+    def circle_mask(self, cx: float, cy: float, radius: float, clamp_to_physical: bool = True):
+        """Bool backend mask of cells whose centre lies within `radius` of (cx, cy) (boundary included); clamped as
+        rect_mask (centre offsets taken in float64)."""
         if not radius >= 0:
             raise ValueError(f"circle radius must be >= 0, got {radius}")
-        X, Y = self.coordinate_grids(False)
-        return (X - cx) ** 2 + (Y - cy) ** 2 <= radius ** 2
+        x_centres, y_centres = self._mask_centres(clamp_to_physical)
+        xp = self.xp
+        dx_squared = xp.asarray(((x_centres - cx) ** 2).astype(DTYPE))
+        dy_squared = xp.asarray(((y_centres - cy) ** 2).astype(DTYPE))
+        return dx_squared[:, None] + dy_squared[None, :] <= DTYPE(radius ** 2)
 
 
 def _read_only(array):
     array.flags.writeable = False
     return array
+
+
+def padding_sides(boundary_config, npml, faces) -> dict:
+    """Padding cells per face: boundary_config.npml_sides (padding configs: EM BoundaryConfig / BoundaryConfig3D, PML
+    configs), None -> npml on every face; TypeError for a config without padding (e.g. HeatBoundaryConfig)."""
+    if boundary_config is None:
+        return {face: int(npml) for face in faces}
+    sides = getattr(boundary_config, 'npml_sides', None)
+    if sides is None:
+        raise TypeError(f'boundary_config sets the domain padding and needs npml_sides (an EM BoundaryConfig or a PML '
+                        f'config), got {type(boundary_config).__name__}: pass a physics\' own boundary conditions to '
+                        f'the physics, not to the Domain')
+    return {face: int(sides.get(face, 0)) for face in faces}
+
+
+def check_periodic_sizes(boundary_config, sizes, dx) -> None:
+    """ValueError when a periodic axis of boundary_config (periodic_<axis> / periodic(axis)) is no whole number of dx
+    cells: the period would be the rounded-up meshed width, not the requested size."""
+    if boundary_config is None:
+        return
+    per_axis = getattr(boundary_config, 'periodic', None)
+    for axis, size in sizes.items():
+        periodic = per_axis(axis) if callable(per_axis) else getattr(boundary_config, f'periodic_{axis}', False)
+        if not periodic:
+            continue
+        meshed = uniform_cell_count(size, dx) * float(dx)
+        if abs(meshed - size) > 1e-6 * size:
+            raise ValueError(f'periodic {axis}: size_{axis} {size:.6g} m is not a whole number of cells of dx '
+                             f'{dx:.6g} m, so the period would be {meshed:.6g} m; pick dx = size_{axis} / n')
 
 
 def containing_cell(coord, edges, first, last):

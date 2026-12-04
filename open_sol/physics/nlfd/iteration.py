@@ -478,9 +478,10 @@ def solve_newton_krylov(channel_physics, channels, order, store, linearization, 
             physics.sources = [source]
             try:
                 solve_channel(index)
+                # read before restoring: hz face_fields adds the face currents of physics.sources at read time
+                store.read(index, physics, derivative)
             finally:
                 physics.sources = sources
-            store.read(index, physics, derivative)
             product[blocks[index]] -= derivative[blocks[index]]
             del source
         return product

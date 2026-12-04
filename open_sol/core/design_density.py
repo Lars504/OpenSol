@@ -10,9 +10,10 @@ from .backend import to_host
 from .constants import DTYPE
 
 
-def _filter_entries(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, radius):
-    """COO (rows, cols, weights) of the filter over the design cells: W_ab = w_ab A_b / sum_b w_ab A_b with w_ab =
-    max(0, radius - |c_a - c_b|) and A_b the cell area (rows sum to 1); radius <= 0 gives the identity."""
+def _filter_entries(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, radius, cell_volumes):
+    """COO (rows, cols, weights) of the filter over the design cells: W_ab = w_ab V_b / sum_b w_ab V_b with w_ab =
+    max(0, radius - |c_a - c_b|) and V_b the design cell's volume (planar: area; rows sum to 1); radius <= 0 gives the
+    identity."""
     n_cells = cell_i.size
     own = np.arange(n_cells)
     if not radius > 0.0:
@@ -38,7 +39,7 @@ def _filter_entries(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, ra
             source, neighbour = source[present], neighbour[present]
             distance = np.hypot(x_centres[cell_i[neighbour]] - x_centres[cell_i[source]],
                                 y_centres[cell_j[neighbour]] - y_centres[cell_j[source]])
-            weight = (radius - distance) * x_widths[cell_i[neighbour]] * y_widths[cell_j[neighbour]]
+            weight = (radius - distance) * cell_volumes[neighbour]
             keep = weight > 0.0
             rows.append(source[keep])
             cols.append(neighbour[keep])
@@ -51,10 +52,11 @@ def _filter_entries(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, ra
 class DesignMap:
     """Host map of design densities rho (float64, one per design cell (cell_i[k], cell_j[k]) of the 1D centre / width
     arrays) to the material value (eps_min / eps_max name the bounds whatever the property), and of a per-cell dJ/d
-    value back to dJ/d rho; penalty p >= 1 interpolates rho_bar^p (SIMP; 1 = linear, the EM map)."""
+    value back to dJ/d rho; penalty p >= 1 interpolates rho_bar^p (SIMP; 1 = linear, the EM map); cell_volumes (one per
+    design cell; None = planar areas) weight the filter and the fill fraction ((r, z): ring volumes)."""
 
     def __init__(self, cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, eps_min, eps_max, filter_radius=0.0,
-                 projection_beta=0.0, projection_eta=0.5, penalty=1.0):
+                 projection_beta=0.0, projection_eta=0.5, penalty=1.0, cell_volumes=None):
         for label, value in (('eps_min', eps_min), ('eps_max', eps_max), ('filter_radius', filter_radius),
                              ('projection_beta', projection_beta), ('projection_eta', projection_eta),
                              ('penalty', penalty)):
@@ -76,11 +78,17 @@ class DesignMap:
         self.projection_eta = float(projection_eta)
         self.penalty = float(penalty)
         x_widths, y_widths = np.asarray(x_widths, dtype=np.float64), np.asarray(y_widths, dtype=np.float64)
-        areas = x_widths[cell_i] * y_widths[cell_j]
-        self._area_shares = areas / areas.sum()   # fill fraction weights (planar cell areas)
+        if cell_volumes is None:
+            volumes = x_widths[cell_i] * y_widths[cell_j]
+        else:
+            volumes = np.asarray(cell_volumes, dtype=np.float64).reshape(-1)
+            if volumes.shape != cell_i.shape or not np.all(np.isfinite(volumes) & (volumes > 0.0)):
+                raise ValueError(f'design region cell_volumes need one finite value > 0 per design cell '
+                                 f'({cell_i.size}), got shape {volumes.shape}')
+        self._area_shares = volumes / volumes.sum()   # fill fraction weights (cell areas / volumes)
         self._rows, self._cols, self._weights = _filter_entries(
             cell_i, cell_j, np.asarray(x_centres, dtype=np.float64), np.asarray(y_centres, dtype=np.float64),
-            np.asarray(x_widths, dtype=np.float64), np.asarray(y_widths, dtype=np.float64), float(filter_radius))
+            x_widths, y_widths, float(filter_radius), volumes)
 
     def filtered(self, density):
         """Filtered density rho_tilde = W rho."""
@@ -153,11 +161,12 @@ class DesignMap:
 class DesignRegion:
     """One design_region of an FDFDPhysics / EMEPhysics / NLFD or diffusion physics: window cells of a mask, its
     DesignMap, the densities (host float64) written as values into `array_names`, and the per-iteration history the
-    optimization study records; bound_names name the map bounds in the result (EM: eps_min, eps_max)."""
+    optimization study records; bound_names name the map bounds in the result (EM: eps_min, eps_max); cell_volumes a
+    physical-window array of cell volumes (None: planar areas; an (r, z) physics passes its ring volumes)."""
 
     def __init__(self, domain, mask, array_names, eps_min, eps_max, initial_density=0.5, filter_radius=0.0,
                  projection_beta=0.0, projection_eta=0.5, objective_unit='W/m', penalty=1.0,
-                 bound_names=('eps_min', 'eps_max'), material_cost=0.0):
+                 bound_names=('eps_min', 'eps_max'), material_cost=0.0, cell_volumes=None):
         initial_density = float(initial_density)
         if not 0.0 <= initial_density <= 1.0:
             raise ValueError(f'design region initial_density must be in [0, 1], got {initial_density!r}')
@@ -182,8 +191,10 @@ class DesignRegion:
         self.n_cells = int(cell_i.size)
         x_centres, y_centres = domain.cell_centers()
         x_widths, y_widths = domain.cell_widths()
+        design_volumes = (None if cell_volumes is None else np.asarray(to_host(cell_volumes), dtype=np.float64)[
+            cell_i - window[0].start, cell_j - window[1].start])
         self.map = DesignMap(cell_i, cell_j, x_centres, y_centres, x_widths, y_widths, eps_min, eps_max,
-                             filter_radius, projection_beta, projection_eta, penalty)
+                             filter_radius, projection_beta, projection_eta, penalty, cell_volumes=design_volumes)
         self.density = np.full(self.n_cells, initial_density)
         self.history = []   # (iteration, objective J [W/m], grayness) per recorded iterate
         # dJ/d eta of the last optimization evaluation at the nominal threshold (NaN until one): J's fabrication
@@ -192,8 +203,8 @@ class DesignRegion:
         self._materials = domain.materials
 
     def overlaps(self, other) -> bool:
-        """True when both regions write a common array on a common cell."""
-        if not set(self.array_names).intersection(other.array_names):
+        """True when both regions write a common array on a common cell (of one MaterialGrid: other meshes never)."""
+        if self._materials is not other._materials or not set(self.array_names).intersection(other.array_names):
             return False
         start = [max(mine.start, theirs.start) for mine, theirs in zip(self.box, other.box)]
         stop = [min(mine.stop, theirs.stop) for mine, theirs in zip(self.box, other.box)]

@@ -61,6 +61,9 @@ _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'p
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
 _ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, OPTOMECHANICS_STUDY, NONLINEAR_STUDY)
 _GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
+# physics types whose assembly honours geometry_order 2 (TetrahedronMesh.edge_midpoints: the Nedelec path of
+# fem.assembly3d); every Lagrange assembler (heat, potential, elasticity, magnetostatics, ...) stays affine
+_CURVED_GEOMETRY_TYPES = ('em_fdfd_3d',)
 
 
 def validate(spec, registry=None, mesh_estimate=None, mesh_error=None, memory_budget=None, host_budget=None,
@@ -1081,6 +1084,12 @@ class _Validator:
                              f"'{target_mesh}': a {coupling_type.label} coupling works within one mesh only; put both "
                              'physics on one mesh (physics mesh)')
             return
+        tetrahedra = [name for name in (source_mesh, target_mesh)
+                      if self.spec.mesh_by_name(name).kind == TETRAHEDRON_MESH]
+        if tetrahedra:   # model.mesh_transfer: tensor and triangle meshes only
+            self.error(path, f"mesh '{tetrahedra[0]}' is a tetrahedron mesh: couplings across meshes transfer between "
+                             'tensor and triangle meshes only; put both physics on one mesh (physics mesh)')
+            return
         how = ('the source field is interpolated onto the target mesh' if coupling_type.mesh_transfer == 'field'
                else 'its result moves conservatively (totals kept)' if coupling_type.value_kind == 'conservative'
                else 'its result is interpolated onto the target mesh')
@@ -1179,6 +1188,13 @@ class _Validator:
                                                               and mesh_spec.sweep_axis != 'z'):
             self.error(path, "geometry_order 2 (curved elements) needs kind 'tetrahedra' with mesher 'gmsh' and "
                              "sweep_axis 'none'; set it to 1")
+        elif mesh_spec.geometry_order not in (1, None):
+            affine = [physics.name for physics in self.spec.physics_on(mesh_spec.name)
+                      if physics.type not in _CURVED_GEOMETRY_TYPES]
+            if affine:
+                self.warning(path, f"geometry_order 2: only {' / '.join(_CURVED_GEOMETRY_TYPES)} assemble on the "
+                                   f"curved elements; {', '.join(map(repr, affine))} on this mesh run on the straight "
+                                   'elements (the node polyhedron) and pay for the curved mesh for nothing')
         if mesh_spec.face_sizes:
             if mesh_spec.kind != TETRAHEDRON_MESH:
                 self.error(path, f'face_sizes apply to tetrahedron meshes only; remove them for kind {mesh_spec.kind} '
@@ -1338,8 +1354,9 @@ class _Validator:
         'use mesher builtin' remedy."""
         if mesh_spec.mesher != 'gmsh' or _gmsh_found():
             return False
-        self.error(path, f"mesher 'gmsh': the gmsh program was not found (set {_GMSH_ENVIRONMENT} to its path or "
-                         f"put it on the PATH), or use mesher 'builtin'{builtin_note}")
+        self.append(Issue('error', tuple(path), f"mesher 'gmsh': the gmsh program was not found (set "
+                                                f"{_GMSH_ENVIRONMENT} to its path or put it on the PATH), or use "
+                                                f"mesher 'builtin'{builtin_note}", missing_package='gmsh'))
         return True
 
     def _model_wide_flags_info(self, path, kind, reason):
@@ -2080,6 +2097,12 @@ class _Validator:
         if parameter_errors:
             name, message = next(iter(parameter_errors.items()))
             return f"parameter '{name}': {message}", 'error'
+        reach = getattr(self, '_sweep_reach', None)   # (parameter, reaches the build): one answer per validation
+        if reach is None or reach[0] != parameter:
+            from .sweep_reuse import reaches_build
+            reach = self._sweep_reach = (parameter, reaches_build(self.spec, self.registry, parameter))
+        if not reach[1]:   # geometry, meshes and memory estimate as the base model's (checked already)
+            return None
         shapes = resolve_geometry(self.spec, parameters, errors=geometry_errors)
         if geometry_errors:
             name, message = next(iter(geometry_errors.items()))

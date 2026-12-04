@@ -273,7 +273,8 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         return
 
     def step(self, t: float = None, dt: float = None):
-        """Nothing: modes are solved only by the mode_analysis / frequency_domain hooks."""
+        """Nothing: modes are solved only by the mode_analysis / frequency_domain hooks (scripts: solve_modes() /
+        solve_harmonic(omega))."""
         return
 
     def dt_limit(self) -> float:
@@ -414,7 +415,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         if omega is None:
             raise ValueError(f"em_modes '{self.name}' has no mode solve yet")
         return mode_point_materials(self._cell_widths, self.boundary_config, self._pml_dx,
-                                    self._cross_section_materials(omega), self._bend)
+                                    self._cross_section_materials(omega), self._bend, omega=omega)
 
     def error_indicator(self):
         """S7.7 hook: energy-weighted interpolation eta^2 parts (2, *window) of the selected mode (after a

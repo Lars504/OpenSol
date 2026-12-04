@@ -139,9 +139,11 @@ class _RandomGrid:
                 *self.cpml('e', cpml_axes))
 
     def ohmic(self, periodic, origin, extents, q_origin, q_shape):
-        """q on the loss box (q_origin, q_shape) holding the ohmic box (origin, extents), as engine3d q_box."""
+        """q on the loss box (q_origin, q_shape) holding the ohmic box (origin, extents), as engine3d q_box; a random
+        sector r_hi (~1 +- 0.5)."""
         q = (self.rng.random(q_shape) * 1e-12).astype(np.float32)
-        return (q, *self.fields(), self.mat, self.t_sig, *(np.int32(n) for n in (*origin, *extents)),
+        radial_split = (0.5 + self.rng.random(self.shape[0])).astype(np.float32)
+        return (q, *self.fields(), self.mat, self.t_sig, radial_split, *(np.int32(n) for n in (*origin, *extents)),
                 *(np.int32(n) for n in q_origin), np.int32(q_shape[1]), np.int32(q_shape[2]), *self.ints,
                 *(np.int32(flag) for flag in periodic), DTYPE(0.5 * self.dt))
 

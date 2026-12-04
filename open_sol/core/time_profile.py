@@ -76,8 +76,8 @@ class MachineProfile:
             if size <= size_high:
                 break
         slope = math.log(seconds_high / seconds_low) / math.log(size_high / size_low)
-        if size > size_high:
-            slope = max(slope, 1.0)
+        if size > size_high:   # extrapolated from the last point, so the curve stays continuous there
+            return seconds_high * (size / size_high) ** max(slope, 1.0)
         return seconds_low * (size / size_low) ** slope
 
     def record(self) -> dict:

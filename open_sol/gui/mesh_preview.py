@@ -245,12 +245,15 @@ class ElementMeshStore(QtCore.QObject):
         self._fetch_built()
 
     def _on_study_failed(self):
-        if self._bridge.results_spec is None:
+        if self._bridge.event_is_current and self._bridge.results_spec is None:
             self._clear_built()
 
     def _on_build_failed(self, _failure):
         """No session, but the worker keeps the element meshes a failed build made (e.g. one refused for memory on
-        their counts): their counts make the document's estimate and memory issue those of the built meshes."""
+        their counts): their counts make the document's estimate and memory issue those of the built meshes. Events of
+        a replaced document's job are ignored (its meshes are not this document's)."""
+        if not self._bridge.event_is_current:
+            return
         self._clear_built()
 
         def done(kept):

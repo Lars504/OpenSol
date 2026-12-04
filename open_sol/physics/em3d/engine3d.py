@@ -29,7 +29,9 @@ poles on region boxes and the J.E loss accounting (q_accum) of the EM loss proto
 # pec / pmc (pmc = H tangential 0 on the r_lo / r_hi grid face itself) or cpml on r_hi (d/dr stretch only:
 # approximate); phi faces pec / pmc / mirrors (rays are mirror planes: C_nv) or periodic on a domain whose angle_wrap
 # joins them, with the angular Floquet phase bloch_ky = azimuthal order m [1/rad] (F(phi + span) = F(phi) e^{-j m
-# span}, the FDFD polar rule); a phase of 0 or pi mod 2 pi steps the real set alone (c = +-1, s = 0).
+# span}, the FDFD polar rule); a phase of 0 or pi mod 2 pi steps the real set alone (c = +-1, s = 0). angle_wrap
+# 'antiperiodic' adds no phase: it must come with a wrap phase pi (_check_wrap_sign). The loss split (q_accum) weighs
+# the E_r halves by r_f / r_c (ohmic_loss_3d header).
 # Backends: every array lives on the Domain's xp (cupy on 'gpu', numpy on 'cpu') and every kernel is
 # a core.kernels twin (kernels3d), so this one code path runs on both.
 import ctypes
@@ -110,6 +112,19 @@ def _check_cylindrical(domain, config):
         raise ValueError(f"em_fdtd_3d on a cylindrical sector: periodic phi faces (bc y_lo {config.y_lo}) need a domain "
                          f"whose angle_wrap joins them and the reverse (angle_wrap {coordinates.angle_wrap!r}); the EM "
                          'phase is bloch_ky = the azimuthal order m [1/rad]')
+
+
+def _check_wrap_sign(angle_wrap, phi_angle):
+    """ValueError when angle_wrap 'antiperiodic' meets a phi wrap phase (bloch_ky x span) other than pi mod 2 pi: the EM
+    phase comes from bloch_ky alone, so the sign flip the domain asks for would silently be dropped."""
+    if angle_wrap != 'antiperiodic':
+        return
+    turns = phi_angle / math.pi
+    if abs(turns - round(turns)) * math.pi <= _REAL_PHASE_TOLERANCE and round(turns) % 2 == 1:
+        return
+    raise ValueError(f"em_fdtd_3d on a cylindrical sector: angle_wrap 'antiperiodic' needs the phi wrap phase bloch_ky "
+                     f"x span = pi mod 2 pi (bloch_ky = pi / span, an odd multiple), got {phi_angle!r} rad; the EM "
+                     "phase is set by bloch_ky alone (angle_wrap 'periodic' with any bloch_ky is the general form)")
 
 
 def _mirror_rows(domain, config):
@@ -239,11 +254,17 @@ class FDTDEngine3D:
         self.shares = tuple(tuple(xp.asarray(share) for share in face_shares(widths, periodic, np.float32))
                             for widths, periodic in zip(self.widths, self.periodic))
         self._radial_h, self._radial_e = self._radial_factors()
+        # 2 x a cell's share of its hi x face's dual volume (r_f[i + 1] / r_c; ones on a Cartesian grid): the ring
+        # metric of the E_r loss split (ohmic_loss_3d) and of the pole work deposit
+        self._radial_split = (self.radii.face[1:] / self.radii.centre if self.polar else np.ones(self.nx))
+        self._radial_split_dev = xp.asarray(self._radial_split.astype(np.float32))
         self.park_arrays = tuple(park_arrays)
         self.fields = Fields3D(self.shape, FIELD_DTYPES[precision], xp, allocate=not self.park_arrays)
         # Bloch k != 0 (symmetry 2.8): the imaginary set (own CPML psi, pole states), wraps mixing the two (kernels3d);
         # a sector whose phases are all 0 or pi steps the real set alone
         self.bloch_angles = config.bloch_phase_angles(tuple(float(np.sum(widths)) for widths in self.widths))
+        if self.polar:
+            _check_wrap_sign(domain.coordinates.angle_wrap, self.bloch_angles[1])
         real_wrap = self.polar and _real_phases(self.bloch_angles)
         self.cpml_imag = []
         if config.has_bloch_phase and not real_wrap:
@@ -388,6 +409,13 @@ class FDTDEngine3D:
         self._quantisation_deltas.update(deltas)
         n_ids = int(tables['eps_r'].size)
         xp = self.xp
+        # eps < 0 is the kernels' PEC marker: a material eps <= 0 (also one written at run time, after the finalize
+        # stability check) would silently become a conductor or blow up
+        lowest = min(float(tables[name].min()) for name in ('eps_r', 'eps_xx', 'eps_yy') if name in tables)
+        if not lowest > 0.0:
+            raise ValueError(f'em_fdtd_3d: a material has eps_r (or eps_xx / eps_yy) = {lowest:.4g} <= 0; the time '
+                             'domain needs eps_inf > 0: give a metal its Drude / Lorentz poles (eps_inf >= 1) or use '
+                             'the pec feature for a perfect conductor')
 
         def with_pec(values, pec_value):
             return xp.concatenate((values, xp.full(1, pec_value, dtype=DTYPE))).astype(DTYPE)
@@ -872,13 +900,15 @@ class FDTDEngine3D:
             (q_i, q_j, q_k), (_, q_ny, q_nz) = self.q_box
             self.kernels['ohmic_loss_3d'](
                 grid, block, (self.q_accum, fields.ex, fields.ey, fields.ez, self.material_id, self.table_sigma,
-                              *box_ints, np.int32(q_i), np.int32(q_j), np.int32(q_k), np.int32(q_ny), np.int32(q_nz),
-                              *self._ints, *self._periodic_ints, DTYPE(0.5 * self.dt * self.e_scale ** 2)))
+                              self._radial_split_dev, *box_ints, np.int32(q_i), np.int32(q_j), np.int32(q_k),
+                              np.int32(q_ny), np.int32(q_nz), *self._ints, *self._periodic_ints,
+                              DTYPE(0.5 * self.dt * self.e_scale ** 2)))
         self.q_accum_time += self.dt
 
     def deposit_pole_work(self):
         """Move the pending pole face work into the cells of q_accum: a cell gets 0.5 m (W_hi / w_hi + W_lo / w_lo) per
-        component (m membership, w face weight), which sums exactly to the face work times its dual volume."""
+        component (m membership, w face weight; sector E_r halves ring-weighted), which sums exactly to the face work
+        times its dual volume."""
         if not self._pole_work_pending:
             return
         xp = self.xp
@@ -889,12 +919,19 @@ class FDTDEngine3D:
             own = tuple(slice(start, start + count) for start, count in zip(offset, region.mask.shape))
             for axis_index, (work, weight) in enumerate(zip(region.work, self.pole_weights(region))):
                 ratio = xp.where(weight > 0, work / xp.maximum(weight, DTYPE(1e-30)), DTYPE(0.0))
-                deposit += ratio[own]
+                # sector r axis: the hi / lo E_r faces weigh r_f[i + 1] / r_c and r_f[i] / r_c (ohmic_loss_3d split)
+                radial = self.polar and axis_index == 0
+                hi_weight = lo_weight = DTYPE(1.0)
+                if radial:
+                    split = self._radial_split[region.window[0]].reshape(-1, 1, 1)
+                    hi_weight = xp.asarray(split.astype(np.float32))
+                    lo_weight = xp.asarray((2.0 - split).astype(np.float32))
+                deposit += hi_weight * ratio[own]
                 count = region.mask.shape[axis_index]
                 lower = list(own)
                 if offset[axis_index] >= 1:   # the lo faces of the window cells lie inside the box
                     lower[axis_index] = slice(offset[axis_index] - 1, offset[axis_index] - 1 + count)
-                    deposit += ratio[tuple(lower)]
+                    deposit += lo_weight * ratio[tuple(lower)]
                     work.fill(DTYPE(0.0))
                     continue
                 # window starts at grid cell 0: its first cell's lo face is the wrap face (periodic: the box spans
@@ -902,7 +939,7 @@ class FDTDEngine3D:
                 target = [slice(None)] * 3
                 lower[axis_index] = slice(0, count - 1)
                 target[axis_index] = slice(1, count)
-                deposit[tuple(target)] += ratio[tuple(lower)]
+                deposit[tuple(target)] += (lo_weight[tuple(target)] if radial else lo_weight) * ratio[tuple(lower)]
                 if self.periodic[axis_index]:
                     last_face = self.shape[axis_index] - 1
                     lower[axis_index] = slice(last_face, last_face + 1)

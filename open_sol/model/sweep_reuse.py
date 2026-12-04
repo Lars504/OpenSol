@@ -46,6 +46,14 @@ def live_parameter_names(spec, parameter) -> frozenset:
     return frozenset(live)
 
 
+def reaches_build(spec, registry, parameter) -> bool:
+    """True when the swept parameter (or one depending on it) reaches a spec value the build reads (_value_uses) or the
+    study settings; False: its values change no geometry, mesh or memory estimate (validate skips their re-check)."""
+    live = live_parameter_names(spec, parameter)
+    return (not value_names(spec.study.settings).isdisjoint(live)
+            or any(not names.isdisjoint(live) for _, _, names, _, _ in _value_uses(spec, registry)))
+
+
 def reuse_issues(spec, registry) -> list:
     """[(node path, message)] that refuse SweepSpec.reuse_build: a refused study, parity sectors, mesh refinement levels
     and every spec value the swept parameter reaches besides following values of parameters only (feature values and
@@ -86,7 +94,8 @@ def reuse_issues(spec, registry) -> list:
 
 def _value_uses(spec, registry):
     """Yield (node path, text, names, following, key) of every spec value the build reads (derived values, curves and
-    the study settings excluded): following = a feature value or physics setting flagged Param.follows_parameters (a
+    the study settings excluded, except the study settings with an auto mesh sized by solved wavelengths): following =
+    a feature value or physics setting flagged Param.follows_parameters (a
     setting the auto mesh sizes by excluded: _auto_wavelength_mesh), or a material value _material_follows; key =
     (id of its raw dict, name) for a physics setting or feature value (ParameterFollower.keys), else None."""
     domain = spec.domain
@@ -110,9 +119,12 @@ def _value_uses(spec, registry):
         for key, raw in dataclasses.asdict(mesh_spec).items():
             if key not in _TEXT_KEYS:
                 yield ('mesh', mesh_spec.name), f'mesh {mesh_spec.name!r} {key}', value_names(raw), False, None
+    auto_sized = []   # physics whose auto mesh their solved wavelengths size (frequency_domain: the study's list)
     for physics_spec, physics_type in known_physics(spec, registry):
         following = set()
-        if not _auto_wavelength_mesh(spec, physics_spec, physics_type):
+        if _auto_wavelength_mesh(spec, physics_spec, physics_type):
+            auto_sized.append(physics_spec.name)
+        else:
             following = {param.name for param in physics_type.settings if param.follows_parameters}
         for name, names in _param_uses(physics_type.settings, physics_spec.settings):
             yield ('physics', physics_spec.name), f'physics {physics_spec.name!r} setting {name}', names, \
@@ -145,6 +157,10 @@ def _value_uses(spec, registry):
             params = None
         for name, names in _param_uses(params, node.settings):
             yield ('solver', node.name), f'solver {node.name!r} {name}', names, False, None
+    if auto_sized:   # the shortest_wavelength hooks read the study settings (frequency_domain wavelengths)
+        yield (('study',), f"study settings (they may set the wavelengths that size the auto mesh of "
+                           f"{', '.join(repr(name) for name in auto_sized)})", value_names(spec.study.settings), False,
+               None)
     yield ('study',), 'stored cut', value_names(spec.study.stored_cuts), False, None
 
 

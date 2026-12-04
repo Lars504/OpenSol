@@ -25,8 +25,8 @@ _PER_MATERIAL_POWERS = {'dt_tau': 1, 'pair': 2}
 
 def nonlinear_cell_coefficients(dt, n2=0.0, tpa_beta=0.0, carrier_lifetime=0.0, fca_cross_section=0.0,
                                 fcd_coefficient=0.0, pump_wavelength=1.55e-6, d_eff=0.0):
-    """Kernel coefficients of one medium from its SI parameters (n0^2 = the local permittivity array, read live; d_eff
-    [m/V] is not scaled by n0)."""
+    """Kernel coefficients of one medium from its SI parameters (n0^2 = the local permittivity array, read live, + Re chi
+    of the poles at omega_pump: NonlinearMedia.set_dispersive_regions; d_eff [m/V] is not scaled by n0)."""
     values = {'n2': n2, 'tpa_beta': tpa_beta, 'carrier_lifetime': carrier_lifetime,
               'fca_cross_section': fca_cross_section, 'fcd_coefficient': fcd_coefficient,
               'pump_wavelength': pump_wavelength, 'd_eff': d_eff}
@@ -52,6 +52,7 @@ def nonlinear_cell_coefficients(dt, n2=0.0, tpa_beta=0.0, carrier_lifetime=0.0, 
         # with carriers)
         'pair': pump_wavelength / (4.0 * math.pi * HBAR * C0) if carriers else 0.0,
         'carriers': carriers,
+        'omega_pump': 2.0 * math.pi * C0 / pump_wavelength,   # [rad/s] n0 of dispersive media (pole chi there)
     }
 
 
@@ -71,13 +72,14 @@ def nonlinear_cell_coefficients(dt, n2=0.0, tpa_beta=0.0, carrier_lifetime=0.0, 
 # N^{n+1/2} = (N^{n-1/2} + dt pair c_tpa E_n^4) / (1 + dt / tau) (implicit Euler, float64: dt / tau ~ 1e-8 vanishes in
 # float32); generation = the instantaneous TPA power / (2 hbar omega). PEC (cb = 0) and cells with zero coefficients
 # keep x = x_lin exactly. With `loss`: += loss_scale g m^2 (ez q_accum [J/m^3]: dt; hz face pole power totals
-# [W/m^3]: 1), the time-centred TPA + FCA work.
+# [W/m^3]: 1), the time-centred TPA + FCA work. n0^2 = eps eps_scale + eps_offset (eps_offset = Re chi of the poles at
+# the pump, 0 off the medium's cells): the eps_inf of a dispersive host alone misses its index at the pump.
 def _correction_kernel(carriers, loss):
     """ElementwiseKernel of the correction with / without the carrier ODE and / without the loss output."""
-    in_params = ['float32 cb', 'float32 eps', 'float32 eps_scale', 'float32 eps0_inv_dt', 'float32 e_prev',
-                 'float32 kerr', 'float32 tpa', 'float32 chi2']
+    in_params = ['float32 cb', 'float32 eps', 'float32 eps_scale', 'float32 eps_offset', 'float32 eps0_inv_dt',
+                 'float32 e_prev', 'float32 kerr', 'float32 tpa', 'float32 chi2']
     out_params = ['float32 e']
-    body = ['float eps_rel = eps * eps_scale;',
+    body = ['float eps_rel = eps * eps_scale + eps_offset;',
             'float s = cb * eps0_inv_dt;',
             'float en = e_prev;',
             'float en2 = en * en;',
@@ -128,18 +130,18 @@ def _correction_host(carriers, loss):
     """numpy twin of _correction_kernel(carriers, loss): the same arguments (inputs, then outputs written in place)
     and arithmetic (float32, the carrier ODE in float64); a change to the cuda body changes it."""
     def correct(*arguments):
-        cb, eps, eps_scale, eps0_inv_dt, e_prev, kerr, tpa, chi2 = arguments[:8]
-        position = 8
+        cb, eps, eps_scale, eps_offset, eps0_inv_dt, e_prev, kerr, tpa, chi2 = arguments[:9]
+        position = 9
         if carriers:
-            fca, fcd, dt_tau, pair, dt = arguments[8:13]
-            position = 13
+            fca, fcd, dt_tau, pair, dt = arguments[9:14]
+            position = 14
         if loss:
             loss_scale = arguments[position]
             position += 1
         e = arguments[position]
         density = arguments[position + 1] if carriers else None
         loss_out = arguments[-1] if loss else None
-        eps_rel = eps * eps_scale
+        eps_rel = eps * eps_scale + eps_offset
         s = cb * eps0_inv_dt
         en = e_prev
         en2 = en * en
@@ -229,6 +231,8 @@ class NonlinearMedia:
         self.has_carriers = False
         self._eps0_inv_dt = DTYPE(EPS0 / float(engine.dt))
         self._dt_f64 = np.float64(engine.dt)
+        # EMPhysics.dispersive_regions ((pole, box | None, cropped mask)) of set_dispersive_regions, None = not set yet
+        self._dispersive_regions = None
 
     def add(self, mask, coefficients, poling=None):
         """Register a region (nothing for an empty mask; poling: full-grid values, < 0 -> chi2 sign -1) and rebuild the
@@ -276,13 +280,57 @@ class NonlinearMedia:
                         arrays[name] /= face_weight ** _PER_MATERIAL_POWERS[name]
                 del union, cell_values, weight, face_weight
                 box_shape = arrays['kerr'].shape
-                component = {'name': spec['name'], 'axis': axis, 'periodic': spec['periodic'], 'box': box,
-                             'arrays': arrays, 'e_prev': xp.zeros(box_shape, dtype=DTYPE),
-                             'field': spec['field'][box], 'cb': spec['cb'][box], 'eps': spec['eps'][box],
-                             'eps_scale': DTYPE(spec['eps_scale'])}
+                component = {'name': spec['name'], 'axis': axis, 'periodic': spec['periodic'],
+                             'widths': spec['widths'], 'box': box, 'arrays': arrays,
+                             'e_prev': xp.zeros(box_shape, dtype=DTYPE), 'field': spec['field'][box],
+                             'cb': spec['cb'][box], 'eps': spec['eps'][box], 'eps_scale': DTYPE(spec['eps_scale']),
+                             'eps_offset': xp.zeros(box_shape, dtype=DTYPE)}
                 if self.has_carriers:
                     component['density'] = xp.zeros(box_shape, dtype=np.float64)
                 self.components.append(component)
+        if self._dispersive_regions is not None:
+            self._fill_pole_offsets()
+
+    def set_dispersive_regions(self, regions):
+        """n0^2 at each medium's pump = the permittivity array + Re chi(omega_pump) of the poles on its cells (regions =
+        EMPhysics.dispersive_regions, (pole, box | None, cropped mask)); EMPhysics.finalize calls it, after the E
+        coefficient rebuild. ValueError where n0^2 <= 0 (a pump inside a metal)."""
+        self._dispersive_regions = list(regions)
+        self._fill_pole_offsets()
+
+    def _fill_pole_offsets(self):
+        """eps_offset of every component: per medium cell Re chi of the poles at that medium's pump (later media win),
+        face_average on hz faces (as the coefficients); build time: full-grid temporaries, one host sync per
+        component."""
+        engine = self._engine
+        xp = engine.xp
+        shape = (engine.nx, engine.ny)
+        offset = xp.zeros(shape, dtype=DTYPE)
+        if self._dispersive_regions:
+            for box, cropped_mask, coefficients, _ in self._regions:
+                chi = xp.zeros(shape, dtype=DTYPE)
+                for pole, pole_box, pole_mask in self._dispersive_regions:
+                    value = DTYPE(complex(pole.susceptibility(coefficients['omega_pump'])).real)
+                    if pole_box is None:
+                        chi += value
+                    else:
+                        chi[pole_box] += value * pole_mask
+                xp.copyto(offset[box], chi[box], where=cropped_mask)
+                del chi
+        for component in self.components:
+            axis = component['axis']
+            values = offset if axis is None else face_average(offset, axis, component['periodic'], component['widths'],
+                                                              xp=xp)
+            xp.copyto(component['eps_offset'], values[component['box']])
+            index_squared = component['eps'] * component['eps_scale'] + component['eps_offset']
+            weighted = component['arrays']['kerr'] != 0
+            for name in ('tpa', 'fca', 'fcd'):
+                if name in component['arrays']:
+                    weighted |= component['arrays'][name] != 0
+            if bool(xp.any(weighted & (index_squared <= 0))):
+                raise ValueError(f"nonlinear medium: n0^2 = eps + Re chi of the poles at the pump is <= 0 on some "
+                                 f"{component['name']} cells (a pump inside a metal); the Kerr / TPA / free-carrier "
+                                 f"coefficients scale with n0, move the medium or its pump_wavelength")
 
     def store_previous(self):
         """Keep E^n of every component box (before the Yee update overwrites it)."""
@@ -294,10 +342,13 @@ class NonlinearMedia:
         """Implicit nonlinear correction of every component after the linear corrections (+ the TPA / FCA work into the
         engine's loss target while accumulating)."""
         engine = self._engine
+        if self._dispersive_regions is None and (engine.drude_poles or engine.lorentz_poles):
+            raise RuntimeError('nonlinear medium next to dispersive poles: call EMPhysics.finalize before stepping (it '
+                               'sets n0^2 at the pump from the poles: set_dispersive_regions)')
         for component in self.components:
             arrays = component['arrays']
-            inputs = [component['cb'], component['eps'], component['eps_scale'], self._eps0_inv_dt,
-                      component['e_prev'], arrays['kerr'], arrays['tpa'], arrays['chi2']]
+            inputs = [component['cb'], component['eps'], component['eps_scale'], component['eps_offset'],
+                      self._eps0_inv_dt, component['e_prev'], arrays['kerr'], arrays['tpa'], arrays['chi2']]
             outputs = [component['field']]
             if self.has_carriers:
                 inputs += [arrays['fca'], arrays['fcd'], arrays['dt_tau'], arrays['pair'], self._dt_f64]

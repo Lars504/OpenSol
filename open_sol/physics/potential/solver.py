@@ -18,8 +18,8 @@ from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem,
 from ...core.kernels import twin
 from ...core.solver_base import quasi_static_step
 from ...core.sources import ContinuousWave, GaussianPulse, RickerWavelet
-from .electrolyte import (ELECTROLYTE_MODELS, boltzmann_terms, number_densities, screening_coefficient,
-                          species_concentration, thermal_voltage)
+from .electrolyte import (ELECTROLYTE_MODELS, MAX_BOLTZMANN_EXPONENT, boltzmann_terms, number_densities,
+                          screening_coefficient, species_concentration, thermal_voltage)
 from .fields import PotentialFields2D
 from .renderer import CurrentsRenderer, ElectrostaticsRenderer
 
@@ -717,6 +717,25 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
         if not self.newton.run(potential, propose, scale):
             self.runtime_warnings.append(self.newton.last_warning)
         system.seed_unknown(potential)   # unconverged: the damped state (converged: the last solution already)
+        clipped = self._boltzmann_clip_reach(potential)
+        if clipped >= MAX_BOLTZMANN_EXPONENT:
+            self.runtime_warnings.append(
+                f"electrostatics '{self.name}': |z (V - V_bulk)| / V_T reaches {clipped:.3g} in a nonlinear "
+                f'electrolyte; the Boltzmann factor is clipped at exp({MAX_BOLTZMANN_EXPONENT:g}) there, so rho_ion '
+                'and the ion concentrations are capped (point ions are unphysical far below this)')
+
+    def _boltzmann_clip_reach(self, potential) -> float:
+        """Largest |z (V - V_bulk)| / V_T over the nonlinear electrolyte cells of a window potential (one sync per
+        medium)."""
+        xp = self.xp
+        reach = 0.0
+        for medium in self.ionic_media:
+            if medium.model != 'nonlinear':
+                continue
+            reduced = xp.abs(potential - medium.bulk_potential) / thermal_voltage(medium.temperature)
+            peak = float(xp.max(xp.where(medium.mask_window, reduced, 0.0)))
+            reach = max(reach, peak * max(abs(valence) for valence in medium.valences))
+        return reach
 
     def _step_driven(self, t, dt):
         """Driven terminals: (re)solve the basis solutions when stale (all after an operator change, the DC one after a

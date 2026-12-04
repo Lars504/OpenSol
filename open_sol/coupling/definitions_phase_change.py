@@ -4,7 +4,7 @@ from ..model.schema import TIME_DEPENDENT_STUDY, CouplingType, Issue, effective_
 from ..physics.em.phase_change import FEATURE_NAME, update_phase_change
 from ..physics.em.placement import PERMITTIVITY_SLOTS
 from .coupling_term import CouplingGroup, CouplingTerm
-from .definitions import HEAT_TYPE_NAME
+from .definitions import HEAT_TYPE_NAME, tensor_mesh_issues
 from .index_terms import after_source_step, index_slots, physics_and_type, target_type
 
 PHASE_CHANGE_COUPLING = 'heat_em_phase_change'   # = physics.em.selftests_phase_change (not imported)
@@ -40,10 +40,10 @@ def _writes(vctx, coupling_spec):
 
 
 def _validate(vctx, coupling_spec, values):
-    """Errors outside a time_dependent study and for non-transient heat; warnings for a target without an enabled
-    phase_change_medium and for an every other than the heat every."""
+    """Errors outside a time_dependent study, for non-transient heat and for a target on an element mesh; warnings for
+    a target without an enabled phase_change_medium and for an every other than the heat every."""
     path = ('coupling', coupling_spec.name)
-    issues = []
+    issues = tensor_mesh_issues(vctx, coupling_spec, 'target', f'{FEATURE_NAME} runs on tensor meshes only')
     if vctx.study_type != TIME_DEPENDENT_STUDY:
         issues.append(Issue('error', path, f'{PHASE_CHANGE_COUPLING} steps the crystallinity along the temperature '
                                            f'history, which only a {TIME_DEPENDENT_STUDY} study has; other studies keep '

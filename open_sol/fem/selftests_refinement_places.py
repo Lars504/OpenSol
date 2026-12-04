@@ -1,6 +1,6 @@
 """Self-tests of RefinementSpec.where 'edges' / 'surface' on gmsh tetrahedra (CPU, specs() empty,
-check({}) directly), the gmsh Cylinder field's half-length axis and the sliver count that spares graded orthoschemes;
-gmsh meshes (skipped without gmsh) for the surface sizes and the cylinder field."""
+check({}) directly), the ramped size field of a sized cylinder and the sliver count that spares graded orthoschemes;
+gmsh meshes (skipped without gmsh) for the surface sizes and the sized cylinder."""
 import math
 
 import numpy as np
@@ -110,30 +110,28 @@ def _surface_geo_checks(add):
         add('surface_matheval_equals_twin', max(errors) <= _GEO_RTOL, errors)
 
 
-def _cylinder_axis_checks(add):
-    """The Cylinder field of a sized z cylinder: ZAxis = half its height, centred at mid height; gmsh's rule
-    |(X - centre) . axis| < |axis|^2 then agrees with Solid.contains along the axis (ends +- 10 % of the height)."""
-    import re
+def _cylinder_ramp_checks(add):
+    """The .geo of a sized z cylinder: one MathEval root (no Cylinder field: its step has no transition), evaluated in
+    Python = the twin size + (growth - 1) x outside distance capped at h_max inside, beside, above and below it."""
+    from .gmsh3d import SizedRegion, Solid, geo_text
 
-    from .gmsh3d import Solid, geo_text
-
+    um = _UM
     solid = Solid('rod', 'cylinder', _CYLINDER, size=_CYLINDER_SIZE)
-    window = (0.0, 0.0, 0.0, 1.0 * _UM, 1.0 * _UM, 1.0 * _UM)
-    geo = geo_text(window, window, [solid], _H_MAX, _H_MAX / 100.0, 2.0 * _H_MAX, _GROWTH)
-    settings = {name: float(value) * _UM for name, value in
-                re.findall(r'Field\[\d+\]\.(XAxis|YAxis|ZAxis|XCenter|YCenter|ZCenter|Radius) = ([-0-9.e+]+);', geo)}
-    cx, cy, z0, radius, height = _CYLINDER
-    if not {'ZAxis', 'XCenter', 'YCenter', 'ZCenter', 'Radius'} <= set(settings):
-        add('cylinder_field_half_axis', False, sorted(settings))
+    window = (0.0, 0.0, 0.0, 1.0 * um, 1.0 * um, 1.0 * um)   # origin 0, longest side 1 um: the .geo scale
+    tree = _field_tree(geo_text(window, window, [solid], _H_MAX, _H_MAX / 100.0, 2.0 * _H_MAX, _GROWTH))
+    _, kinds, lists, background = tree
+    roots = lists.get(background, []) if background is not None else []
+    if len(roots) != 1 or kinds.get(roots[0]) != 'MathEval':
+        add('cylinder_size_ramp', False, {'roots': roots, 'kinds': [kinds.get(root) for root in roots]})
         return
-    axis = np.array([settings.get('XAxis', 0.0), settings.get('YAxis', 0.0), settings['ZAxis']])
-    centre = np.array([settings['XCenter'], settings['YCenter'], settings['ZCenter']])
-    heights = z0 + height * np.array([-0.1, 0.1, 0.5, 0.9, 1.1])
-    points = np.column_stack([np.full(5, cx), np.full(5, cy), heights])
-    gmsh_inside = np.abs((points - centre) @ axis) < axis @ axis
-    add('cylinder_field_half_axis', math.isclose(settings['ZAxis'], 0.5 * height, rel_tol=1e-9)
-        and np.array_equal(gmsh_inside, solid.contains(points)),
-        {'ZAxis_over_height': settings['ZAxis'] / height, 'gmsh_inside': gmsh_inside.tolist()})
+    cx, cy, z0, radius, height = _CYLINDER
+    points = np.array([[cx, cy, z0 + 0.5 * height], [cx + 1.5 * radius, cy, z0 + 0.5 * height],
+                       [cx, cy, z0 + 1.2 * height], [cx + 1.2 * radius, cy, z0 - 0.2 * height],
+                       [cx, cy + 0.5 * radius, z0 + 0.9 * height]])
+    values = np.minimum(np.array([_field_value(tree, roots[0], point, um) for point in points]) * um, _H_MAX)
+    twin = SizedRegion('solid', _CYLINDER_SIZE, solid=solid).sizes(points, _GROWTH, _H_MAX)
+    add('cylinder_size_ramp', float(np.max(np.abs(values - twin) / twin)) <= _GEO_RTOL,
+        {'values': values.tolist(), 'twin': twin.tolist()})
 
 
 def _sliver_count_checks(add):
@@ -220,8 +218,8 @@ def _refusal_checks(add):
 
 def _gmsh_checks(add):
     """With gmsh: the annulus refined at its surface (model path) has fine elements at the hole surface, a coarse hole
-    core, an estimate within _ESTIMATE_FACTOR; a sized z cylinder is coarse again 0.05 .. 0.1 um above its end (the
-    half-length Cylinder axis). Skipped without gmsh."""
+    core, an estimate within _ESTIMATE_FACTOR; a sized z cylinder is coarse again 0.15 .. 0.25 um above its end (its
+    ramp ends there: no refinement beyond the solid's length). Skipped without gmsh."""
     from ..model.meshing import estimate_mesh
     from ..model.schema import get_registry
     from ..model.tetrahedral_meshing import tetrahedralize
@@ -259,7 +257,7 @@ def _gmsh_checks(add):
     centroids, _, _, rod_edges = _tet_stats(mesh_solids_with_gmsh(window, [rod], _H_MAX, growth=_GROWTH))
     axial = np.hypot(centroids[:, 0] - cx, centroids[:, 1] - cy) < 0.5 * radius
     top = z0 + height
-    above = axial & (centroids[:, 2] > top + 0.05 * um) & (centroids[:, 2] < top + 0.1 * um)
+    above = axial & (centroids[:, 2] > top + 0.15 * um) & (centroids[:, 2] < top + 0.25 * um)
     inside = axial & (centroids[:, 2] > z0 + 0.03 * um) & (centroids[:, 2] < top - 0.03 * um)
     above_edge = float(rod_edges[above].mean()) if above.any() else None
     inside_edge = float(rod_edges[inside].mean()) if inside.any() else None
@@ -272,7 +270,7 @@ def _check_refinement_places(results_by_name):
     checks = SubChecks()
     add = checks.add
 
-    for group in (_surface_twin_checks, _surface_geo_checks, _cylinder_axis_checks, _sliver_count_checks,
+    for group in (_surface_twin_checks, _surface_geo_checks, _cylinder_ramp_checks, _sliver_count_checks,
                   _sizing_checks, _refusal_checks, _gmsh_checks):
         group(add)
     return checks_result(checks)
@@ -287,15 +285,15 @@ REFINEMENT_PLACES_SELFTEST_CASES = (
             f'closed-form distances to their surfaces ({_TWIN_RTOL:g} um), surface_sizes = size + (growth - 1) x '
             'distance capped at h_max; the .geo sized surfaces are one Max root each over MathEval / Min / Max only, '
             f'no field references, strings within GEO_STRING_MAX, evaluated in Python = the twin ({_GEO_RTOL:g}); '
-            "the Cylinder field's ZAxis is half the height and gmsh's inside rule then matches Solid.contains; a "
+            'a sized z cylinder is one MathEval ramp (no Cylinder field step) equal to SizedRegion.sizes; a '
             'flat sliver counts as poor, a 20:1:1 Kuhn orthoscheme and brick mesh (radius ratio below the limit) '
             "do not; tetrahedron_sizing puts where 'edges' into edge_sizes and 'surface' into surface_sizes, the "
             "gmsh estimate counts unrefined < edges / surface < inside, the JSON round trip keeps where; 'edges' "
             'refused by builtin tetrahedra and a tensor mesh (sizing and validate), a sphere warned. With gmsh: '
             f'the annulus refined at its surface has elements touching the hole surface <= {_NEAR_FACTOR:g} x the '
             f'size, a hole core >= {_CORE_VOLUME_RATIO:g} of the unrefined mean element volume, estimate / built '
-            f'within {_ESTIMATE_FACTOR:g}x; a sized z cylinder has mean edges >= {_ABOVE_FACTOR:g} x its size 0.05 .. '
-            '0.1 um above its end; skipped without gmsh. error = failed sub-checks, tolerance 0.'),
+            f'within {_ESTIMATE_FACTOR:g}x; a sized z cylinder has mean edges >= {_ABOVE_FACTOR:g} x its size 0.15 .. '
+            '0.25 um above its end; skipped without gmsh. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_refinement_places,
         max_wall_time=300.0),

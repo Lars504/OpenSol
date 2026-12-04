@@ -282,8 +282,8 @@ def _write_exports(directory, results) -> list:
 def load_summary(directory):
     """summary.json of a results directory alone, derived (+ reference / error) / sweep derived (+ reference / error) /
     curve_error (+ sweep) max, rms / fixed_point (+ wavelength_fixed_points) relative_change / derived_series values
-    (+ sweep) / convergence level value, relative_change, derived non-finite strings back as floats (as live);
-    FileNotFoundError when absent."""
+    (+ sweep) / convergence level value, relative_change, derived / every value of _NUMERIC_SUMMARY_TREES non-finite
+    strings back as floats (as live); FileNotFoundError when absent."""
     summary_path = Path(directory) / SUMMARY_FILE
     if not summary_path.is_file():
         raise FileNotFoundError(f'{summary_path} not found: {directory} is not an open_sol results directory')
@@ -317,7 +317,25 @@ def load_summary(directory):
             level.update({key: _nonfinite_float(level[key]) for key in ('value', 'relative_change') if key in level})
             if isinstance(level.get('derived'), dict):
                 level['derived'] = {name: _nonfinite_float(value) for name, value in level['derived'].items()}
+    for key in _NUMERIC_SUMMARY_TREES:   # numeric records throughout (curve points, sector values, fits, histories)
+        for holder in (summary, sweep if isinstance(sweep, dict) else {}):
+            if key in holder:
+                holder[key] = _nonfinite_tree(holder[key])
     return summary
+
+
+# summary.json slots whose every 'nan' / 'inf' / '-inf' string value is a non-finite float (their texts are labels,
+# units and names, never those words)
+_NUMERIC_SUMMARY_TREES = ('derived_curves', 'parity_sectors', 'estimation', 'optimization')
+
+
+def _nonfinite_tree(value):
+    """Copy of a JSON value with every non-finite string value back as a float (dict keys unchanged)."""
+    if isinstance(value, dict):
+        return {key: _nonfinite_tree(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_nonfinite_tree(item) for item in value]
+    return _nonfinite_float(value)
 
 
 def load_results(directory):

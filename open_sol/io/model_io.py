@@ -182,9 +182,14 @@ def read_curve_data(path):
 # ---- helpers ----
 def _write_text_atomic(path, text):
     """Write UTF-8 text to '<file>.partial', then os.replace it over `path` (never a half-written file)."""
+    _write_atomic(path, lambda partial_path: partial_path.write_text(text, encoding='utf-8'))
+
+
+def _write_atomic(path, write):
+    """write(partial path) to '<file>.partial', then os.replace it over `path` (removed again on any failure)."""
     partial_path = path.with_name(path.name + '.partial')
     try:
-        partial_path.write_text(text, encoding='utf-8')
+        write(partial_path)
         os.replace(partial_path, path)
     except BaseException:
         partial_path.unlink(missing_ok=True)
@@ -320,8 +325,9 @@ def _write_csv(path, names, columns, metadata):
             raise ValueError(f"column '{name}' is complex; export .npz")
     table = np.column_stack([np.asarray(column, dtype=np.float64) for column in columns])
     header_lines = _csv_metadata_lines(metadata) + [_csv_row_text(names)]
-    np.savetxt(path, table, fmt='%.9g', delimiter=',', header='\n'.join(header_lines), comments='',
-               encoding='utf-8')
+    _write_atomic(path, lambda partial_path: np.savetxt(partial_path, table, fmt='%.9g', delimiter=',',
+                                                        header='\n'.join(header_lines), comments='',
+                                                        encoding='utf-8'))
 
 
 def _write_table_csv(path, columns, rows, metadata):
@@ -330,11 +336,13 @@ def _write_table_csv(path, columns, rows, metadata):
     for index, row in enumerate(rows):
         if len(row) != len(column_names):
             raise ValueError(f'table row {index} has {len(row)} values for {len(column_names)} columns')
-    with open(path, 'w', encoding='utf-8', newline='') as handle:
-        handle.write(''.join(f'{line}\n' for line in _csv_metadata_lines(metadata)))
-        writer = csv.writer(handle, lineterminator='\n')
-        writer.writerow(column_names)
-        writer.writerows([_csv_cell_text(value) for value in row] for row in rows)
+    def write(partial_path):
+        with open(partial_path, 'w', encoding='utf-8', newline='') as handle:
+            handle.write(''.join(f'{line}\n' for line in _csv_metadata_lines(metadata)))
+            writer = csv.writer(handle, lineterminator='\n')
+            writer.writerow(column_names)
+            writer.writerows([_csv_cell_text(value) for value in row] for row in rows)
+    _write_atomic(path, write)
 
 
 def _csv_metadata_lines(metadata):

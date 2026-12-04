@@ -8,7 +8,8 @@ import numpy as np
 
 from .backend import array_module_of
 
-_LSTSQ_RCOND = 1e-10   # Anderson least squares: singular values below this x the largest are dropped
+_LSTSQ_RCOND = 1e-10   # Anderson least squares (normal equations): eigenvalues below this x the largest are dropped
+_GRAM_ROUNDOFF_EPS = 100.0   # x the state dtype's eps: the normal-equation rcond floor above the Gram's own roundoff
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,8 @@ class DampingSettings:
 class AndersonHistory:
     """Walker-Ni Anderson mixing of depth m in the scaled norm: step = beta f - (dX + beta dF) gamma with gamma =
     argmin |(f - dF gamma) / scale|; differences of successive iterates in (m, N) ring buffers (also the stationary
-    study's loop-back mixing, model.study)."""
+    study's loop-back mixing, model.study). Real states only (complex: mix real pairs); gamma from the normal equations,
+    so directions whose singular value is below sqrt(rcond) x the largest are dropped (rcond >= the dtype's roundoff)."""
 
     def __init__(self, depth):
         self.depth = int(depth)
@@ -48,6 +50,7 @@ class AndersonHistory:
         self._x_previous = self._f_previous = None
         self._count = self._next = 0
         self._weighted_scale = None   # the scale the kept weighted df rows were divided by (None: none kept)
+        self._rcond = _LSTSQ_RCOND    # set from the state dtype at the first step
 
     def _same_scale(self, scale):
         """True when scale is the one the kept weighted rows used: the same array object (never changed in place
@@ -62,6 +65,10 @@ class AndersonHistory:
     def step(self, state, update, scale, relaxation):
         """Applied change of state for the undamped update f = proposal - state (one host transfer)."""
         if self._dx is None:
+            if state.dtype.kind != 'f':   # the bilinear products below are no inner product on complex states
+                raise TypeError(f"Anderson mixing needs a real float state, got dtype {state.dtype}: mix complex "
+                                'values as real pairs (model.study._LoopBackMixer)')
+            self._rcond = max(_LSTSQ_RCOND, _GRAM_ROUNDOFF_EPS * float(np.finfo(state.dtype).eps))
             flat = state.reshape(1, -1)
             self._dx = flat.repeat(self.depth, axis=0)   # contents overwritten before use
             self._df = flat.repeat(self.depth, axis=0)
@@ -88,7 +95,7 @@ class AndersonHistory:
             self._weighted_scale = scale
         self._weighted[count] = (update / scale).ravel()
         products = np.asarray((self._weighted[:count + 1] @ self._weighted[:count].T).tolist())
-        gamma = np.linalg.lstsq(products[:count], products[count], rcond=_LSTSQ_RCOND)[0]
+        gamma = np.linalg.lstsq(products[:count], products[count], rcond=self._rcond)[0]
         # step -= (dX + beta dF)^T gamma as two GEMVs over the ring rows (one small upload, no per-row loop)
         xp = array_module_of(self._dx)
         weights = xp.asarray(gamma, dtype=self._dx.dtype)

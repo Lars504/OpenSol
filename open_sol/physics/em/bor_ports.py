@@ -41,6 +41,7 @@ _THETA_FLOOR = 1e-12
 _START_VECTOR_SEED = 11
 _UNIFORM_TOLERANCE = 1e-2       # relative row-width change around a port line before the warning
 _MATERIAL_TOLERANCE = 1e-9      # relative eps / mu change between the port rows before the warning
+_GROUP_RELATIVE_STEP = 1e-4     # omega (1 -+ this): eps of the material dispersion in n_group
 _DB_PER_CM = 0.2 / math.log(10.0)   # loss_db_per_cm = -_DB_PER_CM x Im beta [1/m] (power ~ exp(2 Im beta z))
 _CPML_ATTRIBUTES = ('cpml_npml', 'cpml_order', 'cpml_sigma_factor', 'cpml_kappa_max', 'cpml_alpha_max')
 _COMPONENT_CODES = {'E_r': 0, 'u': 1, 'E_z': 2}
@@ -149,12 +150,13 @@ def _target_index(line_materials, n_window):
 
 
 def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, line_materials, omega, azimuthal_order,
-                     n_modes, n_window, truncated=False, start=0, previous=None):
+                     n_modes, n_window, truncated=False, start=0, previous=None, dispersion=None):
     """PortModes of a line over r cells [start, len(dr_cells)) (dr_cells from the axis; start > 0: annular, the
     cells below are PEC) with materials BORMaterials (n, 1) (the line row from the axis), end 'cpml' (boundary_config's
     grading) | 'pec' | 'pmc', rows of width row_width [m]; up to n_modes modes, the PML share over the first n_window
     cells; previous: an earlier PortModes of the line whose modes ([X; psi X] summed, a random share added) start
-    ARPACK when their slice keys fit (E5), else a seeded random start."""
+    ARPACK when their slice keys fit (E5), else a seeded random start; dispersion: (relative step, line materials at
+    omega (1 - step), at omega (1 + step)) puts the material dispersion of eps into n_group."""
     import scipy.sparse
     import scipy.sparse.linalg
     dr_cells = np.asarray(dr_cells, dtype=np.float64)
@@ -177,11 +179,13 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
     def rows(values):
         return None if values is None else np.repeat(np.asarray(values)[:, :1], _STRIP_ROWS, axis=1)
 
-    strip_materials = BORMaterials(eps=rows(line_materials.eps), mu=rows(line_materials.mu),
-                                   pec=rows(line_materials.pec), eps_rr=rows(line_materials.eps_rr),
-                                   eps_zz=rows(line_materials.eps_zz))
-    strip = assemble_bor((dr_cells, np.full(_STRIP_ROWS, row_width)), strip_config, pml_dx, strip_materials, omega,
-                         azimuthal_order, window=(slice(0, int(n_window)), slice(0, _STRIP_ROWS)))
+    def strip_of(materials):   # the PML stretch and PEC cells always those at omega
+        strip_materials = BORMaterials(eps=rows(materials.eps), mu=rows(materials.mu), pec=rows(line_materials.pec),
+                                       eps_rr=rows(materials.eps_rr), eps_zz=rows(materials.eps_zz))
+        return assemble_bor((dr_cells, np.full(_STRIP_ROWS, row_width)), strip_config, pml_dx, strip_materials,
+                            omega, azimuthal_order, window=(slice(0, int(n_window)), slice(0, _STRIP_ROWS)))
+
+    strip = strip_of(line_materials)
     codes, indices = line_keys(n_line)
     inverse = _inverse_index(strip)
     positions = [inverse[_full_indices(strip.shape, codes, indices, s)] for s in range(_STRIP_ROWS)]
@@ -225,7 +229,18 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
     theta = np.asarray(theta, dtype=np.complex128)
     usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
 
-    mass = strip.mass[centre]
+    # d(omega^2 mass)/d omega of the pencil term -psi (omega / C0)^2 mass: 2 omega mass, or with dispersion the central
+    # difference of omega^2 mass(eps(omega)) (mu and the PML stretch held at omega)
+    mass_slope = 2.0 * omega * strip.mass[centre]
+    if dispersion is not None:
+        relative_step, below, above = dispersion
+        relative_step = float(relative_step)
+        if not 0.0 < relative_step < 1.0:
+            raise ValueError(f'dispersion relative step must be in (0, 1), got {relative_step!r}')
+        omega_below, omega_above = omega * (1.0 - relative_step), omega * (1.0 + relative_step)
+        mass_below, mass_above = (strip_of(materials).mass[centre] for materials in (below, above))
+        mass_slope = ((omega_above ** 2 * mass_above - omega_below ** 2 * mass_below)
+                      / (omega_above - omega_below))
     weights = strip.energy_weights[centre]
     outside = ~strip.in_window[centre]
     end_points = indices >= n_line - 1   # next to the outer end; and next to an inner metal end the model lacks
@@ -252,9 +267,9 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
             continue
         beta = complex(-cmath.phase(psi), math.log(abs(psi))) / row_width
         # n_group: Hellmann-Feynman on the pencil, left vector = the backward partner; only the mass term depends on
-        # omega here (material dispersion and the PML stretch are held at omega)
+        # omega here (mass_slope: material dispersion when given; the PML stretch held at omega)
         d_pencil_d_psi = middle @ vector + 2.0 * psi * (upper @ vector)
-        d_pencil_d_omega = -psi * 2.0 * omega / C0 ** 2 * mass * vector
+        d_pencil_d_omega = -psi / C0 ** 2 * mass_slope * vector
         d_psi = -(backward @ d_pencil_d_omega) / (backward @ d_pencil_d_psi)
         n_group = float((C0 * 1j * d_psi / (row_width * psi)).real)
         edge_field = float(np.max(np.abs(vector[end_points])) / np.max(np.abs(vector)))
@@ -457,9 +472,15 @@ class _BORPort:
         if port_modes is None:   # E5: an earlier solve of this line at the same order starts ARPACK (omega scans)
             previous = (self.port_modes if self.port_modes is not None
                         and self.port_modes.azimuthal_order == system.azimuthal_order else None)
+            shifted = []   # n_group's material dispersion (poles, sigma_e / omega): the line at omega (1 -+ step)
+            for factor in (1.0 - _GROUP_RELATIVE_STEP, 1.0 + _GROUP_RELATIVE_STEP):
+                around = physics._bor_materials(system.omega * factor)
+                shifted.append(BORMaterials(eps=line(around.eps), mu=line(around.mu), pec=line(around.pec),
+                                            eps_rr=line(around.eps_rr), eps_zz=line(around.eps_zz)))
             port_modes = solve_port_modes(dr_cells, row_width, self.end_kind, physics.boundary_config, physics.pml_dx,
                                           line_materials, system.omega, system.azimuthal_order, n_modes,
-                                          self.n_window, truncated=self.truncated, start=self.start, previous=previous)
+                                          self.n_window, truncated=self.truncated, start=self.start, previous=previous,
+                                          dispersion=(_GROUP_RELATIVE_STEP, *shifted))
             solved_lines[line_key] = port_modes
         index = None if self.mode is None else track_mode(self.mode, port_modes)
         if index is None:

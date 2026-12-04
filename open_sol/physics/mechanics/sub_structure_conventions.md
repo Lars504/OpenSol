@@ -95,6 +95,10 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   arrays (its kind / unit / bounds; an allocated c16 / c26 switches its monoclinic kernel on in a shared model).
 - solid = c11 > 0, so a c_ij-only cell is solid and must set every entry its formulation reads (a crystal entry expands
   to all: no youngs_modulus needed).
+- Plane stress condenses T_3 = 0 only (`operator_coefficients`): the 2D arrays carry no c_I4 / c_I5, so a crystal with
+  anti-plane couplings (c14 of quartz / lithium niobate in its z plane) is too stiff there (T_4 = T_5 = 0 left out;
+  Z-cut quartz ~16 %). The fix needs those arrays plus the {3, 4, 5} Schur complement in the operator, thermal and
+  strain rules.
 
 ## Eigenfrequency study, 2D (`modal.py`)
 - Pencil, ranking, rigid modes, several shifts, band search and merge: `modal.py` header. Every solver (tensor 2D,
@@ -455,6 +459,8 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
   the modal studies keeps both, or the feature's validation refuses it.
 - One private host `SparseDirectSolver('scipy_splu', 'cpu')` per mode, like the squeeze films: no solver role, not in
   work_counters, host memory in the feature's memory_estimate.
+- The source reads the small-strain mode strain B_L u: after a geometric_nonlinearity static state the B_NL(u0) u part
+  is left out (validation warns); adding it needs a fem strain source about u0.
 - k / k_xx / k_yy / k_zz / cp are allocated only with an enabled feature (or a heat physics): code reading them
   outside the feature must not assume they exist.
 - Accuracy vs Lifshitz-Roukes (selftests_thermoelastic.py): planar tensor 0.4 % at 16 cells over h (8: 1 % off the

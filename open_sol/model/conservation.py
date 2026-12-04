@@ -81,10 +81,13 @@ def conservation_messages(record):
         if check['status'] == 'ok':
             continue
         where = '.'.join(part for part in (check['physics'], check['source']) if part)
+        residual = check['residual']
+        judged = (f"relative residual {residual:.3g} above "
+                  f"{check['fail_above'] if check['status'] == 'failed' else check['warn_above']:g}"
+                  if residual is not None and math.isfinite(residual)
+                  else f'relative residual {residual} (not finite: the checked results are not finite)')
         text = (f"conservation check {check['check']} ({where}{', ' + check['label'] if check.get('label') else ''}): "
-                f"relative residual {check['residual']:.3g} above "
-                f"{check['fail_above'] if check['status'] == 'failed' else check['warn_above']:g} "
-                f"({CHECKS[check['check']][2]}); terms {_terms_text(check['terms'])}")
+                f"{judged} ({CHECKS[check['check']][2]}); terms {_terms_text(check['terms'])}")
         (failures if check['status'] == 'failed' else warnings).append(text)
     return warnings, failures
 
@@ -109,17 +112,21 @@ def _collect(records, skipped, kind, physics, source, produce):
 
 
 def _judged(entry):
-    """A residual record with its thresholds and status; ValueError for an unknown check or a residual that is not a
-    finite number >= 0 (a broken check fails loudly instead of passing)."""
+    """A residual record with its thresholds and status; a NaN / inf residual (non-finite results) is above every
+    threshold: failed (a warning-only check: warning); ValueError for an unknown check or a negative residual (a broken
+    check fails loudly instead of passing)."""
     name = entry['check']
     if name not in CHECKS:
         raise ValueError(f'unknown conservation check {name!r}; expected one of {sorted(CHECKS)}')
     residual = float(entry['residual'])
-    if not (math.isfinite(residual) and residual >= 0.0):
-        raise ValueError(f'conservation check {name}: residual must be finite and >= 0, got {residual!r}')
+    if residual < 0.0:
+        raise ValueError(f'conservation check {name}: residual must be >= 0, got {residual!r}')
     warn_above, fail_above, _ = CHECKS[name]
-    status = ('failed' if fail_above is not None and residual > fail_above
-              else 'warning' if residual > warn_above else 'ok')
+    if not math.isfinite(residual):
+        status = 'failed' if fail_above is not None else 'warning'
+    else:
+        status = ('failed' if fail_above is not None and residual > fail_above
+                  else 'warning' if residual > warn_above else 'ok')
     terms = {key: _plain(value) for key, value in (entry.get('terms') or {}).items()}
     return {'check': name, 'physics': entry['physics'], 'source': entry['source'], 'label': entry.get('label', ''),
             'residual': residual, 'warn_above': warn_above, 'fail_above': fail_above, 'status': status,
@@ -185,6 +192,11 @@ def _eme_port_records(result):
     n_lo, n_hi = int(counts['lo']), int(counts['hi'])
     if matrix.shape != (n_lo + n_hi, n_lo + n_hi):
         raise ValueError(f'eme_ports S-matrix shape {matrix.shape} does not match its mode counts ({n_lo}, {n_hi})')
+    non_finite = int(np.count_nonzero(~np.isfinite(matrix)))
+    if non_finite:   # NaN would compare False everywhere below (max(0, nan - 1) == 0): fail both checks instead
+        terms = {'non_finite_entries': non_finite, 'entries': int(matrix.size)}
+        return [{'check': 's_reciprocity', 'residual': math.nan, 'terms': terms},
+                {'check': 's_passivity', 'residual': math.nan, 'terms': terms}]
     largest = float(np.max(np.abs(matrix))) if matrix.size else 0.0
     entries = []
     if largest > 0.0 and n_lo and n_hi:
@@ -206,8 +218,8 @@ def _eme_port_records(result):
     block = matrix[np.ix_(kept, kept)]
     fractions = np.abs(block) ** 2 * powers[kept][:, None] / powers[kept][None, :]
     totals = fractions.sum(axis=0)   # per excitation (column): reflected + transmitted power fraction
-    worst = int(np.argmax(totals))
-    excess = max(0.0, float(totals[worst]) - 1.0)
+    worst = int(np.argmax(totals))   # the first NaN when there is one (non-finite mode powers)
+    excess = float(totals[worst]) - 1.0 if math.isnan(totals[worst]) else max(0.0, float(totals[worst]) - 1.0)
     entries.append({'check': 's_passivity', 'residual': excess,
                     'terms': {'worst_output_fraction': float(totals[worst]), 'excitation_port_mode': int(kept[worst]),
                               'propagating_port_modes': int(kept.size)}})
@@ -301,6 +313,11 @@ def _terminal_record(spec, physics_spec, features):
             return {'check': check, 'skipped': f"features {', '.join(injecting)} inject current / charge"}
         if any(coupling.enabled and coupling.target == physics_spec.name for coupling in spec.couplings):
             return {'check': check, 'skipped': 'a coupling writes into this physics'}
+    voltages = {_float_cell(features[name].get('voltage')) if isinstance(features.get(name), dict) else None
+                for name in terminal_names}
+    if physics_spec.type in _POTENTIAL_TYPES and len(voltages) == 1 and None not in voltages:
+        # no injection and one potential: no current flows, and the roundoff currents would judge as a residual ~1
+        return {'check': check, 'skipped': 'every terminal holds the same voltage: no current to balance'}
     currents, gross_parts = [], []
     for name in terminal_names:
         result = features.get(name)

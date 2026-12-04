@@ -136,14 +136,18 @@ first bring the background physics (those without the study's hook) to a station
   the drawing plane: code mapping between it and the cells goes through `geometry.DomainMap` (model sub file "Polar /
   spherical domains"), never through the logical widths. Vector / tensor components keep their _x / _y names in the
   grid frame (a renderer relabels them with `core.renderer.polar_field_infos`).
-- `pos_to_cell*` = containing cell (an edge coordinate goes to the upper cell), clamped. Spans / boxes cover
+- `pos_to_cell*` = containing cell (an edge coordinate goes to the upper cell), clamped to the window (a ValueError
+  only beyond the whole padded grid). Spans / boxes cover
   `[cell(lo), cell(hi)+1)`: an edge exactly on a cell edge takes one extra cell. Rectangles / polygons test centres
   half-open, circles / ellipses closed.
 - `coordinate_grids()` X / Y are zero-stride views of the 1D centres (cupy does not make them read-only): consumers
   stay elementwise and never write into them. They are clamped by default (PML cells take the nearest window centre:
-  masks, x / y expressions); `rect_mask / circle_mask` use unclamped centres.
+  masks, x / y expressions); script `rect_mask / circle_mask` clamp the same way (float64 centres), so a script
+  waveguide reaching the window edge runs through the PML as in a model (`clamp_to_physical=False`: window only).
 - `Domain.size_x/y` are requested; `physical_extent()` is the meshed window (use it for display). `Domain.dx` =
-  dx_min on graded grids. `boundary_config=None` pads `npml` (15) on every side.
+  dx_min on graded grids. `boundary_config=None` pads `npml` (15) on every side; a boundary_config must carry
+  `npml_sides` (padding), and a periodic axis of `Domain.uniform` / `Domain3D.uniform` must be a whole number of
+  cells (ValueError: the period would be the rounded-up width).
 - `npml_sides` is padding, not only PML: an EM mirror face (symmetric / antisymmetric) pads one ghost cell
   (`BoundaryConfig.ghost_faces`), so the mirror plane is the window edge for every physics of the model; code sizing
   CPML layers reads the bc type, not the count. Model mirror planes also come from features (the `symmetry` feature

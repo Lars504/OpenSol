@@ -3,7 +3,7 @@ profile_machine (the machine profile of the run-time estimate)."""
 from pathlib import Path
 
 from .. import __version__
-from ..core.backend import default_backend_name
+from ..core.backend import default_backend_name, gpu_available
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.time_estimate import format_seconds
 from ..core.time_profile import profile_path, profile_text, run_profile
@@ -66,6 +66,10 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
             estimates, override_issues = _judged_estimates(model_spec, registry, estimates, override_issues)
         issues = override_issues + validate(model_spec, registry, memory_budget=memory_budget, host_budget=host_budget,
                                             estimates=estimates)
+        if solver_backend(model_spec) == 'gpu' and not gpu_available():   # a valid model, but not on this machine
+            issues.append(Issue('warning', ('solvers',), "backend 'gpu' but this machine has no usable GPU (cupy and "
+                                                         "a CUDA device): a run here fails at its start; use backend "
+                                                         "'cpu' or 'auto'"))
         parameter_values, meshes = estimates.parameters, estimates.estimated_meshes()
         mesh_errors = {name: str(error) for name, error in estimates.mesh_errors.items() if error is not None}
         memory = estimates.memory

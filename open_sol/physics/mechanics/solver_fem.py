@@ -709,6 +709,8 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         else:
             self._tractions.append((edges, float(t_x), float(t_y)))
         self._loads_dirty = True
+        if self.prestressed:   # a loaded static state (K_sigma / K_T, the harmonic factor keyed on it) follows the loads
+            self._prestress = None
 
     def set_held_values(self, dof_mask, u_x=None, u_y=None, u_z=None) -> None:
         """Set the held values [m] (None = unchanged) on a hold's dof mask (n_global, components) in place: the held set
@@ -741,6 +743,8 @@ class SolidMechanicsFEMPhysics(PhysicsDriveHooks, FEMSolidCommon, MultiShiftMode
         for component, value in enumerate((f_x, f_y)):
             self._body_force[:, component] += np.where(elements, self._element_values(value, 'body force'), 0.0)
         self._loads_dirty = True
+        if self.prestressed:   # as add_edge_traction
+            self._prestress = None
 
     def add_node_probe(self, node: int, component: str = 'u_abs') -> FieldProbe:
         """Record an output field or energy density at mesh node `node` (its nodal value) whenever step records

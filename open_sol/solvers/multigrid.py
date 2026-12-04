@@ -66,6 +66,9 @@ FILTER_BYTES_PER_ENTRY = 28
 # float32 rounding changes the preconditioner, not CG's float64 answer
 HIERARCHY_DTYPE = np.float32
 HIERARCHY_VALUE_BYTES = 4
+# largest |a_ii| of the fine operator the float32 hierarchy accepts (setup raises outside): the coarse operators and
+# their l1 weights (~1 / a_ii) keep ~8 decades of float32 range on either side (SI diffusion operators: ~1e-25 - 1e9)
+HIERARCHY_DIAGONAL_RANGE = (1e-30, 1e30)
 
 
 def tentative_bytes(n_unknowns) -> int:
@@ -901,7 +904,12 @@ class MultigridPreconditioner:
         from ..core.backend import synchronize, to_host
         if operator.shape[0] != operator.shape[1]:
             raise ValueError(f'multigrid needs a square operator, got shape {operator.shape}')
-        seconds = {'aggregation': 0.0, 'products': 0.0, 'coarsest': 0.0}
+        largest_diagonal = float(self._xp.abs(operator.diagonal()).max()) if operator.shape[0] else 1.0
+        low, high = HIERARCHY_DIAGONAL_RANGE
+        if not low <= largest_diagonal <= high:   # NaN fails too
+            raise ValueError(f'multigrid: largest operator diagonal {largest_diagonal:.3g} outside {low:g} - {high:g}, '
+                             'where the float32 hierarchy under- / overflows (rescale the system, or use jacobi)')
+        seconds ={'aggregation': 0.0, 'products': 0.0, 'coarsest': 0.0}
         if self._device_cycle is not None:   # its plans and graphs hold the old hierarchy's vectors
             self.n_cycle_graphs += self._device_cycle.n_graphs
             self._device_cycle = None

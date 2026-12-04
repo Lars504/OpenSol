@@ -430,7 +430,8 @@ def line_eigenpairs(stiffness, mass, keep, count, target=0.0):
     """(eigenvalues (count,), vectors (n_dofs, count)) of K u = lambda M u on the kept dofs (bool mask or indices),
     nearest to target (lambda = omega^2 for K - omega^2 M), sorted by |lambda - target|; removed dofs are 0 in the
     vectors. Dense up to DENSE_EIGEN_DOFS kept dofs, else ARPACK shift-invert (eigsh when K and M are real symmetric,
-    else eigs, whose M must be real symmetric positive semi-definite); both on the equilibrated pencil S K S, S M S."""
+    else eigs on the explicit operator (K - target M)^-1 M with M=None: ARPACK's M= inner product needs a real SPD M,
+    which a complex PML mass is not); both on the equilibrated pencil S K S, S M S."""
     import scipy.linalg
     import scipy.sparse.linalg
     n_dofs = stiffness.shape[0]
@@ -457,9 +458,15 @@ def line_eigenpairs(stiffness, mass, keep, count, target=0.0):
     elif hermitian:
         eigenvalues, vectors = scipy.sparse.linalg.eigsh(reduced_stiffness.tocsc(), k=count,
                                                          M=reduced_mass.tocsc(), sigma=float(target), which='LM')
-    else:
-        eigenvalues, vectors = scipy.sparse.linalg.eigs(reduced_stiffness.tocsc().astype(np.complex128), k=count,
-                                                        M=reduced_mass.tocsc(), sigma=target, which='LM')
+    else:   # nu = 1 / (lambda - target) of (K - target M)^-1 M: the largest nu are the lambda nearest target
+        from ..solvers.sparse_direct import _host_superlu, superlu_solve
+        shift = complex(target)
+        mass_csr = reduced_mass.astype(np.complex128).tocsr()
+        factor = _host_superlu((reduced_stiffness.astype(np.complex128) - shift * mass_csr).tocsc())
+        operator = scipy.sparse.linalg.LinearOperator((kept.size, kept.size), dtype=np.complex128,
+                                                      matvec=lambda vector: superlu_solve(factor, mass_csr @ vector))
+        inverted, vectors = scipy.sparse.linalg.eigs(operator, k=count, which='LM')
+        eigenvalues = shift + 1.0 / inverted
     chosen = np.argsort(np.abs(eigenvalues - target), kind='stable')[:count]
     full = np.zeros((n_dofs, count), dtype=vectors.dtype)
     full[kept] = scale[:, None] * vectors[:, chosen]

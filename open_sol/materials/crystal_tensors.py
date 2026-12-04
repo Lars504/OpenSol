@@ -130,8 +130,8 @@ CRYSTALS = {
         'follows the [111] Ga face convention',
         photoelastic={'p11': -0.165, 'p12': -0.140, 'p44': -0.072},
         pockels={'r41': 1.43e-12},
-        optical_reference='p at 1.15 um: Dixon 1967 (J. Appl. Phys. 38, 5149), as tabulated in arXiv 2611.24530 (p '
-                          'depends strongly on wavelength near the 870 nm band edge); r41 1.43 pm/V as Zhu et al. '
+        optical_reference='p at 1.15 um: Dixon 1967 (J. Appl. Phys. 38, 5149; p depends strongly on wavelength near '
+                          'the 870 nm band edge); r41 1.43 pm/V as Zhu et al. '
                           '2021; the r41 sign relative to e14 depends on the axis convention (+1.43 and -1.5 pm/V '
                           'are both quoted; measured magnitudes 1.3 unclamped, 1.9 clamped) and is not settled '
                           '(Adachi 1985, J. Appl. Phys.)'),

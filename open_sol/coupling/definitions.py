@@ -6,7 +6,7 @@ import math
 import pkgutil
 from dataclasses import dataclass
 
-from ..core.constants import C0, DTYPE
+from ..core.constants import C0, DTYPE, TENSOR_MESH
 from ..model.definition_helpers import evaluates_to, selected_material_data, study_duration
 from ..model.expressions import FIELD_COORDINATE_NAMES, compile_expression
 from ..model.schema import (TIME_DEPENDENT_STUDY, CouplingType, Issue, Param, coupling_reads_absorbed_power,
@@ -130,6 +130,20 @@ def source_steps_in_time(vctx, physics_spec):
         return False
     settings = vctx.values(physics_type.settings, physics_spec.settings)
     return bool(settings is not None and physics_type.steps_in_time(settings))
+
+
+def tensor_mesh_issues(vctx, coupling_spec, role, reason):
+    """Error when the coupling's `role` ('source' / 'target') physics runs on an element mesh (its transform needs
+    tensor cells: reason says why); [] when the physics or its mesh is unknown (reported there)."""
+    try:
+        physics_spec = vctx.spec.physics_by_name(getattr(coupling_spec, role))
+        kind = vctx.spec.mesh_of(physics_spec).kind
+    except KeyError:
+        return []
+    if kind == TENSOR_MESH:
+        return []
+    return [Issue('error', ('coupling', coupling_spec.name),
+                  f"{role} '{physics_spec.name}' runs on a {kind} mesh, but {reason}: put it on a tensor mesh")]
 
 
 def absorbed_power_reader_issues(vctx, coupling_spec):
@@ -384,13 +398,15 @@ def _coupling_types(em_types, absorbing_em_types, has_currents):
                     'continued from the previous one; no em_modes or time-domain physics beside it). em_fdtd_hz puts '
                     'each E_x / E_y face loss into its lossy neighbour cells (sigma_e by conductivity, poles to the '
                     "dispersive cells); em_fdfd_hz uses each cell's loss with |E_x|^2, |E_y|^2 averaged over its two "
-                    'faces. Time-stepped EM: leave every null or equal to the heat every (validation warns otherwise); '
-                    'the final flush sends the last partial window merged with the previous full one (a study shorter '
-                    'than every * dt_EM delivers its power only there). A cw window W = every * dt_EM averages cos^2 '
+                    'faces. Time-stepped EM: leave every null or equal to the heat every (validation warns otherwise). '
+                    'A cw window W = every * dt_EM averages cos^2 '
                     'exactly only over whole half optical periods, else up to T_opt / (2 pi W) off, varying per cell '
-                    '(validation warns above 1 % naming the nearest whole-half-period every). Transient heat lags one '
-                    'window: its step over [kW, (k+1)W] uses the power of [(k-1)W, kW] (no source in the first, the '
-                    'last window never stepped). Pulsed EM sources feeding steady heat, transient heat or such a short '
+                    '(validation warns above 1 % naming the nearest whole-half-period every). Transient heat with '
+                    'every > 1 steps at the end of each window, over [kW, (k+1)W] with the power of that window, and '
+                    'the final flush steps the last partial window with its own power, so the stored heat is the '
+                    'absorbed energy (every = 1: each step uses the previous EM step). Steady heat: the final flush '
+                    'sends the last partial window merged with the previous full one (a study shorter than every * '
+                    'dt_EM delivers its power only there). Pulsed EM sources feeding steady heat, transient heat or such a short '
                     'study: validation warning. A second reader of the absorbed power of the same time-stepped EM '
                     'physics (em_heat_joule, em_semiconductor_generation): validation error (each transfer resets '
                     'the window).',

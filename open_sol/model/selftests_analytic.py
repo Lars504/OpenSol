@@ -69,7 +69,7 @@ def _results():
 
 def _check_analytic_calculus(results_by_name):
     """Every sub-check pass / fail; error = number of failed sub-checks, tolerance 0."""
-    from .analytic import derived_curve_plots, derived_curve_result, result_value
+    from .analytic import curve_functions, derived_curve_plots, derived_curve_result, result_value
 
     results = _results()
     checks = SubChecks()
@@ -90,6 +90,13 @@ def _check_analytic_calculus(results_by_name):
     first_x, last_x = float(overlap['x'][inside][0]), float(overlap['x'][inside][-1])
     add('cumtrapz_over_overlap', values[inside][-1], 0.5 * (last_x ** 2 - first_x ** 2), 1e-9)   # linear: exact
     add('cumtrapz_overlap_start', first_x, 0.5, 0.0101)   # the first curve point at or above 0.5 (h = 5e-3)
+    gap_functions = curve_functions(np.arange(5.0))   # an inner NaN gap is never bridged
+    gap_y = np.array([0.0, 1.0, math.nan, 3.0, 4.0])
+    gap_area, gap_slope = gap_functions['cumtrapz'](gap_y), gap_functions['gradient'](gap_y)
+    checks['calculus_nan_gap'] = {
+        'passed': bool(np.allclose(gap_area[:2], [0.0, 0.5]) and np.all(np.isnan(gap_area[2:]))
+                       and np.allclose(gap_slope[[0, 1, 3, 4]], 1.0) and np.isnan(gap_slope[2])),
+        'value': {'cumtrapz': gap_area.tolist(), 'gradient': gap_slope.tolist()}}
 
     def derived(source, expression, operation, **options):
         return result_value(results[source], DerivedValueSpec('v', expression, operation=operation, source=source,

@@ -10,7 +10,9 @@ import numpy as np
 from ...core.backend import array_module_of
 from ...core.constants import DTYPE
 
-_MIN_REDUCIBLE_LEVELS = 256    # an array with more levels may be re-quantised further when the joint count is too large
+# an array with more levels may be re-quantised further when the joint count is too large: 16, so two or three
+# independent continuous arrays still fit (256 x 256 > 65534 failed); the larger errors show in quantisation_errors
+_MIN_REDUCIBLE_LEVELS = 16
 _MAX_ATTEMPTS = 12             # joint-count retries (each halves the level budget of every reducible array)
 _BISECTION_RATIO = 1.1         # bin width search stops when upper / lower < this (bins at most 10 % wider than needed)
 _SEARCH_DEPTH = 2.0 ** 24      # smallest bin width tried without a hint = the guaranteed width / this

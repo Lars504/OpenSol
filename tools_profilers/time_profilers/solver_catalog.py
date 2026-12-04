@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 BACKENDS = ('cpu', 'gpu')
-LIBRARY_SETTINGS = ('back_end', 'factorization')   # the setting naming a sparse factorisation library
+# the settings naming a sparse factorisation library (coarse_back_end: nedelec_krylov's coarse factor)
+LIBRARY_SETTINGS = ('back_end', 'factorization', 'coarse_back_end')
 # the reference of each role on the cpu backend: host SuperLU (speed-ups and eigenvalue differences are against it);
 # a role without one (or whose SuperLU the role does not offer) takes its cpu Automatic
 BASELINES = {'linear': 'sparse_direct:scipy_splu', 'eigen': 'arpack_shift_invert:superlu'}
@@ -95,12 +96,16 @@ def _resolved_value(values, solver_role, backend, grid):
         resolved['back_end'] = expected_back_end('auto', backend)
     if resolved.get('factorization') == 'auto':
         resolved['factorization'] = 'superlu'
+    if resolved.get('coarse_back_end') == 'auto':
+        from open_sol.solvers.nedelec_krylov import coarse_back_end
+        resolved['coarse_back_end'] = coarse_back_end('auto', backend)
     return resolved
 
 
-def _automatic_label(registry, solver_role, grid, backend) -> str:
-    """Label of what Automatic resolves to on the backend and grid kind (SolverRole.automatic + its 'auto' library)."""
-    type_name, settings = solver_role.automatic(backend, grid, None)   # no study: plain Automatic
+def _automatic_label(registry, solver_role, grid, backend, study) -> str:
+    """Label of what Automatic resolves to on the backend, grid kind and study (SolverRole.automatic with its
+    study_defaults, as the model resolves it while the factor fits, + its 'auto' library)."""
+    type_name, settings = solver_role.automatic(backend, grid, study)
     solver_type = registry.solver_type(type_name)
     values = {param.name: param.default for param in solver_type.params}
     values.update(settings)
@@ -157,7 +162,7 @@ def solver_candidates(target, backends=('cpu',)):
     gpu_missing = _gpu_missing() if 'gpu' in backends else ''
     candidates, excluded = [], []
     for backend in backends:
-        automatic = _automatic_label(registry, solver_role, target.grid, backend)
+        automatic = _automatic_label(registry, solver_role, target.grid, backend, target.study)
         seen = set()
         for solver_type in registry.solver_types():
             if role not in solver_type.roles:

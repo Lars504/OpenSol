@@ -11,7 +11,8 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0
 from ...model.schema import NONLINEAR_STUDY, SelfTestCase
 from ...model.selftest_helpers import (PERIODIC_Y, analytic_slab_index, max_relative_error, normalized_result,
-                                       probe_phasor, random_complex as _random_complex, relative_error, worst_result)
+                                       probe_phasor, random_complex as _random_complex, relative_error, single_value,
+                                       worst_result)
 from ...model.spec import (AnalyticCurveSpec, DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec,
                            MeshSpec, ModelSpec, ParameterSpec, PhysicsSpec, StudySpec, SweepSpec)
 
@@ -115,7 +116,9 @@ def _check_mixing_degeneracy(results):
     rows = _rows(build_mixing_table(channels, [chi3]))
     expected_rows = {_key('th', 'p', 'p', 'p'): (0.25, 'THG', False), _key('p', 'p', 'p', '-p'): (0.75, 'SPM', True),
                      _key('p', 'p', 's', '-s'): (1.5, 'XPM', True), _key('s', 's', 'p', '-p'): (1.5, 'XPM', True),
-                     _key('i3', 'p', 'p', '-s'): (0.75, 'FWM', False)}
+                     _key('i3', 'p', 'p', '-s'): (0.75, 'FWM', False),
+                     # back-actions keep their interaction's label (one process scale: sum_k W_k = 0)
+                     _key('p', 'th', '-p', '-p'): (0.75, 'THG', False), _key('p', 's', 'i3', '-p'): (1.5, 'FWM', False)}
     for key, expected in expected_rows.items():
         if rows.get(key) != expected:
             violations.append(f'chi3 row {key}: got {rows.get(key)}, expected {expected}')
@@ -692,7 +695,8 @@ NLFD_CPU_SELFTESTS = (
                     'resolution (cycles, unknown names, frequency <= 0, duplicate frequency refused; both -> two '
                     'channels; ranks), the chi2 rows SHG 1/2, SFG 1, DFG 1 and the SHG / DFG back-action terms, the '
                     'undepleted rank filter (only rank-0 sources feed rank-1 targets), the chi3 rows THG 1/4, SPM 3/4, '
-                    'XPM 6/4 (Kerr-tagged) and degenerate FWM 3/4, dropped zero contractions (hz channels in a '
+                    'XPM 6/4 (Kerr-tagged), degenerate FWM 3/4 and the THG / FWM back-action rows under their '
+                    "interaction's label (THG 3/4, FWM 6/4), dropped zero contractions (hz channels in a "
                     'd33-only z-cut medium), separately given commensurate wavelengths, and the mixed-polarisation '
                     '-43m case (hz pump, SH only in the ez channel with P_z = 2 eps0 d14 E_x E_y). error = failed '
                     'checks; tolerance 0.',
@@ -1059,6 +1063,8 @@ _SPM_CHI3 = 1e-19                   # m^2/V^2
 _SPM_DELTA_EPS = 2e-3               # (3/4) chi3 |E|^2 in the slab (ripple ~1e-3: do not raise further at 2e-3 tol)
 _SPM_SLAB_CELLS = 10000             # 100 um: nonlinear phase ~0.41 rad
 _SPM_TOLERANCE = 2e-3               # relative nonlinear phase (Fabry-Perot ripple ~delta / 2)
+_SPM_POLARIZATIONS = ('ez', 'hz')
+_SPM_NEWTON_STEPS = 10              # max Newton steps (exact tangent: ~4; a wrong hz tangent product took ~35)
 _EZ_EPS = 2.25
 
 
@@ -1186,37 +1192,133 @@ def _spm_amplitude():
     return math.sqrt(_SPM_DELTA_EPS / (0.75 * _SPM_CHI3))
 
 
+def _spm_run_label(polarization, method):
+    """Run name of the SPM case: 'picard' / 'newton' (ez, the original runs) or 'hz_picard' / 'hz_newton'."""
+    return method if polarization == 'ez' else f'{polarization}_{method}'
+
+
 def _spm_specs():
     medium = MaterialSpec('medium', properties={'eps_r': 1.0}, selection=['all'])
-    channels = [('p', 'ez', {'definition': 'wavelength', 'wavelength': _PUMP_WAVELENGTH})]
-    return {method: _channel_strip_spec(
-        f'Kerr self-phase modulation (pump-depleted, {method})', medium, _SPM_SLAB_CELLS,
-        ('chi3_medium', {'tensor': 'isotropic', 'strength': 'chi3', 'chi3_real': _SPM_CHI3}), channels,
-        [('pump', 'p', _spm_amplitude())], _pump_probes('p', 'ez', _SPM_SLAB_CELLS),
-        settings=_pump_depleted_settings(method)) for method in _ITERATION_METHODS}
+    specs = {}
+    for polarization in _SPM_POLARIZATIONS:
+        channels = [('p', polarization, {'definition': 'wavelength', 'wavelength': _PUMP_WAVELENGTH})]
+        for method in _ITERATION_METHODS:
+            specs[_spm_run_label(polarization, method)] = _channel_strip_spec(
+                f'Kerr self-phase modulation ({polarization}, pump-depleted, {method})', medium, _SPM_SLAB_CELLS,
+                ('chi3_medium', {'tensor': 'isotropic', 'strength': 'chi3', 'chi3_real': _SPM_CHI3}), channels,
+                [('pump', 'p', _spm_amplitude())],
+                _pump_probes('p', 'ez' if polarization == 'ez' else 'ey', _SPM_SLAB_CELLS),
+                settings=_pump_depleted_settings(method))
+    return specs
 
 
 def _check_spm(results_by_name):
     errors, details, tolerances = {}, {}, {}
     cells = _SPM_SLAB_CELLS - 1
+    linear_k = _cell_wavenumber(_PUMP_OMEGA, 1.0)
+    for polarization in _SPM_POLARIZATIONS:
+        # hz: P_y from the centre field |E_c| = cos(K h / 2) |E_face| distributed by C*: delta on the faces x cos^2
+        face_factor = 1.0 if polarization == 'ez' else math.cos(0.5 * linear_k) ** 2
+        for method in _ITERATION_METHODS:
+            label = _spm_run_label(polarization, method)
+            results = results_by_name[label]
+            start, end = probe_phasor(results, _PHYSICS, 'pump_start'), probe_phasor(results, _PHYSICS, 'pump_end')
+            delta = 0.75 * _SPM_CHI3 * abs(start) ** 2 * face_factor
+            kerr_k = _cell_wavenumber(_PUMP_OMEGA, 1.0 + delta)
+            nonlinear_phase = cells * (kerr_k - linear_k)
+            measured = end / start
+            phase_error = abs(cmath.phase(measured * cmath.exp(1j * cells * kerr_k)))
+            record = _solve_record(results)
+            errors.update({f'{label} nonlinear phase': phase_error / nonlinear_phase,
+                           f'{label} transmission': abs(abs(measured) - 1.0),
+                           f'{label} not converged': 0.0 if record.get('converged') else math.inf})
+            tolerances.update({f'{label} nonlinear phase': _SPM_TOLERANCE, f'{label} transmission': _SPM_TOLERANCE,
+                               f'{label} not converged': 1.0})
+            if method == 'newton':   # an inexact Jacobian product still converges, only slowly (linearly)
+                errors[f'{label} newton steps'] = float(record.get('sweeps', math.inf))
+                tolerances[f'{label} newton steps'] = float(_SPM_NEWTON_STEPS)
+            details.update({f'{label}_delta_eps': delta, f'{label}_nonlinear_phase_expected': nonlinear_phase,
+                            f'{label}_phase_error_rad': phase_error, f'{label}_end_over_start': _pair(measured),
+                            f'{label}_sweeps': record.get('sweeps'), f'{label}_residual': record.get('residual'),
+                            f'{label}_gmres_iterations': record.get('gmres_iterations')})
+    return _normalized_result(errors, tolerances, details)
+
+
+# ---- FWM two-photon absorption: energy balance of the heat (cpu backend) ----
+# The strip (eps 2.25, 10 nm, y periodic, CPML along x) with three driven E_z channels p (1.55 um), s (1.6 um) and the
+# idler i = 2 p - s (line sources in cell 100, equal amplitudes, so the FWM terms are as large as the XPM ones and
+# nearly phase matched), a complex isotropic chi3 slab on cells [200, 265), pump_depleted picard and newton. The flux
+# monitors sit on the hi faces of their line cells, where the discrete Poynting balance is exact: per channel, the net
+# outflow F(365) - F(150) of the slab region is the work W_k of its polarisation, so sum_k outflow = -nonlinear_absorption
+# (the heat of em_heat_joule) to the solve tolerance. Counting SPM / XPM only misses the Im chi3 of the FWM terms.
+_FWM_CHANNELS = (('p', {'definition': 'wavelength', 'wavelength': _PUMP_WAVELENGTH}),
+                 ('s', {'definition': 'wavelength', 'wavelength': 1.6e-6}),
+                 ('i', {'definition': 'combination', 'combination': '2 p - s'}))
+_FWM_SLAB = (200, 265)              # chi3 slab cells
+_FWM_LINES = {'before': 150, 'after': 365}   # flux line cells around the slab (source in cell 100)
+_FWM_CELLS_X = 465
+_FWM_AMPLITUDE = 5e6                # V/m per channel
+_FWM_CHI3 = 0.01 / (0.75 * _FWM_AMPLITUDE ** 2)   # m^2/V^2: SPM delta eps 0.01 per channel, ~0.05 with XPM
+_FWM_TPA_RATIO = 0.2                # chi3_imag = -0.2 chi3_real (~2 % of the flux absorbed in the slab)
+_FWM_SETTINGS = {'coupling_mode': 'pump_depleted', 'tolerance': 1e-9, 'max_iterations': 200}
+_FWM_HEAT = 'heat'                  # derived value: the nonlinear_absorption scalar
+_FWM_BALANCE_TOLERANCE = 1e-4       # |sum outflow + heat| / heat (solve tolerance 1e-9 x flux / heat ~1e-7)
+_FWM_METHOD_TOLERANCE = 1e-4        # |heat picard / heat newton - 1|: one fixed point
+
+
+def _fwm_balance_spec(method):
+    size_y = _STRIP_ROWS * _STRIP_CELL
+    geometry = [GeometrySpec('chi3_slab', 'rectangle', {'x0': _FWM_SLAB[0] * _STRIP_CELL, 'y0': 0.0,
+                                                         'x1': _FWM_SLAB[1] * _STRIP_CELL, 'y1': size_y})]
+    for name, cell in (('source', _SOURCE_CELL), *_FWM_LINES.items()):
+        x = _strip_centre(cell)
+        geometry.append(GeometrySpec(f'{name}_line', 'line', {'x0': x, 'y0': 0.0, 'x1': x, 'y1': size_y}))
+    features = [FeatureSpec(name, 'harmonic_channel', [], {'polarization': 'ez', **definition})
+                for name, definition in _FWM_CHANNELS]
+    features.append(FeatureSpec('chi3', 'chi3_medium', ['chi3_slab'], {
+        'tensor': 'isotropic', 'strength': 'chi3', 'chi3_real': _FWM_CHI3, 'chi3_imag': -_FWM_TPA_RATIO * _FWM_CHI3}))
+    for name, _ in _FWM_CHANNELS:
+        features.append(FeatureSpec(f'{name}_source', 'line_source', ['source_line'],
+                                    {'channel': name, 'amplitude': _FWM_AMPLITUDE, 'phase': 0.0}))
+        features += [FeatureSpec(f'{name}_{side}', 'flux_monitor', [f'{side}_line'], {'channel': name})
+                     for side in _FWM_LINES]
+    settings = {**PERIODIC_Y, **_FWM_SETTINGS, 'iteration_method': method}
+    if method == 'picard':
+        settings['anderson_depth'] = 5
+    spec = ModelSpec(
+        title=f'Self-test: em_fdfd_nonlinear FWM two-photon absorption energy balance ({method})',
+        domain=DomainSpec(size_x=_FWM_CELLS_X * _STRIP_CELL, size_y=size_y), geometry=geometry,
+        materials=[_uniform_medium()],
+        physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=settings, features=features)],
+        mesh=MeshSpec(mode='uniform', dx=_STRIP_CELL), study=StudySpec(type=NONLINEAR_STUDY),
+        derived_values=[DerivedValueSpec(_FWM_HEAT, f'{_PHYSICS}_nonlinear_absorption', [], 'mean')])
+    spec.solver_defaults.backend = 'cpu'
+    return spec
+
+
+def _check_fwm_balance(results_by_name):
+    """Per method: |sum_k (F_after - F_before) + heat| / heat; and picard vs newton heat; convergence."""
+    errors, tolerances, details, heats = {}, {}, {}, {}
     for method in _ITERATION_METHODS:
         results = results_by_name[method]
-        start, end = probe_phasor(results, _PHYSICS, 'pump_start'), probe_phasor(results, _PHYSICS, 'pump_end')
-        delta = 0.75 * _SPM_CHI3 * abs(start) ** 2
-        linear_k, kerr_k = _cell_wavenumber(_PUMP_OMEGA, 1.0), _cell_wavenumber(_PUMP_OMEGA, 1.0 + delta)
-        nonlinear_phase = cells * (kerr_k - linear_k)
-        measured = end / start
-        phase_error = abs(cmath.phase(measured * cmath.exp(1j * cells * kerr_k)))
+        outflows = {}
+        for name, _ in _FWM_CHANNELS:
+            fluxes = {side: single_value(results.result(_PHYSICS, f'{name}_{side}')['power'], f'{name} {side} flux')
+                      for side in _FWM_LINES}
+            outflows[name] = fluxes['after'] - fluxes['before']
+            details[f'{method}_{name}_flux'] = fluxes
+        heat = float(results.summary()['derived'][_FWM_HEAT])
+        heats[method] = heat
+        balance = sum(outflows.values()) + heat
         record = _solve_record(results)
-        errors.update({f'{method} nonlinear phase': phase_error / nonlinear_phase,
-                       f'{method} transmission': abs(abs(measured) - 1.0),
-                       f'{method} not converged': 0.0 if record.get('converged') else math.inf})
-        tolerances.update({f'{method} nonlinear phase': _SPM_TOLERANCE, f'{method} transmission': _SPM_TOLERANCE,
-                           f'{method} not converged': 1.0})
-        details.update({f'{method}_delta_eps': delta, f'{method}_nonlinear_phase_expected': nonlinear_phase,
-                        f'{method}_phase_error_rad': phase_error, f'{method}_end_over_start': _pair(measured),
-                        f'{method}_sweeps': record.get('sweeps'), f'{method}_residual': record.get('residual'),
-                        f'{method}_gmres_iterations': record.get('gmres_iterations')})
+        errors[f'{method} energy balance'] = abs(balance) / heat if heat > 0.0 else math.inf
+        tolerances[f'{method} energy balance'] = _FWM_BALANCE_TOLERANCE
+        errors[f'{method} not converged'] = 0.0 if record.get('converged') else math.inf
+        tolerances[f'{method} not converged'] = 1.0
+        details.update({f'{method}_outflows': outflows, f'{method}_heat': heat, f'{method}_balance': balance,
+                        f'{method}_sweeps': record.get('sweeps'), f'{method}_residual': record.get('residual')})
+    errors['picard vs newton heat'] = relative_error(heats['picard'], heats['newton'])
+    tolerances['picard vs newton heat'] = _FWM_METHOD_TOLERANCE
     return _normalized_result(errors, tolerances, details)
 
 
@@ -1280,16 +1382,34 @@ NLFD_GPU_SELFTESTS = (
     SelfTestCase(
         name='nlfd_kerr_spm',
         label='Nonlinear FDFD: Kerr self-phase modulation',
-        description=f'y-periodic vacuum strip, one E_z channel, isotropic chi3 {_SPM_CHI3:g} m^2/V^2 on '
-                    f'{_SPM_SLAB_CELLS} cells with the amplitude giving delta eps = (3/4) chi3 |E|^2 = '
-                    f'{_SPM_DELTA_EPS:g}, coupling_mode pump_depleted, two runs (picard: SPM through the lagged '
-                    'operator term; newton: SPM in the rhs with the exact Jacobian): the '
-                    'phase of E(last slab cell) / E(first) vs the lattice wave of eps 1 + delta (from the probed |E|), '
-                    f'as a fraction of the nonlinear phase (~0.4 rad), tolerance {_SPM_TOLERANCE:g} (budget: the '
-                    'slab-end Fabry-Perot ripple ~delta / 2); |ratio| = 1 within the same tolerance; convergence. '
-                    'Slab 10000 cells at delta 2e-3.',
+        description=f'y-periodic vacuum strip, one channel (E_z, and H_z with E_y along x), isotropic chi3 '
+                    f'{_SPM_CHI3:g} m^2/V^2 on {_SPM_SLAB_CELLS} cells with the amplitude giving delta eps = (3/4) '
+                    f'chi3 |E|^2 = {_SPM_DELTA_EPS:g}, coupling_mode pump_depleted, two runs per polarisation (picard: '
+                    'SPM through the lagged operator term; newton: SPM in the rhs with the exact Jacobian): the '
+                    'phase of E(last slab cell) / E(first) vs the lattice wave of eps 1 + delta (from the probed |E|; '
+                    'hz: the centre probe collocated by C and P distributed by C*, delta on the faces x cos^2(K h / '
+                    f'2)), as a fraction of the nonlinear phase (~0.4 rad), tolerance {_SPM_TOLERANCE:g} (budget: the '
+                    'slab-end Fabry-Perot ripple ~delta / 2); |ratio| = 1 within the same tolerance; convergence; '
+                    f'newton within {_SPM_NEWTON_STEPS} steps (an inexact Jacobian product, e.g. hz face fields read '
+                    'with the wrong face currents, still converges but linearly). Slab 10000 cells at delta 2e-3.',
         specs=_spm_specs,
         check=_check_spm),
+    SelfTestCase(   # cpu backend (the specs), listed with the strip cases
+        name='nlfd_fwm_tpa_balance',
+        label='Nonlinear FDFD: FWM two-photon absorption energy balance',
+        description='y-periodic strip (eps_r 2.25, 10 nm, CPML along x) on the cpu backend with three driven E_z '
+                    f'channels p (1.55 um), s (1.6 um) and the idler i = 2 p - s ({_FWM_AMPLITUDE:g} V/m each from '
+                    f'line sources in cell {_SOURCE_CELL}: the FWM terms as large as XPM and nearly phase matched), a '
+                    f'complex isotropic chi3 slab on cells [{_FWM_SLAB[0]}, {_FWM_SLAB[1]}) (SPM delta eps 0.01 per '
+                    f'channel, chi3_imag = -{_FWM_TPA_RATIO:g} chi3_real), pump_depleted picard (Anderson 5) and '
+                    'newton, tolerance 1e-9. Flux monitors of every channel in cells 150 and 365 lie on hi faces, '
+                    'where the discrete Poynting balance is exact, so sum_k (F_365 - F_150) = sum_k W_k = '
+                    '-nonlinear_absorption (the heat em_heat_joule receives). measured = error = the worst of |sum '
+                    f'outflow + heat| / heat / {_FWM_BALANCE_TOLERANCE:g} per method, |heat picard / heat newton - 1| / '
+                    f'{_FWM_METHOD_TOLERANCE:g} and convergence, tolerance 1. Counting SPM / XPM only (no Im chi3 of '
+                    'the FWM terms) breaks the balance by tens of %.',
+        specs=lambda: {method: _fwm_balance_spec(method) for method in _ITERATION_METHODS},
+        check=_check_fwm_balance),
     SelfTestCase(   # cpu backend (the spec), listed with the strip cases
         name='nlfd_shg_bloch',
         label='Nonlinear FDFD: undepleted SHG of an oblique pump (Bloch k)',

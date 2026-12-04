@@ -138,6 +138,24 @@ class SubpixelSmoothing:
             if eps_absolute is not None:
                 _SCATTER_SCALED(locations.location, eps, eps_absolute.dtype.type(EPS0), eps_absolute.ravel())
 
+    def courant_ratios(self, materials, light_requirement, pole_term):
+        """[(kind, run-backend float32 ratio)] per used kind: averaged eps * mu_r / (light_requirement + mu_r *
+        pole_term) at its locations (face means of the cell arrays; pole_term None = no poles), the Courant check of the
+        averaged coefficients (a Kottke face below a pole cell's eps_inf keeps the face-mean pole weight)."""
+        ratios = []
+        for kind, array in _KINDS[self.polarization]:
+            if not self.geometry.kind(kind).size:
+                continue
+            # device_array: a parked (host) array is uploaded whole for the gathers (MaterialGrid.park)
+            mu = self.face_mean(kind, materials.device_array('mu_r'), out_index=1).copy()
+            ratio = self.smoothed(kind, materials.device_array(array)) * mu
+            limit = self.face_mean(kind, light_requirement, out_index=2)
+            if pole_term is not None:
+                limit += mu * self.face_mean(kind, pole_term, out_index=3)
+            ratio /= limit
+            ratios.append((kind, ratio))
+        return ratios
+
     def add_deltas(self, kind, target, materials):
         """target (complex128 full grid: FDFD cell or face eps(omega)) += averaged - standard relative eps at the
         kind's locations (the background eps only; sigma_e, poles and extra permittivity keep their means)."""
@@ -146,6 +164,40 @@ class SubpixelSmoothing:
             return
         flat = target.ravel()   # a view of the C-contiguous assembly array
         flat[locations.location] += self.delta(kind, materials)
+
+    def delta_transpose(self, kind, location_cotangent, materials):
+        """complex128 cell cotangent (shape of the kind's eps array) of the deltas: per location cotangent c (dJ = 2 Re(c
+        d eps_location), full-grid array indexed by location) c (dS/d eps_a, dS/d eps_b) minus the face-mean shares."""
+        # S = 1 / (n^2 I + (1 - n^2) / M), I = f / eps_a + (1 - f) / eps_b, M = f eps_a + (1 - f) eps_b:
+        # dS / d eps_a = S^2 f (n^2 / eps_a^2 + (1 - n^2) / M^2), eps_b alike with 1 - f
+        eps_cells = materials.device_array(_array_of(self.polarization, kind))   # a parked array uploaded whole
+        xp = array_module_of(eps_cells)
+        n_cells = int(eps_cells.size)
+        result = xp.zeros(n_cells, dtype=xp.complex128)
+        locations = self.geometry.kind(kind)
+        if not locations.size:
+            return result.reshape(eps_cells.shape)
+        flat_eps = eps_cells.ravel()
+        eps_a = flat_eps[locations.cell_a].astype(xp.float64)
+        eps_b = flat_eps[locations.cell_b].astype(xp.float64)
+        fill = locations.fill.astype(xp.float64)
+        normal_square = locations.normal_square.astype(xp.float64)
+        if kind in self._complement:
+            normal_square = 1.0 - normal_square
+        mean = fill * eps_a + (1.0 - fill) * eps_b
+        smoothed_square = 1.0 / (normal_square * (fill / eps_a + (1.0 - fill) / eps_b)
+                                 + (1.0 - normal_square) / mean) ** 2
+        cotangent = location_cotangent.ravel()[locations.location]
+        for cells, share in ((locations.cell_a, smoothed_square * fill * (normal_square / eps_a ** 2
+                                                                           + (1.0 - normal_square) / mean ** 2)),
+                             (locations.cell_b, smoothed_square * (1.0 - fill) * (normal_square / eps_b ** 2
+                                                                                   + (1.0 - normal_square) / mean ** 2)),
+                             (locations.location, -locations.lower_share.astype(xp.float64)),
+                             (locations.upper_cell, -locations.upper_share.astype(xp.float64))):
+            weighted = cotangent * share
+            result += xp.bincount(cells, weights=weighted.real, minlength=n_cells)
+            result += 1j * xp.bincount(cells, weights=weighted.imag, minlength=n_cells)
+        return result.reshape(eps_cells.shape)
 
     def delta(self, kind, materials):
         """float32 buffer of averaged - standard eps at the kind's locations of the current materials (a parked array

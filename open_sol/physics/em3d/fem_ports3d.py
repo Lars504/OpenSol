@@ -506,7 +506,11 @@ class WavePort3D(DrivenBoundaryTerm3D):
         u, trace, line_integral = u * factor, trace * factor, line_integral * factor
         norm, power = norm * factor ** 2, power * abs(factor) ** 2
         impedance = math.nan
-        if propagating and self.impedance == 'power_voltage':
+        if propagating and power < 0.0:   # the formulas take the incident wave as power into the model
+            self._warn(f"wave port '{self.label}': mode n_eff {complex(mode.n_eff):.6g} at omega {omega:.6g} rad/s "
+                       'carries its power toward -d (a backward wave or a PML-ring mode): its S entries are not power '
+                       'waves and it gets no impedance (no renormalisation)')
+        elif propagating and self.impedance == 'power_voltage':
             impedance = abs(line_integral) ** 2 / (2.0 * power)
         elif propagating and self.impedance == 'power_current':
             impedance = 2.0 * power / abs(line_integral) ** 2

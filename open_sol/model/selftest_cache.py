@@ -35,6 +35,9 @@ UNTRACKED_PATHS = ('api/', '__main__.py', 'model/builder.py', 'model/validate.py
 _NONFINITE_FLOATS = {'nan': math.nan, 'inf': math.inf, '-inf': -math.inf}   # read_json text of non-finite floats
 _ROOT = os.path.normcase(str(Path(__file__).resolve().parents[1]))   # the open_sol package folder
 _MAX_REEXPORTS = 8   # import hops followed to the module defining an imported name
+# code whose run reads module-level data built at import time in a whole folder (the library Materials of REGISTRY:
+# their files run no code during a case): touching it makes every file of the folder a dependency (MODULE_UNIT)
+_DATA_FOLDER_READERS = {'materials/_base.py': 'materials/'}
 _PACKAGE_PATHS = {}  # co_filename -> package path or None
 _IMPORT_MAPS = {}    # module name -> _import_map
 
@@ -214,18 +217,32 @@ def unit_hash(unit_id):
 
 
 def environment_key(backends, device_name):
-    """What a reused record must share with this run: Python, numpy / scipy / cupy versions, backends, device."""
-    def version(module_name):
+    """What a reused record must share with this run: Python, numpy / scipy / cupy / numba and the optional solver
+    package versions, the gmsh program (path, size, mtime), backends, device."""
+    def version(module_name, distribution=None):
         module = sys.modules.get(module_name)
-        if module is not None:
-            return getattr(module, '__version__', None)
+        if module is not None and getattr(module, '__version__', None) is not None:
+            return module.__version__
         try:
-            return importlib.metadata.version(module_name)
+            return importlib.metadata.version(distribution or module_name)
         except importlib.metadata.PackageNotFoundError:
             return None
 
     return {'python': platform.python_version(), 'numpy': version('numpy'), 'scipy': version('scipy'),
-            'cupy': version('cupy'), 'backends': list(backends), 'device': device_name}
+            'cupy': version('cupy'), 'numba': version('numba'), 'nvmath': version('nvmath', 'nvmath-python'),
+            'pydiso': version('pydiso'), 'mumps': version('mumps', 'python-mumps'), 'gmsh': _gmsh_program(),
+            'backends': list(backends), 'device': device_name}
+
+
+def _gmsh_program():
+    """'path size mtime' of the gmsh program meshing uses (OPEN_SOL_GMSH, else the PATH), None when not found."""
+    import shutil
+    path = os.environ.get('OPEN_SOL_GMSH') or shutil.which('gmsh')
+    try:
+        stat = os.stat(path) if path else None
+    except OSError:
+        return None
+    return None if stat is None else f'{path} {stat.st_size} {int(stat.st_mtime)}'
 
 
 class DependencyTrace:
@@ -294,12 +311,27 @@ def code_units(codes, keep=None, module_refs=True, second_hop=True):
         named.add((path, MODULE_UNIT))
         if module_refs and path in files:
             named |= _unit_refs(path, module_name, files[path].refs[MODULE_UNIT])
+        folder = _DATA_FOLDER_READERS.get(path)
+        if folder is not None:
+            named |= {(data_path, MODULE_UNIT) for data_path in files if data_path.startswith(folder)}
     second = set()
-    if second_hop:
-        for path, unit in named - executed:
-            if unit != MODULE_UNIT and path in files and unit in files[path].refs and kept(path):
-                second |= _unit_refs(path, module_names.get(path), files[path].refs[unit])
+    if second_hop:   # the units named units name; past that hop only through numba dispatchers (njit chains)
+        frontier, first_hop = named - executed, True
+        while frontier:
+            found = set()
+            for path, unit in frontier:
+                if (unit != MODULE_UNIT and path in files and unit in files[path].refs and kept(path)
+                        and (first_hop or _compiled_unit(module_names.get(path), unit))):
+                    found |= _unit_refs(path, module_names.get(path), files[path].refs[unit])
+            frontier = found - executed - named - second
+            second |= frontier
+            first_hop = False
     return {f'{path}::{unit}' for path, unit in executed | named | second if kept(path)}
+
+
+def _compiled_unit(module_name, unit):
+    """True when a module's global of that name is a numba dispatcher (its callees never run as traced Python)."""
+    return hasattr(getattr(sys.modules.get(module_name), unit, None), 'py_func')
 
 
 def _module_names():

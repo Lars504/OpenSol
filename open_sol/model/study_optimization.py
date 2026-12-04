@@ -69,6 +69,10 @@ class _DesignProblem:
         self.omegas = {name: solver.omega for name, solver in solvers.items()
                        if not isinstance(solver, DesignAdjointSolver)}
         self.regions = [region for solver in solvers.values() for region in solver.design_regions]
+        # MaterialGrid of each physics' mesh: a physics' dJ/d eps reaches only the regions written on its own mesh
+        self.mesh_materials = {name: session.domain_of(name).materials for name in solvers}
+        self.region_materials = [self.mesh_materials[name] for name, solver in solvers.items()
+                                 for _ in solver.design_regions]
         for index, region in enumerate(self.regions):   # same-physics overlaps are refused when the region is added
             for other in self.regions[index + 1:]:
                 if region.overlaps(other):
@@ -169,17 +173,25 @@ class _DesignProblem:
                 solver.solve_design()
             sensitivity = solver.eps_sensitivity()
             objective += sensitivity.objective
+            materials = self.mesh_materials[name]
             for array_name, cell_gradient in sensitivity.cell_gradients.items():
                 for index, region in enumerate(self.regions):
-                    if array_name in region.array_names:
+                    if array_name in region.array_names and self.region_materials[index] is materials:
                         eps_gradients[index] += region.gather(cell_gradient)
         return objective, eps_gradients
 
     def _combined(self, objectives, gradients):
         """(J, dJ/d densities) of the scenarios (robust_combination; the 'worst' scale N = max |J_s| of the first
         evaluation, fixed for the run so J stays one function of the densities)."""
+        # a non-finite J or gradient is a failed solve (densities stay in [0, 1]): stop rather than feed L-BFGS-B NaN
+        scenarios = ', '.join(f'{_SCENARIO_NAMES[sign]} {value:.6g}' for sign, value in zip(self.shift_signs,
+                                                                                            objectives))
         if not np.all(np.isfinite(objectives)):
-            raise ValueError(f'robust optimization: a scenario objective is not finite ({self.scenario_objectives})')
+            raise ValueError(f'optimization: the objective J is not finite ({scenarios})')
+        for sign, gradient in zip(self.shift_signs, gradients):
+            if not np.all(np.isfinite(gradient)):
+                raise ValueError(f'optimization: the {_SCENARIO_NAMES[sign]} gradient dJ/d density has '
+                                 f'{int(np.count_nonzero(~np.isfinite(gradient)))} non-finite values ({scenarios})')
         if self.robust == 'worst' and self.robust_normaliser is None:
             largest = float(np.max(np.abs(objectives)))
             self.robust_normaliser = largest if largest > _OBJECTIVE_FLOOR else 1.0

@@ -56,16 +56,26 @@ class StepGraphCache:
             del self._entries[key]
 
     def _capture(self, block):
-        """CUDA graph of block() (None, with a warning and eager launches from now on, when capture fails)."""
+        """CUDA graph of block() (None, with a warning naming the first error and eager launches from now on, when
+        capture fails; a deterministic bug in block then raises from the eager run right after)."""
         stream = self.xp.cuda.Stream(non_blocking=True)
-        try:
-            with stream:
+        error = None
+        graph = None
+        with stream:
+            try:
                 stream.begin_capture()
+            except Exception as begin_error:
+                error = begin_error
+            if error is None:
                 try:
                     block()
-                finally:
+                except Exception as block_error:   # the cause: end_capture's own failure would hide it
+                    error = block_error
+                try:
                     graph = stream.end_capture()
-        except Exception as error:   # capture unsupported here: the same kernels launched one by one
+                except Exception as end_error:
+                    error = error if error is not None else end_error
+        if error is not None:   # capture unsupported here: the same kernels launched one by one
             self.enabled = False
             self._entries.clear()
             warnings.warn(f'{self.label}: CUDA graph capture of {self.what} failed ({type(error).__name__}: {error}); '

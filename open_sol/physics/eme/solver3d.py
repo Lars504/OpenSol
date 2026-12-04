@@ -359,7 +359,8 @@ class EMEPhysics3D(EMEBase):
         for index, section in enumerate(self.sections):
             modes = self._section_modes(section, omega, self._mode_cache, {}, counts, for_field=True)[-1]
             points = mode_point_materials(self._cell_widths, self.cross_section_config, self._pml_dx,
-                                          self._layer_materials(section.first_slice, omega), self._bend_map(section))
+                                          self._layer_materials(section.first_slice, omega), self._bend_map(section),
+                                          omega=omega)
             widths = self._dz_cells[section.first_slice:section.first_slice + section.n_slices]
             offsets = np.concatenate(([0.0], np.cumsum(widths)))
             pairs = section_amplitude_pairs(self.cascade, index, modes.n_modes, face, incident, cotangents, periodic)

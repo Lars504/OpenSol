@@ -38,8 +38,8 @@ from .adjoint import (EMEObjective, PeriodicAdjointFields, face_gradient_to_cell
 from .cascade import (PORT_FACES, CascadeBuilder, SMatrix, bloch_modes, cell_cascade, forward_bloch, repeated_link,
                       total_smatrix, unit_cell)
 from .interfaces import interface_defects, interface_smatrix
-from .mode_sets import (INPUT_POWER_FLOOR, bent_line, gauss_mean, gauss_positions, is_propagating, mode_set,
-                        section_fields)
+from .mode_sets import (INPUT_POWER_FLOOR, bent_line, cross_power_matrix, gauss_mean, gauss_positions, is_propagating,
+                        mode_set, section_fields)
 from .renderer import EME_MATERIAL_FIELDS, EMERenderer
 from .sections import slice_stack, stack_sections
 
@@ -1039,7 +1039,7 @@ class EMEPeriodicMonitor:
         if data is None:
             return
         multipliers, forward, backward = bloch_modes(data['cell'])
-        flags = forward_bloch(multipliers, forward, backward, data['modes'].power)
+        flags = forward_bloch(multipliers, forward, backward, cross_power_matrix(data['modes']))
         multipliers, forward, backward = multipliers[flags], forward[:, flags], backward[:, flags]
         order = np.argsort(-np.abs(multipliers), kind='stable')
         period, k0 = data['period'], physics.solved_omega / C0

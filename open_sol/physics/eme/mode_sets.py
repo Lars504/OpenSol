@@ -9,7 +9,8 @@ and the Gauss cell means of the absorbed power."""
 # orthonormal. 3D (propagation z): e = [E_x; -E_y], h = [H_y; H_x] on their shared Yee points (E_x / H_y hi-x faces,
 # E_y / H_x hi-y faces), so sum e h w = sum (E x H).z dA with the stretched dual areas w = A s_x s_y (the summation by
 # parts of the stretched Yee differences: discrete Lorentz reciprocity makes distinct modes orthogonal); degenerate
-# modes, which the eigensolver returns as arbitrary combinations, are recombined bilinear-orthogonal. power = the flux
+# modes, which the eigensolver returns as arbitrary combinations, are recombined bilinear-orthogonal, then rid of
+# hyperbolic mixtures (bilinear-orthonormal yet each carrying > 1/2: _power_real_degenerate). power = the flux
 # [W/m in 2D, W in 3D] one unit of amplitude carries (1/2 for propagating lossless modes). Ranking: the solver's
 # (descending Re k^2), modes with more than half their weight on complex-stretched points (PML modes) moved last, so
 # port mode k is the k-th physical mode as in the mode ports.
@@ -36,6 +37,7 @@ class ModeSet:
     e: np.ndarray           # (N, M) complex128 matching vectors (2D: of u; 3D: [E_x; -E_y])
     h: np.ndarray           # (N, M) complex128 matching vectors (2D: g u over sign_n; 3D: [H_y; H_x])
     weights: np.ndarray     # (M,) complex128 stretched cell widths w s (2D) / dual areas A s_x s_y (3D)
+    real_weights: np.ndarray   # (M,) float64 unstretched widths / dual areas (power sums)
     power: np.ndarray       # (N,) float64 flux of unit amplitude [W/m in 2D, W in 3D]
     pml: np.ndarray         # (N,) bool PML mode (radiation carried in the transverse PML)
     discrete_spacing: float | None
@@ -47,7 +49,13 @@ class ModeSet:
     @property
     def nbytes(self) -> int:
         return int(sum(array.nbytes for array in (self.k, self.n_eff, self.profiles, self.e, self.h, self.weights,
-                                                  self.power, self.pml)))
+                                                  self.real_weights, self.power, self.pml)))
+
+
+def cross_power_matrix(modes):
+    """(N, N) complex128 Q_mn = 1/2 sum e_m conj(h_n) w (real widths / areas): the plane's flux of forward amplitudes a
+    and backward b is Re((a + b)^T Q conj(a - b)), cross terms of evanescent pairs included (3D: per mirror image)."""
+    return 0.5 * (modes.e * modes.real_weights[None, :]) @ np.conj(modes.h).T
 
 
 def _physical_first(pml_flags):
@@ -79,7 +87,8 @@ def mode_set(line, modes, discrete_spacing=None):
     order = _physical_first(pml)
     return ModeSet(k=k[order], n_eff=np.array([complex(mode.n_eff) for mode in modes], dtype=np.complex128)[order],
                    profiles=(profiles * scale[:, None])[order], e=(e * scale[:, None])[order],
-                   h=(h * scale[:, None])[order], weights=weights, power=power[order], pml=pml[order],
+                   h=(h * scale[:, None])[order], weights=weights,
+                   real_weights=np.asarray(line.cell_widths, dtype=np.float64), power=power[order], pml=pml[order],
                    discrete_spacing=None if discrete_spacing is None else float(discrete_spacing))
 
 
@@ -134,6 +143,36 @@ def _orthogonalise_degenerate(k, e, h, profiles, weights):
     return k, e, h, profiles
 
 
+def _degenerate_clusters(k):
+    """Clusters (index lists, >= 2 entries) of modes whose k^2 lie within _DEGENERATE_GAP of each other."""
+    squared = k ** 2
+    tie = np.abs(squared[:, None] - squared[None, :]) <= _DEGENERATE_GAP * float(np.max(np.abs(squared)))
+    np.fill_diagonal(tie, False)
+    return [cluster for cluster in _clusters(tie) if len(cluster) >= 2]
+
+
+def _power_real_degenerate(clusters, e, h, profiles, real_area):
+    """(e, h, profiles) with each cluster of bilinear-orthonormal, forward-power modes turned by the complex orthogonal
+    Q = expm(j A), A = Im(log P)/2 of the cluster's Hermitian cross-power P: undoes hyperbolic mixtures."""
+    # Rows x = M^T r of real-able modes r (M = R expm(j K), complex orthogonal) keep <e_a, h_b> = delta_ab but carry
+    # P = 1/2 expm(-2 j K) (lossless: p_a = cosh(2 eta) / 2 > 1/2 and cross powers); Q = expm(-j K) makes them real again
+    # and, being complex orthogonal, keeps the bilinear Gram. A lossy cluster keeps its Re(log P) (genuine power split).
+    e, h, profiles = e.copy(), h.copy(), profiles.copy()
+    for cluster in clusters:
+        cross = 0.5 * (e[cluster] * real_area[None, :]) @ np.conj(h[cluster]).T
+        hermitian = 0.5 * (cross + cross.conj().T)
+        values, vectors = np.linalg.eigh(hermitian)
+        if not float(values[0]) > 1e-12 * float(values[-1]) > 0.0:
+            continue   # evanescent / backward / mixed cluster: no forward power to make diagonal
+        log_power = (vectors * np.log(values)) @ vectors.conj().T
+        generator_values, generator_vectors = np.linalg.eigh(0.5j * log_power.imag)   # j A, Hermitian
+        rotation_t = ((generator_vectors * np.exp(generator_values)) @ generator_vectors.conj().T).T
+        e[cluster] = rotation_t @ e[cluster]
+        h[cluster] = rotation_t @ h[cluster]
+        profiles[cluster] = np.tensordot(rotation_t, profiles[cluster], axes=1)
+    return e, h, profiles
+
+
 def cross_section_mode_set(modes, area_stretch, periodic):
     """ModeSet of CrossSectionModes of one cross-section (cross_section_modes, PML modes kept), area_stretch =
     stretched_areas of its operator, periodic = (periodic_x, periodic_y); ValueError without modes or for a mode with a
@@ -158,12 +197,21 @@ def cross_section_mode_set(modes, area_stretch, periodic):
         raise ValueError('a cross-section mode has a vanishing bilinear self-product <e, h> (a mode exactly at cutoff)')
     scale = 1.0 / np.sqrt(norms)
     e, h, profiles = e * scale[:, None], h * scale[:, None], profiles * scale[:, None, None]
+    clusters = _degenerate_clusters(k)
+    e, h, profiles = _power_real_degenerate(clusters, e, h, profiles, real_area)
     power = 0.5 * float(first.mirror_factor) * np.real(np.sum(e * np.conj(h) * real_area[None, :], axis=1))
     pml = np.array([mode.pml_fraction > _PML_MODE_FRACTION for mode in modes])
+    if clusters:   # recombined modes: the solver's PML share no longer applies; |h|^2 dA share on stretched points
+        stretched = np.concatenate((area_stretch[0].ravel(), area_stretch[1].ravel())).imag != 0.0
+        for cluster in clusters:
+            intensity = np.abs(h[cluster]) ** 2 * real_area[None, :]
+            total = np.sum(intensity, axis=1)
+            pml[cluster] = np.sum(intensity[:, stretched], axis=1) > _PML_MODE_FRACTION * np.where(
+                total > 0.0, total, np.inf)
     order = _physical_first(pml)
     n_eff = k * C0 / float(first.omega)
     return ModeSet(k=k[order], n_eff=n_eff[order], profiles=profiles[order], e=e[order], h=h[order], weights=weights,
-                   power=power[order], pml=pml[order], discrete_spacing=None)
+                   real_weights=real_area, power=power[order], pml=pml[order], discrete_spacing=None)
 
 
 def longitudinal_flux(line, values):

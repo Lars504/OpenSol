@@ -448,12 +448,16 @@ def combine_sector_far_fields(results):
     combined = dict(first)
     combined.update(power=power, amplitude_re=amplitude.real, amplitude_im=amplitude.imag)
     if first.get('power_per_cw') is not None:   # power_per_cw = power x a per-wavelength factor (NaN where invalid)
-        reference = np.asarray(first['power'], dtype=np.float64)
-        per_cw = np.asarray(first['power_per_cw'], dtype=np.float64)
-        total = np.sum(reference, axis=-1, keepdims=True)
+        # the factor is the source's, the same in every sector: read it over all sectors, so a dark sector (an odd
+        # source on its plane radiates nothing there) does not make it NaN
+        if any(result.get('power_per_cw') is None for result in results):
+            raise ValueError('combine_sector_far_fields: power_per_cw is missing in some sector runs')
+        total = sum(np.sum(np.asarray(result['power'], dtype=np.float64), axis=-1, keepdims=True)
+                    for result in results)
+        per_cw = sum(np.sum(np.asarray(result['power_per_cw'], dtype=np.float64), axis=-1, keepdims=True)
+                     for result in results)
         with np.errstate(invalid='ignore', divide='ignore'):
-            factor = np.where(total > 0.0, np.sum(per_cw, axis=-1, keepdims=True) / np.where(total > 0.0, total, 1.0),
-                              np.nan)
+            factor = np.where(total > 0.0, per_cw / np.where(total > 0.0, total, 1.0), np.nan)
         combined['power_per_cw'] = power * factor
     return combined
 

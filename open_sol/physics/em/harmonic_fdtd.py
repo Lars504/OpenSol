@@ -16,8 +16,8 @@ from .harmonic import absorbed_power_ez, cell_permittivity
 from .monitors import DFTMonitor, dft_sample_interval
 from .results import common_waveform, shared_waveform_spectrum
 
-__all__ = ['HarmonicAccumulator', 'HarmonicAccumulatorBase', 'shared_pulse', 'spectrum_normalization',
-           'inverse_spectrum']
+__all__ = ['HarmonicAccumulator', 'HarmonicAccumulatorBase', 'harmonic_frequencies', 'shared_pulse',
+           'spectrum_normalization', 'inverse_spectrum']
 
 _CONSTANTS = f'#define EPS0_SI {float(EPS0)!r}\n#define MU0_SI {float(MU0)!r}\n'
 
@@ -53,6 +53,16 @@ _FIELD_ENERGY_HZ = twin('em.harmonic_fdtd_energy_hz', cp.ReductionKernel(
     ' + MU0_SI * (double)mu * (double)hz * (double)hz)',
     'a + b', 'energy = 0.5 * a', '0', 'harmonic_fdtd_energy_hz', preamble=_CONSTANTS), _field_energy_hz_host)
 _SPECTRA = {'ez': ('ez',), 'hz': ('hz', 'ex', 'ey')}   # DFTMonitor spectra per polarisation (E at the cell centres)
+
+
+def harmonic_frequencies(frequencies):
+    """float64 1D copy of attach_harmonic's frequencies [Hz]; ValueError below 1 Hz (a wavelength in m passed as Hz:
+    no FDTD run reaches such a period)."""
+    values = np.atleast_1d(np.asarray(frequencies, dtype=np.float64))
+    if values.size and not float(np.min(values)) >= 1.0:
+        raise ValueError(f'attach_harmonic takes frequencies [Hz], got {float(np.min(values)):.4g} Hz: wavelengths '
+                         f'[m] convert as C0 / wavelength')
+    return values
 
 
 def shared_pulse(physics):
@@ -143,6 +153,7 @@ class HarmonicAccumulator(HarmonicAccumulatorBase):
         if engine.n_step != 0:
             raise ValueError(f'attach_harmonic needs an FDTD physics that has not stepped yet (n_step = '
                              f'{engine.n_step}): S(omega) is summed from the first step')
+        frequencies = harmonic_frequencies(frequencies)
         self.polarization = physics.polarization
         self.source_end = float(shared_pulse(physics).duration)   # [s] 2 t0 of the shared pulse
         window_x, window_y = physics.domain.physical_window()
@@ -150,11 +161,13 @@ class HarmonicAccumulator(HarmonicAccumulatorBase):
         config = physics.boundary_config
         dt = float(engine.dt)
         self._xp = xp = physics.domain.xp
+        x_widths, y_widths = physics.domain.cell_widths()
         self.monitor = DFTMonitor(window_x, window_y, frequencies, dt, polarization=physics.polarization,
-                                  periodic_x=config.periodic_x, periodic_y=config.periodic_y, xp=xp)
+                                  periodic_x=config.periodic_x, periodic_y=config.periodic_y, xp=xp,
+                                  wrap_angles=config.bloch_phase_angles(float(np.sum(x_widths)),
+                                                                        float(np.sum(y_widths))))
         self.monitor.sample_interval = dft_sample_interval(dt, physics.sources, [self.monitor.frequencies])
         self.frequencies = self.monitor.frequencies   # [Hz] float64, study order
-        x_widths, y_widths = physics.domain.cell_widths()
         self._x_widths = xp.asarray(x_widths[window_x])[:, None]   # float64 (mx, 1)
         self._y_widths = xp.asarray(y_widths[window_y])[None, :]   # float64 (1, my)
         self.normalized = False

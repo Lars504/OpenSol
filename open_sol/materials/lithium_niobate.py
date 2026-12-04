@@ -11,8 +11,9 @@ LITHIUM_NIOBATE_Z_CUT = Material(
     thermal=dict(k=4.6, rho=4640.0, cp_=628.0, dndT_xx=3.0e-6, dndT_yy=3.0e-6, dndT_zz=3.3e-5, alpha=1.5e-5,
                  alpha_zz=7.5e-6),
     mechanical=dict(youngs_modulus=1.7e11, poisson_ratio=0.25),   # rough isotropic estimate of the trigonal crystal
-    # clamped eps_a^S (in plane for a z-cut film; unclamped eps_a^T ~85); eps_c ~28 along the optic axis
-    electrical=dict(eps_dc=43.0),
+    # clamped eps_a^S (in plane for a z-cut film; unclamped eps_a^T ~85), eps_c^S = 28 along the optic axis z (read by
+    # the types that see E_z: 3D, xz cross-sections)
+    electrical=dict(eps_dc=43.0, eps_dc_zz=28.0),
     description='Z-cut lithium niobate film at 1.55 um and room temperature, optic axis z (out of plane): eps_zz = '
                 'n_e^2 (n_e = 2.138) is seen by E_z (em_fdtd_ez, em_fdfd_ez), and the isotropic xy plane has eps_r = '
                 'n_o^2 (n_o = 2.211), seen by E_x / E_y (em_fdtd_hz, em_fdfd_hz). An eps_r override therefore does '
@@ -21,9 +22,10 @@ LITHIUM_NIOBATE_Z_CUT = Material(
                 'alpha are a-axis values, alpha_zz the c-axis expansion (solid_mechanics only); '
                 'alpha is the free crystal (a film bonded to Si follows the substrate: set alpha and alpha_zz to '
                 '2.6e-6; an alpha override alone keeps the library alpha_zz). eps_dc = '
-                'eps_a, the in-plane z-cut permittivity, clamped (eps^S, valid above the acoustic resonances, as '
-                'for RF / electro-optic electrodes; the unclamped DC eps_a of a free crystal is ~85: override eps_dc '
-                'for that case). No Pockels coefficients: an in-plane applied field of a z-cut film acts through '
+                'eps_a, the in-plane z-cut permittivity, and eps_dc_zz = eps_c along the optic axis, both clamped '
+                '(eps^S, valid above the acoustic resonances, as for RF / electro-optic electrodes; the unclamped DC '
+                'eps_a of a free crystal is ~85: override eps_dc for that case; an eps_dc override alone keeps the '
+                'library eps_dc_zz). No Pockels coefficients: an in-plane applied field of a z-cut film acts through '
                 'r22 with opposite signs on n_xx and n_yy, which the diagonal r_xx / r_yy / r_zz of '
                 'electrostatics_em_pockels cannot express.',
     summary='Z-cut lithium niobate film at 1550 nm: refractive index 2.138 for the electric field along z (out of '

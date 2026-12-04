@@ -43,7 +43,10 @@ SINGLE_PHASE_TOLERANCE = 1e-4  # mixed: the float32 phase stops here at the late
 STALL_ITERATIONS = 8           # iterations whose best worst-wanted residual must beat STALL_RATIO x the best before ...
 STALL_RATIO = 0.9              # ... else the float32 phase ends (mixed), or the float64 one stops unconverged
 DOUBLE_STALL_ITERATIONS = 40   # float64: a stall that long is the rounding floor (tolerance too tight)
-STALL_ARMED_RESIDUAL = 1e-2    # no stall is declared before the worst wanted residual has been below this
+STALL_ARMED_RESIDUAL = 1e-2    # float32: no stall is declared before the worst wanted residual has been below this
+# float64: armed only within this factor of the tolerance (its floor eps64 cond sits near a too tight tolerance; a slow
+# Jacobi plateau at 1e-4 is no floor: it runs on to the iteration limit and says so)
+DOUBLE_STALL_ARMED_FACTOR = 100.0
 CHUNK_BYTES = 8 * 2 ** 20      # scratch of one column chunk of a block product
 # Rayleigh-Ritz basis drop (eigenvalues of the diag-scaled B below this x the largest): above the Gram rounding of the
 # dtype (float32 GEMMs over ~1e6 entries: ~1e-6 relative entries), so a noise direction is never amplified
@@ -390,6 +393,7 @@ class _Lobpcg:
         k = self.k
         history = []
         stall_window = STALL_ITERATIONS if single else DOUBLE_STALL_ITERATIONS
+        armed = STALL_ARMED_RESIDUAL if single else DOUBLE_STALL_ARMED_FACTOR * tolerance
         iterations = 0
         while True:
             residual_norms, mass_norms = self._residual_norms()
@@ -398,7 +402,7 @@ class _Lobpcg:
             if worst <= tolerance:
                 return iterations, relative[:k], True, False
             history.append(worst)   # stalled: the best of the last window gained less than STALL_RATIO on the best before
-            if (len(history) > stall_window and min(history[:-stall_window]) <= STALL_ARMED_RESIDUAL
+            if (len(history) > stall_window and min(history[:-stall_window]) <= armed
                     and min(history[-stall_window:]) > STALL_RATIO * min(history[:-stall_window])):
                 return iterations, relative[:k], False, True
             if iterations >= iteration_limit:

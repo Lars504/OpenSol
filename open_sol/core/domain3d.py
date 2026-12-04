@@ -3,7 +3,7 @@ coordinate rules per axis (physical origin at the window's lower corner, float64
 import numpy as np
 
 from .constants import FACES_3D, TENSOR_MESH
-from .domain import TensorDomainBase
+from .domain import TensorDomainBase, check_periodic_sizes, padding_sides
 from .grid3d import Grid3D
 from .material_grid import MaterialGrid
 from .metric import CARTESIAN, Coordinates
@@ -53,13 +53,22 @@ class Domain3D(TensorDomainBase):
 
     @classmethod
     def uniform(cls, size_x: float, size_y: float, size_z: float, dx: float, npml_sides: dict = None,
-                courant: float = None, boundary_config=None):
-        """Cubic cells of width dx; npml_sides (FACES_3D keys, missing = 0) pad the window with dx cells."""
-        sides = {face: int((npml_sides or {}).get(face, 0)) for face in FACES_3D}
+                courant: float = None, boundary_config=None, backend: str = None):
+        """Cubic cells of width dx padded by npml_sides (FACES_3D keys, missing = 0; None: boundary_config.npml_sides,
+        else none; ValueError when both disagree or a periodic axis is no whole number of cells)."""
+        configured = None if boundary_config is None else padding_sides(boundary_config, 0, FACES_3D)
+        if npml_sides is None:
+            sides = configured or {face: 0 for face in FACES_3D}
+        else:
+            sides = {face: int(npml_sides.get(face, 0)) for face in FACES_3D}
+            if configured is not None and configured != sides:
+                raise ValueError(f'Domain3D.uniform: npml_sides {sides} disagree with boundary_config padding '
+                                 f'{configured}; pass one of them')
+        check_periodic_sizes(boundary_config, {'x': size_x, 'y': size_y, 'z': size_z}, dx)
         totals = [size + (sides[f'{axis}_lo'] + sides[f'{axis}_hi']) * dx
                   for axis, size in zip('xyz', (size_x, size_y, size_z))]
         grid = Grid3D.uniform(*totals, dx, courant=courant)
-        return cls(grid, MaterialGrid(grid.nx, grid.ny, grid.nz), boundary_config, npml_sides=sides,
+        return cls(grid, MaterialGrid(grid.nx, grid.ny, grid.nz, backend=backend), boundary_config, npml_sides=sides,
                    size_x=size_x, size_y=size_y, size_z=size_z, uniform_dx=dx)
 
     @classmethod

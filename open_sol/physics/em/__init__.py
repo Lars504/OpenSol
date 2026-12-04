@@ -30,7 +30,7 @@ from .solvers import FDTDEngine2D_Ez, FDTDEngine2D_Hz
 from .solvers.fdtd_2d_base import _bounding_box, add_pec_cells, material_values, record_dispersive_region
 from .yee_grid import cpml_grading_cell_size, grid_cell_widths
 from .subpixel_smoothing import SubpixelSmoothing
-from .conformal_pec import ConformalPEC, build_conformal_pec
+from .conformal_pec import ConformalPEC, build_conformal_pec, cross_minimum
 from .conformal_poles import conformal_pole_weights
 from ...core.cut_cells import union_test
 # Last: fdfd_2d and modes_2d import many sibling modules (renderer, harmonic, ...), so solvers/__init__ leaves them out.
@@ -200,6 +200,8 @@ class EMPhysics(PhysicsSolver):
         if self._conformal_tests and self.conformal_pec is None:
             self._apply_conformal_pec()
         self.engine.finalize()
+        if self.engine.nonlinear is not None:   # n0^2 at the pump includes the poles' chi
+            self.engine.nonlinear.set_dispersive_regions(self.dispersive_regions)
         self._check_courant_stability()
         self._calibrate_sources()
         for port in (*self.sources, *self.monitors):
@@ -270,7 +272,8 @@ class EMPhysics(PhysicsSolver):
             permittivity, permittivity_label = self._in_plane_minimum_permittivity(), 'min(eps_xx, eps_yy)'
         cell_mu_r = material_values(materials, 'mu_r')
         pole_term = self._pole_stability_term(dt)
-        requirement = required_x[:, None] + required_y[None, :]
+        light_requirement = required_x[:, None] + required_y[None, :]
+        requirement = light_requirement
         if pole_term is not None:
             requirement = requirement + cell_mu_r * pole_term
         if np.ndim(permittivity) == 0 and np.ndim(cell_mu_r) == 0:   # both parked and uniform
@@ -280,6 +283,7 @@ class EMPhysics(PhysicsSolver):
         stability_ratio /= requirement
         worst_ratio = float(stability_ratio.min())
         if worst_ratio >= 1.0 - 1e-6:
+            self._check_smoothed_courant(light_requirement, pole_term)
             return
         ix, iy = np.unravel_index(int(xp.argmin(stability_ratio)), stability_ratio.shape)
         x_centers, y_centers = self.domain.cell_centers()
@@ -299,6 +303,26 @@ class EMPhysics(PhysicsSolver):
                          f'there, so the time step is unstable; lower courant_factor to <= {stable_factor:.3f}, or '
                          f'raise {" / ".join(self.permittivity_arrays)} / mu_r')
 
+    def _check_smoothed_courant(self, light_requirement, pole_term):
+        """ValueError when a subpixel-averaged eps fails the check of _check_courant_stability at its interface location
+        (SubpixelSmoothing.courant_ratios: a Kottke mean below a pole cell's eps_inf with the face-mean pole weight)."""
+        smoothing = self.subpixel_smoothing
+        if smoothing is None:
+            return
+        for kind, ratio in smoothing.courant_ratios(self.domain.materials, light_requirement, pole_term):
+            worst_ratio = float(ratio.min())
+            if worst_ratio >= 1.0 - 1e-6:
+                continue
+            location = int(smoothing.geometry.kind(kind).location[int(self.xp.argmin(ratio))])
+            ix, iy = divmod(location, int(self.domain.grid.ny))
+            x_centers, y_centers = self.domain.cell_centers()
+            stable_factor = math.floor(float(self.domain.grid.courant) * math.sqrt(max(worst_ratio, 0.0)) * 1e3) / 1e3
+            raise ValueError(f'subpixel smoothing: the averaged eps * mu_r at the {kind} interface location of cell '
+                             f'({x_centers[ix]:.4g}, {y_centers[iy]:.4g}) m is {worst_ratio:.4g} x (C0 dt)^2 (1/dx^2 '
+                             f'+ 1/dy^2) + mu_r * pole term there (an interface mean below a pole region\'s eps_inf), '
+                             f'so the time step is unstable; lower courant_factor to <= {stable_factor:.3f} or switch '
+                             f'subpixel smoothing off')
+
     def _in_plane_minimum_permittivity(self):
         """hz Courant check: min(eps_xx, eps_yy) per cell on the device, from the host when both are parked (a DTYPE
         scalar when uniform, else one upload of the minimum)."""
@@ -312,8 +336,8 @@ class EMPhysics(PhysicsSolver):
 
     def _pole_stability_term(self, dt):
         """Per-cell sum of _pole_step_term x the region weight over _pole_stability_regions (run-backend DTYPE (nx, ny);
-        None without poles), 0 on PEC cells; hz uses cell weights (a face's averaged pole weight over its averaged eps
-        never exceeds a cell's)."""
+        None without poles), 0 on PEC cells; hz uses cell weights (a face's averaged pole weight over its face-mean eps
+        never exceeds a cell's; subpixel-averaged faces: _check_smoothed_courant)."""
         if not self._pole_stability_regions:
             return None
         grid = self.domain.grid
@@ -423,9 +447,10 @@ class EMPhysics(PhysicsSolver):
 
     def _apply_conformal_pec(self):
         """Build the ConformalPEC of the conformal regions (host) and hand it to the engine (one transfer each way)."""
+        dt = float(self.engine.dt)
         conformal = build_conformal_pec(self.domain, self.polarization, to_host(self.pec_cells),
                                         to_host(self._conformal_mask), union_test(self._conformal_tests),
-                                        float(self.engine.dt), self._periodic_axes())
+                                        dt, self._periodic_axes(), self._conformal_stability_scale(dt))
         if self.polarization == 'ez':
             self.engine.set_conformal_faces(conformal.face_cell, conformal.face_axis, conformal.face_extra)
         else:
@@ -435,6 +460,23 @@ class EMPhysics(PhysicsSolver):
                                      area_fraction=conformal.area_fraction)   # the keep masks live on the engine
         self.conformal_pec = conformal
         self._conformal_mask = None
+
+    def _conformal_stability_scale(self, dt):
+        """Host float64 (nx, ny) factor of the conformal PEC's vacuum leap-frog limit per cell, mu_r (eps - pole term)
+        as in _check_courant_stability: ez the cell's eps (its E_z row) x the least mu_r of it and its four neighbours
+        (the H links), hz the least eps - pole term of the five (its E faces) x the cell's mu_r (its H_z row)."""
+        materials = self.domain.materials
+        xp = self.xp
+        if self.polarization == 'ez':
+            permittivity = materials.eps_r
+        else:
+            permittivity = xp.minimum(materials.eps_xx, materials.eps_yy)
+        pole_term = self._pole_stability_term(dt)
+        margin = to_host(permittivity if pole_term is None else permittivity - pole_term).astype(np.float64)
+        mu_r = to_host(materials.mu_r).astype(np.float64)
+        if self.polarization == 'ez':
+            return margin * cross_minimum(mu_r)
+        return cross_minimum(margin) * mu_r
 
     # --- sources ---
 
@@ -534,7 +576,9 @@ class EMPhysics(PhysicsSolver):
         monitor = DFTMonitor(slice(ix0, ix1), slice(iy0, iy1),
                              _resolve_frequencies(wavelengths, frequencies), float(self.domain.grid.dt),
                              polarization=self.polarization, periodic_x=bc.periodic_x, periodic_y=bc.periodic_y,
-                             downsample=downsample, xp=self.xp)
+                             downsample=downsample, xp=self.xp,
+                             wrap_angles=bc.bloch_phase_angles(*(float(np.sum(widths))
+                                                                 for widths in self.domain.cell_widths())))
         self.monitors.append(monitor)
         return monitor
 

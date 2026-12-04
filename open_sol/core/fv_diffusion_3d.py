@@ -340,6 +340,16 @@ def boundary_face_terms(face, bc, coefficients, geometry, reference):
     return cells, conductance, rhs
 
 
+def boundary_half_cell_conductance(face, coefficients, geometry):
+    """Conductance [c] 2 c A / w of the half cell between each boundary cell centre and its outer face (face-shaped;
+    zero on faces of zero area)."""
+    cells = face_cells(face, len(geometry.shape))
+    axis = FACE_AXIS_3D[face]
+    edge = cells[axis]
+    return _scale_by(2.0 * coefficients[axis][cells] / geometry.length[axis][_cut(axis, edge)],
+                     _at_face(geometry.area_factors[axis], axis, edge))
+
+
 def build_laplacian(coefficients, geometry, bcs, pattern=None, dtype=np.float64, reference=0.0, held=None,
                     held_wall=None, apertures=None, cross=None):
     """FV operator A [c], boundary rhs [c u], pattern, interior face conductances per axis, {face:
@@ -573,16 +583,18 @@ def axis_centre_flux_3d(face_flow, axis, geometry, free):
     return xp.where(free, 0.5 * (face_flow[_cut(axis, _LOWER)] + face_flow[_cut(axis, _UPPER)]), 0.0)
 
 
-def face_flow_energy_3d(flows, interior_conductances, face_terms, free):
+def face_flow_energy_3d(flows, interior_conductances, face_terms, free, wrap_conductance=None):
     """Sum of flow^2 / conductance [c u^2] over the faces touching a free cell with conductance > 0 (flows as
-    face_flows_3d, a drive's terms included): twice the discrete energy of those flows. Float64 host scalar."""
-    return sum(axis_face_flow_energy_3d(flow, axis, interior_conductances[axis], face_terms, free)
+    face_flows_3d, a drive's terms included; a phi wrap: pass its wrap_conductance, the seam counted once at y_hi):
+    twice the discrete energy of those flows. Float64 host scalar."""
+    return sum(axis_face_flow_energy_3d(flow, axis, interior_conductances[axis], face_terms, free,
+                                        wrap_conductance if axis == 1 else None)
                for axis, flow in enumerate(flows))
 
 
-def axis_face_flow_energy_3d(flow, axis, conductance, face_terms, free):
-    """face_flow_energy_3d of one axis' face flows (conductance: that axis' interior conductances). Float64 host
-    scalar."""
+def axis_face_flow_energy_3d(flow, axis, conductance, face_terms, free, wrap_conductance=None):
+    """face_flow_energy_3d of one axis' face flows (conductance: that axis' interior conductances; wrap_conductance:
+    the phi seam of axis 1, counted once at y_hi). Float64 host scalar."""
     xp = array_module_of(free)
     face_conductance = xp.zeros(flow.shape, dtype=conductance.dtype)
     touches_free = xp.zeros(flow.shape, dtype=bool)
@@ -593,6 +605,12 @@ def axis_face_flow_energy_3d(flow, axis, conductance, face_terms, free):
         cells, boundary_conductance, _ = face_terms[f'{_AXIS_NAMES[axis]}_{side}']
         face_conductance[_cut(axis, edge)] = boundary_conductance
         touches_free[_cut(axis, edge)] = free[cells]
+    if wrap_conductance is not None:   # y_lo is the seam's image: zero there, the seam at y_hi
+        if axis != 1:
+            raise ValueError('axis_face_flow_energy_3d: a phi wrap lies on axis 1 only')
+        face_conductance[:, 0] = 0.0
+        face_conductance[:, -1] = wrap_conductance
+        touches_free[:, -1] = free[:, -1] | free[:, 0]
     counted = touches_free & (face_conductance > 0)
     return float(xp.sum(xp.where(counted, flow * flow / xp.where(counted, face_conductance, 1.0), 0.0),
                         dtype=xp.float64))

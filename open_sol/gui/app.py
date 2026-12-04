@@ -106,6 +106,7 @@ def main(argv=None) -> int:
     # display name; --cascade = started by another window
     parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--copy-name', default='another window', help=argparse.SUPPRESS)
+    parser.add_argument('--copy-folder', default=None, help=argparse.SUPPRESS)   # the original's source_folder
     parser.add_argument('--cascade', action='store_true', help=argparse.SUPPRESS)
     arguments = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
     if arguments.copy is not None:
@@ -132,7 +133,7 @@ def main(argv=None) -> int:
         copy_status = None
         if arguments.copy is not None:
             try:
-                document.new_from_file(arguments.copy)
+                document.new_from_file(arguments.copy, source_folder=arguments.copy_folder)
             except (OSError, ValueError, KeyError) as exc:   # the copy is kept for a look at what failed
                 open_error = (f'Could not read the copy of {arguments.copy_name} ({arguments.copy}): '
                               f'{error_message(exc)}\nShowing the {DEFAULT_TEMPLATE} template.')

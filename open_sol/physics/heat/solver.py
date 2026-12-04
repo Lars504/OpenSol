@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ...core.backend import cp, to_host
+from ...core.backend import array_module_of, cp, to_host
 from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.cut_cells import locate_held_edges
 from ...core.fv_adjoint import DiffusionDesignMixin
@@ -52,10 +52,23 @@ def check_radiation(name, emissivity, ambient_temperature) -> None:
 
 
 def radiation_linearisation(temperature, coefficient, ambient_temperature) -> tuple:
-    """(slope g = 4 c T_k^3, loss q_k = c (T_k^4 - T_amb^4)) of the Newton linearisation c (T^4 - T_amb^4) ~ q_k +
-    g (T - T_k) at temperature T_k (coefficient c = eps sigma)."""
+    """(slope g, loss q_k) of c (T^4 - T_amb^4) ~ q_k + g (T - T_k) at T_k (c = eps sigma): Newton g = 4 c T_k^3 where
+    T_k > 0, else the secant through T_amb from T_k clamped to 0 K (g = c T_amb^3), so g > 0 after an overshoot."""
+    xp = array_module_of(temperature)
     cube = temperature * temperature * temperature
-    return 4.0 * coefficient * cube, coefficient * (cube * temperature - ambient_temperature ** 4)
+    secant_slope = coefficient * ambient_temperature ** 3
+    positive = temperature > 0.0
+    return (xp.where(positive, 4.0 * coefficient * cube, secant_slope),
+            xp.where(positive, coefficient * (cube * temperature - ambient_temperature ** 4),
+                     secant_slope * (temperature - ambient_temperature)))
+
+
+def check_radiating_temperature(name, coldest, radiating) -> None:
+    """RuntimeError when a solved temperature on radiating cells / boundaries is <= 0 K or NaN."""
+    if not coldest > 0.0:
+        raise RuntimeError(f"heat '{name}': the temperature on radiating {radiating} reached {coldest:.4g} K, but "
+                           'radiation eps sigma (T^4 - T_amb^4) needs T > 0 K: a heat sink larger than conduction and '
+                           'radiation can supply, or a transient time_step too long for the cooling')
 
 
 def radiation_unconverged(name, iterations, radiating) -> str:
@@ -187,7 +200,8 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Steady solve, or (transient mode, finite dt) one implicit-Euler step over [t, t + dt]: T, `time` and the
-        probe samples then belong to t + dt, up to (every-1) dt_sync ahead of the runner time."""
+        probe samples then belong to t + dt (the runner steps an every > 1 transient solver at its window's end, so
+        that is the runner time)."""
         t = 0.0 if t is None else float(t)
         transient = (self.time_mode == 'transient' and dt is not None and math.isfinite(dt))
         solve_time_step = float(dt) if transient else math.inf
@@ -203,12 +217,16 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
             self._assembled_time_step = solve_time_step
             self._capacity_stale = False
         # radiation: Newton-linearised at the current T (transient: lagged one step); steady: re-linearised and
-        # re-solved until the radiating cells' T settles
+        # re-solved until the radiating cells' T settles (the settled linearisation is not written: the system stays
+        # the solved one, so heat_balance can judge it)
         iterations = RADIATION_MAX_ITERATIONS if (self._radiation and not transient) else 1
         for iteration in range(iterations):
             if self._radiation:
-                change = self._linearise_radiation()
-                if iteration and change <= RADIATION_TOLERANCE:
+                change, coldest = self._linearise_radiation(keep_settled=iteration > 0)
+                settled = iteration > 0 and change <= RADIATION_TOLERANCE
+                if transient or settled:   # the T of the last step / the settled solve
+                    check_radiating_temperature(self.name, coldest, 'cells')
+                if settled:
                     break
                 if iteration:
                     self.radiation_iterations += 1
@@ -375,27 +393,34 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
                                 zeros, zeros.copy(), None])
         self._linearise_radiation()
 
-    def _linearise_radiation(self) -> float:
-        """Newton linearisation of every radiation term at the current T (loss A c (T^4 - T_amb^4) ~ A (q_k + g (T -
-        T_k)), g = 4 c T_k^3) written as a cell loss on the rise; returns the largest change of a radiating cell's T
-        since its previous linearisation over the largest T (inf at the first)."""
+    def _linearise_radiation(self, keep_settled: bool = False) -> tuple:
+        """Linearisation of every radiation term at the current T (loss A c (T^4 - T_amb^4) ~ A (q_k + g (T - T_k)),
+        radiation_linearisation) written as a cell loss on the rise; returns (largest change of a radiating cell's T
+        since its previous linearisation over max(largest T, T_amb), inf at the first; coldest radiating T [K]).
+        keep_settled: nothing written when the change is within RADIATION_TOLERANCE."""
         xp = self.xp
         system = self.system
         rise = self._current_rise().reshape(-1)
-        change = 0.0
-        for term in self._radiation:
-            cells, area, coefficient, ambient, conductance_old, drive_old, linearised_at = term
+        temperatures, change, coldest = [], 0.0, math.inf
+        for cells, _, _, ambient, _, _, linearised_at in self._radiation:
             temperature = rise[cells].astype(np.float64) + self.T0
+            temperatures.append(temperature)
+            # one host sync per term (accepted: a nonlinear loop, core sub file)
+            moved = xp.max(xp.abs(temperature - linearised_at)) if linearised_at is not None else xp.zeros(())
+            low, high, moved = (float(value) for value in to_host(xp.stack(
+                (xp.min(temperature), xp.max(temperature), moved))))
+            coldest = min(coldest, low)
+            change = math.inf if linearised_at is None else max(change, moved / max(high, ambient))
+        if keep_settled and change <= RADIATION_TOLERANCE:
+            return change, coldest
+        for term, temperature in zip(self._radiation, temperatures):
+            cells, area, coefficient, ambient, conductance_old, drive_old, _ = term
             slope, loss = radiation_linearisation(temperature, coefficient, ambient)
             conductance = (area * slope).astype(system.dtype)
             drive = (area * (slope * (temperature - self.T0) - loss)).astype(system.dtype)
             system.add_cell_loss(cells, conductance - conductance_old, drive - drive_old)
             term[4], term[5], term[6] = conductance, drive, temperature
-            if linearised_at is None:
-                change = math.inf
-            elif change < math.inf:   # one host sync per term (accepted: a nonlinear loop, core sub file)
-                change = max(change, float(xp.max(xp.abs(temperature - linearised_at)) / xp.max(temperature)))
-        return change
+        return change, coldest
 
     def add_heat_source(self, mask, Q) -> None:
         """Add Q [W/m^3] (scalar or full-grid array) to Q_ext on window cells under mask; 3D: also an (nx, ny, 1)

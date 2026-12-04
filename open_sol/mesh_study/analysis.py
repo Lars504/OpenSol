@@ -205,8 +205,10 @@ def analyse_accuracy(options):
             for family in sorted({record['family'] for record, _ in pairs}):
                 family_pairs = [(record, error) for record, error in pairs if record['family'] == family]
                 fit, time_fit = power_fit(family_pairs, 'n_cells'), power_fit(family_pairs, 'study_seconds')
+                h_fit = power_fit(family_pairs, 'h')   # err ~ h^q: q = -fit slope (graded / anisotropic: N !~ h^-2)
                 row = {'case': case, 'quantity': quantity, 'family': family, 'n_runs': len(family_pairs),
                        'order_in_cells': None if fit is None else fit[1],
+                       'order_in_h': None if h_fit is None else -h_fit[1],
                        'max_cells_measured': max(record['n_cells'] or 0 for record, _ in family_pairs),
                        'min_error_measured': min(error for _, error in family_pairs)}
                 for target in TARGET_ERRORS:
@@ -410,8 +412,7 @@ def gates(gain_rows, thresholds, line_rows, totals, audit_data):
                     'verdict': _verdict(local_gain, 3.0, 1.5)})
     fem = _cells(gain_rows, 'coax', 'C_per_m', 'fem_delaunay')
     fem_gain = best_tensor / fem if best_tensor and fem else None
-    rib_orders = [2.0 * row['order_in_cells'] for row in gain_rows
-                  if row['case'] == 'rib' and row['order_in_cells'] is not None]
+    rib_orders = [row['order_in_h'] for row in gain_rows if row['case'] == 'rib' and row['order_in_h'] is not None]
     rib_order = max(rib_orders) if rib_orders else None
     if fem_gain is None or rib_order is None:
         fem_verdict = 'not measured'

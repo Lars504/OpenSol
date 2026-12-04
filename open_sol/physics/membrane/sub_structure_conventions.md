@@ -21,6 +21,9 @@ coupling/definitions_membrane.py (solid_membrane_tension -> the coupled_tension_
   `_discard_system` (the next solve rebuilds through `_ready_system`); a coefficient change (materials_changed,
   inject_source, restore_solution) only sets `_coefficients_dirty`, so the next solve re-applies the coefficients on
   the kept system.
+- Line plates (`solver_line.py`, k_y != 0) carry the Poisson terms of the strip energy like `plate_ports.PlateStrip`:
+  2 (1 - nu) D k^2 in the slope term and -nu D k^2 (C + C^T), C = int phi phi''. A change to one strip energy changes
+  the other (free-edge flexural modes depend on it).
 
 ## Solve methods (model sub file "Solve methods")
 - `_response_method` (frequency_response: assemble at the first frequency, ports, combine,

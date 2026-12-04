@@ -214,6 +214,13 @@ def _check_lagrange(_):
         repeated = lagrange_dofs_3d(mesh, order)
         kept = [assemble_lagrange_mass_3d(repeated, 2.0) for _ in range(PATTERN_REUSE_CALLS + 1)][-1]
         add(f'kept_pattern_p{order}', _sparse_relative(kept, reference_mass), _INTEGRAL_RTOL)
+    # one nearest centroid only: most points fall to PointLocator3D's bucket pass over the element boxes
+    bucket_elements, bucket_reference = PointLocator3D(mesh, candidates=1).locate(points)
+    linear_dofs = lagrange_dofs_3d(mesh, 1)
+    bucket_values, _ = evaluate_lagrange_3d(linear_dofs, _linear(linear_dofs.dof_points()), bucket_elements,
+                                            bucket_reference, gradients=False)
+    add('bucket_locate', max(float(np.count_nonzero(bucket_elements < 0)),
+                             max_relative_error(bucket_values, _linear(points))), _INTEGRAL_RTOL * 100.0)
     member = mesh.centroids()[:, 0] < x_edges[2]
     half = (x_edges[2], sides[1], sides[2])
     half_surface = 2.0 * (half[0] * half[1] + half[1] * half[2] + half[2] * half[0])

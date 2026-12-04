@@ -297,8 +297,9 @@ class FluxBox3D:
 
 class DFTPlane3D:
     """Running DFT (complex64, array module xp) of E_x, E_y, E_z averaged to the cell centres of window layer
-    k_grid. On a Bloch-phased periodic x / y axis (wrap_angles = engine bloch_angles k L) cell 0's lo face is the
-    wrapped last face times e^{+j k L}: its own and wrapped face accumulate apart and intensity() averages them."""
+    k_grid. On a Bloch-phased periodic axis (wrap_angles = engine bloch_angles k L) cell 0's lo face is the wrapped
+    last face times e^{+j k L}: x / y accumulate own and wrapped face apart (intensity() averages them), z (layer 0)
+    folds the factor into the DFT phases."""
 
     def __init__(self, window, k_grid, frequencies, dt, periodic, nz, xp=None, wrap_angles=(0.0, 0.0, 0.0)):
         xp = array_module_or_default(xp)
@@ -327,6 +328,13 @@ class DFTPlane3D:
         self.spectra = {name: xp.zeros(spectrum_shape, dtype=np.complex64) for name in ('ex', 'ey', 'ez')}
         self._omega_dev = xp.asarray(2.0 * np.pi * self.frequencies)
         self._phases = xp.empty(self.n_freqs, dtype=np.complex64)
+        # layer 0 of a Bloch-phased periodic z axis: E_z of its own face x ph / 2 plus the wrapped last face x
+        # e^{+j k L} ph / 2 (the factor folded into the phases: no extra spectra)
+        self._z_wrap = None   # (e^{+j k L} / 2, half phases, wrapped phases)
+        if periodic[2] and wrap_angles[2] and self.k_grid == 0:
+            self._z_wrap = (np.complex64(0.5 * np.exp(1j * float(wrap_angles[2]))),
+                            xp.empty(self.n_freqs, dtype=np.complex64), xp.empty(self.n_freqs, dtype=np.complex64))
+        self._xp = xp
         self.e_scale = 1.0   # E per stored unit (engine3d field_scale)
 
     def set_field_scales(self, e_scale, h_scale):
@@ -335,6 +343,10 @@ class DFTPlane3D:
     def update(self, fields, t):
         _dft_phase(self._omega_dev, t, self.dt * self.sample_interval, self._phases)
         phases = self._phases[:, None, None]
+        if self._z_wrap is not None:
+            factor, half_phases, wrapped_phases = self._z_wrap
+            self._xp.multiply(self._phases, np.complex64(0.5), out=half_phases)
+            self._xp.multiply(self._phases, factor, out=wrapped_phases)
         xs, ys = self.window
         k = self.k_grid
         for field_set, (accumulate, accumulate_pair) in _field_sets(fields, _REAL_KERNELS, _IMAG_KERNELS):
@@ -344,8 +356,13 @@ class DFTPlane3D:
             for faces, partners, box in self._y_pairs:
                 accumulate_pair(field_set.ey[xs, faces, k][None], field_set.ey[xs, partners, k][None], phases,
                                 self.spectra['ey'][:, :, box])
-            accumulate_pair(field_set.ez[xs, ys, k][None], field_set.ez[xs, ys, self._k_lower][None], phases,
-                            self.spectra['ez'])
+            if self._z_wrap is None:
+                accumulate_pair(field_set.ez[xs, ys, k][None], field_set.ez[xs, ys, self._k_lower][None], phases,
+                                self.spectra['ez'])
+            else:
+                accumulate(field_set.ez[xs, ys, k][None], half_phases[:, None, None], self.spectra['ez'])
+                accumulate(field_set.ez[xs, ys, self._k_lower][None], wrapped_phases[:, None, None],
+                           self.spectra['ez'])
             if 'ex' in self._wrapped:
                 _, own, wrapped = self._wrapped['ex']
                 accumulate(field_set.ex[0:1, ys, k][None], phases, own)

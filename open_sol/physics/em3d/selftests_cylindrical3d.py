@@ -194,7 +194,8 @@ def _refusals():
     inner_pml = BoundaryConfig3D({'x_lo': 'cpml', 'x_hi': 'pec', **periodic_phi}, npml=4)
     cases = {'radius_min_0': lambda: FDTDEngine3D(domain(closed, radius_min=0.0), closed),
              'x_lo_cpml': lambda: FDTDEngine3D(domain(inner_pml), inner_pml),
-             'periodic_phi_without_wrap': lambda: FDTDEngine3D(domain(closed, angle_wrap='none'), closed)}
+             'periodic_phi_without_wrap': lambda: FDTDEngine3D(domain(closed, angle_wrap='none'), closed),
+             'antiperiodic_without_pi_phase': lambda: FDTDEngine3D(domain(closed, angle_wrap='antiperiodic'), closed)}
     missed = []
     for label, build in cases.items():
         try:
@@ -245,7 +246,8 @@ CYLINDRICAL_3D_CASES = (
                      'bloch_ky = 1 (complex Floquet phase pi/2), TM_1 and TM_3 (orders 1 + 4n) with TM_0 / TM_2 '
                      f'absent; an r_hi CPML quarter turn whose ring-down must fall below {_CPML_DECAY:g} (measured '
                      '1.2e-2: the d/dr-only stretch is approximate at small k r; no absorber leaves ~1); refusals '
-                     '(radius_min 0, x_lo cpml, periodic phi faces without angle_wrap, a flux plane). error = the '
+                     '(radius_min 0, x_lo cpml, periodic phi faces without angle_wrap, angle_wrap antiperiodic at '
+                     'bloch_ky 0, a flux plane). error = the '
                      f'worst |f / f_exact - 1| (inf for a missing / intruding mode, late / early peak > '
                      f'{_GROWTH_LIMIT:g}, a failed refusal), tolerance {_TOLERANCE:g}: dr and dt errors are ~4e-4, '
                      'a missing r factor in a curl shifts f by >= 1 %; measured <= 1e-4. cpu backend, plus the gpu '

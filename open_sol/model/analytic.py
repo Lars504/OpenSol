@@ -1354,9 +1354,10 @@ DERIVED_CURVE_VARIABLES = ('x',)   # besides the input aliases and the parameter
 CURVE_FUNCTION_ARITY = {'gradient': (1, 1), 'cumtrapz': (1, 1)}
 CURVE_FUNCTION_DESCRIPTIONS = {   # describe('spec') DerivedCurveSpec.expression
     'gradient': 'gradient(y): dy/dx along the curve abscissa x (second-order differences, also at the ends), over '
-                'the finite samples of y (NaN ones stay NaN)',
+                'each run of consecutive finite samples of y (NaN ones stay NaN; a NaN gap is never bridged)',
     'cumtrapz': 'cumtrapz(y): running trapezoid integral of y over x, 0 at the first finite sample; NaN samples '
-                "(outside an interpolated input's range) are skipped and stay NaN, so it integrates over the overlap",
+                "(outside an interpolated input's range) stay NaN, so it integrates over the overlap; past a NaN gap "
+                'inside the curve it is NaN (the integral across the gap is unknown)',
 }
 _ABSCISSA_TEXT = {'timeseries': ('Time', 's'), 'flux_spectrum': ('Wavelength', 'm'), 'far_field': ('Angle', 'rad'),
                   'table': ('row', '')}
@@ -1374,20 +1375,28 @@ def curve_functions(axis):
             raise ValueError(f'{name}() needs distinct abscissa values (repeated x on the curve abscissa)')
         return values, finite
 
+    def finite_runs(finite):
+        """(start, stop) of every run of consecutive finite samples: a NaN gap is never bridged."""
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], finite.astype(np.int8), [0]))))
+        return list(zip(edges[0::2].tolist(), edges[1::2].tolist()))
+
     def gradient(values):
         values, finite = finite_part(values, 'gradient')
         result = np.full(axis.shape, math.nan)
-        n_finite = int(finite.sum())
-        if n_finite >= 2:
-            result[finite] = np.gradient(values[finite], axis[finite], edge_order=2 if n_finite >= 3 else 1)
+        for start, stop in finite_runs(finite):
+            if stop - start >= 2:
+                result[start:stop] = np.gradient(values[start:stop], axis[start:stop],
+                                                 edge_order=2 if stop - start >= 3 else 1)
         return result
 
     def cumtrapz(values):
         values, finite = finite_part(values, 'cumtrapz')
         result = np.full(axis.shape, math.nan)
-        x, y = axis[finite], values[finite]
-        if x.size:
-            result[finite] = np.concatenate([[0.0], np.cumsum(0.5 * (y[1:] + y[:-1]) * np.diff(x))])
+        runs = finite_runs(finite)
+        if runs:   # the first run only: past an inner NaN gap the running integral is unknown
+            start, stop = runs[0]
+            x, y = axis[start:stop], values[start:stop]
+            result[start:stop] = np.concatenate([[0.0], np.cumsum(0.5 * (y[1:] + y[:-1]) * np.diff(x))])
         return result
 
     return {'gradient': gradient, 'cumtrapz': cumtrapz}

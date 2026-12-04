@@ -18,7 +18,7 @@ from ..core.constants import (FREE_MESH_KINDS,   # element mesh kinds (sized by 
 from ..core.mesh import has_uniform_spacing
 from ..core.metric import GRIDS
 from ..core.renderer import FieldInfo
-from ..core.backend import cupy_installed
+from ..core.backend import cupy_installed, gpu_available
 from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,   # pure (no model imports):
                              SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
                              unavailable_reason)   # noqa: F401 (re-exported)
@@ -796,6 +796,9 @@ class Issue:
     level: str      # ISSUE_LEVELS
     path: tuple     # GUI node path
     message: str
+    # optional package / program ('gmsh', 'nvmath-python', ...) whose absence on this machine alone raises the issue:
+    # selftest examples_validate counts such an error as skipped (the model file is fine), check and the GUI as an error
+    missing_package: str = ''
 
     def __post_init__(self):
         if self.level not in ISSUE_LEVELS:
@@ -1157,10 +1160,13 @@ def memory_check_level(spec) -> str:
 
 
 def solver_backend(spec) -> str:
-    """Backend of a run: solver_defaults.backend, 'auto' = 'gpu' when cupy imports, else 'cpu' (no driver query:
-    GUI-thread safe; a machine with cupy but no CUDA device still resolves 'gpu')."""
+    """Backend of a run: solver_defaults.backend, 'auto' = 'gpu' when a CUDA device answered gpu_available's cached
+    driver query, else 'cpu'; before any thread asked (the GUI worker and api.check / api.run ask first) 'gpu' when
+    cupy imports (never a driver query here: GUI-thread safe)."""
     backend = spec.solver_defaults.backend
     if backend == 'auto':
+        if gpu_available.cache_info().currsize:
+            return 'gpu' if gpu_available() else 'cpu'
         return 'gpu' if cupy_installed() else 'cpu'
     return backend
 

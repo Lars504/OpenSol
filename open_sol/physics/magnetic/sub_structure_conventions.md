@@ -63,12 +63,16 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   into assembly, flux, energy, the remanence face drive and face_inward_flux, and ac_operator's `boundary_terms` reads
   it. Never add an axis term elsewhere (extra_diag stays unused). The axis remanence drive is halved, so uniform B_z
   keeps psi = B r^2 / 2 discrete-exact.
-- Open (graded r): every psi-form half cell uses resistance (dr / 2) r_c / nu, the exact ring integral (dr / 2)(r_c
-  +- dr / 4) / nu; the +-dr / 4 cancel only for equal neighbour dr, so uniform B_z, the remanence drive and the x_hi
-  ring value are exact on UNIFORM r only (face flux error ~(dr_L - dr_R) / (8 r), worst near the axis; ac_operator
-  alike). flux_concentrator_needle (+ _ac) grades r; every axisymmetric self-test is uniform. Fix: per-face half-cell
-  resistances (a conductance hook or a 1 / r WindowMetric in core.fv_diffusion), mirrored in ac_operator and
-  face_drive_terms, plus graded-r self-test variants.
+- Open (graded r, radial material interfaces): every psi-form half cell uses resistance (dr / 2) r_c / nu, the exact
+  ring integral (dr / 2)(r_c +- dr / 4) / nu; the +-dr / 4 cancel only for equal neighbour dr AND equal nu, so uniform
+  B_z, the remanence drive and the x_hi ring value are exact on UNIFORM r only (face flux error ~(dr_L - dr_R) / (8 r),
+  worst near the axis; ac_operator alike), and a radial interface with a mu contrast is off by up to dr / (4 r) of the
+  dominant half (~20 % one and a half cells off the axis). flux_concentrator_needle (+ _ac) grades r; every
+  axisymmetric self-test is uniform. Fix: per-face half-cell resistances (a conductance hook or a 1 / r WindowMetric
+  in core.fv_diffusion), mirrored in ac_operator and face_drive_terms, plus graded-r / radial-interface self-tests.
+- w_mag differs by mesh kind in saturating material: tensor 2D / 3D and tetrahedra the secant nu B^2 / 2, triangles
+  the curve energy int_0^B H dB (Newton's energy). Unifying on int H dB needs the curve terms per centre |B| in the
+  tensor `_update_fields` (and a choice for `field_energy`, which stays the secant identity W = I Lambda / 2).
 - Mirror planes: the face's own sign (`core.mirror.FACE_FEATURE_SIGNS`: symmetry A even, insulation A odd; A / J
   polar_z, B / H axial). `symmetry` IS a model mirror plane (`MIRROR_FEATURES`, all three types; 3D -1),
   magnetic_insulation never is; the type has no Neumann face that is not a mirror, so a face next to ideal iron and

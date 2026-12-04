@@ -89,12 +89,12 @@ class PoolTrace(memory_hook.MemoryHook):
         self.live[kwargs['mem_ptr']] = (size, key, self.run_index)
         self.site_live[key] += size
         self.current += size
-        if self.marks and self.current > self.marks[-1][1]:
-            self.marks[-1][1] = self.current
+        run_bytes = self.run_bytes()
+        if self.marks and run_bytes > self.marks[-1][1]:
+            self.marks[-1][1] = run_bytes
         peak = self.stage_peaks.get(self.stage)
         if peak is None:
             peak = self.stage_peaks[self.stage] = {'bytes': 0, 'snapshot_bytes': -SNAPSHOT_SLACK_BYTES, 'snapshot': None}
-        run_bytes = self.run_bytes()
         if run_bytes > peak['bytes']:
             peak['bytes'] = run_bytes
             if self.pending is not None or run_bytes >= peak['snapshot_bytes'] + SNAPSHOT_SLACK_BYTES:
@@ -131,13 +131,15 @@ class PoolTrace(memory_hook.MemoryHook):
         return previous
 
     def enter(self):
-        self.marks.append([self.current, self.current])
+        """Open a region mark in this run's bytes (run_bytes: frees of earlier runs' arrays, e.g. by a GC inside the
+        region, are no negative net of the region)."""
+        self.marks.append([self.run_bytes(), self.run_bytes()])
 
     def leave(self):
         start, peak = self.marks.pop()
         if self.marks:
             self.marks[-1][1] = max(self.marks[-1][1], peak)
-        return start, peak, self.current
+        return start, peak, self.run_bytes()
 
 
 TRACE = PoolTrace()
@@ -280,7 +282,7 @@ def build_session(*args, **kwargs):
     finally:
         start, peak, end = TRACE.leave()
         TRACE.set_stage(previous)
-        BUILDS.append({'built': outcome[0] is not None, 'pool_used_at_start': start, 'peak_above_start': peak - start,
+        BUILDS.append({'built': outcome[0] is not None, 'run_bytes_at_start': start, 'peak_above_start': peak - start,
                        'kept': end - start, 'studies': []})
 
 
@@ -293,9 +295,9 @@ def run_built(*args, **kwargs):
         start, peak, end = TRACE.leave()
         TRACE.set_stage(previous)
         if not BUILDS:
-            BUILDS.append({'built': True, 'pool_used_at_start': start, 'peak_above_start': 0, 'kept': 0, 'studies': []})
+            BUILDS.append({'built': True, 'run_bytes_at_start': start, 'peak_above_start': 0, 'kept': 0, 'studies': []})
         build = BUILDS[-1]
-        build['studies'].append({'start_above_build': start - build['pool_used_at_start'],
+        build['studies'].append({'start_above_build': start - build['run_bytes_at_start'],
                                  'peak_above_start': peak - start, 'net': end - start})
 
 
@@ -374,7 +376,7 @@ def measured_parts(run):
     builds = [entry for entry in run['builds'] if entry['built']]
     studies = [study for entry in builds for study in entry['studies']]
     return {
-        'kept': (max((entry['kept'] for entry in builds), default=None), 'pool used at build end - at build start'),
+        'kept': (max((entry['kept'] for entry in builds), default=None), "this run's pool bytes at build end - at build start"),
         'build_peak': (max((entry['peak_above_start'] for entry in builds), default=None),
                        'pool used peak during build - at build start'),
         'run': (max((study['start_above_build'] + study['peak_above_start'] for study in studies), default=None),
@@ -411,7 +413,7 @@ def verdict_rows(run):
 
 
 def verdict_table(run):
-    lines = ['| part | estimate MB | measured MB | held - estimate MB | verdict | open_sol measured MB | open_sol verdict '
+    lines = ['| part | estimate MiB | measured MiB | held - estimate MiB | verdict | open_sol measured MiB | open_sol verdict '
              '| measured as |', '|---|---|---|---|---|---|---|---|']
     for part, estimated, measured, gap, verdict, own_measured, own_verdict, meaning in verdict_rows(run):
         lines.append(f'| {part} | {mb(estimated)} | {mb(measured)} | {mb(gap)} | {verdict} | {mb(own_measured)} | '
@@ -422,7 +424,7 @@ def verdict_table(run):
 def _items_text(rows, phased=False):
     lines = []
     for row in rows or ():
-        lines.append(f'  - [{row[0]}] {row[1]}: {mb(row[2])} MB' if phased else f'  - {row[0]}: {mb(row[1])} MB')
+        lines.append(f'  - [{row[0]}] {row[1]}: {mb(row[2])} MiB' if phased else f'  - {row[0]}: {mb(row[1])} MiB')
     return lines or ['  - (none)']
 
 
@@ -436,7 +438,7 @@ def _fill_columns(plan):
 
 
 def _phase_columns(plan):
-    """init | plan | first factorize | later factorizes | first solve | later solves | freed | held MB."""
+    """init | plan | first factorize | later factorizes | first solve | later solves | freed | held MiB."""
     phases = plan['phases']
     if phases is None:
         return ' | '.join(['n/a'] * 8)
@@ -453,12 +455,12 @@ def run_text(run, top_sites):
              *verdict_table(run), '',
              "- pool: used bytes from the hook (512 B rounded, no cached blocks); open_sol's run part is reserved-based "
              "(pool reserved high water - free blocks stranded before the build)",
-             f"- open_sol build ledger: kept {mb(run['ledger_kept'])} MB, peak {mb(run['ledger_peak'])} MB",
-             f"- arrays of earlier runs live at the end: {mb(run['pool_earlier_runs'])} MB; this run's arrays still "
-             f"held when it returned: {mb(run['pool_end'])} MB; measured cuDSS bytes of earlier runs at the start: "
-             f"{mb(run['cudss_live_at_start'])} MB", '']
+             f"- open_sol build ledger: kept {mb(run['ledger_kept'])} MiB, peak {mb(run['ledger_peak'])} MiB",
+             f"- arrays of earlier runs live at the end: {mb(run['pool_earlier_runs'])} MiB; this run's arrays still "
+             f"held when it returned: {mb(run['pool_end'])} MiB; measured cuDSS bytes of earlier runs at the start: "
+             f"{mb(run['cudss_live_at_start'])} MiB", '']
     if len(run['builds']) > 1 or any(len(entry['studies']) > 1 for entry in run['builds']):
-        lines += ['### Builds and studies (MB)', '',
+        lines += ['### Builds and studies (MiB)', '',
                   '| build | built | peak above start | kept | study: start above build | study peak above its start | '
                   'study net |', '|---|---|---|---|---|---|---|']
         for index, entry in enumerate(run['builds'], 1):
@@ -471,13 +473,13 @@ def run_text(run, top_sites):
     lines += ['### Estimate',
               f"- gpu_steady {mb(estimate.get('gpu_steady'))}, gpu_build_peak {mb(estimate.get('gpu_build_peak'))}, "
               f"gpu_run {mb(estimate.get('gpu_run'))}, gpu_external {mb(estimate.get('gpu_external'))}, "
-              f"external_extra {mb(estimate.get('external_extra'))}, external_peak {mb(estimate.get('external_peak'))} MB",
+              f"external_extra {mb(estimate.get('external_extra'))}, external_peak {mb(estimate.get('external_peak'))} MiB",
               '- kept items:', *_items_text(estimate.get('items')),
               '- run items:', *_items_text(estimate.get('run_items')),
               '- transient items (phase, label):', *_items_text(estimate.get('transient_items'), phased=True),
               '- external items:', *_items_text(estimate.get('external_items')), '']
     if run['plans']:
-        lines += ['### cuDSS plans (device MB per nvmath DirectSolver call: memGetInfo minus pool, synchronised; freed = '
+        lines += ['### cuDSS plans (device MiB per nvmath DirectSolver call: memGetInfo minus pool, synchronised; freed = '
                   'returned at free, held = left after every booked call)', '',
                   '| caller | n | stored nnz | full nnz | value / factor | kind | ordering reused | cuDSS permanent | '
                   'cuDSS peak | init | plan | factorize 1st | factorize later | solve 1st | solve later | freed | held | '
@@ -489,7 +491,7 @@ def run_text(run, top_sites):
                          f"{plan['lu_entries']} | {_fill_columns(plan)} | {plan['factorizations']} |")
         lines.append('')
     if run['regions']:
-        lines += ['### Pool regions (peak / net over the call, MB)', '',
+        lines += ['### Pool regions (peak / net over the call, MiB)', '',
                   '| region | calls | max peak | max net | summed net |', '|---|---|---|---|---|']
         for label, stats in sorted(run['regions'].items()):
             lines.append(f"| {label} | {stats['calls']} | {mb(stats['max_peak'])} | {mb(stats['max_net'])} | "
@@ -500,9 +502,9 @@ def run_text(run, top_sites):
         if not snapshot:
             continue
         rows = sorted(snapshot['by_site'].items(), key=lambda item: -item[1])
-        lines += [f"### Live pool bytes at the {stage} peak ({mb(snapshot['bytes'])} MB of this run, exact peak "
-                  f"{mb(peak['bytes'])} MB; earlier runs' arrays {mb(snapshot['earlier_runs'])} MB)", '',
-                  f"Peak allocation: `{snapshot['trigger']}`", '', '| MB | [stage] site |', '|---|---|']
+        lines += [f"### Live pool bytes at the {stage} peak ({mb(snapshot['bytes'])} MiB of this run, exact peak "
+                  f"{mb(peak['bytes'])} MiB; earlier runs' arrays {mb(snapshot['earlier_runs'])} MiB)", '',
+                  f"Peak allocation: `{snapshot['trigger']}`", '', '| MiB | [stage] site |', '|---|---|']
         for site, size in rows[:top_sites]:
             lines.append(f'| {mb(size)} | `{site}` |')
         rest = sum(size for _, size in rows[top_sites:])
@@ -515,10 +517,10 @@ def run_text(run, top_sites):
 def console_text(run):
     lines = [f"{run['name']} ({run['status']}):"]
     for part, estimated, measured, gap, verdict, _, own_verdict, _ in verdict_rows(run):
-        lines.append(f'  {part:16s} est {mb(estimated):>10s}  meas {mb(measured):>10s}  gap {mb(gap):>10s} MB  '
+        lines.append(f'  {part:16s} est {mb(estimated):>10s}  meas {mb(measured):>10s}  gap {mb(gap):>10s} MiB  '
                      f'{verdict} (open_sol: {own_verdict})')
     for plan in run['plans']:
-        lines.append(f"  cuDSS n={plan['n']}: permanent {mb(plan['cudss_permanent'])} MB; init | plan | factorize 1st "
+        lines.append(f"  cuDSS n={plan['n']}: permanent {mb(plan['cudss_permanent'])} MiB; init | plan | factorize 1st "
                      f"| factorize later | solve 1st | solve later | freed | held: {_phase_columns(plan)}")
     return '\n'.join(lines)
 

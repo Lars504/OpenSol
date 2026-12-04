@@ -87,10 +87,19 @@ def _check_coil_drive(results_by_name):
              & (np.minimum(start[:, 2], end[:, 2]) >= _DRIVE_OUTER[0][2] * _DRIVE_CELL - 1e-6 * _DRIVE_CELL)
              & (np.maximum(start[:, 2], end[:, 2]) <= _DRIVE_OUTER[1][2] * _DRIVE_CELL + 1e-6 * _DRIVE_CELL))
     ramp = per_ampere[axial] / ((_DRIVE_TURNS / length) * (end[axial, 2] - start[axial, 2]))
+    # off the winding (closed hole box, outer box faces and beyond) s is exactly 1 / 0: no curl T leaks there
+    tolerance = 1e-6 * _DRIVE_CELL
+    transverse = start[axial, :2]
+    inner_low, inner_high = (np.asarray(corner[:2], dtype=np.float64) * _DRIVE_CELL for corner in _DRIVE_INNER)
+    outer_low, outer_high = (np.asarray(corner[:2], dtype=np.float64) * _DRIVE_CELL for corner in _DRIVE_OUTER)
+    in_hole = np.all((transverse >= inner_low - tolerance) & (transverse <= inner_high + tolerance), axis=1)
+    outside = np.any((transverse <= outer_low + tolerance) | (transverse >= outer_high - tolerance), axis=1)
     errors = {'axial_length': abs(length - expected_length) / expected_length,
               'axis_circulation': abs(axis_circulation - _DRIVE_TURNS) / _DRIVE_TURNS,
               'outside_circulation': abs(outside_circulation) / _DRIVE_TURNS,
-              'ramp_bounds': max(0.0, float(ramp.max()) - 1.0, -float(ramp.min()))}
+              'ramp_bounds': max(0.0, float(ramp.max()) - 1.0, -float(ramp.min())),
+              'hole_ramp': float(np.abs(ramp[in_hole] - 1.0).max()),
+              'outside_ramp': float(np.abs(ramp[outside]).max())}
     return scaled_worst_result(errors, {name: _DRIVE_TOLERANCE for name in errors}, axis_circulation=axis_circulation,
                                axial_length=length, n_axial_edges=int(axial.sum()))
 
@@ -361,7 +370,8 @@ FEM_3D_SELFTEST_CASES = (
                      'integrals of T per ampere summed along the node line through the hole centre give turns (the '
                      'Ampere circulation, exact for s = 1 in the hole and the axial clipping), along a line outside '
                      'the winding 0, and s = integral / (turns / h * dz) lies in [0, 1] on the z edges within the '
-                     f'winding extent. error = the largest error over {_DRIVE_TOLERANCE:g}; tolerance 1.'),
+                     'winding extent, exactly 1 on the closed hole box and 0 on and beyond the outer box (no curl T '
+                     f'off the winding). error = the largest error over {_DRIVE_TOLERANCE:g}; tolerance 1.'),
         specs=lambda: {}, check=_check_coil_drive),
     SelfTestCase(
         name='magnet3d_fem_uniform_field',

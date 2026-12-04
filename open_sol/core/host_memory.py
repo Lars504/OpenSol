@@ -8,13 +8,23 @@ __all__ = ['available_bytes', 'total_bytes']
 
 def available_bytes() -> int | None:
     """Physical RAM [bytes] the OS can hand out without swapping (psutil, else GlobalMemoryStatusEx, else
-    /proc/meminfo MemAvailable); None when no query works. Never raises."""
-    return _first_answer((_psutil_available, _windows_available, _linux_available))
+    /proc/meminfo MemAvailable), at most the Linux cgroup's room (limit - usage: containers, batch jobs); None when no
+    query works. Never raises."""
+    return _within_cgroup(_first_answer((_psutil_available, _windows_available, _linux_available)), room=True)
 
 
 def total_bytes() -> int | None:
-    """Installed physical RAM [bytes] (the same sources as available_bytes); None when unknown. Never raises."""
-    return _first_answer((_psutil_total, _windows_total, _linux_total))
+    """Installed physical RAM [bytes] (the same sources as available_bytes), at most the Linux cgroup limit; None when
+    unknown. Never raises."""
+    return _within_cgroup(_first_answer((_psutil_total, _windows_total, _linux_total)), room=False)
+
+
+# cgroup v2 (unified) then v1 memory controller files of the process's cgroup root view: (limit, usage)
+_CGROUP_FILES = (('/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.stat',
+                  'inactive_file'),
+                 ('/sys/fs/cgroup/memory/memory.limit_in_bytes', '/sys/fs/cgroup/memory/memory.usage_in_bytes',
+                  '/sys/fs/cgroup/memory/memory.stat', 'total_inactive_file'))
+_CGROUP_UNLIMITED = 1 << 60   # v1 writes ~2^63 (page-rounded) for no limit
 
 
 # ---- helpers ----
@@ -81,3 +91,47 @@ def _linux_available():
 
 def _linux_total():
     return _linux_meminfo('MemTotal:')
+
+
+def _cgroup_memory():
+    """(limit, usage) [bytes] of the first cgroup memory controller with a finite limit, else None (not Linux, no
+    cgroup files, no limit); usage without the reclaimable inactive page cache (as `docker stats`)."""
+    if not sys.platform.startswith('linux'):
+        return None
+    for limit_path, usage_path, stat_path, inactive_key in _CGROUP_FILES:
+        try:
+            with open(limit_path, encoding='ascii') as limit_file:
+                limit_text = limit_file.read().strip()
+            if limit_text == 'max':
+                continue
+            limit = int(limit_text)
+            if limit >= _CGROUP_UNLIMITED:
+                continue
+            with open(usage_path, encoding='ascii') as usage_file:
+                usage = int(usage_file.read().strip())
+        except (OSError, ValueError):
+            continue
+        try:
+            with open(stat_path, encoding='ascii') as stat_file:
+                for line in stat_file:
+                    key, _, value = line.partition(' ')
+                    if key == inactive_key:
+                        usage = max(usage - int(value), 0)
+                        break
+        except (OSError, ValueError):   # no stat file: the plain usage (conservative)
+            pass
+        return limit, usage
+    return None
+
+
+def _within_cgroup(value, room):
+    """value capped by the cgroup's room (limit - usage, room True) or limit; unchanged without a cgroup limit."""
+    try:
+        cgroup = _cgroup_memory()
+    except Exception:   # never raises (module contract)
+        cgroup = None
+    if cgroup is None:
+        return value
+    limit, usage = cgroup
+    cap = max(limit - usage, 0) if room else limit
+    return cap if value is None else min(int(value), cap)

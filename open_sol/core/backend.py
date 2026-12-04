@@ -105,8 +105,9 @@ def gpu_available() -> bool:
 
 
 def default_backend_name() -> str:
-    """Backend of a script object built without one: 'gpu' when cupy imported, else 'cpu'."""
-    return 'gpu' if cupy_installed() else 'cpu'
+    """Backend of a script object built without one: 'gpu' when cupy imported and a CUDA device answers, else 'cpu'
+    (one cached driver query: never from the GUI thread)."""
+    return 'gpu' if gpu_available() else 'cpu'
 
 
 def _require_backend(backend):

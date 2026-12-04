@@ -64,8 +64,8 @@ def make_pockels_transform(slot):
         coefficient = getattr(materials, coefficient_name)
         if not any(name in names for name in tensor_names):   # no crystal tensor arrays allocated
             return _pockels_index_shift(applied_field, n0, coefficient)
-        fields = electrostatics.fields
-        return _pockels_tensor_index_shift(applied_field, n0, coefficient, fields.E_x, fields.E_y,
+        state = electrostatics.state()   # state(), never .fields: element meshes keep a dict, views transfer it
+        return _pockels_tensor_index_shift(applied_field, n0, coefficient, state['E_x'], state['E_y'],
                                            *(getattr(materials, name) for name in tensor_names))
     return pockels_index_shift
 
@@ -77,6 +77,6 @@ def pockels_shear_shift(applied_field, electrostatics, em=None):
     if not all(name in materials.property_names() for name in POCKELS_SHEAR_ROW):
         return None
     n0_xx, n0_yy = in_plane_reference_indices(materials)
-    fields = electrostatics.fields
-    return _pockels_shear_permittivity_shift(n0_xx, n0_yy, fields.E_x, fields.E_y,
+    state = electrostatics.state()
+    return _pockels_shear_permittivity_shift(n0_xx, n0_yy, state['E_x'], state['E_y'],
                                              *(getattr(materials, name) for name in POCKELS_SHEAR_ROW))

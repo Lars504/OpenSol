@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .assembly3d import element_blocks_csr
+from .assembly3d import CURVED_EXTRA_DEGREE, element_blocks_csr
 from .dofs3d import _FACE_EDGE_TABLE, _face_edges
 from .elements3d import LOCAL_FACES, REFERENCE_VERTICES_3D, nedelec_basis_3d
 from .fixed_pattern import scatter_add
@@ -411,10 +411,12 @@ def tangential_mass_blocks(faces, dofs, coefficient=1.0, degree=None) -> np.ndar
 
 
 def _curved_mass_rows(blocks, faces, dofs, coefficient, rule_degree) -> np.ndarray:
-    """The blocks with the curved rows replaced by their point-by-point integrals (owner traces, P2 weights)."""
+    """The blocks with the curved rows replaced by their point-by-point integrals (owner traces, P2 weights) at the rule
+    degree + CURVED_EXTRA_DEGREE (non-polynomial J^-1 of the P2 map, as the curved volume blocks)."""
     rows = faces.curved_rows()
     if rows.size == 0:
         return blocks
+    rule_degree = rule_degree + CURVED_EXTRA_DEGREE   # triangle_face_rule clamps to its largest rule
     points, weights = _points_weights(faces, rows, rule_degree)
     traces = _owner_traces(faces, rows, dofs.order, rule_degree)
     scale = _row_coefficient(coefficient, faces, rows, points) * weights

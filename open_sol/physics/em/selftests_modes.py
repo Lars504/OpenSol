@@ -381,14 +381,15 @@ def _check_discrete(results_by_name):
     errors['random_line_residual'] = residual
 
     def off_branch(k_tilde):
-        """True unless Re k_t > 0 for Re k_t^2 > 0 and Im k_t <= 0 otherwise (the slab_modes branch contract)."""
-        return not (k_tilde.real > 0.0 if (k_tilde ** 2).real > 0.0 else k_tilde.imag <= 0.0)
+        """True unless Im k_t <= 0 and Re k_t > 0 for a nearly real root of Re k_t^2 > 0 (slab_modes branch contract)."""
+        nearly_real = (k_tilde ** 2).real > 0.0 and abs(k_tilde.imag) <= 1e-6 * abs(k_tilde)
+        return k_tilde.imag > 0.0 or (nearly_real and not k_tilde.real > 0.0)
 
     branch_failures = sum(1 for mode in all_modes
                           if off_branch(mode.k_tilde) or mode.k_tilde.imag > 0.0 or mode.k.imag > 0.0)
     if branch_failures:
-        violations.append(f'{branch_failures} modes off the k_t branch (Re k_t > 0 for Re k_t^2 > 0, else Im k_t < 0) '
-                          f'or with Im(k_t) > 0 or Im(k) > 0 on a passive line')
+        violations.append(f'{branch_failures} modes off the k_t branch (Im k_t <= 0; Re k_t > 0 when nearly real) '
+                          f'or with Im(k) > 0 on a passive line')
 
     measured = max(errors.values())
     return {'measured': measured, 'expected': 0.0, 'error': measured + len(violations),

@@ -53,6 +53,13 @@ solver_harmonic_fem.py header and the fem sub file "Complex scalar harmonic syst
   polar staggered, sxy axial_z staggered, normal / hoop stresses, pressure, strains 'scalar' (not 'even', so other
   physics' parity sectors can combine them). The (r, z) axis unfold is exact: v_r / s_rz are 0 on the axis.
   elastic_wave_speeds run p_wave_mirror is the only check of bc 'symmetric'.
+- CPML profiles (`cpml.py`): a row takes the lo or hi layer's d0 by its index (< n_lo), never by its position: an
+  axisymmetric axis side (n_lo = 0) lets the hi layer reach past the midpoint.
+
+## pressure_acoustics boundaries
+- sound_soft / antisymmetry (p = 0) hold the whole face, PML sides included (`face_entities`): a window-only hold left
+  the PML strips beside it open. Pressure / impedance stay on the window part (`_window_face_entities`): their values
+  are not stretched in the PML.
 
 ## Solve methods (model sub file "Solve methods")
 - elastic_waves `_time_loop_method` (time loop, worded as em's `fdtd_solve_methods`) and pressure_acoustics

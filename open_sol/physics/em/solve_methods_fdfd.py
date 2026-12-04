@@ -16,6 +16,7 @@ SPHERE_TERM_SOLVE_ITEM = 'multipole term solve (assembly, factorisation, source 
 SPHERE_TERM_ASSEMBLY_ITEM = 'multipole term assembly'
 SPHERE_TERM_EIGEN_ITEM = 'shift-invert eigen-solve per term'
 SPHERE_REFINE_ITEM = 'resonance refinement (exact radiation condition)'
+SPHERE_TRAP_ITEM = 'optical trap force evaluations (beam expansion and stress integral)'
 
 
 def wavelength_text(wavelengths) -> str:
@@ -96,11 +97,11 @@ def driven_direct_method(*, field, unknowns, unknowns_text, row_entries, wavelen
     return SolveMethod(tuple(steps), set_up=set_up)
 
 
-def sphere_driven_method(*, n_shells, nodes, n_terms, wavelengths, assembled, factor, solutions,
-                         factorised) -> SolveMethod:
+def sphere_driven_method(*, n_shells, nodes, n_terms, wavelengths, assembled, factor, solutions, factorised,
+                         trap=(), n_focus_depths=0) -> SolveMethod:
     """SolveMethod of em_fdfd_sphere's driven solve (fdfd_sphere._solve): per multipole term one tridiagonal matrix of
     the n_shells radial cells (nodes unknowns), its own LU factor (freed after the term) and one solve per source
-    class; the labels of the items each step creates."""
+    class; trap: the item labels of an optical trap over n_focus_depths objective positions (() = none)."""
     steps = (
         MethodStep('assemble', 'Turn each multipole term into one matrix',
                    f'The materials of the {int(n_shells):,} shells give each term a small matrix with three entries '
@@ -119,6 +120,14 @@ def sphere_driven_method(*, n_shells, nodes, n_terms, wavelengths, assembled, fa
                    'The terms are summed shell by shell into the fields and the absorbed power, drawn at every angle '
                    'of the mesh: the result you plot.'),
     )
+    if trap:
+        steps += (MethodStep(
+            'trap', 'Push the bead through the focused beam (optical trap)',
+            f'For each of the {int(n_focus_depths)} objective positions the focused beam, bent at the coverslip, is '
+            'written as multipole waves around the bead; its scattering numbers from the solve give the force. The '
+            'bead is moved along the axis to find where the force vanishes, then nudged sideways and up and down for '
+            'the stiffness.', creates=tuple(HeldObject(label, until='trap') for label in trap),
+            work=(SPHERE_TRAP_ITEM,)),)
     return SolveMethod(steps, set_up=f'Each multipole term is one number per radial node: {int(nodes):,} unknowns, '
                                      f'{int(n_terms)} terms. No matrix is built yet: the study assembles each term.')
 

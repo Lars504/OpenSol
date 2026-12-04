@@ -1,0 +1,67 @@
+{
+  "title": "Optical tweezers through a coverslip, full wave: axial force on a 1 um polystyrene bead vs its height (NA 1.3 oil, 1064 nm, em_fdfd_bor)",
+  "description": "The axial force on a bead in an oil-objective trap, solved with the coverslip in the mesh: the cross-check of `optical_tweezers_coverslip_stiffness`, with the light the bead sends back off the glass included.\n\n### Model\n- Axisymmetric (r, z) half plane, the axis on the left: the coverslip (n 1.507, index matched to the oil) below z = 0.6 um, water (n 1.326) above.\n- A `focused_beam` from a line in the glass: NA 1.3, pupil 5 % overfilled (fill factor 1.05), 0.1 W, its nominal focus `d_focus` = 2 um past the glass surface (the objective moved 2 um up from focusing on it). The x-polarised beam is the azimuthal order 1 field (cos phi / sin phi).\n- The bead: polystyrene (n 1.57), radius 0.5 um, on the axis at `h_bead` above the glass; 20 nm cells (staircased surface).\n- `optical_force`: the Maxwell stress on the box around the bead (from just above the glass to 0.2 um above the bead, out to r = 0.7 um), all in water.\n- The study sweeps `h_bead` from 0.12 um above the glass to past the focus.\n\n### What to read\n- Sweep tab: `F_z` [N] vs `h_bead` (> 0 pushes the bead up, away from the glass). Where it crosses zero going down is the trap height; its slope there is minus the axial stiffness.\n- Compare with the `axial_force` curve of the 2 um row of `optical_tweezers_coverslip_stiffness` (same optics and bead, heights `axial_heights` there = `h_bead` here): the difference near the glass is the light reflected back by the coverslip and the 20 nm staircase.\n- `q_z`: the trapping efficiency F_z c / (n P).\n\n### Notes\n- One solve per bead height, about 480 000 unknowns on the host (PARDISO): one to two seconds each on the cpu backend.\n- The beam line runs to r = 12 um so that the wide high-NA beam fits on it (its geometric edge is at r = 3.9 um there; the hard pupil edge of fill factor 1.05 leaves a slowly falling tail: still 1.8 % of the peak at 7 um). If the log warns that the beam still holds more than 1 % of its peak at the line end, widen `R_dom`: in the em_trap_bor_force self-test a line end at 5 % of the peak moved the force near the trap by 0.013 n P / c, at 1.5 % by 0.004.",
+  "version": 2,
+  "parameters": [
+    {"name": "lambda0", "expression": "1.064*um", "description": "vacuum wavelength [m]"},
+    {"name": "n_oil", "expression": 1.507, "description": "index of the immersion oil and coverslip at 1064 nm"},
+    {"name": "n_water", "expression": 1.326, "description": "index of water at 1064 nm"},
+    {"name": "n_ps", "expression": 1.57, "description": "index of polystyrene at 1064 nm"},
+    {"name": "dx_cell", "expression": "20*nm", "description": "uniform cell size [m]"},
+    {"name": "R_dom", "expression": "600*dx_cell", "description": "window radius [m]; 12 um, the beam line's end below 1 % of the beam's peak (7 um: 1.8 %)"},
+    {"name": "Z_dom", "expression": "230*dx_cell", "description": "window height [m]; 4.6 um"},
+    {"name": "z_line", "expression": "16.5*dx_cell", "description": "height of the beam line [m]; centre of row 16, in the glass"},
+    {"name": "z_glass", "expression": "30*dx_cell", "description": "coverslip surface [m]; 0.6 um, on a cell edge"},
+    {"name": "d_focus", "expression": "2*um", "description": "objective position: nominal focus past the glass surface [m]"},
+    {"name": "NA", "expression": 1.3, "description": "numerical aperture of the objective"},
+    {"name": "fill", "expression": 1.05, "description": "pupil fill factor: 5 % overfilled"},
+    {"name": "P_beam", "expression": 0.1, "description": "laser power [W]"},
+    {"name": "r_bead", "expression": "0.5*um", "description": "bead radius [m]"},
+    {"name": "h_bead", "expression": "1.6*um", "description": "bead centre above the glass surface [m]; swept"},
+    {"name": "box_r", "expression": "0.7*um", "description": "radius of the force box [m]"},
+    {"name": "box_gap", "expression": "2*dx_cell", "description": "box bottom above the glass [m]"},
+    {"name": "box_top", "expression": "0.2*um", "description": "box top above the bead [m]"}
+  ],
+  "domain": {"size_x": "R_dom", "size_y": "Z_dom"},
+  "geometry": [
+    {"name": "beam_line", "kind": "line", "params": {"x0": 0.0, "y0": "z_line", "x1": "R_dom", "y1": "z_line"}},
+    {"name": "glass", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "R_dom", "y1": "z_glass"}},
+    {"name": "bead", "kind": "circle", "params": {"cx": 0.0, "cy": "z_glass + h_bead", "r": "r_bead"}},
+    {"name": "box", "kind": "rectangle",
+     "params": {"x0": 0.0, "y0": "z_glass + box_gap", "x1": "box_r", "y1": "z_glass + h_bead + r_bead + box_top"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "water", "library": null, "properties": {"eps_r": "n_water**2"}, "dispersion": null, "selection": ["all"]},
+    {"name": "coverslip", "library": null, "properties": {"eps_r": "n_oil**2"}, "dispersion": null, "selection": ["glass"]},
+    {"name": "polystyrene", "library": null, "properties": {"eps_r": "n_ps**2"}, "dispersion": null, "selection": ["bead"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_bor",
+      "settings": {"wavelength": "lambda0", "azimuthal_order": 1, "pml_cells": 16, "bc_x_hi": "cpml",
+                   "bc_y_lo": "cpml", "bc_y_hi": "cpml"},
+      "features": [
+        {"name": "beam", "type": "focused_beam", "selection": ["beam_line"],
+         "params": {"power": "P_beam", "phase": 0.0, "numerical_aperture": "NA", "fill_factor": "fill",
+                    "focus_z": "z_glass + d_focus", "direction": "positive"}, "enabled": true},
+        {"name": "force", "type": "optical_force", "selection": ["box"], "params": {}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "dx_cell"},
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "stationary", "settings": {}, "stored_fields": [],
+            "sweep": {"parameter": "h_bead",
+                      "values": ["0.62*um", "0.8*um", "1.0*um", "1.2*um", "1.4*um", "1.6*um", "1.8*um", "2.0*um",
+                                 "2.2*um", "2.4*um", "2.6*um"]}},
+  "derived_values": [
+    {"name": "F_z", "expression": "force_z", "selection": [], "operation": "at", "source": "em.force", "at": "lambda0"},
+    {"name": "q_z", "expression": "q_z", "selection": [], "operation": "at", "source": "em.force", "at": "lambda0"}
+  ],
+  "analytic_curves": []
+}

@@ -36,7 +36,7 @@ class ThermalNoiseMonitor:
     mode pair resolved after the mode solve), the axial profile and the last spectrum."""
 
     def __init__(self, cell_mask, axial_profile, axial_length, axial_points=1, weight=None, axial_wavenumber=0.0,
-                 mode_pair=None, contributions=(), particle=None):
+                 mode_pair=None, contributions=(), particle=None, mirror_factor=1.0):
         if axial_profile not in AXIAL_PROFILES:
             raise ValueError(f"axial_profile must be one of {', '.join(AXIAL_PROFILES)}, got {axial_profile!r}")
         if not (math.isfinite(axial_length) and axial_length > 0.0):
@@ -51,6 +51,11 @@ class ThermalNoiseMonitor:
         self.axial_points = int(axial_points)
         self.weight = None if weight is None else np.asarray(weight, dtype=np.complex128).ravel()
         self.axial_wavenumber = float(axial_wavenumber)
+        # expression weighting: 2 per model mirror plane (the weight is mirrored even with the insulated heat face);
+        # a mode pair takes its mode physics' mirrors at the solve
+        self.mirror_factor = float(mirror_factor)
+        if mode_pair is not None and self.mirror_factor != 1.0:
+            raise ValueError('mirror_factor is for expression weightings; a mode pair takes its mode physics mirrors')
         # dict physics, collected (selection, number, direction), incident (selection, number, direction) or None,
         # illumination (FDFD physics name, then incident is None) or None; resolved per collected mode at the solve
         self.mode_pair = mode_pair
@@ -484,7 +489,7 @@ def solve_noise_monitor(heat, monitor, physics_by_name, frequencies, operator_fo
     particle = monitor.particle
     if monitor.mode_pair is None:
         operator = operator_for()
-        plans = [('', monitor.weight, monitor.axial_wavenumber, 1.0, {})]
+        plans = [('', monitor.weight, monitor.axial_wavenumber, monitor.mirror_factor, {})]
     else:
         pair = monitor.mode_pair
         mode_physics = physics_by_name.get(pair['physics'])

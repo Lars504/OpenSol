@@ -125,7 +125,13 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         generation = (np.asarray(to_host(self.fields['generation']), dtype=np.float64)
                       + np.asarray(to_host(self.fields['generation_ext']), dtype=np.float64))
         system.set_inputs(host_materials, generation, self.thermal_voltage)
-        system.solve()
+        try:
+            system.solve()
+        except RuntimeError as error:   # a failed Newton names the likely cause the warning below would give
+            if not system.negative_faces:
+                raise
+            raise RuntimeError(f'{error} ({system.negative_faces} mesh edge coefficient(s) are negative: non-Delaunay '
+                               'edges, typically an obtuse triangle at a material interface; refine the mesh)') from error
         nodal, element = system.outputs()
         if self._ring is None:
             self._ring = ring_dof_locations(self.full)

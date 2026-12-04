@@ -1588,11 +1588,11 @@ def _memory_estimate(settings_values, mesh, context):
         eigen_transient, eigen_host_items, factors, factor_phases, _ = eigen_device_items(
             context, guided_dofs, guided_entries, FLOAT64_BYTES)
         transient_items += eigen_transient
-        assembly = ('guided 2.5D host assembly (pattern, stencil, K and M)',
-                    _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * guided_entries)
-        parts['assembled'] += [temporaries, assembly]
+        guided_assembly = ('guided 2.5D host assembly (pattern, stencil, K and M)',
+                           _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * guided_entries)
+        parts['assembled'] += [temporaries, guided_assembly]
         parts['device'] = (eigen_transient, eigen_host_items, factors)
-        host_items = (assembly, *_eigen_host_items(context, guided_dofs, guided_entries), *eigen_host_items)
+        host_items = (guided_assembly, *_eigen_host_items(context, guided_dofs, guided_entries), *eigen_host_items)
     elif piezoelectric:
         piezo_assembly, piezo_factor = _piezo_host_items(context, dofs // 2, study in MODAL_STUDIES)
         host_items = piezo_assembly + piezo_factor

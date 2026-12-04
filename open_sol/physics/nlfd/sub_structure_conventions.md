@@ -31,7 +31,11 @@ A new term (bulk, sheet or carrier-like) must:
 - read `ChannelFieldStore`, never a channel's FDFDPhysics (sources.py header);
 - add its exact tangent to `NewtonLinearization` (else Newton converges linearly, or not);
 - add its transpose to adjoint.py (`_channel_backward`; pump_depleted `depleted_cotangents`);
-- when lossy, add its density to absorption.py (`absorbed_power_density`: method independent);
+- when lossy, reach absorption.py through the phasor's `density()` / `sheet_sites()` (pump_depleted heat = -sum_k
+  W_k of every applied term, so FWM / THG Im chi3 counts; method independent); a term outside them needs its own
+  density there and in `nonlinear_absorption`;
+- keep one process label per interaction (`mixing._process_name`: forward and back-action alike), so a process scale
+  or a sheet's THG-only / Kerr-only split never drops half of an interaction;
 - add its buffers to `_memory_estimate` (run items vs phases: its comments) and their labels to the solve-method step
   that makes them (`labels` there, `solve_method.nonlinear_method`);
 - weigh by the cell areas through `solver.cell_area` (`sources.CellAreas`: separable widths, `integral` / `divided`),

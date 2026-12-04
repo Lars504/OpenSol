@@ -23,8 +23,12 @@ def graded_second_difference(values, widths, axis):
 
 def interpolation_indicator(values, widths):
     """Per-axis eta^2 parts (n_axes, *values.shape) of one window field on cells of 1D widths per axis:
-    (h_a^2 d2u / da^2)^2 V with V the cell volume (product of the widths); non-finite values count as 0."""
-    values = np.nan_to_num(np.asarray(values, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    (h_a^2 d2u / da^2)^2 V with V the cell volume (product of the widths); non-finite cells (masked) get 0 and their
+    finite neighbours the second difference of the next cell inward, as the window's end cells (never a jump to 0)."""
+    values = np.asarray(values, dtype=np.float64)
+    finite = np.isfinite(values)
+    if not finite.all():
+        values = np.where(finite, values, np.nan)
     widths = [np.asarray(axis_widths, dtype=np.float64) for axis_widths in widths]
     if len(widths) != values.ndim or any(axis_widths.size != size for axis_widths, size in zip(widths, values.shape)):
         raise ValueError(f'interpolation_indicator: widths {[axis_widths.size for axis_widths in widths]} do not '
@@ -34,9 +38,26 @@ def interpolation_indicator(values, widths):
         volume = np.multiply.outer(volume, axis_widths)
     parts = np.empty((values.ndim,) + values.shape)
     for axis, axis_widths in enumerate(widths):
-        scaled = _along(axis_widths ** 2, axis, values.ndim) * graded_second_difference(values, axis_widths, axis)
+        second = graded_second_difference(values, axis_widths, axis)
+        if not finite.all():
+            second = _fill_from_neighbours(second, finite, axis)
+        scaled = _along(axis_widths ** 2, axis, values.ndim) * second
         parts[axis] = scaled ** 2 * volume
     return parts
+
+
+def _fill_from_neighbours(second, finite, axis):
+    """second with the NaN entries of finite cells (a stencil reaching a masked cell) taken from the lower, else the
+    upper neighbour along axis, the rest (masked cells, isolated ones) 0."""
+    second = second.copy()
+    count = second.shape[axis]
+    lower, upper = [slice(None)] * second.ndim, [slice(None)] * second.ndim
+    lower[axis], upper[axis] = slice(0, count - 1), slice(1, count)
+    lower, upper = tuple(lower), tuple(upper)
+    for target, source in ((upper, lower), (lower, upper)):   # from the lower neighbour first, then the upper one
+        missing = np.isnan(second[target]) & finite[target] & ~np.isnan(second[source])
+        second[target][missing] = second[source][missing]
+    return np.nan_to_num(second, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def relative_field(values):

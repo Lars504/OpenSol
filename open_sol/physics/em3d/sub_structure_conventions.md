@@ -40,9 +40,11 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   H-side consumer reads table_mu and table_sigma_m alike (`edge_coefficients`).
 - Bloch k != 0: only monitors read the imaginary set (j ph F_im, `em.monitors._field_sets`); probes, renderer,
   state() and couplings read the real set; q_accum and the TFSF plane wave raise; mode ports solve the Bloch mode of
-  the port plane (`mode_ports3d.port_boundary`; the source drives the real set). A centre mean of cell 0 on a phased
-  axis needs its wrapped lo face x e^{+j k L} (as DFTPlane3D, harmonic3d), else ~10 % off. Gaps: a z-normal DFT layer
-  at cell 0 of a phased z axis, oblique 3D TFSF, a Bloch mode-source model run. Self-tests `selftests_bloch3d`.
+  the port plane (`mode_ports3d.port_boundary`; the source drives the real set; the monitor's unconjugated overlaps
+  test with the -k_t partner mode of equal beta, `solve_port_modes(reverse_bloch=True)`: twice the mode solves and
+  kept host modes, not in its memory estimate). A centre mean of cell 0 on a phased
+  axis needs its wrapped lo face x e^{+j k L} (as DFTPlane3D, harmonic3d), else ~10 % off. Gaps: oblique 3D TFSF, a
+  Bloch mode-source model run. Self-tests `selftests_bloch3d`.
 - Mirrors: results unfold (root "Arrays, coordinates"): mode ports map them onto cross-section mirrors, flux planes /
   boxes x `monitors3d.mirror_factor`, far field by images (`NearToFar3D(mirrors=)`; mirrors on both faces of an axis
   or a periodic axis raise), a TFSF box face on a mirror only when the incident wave is even about it
@@ -82,8 +84,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 
 ## Conformal PEC (conformal_pec3d, kernels3d conformal_h_3d)
 - Method and stability floor: `conformal_pec3d` header; wiring: `physics3d.add_conformal_pec_region` (staircase
-  cells at once) and `_apply_conformal_pec` (once at finalize). The floor's eigenvalue check ignores mixed staircase /
-  conformal contacts and dielectrics. At the default courant 0.99 ~70 % of cut faces are floored (TM101 9.5e-3 vs
+  cells at once) and `_apply_conformal_pec` (once at finalize). The floor and the eigenvalue check scale by eps margin
+  (min eps component - pole term) x mu_r of the box cells (`_conformal_stability_cells`, built once: later material
+  changes do not rebuild it); the check ignores mixed staircase / conformal contacts. At the default courant 0.99 ~70 % of cut faces are floored (TM101 9.5e-3 vs
   staircase 5.2e-2): full accuracy needs a smaller courant (`_conformal_pec_note`). numpy twin, no numba; memory:
   `boundary_locator.conformal_memory_estimate`. Self-test em3d_conformal_pec_cavity (heavy).
 
@@ -297,7 +300,9 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
 - Powers: radiated_power is the surface flux (unfolded x 2 per mirror) and is the directivity's denominator;
   radiated_power_far (pattern integral on the theta / phi grid) is a check of grid and mesh, not a second answer. Gain
   divides by the delivered source power (sources column) or 1 - |S_jj|^2 (port column), realized gain by the
-  incident power (1 W for ports). Phases of E_theta / E_phi refer to the model origin.
+  incident power (1 W for ports, NaN for an evanescent port mode); both unfold x 2 per mirror like radiated_power (a
+  new power of the drawn part entering a ratio with it unfolds too). Phases of E_theta / E_phi refer to the model
+  origin.
 - Self-tests `selftests_fem_far_field3d` (CPU surface integrals of the analytic dipole currents, free and mirrored;
   gpu model dipole in a PML box and over a PEC mirror, heavy).
 

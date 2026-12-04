@@ -677,7 +677,7 @@ class LineBlockSolver:
         cp = self._xp()
         n_chunk = chunk.scale.shape[0]
         right_sides = cp.broadcast_to(rhs3, (n_chunk,) + tuple(rhs3.shape[1:]))
-        solution = self._from_padded(self._sweep(self._to_padded(right_sides), chunk))
+        solution = self._swept(right_sides, chunk)
         residual = self._residual(rhs3, solution, chunk)
         relative = self._relative(residual, rhs_norms)
         initial_relative = relative.copy()
@@ -686,7 +686,7 @@ class LineBlockSolver:
             open_shifts = relative >= self.tolerance   # NaN: not refined, rejected by the caller
             if not open_shifts.any():
                 break
-            candidate = solution + self._from_padded(self._sweep(self._to_padded(residual), chunk))
+            candidate = solution + self._swept(residual, chunk)
             candidate_residual = self._residual(rhs3, candidate, chunk)
             candidate_relative = self._relative(candidate_residual, rhs_norms)
             sweeps += 1
@@ -700,6 +700,16 @@ class LineBlockSolver:
                 break
         self.n_refinement_sweeps += sweeps
         return solution, relative, sweeps, initial_relative
+
+    def _swept(self, vectors, chunk):
+        """Sweep of complex128 (n_c, m, n) vectors; 'mixed' scales each to unit norm in float64 before the complex64
+        cast and back after, so tiny / huge rhs and residuals neither underflow nor overflow."""
+        if self.work_dtype == np.complex128:
+            return self._from_padded(self._sweep(self._to_padded(vectors), chunk))
+        cp = self._xp()
+        norms = cp.linalg.norm(vectors, axis=2, keepdims=True)
+        norms = cp.where(norms > 0.0, norms, 1.0)
+        return self._from_padded(self._sweep(self._to_padded(vectors / norms), chunk)) * norms
 
     def _elapsed(self, start_time):
         """Seconds since start_time (synchronised in debug mode only, else 0)."""
@@ -756,9 +766,21 @@ class LineBlockSolver:
 
     def _invert(self, block):
         """Inverses of a (n_c, b, b) stack: batched for small b (always on the cpu: LAPACK per matrix), a loop of 2D
-        inverses above BATCHED_INVERSE_MAX_BLOCK on the gpu."""
+        inverses above BATCHED_INVERSE_MAX_BLOCK on the gpu. A singular block gives NaN in its shift only (cupy does
+        so itself; numpy's batched LinAlgError is split per shift), so the residual check rejects just that shift."""
         cp = self._xp()
-        if self.backend == 'cpu' or block.shape[-1] <= BATCHED_INVERSE_MAX_BLOCK:
+        if self.backend == 'cpu':
+            try:
+                return np.linalg.inv(block)
+            except np.linalg.LinAlgError:
+                inverses = np.full_like(block, np.nan)
+                for index, matrix in enumerate(block):
+                    try:
+                        inverses[index] = np.linalg.inv(matrix)
+                    except np.linalg.LinAlgError:
+                        pass   # stays NaN: this shift is rejected
+                return inverses
+        if block.shape[-1] <= BATCHED_INVERSE_MAX_BLOCK:
             return cp.linalg.inv(block)
         return cp.stack([cp.linalg.inv(matrix) for matrix in block])
 

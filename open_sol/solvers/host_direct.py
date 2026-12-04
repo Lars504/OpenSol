@@ -236,6 +236,12 @@ def missing_text(name) -> str:
     return f"'{name}' needs {distribution}, which is not installed: {install_hint(name)}"
 
 
+def missing_package(name) -> str:
+    """Distribution of a host direct back end / factorization name's wrapper ('python-mumps', 'pydiso'): the
+    `Issue.missing_package` of its missing_text issues."""
+    return WRAPPERS[library_of(name)][1]
+
+
 def factor_label(name) -> str:
     """Library label of a back end / factorization name for texts: 'MUMPS' / 'PARDISO' (host direct names), 'cuDSS'
     (sparse_direct.CUDSS_BACK_ENDS), 'cuSOLVER QR' (cusolver_qr), else 'SuperLU' (superlu, scipy_splu, auto, None)."""
@@ -1295,9 +1301,9 @@ def _ordered_pardiso_class(base):
 # OpenMP barriers of a many-thread solve dominate (fluid heat transient, 57 000 entries on 16 threads: 0.88 ms per solve);
 # such a handle is not refactorised afterwards (module header "PARDISO thread rule")
 _PARDISO_SERIAL_SOLVE_LU_ENTRIES = 1_000_000
-# every PARDISO phase runs on at most this many MKL threads (capped before each library call, so a handle's phases
-# agree: the thread rule), unless an MKL thread variable (_MKL_THREAD_VARIABLES) is set. Measured 2026-12-01 (24-thread
-# Raptor Lake, MKL default 16): 8 threads = 16 on an idle machine for every operator (277 - 4.1e5 unknowns); with 12
+# every PARDISO phase runs on at most this many MKL threads (capped around each library call, so a handle's phases
+# agree: the thread rule; the process's earlier count restored after each call), unless an MKL thread variable
+# (_MKL_THREAD_VARIABLES) is set. Measured 2026-12-01 (24-thread Raptor Lake, MKL default 16): 8 threads = 16 on an idle machine for every operator (277 - 4.1e5 unknowns); with 12
 # busy processes 16 threads ran 1.5 - 4x slower than 8 at 1e4 - 5e4 unknowns (the same at 1e5+)
 PARDISO_MAX_THREADS = 8
 _MKL_THREAD_VARIABLES = ('MKL_NUM_THREADS', 'MKL_DOMAIN_NUM_THREADS')
@@ -1349,17 +1355,26 @@ class _PardisoFactor:
             same = False
         return (True, take) if same else (False, None)
 
-    def _cap_threads(self) -> None:
-        """PARDISO threads held at PARDISO_MAX_THREADS unless an MKL thread variable chose (process-wide setting)."""
-        if any(os.environ.get(name) for name in _MKL_THREAD_VARIABLES):
-            return
-        if int(self._module.get_mkl_pardiso_max_threads()) > PARDISO_MAX_THREADS:
-            self._module.set_mkl_pardiso_threads(PARDISO_MAX_THREADS)
+    @contextlib.contextmanager
+    def _capped_threads(self):
+        """PARDISO threads held at PARDISO_MAX_THREADS for one phase unless an MKL thread variable chose; MKL's PARDISO
+        domain count is process-wide, so the earlier count comes back after the phase."""
+        previous = None
+        if not any(os.environ.get(name) for name in _MKL_THREAD_VARIABLES):
+            count = int(self._module.get_mkl_pardiso_max_threads())
+            if count > PARDISO_MAX_THREADS:
+                previous = count
+                self._module.set_mkl_pardiso_threads(PARDISO_MAX_THREADS)
+        try:
+            yield
+        finally:
+            if previous is not None:
+                self._module.set_mkl_pardiso_threads(previous)
 
     def _call(self, function, phase):
-        self._cap_threads()
         try:
-            return function()
+            with self._capped_threads():
+                return function()
         except self._module.PardisoError as error:
             text = str(error)
             messages = getattr(self._module, '_err_messages', {}) or {}
@@ -1422,16 +1437,16 @@ class _PardisoFactor:
             return solution
         if self.keep_threads or self.lu_entries() >= _PARDISO_SERIAL_SOLVE_LU_ENTRIES:
             return self._call(run, 'solve')
-        self._cap_threads()   # the count restored below
-        library_threads = int(self._module.get_mkl_pardiso_max_threads())
-        if library_threads <= 1:
-            return self._call(run, 'solve')
-        self.solved_serially = True
-        self._module.set_mkl_pardiso_threads(1)
-        try:
-            return self._call(run, 'solve')
-        finally:
-            self._module.set_mkl_pardiso_threads(library_threads)
+        with self._capped_threads():   # the capped count restored below, the process's after the block
+            library_threads = int(self._module.get_mkl_pardiso_max_threads())
+            if library_threads <= 1:
+                return self._call(run, 'solve')
+            self.solved_serially = True
+            self._module.set_mkl_pardiso_threads(1)
+            try:
+                return self._call(run, 'solve')
+            finally:
+                self._module.set_mkl_pardiso_threads(library_threads)
 
     def _set_solve_parallel(self) -> None:
         """iparm[24] (forward / backward solve algorithm) from PARDISO_SOLVE_PARALLEL_VARIABLE once per handle;

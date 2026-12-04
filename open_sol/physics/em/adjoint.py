@@ -10,6 +10,8 @@ transposed solve A^T lam = dJ/du on the forward factorisation (FDFDPhysics.solve
 # the image signs s of the outer wall rows (operators.pin_image_cells), V = 1 / eps_face, eps_face = face_average of the
 # cells: per face lam^T dA u = [(D_e^T lam)(D_h u) + (D_e^T (lam u))(D_h s)] dV, dV = -V^2 d eps_face, and the
 # transposed face mean spreads d eps_face onto its two cells (faces forced to V = 0, PEC or even walls, drop out).
+# Subpixel smoothing: an interface face (hz) / cell (ez) holds the averaged eps of its two materials' cells (design
+# densities write those arrays), so its cotangent goes through the averaging formula (SubpixelSmoothing.delta_transpose).
 # Conformal PEC: the operator holds V f (f = HarmonicSystem.face_fractions, l / L), the face fields V: dA carries f too.
 # hz with eps_xy (harmonic.py header): A also holds -(dx_e X_xy dy_h + dy_e X_yx dx_h), X = keep F diag(eta_xy) C keep
 # (operators.off_diagonal_face_couplings), so p^T dX q = sum_c d eta_c (F^T keep p)_c (C keep q)_c per cell; V_y / V_x
@@ -57,8 +59,8 @@ class FluxObjective(HarmonicFluxMonitor):
 
     quantity = 'flux'
 
-    def __init__(self, axis, position, span, along_widths, polarization, weight, mirror_factor=1.0):
-        super().__init__(axis, position, span, along_widths, polarization)
+    def __init__(self, normal, position, span, along_widths, polarization, weight, mirror_factor=1.0):
+        super().__init__(normal, position, span, along_widths, polarization)
         self.weight = _finite_weight(weight)
         self.mirror_factor = float(mirror_factor)
 
@@ -279,8 +281,13 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
     forward = physics.solution.copy()   # the solved unknowns: outer wall rows back to 0
     for axis, outer, _, _, _ in wall_rows:
         cell_row(forward, axis, outer)[...] = 0
+    smoothing = physics.subpixel_smoothing
     if system.polarization == 'ez':
-        return {'eps_r': (-2.0 * (system.omega / C0) ** 2) * (adjoint * forward).real}
+        cotangent = (-(system.omega / C0) ** 2) * (adjoint * forward)
+        gradient = 2.0 * cotangent.real
+        if smoothing is not None:   # the interface cells hold the averaged eps of their two materials' cells
+            gradient += 2.0 * smoothing.delta_transpose('cells', cotangent, physics.domain.materials).real
+        return {'eps_r': gradient}
     image_signs = physics.domain.xp.zeros(shape, dtype=np.complex128)
     for axis, outer, _, _, sign in wall_rows:
         cell_row(image_signs, axis, outer)[...] = sign
@@ -295,6 +302,7 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
     coupled = off_diagonal or system.off_diagonal is not None
     along_cotangents = []   # complex cell cotangents of eps_xx - eps_xy^2 / eps_yy (E_x), eps_yy - eps_xy^2 / eps_xx
     residual_pieces, cotangent_pieces = [], []   # per face set: (D_e^T lam, curl), (-scale f or None, full curl)
+    smoothing_parts = []   # per face set: cell cotangent of eps_xx / eps_yy through the subpixel deltas
     # (D_e, D_h, face weights V, axis, periodic, widths, face current (sign as in face_curls), face index): eps_xx
     # sets the hi-y (E_x) faces, eps_yy the hi-x
     fractions = (None, None) if system.face_fractions is None else system.face_fractions   # (hi-x, hi-y)
@@ -318,13 +326,16 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
             scaled_cotangent = cotangents[index] * _face_operator(system, index)[1]
             face_term -= scaled_cotangent * full_curls[index] * weights * weights
         along_cotangents.append(_face_average_transpose(face_term, axis, periodic, widths))
+        if smoothing is not None:   # interface faces: averaged eps_xx / eps_yy of their two materials' cells
+            smoothing_parts.append(smoothing.delta_transpose('faces_y' if index == 0 else 'faces_x', face_term,
+                                                             physics.domain.materials))
         del face_term
         if coupled:
             residual_pieces.append((adjoint_curl.reshape(shape), curl.reshape(shape)))
             cotangent_pieces.append((None if scaled_cotangent is None else -scaled_cotangent, full_curls[index]))
     along_xx, along_yy = along_cotangents
     if not coupled:
-        return {'eps_xx': 2.0 * along_xx.real, 'eps_yy': 2.0 * along_yy.real}
+        return _with_smoothing({'eps_xx': 2.0 * along_xx.real, 'eps_yy': 2.0 * along_yy.real}, smoothing_parts)
     # dJ = -2 Re(lam^T dA u) holds +2 Re((D_e^T lam)^T dX curl); t holds -scale dX c': pair p and q of each X
     x_from_y_pairs = [(residual_pieces[1][0], residual_pieces[0][1])]
     y_from_x_pairs = [(residual_pieces[0][0], residual_pieces[1][1])]
@@ -361,6 +372,13 @@ def permittivity_gradients(physics, adjoint, wall_rows, face_currents=None, face
         del xy_entry, yx_entry, product, determinant, determinant_squared, eta_share
     if off_diagonal:
         gradients['eps_xy'] = 2.0 * xy_cotangent.real * _assembled_xy_cells(physics, wall_rows, shape)
+    return _with_smoothing(gradients, smoothing_parts)
+
+
+def _with_smoothing(gradients, smoothing_parts):
+    """gradients with 2 Re of the subpixel-delta cotangents (eps_xx, eps_yy order; none without smoothing) added."""
+    for name, part in zip(('eps_xx', 'eps_yy'), smoothing_parts):
+        gradients[name] = gradients[name] + 2.0 * part.real
     return gradients
 
 

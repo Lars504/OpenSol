@@ -14,8 +14,10 @@ from ..em.index_reference import reference_index
 def _strain_optic_index_shift_host(n0, p11, p12, strain_along, strain_across_a, strain_across_b, strain_xx, strain_yy,
                                    deformation_weight):
     photoelastic = DTYPE(-0.5) * n0 * n0 * n0 * (p11 * strain_along + p12 * (strain_across_a + strain_across_b))
-    stretch = DTYPE(1.0) + deformation_weight * (strain_xx + strain_yy)
-    return ((n0 + photoelastic) * np.sqrt(np.maximum(stretch, DTYPE(0.0))) - n0).astype(DTYPE, copy=False)
+    areal = deformation_weight * (strain_xx + strain_yy)
+    root_minus_one = np.where(areal > DTYPE(-1.0), areal / (np.sqrt(np.maximum(DTYPE(1.0) + areal, DTYPE(0.0)))
+                                                            + DTYPE(1.0)), DTYPE(-1.0))
+    return (photoelastic * (DTYPE(1.0) + root_minus_one) + n0 * root_minus_one).astype(DTYPE, copy=False)
 
 
 def _unset_to(values, fallback):
@@ -48,15 +50,18 @@ STRAIN_OPTIC_COMPONENTS = {
 
 # n_model = (n0 + dn_photoelastic) sqrt(1 + w (eps_xx + eps_yy)), dn = n_model - n0: the stretch factor is the image of
 # the in-plane deformation on the fixed grid (eps_zz det F, the phase-index convention of heat_em_thermo_optic), w = 1
-# with deformation, 0 without. Also the acousto-optic transform of physics/acoustics/couplings.py (w = 0).
+# with deformation, 0 without. Also the acousto-optic transform of physics/acoustics/couplings.py (w = 0). Written as
+# dn_pe sqrt(1 + a) + n0 (sqrt(1 + a) - 1), sqrt(1 + a) - 1 = a / (sqrt(1 + a) + 1): float32 (n0 + dn) - n0 would wipe
+# |dn| below n0 x 6e-8.
 strain_optic_index_shift = twin('mechanics.strain_optic_index_shift', cp.ElementwiseKernel(
     'float32 n0, float32 p11, float32 p12, float32 strain_along, float32 strain_across_a, float32 strain_across_b, '
     'float32 strain_xx, float32 strain_yy, float32 deformation_weight',
     'float32 index_shift',
     '''
     const float photoelastic = -0.5f * n0 * n0 * n0 * (p11 * strain_along + p12 * (strain_across_a + strain_across_b));
-    const float stretch = 1.0f + deformation_weight * (strain_xx + strain_yy);
-    index_shift = (n0 + photoelastic) * sqrtf(fmaxf(stretch, 0.0f)) - n0;
+    const float areal = deformation_weight * (strain_xx + strain_yy);
+    const float root_minus_one = (areal > -1.0f) ? areal / (sqrtf(1.0f + areal) + 1.0f) : -1.0f;
+    index_shift = photoelastic * (1.0f + root_minus_one) + n0 * root_minus_one;
     ''',
     'mechanics_strain_optic_index_shift'), _strain_optic_index_shift_host)
 

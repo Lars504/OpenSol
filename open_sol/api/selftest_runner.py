@@ -386,11 +386,13 @@ def _example_model_paths():
 
 @_builtin_case('examples_validate', 'Examples validate',
                'Every model file under examples/ (GUI Examples menu) loads and validates without errors '
-               '(CPU). error = number of failing files, tolerance 0.')
+               '(CPU); an error only from an optional package / program missing on this machine (gmsh, '
+               'nvmath-python, ...) is listed as not checked, not counted. error = number of failing files, '
+               'tolerance 0.')
 def _examples_validate_case(registry, record):
     """Built-in case: every examples/**/*.json loads and validates without errors (passes without an examples
-    folder, e.g. an installed package)."""
-    details = {}
+    folder, e.g. an installed package); files whose only errors are Issue.missing_package ones go to 'not_checked'."""
+    details, not_checked = {}, {}
     model_paths = _example_model_paths() if EXAMPLES_DIR.is_dir() else []
     for path in model_paths:
         relative_path = path.relative_to(EXAMPLES_DIR).as_posix()
@@ -398,12 +400,22 @@ def _examples_validate_case(registry, record):
             issues = validate(load_model(path), registry)
         except Exception as exc:   # a file that fails to load is a failing example, not a selftest crash
             issues = [Issue('error', ('model',), f'loading failed: {_error_text(exc)}')]
-        errors = [_issue_record(issue) for issue in issues if issue.level == 'error']
-        if errors:
-            details[relative_path] = errors
-    set_outcome(record, len(details), 0, float(len(details)), 0.0, {'n_files': len(model_paths), 'failing': details})
+        errors = [issue for issue in issues if issue.level == 'error']
+        if errors and all(issue.missing_package for issue in errors):
+            not_checked[relative_path] = sorted({issue.missing_package for issue in errors})
+        elif errors:
+            details[relative_path] = [_issue_record(issue) for issue in errors]
+    set_outcome(record, len(details), 0, float(len(details)), 0.0,
+                {'n_files': len(model_paths), 'failing': details, 'not_checked': not_checked})
+    messages = []
     if details:
-        record['message'] = f"examples with load or validation errors: {', '.join(details)}"
+        messages.append(f"examples with load or validation errors: {', '.join(details)}")
+    if not_checked:
+        missing = sorted({name for names in not_checked.values() for name in names})
+        messages.append(f"{len(not_checked)} examples not fully checked: {', '.join(missing)} missing on this "
+                        'machine')
+    if messages:
+        record['message'] = '; '.join(messages)
 
 
 @_builtin_case('api_reference_current', 'API reference current',

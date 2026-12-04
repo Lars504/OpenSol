@@ -672,6 +672,8 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         else:
             self._tractions.append((faces, traction))
         self._loads_dirty = True
+        if self.prestressed:   # a loaded static state (K_sigma / K_T, the harmonic factor keyed on it) follows the loads
+            self._drop_prestress()
 
     def set_held_values(self, dof_mask, u_x=None, u_y=None, u_z=None) -> None:
         """Set the held values [m] (None = unchanged) on a hold's dof mask (n_dofs, 3) in place: the held set and the
@@ -702,6 +704,8 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         for component, value in enumerate((f_x, f_y, f_z)):
             self._body_force[:, component] += np.where(elements, self._element_values(value, 'body force'), 0.0)
         self._loads_dirty = True
+        if self.prestressed:   # as add_surface_traction
+            self._drop_prestress()
 
     def add_probe_at(self, point, component: str = 'u_abs') -> FieldProbe:
         """Record an output field at (x, y, z) [m] (its nodal display field evaluated in the containing element)
@@ -826,7 +830,9 @@ class SolidMechanicsFEMPhysics3D(FEMSolidCommon, MultiShiftModes, PhysicsSolver)
         materials = self.domain.materials
         return {'kind': TETRAHEDRON_MESH, 'dofs': self.system.full, 'components': COMPONENTS,
                 'solid': np.array(to_host(self._solid), dtype=bool),
-                'p11': _host(materials.photoelastic_p11), 'p12': _host(materials.photoelastic_p12), 'p44': None,
+                'p11': _host(materials.photoelastic_p11), 'p12': _host(materials.photoelastic_p12),
+                'p44': (_host(materials.photoelastic_p44) if 'photoelastic_p44' in materials.property_names()
+                        else None),   # optional array: None = isotropic (p11 - p12) / 2 everywhere
                 'mass': self.modal_mass, 'axial_wavenumber': None}
 
     @property

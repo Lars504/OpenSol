@@ -37,6 +37,9 @@ class Grid3D:
         self.nx, self.ny, self.nz = len(self.dx_arr), len(self.dy_arr), len(self.dz_arr)
         if min(self.nx, self.ny, self.nz) < 1:
             raise ValueError(f"Grid3D has no cells: {self.nx} x {self.ny} x {self.nz}")
+        for name, widths in (('dx', self.dx_arr), ('dy', self.dy_arr), ('dz', self.dz_arr)):
+            if not np.all(np.isfinite(widths) & (widths > 0)):
+                raise ValueError(f'Grid3D needs finite {name} widths > 0, got min {float(np.min(widths)):g}')
         # total extent including PML; cell coordinates come from Domain3D.cell_edges / cell_centers
         self.size_x = float(np.sum(self.dx_arr, dtype=np.float64))
         self.size_y = float(np.sum(self.dy_arr, dtype=np.float64))

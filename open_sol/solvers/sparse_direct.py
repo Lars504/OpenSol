@@ -39,8 +39,8 @@ import time
 
 import numpy as np
 
-from .cudss_factor import (CUDSS_REFUSALS, SYMMETRY_TOLERANCE, CudssFactorization, canonical_csr, csr_rows,
-                           cudss_available, is_cudss_factor, relative_asymmetry, release_factor, reusable)
+from .cudss_factor import (CUDSS_REFUSALS, SYMMETRY_TOLERANCE, CudssFactorization, CudssSingularError, canonical_csr,
+                           csr_rows, cudss_available, is_cudss_factor, relative_asymmetry, release_factor, reusable)
 from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS, HOST_DIRECT_REFUSALS,
                           host_direct_available, host_direct_factorization, host_direct_values_factorization,
                           is_host_direct_factor, limited_blas_threads, missing_text, scaled_values)
@@ -957,7 +957,7 @@ class SparseDirectSolver:
 
     def factorize_host(self, matrix, real=False, symmetric=False, positive_definite=False, symmetrizer=None,
                        row_scale=None, previous=None, symmetric_known=False, defer_check=False, scale_superlu=False,
-                       ordering=None, back_end=None):
+                       ordering=None, back_end=None, singular_fallback=True):
         """Factorization (solve_host; float64 with real) of a host scipy sparse matrix, counted: cuDSS on the cuDSS back
         ends (cudss_factorization options; a refusal of an 'auto' runtime: SuperLU, fall_back), MUMPS / PARDISO on the
         host direct back ends (host_direct_factorization, the same options; refusals raise unless 'auto' chose
@@ -967,7 +967,8 @@ class SparseDirectSolver:
         module factorize_host). symmetric_known: a canonical symmetric CSR whose index arrays are never modified in
         place (no canonical copy or asymmetry check; cuDSS matches the planned pattern by identity). defer_check (cuDSS
         only, K1): as factorize. back_end: this call's back end in place of the resolved one, of the same group (the
-        double back end of a *_mixed runtime: ArpackShiftInvertSolver.factorization_for)."""
+        double back end of a *_mixed runtime: ArpackShiftInvertSolver.factorization_for). singular_fallback False: a
+        cuDSS zero pivot raises CudssSingularError instead of a fall_back (a caller that moves the shift first)."""
         self.hint_unknowns(matrix.shape[0])
         back_end = self._call_back_end(back_end)
         start = time.perf_counter()
@@ -989,7 +990,7 @@ class SparseDirectSolver:
                                              row_scale=row_scale, symmetric_known=symmetric_known,
                                              defer_check=defer_check)
             except CUDSS_REFUSALS as error:
-                if not self.fall_back(error, matrix.shape[0]):
+                if not self.fall_back(error, matrix.shape[0], singular=singular_fallback):
                     raise
                 release_factor(previous)   # replaced by SuperLU
         if factor is None:
@@ -1008,17 +1009,18 @@ class SparseDirectSolver:
                              f"'{own}'")
         return back_end
 
-    def fall_back(self, error, n_unknowns) -> bool:
+    def fall_back(self, error, n_unknowns, singular=True) -> bool:
         """B1b: switch an 'auto' runtime (fallback_back_end set) from its cuDSS back end (CUDSS_REFUSALS: zero pivot,
         accuracy, device memory) or its size-chosen PARDISO (HOST_DIRECT_REFUSALS) to SuperLU for good after a refusal
         of an operator within SPLU_LIMIT_UNKNOWNS; True when it switched (warned; the caller redoes its factorisation,
         SuperLU now), else False (re-raise). RuntimeError (the remedy, from the refusal) when the fallback_refusal
-        hook refuses SuperLU for this operator (A4)."""
+        hook refuses SuperLU for this operator (A4). singular False: a CudssSingularError is no reason (re-raise)."""
         import warnings
         from .direct_estimates import SPLU_LIMIT_UNKNOWNS   # the estimate rules import this module
         refusals = (CUDSS_REFUSALS if self._back_end in CUDSS_BACK_ENDS
                     else HOST_DIRECT_REFUSALS if self._back_end == AUTO_PARDISO_BACK_END else ())
         if (self.fallback_back_end is None or not refusals or not isinstance(error, refusals)
+                or (not singular and isinstance(error, CudssSingularError))
                 or int(n_unknowns) > SPLU_LIMIT_UNKNOWNS):
             return False
         resolved = f"{self.label()}: {self.setting} 'auto' resolved to '{self._back_end}', which refused the operator"
@@ -1049,7 +1051,7 @@ class SparseDirectSolver:
         return self.device_pencil(indptr, indices, term_values, symmetric=symmetric, symmetric_known=symmetric_known)
 
     def factorize_pencil(self, pencil, coefficients, row_scale=None, previous=None, extra=None, defer_check=True,
-                         scale_superlu=False):
+                         scale_superlu=False, singular_fallback=True):
         """CudssFactorization of sum_k c_k X_k (+ extra) of a DevicePencil (symmetric request = pencil.symmetric),
         counted, all on the device (CudssFactorization.refactorize_device_values: values, equilibration, lower-triangle
         take, no host CSR or asymmetry check): a previous factor of the same options is refreshed (checked by its first
@@ -1058,7 +1060,8 @@ class SparseDirectSolver:
         the HostDirectFactorization of the host values (_factorize_host_pencil, the same rules).
         extra: (pencil.slots positions, values) added to the combined values (E7-8: a port DtN block; symmetric with a
         symmetric pencil, its lower entries only for a lower_stored one, as the caller vouches). After a fall_back the
-        host SuperLU of the combined values ignores row_scale unless scale_superlu (as factorize_host)."""
+        host SuperLU of the combined values ignores row_scale unless scale_superlu (as factorize_host);
+        singular_fallback as factorize_host."""
         if isinstance(pencil, HostPencil):
             return self._factorize_host_pencil(pencil, coefficients, row_scale, previous, extra, defer_check,
                                                scale_superlu)
@@ -1092,7 +1095,7 @@ class SparseDirectSolver:
                 factor.fallback_listener = self._count_deferred_fallback
                 return self.counted(factor, start)
             except CUDSS_REFUSALS as error:
-                if not self.fall_back(error, pencil.n_rows):
+                if not self.fall_back(error, pencil.n_rows, singular=singular_fallback):
                     raise
         release_factor(previous)   # after a fall_back: host SuperLU of the combined pencil
         import scipy.sparse
@@ -1275,8 +1278,9 @@ class SparseDirectSolver:
         """Work so far (summary 'solvers' record of its (physics, role)); factor_seconds is host wall time (cuDSS: plan,
         device factorisation and probe, blocking)."""
         undecided = self._back_end is None and self._auto_size_pending   # never sized: it ran SuperLU
-        counters = {'back_end': self.back_end if undecided else self._back_end, 'factorizations': self.n_factorizations,
-                    'factor_seconds': self.total_factor_seconds, 'recycled_solves': self.n_recycled_solves,
+        # never resolved (no factorisation yet): the choice itself, never None (known_back_end does not raise)
+        counters = {'back_end': self.back_end if undecided else self.known_back_end,
+                    'factorizations': self.n_factorizations, 'factor_seconds': self.total_factor_seconds, 'recycled_solves': self.n_recycled_solves,
                     'gmres_iterations': self.total_recycled_iterations, 'host_factor_bytes': self.host_bytes,
                     'reused_orderings': self.orderings.n_reused}
         if self.fallback_back_end is not None:   # an 'auto' cuDSS / PARDISO runtime: whether it fell back (B1b)

@@ -627,13 +627,16 @@ def _keep_drawn_ticks(axis):
 def log_tick_strings(values, scale):
     """Log-axis labels (values = log10 view coordinates) always as 10ⁿ or m·10ⁿ; pyqtgraph's own mixes 0.01 with
     10⁻⁶."""
-    labels = []
-    for exponent in values:
-        mantissa, power = (f'{10.0 ** float(exponent) * scale:.0e}').split('e')
-        power = int(power)
+    labels, shift = [], math.log10(scale)
+    for exponent in values:   # split in log space: 10 ** exponent over/underflows past 1e308 / 1e-324
+        total = float(exponent) + shift
+        power = math.floor(total)
+        mantissa = round(10.0 ** (total - power))
+        if mantissa >= 10:
+            mantissa, power = 1, power + 1
         superscript = str(abs(power)).translate(_SUPERSCRIPT_DIGITS)
         decade = '10' + ('⁻' if power < 0 else '') + superscript
-        labels.append(decade if mantissa == '1' else f'{mantissa}·{decade}')
+        labels.append(decade if mantissa == 1 else f'{mantissa}·{decade}')
     return labels
 
 

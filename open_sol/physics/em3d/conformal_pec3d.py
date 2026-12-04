@@ -10,13 +10,16 @@ area, floored per face so the unchanged time step stays stable (the smallest cut
 # one conformal and one free end are bisected from the free end, others keep their staircase length (a cut no centre
 # sees stays staircased).
 # Stability floor (3D Courant): the face's Gershgorin row (vacuum) G(A) = (1 / A) sum_e l_e (2 sum_{o != d_e} 1 / w_o)
-# may not exceed its uncut row G_full scaled to the time step, row_scale STABILITY_FRACTION^2 (2 / (C0 dt))^2 G_full /
-# lambda_cfl (lambda_cfl = 4 (1 / w_c^2 + 1 / D_a^2 + 1 / D_b^2) the face's local CFL eigenvalue): A_eff = max(A_free,
-# min(A, stable area)). In 3D the row comparison is a heuristic (Gershgorin overestimates the full curl-curl, 16 vs
-# 12 / d^2 on cubes; an E edge shared by several floored faces adds them up: a PEC sphere reached 1.01 x the leap-frog
-# limit at row_scale 1), so the build measures the largest eigenvalue of the vacuum operator on a band of
-# STABILITY_BAND_CELLS around the corrected faces and lowers row_scale until it is <= STABILITY_FRACTION^2 of the limit
-# (row_scale 0 after _FLOOR_ROUNDS: A_eff = A, weights l / L <= 1, at most the staircase operator).
+# may not exceed its uncut row G_full scaled to the time step, row_scale STABILITY_FRACTION^2 (2 / (C0 dt))^2 s G_full
+# / lambda_cfl (lambda_cfl = 4 (1 / w_c^2 + 1 / D_a^2 + 1 / D_b^2) the face's local CFL eigenvalue; s = the least eps
+# margin x the least mu_r of the face's four corner cells, 1 in vacuum, the engine's stability_issue rule with eps
+# margin = min(eps_xx, eps_yy, eps_zz) - pole term): A_eff = max(A_free, min(A, stable area)). In 3D the row comparison
+# is a heuristic (Gershgorin overestimates the full curl-curl, 16 vs 12 / d^2 on cubes; an E edge shared by several
+# floored faces adds them up: a PEC sphere reached 1.01 x the leap-frog limit at row_scale 1), so the build measures the
+# largest eigenvalue of the operator diag(1 / eps) curl_h diag(1 / mu) curl_e (eps of an E edge = the lesser margin of
+# its two cells, mu of an H face = its lower cell's) on a band of STABILITY_BAND_CELLS around the corrected faces and
+# lowers row_scale until it is <= STABILITY_FRACTION^2 of the limit (row_scale 0 after _FLOOR_ROUNDS: A_eff = A,
+# weights l / L <= 1, at most the staircase operator).
 import math
 from dataclasses import dataclass
 
@@ -34,6 +37,7 @@ _EIGEN_BASIS = 20           # ARPACK basis vectors (host bytes 8 x this per band
 _EIGEN_ITERATIONS = 5000
 _DENSE_EDGES = 400          # band operators up to this many E edges: dense eigenvalues
 _EXTRA_ZERO = 1e-7          # |weight - 1| below this on every edge: the face needs no correction
+_MARGIN_FLOOR = 1e-6        # least eps margin used (finalize's stability check rejects margins <= 0 afterwards)
 # the four E edges of an H_c face as (edge axis 'b' or 'a', start corner (step along a, step along b)), in the order
 # of the kernel weights: E_b at the hi / lo a corner, E_a at the hi / lo b corner
 _FACE_EDGES = (('b', (1, 0)), ('b', (0, 0)), ('a', (0, 1)), ('a', (0, 0)))
@@ -64,7 +68,7 @@ class ConformalPEC3D:
 @dataclass(frozen=True, eq=False)
 class _FaceCuts:
     """Geometry of one H component's cut faces (row_scale independent): grid cells, edge fractions (n, 4), the
-    Gershgorin numerators (full / cut), face areas, local CFL eigenvalues and free area fractions."""
+    Gershgorin numerators (full / cut), face areas, local CFL eigenvalues, free area fractions and material scales."""
     component: int
     cells: tuple
     fractions: np.ndarray
@@ -73,6 +77,7 @@ class _FaceCuts:
     face_area: np.ndarray
     lambda_cfl: np.ndarray
     area: np.ndarray
+    material_scale: np.ndarray   # least eps margin x least mu_r of the four corner cells (1 in vacuum)
 
 
 def _empty():
@@ -80,16 +85,19 @@ def _empty():
                           np.zeros(0, dtype=bool))
 
 
-def build_conformal_pec_3d(widths, centres, window, origin, pec, conformal, inside, dt) -> ConformalPEC3D:
+def build_conformal_pec_3d(widths, centres, window, origin, pec, conformal, inside, dt,
+                           stability_cells=None) -> ConformalPEC3D:
     """ConformalPEC3D of the H faces whose corners lie in a host box at grid cell `origin`: pec = every PEC cell,
     conformal = the cells of the drawn regions inside(x, y, z) (host bool box arrays); widths / centres = per-axis
-    float64 cell widths / centres [m] of the whole grid, window = the physical-window slices, dt the engine step.
-    The box should reach STABILITY_BAND_CELLS + 3 cells past the conformal cells (else the check's band is clipped)."""
+    float64 cell widths / centres [m] of the whole grid, window = the physical-window slices, dt the engine step;
+    stability_cells = (eps margin, mu_r) host box arrays (eps margin = min(eps_xx, eps_yy, eps_zz) - pole term), None =
+    vacuum. The box should reach STABILITY_BAND_CELLS + 3 cells past the conformal cells (else the band is clipped)."""
     pec = np.asarray(pec, dtype=bool)
     conformal = np.asarray(conformal, dtype=bool) & pec
+    eps_margin, mu_cells = _stability_cells(stability_cells, pec)
     grid_shape = tuple(axis_widths.size for axis_widths in widths)
     leapfrog_limit = (STABILITY_FRACTION * 2.0 / (C0 * float(dt))) ** 2
-    cuts = [_component_cuts(component, widths, centres, window, origin, pec, conformal, inside)
+    cuts = [_component_cuts(component, widths, centres, window, origin, pec, conformal, inside, eps_margin, mu_cells)
             for component in range(3)]
     cuts = [cut for cut in cuts if cut is not None]
     if not cuts:
@@ -102,7 +110,7 @@ def build_conformal_pec_3d(widths, centres, window, origin, pec, conformal, insi
         parts = [_corrected_faces(cut, row_scale * leapfrog_limit) for cut in cuts]
         cells, axes, extra, area, floored = (np.concatenate(values, axis=-1 if index == 0 else 0)
                                              for index, values in enumerate(zip(*parts)))
-        ratio = _largest_ratio(widths, origin, pec, cells, axes, extra, dt)
+        ratio = _largest_ratio(widths, origin, pec, cells, axes, extra, dt, eps_margin, mu_cells)
         if ratio <= target or row_scale == 0.0:
             break
         row_scale *= (_FLOOR_MARGIN * target / ratio) if math.isfinite(ratio) else 0.0
@@ -113,7 +121,22 @@ def build_conformal_pec_3d(widths, centres, window, origin, pec, conformal, insi
                           float(row_scale), float(ratio))
 
 
-def _component_cuts(component, widths, centres, window, origin, pec, conformal, inside):
+def _stability_cells(stability_cells, pec):
+    """(eps margin, mu_r) float64 box arrays: ones for None, margins floored at _MARGIN_FLOOR, PEC cells' margin inf
+    (their pinned edges carry no eps; a cut face or live edge always has a free cell)."""
+    if stability_cells is None:
+        eps_margin, mu_cells = np.ones(pec.shape), np.ones(pec.shape)
+    else:
+        eps_margin, mu_cells = (np.asarray(values, dtype=np.float64) for values in stability_cells)
+        if eps_margin.shape != pec.shape or mu_cells.shape != pec.shape:
+            raise ValueError(f'stability_cells arrays {eps_margin.shape} / {mu_cells.shape} must match the pec box '
+                             f'{pec.shape}')
+        if not np.all(mu_cells > 0.0):
+            raise ValueError(f'conformal PEC needs mu_r > 0 in its box (least {float(np.min(mu_cells)):.4g})')
+    return np.where(pec, np.inf, np.maximum(eps_margin, _MARGIN_FLOOR)), mu_cells
+
+
+def _component_cuts(component, widths, centres, window, origin, pec, conformal, inside, eps_margin, mu_cells):
     """_FaceCuts of the H_component faces with a conformal and a free corner (outline tests), None when none."""
     axis_a, axis_b = (component + 1) % 3, (component + 2) % 3
     box_shape = pec.shape
@@ -203,15 +226,19 @@ def _component_cuts(component, widths, centres, window, origin, pec, conformal, 
         hi[axis] = np.asarray(centres[axis], dtype=np.float64)[cells[axis] + 1]
     rows_along_a = np.abs(fractions[:, 0] - fractions[:, 1]) >= np.abs(fractions[:, 2] - fractions[:, 3])
     area = np.clip(rectangle_free_areas(inside, lo, tuple(hi), axis_a, axis_b, rows_along_a), 0.0, 1.0)
-    return _FaceCuts(component, cells, fractions, numerator_full, numerator_cut, face_area, lambda_cfl, area)
+    corner_cells = [shifted(local, *steps) for steps in corners]
+    material_scale = (np.min([eps_margin[corner] for corner in corner_cells], axis=0)
+                      * np.min([mu_cells[corner] for corner in corner_cells], axis=0))
+    return _FaceCuts(component, cells, fractions, numerator_full, numerator_cut, face_area, lambda_cfl, area,
+                     material_scale)
 
 
 def _corrected_faces(cut, row_limit):
     """(grid cells (3, n) int64, H components, extras (n, 4), area fractions, floored) of the corrected faces of one
-    component with the floor's row allowance row_limit x G_full / lambda_cfl (0: A_eff = A)."""
+    component with the floor's row allowance row_limit x material scale x G_full / lambda_cfl (0: A_eff = A)."""
     face_area = cut.face_area
     if row_limit > 0.0:
-        allowed_row = row_limit * (cut.numerator_full / face_area) / cut.lambda_cfl
+        allowed_row = row_limit * cut.material_scale * (cut.numerator_full / face_area) / cut.lambda_cfl
         ceiling = np.minimum(face_area, cut.numerator_cut / allowed_row)
     else:
         ceiling = face_area
@@ -226,12 +253,12 @@ def _corrected_faces(cut, row_limit):
             floored[corrected])
 
 
-def _largest_ratio(widths, origin, pec, cells, axes, extra, dt) -> float:
-    """Largest eigenvalue x (C0 dt / 2)^2 of the vacuum E operator C0^2 curl_h curl_e (operators3d; H rows weighted 1 +
-    extra on the corrected faces) on the live E edges within STABILITY_BAND_CELLS of the corrected faces, E = 0 beyond (a
-    principal submatrix: modes above the Yee band decay within a few cells of the cuts); host scipy, inf when ARPACK
-    finds none."""
-    from scipy import ndimage
+def _largest_ratio(widths, origin, pec, cells, axes, extra, dt, eps_margin, mu_cells) -> float:
+    """Largest eigenvalue x (C0 dt / 2)^2 of the E operator C0^2 diag(1 / eps) curl_h diag(1 / mu) curl_e (operators3d;
+    H rows weighted 1 + extra on the corrected faces) on the live E edges within STABILITY_BAND_CELLS of the corrected
+    faces, E = 0 beyond (a principal submatrix: modes above the Yee band decay within a few cells of the cuts); host
+    scipy, inf when ARPACK finds none."""
+    from scipy import ndimage, sparse
     from scipy.sparse.linalg import ArpackNoConvergence, eigs
     from .boundaries3d import BoundaryConfig3D
     from .operators3d import weighted_curl_e, yee_operators_3d
@@ -242,7 +269,9 @@ def _largest_ratio(widths, origin, pec, cells, axes, extra, dt) -> float:
     lower = np.maximum(local.min(axis=1) - STABILITY_BAND_CELLS - 1, 0)
     upper = np.minimum(local.max(axis=1) + STABILITY_BAND_CELLS + 3, box_shape)
     shape = tuple(int(value) for value in upper - lower)
-    sub_pec = pec[tuple(slice(int(lo), int(hi)) for lo, hi in zip(lower, upper))].reshape(-1)
+    sub_box = tuple(slice(int(lo), int(hi)) for lo, hi in zip(lower, upper))
+    sub_pec = pec[sub_box].reshape(-1)
+    sub_margin = eps_margin[sub_box].reshape(-1)
     face_flat = np.ravel_multi_index(tuple(local - lower[:, None]), shape)
     seed = np.zeros(int(np.prod(shape)), dtype=bool)
     seed[face_flat] = True
@@ -258,15 +287,19 @@ def _largest_ratio(widths, origin, pec, cells, axes, extra, dt) -> float:
     n_cells = int(np.prod(shape))
     band_flat = np.flatnonzero(edge_band)
     band_index = np.unravel_index(band_flat, shape)
-    live = []
+    live, edge_eps = [], []
     for component in range(3):   # live E_c edges q -> q + e_c inside the sub-box (the curl rows of their H faces too)
         flat = band_flat[band_index[component] + 1 < shape[component]]
         flat = flat[~(sub_pec[flat] & sub_pec[flat + strides[component]])]
         live.append(component * n_cells + flat)
+        edge_eps.append(np.minimum(sub_margin[flat], sub_margin[flat + strides[component]]))
     live = np.concatenate(live)
     if live.size == 0:
         return 0.0
-    band_operator = (C0 * float(dt) / 2.0) ** 2 * (ops.curl_h[live] @ curl_e.tocsc()[:, live])
+    inverse_eps = sparse.diags(1.0 / np.concatenate(edge_eps))
+    inverse_mu = sparse.diags(np.tile(1.0 / mu_cells[sub_box].reshape(-1), 3))   # H_c of cell p: mu_r of cell p
+    band_operator = (C0 * float(dt) / 2.0) ** 2 * (inverse_eps @ ops.curl_h[live] @ inverse_mu
+                                                   @ curl_e.tocsc()[:, live])
     if live.size <= _DENSE_EDGES:
         return float(np.max(np.abs(np.linalg.eigvals(band_operator.toarray()))))
     try:

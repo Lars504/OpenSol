@@ -17,7 +17,8 @@ from .fields import heat_state
 from .materials import THERMAL_SCHEMA
 from .renderer import HeatRenderer
 from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, RADIATION_MAX_ITERATIONS, RADIATION_TOLERANCE, REMEDY_TEXT,
-                     check_radiation, check_time_settings, radiation_linearisation, radiation_unconverged)
+                     check_radiating_temperature, check_radiation, check_time_settings, radiation_linearisation,
+                     radiation_unconverged)
 
 
 class FEMHeatMixin:
@@ -91,8 +92,11 @@ class FEMHeatMixin:
         iterations = RADIATION_MAX_ITERATIONS if (self._radiation and not transient) else 1
         for iteration in range(iterations):
             if self._radiation:
-                change = self._linearise_radiation()
-                if iteration and change <= RADIATION_TOLERANCE:
+                change, coldest = self._linearise_radiation(keep_settled=iteration > 0)
+                settled = iteration > 0 and change <= RADIATION_TOLERANCE
+                if transient or settled:   # the T of the last step / the settled solve
+                    check_radiating_temperature(self.name, coldest, 'boundaries')
+                if settled:
                     break
                 if iteration:
                     self.radiation_iterations += 1
@@ -219,15 +223,24 @@ class FEMHeatMixin:
                                 None])
         self._linearise_radiation()
 
-    def _linearise_radiation(self) -> float:
-        """Every radiation term's Robin condition at the current T: loss c (T^4 - T_amb^4) ~ q_k + g (T - T_k), g = 4 c
-        T_k^3 = h, external = T_k - q_k / g (per entity, in the rise); returns the largest change of a radiating
-        entity's T since its previous linearisation over the largest T (inf at the first)."""
-        change = 0.0
-        count = self._entity_count()
-        for term in self._radiation:
-            entities, handle, coefficient, ambient, linearised_at = term
+    def _linearise_radiation(self, keep_settled: bool = False) -> tuple:
+        """Every radiation term's Robin condition at the current T: loss c (T^4 - T_amb^4) ~ q_k + g (T - T_k)
+        (radiation_linearisation), h = g, external = T_k - q_k / g (per entity, in the rise); returns (largest change
+        of a radiating entity's T since its previous linearisation over max(largest T, T_amb), inf at the first;
+        coldest radiating T [K]). keep_settled: nothing written when the change is within RADIATION_TOLERANCE."""
+        change, coldest, temperatures = 0.0, math.inf, []
+        for entities, _, _, ambient, linearised_at in self._radiation:
             temperature = self.T0 + self._entity_rise(entities)
+            temperatures.append(temperature)
+            coldest = min(coldest, float(np.min(temperature)))
+            change = (math.inf if linearised_at is None else
+                      max(change, float(np.max(np.abs(temperature - linearised_at)))
+                          / max(float(np.max(temperature)), ambient)))
+        if keep_settled and change <= RADIATION_TOLERANCE:
+            return change, coldest
+        count = self._entity_count()
+        for term, temperature in zip(self._radiation, temperatures):
+            entities, handle, coefficient, ambient, _ = term
             slope, loss = radiation_linearisation(temperature, coefficient, ambient)
             h, external = np.zeros(count), np.zeros(count)
             h[entities] = slope
@@ -235,12 +248,8 @@ class FEMHeatMixin:
                                           - self.T0, 0.0)
             self._set_entity_condition(handle, EdgeCondition('robin', h=h, external=external))
             term[4] = temperature
-            if linearised_at is None:
-                change = math.inf
-            elif change < math.inf:
-                change = max(change, float(np.max(np.abs(temperature - linearised_at)) / np.max(temperature)))
         self._rhs_changed()
-        return change
+        return change, coldest
 
     # --- internals ------------------------------------------------------------
     def _source(self):

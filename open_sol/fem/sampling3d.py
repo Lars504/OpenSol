@@ -2,32 +2,39 @@
 physical points by a k-d tree over element centroids, Lagrange fields (values and gradients) and Nedelec fields (values
 and curls) there, also on curved (P2) elements, Lagrange values at element centroids. Host numpy, scipy inside
 functions."""
-# Curved elements (fem.curved3d): PointLocator3D stays affine (the straight elements; every caller shares it), and
-# evaluate_nedelec_3d turns the affine coordinates of a point in a curved element into its P2 coordinates by Newton
-# (the same physical point) before the per-point covariant map; points between a chord and its arc outside the
-# straight mesh stay unlocated (NaN). Lagrange evaluation stays affine.
+# Curved elements (fem.curved3d): PointLocator3D finds the element whose P2 image holds the point (a point between a
+# chord and its arc belongs to the element bulging over it, also outside the straight mesh) but still returns AFFINE
+# reference coordinates of that element (slightly outside [0, 1] in such a crescent), so every caller keeps one
+# contract; evaluate_nedelec_3d turns them into P2 coordinates by Newton (the same physical point) before the
+# per-point covariant map. Lagrange evaluation stays affine (a crescent point extrapolates its element's polynomial).
 import numpy as np
 
 from .elements3d import lagrange_basis_3d, nedelec_basis_3d, reference_coordinates, tetrahedron_geometry
 
 FIRST_CANDIDATES = 8          # nearest centroids of the first k-d tree pass (most points of regular meshes)
 LOCATE_CANDIDATES = 24        # nearest centroids tried per point (sliver-rich meshes may need more)
-FALLBACK_CANDIDATES = 128     # last k-d tree pass for the points the earlier ones missed
 INSIDE_TOLERANCE = 1e-10      # barycentric slack: points on shared faces / the outer boundary count as inside
+BUCKET_ELEMENTS = 4.0         # mean elements per bucket of the box grid that the k-d tree misses fall back to
+BUCKET_ENTRY_CAP = 16         # bucket entries per element at most (a coarser grid beyond: huge graded elements)
+PAIR_CHUNK = 1 << 21          # (point, candidate) pairs tested per vectorised chunk of the bucket pass
+CURVED_CANDIDATES = 8         # nearest curved elements tried for a point that its straight element's P2 map misses
+CURVED_BOX_PAD = 1.5          # x the largest edge sagitta: P2 image of a curved element within its padded corner box
 
 
 class PointLocator3D:
-    """Containing element of physical points: the first of the nearest centroids (passes of FIRST_CANDIDATES,
-    LOCATE_CANDIDATES, then FALLBACK_CANDIDATES, each over the misses of the last, nearest first) whose barycentric
-    coordinates are all >= -INSIDE_TOLERANCE, then the elements whose bounding box holds the point (graded / sliver
-    meshes: a large element's centroid lies far away); -1 when none holds it."""
+    """Containing element of physical points: the first of the nearest centroids (passes of FIRST_CANDIDATES, then
+    LOCATE_CANDIDATES over the misses, nearest first) whose barycentric coordinates are all >= -INSIDE_TOLERANCE, then
+    (graded / sliver meshes: a large element's centroid lies far away) the lowest-numbered element of the point's
+    bucket in a grid over the element bounding boxes; -1 when none holds it. Curved meshes: the curved element whose
+    P2 image holds the point (module header)."""
 
     def __init__(self, mesh, candidates=LOCATE_CANDIDATES):
         from scipy.spatial import cKDTree
         self.mesh = mesh
         self.candidates = int(min(candidates, mesh.n_elements))
         self._tree = cKDTree(mesh.centroids())
-        self._boxes = None   # (lower (n, 3), upper (n, 3)) element bounding boxes, built at the first brute-force pass
+        self._buckets = None  # box grid of the k-d tree misses (_bucket_setup), built on first use
+        self._curved = None   # (curved ids, their centroid k-d tree, padded box lower / upper (m, 3)), built on first use
 
     def locate(self, points) -> tuple:
         """(elements (p,) int64, -1 outside; reference coordinates (p, 3), NaN outside) of points (p, 3) [m]."""
@@ -36,9 +43,7 @@ class PointLocator3D:
         reference = np.full((len(points), 3), np.nan)
         missed = np.arange(len(points))
         tried = 0   # nearest centroids already tried by every missed point
-        passes = (min(FIRST_CANDIDATES, self.candidates), self.candidates,
-                  min(FALLBACK_CANDIDATES, self.mesh.n_elements))
-        for count in passes:
+        for count in (min(FIRST_CANDIDATES, self.candidates), self.candidates):
             if missed.size == 0 or count <= tried:
                 continue
             _, nearest = self._tree.query(points[missed], k=count)
@@ -47,8 +52,67 @@ class PointLocator3D:
             missed = np.flatnonzero(elements < 0)
             tried = count
         if missed.size:
-            self._brute_force(points, missed, elements, reference)
+            self._bucket_pass(points, missed, elements, reference)
+        if self.mesh.curved:
+            self._curved_pass(points, elements, reference)
         return elements, reference
+
+    def _curved_setup(self) -> tuple:
+        """(curved element ids (m,), k-d tree of their centroids, lower / upper (m, 3) corner boxes padded by
+        CURVED_BOX_PAD x the largest edge sagitta: the P2 image lies inside)."""
+        from scipy.spatial import cKDTree
+        mesh = self.mesh
+        ids = np.flatnonzero(mesh.curved_elements())
+        corners = mesh.points[mesh.tets[ids]]                                            # (m, 4, 3)
+        sagitta = np.linalg.norm(mesh.edge_midpoints - mesh.points[mesh.edges].mean(axis=1), axis=1)
+        slack = INSIDE_TOLERANCE * float(np.ptp(mesh.points, axis=0).max())
+        pad = (CURVED_BOX_PAD * sagitta[mesh.element_edges[ids]].max(axis=1) + slack)[:, None]
+        self._curved = (ids, cKDTree(corners.mean(axis=1)), corners.min(axis=1) - pad, corners.max(axis=1) + pad)
+        return self._curved
+
+    def _curved_pass(self, points, elements, reference) -> None:
+        """Points in a curved element its P2 image misses, and unlocated points inside the curved elements' padded
+        boxes, go to the first of their CURVED_CANDIDATES nearest curved elements whose P2 image holds them (affine
+        coordinates of that element, module header); the rest keep the straight result."""
+        mesh = self.mesh
+        ids, tree, lower, upper = self._curved if self._curved is not None else self._curved_setup()
+        located = elements >= 0
+        rows = np.flatnonzero(located & mesh.curved_elements()[np.maximum(elements, 0)])
+        with np.errstate(all='ignore'):   # Newton from far candidates may meet det J = 0: those rows fail the test
+            if rows.size:
+                rows = rows[~self._p2_holds(points[rows], elements[rows], reference[rows])]
+            unlocated = np.flatnonzero(~located)
+            if unlocated.size:
+                near = ((points[unlocated] >= lower.min(axis=0)) & (points[unlocated] <= upper.max(axis=0))).all(axis=1)
+                rows = np.concatenate([rows, unlocated[near]])
+            if rows.size == 0:
+                return
+            _, nearest = tree.query(points[rows], k=min(CURVED_CANDIDATES, len(ids)))
+            nearest = np.asarray(nearest).reshape(len(rows), -1)
+            found = np.zeros(len(rows), dtype=bool)
+            for column in range(nearest.shape[1]):
+                open_rows = np.flatnonzero(~found)
+                if open_rows.size == 0:
+                    return
+                local = nearest[open_rows, column]
+                open_points = points[rows[open_rows]]
+                in_box = ((open_points >= lower[local]) & (open_points <= upper[local])).all(axis=1)
+                open_rows, candidates, open_points = open_rows[in_box], ids[local[in_box]], open_points[in_box]
+                if open_rows.size == 0:
+                    continue
+                affine = reference_coordinates(tetrahedron_geometry(mesh, candidates), open_points)
+                held = self._p2_holds(open_points, candidates, affine)
+                elements[rows[open_rows[held]]] = candidates[held]
+                reference[rows[open_rows[held]]] = affine[held]
+                found[open_rows[held]] = True
+
+    def _p2_holds(self, points, elements, affine) -> np.ndarray:
+        """Bool per point (p, 3): inside its element's P2 image (Newton from the affine coordinates (p, 3); barycentric
+        slack INSIDE_TOLERANCE; unconverged rows False)."""
+        from .curved3d import p2_reference
+        p2 = p2_reference(self.mesh, elements, points, affine, strict=False)
+        smallest = np.minimum(p2.min(axis=1), 1.0 - p2.sum(axis=1))
+        return smallest >= -INSIDE_TOLERANCE
 
     def _try_candidates(self, points, rows, nearest, elements, reference) -> None:
         """Fill elements / reference of `rows` from their candidate columns nearest (len(rows), k), first hit wins."""
@@ -68,23 +132,72 @@ class PointLocator3D:
         elements[rows[hit]] = candidates[hit]
         reference[rows[hit]] = local[hit]
 
-    def _brute_force(self, points, rows, elements, reference) -> None:
-        """Test every element whose bounding box holds the point (rows outside the node box skipped: truly outside)."""
+    def _bucket_setup(self) -> tuple:
+        """(origin (3,), bucket widths (3,), grid shape (3,), bucket starts (b + 1,), bucket elements (entries,),
+        padded box lower / upper (n, 3)): every element listed in each bucket its slack-padded box touches."""
         mesh = self.mesh
+        corners = mesh.points[mesh.tets]
         slack = INSIDE_TOLERANCE * float(np.ptp(mesh.points, axis=0).max())
-        inside_box = ((points[rows] >= mesh.points.min(axis=0) - slack)
-                      & (points[rows] <= mesh.points.max(axis=0) + slack)).all(axis=1)
-        rows = rows[inside_box]
+        lower, upper = corners.min(axis=1) - slack, corners.max(axis=1) + slack
+        del corners
+        origin = lower.min(axis=0)
+        extent = np.maximum(upper.max(axis=0) - origin, 1e-300)
+        cell = float((np.prod(extent) * BUCKET_ELEMENTS / mesh.n_elements) ** (1.0 / 3.0))
+        shape = np.maximum(np.ceil(extent / cell).astype(np.int64), 1)
+        while True:   # coarsen until the entries fit BUCKET_ENTRY_CAP per element (huge elements of graded meshes)
+            width = extent / shape
+            first = np.clip(((lower - origin) / width).astype(np.int64), 0, shape - 1)
+            span = np.clip(((upper - origin) / width).astype(np.int64), 0, shape - 1) - first + 1
+            counts = span.prod(axis=1)
+            if counts.sum() <= BUCKET_ENTRY_CAP * mesh.n_elements or shape.max() == 1:
+                break
+            shape = np.maximum(shape // 2, 1)
+        owner = np.repeat(np.arange(mesh.n_elements, dtype=np.int64), counts)
+        offset = np.arange(len(owner), dtype=np.int64) - np.repeat(np.cumsum(counts) - counts, counts)
+        span_yz = span[owner, 1:]
+        bucket = first[owner, 2] + offset % span_yz[:, 1]
+        offset //= span_yz[:, 1]
+        bucket += (first[owner, 1] + offset % span_yz[:, 0]) * shape[2]
+        bucket += (first[owner, 0] + offset // span_yz[:, 0]) * (shape[1] * shape[2])
+        del offset, span_yz
+        order = np.argsort(bucket * mesh.n_elements + owner)   # unique keys: elements ascending within a bucket
+        bucket_elements = owner[order]
+        starts = np.searchsorted(bucket[order], np.arange(int(shape.prod()) + 1))
+        self._buckets = (origin, width, shape, starts, bucket_elements, lower, upper)
+        return self._buckets
+
+    def _bucket_pass(self, points, rows, elements, reference) -> None:
+        """Test the elements of each row's bucket whose padded box holds the point, in vectorised chunks of PAIR_CHUNK
+        pairs; the lowest-numbered holding element wins (rows outside the grid skipped: truly outside)."""
+        origin, width, shape, starts, bucket_elements, lower, upper = (
+            self._buckets if self._buckets is not None else self._bucket_setup())
+        rows = rows[((points[rows] >= origin) & (points[rows] <= origin + width * shape)).all(axis=1)]
         if rows.size == 0:
             return
-        if self._boxes is None:
-            corners = mesh.points[mesh.tets]
-            self._boxes = (corners.min(axis=1), corners.max(axis=1))
-        lower, upper = self._boxes
-        for row in rows:
-            candidates = np.flatnonzero(((lower <= points[row] + slack) & (upper >= points[row] - slack)).all(axis=1))
-            if candidates.size:
-                self._accept(points, np.full(candidates.size, row), candidates, elements, reference)
+        index = np.clip(((points[rows] - origin) / width).astype(np.int64), 0, shape - 1)
+        bucket = (index[:, 0] * shape[1] + index[:, 1]) * shape[2] + index[:, 2]
+        first, counts = starts[bucket], starts[bucket + 1] - starts[bucket]
+        cumulative = np.cumsum(counts)
+        position = 0
+        while position < len(rows):
+            done = int(cumulative[position - 1]) if position else 0
+            end = max(position + 1, int(np.searchsorted(cumulative, done + PAIR_CHUNK, side='right')))
+            chunk_counts = counts[position:end]
+            pair_row = np.repeat(np.arange(position, end), chunk_counts)
+            offset = np.arange(len(pair_row)) - np.repeat(np.cumsum(chunk_counts) - chunk_counts, chunk_counts)
+            candidates = bucket_elements[np.repeat(first[position:end], chunk_counts) + offset]
+            pair_points = points[rows[pair_row]]
+            boxed = ((lower[candidates] <= pair_points) & (upper[candidates] >= pair_points)).all(axis=1)
+            pair_row, candidates, pair_points = pair_row[boxed], candidates[boxed], pair_points[boxed]
+            position = end
+            if candidates.size == 0:
+                continue
+            local = reference_coordinates(tetrahedron_geometry(self.mesh, candidates), pair_points)
+            hit = np.flatnonzero(np.minimum(local.min(axis=1), 1.0 - local.sum(axis=1)) >= -INSIDE_TOLERANCE)
+            hit_rows, first_hit = np.unique(pair_row[hit], return_index=True)   # pairs keep the bucket's element order
+            hit = hit[first_hit]
+            elements[rows[hit_rows]] = candidates[hit]
+            reference[rows[hit_rows]] = local[hit]
 
 
 def evaluate_lagrange_3d(dofs, coefficients, elements, reference, gradients=True) -> tuple:
