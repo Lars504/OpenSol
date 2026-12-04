@@ -143,6 +143,38 @@ def _flat_nodes(spec, registry, results_available):
     return nodes
 
 
+# ---- selected node ----
+def node_dict(spec_dict, path):
+    """The spec dict of the item at node `path` (from ModelDocument.spec_dict(): read only), None for group nodes
+    (('geometry',), ('meshes',), derived plots, 'Results', ...). ('model',): the top-level entries that are no item
+    lists (title, description, domain, ...); ('parameters',): {'parameters': [...]} (a table node)."""
+    path = tuple(path)
+    if path == ('model',):
+        return {key: value for key, value in spec_dict.items() if not isinstance(value, list)}
+    if path == ('parameters',):
+        return {'parameters': spec_dict['parameters']}
+    if path == ('study',):
+        return spec_dict['study']
+    if path == ESTIMATION_NODE:
+        return spec_dict['study'].get('estimation')
+    if len(path) == 3 and path[0] == 'feature':
+        physics = _named(spec_dict['physics'], path[1])
+        return None if physics is None else _named(physics['features'], path[2])
+    if len(path) == 2 and path[0] in _LIST_KEYS:
+        return _named(spec_dict[_LIST_KEYS[path[0]]], path[1])
+    return None
+
+
+def _named(items, name):
+    return next((item for item in items if item.get('name') == name), None)
+
+
+# ModelSpec list field (spec_dict key) of each named node kind
+_LIST_KEYS = {'parameter': 'parameters', 'geometry': 'geometry', 'selection': 'selections', 'material': 'materials',
+              'physics': 'physics', 'coupling': 'couplings', 'mesh': 'meshes', 'solver': 'solvers',
+              'derived': 'derived_values', 'curve': 'analytic_curves', 'derived_curve': 'derived_curves'}
+
+
 # ---- `set` command ----
 def set_value(document, path, key, value) -> bool:
     """One undoable edit: key (dotted: 'domain.size_x', 'settings.wavelength', 'params.r', list items by index) of

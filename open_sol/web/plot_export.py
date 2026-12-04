@@ -11,8 +11,8 @@ from dataclasses import fields
 
 import numpy as np
 
-from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks, CurveData, PlotStyle,
-                                save_curve_figure)
+from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
+                                CurveData, PlotStyle, save_curve_figure)
 
 CSS_PX_PER_INCH = 96.0                 # plot.js sizes are CSS px
 PX_PER_PT = CSS_PX_PER_INCH / 72.0     # plot.js widths / marker sizes are px, CurveData's pt
