@@ -9,6 +9,10 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   a read result through `analytic.result_curves`, as the GUI result views do), `_results_arrays` with `_read_arrays`,
   `_snapshot_field_entries` with `_snapshot_fields`; each lists the saved entries (FieldData attributes, result kinds,
   CSV metadata keys) explicitly, so a new one is added on both sides. Text metadata that must not be JSON-decoded is a `_CSV_TEXT_KEYS` key.
+- A snapshot field's display image (`FieldData.display`, model sub file "Analysis values vs display images") is saved as
+  `<field>/display` with metadata 'display' {'reduction'} (`_display_entry`; only uniform pixels over the field's own
+  extent, else ValueError) and rebuilt from the field on load; files without the entry (older saves) load with none,
+  so their values are shown as they are.
 - Exports: a feature result carrying 'export_file' (a plain file name) and 'export_text' is written into the run
   directory by `save_results` (`_write_exports`, summary files.exports; the Touchstone .sNp of em_fdfd_3d's touchstone
   feature): a new file export uses these keys, never a writer of its own in a physics module (physics never imports

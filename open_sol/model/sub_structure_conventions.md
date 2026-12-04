@@ -320,17 +320,26 @@ templates, describe. Current state, no changelog.
   within ~2 %, rectangles exact; the raw staircase is +27 % on circles).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
-- Display reduction (`display_reduce`): `display_field` (live frames, stored snapshots above _SNAPSHOT_PIXELS, the
-  canvas) reduces the window plane on the run backend before the host copy (TensorAccess caches the AxisPlans per
-  (max_pixels, axes); their device index arrays are made once per array module). The pixel count is
+- Display reduction (`viz.display_reduce`; viz never imports model): `display_field` (live frames, the canvas,
+  snapshot display images) reduces the window plane on the run backend before the host copy (TensorAccess caches the
+  AxisPlans per (max_pixels, axes); their device index arrays are made once per array module). The pixel count is
   `display_shape` (per axis one pixel per finest cell, never fewer than the cells, both axes shrunk by one factor),
   the mode `default_reduction(FieldInfo)` (SIGNED_REDUCTION / UNSIGNED_REDUCTION: change the default there, never
-  per caller). Only fmax / fmin / take / add go to cupy (cupy's ufunc.reduceat is add-only: no `np.maximum.reduceat`
-  on device arrays). Peak values are display data: profiles, readouts and derived values of a reduced FieldData are
-  envelopes, so analysis reads take `field()` (native); a stored snapshot above _SNAPSHOT_PIXELS keeps only its
-  reduction. Triangle rasters: the centre sample plus the display nodes binned per pixel (host); tetrahedra: the
-  sample lattice (no max_pixels); polar / spherical: still the containing cell of each pixel centre ('nearest',
-  recorded as a bound when pixels exceed the finest cell).
+  per caller). Only fmax / fmin / take / add / where go to cupy (cupy's ufunc.reduceat is add-only: no
+  `np.maximum.reduceat` on device arrays), no host read inside a reduction (selftest display_reduction's fake array
+  module); its device temporaries stay within `reduction_temporaries` (booked by meshing `_display_read_elements`
+  in the 'snapshot cut fetch' phase; 'mean' takes 3-4 x the plane and is not booked: only on request). Triangle
+  rasters: the centre sample plus the display nodes binned per pixel (host; 'mean' weighted by the node areas);
+  tetrahedra: the sample lattice (no max_pixels); polar / spherical: the containing-cell image plus the cells binned
+  per pixel by their drawing-plane centres (host, `_mapped_bins`; 'mean' weighted by dr r_c d_angle).
+- Analysis values vs display images: peak / mean values are display data (profiles, readouts and derived values of
+  them would be envelopes). `Session.stored_field` is the one snapshot read: window cells within _SNAPSHOT_PIXELS,
+  else the cell under each pixel centre (`TensorAccess._sample_indices` / `_nearest_cells`, bit-identical to every
+  earlier save: never change that rule) with the display_field image in `FieldData.display` (absent when nothing is
+  reduced). Display paths go through `field_data.display_data` (the image, else the values if they are not
+  peak / mean reduced), analysis paths through `analysis_data` (raises on a peak / mean FieldData, drops the image);
+  a new FieldData producer or reader picks one of the two, never `.values` of whatever arrives. Live frames are
+  display data only. The snapshot byte budget (`study._field_bytes`) and results.npz carry the image (io sub file).
 - Ring angle of a derived value (`Session._ring_angle`; mean / integral / mode_volume, `RING_WEIGHTED_OPERATIONS`): the
   ring_angle of the axisymmetric physics whose fields the expression reads (no field read: every one on the mesh).
   Orders differ only for an `ORDER_SPLIT_READERS` pair (`azimuthal_order_issues`: an info, both read one physics
