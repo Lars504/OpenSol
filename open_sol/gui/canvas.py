@@ -193,29 +193,20 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._view_combo = QtWidgets.QComboBox()
         for view, label in _VIEWS:
             self._view_combo.addItem(label, view)
-        self._view_combo.setToolTip(rich_tooltip(
-            '3D models: Top shows one layer of the stack (or every footprint) and is where shapes are drawn and '
-            'moved. Front and Side show the vertical cut through the model at the chosen y or x: select and highlight '
-            'there; z faces can be clicked. Showing a result field, it chooses the cut plane of the Results panel.'))
+        self._view_combo.setToolTip(rich_tooltip(canvas_texts.VIEW_TIP))
         self._view_combo.currentIndexChanged.connect(self._on_view_changed)
         self._layer_label = QtWidgets.QLabel('Layer:')
         self._layer_combo = QtWidgets.QComboBox()
-        self._layer_combo.setToolTip(rich_tooltip(
-            '3D models: the layer of the stack shown and edited. Objects drawn while a layer is chosen get its bottom '
-            'and top height; "All layers" shows every object\'s footprint and draws full-height objects.'))
+        self._layer_combo.setToolTip(rich_tooltip(canvas_texts.LAYER_TIP))
         self._layer_combo.currentIndexChanged.connect(self._on_layer_changed)
         self._cut_label = QtWidgets.QLabel()
         self._cut_spin = QtWidgets.QDoubleSpinBox()
         self._cut_spin.setDecimals(4)
         self._cut_spin.setKeyboardTracking(False)
-        self._cut_spin.setToolTip(rich_tooltip('Position of the cut shown (a result field in the Top view: its height '
-                                               'z). The arrows step one mesh cell; a vertical cut is the dashed line '
-                                               'of the Top view, which can be dragged.'))
+        self._cut_spin.setToolTip(rich_tooltip(canvas_texts.CUT_TIP))
         self._cut_spin.valueChanged.connect(self._on_cut_changed)
         self._stretch_check = QtWidgets.QCheckBox('Stretch z')
-        self._stretch_check.setToolTip(rich_tooltip('Scale the height to fill the view, so thin layers become '
-                                                    'visible. The z axis is then not to scale with the horizontal '
-                                                    'axis.'))
+        self._stretch_check.setToolTip(rich_tooltip(canvas_texts.STRETCH_TIP))
         self._stretch_check.toggled.connect(self._on_stretch_toggled)
         self._view_row = QtWidgets.QWidget()
         view_layout = QtWidgets.QHBoxLayout(self._view_row)
@@ -306,12 +297,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         # over the plot's top-right corner (title row), field view only (_update_browser_button)
         self._browser_button = QtWidgets.QToolButton(self._plot_area)
         self._browser_button.setText('View in browser')
-        self.browser_button_tooltip = rich_tooltip(   # also on the Results Field tab's View in browser
-            'Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut planes in '
-            'place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab opens its '
-            'intensity at every monitored frequency; a field of a physics that computes mode shapes opens the mode '
-            'animation beside the band diagram. The page is self-contained; it is written to a temporary folder, so '
-            'save a copy from the browser to keep it. Needs a finished run.')
+        self.browser_button_tooltip = rich_tooltip(canvas_texts.VIEW_IN_BROWSER_TIP)   # also the Field tab's
         self._browser_button.setToolTip(self.browser_button_tooltip)
         self._browser_button.clicked.connect(lambda checked=False: self.view_in_browser_requested.emit())
         self._browser_button.hide()

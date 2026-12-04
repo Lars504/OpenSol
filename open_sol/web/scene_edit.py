@@ -5,7 +5,8 @@ canvas.js keeps the tool state machine, drags ROI handles / rubber bands locally
 Routes (registered by scene_api; every one takes scene_api's view query, so the edit uses the shown layer / view):
   GET  /api/scene/tools        {tools: [{name, label}], toolbar, drag_tools, draw_tools, min_drag_px,
                                profile_needs_field (the hint of a refused Line profile tool), add_object:
-                               [{kind, label, summary, composite}] (Geometry > Add object for the model's dimension)}
+                               [{kind, label, summary, composite}] (Geometry > Add object for the model's dimension),
+                               texts: {view_tip, layer_tip, cut_tip, ...: canvas_texts' control tooltips}}
   POST /api/scene/click        {x, y [m], px, py [m per CSS pixel], control, shift, double}: a select-tool click
                                (canvas_edit.select_at; side-view double click: {layer} the Top view shows next,
                                canvas_model.picked_layer) -> {hint: null (keep) | '' (clear) | text, layer?}
@@ -29,11 +30,16 @@ from ..app_state.canvas_edit import (CANVAS_TOOLS, DRAG_TOOLS, DRAW_TOOLS, MIN_D
                                      add_drawn_object, add_object_kinds, commit_roi, delete_target, drawn_shape,
                                      point_params, polygon_params, roi_target, select_at)
 from ..app_state.canvas_model import picked_layer
+from ..app_state import canvas_texts
 from ..app_state.canvas_texts import PROFILE_NEEDS_FIELD_TEXT, SIDE_VIEW_EDIT_HINT
 from ..model.expressions import error_message
 from . import scene_api
 
 _STALE = 'The model changed while editing: try again.'
+# tooltips and fixed texts of the canvas and 3D preview controls (the Qt widgets'; canvas.js shows them as given)
+_TEXTS = {name.lower(): getattr(canvas_texts, name) for name in (
+    'VIEW_TIP', 'LAYER_TIP', 'CUT_TIP', 'STRETCH_TIP', 'VIEW_IN_BROWSER_TIP', 'PREVIEW_TIP', 'PREVIEW_STRETCH_TIP',
+    'PREVIEW_PLANES_TIP', 'PREVIEW_RESET_TIP', 'PREVIEW_EXPORT_TIP', 'PREVIEW_NOTHING_TEXT', 'NO_FIELD_TEXT')}
 
 
 def register(app):
@@ -50,7 +56,7 @@ def _get_tools(app, _req):
         kinds = add_object_kinds(app.document.spec)
     return {'tools': [{'name': name, 'label': label} for name, label in CANVAS_TOOLS], 'toolbar': list(TOOLBAR_TOOLS),
             'drag_tools': sorted(DRAG_TOOLS), 'draw_tools': sorted(DRAW_TOOLS), 'min_drag_px': MIN_DRAG_PX,
-            'profile_needs_field': PROFILE_NEEDS_FIELD_TEXT,
+            'profile_needs_field': PROFILE_NEEDS_FIELD_TEXT, 'texts': _TEXTS,
             'add_object': [{'kind': kind.name, 'label': kind.label, 'summary': kind.summary or '',
                             'composite': bool(kind.composite)} for kind in kinds]}
 
