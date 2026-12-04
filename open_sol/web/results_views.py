@@ -36,8 +36,8 @@ from ..app_state.results_tabs import (FFT_DECIMATED_NOTE, PROBE_PREVIEW_NOTE, cu
                                       table_x_columns, wavelength_labels, xy_table_view_xy)
 from ..app_state.results_text import (BUILD_FAILED_REASON, RUN_DROPPED_REASON, RUN_NOTE, refinement_text,
                                       study_lost_reason, sweep_step_text)
-from ..model.analytic import (built_parameters, derived_curve_plots, is_wavelength_xy, parameters_with, split_key)
-from ..model.result_views import curve_error_notes, feature_fetcher
+from ..model.analytic import built_parameters, is_wavelength_xy, parameters_with, split_key
+from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
 from ..viz.result_plots import table_cell_text, xy_series_groups
 
 VIEWS = ('probes', 'fft', 'spectra', 'far_field', 'xy', 'derived_series', 'derived_curves', 'sweep', 'convergence',
@@ -48,19 +48,9 @@ _REFERENCE_DASH = 'dot'
 
 
 # ---- worker reads ----
-def _fetch_feature_results(session, keys):
-    """({(physics, feature): result dict or error text}, session parameters) (gui.results._fetch_feature_results)."""
-    results = {}
-    for physics, feature in keys:
-        try:
-            results[(physics, feature)] = session.feature_result(physics, feature)
-        except Exception as exc:   # one failing feature must not hide the others; listed in the views message
-            results[(physics, feature)] = f'{type(exc).__name__}: {exc}'
-    return results, {name: float(value) for name, value in session.parameters.items()}
-
-
-def _derived_curve_plots(session, curves):
-    return derived_curve_plots(curves, feature_fetcher(session), session.parameters)
+def _results_and_parameters(session, keys):
+    """(model.result_views.fetch_feature_results of keys, the session parameters as floats): one worker call."""
+    return fetch_feature_results(session, keys), {name: float(value) for name, value in session.parameters.items()}
 
 
 # ---- state kept from the pump events ----
@@ -231,10 +221,7 @@ class ResultsState:
                 if fetched is None or fetched[0] is not build or fetched[1] is not study:
                     keys = tuple((physics, feature) for physics, feature, kind in build.feature_results
                                  if kind != 'mode_shapes')
-                    results, parameters = self._app.worker_call(_fetch_feature_results, keys) if keys else ({}, None)
-                    if not keys:
-                        parameters = self._app.worker_call(
-                            lambda session: {name: float(value) for name, value in session.parameters.items()})
+                    results, parameters = self._app.worker_call(_results_and_parameters, keys)
                     with self.lock:
                         self.fetched_for, self.parameters = (build, study), parameters
                         self.results = {key: value for key, value in results.items() if isinstance(value, dict)}
@@ -501,7 +488,7 @@ def _derived_curves_view(context, request):
     if not curves or context.refusal is not None:
         plots = []
     else:
-        plots = context.app.worker_call(_derived_curve_plots, curves)
+        plots = context.app.worker_call(evaluate_derived_curves, curves)
     failures = [f'{name}: {error}' for _plot, _xy, plot_errors in plots for name, error in plot_errors.items()]
     if failures:
         errors.append('Derived curves not drawn: ' + '; '.join(failures))

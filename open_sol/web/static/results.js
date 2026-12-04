@@ -54,36 +54,8 @@
   const selectedValues = (select) => [...select.selectedOptions].map((o) => o.value);
 
   // the shared curve PlotStyle (app_settings 'curve_plot_style', as the Qt _SharedPlotStyle): ONE object edited by
-  // every plot's settings box; an edit is stored first (POST /api/settings merges per field, null = default), then
-  // every listener (each box and its plot) follows
-  const STYLE_KEY = 'curve_plot_style';
-  const styleStore = {
-    style: null, promise: null, listeners: [],
-    load() {
-      if (!this.promise) {
-        this.promise = OS.api('/api/settings').then((reply) => {
-          this.accept(reply.settings[STYLE_KEY]);
-        }).catch((e) => { this.promise = null; throw e; });
-      }
-      return this.promise;
-    },
-    accept(stored) {
-      if (!stored || typeof stored !== 'object') throw new Error(`settings: ${STYLE_KEY} is not an object`);
-      this.style = Object.fromEntries(Object.entries(stored).filter(([, v]) => v !== null));
-      for (const fn of this.listeners.slice()) fn(this.style);
-    },
-    async set(changes) {
-      let reply;
-      try { reply = await OS.post('/api/settings', { key: STYLE_KEY, value: changes }); }
-      catch (e) { setMessage(`Plot settings: ${e.message}`, true); throw e; }
-      this.accept(reply.value);
-    },
-    reset(names) { return this.set(Object.fromEntries(names.map((name) => [name, null]))); },
-    on(fn) {
-      this.listeners.push(fn);
-      return () => { const i = this.listeners.indexOf(fn); if (i >= 0) this.listeners.splice(i, 1); };
-    },
-  };
+  // every plot's settings box (OSPlot.styleStore; its load also brings the plot definitions)
+  const styleStore = OSPlot.styleStore('curve_plot_style', (text) => setMessage(text, true));
   const loadPlotStyle = () => styleStore.load();
 
   /* dropdown menu of a button: items() -> [{label, action, disabled} | {label, items: [...]} | 'sep'] */
@@ -504,7 +476,8 @@
   async function loadViews(first, newResults) {   // newResults: a run / build event (the field is shown again)
     const token = ++R.loading;
     let v;
-    try { v = await OS.api('/api/results'); } catch (e) { failed('Results: could not list the result views', e); return; }
+    try { v = await OS.api('/api/results'); await OSPlot.load(); }   // the settings boxes need the plot definitions
+    catch (e) { failed('Results: could not list the result views', e); return; }
     if (token !== R.loading) return;
     if (R.views && v.generation !== R.views.generation) forgetResults();
     R.views = v;
@@ -613,6 +586,9 @@
         el('button', { text: 'Export figure…', title: 'Write the field map as shown (PDF, SVG, EPS or PNG)',
                        onclick: () => exportFigure() })),
       F.title, el('div', { class: 'res-map' }, F.image, F.bar), F.readout);
+    // the canvas Figure box (Axes / Labels / Exports of 'canvas_plot_style'; its Export plot writes the canvas), as
+    // the Qt Field tab embeds the canvas PlotPanel
+    if (typeof OS.canvasFigureBox === 'function') OS.canvasFigureBox(page);
   }
 
   const selection = () => (F.physics && F.physics.value && F.component.value

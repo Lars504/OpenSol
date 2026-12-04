@@ -9,13 +9,18 @@
    edge click inserts a vertex, a vertex's right click offers Remove handle). Line profile tool: a segment over the
    field, OS event 'profile_line'. A shown field and its colours come from the Results panel (DOM events
    os:field-shown / os:field-style -> POST /api/scene/field / field_style; SSE scene_field / scene_field_style); View
-   in browser emits 'view_in_browser_requested' (results.js answers). The scale bar
-   replaces the axes by default ('Axes' shows them). Export plot redraws into a display list for scene_export.py.
+   in browser emits 'view_in_browser_requested' (results.js answers). Figure box (OSPlot.createControls mode
+   'scene' over the shared 'canvas_plot_style', the Qt canvas PlotPanel): Axes (axis style, scale bar), Labels,
+   Exports (Export plot…, export file, dpi); the drawing follows the style from GET /api/scene/figure_style (fonts,
+   sizes, colours, axes or the scale bar: the 'Axes' box is the style's 'Scale bar instead of axes'). Export plot
+   redraws into a display list for scene_export.py (to the export file when one is set).
    The '3d' panel is the 3D preview (server PNG, drag to turn, right-drag to zoom).
    OS API (added here): OS.canvasTool(name?) -> tool, OS.canvasTools(), OS.canvasAddObjectKinds(),
    OS.canvasAddObject(kind), OS.highlight(entities, fill) | OS.highlight({node: path}) | OS.highlight(null) (hover
    highlight from other panels, also the local event 'highlight' with {entities, fill} | {node} | null),
-   OS.canvasShowFieldMesh(flag), OS.canvasProfileLine() -> {p0, p1} | null.
+   OS.canvasShowFieldMesh(flag), OS.canvasProfileLine() -> {p0, p1} | null, OS.canvasFigureBox(container) -> the
+   Figure box shown there too (the Results Field tab's, as the Qt Field tab embeds the canvas PlotPanel; after
+   OSPlot.load(); one export file for every box).
    OS events emitted: 'profile_line' {p0, p1 [m], field, plane, axes, z?, final}, 'field_cut_requested' {axis,
    position [m] | null} (field view View / cut boxes: the Results panel reads that cut), 'canvas_tool' {tool};
    received: 'profile_line_set' {p0, p1} | {p0: null, p1: null} (start the profile tool), 'results_meshes' (redraw
@@ -23,13 +28,14 @@
 (function () {
   'use strict';
 
-  const MARGIN = { left: 62, right: 14, top: 22, bottom: 40 };   // CSS px around the plot area (axes shown)
-  const BARE_MARGIN = { left: 8, right: 8, top: 22, bottom: 8 };  // axes hidden (scale bar)
-  const COLORBAR_PX = 76;           // colour bar + its tick labels right of the plot: always kept (the plot never moves)
+  const PX_PER_PT = 96 / 72;         // CSS px per pt (style sizes are pt)
+  const NO_FIGURE_MARGIN = { left: 8, right: 8, top: 8, bottom: 8 };   // CSS px around the plot before the style loads
+  const COLORBAR_GAP = 12, COLORBAR_W = 14;   // plot -> colour bar, its width [CSS px]
+  const TICK_WIDTH_TEMPLATE = '-0000.00';     // fixed left tick label room (gui.canvas: zooming never resizes the frame)
+  const COLORBAR_TEMPLATE = '-0.000e-00';     // colour bar tick label room: always kept (the plot never moves)
   const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES)
   const MIN_DRAG_PX = 3;            // shorter drags are clicks (canvas_interaction._MIN_DRAG_PX)
   const FIT_PAD = 0.04;             // fitted view: this fraction of the box around it (pyqtgraph padding)
-  const TICK_PX = 90;               // about one tick label per this many px
   const DETAIL_DELAY_MS = 60;       // zoom / pan settle time before the detail image (canvas_field.DETAIL_DELAY_MS)
   const SWEEP_DELAY_MS = 120;       // slider moves settle before the estimates at the sweep value are fetched
   const RELOAD_DELAY_MS = 80;       // coalesced reloads (issues / mesh_store events)
@@ -62,7 +68,11 @@
   let nodeView = null;              // the Mesh / Results node's view while it is the shown one (gui: _node_view)
   let shownVersion = null, shownSelection = null, nodeKey = null;
   let sceneToken = 0, selectionToken = 0, fieldToken = 0, detailToken = 0;
-  let showAxes = false, axesChosen = false;
+  let figure = null;                // {style (every PlotStyle field), scale_bar, margins}: GET /api/scene/figure_style
+  const figureStore = OSPlot.styleStore('canvas_plot_style', (text) => OS.showError(text));   // the boxes edit it
+  const figureBoxes = [];           // the Figure boxes (this panel's, the Field tab's)
+  let exportFile = '';              // the boxes' export file ('' = ask on every Export plot; not saved)
+  let drawnTicks = null;            // {x, y} OSPlot.computeTicks of the last drawn axes (Export plot sends them)
   let size = { w: 0, h: 0 };
   let pointer = null;               // drag state
   let readoutPoint = null, readoutBusy = false;
@@ -133,11 +143,6 @@
       scene = data;
       style = data.style;
       if (dimensionsChanged) loadTools();   // Add object kinds follow the model's dimension
-      if (!axesChosen && data.scale_bar_style && showAxes === data.scale_bar_style.show) {
-        showAxes = !data.scale_bar_style.show;   // the Figure style's 'Scale bar instead of axes' until 'Axes' is used
-        ui.axes.checked = showAxes;
-        placePlot();
-      }
       adoptChoices(data);
       materialImage = data.valid && data.preview ? indexImage(data.materialIndex, data.preview) : null;
       meshDrawing = data.valid && data.mesh ? meshPaths(data.mesh) : null;
@@ -312,10 +317,7 @@
   }
 
   // ---------------------------------------------------------------- view transform and fit
-  function margins() {
-    const base = showAxes ? MARGIN : BARE_MARGIN;
-    return Object.assign({}, base, { right: base.right + COLORBAR_PX });
-  }
+  function margins() { return figure ? figure.margins : NO_FIGURE_MARGIN; }
 
   function plotRect() {
     const m = margins();
@@ -552,15 +554,25 @@
     const dpr = window.devicePixelRatio || 1;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.w, size.h);
-    const ink = cssVar('--ink', '#16181d'), ink2 = cssVar('--ink-2', '#4a5160'), rule = cssVar('--rule', '#e2e5eb');
+    const ink2 = cssVar('--ink-2', '#4a5160'), rule = cssVar('--rule', '#e2e5eb');
     const rect = plotRect();
-    ctx.fillStyle = isDark() ? cssVar('--view-top', '#1b1f29') : '#ffffff';
-    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-    ctx.font = '12px system-ui, sans-serif';
-    if (scene && scene.title) {
-      ctx.fillStyle = ink; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-      ctx.fillText(scene.title, rect.x + 0.5 * rect.w, rect.y - 4, rect.w);
+    if (!figure) {   // the Figure style is loading
+      ctx.strokeStyle = rule; ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+      return;
     }
+    // gui PlotPanel._apply_style: the background (all of it in the style's own colours, else the plot area in the
+    // theme's), axes and texts in the foreground
+    const colors = figureColors();
+    ctx.fillStyle = colors.bg;
+    if (colors.own) ctx.fillRect(0, 0, size.w, size.h); else ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    const title = shownTitle();
+    if (title) {
+      ctx.font = fontOf(figure.style.title_size);
+      ctx.fillStyle = colors.fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(title, rect.x + 0.5 * rect.w, 0.5 * rect.y, rect.w);
+    }
+    ctx.font = '12px system-ui, sans-serif';   // labels on the plot (pg.TextItem: the application font)
+    drawnTicks = null;
     if (!scene || !view) {
       ctx.strokeStyle = rule; ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
       return;
@@ -571,12 +583,13 @@
       drawImageAt(field.image, field.data.extent);
       if (detail) drawImageAt(detail.image, detail.window);
     }
+    const ticks = drawnTicks = axesShown() ? axisTicks() : null;
+    if (ticks && figure.style.grid) drawGrid(colors.fg, ticks);
     if (scene.valid) drawModel(ink2);
     if (scene.valid && !rec) drawOverlays();
     ctx.restore();
-    ctx.strokeStyle = rule; ctx.lineWidth = 1; ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
-    if (fieldShown()) drawColorbar(ink, ink2, rule);
-    if (showAxes) drawAxes(ink, ink2, rule); else drawScaleBar();
+    if (fieldShown()) drawColorbar(colors.fg);
+    if (ticks) drawAxes(colors.fg, ticks); else drawScaleBar();
   }
 
   function drawModel(ink2) {
@@ -852,79 +865,180 @@
     }
   }
 
-  function drawColorbar(ink, ink2, rule) {
-    const data = field.data, lut = field.lut;
+  function drawColorbar(fg) {
+    // the colour bar in the axes style (gui PlotPanel._style_axes: pens, tick font / length / direction)
+    const S = figure.style, data = field.data, lut = field.lut;
     const rect = plotRect();
-    const x = rect.x + rect.w + 12, w = 14, top = rect.y, h = rect.h;
+    const x = rect.x + rect.w + COLORBAR_GAP, w = COLORBAR_W, top = rect.y, h = rect.h;
     for (let k = 0; k < h; k++) {
       const index = Math.min(254, Math.max(0, Math.round((1 - k / Math.max(h - 1, 1)) * 254)));
       ctx.fillStyle = `rgb(${lut[3 * index]},${lut[3 * index + 1]},${lut[3 * index + 2]})`;
       ctx.fillRect(x, top + k, w, 1);
     }
-    ctx.strokeStyle = rule; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, top + 0.5, w - 1, h - 1);
-    ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = ink2; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.strokeStyle = fg;
+    if (S.axis_width > 0) { ctx.lineWidth = S.axis_width * PX_PER_PT; ctx.strokeRect(x, top, w, h); }
+    const length = S.tick_length * PX_PER_PT, out = S.tick_direction === 'out';
+    ctx.font = fontOf(S.tick_label_size); ctx.fillStyle = fg; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = S.tick_width * PX_PER_PT;
     const span = data.high - data.low;
     for (const [position, text] of data.ticks) {
       const y = top + (span > 0 ? (1 - (position - data.low) / span) : 0.5) * h;
-      ctx.strokeStyle = ink2; ctx.beginPath(); ctx.moveTo(x + w, y); ctx.lineTo(x + w + 4, y); ctx.stroke();
-      ctx.fillText(text, x + w + 6, y);
+      if (S.tick_width > 0) {
+        ctx.beginPath(); ctx.moveTo(x + w, y); ctx.lineTo(x + w + (out ? length : -length), y); ctx.stroke();
+      }
+      ctx.fillText(text, x + w + (out ? length : 0) + 4, y);
     }
   }
 
-  function niceStep(span, count) {
-    const raw = span / Math.max(count, 1);
-    const power = Math.pow(10, Math.floor(Math.log10(raw)));
-    const fraction = raw / power;
-    return (fraction < 1.5 ? 1 : fraction < 3.5 ? 2 : fraction < 7.5 ? 5 : 10) * power;
+  // ---------------------------------------------------------------- Figure style (the Figure box: canvas_plot_style)
+  function axesShown() { return !!figure && !figure.style.scale_bar; }
+
+  function fontOf(sizePt, bold) {
+    const family = figure.style.font_family ? `"${figure.style.font_family}", ` : '';
+    return `${bold ? 'bold ' : ''}${sizePt * PX_PER_PT}px ${family}system-ui, sans-serif`;
   }
 
-  function tickText(value, step) {
-    // app_state.results_plots.axis_tick_strings (the Qt axes' rule) through plot.js' mirror; scene_export refuses an
-    // export whose labels differ from the Python texts
-    return OSPlot.linearLabel(value, step);
+  function figureColors() {
+    // the style's colours where they differ from the PlotStyle defaults (OSPlot.ownColors, as plot.js), else the
+    // theme's: the export keeps the style's either way
+    const own = OSPlot.ownColors(figure.style);
+    return { own, fg: own ? figure.style.foreground : cssVar('--ink', '#16181d'),
+             bg: own ? figure.style.background : isDark() ? cssVar('--view-top', '#1b1f29') : '#ffffff' };
+  }
+
+  function shownTitle() { return figure.style.title || (scene && scene.title) || ''; }   // Qt: style.title or the owner's
+
+  function frameMargins(style) {
+    // CSS px around the plot area from the style's fonts and ticks, fixed per style (zooming never moves the frame):
+    // the title row, the tick labels + axis label (axes shown) and the colour bar column (always kept)
+    ctx.save();
+    ctx.font = fontOf(style.tick_label_size);
+    const tickW = ctx.measureText(TICK_WIDTH_TEMPLATE).width, colorbarW = ctx.measureText(COLORBAR_TEMPLATE).width;
+    ctx.restore();
+    const tickH = 1.2 * style.tick_label_size * PX_PER_PT, labelH = 1.2 * style.label_size * PX_PER_PT;
+    const out = style.tick_direction === 'out' ? style.tick_length * PX_PER_PT : 0;
+    const top = Math.max(1.6 * style.title_size * PX_PER_PT, 8);
+    const colorbar = COLORBAR_GAP + COLORBAR_W + out + 4 + colorbarW;
+    if (style.scale_bar) return { left: 8, right: 8 + colorbar, top, bottom: 8 };
+    return { left: 4 + labelH + tickW + 4 + out, right: 14 + colorbar, top, bottom: 4 + tickH + labelH + out + 4 };
+  }
+
+  async function loadFigure() {
+    // the stored Figure style as the export draws it (every field; the scale bar's derived style)
+    try {
+      const data = await OS.api('/api/scene/figure_style');
+      if (!ctx) return;
+      figure = { style: data.style, scale_bar: data.scale_bar, margins: null };
+      figure.margins = frameMargins(data.style);
+      ui.axes.checked = !data.style.scale_bar;
+      placePlot();
+      draw();
+    } catch (error) {
+      OS.showError(`Model view figure style: ${error.message || error}`);
+    }
+  }
+
+  function askFigurePath() {
+    // the server's file browser (gui helpers.ask_save_path: start folder and remembered export folder);
+    // gui.results._ask_figure_path: 'Export figure', <view>.pdf, results_plots.PLOT_FILE_TYPES
+    return OS.fileDialog({ mode: 'save', title: 'Export figure', kind: 'export', initialName: `${choices.mode}.pdf`,
+                           filter: tools.plot_export_suffixes });
+  }
+
+  function figureBox(container) {
+    // one more Figure box over the shared style (the export file is the canvas', kept in step across the boxes)
+    const box = OSPlot.createControls(container, {
+      store: figureStore, mode: 'scene', onExport: exportPlot,
+      chooseExport: askFigurePath,
+      onExportPath: (path) => { exportFile = path; for (const other of figureBoxes) other.setExportPath(path); },
+    });
+    box.setExportPath(exportFile);
+    figureBoxes.push(box);
+    return box;
   }
 
   function axisTicks() {
-    // {x, y: {step, values}} of the shown axes in scene units (metres / scale)
-    const rect = plotRect(), scale = scene.scale;
-    const [x0, y0] = toWorld(rect.x, rect.y + rect.h), [x1, y1] = toWorld(rect.x + rect.w, rect.y);
-    const ticks = (low, high, count) => {
-      const step = niceStep((high - low) / scale, count), values = [];
-      for (let t = Math.ceil(low / scale / step) * step; t <= high / scale + 1e-9 * step; t += step) values.push(t);
-      return { step, values };
-    };
-    return { x: ticks(x0, x1, rect.w / TICK_PX), y: ticks(y0, y1, rect.h / (0.6 * TICK_PX)) };
+    // {x, y} ticks of the shown axes as the Qt axes place them (OSPlot.computeTicks: pyqtgraph + _ArticleAxis), in
+    // metres, labelled in scene units (results_plots.axis_tick_strings' mirror: scene_export checks the texts)
+    const S = figure.style, rect = plotRect(), scale = 1 / scene.scale;
+    const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
+    ctx.save();
+    ctx.font = fontOf(S.tick_label_size);
+    const line = 1.2 * S.tick_label_size * PX_PER_PT;
+    const text = (vertical) => ({ width: (t) => ctx.measureText(t).width, line, vertical });
+    const ticks = { x: OSPlot.computeTicks(u0, u1, rect.w, false, scale, text(false), S.minor_ticks, 0),
+                    y: OSPlot.computeTicks(v0, v1, rect.h, false, scale, text(true), S.minor_ticks, 0) };
+    ctx.restore();
+    return ticks;
   }
 
   function axisLabels() {
+    // gui.canvas: 'u (unit)' / 'v (unit[, stretched])'; the style's x / y label replaces the whole text (Qt setLabel)
     const [u, v] = scene.axes || ['x', 'y'];
     const stretched = scene.stretched ? ', stretched' : '';
-    return { x: `${u} (${scene.unit})`, y: `${v} (${scene.unit}${stretched})` };
+    return { x: figure.style.x_label || `${u} (${scene.unit})`, y: figure.style.y_label || `${v} (${scene.unit}${stretched})` };
   }
 
-  function drawAxes(ink, ink2, rule) {
-    const rect = plotRect();
-    const scale = scene.scale;
-    const ticks = axisTicks(), labels = axisLabels();
-    ctx.font = '11px system-ui, sans-serif';
-    ctx.fillStyle = ink2; ctx.strokeStyle = rule; ctx.lineWidth = 1;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    for (const t of ticks.x.values) {
-      const [sx] = toScreen(t * scale, 0);
-      ctx.beginPath(); ctx.moveTo(sx, rect.y + rect.h); ctx.lineTo(sx, rect.y + rect.h + 5); ctx.stroke();
-      ctx.fillText(tickText(t, ticks.x.step), sx, rect.y + rect.h + 7);
-    }
-    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (const t of ticks.y.values) {
-      const [, sy] = toScreen(0, t * scale);
-      ctx.beginPath(); ctx.moveTo(rect.x - 5, sy); ctx.lineTo(rect.x, sy); ctx.stroke();
-      ctx.fillText(tickText(t, ticks.y.step), rect.x - 7, sy);
-    }
-    ctx.fillStyle = ink; ctx.font = '12px system-ui, sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    ctx.fillText(labels.x, rect.x + 0.5 * rect.w, size.h - 2);
+  function drawGrid(fg, ticks) {
+    // the export's grid: foreground lines at the major ticks, grid_alpha, half the axis width
+    const S = figure.style, rect = plotRect();
     ctx.save();
-    ctx.translate(12, rect.y + 0.5 * rect.h); ctx.rotate(-Math.PI / 2);
+    ctx.globalAlpha = S.grid_alpha; ctx.strokeStyle = fg; ctx.lineWidth = Math.max(0.5 * S.axis_width * PX_PER_PT, 0.5);
+    ctx.beginPath();
+    for (const value of ticks.x.major) { const [sx] = toScreen(value, 0); ctx.moveTo(sx, rect.y); ctx.lineTo(sx, rect.y + rect.h); }
+    for (const value of ticks.y.major) { const [, sy] = toScreen(0, value); ctx.moveTo(rect.x, sy); ctx.lineTo(rect.x + rect.w, sy); }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawAxes(fg, ticks) {
+    // gui PlotPanel._style_axes on the canvas axes: axis / tick widths, tick length (minor ticks two thirds) and
+    // direction, the frame on all sides (boxed: ticks, no labels), tick label and axis label fonts
+    const S = figure.style, rect = plotRect(), pt = PX_PER_PT;
+    const labels = axisLabels();
+    const length = S.tick_length * pt, out = S.tick_direction === 'out' ? 1 : -1;
+    const left = rect.x, right = rect.x + rect.w, top = rect.y, bottom = rect.y + rect.h;
+    ctx.strokeStyle = fg; ctx.fillStyle = fg; ctx.lineCap = 'butt';
+    if (S.axis_width > 0) {
+      ctx.lineWidth = S.axis_width * pt;
+      ctx.beginPath();
+      ctx.moveTo(left, top); ctx.lineTo(left, bottom); ctx.lineTo(right, bottom);
+      if (S.boxed) { ctx.lineTo(right, top); ctx.lineTo(left, top); }
+      ctx.stroke();
+    }
+    const levels = (axis) => [[axis.major, length], [axis.minor, length * 2 / 3]];   // minor: 2/3 (curve_figure)
+    if (S.tick_width > 0) {
+      ctx.lineWidth = S.tick_width * pt;
+      ctx.beginPath();
+      for (const [values, tick] of levels(ticks.x)) {
+        for (const value of values) {
+          const [sx] = toScreen(value, 0);
+          ctx.moveTo(sx, bottom); ctx.lineTo(sx, bottom + out * tick);
+          if (S.boxed) { ctx.moveTo(sx, top); ctx.lineTo(sx, top - out * tick); }
+        }
+      }
+      for (const [values, tick] of levels(ticks.y)) {
+        for (const value of values) {
+          const [, sy] = toScreen(0, value);
+          ctx.moveTo(left, sy); ctx.lineTo(left - out * tick, sy);
+          if (S.boxed) { ctx.moveTo(right, sy); ctx.lineTo(right + out * tick, sy); }
+        }
+      }
+      ctx.stroke();
+    }
+    const gap = Math.max(out * length, 0) + 3;
+    ctx.font = fontOf(S.tick_label_size);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ticks.x.major.forEach((value, k) => { if (ticks.x.majorLabels[k]) ctx.fillText(ticks.x.majorLabels[k], toScreen(value, 0)[0], bottom + gap); });
+    ticks.x.minor.forEach((value, k) => { if (ticks.x.minorLabels[k]) ctx.fillText(ticks.x.minorLabels[k], toScreen(value, 0)[0], bottom + gap); });
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ticks.y.major.forEach((value, k) => { if (ticks.y.majorLabels[k]) ctx.fillText(ticks.y.majorLabels[k], left - gap, toScreen(0, value)[1]); });
+    ticks.y.minor.forEach((value, k) => { if (ticks.y.minorLabels[k]) ctx.fillText(ticks.y.minorLabels[k], left - gap, toScreen(0, value)[1]); });
+    ctx.font = fontOf(S.label_size);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.fillText(labels.x, rect.x + 0.5 * rect.w, size.h - 3);
+    ctx.save();
+    ctx.translate(3 + 0.6 * S.label_size * pt, rect.y + 0.5 * rect.h); ctx.rotate(-Math.PI / 2);
     ctx.textBaseline = 'middle';
     ctx.fillText(labels.y, 0, 0);
     ctx.restore();
@@ -946,8 +1060,8 @@
   function scaleBarChoice() {
     // gui.plot_controls._ScaleBar.refresh: the longest of the server's round lengths (canvas_model.scale_bar_lengths)
     // within the style's share of the view width, and of its height where the scales differ (a vertical bar)
-    if (!scene || !scene.scale_bar || !view || !scene.scale_bar_style) return null;
-    const style = scene.scale_bar_style, rect = plotRect();
+    if (!scene || !scene.scale_bar || !view || !figure) return null;
+    const style = figure.scale_bar, rect = plotRect();
     const pick = (longest) => { let chosen = null; for (const entry of scene.scale_bar) if (entry[0] <= longest) chosen = entry; return chosen; };
     const x = pick(style.fraction * rect.w / view.s);
     if (!x) return null;
@@ -993,7 +1107,7 @@
     // in the style of canvas_plot_style, in a bottom corner of the drawn content (as the Qt canvas and the export)
     const choice = scaleBarChoice();
     if (!choice) return;
-    const style = scene.scale_bar_style, rect = plotRect(), pt = 96 / 72;   // CSS px per pt
+    const style = figure.scale_bar, rect = plotRect(), pt = PX_PER_PT;
     const family = style.font_family ? '"' + style.font_family + '", ' : '';
     ctx.save();
     ctx.font = (style.bold ? 'bold ' : '') + (style.font_size * pt) + 'px ' + family + 'system-ui, sans-serif';
@@ -1372,7 +1486,7 @@
 
   function marginAxis(px, py) {
     // pyqtgraph AxisItem: a wheel / drag over the left axis acts on v alone, over the bottom axis on u alone
-    if (!showAxes) return null;
+    if (!axesShown()) return null;
     const rect = plotRect();
     if (px < rect.x && py >= rect.y && py <= rect.y + rect.h) return 'v';
     if (py > rect.y + rect.h && px >= rect.x && px <= rect.x + rect.w) return 'u';
@@ -1674,12 +1788,11 @@
 
   // ---------------------------------------------------------------- Export plot, Build mesh
   async function exportPlot() {
-    // the canvas as drawn (WYSIWYG): draw() again into a display list for scene_export.py
-    if (!scene || !scene.valid || !view) { OS.notice(tools.texts.canvas_nothing_text); return; }
-    // the server's file browser (gui helpers.ask_save_path: start folder and remembered export folder)
-    // gui.results._ask_figure_path: 'Export figure', <view>.pdf, results_plots.PLOT_FILE_TYPES
-    const path = await OS.fileDialog({ mode: 'save', title: 'Export figure', kind: 'export',
-                                       initialName: `${choices.mode}.pdf`, filter: tools.plot_export_suffixes });
+    // the canvas as drawn (WYSIWYG): draw() again into a display list for scene_export.py; to the Figure box's export
+    // file when one is set (gui.results.export_image; the server refuses an ending that is no plot format), else to
+    // a file asked for
+    if (!scene || !scene.valid || !view || !figure) { OS.notice(tools.texts.canvas_nothing_text); return; }
+    const path = exportFile || await askFigurePath();
     if (!path) return;
     const items = [];
     rec = items;
@@ -1687,14 +1800,11 @@
     draw();
     const rect = plotRect();
     const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
-    const tickData = (ticks) => ({ major: ticks.values.map((t) => t * scene.scale), step: ticks.step * scene.scale,
-                                   major_labels: ticks.values.map((t) => tickText(t, ticks.step)), minor: [],
-                                   minor_labels: [], minor_steps: [] });
-    const ticks = showAxes ? axisTicks() : null;
+    const ticks = axesShown() ? drawnTicks : null;
     const body = { path, size: { width: size.w, height: size.h }, range: { x: [u0, u1], y: [v0, v1] }, scale: scene.scale,
                    labels: { ...axisLabels(), title: scene.title || '' },
-                   ticks: ticks ? { x: tickData(ticks.x), y: tickData(ticks.y) } : {}, equal_aspect: false,
-                   scale_bar: showAxes ? null : scaleBarChoice(), colorbar: fieldShown(), items };
+                   ticks: ticks ? { x: OSPlot.tickJson(ticks.x, false), y: OSPlot.tickJson(ticks.y, false) } : {},
+                   equal_aspect: false, scale_bar: axesShown() ? null : scaleBarChoice(), colorbar: fieldShown(), items };
     try {
       const reply = await OS.post('/api/scene/export?' + new URLSearchParams(colorQuery()), body);
       OS.notice(`Saved ${reply.path}`);
@@ -1741,7 +1851,7 @@
       <div class="scene-bar" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:2px 4px">
         <span role="group" data-role="modes" style="display:inline-flex;gap:2px"></span>
         <button type="button" data-act="fit" title="Fit the model in view (double-click the plot)">Fit</button>
-        <label title="Axes with ticks instead of the scale bar"><input type="checkbox" data-act="axes"> Axes</label>
+        <label title="Axes with ticks instead of the scale bar (the Figure style's 'Scale bar instead of axes')"><input type="checkbox" data-act="axes"> Axes</label>
         <select data-act="tool" title="Canvas tool (Esc: back to Select; polygon: double click or Enter closes)"></select>
         <select data-act="add-object" title="Add a geometry object centred in the domain"></select>
         <button type="button" data-act="export" title="Save the canvas as drawn (PNG, PDF, SVG, EPS)">Export plot…</button>
@@ -1777,7 +1887,8 @@
             </div>
           </div>
         </div>
-      </div>`;
+      </div>
+      <div data-role="figure-box" style="flex:none;padding:0 4px"></div>`;
     const q = (selector) => el.querySelector(selector);
     area = q('[data-role="area"]');
     wrap = q('[data-role="wrap"]');
@@ -1804,7 +1915,15 @@
     }
     q('[data-act="fit"]').addEventListener('click', () => { if (scene && scene.fit) { fitBox(scene.fit.box); draw(); scheduleDetail(); } });
     ui.axes = q('[data-act="axes"]');
-    ui.axes.addEventListener('change', (event) => { showAxes = event.target.checked; axesChosen = true; placePlot(); });
+    ui.axes.addEventListener('change', (event) => {
+      if (!figure) { event.target.checked = false; return; }
+      figureStore.set({ scale_bar: !event.target.checked }).catch(() => { event.target.checked = axesShown(); });
+    });
+    figureStore.on(() => loadFigure());   // a box's edit (stored first): draw in the new style
+    figureStore.load().then(() => {
+      figureBox(q('[data-role="figure-box"]'));
+      loadFigure();
+    }).catch((error) => OS.showError(`Model view figure: ${error.message || error}`));
     for (const input of [ui.log, ui.low, ui.high]) input.addEventListener('change', () => { if (field) loadField(); });
     ui.viewSelect.addEventListener('change', () => {
       const name = ui.viewSelect.value;
@@ -2058,6 +2177,11 @@
       canvasAddObjectKinds: () => (tools ? tools.add_object.slice() : []),
       canvasAddObject: (kind) => OS.command('add', { what: 'geometry', kind }),
       highlight,
+      // the Figure box in another panel (the Results Field tab), over the same style and export file
+      canvasFigureBox: (container) => {
+        figureStore.load().catch((error) => OS.showError(`Figure style: ${error.message || error}`));
+        return figureBox(container);
+      },
       // the Results Field tab's Show mesh is the one box (gui.results_field: set_show_field_mesh); the canvas has none
       canvasShowFieldMesh: (flag) => {
         choices.fieldMesh = !!flag;

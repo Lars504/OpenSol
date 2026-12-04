@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-86
-- open_sol/core/: lines 88-130
-- open_sol/coupling/: lines 132-159
-- open_sol/fem/: lines 161-236
-- open_sol/gui/: lines 238-273
-- open_sol/io/: lines 275-279
-- open_sol/materials/: lines 281-299
-- open_sol/mesh_study/: lines 301-311
-- open_sol/model/: lines 313-388
-- open_sol/physics/: lines 390-392
-- open_sol/physics/acoustics/: lines 394-412
-- open_sol/physics/em/: lines 414-539
-- open_sol/physics/em/solvers/: lines 541-565
-- open_sol/physics/em3d/: lines 567-619
-- open_sol/physics/eme/: lines 621-639
-- open_sol/physics/fluid/: lines 641-652
-- open_sol/physics/heat/: lines 654-679
-- open_sol/physics/magnetic/: lines 681-712
-- open_sol/physics/mechanics/: lines 714-810
-- open_sol/physics/membrane/: lines 812-830
-- open_sol/physics/nlfd/: lines 832-852
-- open_sol/physics/potential/: lines 854-871
-- open_sol/physics/semiconductor/: lines 873-886
-- open_sol/solvers/: lines 888-909
-- open_sol/viz/: lines 911-922
-- open_sol/web/: lines 924-950
+- open_sol/app_state/: lines 52-87
+- open_sol/core/: lines 89-131
+- open_sol/coupling/: lines 133-160
+- open_sol/fem/: lines 162-237
+- open_sol/gui/: lines 239-274
+- open_sol/io/: lines 276-280
+- open_sol/materials/: lines 282-300
+- open_sol/mesh_study/: lines 302-312
+- open_sol/model/: lines 314-389
+- open_sol/physics/: lines 391-393
+- open_sol/physics/acoustics/: lines 395-413
+- open_sol/physics/em/: lines 415-540
+- open_sol/physics/em/solvers/: lines 542-566
+- open_sol/physics/em3d/: lines 568-620
+- open_sol/physics/eme/: lines 622-640
+- open_sol/physics/fluid/: lines 642-653
+- open_sol/physics/heat/: lines 655-680
+- open_sol/physics/magnetic/: lines 682-713
+- open_sol/physics/mechanics/: lines 715-811
+- open_sol/physics/membrane/: lines 813-831
+- open_sol/physics/nlfd/: lines 833-853
+- open_sol/physics/potential/: lines 855-872
+- open_sol/physics/semiconductor/: lines 874-887
+- open_sol/solvers/: lines 889-910
+- open_sol/viz/: lines 912-923
+- open_sol/web/: lines 925-951
 
 ## open_sol/
 
@@ -71,6 +71,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_store.py`: Element meshes for display, shared by both GUIs (Qt `gui.mesh_preview` wraps it in Qt signals and a QTimer, the browser server `web.mesh_api` drives it from the worker pump): the worker session's built triangle / tetrahedron meshes and ...
 - `mesh_texts.py`: Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh ...
 - `node_forms.py`: Qt-free rules of the node settings forms both GUIs share (gui.settings_panel / mesh_form import them, web.forms_schema describes its forms with them): node titles, tips, the domain Params, Param rewrites (prism axes, feature channels and ...
+- `plot_style_form.py`: Settings box of a plot (the Qt PlotPanel tabs Axes / Curves / Labels / Exports and the browser's OSPlot.createControls): the PlotStyle editor groups with labels, ranges and tooltips, the choice labels, the per-curve choices and defaults of ...
 - `result_pages.py`: View in browser rules both GUIs share (Qt gui.main_window, browser web.results_api): the page target of a shown field, the temporary page folder and file name, the mode-page size above which the user picks the kept groups, and the ...
 - `result_settings.py`: Qt-free rules of the result settings forms both GUIs share (gui.result_settings_form aliases them, web.forms_schema describes its forms with them): derived value, analytic curve and derived curve Params, tips and form descriptions, the ...
 - `results_field.py`: Field tab and Derived values rules both GUIs share (Qt gui.results_field / gui.results, browser web.results_api): cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate, export ...

@@ -24,8 +24,8 @@ from ..app_state.results_text import (BUILD_FAILED_REASON as _BUILD_FAILED_REASO
                                       refinement_text, sectors_table, study_finished_text, study_lost_reason,
                                       sweep_step_text)
 from ..io.model_io import export_result
-from ..model.analytic import built_parameters, derived_curve_plots, is_wavelength_xy
-from ..model.result_views import curve_error_notes, feature_fetcher
+from ..model.analytic import built_parameters, is_wavelength_xy
+from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
 from ..viz.result_plots import table_cell_text
 from .estimation_results import EstimationTab, estimation_curve_options, estimation_plots, estimation_report
 from .forms import derived_operation_text, fill_table, read_only_table, rich_tooltip, wrapped_label
@@ -41,24 +41,6 @@ from .results_sweep import SweepTabMixin
 
 _DERIVED_TABLE_SECTIONS = ('all', 'results', 'physics', 'mesh', 'parameters')   # document edits that change its rows
 _CSV_FIRST_FILE_TYPES = TABLE_FILE_TYPES[::-1]   # table results: their .npz holds metadata only
-
-
-# ---- worker-side helpers (run inside bridge.call on the worker thread; return CPU data) ----
-def _fetch_feature_results(session, keys):
-    """{(physics, feature): 1D result dict (dft_fields: metadata only) or error text} of the given features."""
-    results = {}
-    for physics, feature in keys:
-        try:
-            results[(physics, feature)] = session.feature_result(physics, feature)
-        except Exception as exc:   # one failing feature must not hide the others; reported in the panel
-            results[(physics, feature)] = f'{type(exc).__name__}: {exc}'
-    return results
-
-
-def _evaluate_derived_curves(session, curves):
-    """analytic.derived_curve_plots of DerivedCurveSpec copies over the session's feature results (each fetched once)
-    and parameters."""
-    return derived_curve_plots(curves, feature_fetcher(session), session.parameters)
 
 
 # ---- shared helpers ----
@@ -208,7 +190,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         keys = tuple((physics, feature) for physics, feature, kind in self._summary.feature_results
                      if kind != 'mode_shapes')
         if keys:
-            self._call(lambda session, keys=keys: _fetch_feature_results(session, keys), self._on_feature_results)
+            self._call(lambda session, keys=keys: fetch_feature_results(session, keys), self._on_feature_results)
 
     def show_selected_field(self):
         """Fetch the selected field of the current session and show it on the canvas."""
@@ -970,7 +952,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
             return
         if self._bridge.busy:
             return
-        self._call(lambda session: _evaluate_derived_curves(session, curves), self._on_derived_curves)
+        self._call(lambda session: evaluate_derived_curves(session, curves), self._on_derived_curves)
 
     def _on_derived_curves(self, plots):
         """Keep the evaluated plots, name failing curves in the view's error line and redraw."""
