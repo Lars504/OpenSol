@@ -1,7 +1,8 @@
 """Evaluated model of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`):
 the CPU evaluation of the document (or of its sweep-value estimates) for one view (3D: Top layer, Front / Side cut, a
 field's cut plane), the view rules (cut positions and steps, layer choices, node views) and the drawing data of the
-geometry and mesh views (absorbing rings, tensor grid lines, polar mesh lines, element mesh cut planes, fit boxes) as
+geometry and mesh views (absorbing rings, mesh lines per view with their density shade, polar mesh lines, element mesh
+cut planes, fit boxes) as
 plain numbers / numpy arrays; texts: `canvas_texts`. Qt-free: the front ends only draw what these return."""
 import math
 from dataclasses import dataclass, field
@@ -15,7 +16,8 @@ from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, do
                               rasterize_window, resolve_geometry, section_mask, vertical_section, z_extent)
 from ..model.interface_sampling import interface_objects, interface_selection, object_outline
 from ..viz.common import length_unit, tetrahedron_mesh_cut
-from .canvas_scene import CellFrame, absent_from_layer, layer_bounds
+from .canvas_field import VIEW_MARGIN
+from .canvas_scene import GRID_LINE_RGBA, CellFrame, absent_from_layer, layer_bounds
 from .document import COMPUTED_RESULTS_NODE, MESHES_NODE
 from .mesh_texts import several_meshes
 
@@ -33,7 +35,11 @@ VIEW_FACES = {'xy': FACES, 'xz': ('x_lo', 'x_hi', 'z_lo', 'z_hi'),   # outer fac
 MATERIAL_PREVIEW_CELLS = 400
 INTERFACE_OUTLINE_SAMPLES = 2000   # interface selection outlines: sample spacing = plane size / this
 INTERFACE_BAND_PX = 6              # width of the shaded read side of an interface selection [preview pixels]
-GRID_LINES_MAX = 300               # mesh grid lines drawn per axis
+GRID_LINES_MAX = 300               # polar / spherical mesh lines drawn per axis (thinned; tensor / element meshes
+                                   # shade lines closer than MESH_LINE_MIN_PX instead: mesh_view)
+MESH_LINE_MIN_PX = 3.0             # mesh lines closer than this [screen px] are drawn as a shade (mesh_view)
+MESH_SHADE_PX = 2                  # shade pixel [screen px]
+MESH_SHADE_ALPHA_MAX = 0.85        # darkest shade (a field under 'Show mesh' stays visible)
 ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # element edges (0..255): absorbing ring / tetra shell, the rest
 MIN_FRAME_FRACTION = 0.5          # fitted view frame: each side at least this fraction of the largest it can be
 SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y scale differs from x by more than this
@@ -515,31 +521,156 @@ def absorbing_layer(model):
     return rings, 'cells'
 
 
-def tensor_grid_lines(model, cells=None, mesh=None):
-    """Grid lines of the shown plane over the full grid (PML included; side views: the graded z cells), thinned to
-    GRID_LINES_MAX per axis: {u_lines, v_lines: 1D [m], u_full, v_full: (lo, hi) [m] each line spans, u_step,
-    v_step, window: (u0, u1, v0, v1)}; None when the view has no cells (cells / mesh: another level's, default the
-    model's)."""
+@dataclass(frozen=True, eq=False)
+class MeshLines:
+    """The lines of a shown mesh (mesh view, the field view's Show mesh), drawn per view by mesh_view: a tensor grid
+    (u_edges, v_edges [m], lines over their whole span at GRID_LINE_RGBA's alpha) or element edge sets ((segments
+    (2k, 2) [m], alpha 0..255), ...); window: the physical window (u0, u1, v0, v1) [m] (drawn dashed)."""
+    window: tuple
+    u_edges: np.ndarray | None = None
+    v_edges: np.ndarray | None = None
+    sets: tuple = ()
+
+
+@dataclass(frozen=True, eq=False)
+class MeshView:
+    """What a canvas draws of MeshLines in one view: sets ((segments (2k, 2) [m], alpha 0..255), ...) of the lines at
+    least MESH_LINE_MIN_PX apart (visible ones only), and the shade of the rest: uint8 alpha (n_u, n_v) of the line
+    colour over shade_extent (u0, u1, v0, v1) [m] (None: nothing shaded)."""
+    sets: tuple
+    shade: np.ndarray | None
+    shade_extent: tuple | None
+
+
+def tensor_mesh_lines(model, cells=None):
+    """MeshLines of the shown plane's tensor cells over the full grid (PML included; side views: the graded z cells),
+    every edge (mesh_view draws the ones far enough apart, a shade for the rest); None when the view has no cells
+    (cells: another level's, default the model's)."""
     cells = model.cells if cells is None else cells
     if cells is None or (model.view != 'xy' and cells.z_edges is None):
         return None
     u_axis, v_axis = model.scene_axes
-    u_edges, v_edges = cells.edges(u_axis), cells.edges(v_axis)
-    u_step = max(1, math.ceil(u_edges.size / GRID_LINES_MAX))
-    v_step = max(1, math.ceil(v_edges.size / GRID_LINES_MAX))
-    return {'u_lines': np.unique(np.append(u_edges[::u_step], u_edges[-1])),
-            'v_lines': np.unique(np.append(v_edges[::v_step], v_edges[-1])),
-            'u_full': (float(u_edges[0]), float(u_edges[-1])), 'v_full': (float(v_edges[0]), float(v_edges[-1])),
-            'u_step': u_step, 'v_step': v_step,
-            'window': tuple(float(value) for value in cells.window_extent(model.scene_axes))}
+    return MeshLines(tuple(float(value) for value in cells.window_extent(model.scene_axes)),
+                     u_edges=np.asarray(cells.edges(u_axis), dtype=np.float64),
+                     v_edges=np.asarray(cells.edges(v_axis), dtype=np.float64))
 
 
-def grid_line_segments(grid):
-    """(2k, 2) end points [m] of tensor_grid_lines' lines (rows 2i, 2i + 1 = one line)."""
-    u_lines, v_lines = grid['u_lines'], grid['v_lines']
-    line_u = np.concatenate([np.repeat(u_lines, 2), np.tile(grid['u_full'], v_lines.size)])
-    line_v = np.concatenate([np.tile(grid['v_full'], u_lines.size), np.repeat(v_lines, 2)])
-    return np.column_stack([line_u, line_v])
+def element_mesh_lines(sets, window):
+    """MeshLines of element edge sets ((segments (2k, 2) [m], alpha 0..255), ...: drawn in order) with the dashed
+    window (u0, u1, v0, v1) [m]."""
+    return MeshLines(tuple(float(value) for value in window),
+                     sets=tuple((np.asarray(segments, dtype=np.float64).reshape(-1, 2), int(alpha))
+                                for segments, alpha in sets))
+
+
+def mesh_view(lines, view_range, view_pixels) -> MeshView:
+    """MeshView of MeshLines in a view (view_range (u_lo, u_hi, v_lo, v_hi) [m], view_pixels (n_u, n_v): the view's
+    screen pixels over it, the unit of a 1-pixel line): lines closer than MESH_LINE_MIN_PX (tensor cells narrower,
+    element edges shorter) become a shade of MESH_SHADE_PX pixels whose alpha is that of their lines laid over each
+    other: 1 - prod (1 - alpha_line) ** (lines per pixel), at most MESH_SHADE_ALPHA_MAX; the visible range is padded
+    by canvas_field.VIEW_MARGIN, as field view images. The ONE rule of both canvases (no thinning)."""
+    u_lo, u_hi, v_lo, v_hi = (float(value) for value in view_range)
+    n_u, n_v = view_pixels
+    if not (n_u >= 1 and n_v >= 1):
+        raise ValueError(f'view pixels {view_pixels} must be >= 1 per axis')
+    if not (u_hi > u_lo and v_hi > v_lo):   # zoomed in past float resolution
+        return MeshView((), None, None)
+    pixel = ((u_hi - u_lo) / n_u, (v_hi - v_lo) / n_v)   # [m] per screen pixel
+    margin_u, margin_v = VIEW_MARGIN * (u_hi - u_lo), VIEW_MARGIN * (v_hi - v_lo)
+    padded = (u_lo - margin_u, u_hi + margin_u, v_lo - margin_v, v_hi + margin_v)
+    if lines.u_edges is not None:
+        return _tensor_view(lines, padded, pixel)
+    return _element_view(lines, padded, pixel)
+
+
+def _shade_axis(low, high, pixel):
+    """(edges of the shade pixels [m], count) over [low, high] at MESH_SHADE_PX screen pixels of `pixel` [m]."""
+    count = max(1, math.ceil((high - low) / (MESH_SHADE_PX * pixel)))
+    return np.linspace(low, high, count + 1), count
+
+
+def _shade_alpha(log_transmission):
+    """uint8 shade alpha of summed log transmissions (sum of lines per pixel x log(1 - alpha_line))."""
+    alpha = np.minimum(MESH_SHADE_ALPHA_MAX, -np.expm1(log_transmission))
+    return np.rint(alpha * 255.0).astype(np.uint8)
+
+
+def _tensor_view(lines, padded, pixel):
+    """mesh_view of a tensor grid: per axis, cells narrower than MESH_LINE_MIN_PX shade (fine cells per screen pixel,
+    separable), the edges of wider ones are lines across the grid."""
+    u_edges, v_edges = lines.u_edges, lines.v_edges
+    full = (u_edges[0], u_edges[-1], v_edges[0], v_edges[-1])
+    window = (max(full[0], padded[0]), min(full[1], padded[1]), max(full[2], padded[2]), min(full[3], padded[3]))
+    if not (window[0] < window[1] and window[2] < window[3]):
+        return MeshView((), None, None)
+    log_line = math.log1p(-GRID_LINE_RGBA[3] / 255.0)
+    shade_axes, line_axes = [], []
+    for edges, low, high, step in ((u_edges, window[0], window[1], pixel[0]), (v_edges, window[2], window[3], pixel[1])):
+        fine = np.diff(edges) < MESH_LINE_MIN_PX * step
+        wide_edge = ~np.r_[fine[0], fine[:-1] | fine[1:], fine[-1]]   # no fine cell on either side
+        inside = (edges >= low) & (edges <= high)
+        line_axes.append(edges[wide_edge & inside])
+        shade_edges, count = _shade_axis(low, high, step)
+        if fine.any():   # fine cells per shade pixel: the fine-cell count interpolated along the edges
+            fine_count = np.interp(shade_edges, edges, np.r_[0.0, np.cumsum(fine)])
+            shade_axes.append(np.diff(fine_count) / MESH_SHADE_PX)   # fine edges per screen pixel
+        else:
+            shade_axes.append(np.zeros(count))
+    segments = []
+    (u_lines, v_lines) = line_axes
+    if u_lines.size:   # lines of constant u over the whole v span of the grid
+        segments.append(np.column_stack([np.repeat(u_lines, 2), np.tile(full[2:], u_lines.size)]))
+    if v_lines.size:
+        segments.append(np.column_stack([np.tile(full[:2], v_lines.size), np.repeat(v_lines, 2)]))
+    sets = ((np.concatenate(segments), GRID_LINE_RGBA[3]),) if segments else ()
+    density_u, density_v = shade_axes
+    if not (density_u.any() or density_v.any()):
+        return MeshView(sets, None, None)
+    shade = _shade_alpha((density_u[:, None] + density_v[None, :]) * log_line)
+    return MeshView(sets, shade, window)
+
+
+def _element_view(lines, padded, pixel):
+    """mesh_view of element edge sets: edges at least MESH_LINE_MIN_PX long that cross the view are lines, shorter
+    ones shade (their length sampled about once per shade pixel into the pixels it crosses)."""
+    u0, u1, v0, v1 = padded
+    shade_u, count_u = _shade_axis(u0, u1, pixel[0])
+    shade_v, count_v = _shade_axis(v0, v1, pixel[1])
+    log_transmission = None
+    sets = []
+    for segments, alpha in lines.sets:
+        if not len(segments):
+            continue
+        start, end = segments[0::2], segments[1::2]
+        low, high = np.minimum(start, end), np.maximum(start, end)
+        visible = (high[:, 0] >= u0) & (low[:, 0] <= u1) & (high[:, 1] >= v0) & (low[:, 1] <= v1)
+        start, end = start[visible], end[visible]
+        delta = (end - start) / np.asarray(pixel)
+        length = np.hypot(delta[:, 0], delta[:, 1])   # [screen px]
+        long = length >= MESH_LINE_MIN_PX
+        if long.any():
+            pairs = np.empty((2 * int(long.sum()), 2))
+            pairs[0::2], pairs[1::2] = start[long], end[long]
+            sets.append((pairs, alpha))
+        short = ~long
+        if not short.any():
+            continue
+        start, end, length = start[short], end[short], length[short]
+        samples = np.maximum(1, np.ceil(length / MESH_SHADE_PX)).astype(np.int64)
+        owner = np.repeat(np.arange(samples.size), samples)
+        first = np.cumsum(samples) - samples
+        fraction = (np.arange(owner.size) - first[owner] + 0.5) / samples[owner]
+        points = start[owner] + fraction[:, None] * (end - start)[owner]
+        iu = np.floor((points[:, 0] - u0) / (u1 - u0) * count_u).astype(np.int64)
+        iv = np.floor((points[:, 1] - v0) / (v1 - v0) * count_v).astype(np.int64)
+        kept = (iu >= 0) & (iu < count_u) & (iv >= 0) & (iv < count_v)
+        weight = (length / samples)[owner[kept]] / MESH_SHADE_PX ** 2   # line length per screen pixel of the block
+        density = np.bincount(iu[kept] * count_v + iv[kept], weights=weight, minlength=count_u * count_v)
+        term = density.reshape(count_u, count_v) * math.log1p(-alpha / 255.0)
+        log_transmission = term if log_transmission is None else log_transmission + term
+    if log_transmission is None or not log_transmission.any():
+        return MeshView(tuple(sets), None, None)
+    return MeshView(tuple(sets), _shade_alpha(log_transmission), (u0, u1, v0, v1))
 
 
 def mapped_mesh_polylines(model):

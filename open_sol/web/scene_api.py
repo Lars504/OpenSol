@@ -34,6 +34,9 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              as uint8 colour indices (255 = not finite) over `window` [m] (null: nothing visible) +
                              lookup table, levels, colour bar ticks, the field's `extent` and the title of this image
                              (its reduction)
+  GET  /api/scene/mesh_view  (view query) ?u0=&u1=&v0=&v1= [m] &nu=&nv= (the plot's CSS pixels): the scene mesh's lines
+                             in this view (canvas_model.mesh_view: lines at least MESH_LINE_MIN_PX apart, a density
+                             shade for the closer ones; the scene's `mesh.viewed` says whether to ask)
   GET  /api/scene/figure_style the Figure style (app_settings 'canvas_plot_style', the Figure box edits it): {style:
                              every PlotStyle field, scale_bar: the bar's style and layout constants (_scale_bar_style)}
   POST /api/scene/build_mesh (view query) {}: Build mesh of the view's active mesh at its shown sweep values
@@ -65,11 +68,11 @@ from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks
 from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION, SCALE_BAR_TOLERANCE,
                                       VIEW_AXES,
                                       VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
-                                      cut_control, cut_position, element_window_extent,
-                                      evaluate, evaluation_inputs, fit_box, fit_state, grid_line_segments,
+                                      cut_control, cut_position, element_mesh_lines, element_window_extent,
+                                      evaluate, evaluation_inputs, fit_box, fit_state, mesh_view,
                                       highlighted_interface, interface_highlight, layer_choices, mapped_mesh_polylines,
                                       node_view, scale_bar_lengths, section_glyph, shown_axes, shows_interface,
-                                      split_markers, tensor_grid_lines, tetrahedron_cut_plane)
+                                      split_markers, tensor_mesh_lines, tetrahedron_cut_plane)
 from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
                                       LABEL_FILL_RGBA, LAYER_SHADE_RGBA,
                                       FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
@@ -106,6 +109,7 @@ def register(app):
     app.route('POST', '/api/scene/field', _post_field, exact=True)
     app.route('POST', '/api/scene/field_style', _post_field_style, exact=True)
     app.route('GET', '/api/scene/field_image', _get_field_image, exact=True)
+    app.route('GET', '/api/scene/mesh_view', _get_mesh_view, exact=True)
     app.route('POST', '/api/scene/build_mesh', _post_build_mesh, exact=True)
     app.route('GET', '/api/scene/figure_style', _get_figure_style, exact=True)
     with app.doc_lock:
@@ -495,14 +499,14 @@ def _scene_json(app, shown):
         base['absorbing'] = {'rings': [list(ring) for ring in rings]} if rings else None
         if text:
             legend.append(html.escape(text))
-    elif mode == 'mesh':
+    if mode == 'mesh':
         base['title'] = canvas_texts.mesh_title(spec, model)
-        base['mesh'], mesh_lines = _mesh_json(app, shown, lines)
-        legend.extend(html.escape(line) for line in mesh_lines)
-    elif field is not None and view.field_mesh and (u_axis, v_axis) == tuple(model.scene_axes):
-        # 'Show mesh' over the field (not over a side cut of an earlier 3D build): one legend line
-        base['mesh'], mesh_lines = _field_mesh_json(app, shown, lines)
-        legend.extend(html.escape(line) for line in mesh_lines[:1])
+    found = _shown_mesh_source(app, shown)
+    if found is not None:
+        source, polylines, mesh_lines = found
+        base['mesh'] = _mesh_json(shown, source, polylines, lines)
+        # 'Show mesh' over the field: one legend line
+        legend.extend(html.escape(line) for line in (mesh_lines if mode == 'mesh' else mesh_lines[:1]))
     if mode != 'field' and model.size_z is not None:
         text = canvas_texts.view_links_text(model, view.last_side)
         if text:
@@ -642,61 +646,102 @@ def _materials_json(app, model, spec):
 
 
 # ---- mesh view ----
-def _field_mesh_json(app, shown, lines):
+def _shows_mesh(shown):
+    """'mesh' (mesh view), 'field' (field view 'Show mesh' over the field, not over a side cut of an earlier 3D build)
+    or None: which mesh drawing the view has."""
+    model, view, field = shown.model, shown.view, shown.field
+    if model.size_x is None:
+        return None
+    if view.mode == 'mesh':
+        return 'mesh'
+    if (view.mode == 'field' and field is not None and view.field_mesh
+            and tuple(shown_axes(model, 'field', field)) == tuple(model.scene_axes)):
+        return 'field'
+    return None
+
+
+def _field_mesh_source(app, shown):
     """Field view 'Show mesh' (gui.canvas._draw_field_mesh): the worker session's elements of the field's mesh, else
     the tensor cells of the results' last mesh refinement level (legend prefixed by it), else the model's mesh."""
     if shown.field_drawing is not None:
-        return _mesh_json(app, shown, lines, shown.field_drawing)
+        return _mesh_source(app, shown, shown.field_drawing)
     adapted = shown.adapted
     if adapted is not None and adapted.kind == TENSOR_MESH:
         model = replace(shown.model, mesh=adapted, cells=adapted_cells(adapted))
-        result, texts = _mesh_json(app, replace(shown, model=model), lines)
-        return result, [f'{shown.level_text.capitalize()}: {text}' for text in texts]
-    return _mesh_json(app, shown, lines)
+        source, polylines, texts = _mesh_source(app, replace(shown, model=model))
+        return source, polylines, [f'{shown.level_text.capitalize()}: {text}' for text in texts]
+    return _mesh_source(app, shown)
 
 
-def _mesh_json(app, shown, lines, drawing=None):
-    """Mesh view drawing ({frame: {origin, length}, sets: [{segments (float32 (2k, 2) end points normalised: (p -
-    origin) / length), alpha}], polylines: run, window: [u0, u1, v0, v1] dashed}) and its legend lines (plain);
-    drawing: a MeshDrawing to draw instead of the shown one (the field's built mesh)."""
+def _mesh_source(app, shown, drawing=None):
+    """(canvas_model.MeshLines or None, polylines [m] of a polar / spherical mesh or None, legend lines (plain)) of the
+    shown mesh; drawing: a MeshDrawing to draw instead of the shown one (the field's built mesh)."""
     model = shown.model
     mesh = model.mesh
-    u0, u1, v0, v1 = model.plane_extent()
-    frame = {'origin': [0.5 * (u0 + u1), 0.5 * (v0 + v1)], 'length': max(u1 - u0, v1 - v0, 1e-300)}
-    result = {'frame': frame, 'sets': [], 'polylines': None, 'window': None}
-
-    def add_set(segments, alpha):
-        segments = np.asarray(segments, dtype=np.float64).reshape(-1, 2)
-        if len(segments):
-            normalised = ((segments - frame['origin']) / frame['length']).astype(np.float32)
-            result['sets'].append({'segments': _array_ref(app, normalised), 'alpha': alpha})
-
     if drawing is not None or (mesh is not None and mesh.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH)):
         drawing = drawing if drawing is not None else shown.drawing
         if drawing is None:
-            return result, [canvas_texts.element_estimate_text(mesh), shown.element_status]
+            return None, None, [canvas_texts.element_estimate_text(mesh), shown.element_status]
         if drawing.kind == TETRAHEDRON_MESH:
             axis, position = tetrahedron_cut_plane(model, shown.view.mode, shown.field)
             segments, shell = app.tetrahedron_cuts.cut(drawing.lines, axis, position, model.scene_axes)
-            add_set(shell, ELEMENT_RING_ALPHA)
-            add_set(segments, ELEMENT_EDGE_ALPHA)
+            sets = ((shell, ELEMENT_RING_ALPHA), (segments, ELEMENT_EDGE_ALPHA))
             texts = canvas_texts.tetrahedron_cut_texts(drawing, axis, position)
         else:
-            add_set(drawing.lines.ring_segments, ELEMENT_RING_ALPHA)
-            add_set(drawing.lines.segments, ELEMENT_EDGE_ALPHA)
+            sets = ((drawing.lines.ring_segments, ELEMENT_RING_ALPHA), (drawing.lines.segments, ELEMENT_EDGE_ALPHA))
             texts = canvas_texts.triangle_drawing_texts(drawing)
-        result['window'] = [float(value) for value in element_window_extent(drawing, model.scene_axes)]
-        return result, texts
+        return element_mesh_lines(sets, element_window_extent(drawing, model.scene_axes)), None, texts
     if mesh is not None and model.domain_map is not None:
         polylines, r_step, angle_step = mapped_mesh_polylines(model)
-        result['polylines'] = lines.add(polylines)
-        return result, canvas_texts.mapped_mesh_texts(mesh, model.domain_map, r_step, angle_step)
-    grid = tensor_grid_lines(model)
-    if grid is None:
-        return result, [canvas_texts.MESH_UNAVAILABLE_TEXT]
-    add_set(grid_line_segments(grid), GRID_LINE_RGBA[3])
-    result['window'] = list(grid['window'])
-    return result, canvas_texts.tensor_mesh_texts(model, mesh, grid)
+        return None, polylines, canvas_texts.mapped_mesh_texts(mesh, model.domain_map, r_step, angle_step)
+    source = tensor_mesh_lines(model)
+    if source is None:
+        return None, None, [canvas_texts.MESH_UNAVAILABLE_TEXT]
+    return source, None, canvas_texts.tensor_mesh_texts(model, mesh)
+
+
+def _shown_mesh_source(app, shown):
+    """_mesh_source of what the view draws (_shows_mesh), None without a mesh drawing."""
+    kind = _shows_mesh(shown)
+    if kind is None:
+        return None
+    return _mesh_source(app, shown) if kind == 'mesh' else _field_mesh_source(app, shown)
+
+
+def _mesh_frame(model):
+    """{origin, length} [m]: mesh segments travel normalised, (p - origin) / length, as float32."""
+    u0, u1, v0, v1 = model.plane_extent()
+    return {'origin': [0.5 * (u0 + u1), 0.5 * (v0 + v1)], 'length': max(u1 - u0, v1 - v0, 1e-300)}
+
+
+def _mesh_json(shown, source, polylines, lines):
+    """The scene's mesh drawing: {frame, window: [u0, u1, v0, v1] dashed | null, polylines: run (polar / spherical
+    meshes) | null, viewed: GET /api/scene/mesh_view draws the lines per view}."""
+    return {'frame': _mesh_frame(shown.model), 'viewed': source is not None,
+            'window': None if source is None else [float(value) for value in source.window],
+            'polylines': None if polylines is None else lines.add(polylines)}
+
+
+def _get_mesh_view(app, req):
+    """The view's mesh lines (canvas_model.mesh_view: lines at least MESH_LINE_MIN_PX apart, a shade for the rest) at
+    the query's view (u0..v1 [m], nu / nv: the plot's CSS pixels) -> {frame, sets: [{segments (float32 (2k, 2)
+    normalised: (p - origin) / length), alpha}], shade: {image uint8 alpha (n_u, n_v), extent} | null}."""
+    view_range, pixels = _view_pixels(req)
+    shown = _shown(app, _view_query(req))
+    found = _shown_mesh_source(app, shown)
+    frame = _mesh_frame(shown.model)
+    result = {'frame': frame, 'sets': [], 'shade': None}
+    if found is None or found[0] is None:
+        return result
+    drawn = mesh_view(found[0], view_range, pixels)
+    origin, length = np.asarray(frame['origin']), frame['length']
+    for segments, alpha in drawn.sets:
+        normalised = ((segments - origin) / length).astype(np.float32)
+        result['sets'].append({'segments': _array_ref(app, normalised), 'alpha': alpha})
+    if drawn.shade is not None:
+        result['shade'] = {'image': _array_ref(app, drawn.shade),
+                           'extent': [float(value) for value in drawn.shade_extent]}
+    return result
 
 
 # ---- selection highlight ----

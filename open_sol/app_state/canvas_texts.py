@@ -7,7 +7,7 @@ import math
 
 from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..viz.common import length_unit
-from .canvas_model import VIEW_CUT_AXIS, VIEW_NAMES
+from .canvas_model import MESH_LINE_MIN_PX, VIEW_CUT_AXIS, VIEW_NAMES
 from .form_text import face_cell_counts_text, format_quantity
 from .mesh_texts import coupling_mesh_text, mesh_badge_html, mesh_color, mesh_summary_text, several_meshes
 
@@ -138,8 +138,13 @@ def cut_line(model, last_side_view, cuts):
 
 
 # ---- mesh view texts ----
-def tensor_mesh_texts(model, mesh, grid):
-    """Legend lines of a tensor mesh (the Mesh node's estimate wording): sizes, z cells (3D), thinning."""
+# the mesh views' drawing rule (canvas_model.mesh_view), a legend line of every drawn tensor / element mesh
+MESH_SHADE_TEXT = (f'Lines closer than {MESH_LINE_MIN_PX:g} screen pixels show as a grey shade (darker: more lines per '
+                   'pixel); zoom in to see them one by one.')
+
+
+def tensor_mesh_texts(model, mesh):
+    """Legend lines of a tensor mesh (the Mesh node's estimate wording): sizes, z cells (3D), the drawing rule."""
     u_axis, v_axis = model.scene_axes
     # MeshEstimate.dt is the Courant step of a physics stepping on the grid; None says nothing of the others (a
     # transient heat study's own dt): no time step text then
@@ -155,9 +160,7 @@ def tensor_mesh_texts(model, mesh, grid):
         lines.append(f'z: {mesh.nz} cells (absorbing layer included), cell size '
                      f"{format_quantity(float(mesh.dz_cells.min()), 'm')} to "
                      f"{format_quantity(float(mesh.dz_cells.max()), 'm')}; {drawn}")
-    if grid['u_step'] > 1 or grid['v_step'] > 1:
-        lines.append(f"Grid lines thinned: every {grid['u_step']}th {u_axis} edge, every {grid['v_step']}th "
-                     f'{v_axis} edge.')
+    lines.append(MESH_SHADE_TEXT)
     return lines
 
 
@@ -229,6 +232,7 @@ def triangle_drawing_texts(drawing):
     if mesh_lines.thinned:
         lines.append(f'Only region outlines and boundaries are drawn: {mesh_lines.n_edges:,} edges are too many '
                      'to draw.')
+    lines.append(MESH_SHADE_TEXT)
     return lines
 
 
@@ -239,6 +243,7 @@ def tetrahedron_cut_texts(drawing, axis, position):
              f"{axis} = {format_quantity(position, 'm')}; smallest radius ratio {data.smallest_quality:.2g}"]
     if data.n_poor:
         lines.append(f'{data.n_poor:,} tetrahedra are slivers (radius ratio below 0.1 and an obtuse dihedral angle).')
+    lines.append(MESH_SHADE_TEXT)
     return lines
 
 

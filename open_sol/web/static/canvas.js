@@ -58,7 +58,12 @@
   let scene = null;                 // decoded /api/scene payload
   let style = null;                 // the scene's drawing style (app_state.canvas_scene colours, frame fraction)
   let selection = null;             // /api/scene/selection payload
-  let materialImage = null, maskImage = null, meshDrawing = null;
+  let materialImage = null, maskImage = null;
+  // the scene's mesh drawing {frame, window, polylines, viewed} + view: the lines and shade of the last
+  // /api/scene/mesh_view ({frame, sets [{path, alpha, values}], shade {alpha, shape, extent, canvas, color} | null}),
+  // drawn until the next view's land
+  let meshDrawing = null;
+  let meshLoading = false, meshAgain = false;      // a mesh view in flight; a newer view waits for it
   // the shown field: key, data (the last field_image reply), lut, look (key + colours: images of one look stack),
   // images [{window, image}]: the last view image over the one before it (drawn until the next lands; panned edges
   // show the earlier one, never a blank)
@@ -152,9 +157,6 @@
           reply.points = await fetchArray(reply.lines.points);
           reply.starts = await fetchArray(reply.lines.starts);
           reply.materialIndex = reply.preview ? await fetchArray(reply.preview.index) : null;
-          if (reply.mesh) {
-            for (const set of reply.mesh.sets) set.values = await fetchArray(set.segments);
-          }
         }
         return reply;
       });
@@ -172,11 +174,13 @@
       if (dimensionsChanged) loadTools();   // Add object kinds follow the model's dimension
       adoptChoices(data);
       materialImage = data.valid && data.preview ? indexImage(data.materialIndex, data.preview) : null;
-      meshDrawing = data.valid && data.mesh ? meshPaths(data.mesh) : null;
+      const shownMesh = meshDrawing && meshDrawing.view;
+      meshDrawing = data.valid && data.mesh ? { ...data.mesh, view: data.mesh.viewed ? shownMesh : null } : null;
       applyFit(data.fit);
       syncControls();
       updateInfo();
       if (applyNodeView()) return;   // switched view: that load draws
+      if (meshDrawing && meshDrawing.viewed) loadMeshView();
       if (data.mode === 'field' && data.field_key != null && (!field || field.key !== data.field_key)) loadField();
       else if (data.mode !== 'field' || data.field_key == null) dropField();
       if (hoverRequest) loadHover();
@@ -241,7 +245,6 @@
     // the view image of the shown field (one request in flight, coalesced, never cancelled: a live run's frames come
     // faster than an image round trip; cancelling on each new one showed none, or a title without its image); the
     // reply in flight lands, then the server's latest frame / colours at the latest view are fetched once
-    clearTimeout(imageTimer);
     if (fieldLoading) { fieldAgain = true; return; }
     fieldLoading = true;
     fetchField().finally(() => {
@@ -300,9 +303,46 @@
   }
 
   function scheduleImage() {
-    // a pan / zoom / resize: the view image again once the view settles (VIEW_DELAY_MS)
+    // a pan / zoom / resize: the field's view image and the mesh view again once the view settles (VIEW_DELAY_MS)
     clearTimeout(imageTimer);
-    if (field && view) imageTimer = setTimeout(loadField, VIEW_DELAY_MS);
+    if (!view || !(field || (meshDrawing && meshDrawing.viewed))) return;
+    imageTimer = setTimeout(() => {
+      if (field) loadField();
+      if (meshDrawing && meshDrawing.viewed) loadMeshView();
+    }, VIEW_DELAY_MS);
+  }
+
+  function loadMeshView() {
+    // the scene mesh's lines and density shade in this view (canvas_model.mesh_view): one request in flight, the
+    // latest view next
+    if (meshLoading) { meshAgain = true; return; }
+    meshLoading = true;
+    fetchMeshView().finally(() => {
+      meshLoading = false;
+      if (meshAgain) { meshAgain = false; loadMeshView(); }
+    });
+  }
+
+  async function fetchMeshView() {
+    const drawing = meshDrawing;
+    if (!drawing || !drawing.viewed || !view) return;
+    const rect = plotRect();
+    const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
+    const query = viewQuery({ u0, u1, v0, v1, nu: Math.max(1, Math.round(rect.w)), nv: Math.max(1, Math.round(rect.h)) });
+    try {
+      const [data, segments, shade] = await readReply(async () => {
+        const reply = await OS.api('/api/scene/mesh_view' + query);
+        return [reply, await Promise.all(reply.sets.map((set) => fetchArray(set.segments))),
+                reply.shade ? await fetchArray(reply.shade.image) : null];
+      });
+      if (meshDrawing !== drawing) return;   // another scene meanwhile: its own mesh view follows
+      drawing.view = { frame: data.frame, sets: data.sets.map((set, k) => meshSet(segments[k], set.alpha)),
+                       shade: data.shade ? { alpha: shade, shape: data.shade.image.shape, extent: data.shade.extent,
+                                             canvas: null, color: null } : null };
+      draw();
+    } catch (error) {
+      if (meshDrawing === drawing) OS.showError(`Model view mesh: ${error.message || error}`);
+    }
   }
 
   function scheduleReload() {
@@ -328,6 +368,11 @@
     return imageCanvas(mask, shape, (value) => value ? colour : null, style.highlight_fill_alpha);
   }
 
+  function alphaImage(alpha, shape, color) {
+    // uint8 alpha (0 = transparent) of one [r, g, b] colour (the mesh density shade)
+    return imageCanvas(alpha, shape, (value) => value === 0 ? null : [color[0], color[1], color[2], value], 255);
+  }
+
   function lutImage(indices, shape, lut) {
     // uint8 colour indices (255 = not finite: transparent) through the server's (255, 3) lookup table
     return imageCanvas(indices, shape, (value) => value === 255 ? null
@@ -336,7 +381,8 @@
 
   function imageCanvas(values, shape, colorOf, alpha) {
     // (nx, ny) C-order unsigned integer image (colour / material indices, a mask) -> an offscreen canvas, row 0 = top;
-    // colorOf(value) -> [r, g, b] | null (transparent), asked once per value up to the largest: one packed RGBA
+    // colorOf(value) -> [r, g, b(, a)] | null (transparent; a: alpha of that value, else `alpha`), asked once per
+    // value up to the largest: one packed RGBA
     // palette read per pixel (a field image has up to DISPLAY_PIXELS_MAX = 4 M of them)
     if (!(values instanceof Uint8Array || values instanceof Uint16Array)) {
       throw new Error(`imageCanvas: uint8 / uint16 indices expected, got ${values && values.constructor.name}`);
@@ -349,7 +395,8 @@
     const palette = new Uint32Array(top + 1);   // 0 = transparent
     for (let value = 0; value <= top; value++) {
       const color = colorOf(value);
-      if (color) palette[value] = ((alpha << 24) | (color[2] << 16) | (color[1] << 8) | color[0]) >>> 0;
+      if (color) palette[value] = (((color.length > 3 ? color[3] : alpha) << 24) | (color[2] << 16) | (color[1] << 8)
+                                   | color[0]) >>> 0;
     }
     const image = document.createElement('canvas');
     image.width = nx; image.height = ny;
@@ -364,14 +411,11 @@
     return image;
   }
 
-  function meshPaths(mesh) {
-    // segment sets arrive normalised ((p - origin) / length, float32): one Path2D each, stroked in that frame
-    const sets = mesh.sets.map((set) => {
-      const path = new Path2D(), a = set.values;
-      for (let i = 0; i + 3 < a.length; i += 4) { path.moveTo(a[i], a[i + 1]); path.lineTo(a[i + 2], a[i + 3]); }
-      return { path, alpha: set.alpha / 255, values: a };
-    });
-    return { frame: mesh.frame, sets, polylines: mesh.polylines, window: mesh.window };
+  function meshSet(values, alpha) {
+    // a set of segments normalised ((p - origin) / length, float32): one Path2D, stroked in that frame
+    const path = new Path2D();
+    for (let i = 0; i + 3 < values.length; i += 4) { path.moveTo(values[i], values[i + 1]); path.lineTo(values[i + 2], values[i + 3]); }
+    return { path, alpha: alpha / 255, values };
   }
 
   // ---------------------------------------------------------------- view transform and fit
@@ -683,12 +727,20 @@
   }
 
   function drawMesh(dark) {
-    const { frame, sets } = meshDrawing;
+    const shown = meshDrawing.view;
+    const base = dark ? '255,255,255' : style.grid_line_rgb.join(',');
+    if (shown && shown.shade) {   // lines closer than MESH_LINE_MIN_PX: their density as a shade of the line colour
+      if (shown.shade.color !== base) {
+        shown.shade.canvas = alphaImage(shown.shade.alpha, shown.shade.shape, base.split(',').map(Number));
+        shown.shade.color = base;
+      }
+      drawImageAt(shown.shade.canvas, shown.shade.extent);
+    }
+    const frame = shown ? shown.frame : meshDrawing.frame, sets = shown ? shown.sets : [];
     const [ox, oy] = toScreen(frame.origin[0], frame.origin[1]);
     const dpr = pixelRatio();
     // normalised units -> device px (u and v scale apart with 'Stretch z'); stroked untransformed: 1 CSS px lines
     const matrix = new DOMMatrix([dpr * view.s * frame.length, 0, 0, -dpr * view.t * frame.length, dpr * ox, dpr * oy]);
-    const base = dark ? '255,255,255' : style.grid_line_rgb.join(',');
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.lineWidth = dpr;

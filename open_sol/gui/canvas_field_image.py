@@ -47,9 +47,9 @@ class FieldImageMixin:
         """Image values of field values on the colour scale (canvas_field.color_values)."""
         return color_values(values, self._field_log_floor)
 
-    def _schedule_field_view(self, *args):
-        """View range changed: the view image again once the zoom / pan settles (field view)."""
-        if self.mode == 'field' and self._cells is not None:
+    def _schedule_view(self, *args):
+        """View range changed: the field's view image and the mesh's lines again once the zoom / pan settles."""
+        if (self.mode == 'field' and self._cells is not None) or self._mesh_lines is not None:
             self._view_timer.start()
 
     def _update_field_view(self, apply_style=True):

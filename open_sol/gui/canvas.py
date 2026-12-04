@@ -19,10 +19,10 @@ from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MI
                                       VIEW_CUT_AXIS as _VIEW_CUT_AXIS,
                                       VIEWS as _VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
                                       cut_position, cut_tolerance,
-                                      element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
-                                      grid_line_segments, highlighted_interface, interface_highlight, layer_choices,
-                                      mapped_mesh_polylines, node_view, picked_layer, section_glyph, shows_interface,
-                                      spin_axis, split_markers as _split_markers, tensor_grid_lines,
+                                      element_mesh_lines, element_window_extent, evaluate, evaluation_inputs,
+                                      fit_box, fit_state, highlighted_interface, interface_highlight, layer_choices,
+                                      mapped_mesh_polylines, mesh_view, node_view, picked_layer, section_glyph,
+                                      shows_interface, spin_axis, split_markers as _split_markers, tensor_mesh_lines,
                                       tetrahedron_cut_plane, view_is_stale)
 from ..app_state.canvas_scene import CATEGORY_COLORS, MATERIAL_COLORS  # noqa: F401 (re-exported: preview_3d)
 from ..app_state.canvas_scene import field_cells as _field_cells
@@ -271,8 +271,11 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._view_timer.setSingleShot(True)
         self._view_timer.setInterval(VIEW_DELAY_MS)
         self._view_timer.timeout.connect(self._update_field_view)
-        self._view_box.sigRangeChanged.connect(self._schedule_field_view)
-        self._view_box.sigResized.connect(self._schedule_field_view)
+        self._view_timer.timeout.connect(self._update_mesh_view)
+        self._view_box.sigRangeChanged.connect(self._schedule_view)
+        self._view_box.sigResized.connect(self._schedule_view)
+        self._mesh_lines = None                # canvas_model.MeshLines of the drawn mesh (drawn per view: mesh_view)
+        self._mesh_items = []                  # its items of the current view (in the overlay list too)
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -710,6 +713,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         model = self._model
         self._full_redraw_needed = False
         self._clear_overlay()
+        self._mesh_lines, self._mesh_items = None, []
         self._update_banner()
         self._outlines_dark = self.mode == 'field' and self._dark_field()
         legend = []
@@ -1163,14 +1167,11 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             return self._draw_tetrahedron_mesh(model)
         if mesh is not None and model.domain_map is not None:
             return self._draw_mapped_mesh(model)
-        grid = tensor_grid_lines(model)
-        if grid is None:
+        lines = tensor_mesh_lines(model)
+        if lines is None:
             return [html.escape(canvas_texts.MESH_UNAVAILABLE_TEXT)]
-        ends = grid_line_segments(grid) / model.scale
-        self._add_overlay(pg.PlotCurveItem(x=ends[:, 0], y=ends[:, 1], connect='pairs', pen=pg.mkPen(GRID_LINE_RGBA)),
-                          -4)
-        self._add_window_outline(*grid['window'])
-        return _plain_html(canvas_texts.tensor_mesh_texts(model, mesh, grid))
+        self._show_mesh_lines(lines)
+        return _plain_html(canvas_texts.tensor_mesh_texts(model, mesh))
 
     def _draw_triangle_mesh(self, model):
         """Triangle mesh view: the built mesh while the model still gives it, else a preview of the same inputs (the
@@ -1187,14 +1188,43 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
                                                                   style=QtCore.Qt.PenStyle.DashLine)), -3)
 
     def _draw_element_edges(self, model, drawing, edge_sets):
-        """Element edge pairs of a MeshDrawing (edge_sets: (pairs, alpha), drawn in order) and the dashed outline of
-        its window."""
-        inverse_scale = 1.0 / model.scale
-        for pairs, alpha in edge_sets:
-            if len(pairs):
-                self._add_overlay(pg.PlotCurveItem(x=pairs[:, 0] * inverse_scale, y=pairs[:, 1] * inverse_scale,
-                                                   connect='pairs', pen=pg.mkPen((0, 0, 0, alpha))), -4)
-        self._add_window_outline(*element_window_extent(drawing, model.scene_axes))
+        """Element edge pairs of a MeshDrawing (edge_sets: (pairs, alpha), drawn in order) per view and the dashed
+        outline of its window."""
+        self._show_mesh_lines(element_mesh_lines(edge_sets, element_window_extent(drawing, model.scene_axes)))
+
+    def _show_mesh_lines(self, lines):
+        """Draw canvas_model.MeshLines: the dashed window now, the lines and shade of this view (again after every
+        zoom / pan: _update_mesh_view)."""
+        self._add_window_outline(*lines.window)
+        self._mesh_lines = lines
+        self._update_mesh_view()
+
+    def _update_mesh_view(self):
+        """The drawn mesh's lines at least MESH_LINE_MIN_PX apart and the density shade of the closer ones in the
+        current view (canvas_model.mesh_view, the browser canvas' rule; logical pixels: 1-pixel lines)."""
+        for item in self._mesh_items:
+            self._plot.removeItem(item)
+            self._overlay_items.remove(item)
+        self._mesh_items = []
+        lines = self._mesh_lines
+        if lines is None:
+            return
+        scale = self._model.scale
+        (u_lo, u_hi), (v_lo, v_hi) = ((lo * scale, hi * scale) for lo, hi in self._view_box.viewRange())
+        rect = self._view_box.boundingRect()
+        drawn = mesh_view(lines, (u_lo, u_hi, v_lo, v_hi), (max(1.0, rect.width()), max(1.0, rect.height())))
+        if drawn.shade is not None:
+            rgba = np.zeros((*drawn.shade.shape, 4), dtype=np.uint8)
+            rgba[..., :3] = GRID_LINE_RGBA[:3]
+            rgba[..., 3] = drawn.shade
+            image = pg.ImageItem(rgba, axisOrder='col-major')
+            image.setRect(self._scene_rect(drawn.shade_extent))
+            self._mesh_items.append(self._add_overlay(image, -4))
+        inverse_scale = 1.0 / scale
+        for pairs, alpha in drawn.sets:
+            self._mesh_items.append(self._add_overlay(pg.PlotCurveItem(
+                x=pairs[:, 0] * inverse_scale, y=pairs[:, 1] * inverse_scale, connect='pairs',
+                pen=pg.mkPen((*GRID_LINE_RGBA[:3], alpha))), -4))
 
     def _draw_triangle_lines(self, model, drawing):
         """Element edges of a MeshDrawing (absorbing-ring edges fainter) and the dashed window outline; legend lines."""
