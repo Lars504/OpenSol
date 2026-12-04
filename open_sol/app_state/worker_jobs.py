@@ -87,9 +87,11 @@ class WorkerJobs:
 
     @property
     def results_stale(self) -> bool:
-        """True while results_spec's session was built for a document replaced since (its job's generation is not the
-        current one): the views show no results then (gui ResultsPanel drops its summary on replace)."""
-        return self.results_spec is not None and self._results_generation != self.generation
+        """True while the last build (its summary; results_spec, when its session is still open) was of a document
+        replaced since (its job's generation is not the current one), also a replaced model's job built after the
+        replace or a closed session's kept summary: the views show no results then (gui ResultsPanel drops its summary
+        on replace)."""
+        return self.last_build_summary is not None and self._results_generation != self.generation
 
     def advance_generation(self):
         """Document replaced: jobs still queued or running keep running, but their events stop being current; the

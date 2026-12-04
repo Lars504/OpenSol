@@ -178,7 +178,7 @@ class _ResultsRoutes:
         with self._pages_lock:
             path = self._pages.get(page_id)
         if path is None:
-            raise KeyError(f'no page {page_id!r}: open it again with View in browser')
+            raise FileNotFoundError(f'no page {page_id!r}: open it again with View in browser')   # 404
         with open(path, 'rb') as handle:
             return 'text/html; charset=utf-8', handle.read()
 
@@ -827,11 +827,11 @@ def _study_views(study, spec):
 def _bridge_snapshot(app):
     """results_spec, last_build_summary, last_study_summary and busy of app.bridge_state read together under doc_lock
     (the pump changes them under it): one consistent view of the last job's results. A session of the model before
-    the last New / Open reads as none (ResultsState.stale_build), as gui ResultsPanel drops its summary; the summary of
+    the last New / Open reads as none (WorkerJobs.results_stale), as gui ResultsPanel drops its summary; the summary of
     a run whose session closed is kept (ResultsState.closed_study)."""
     with app.doc_lock:
         state = app.bridge_state
-        if state.last_build_summary is app.results_state.stale_build or state.results_stale:
+        if state.results_stale:
             return types.SimpleNamespace(results_spec=None, last_build_summary=None, last_study_summary=None,
                                          busy=bool(state.busy))
         study = state.last_study_summary

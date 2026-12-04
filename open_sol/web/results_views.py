@@ -65,15 +65,10 @@ class ResultsState:
         self.lock = threading.RLock()
         self._fetch_lock = threading.Lock()
         self._generation = None
-        # the bridge's build summary when the document was last replaced (or of a replaced model's later build):
-        # while app.bridge_state still holds it, its session is the old model's and the Results show nothing (gui
-        # ResultsPanel._on_document_replaced drops its summary). Written under app.doc_lock, never under self.lock.
-        self.stale_build = None
         # (build summary, study summary) of the last finished run whose session closed (a sweep whose last value
         # failed): the bridge drops that summary with its results_spec, gui ResultsPanel keeps it (sweep table, kept
         # values, convergence / estimation reports). Valid while the bridge holds that build. Under app.doc_lock.
         self.closed_study = None
-        app.document.replaced.connect(self._on_replaced)
         self._reset()
         for event_type, handler in (('built', self._on_built), ('build_failed', self._on_build_failed),
                                     ('study_started', self._on_study_started),
@@ -109,21 +104,16 @@ class ResultsState:
                 self._generation = generation
                 self._reset()
 
-    def _on_replaced(self):
-        """New / open (document signal, under doc_lock): the worker's session is the old model's until a build."""
-        self.stale_build = self._app.bridge_state.last_build_summary
-
     # ---- pump events (hook thread) ----
     # The hooks read app.bridge_state itself (under doc_lock), never results_api._bridge_snapshot: they act on the job
-    # whose event this is (a current one) and maintain stale_build / closed_study, which the snapshot applies.
+    # whose event this is (a current one) and maintain closed_study, which the snapshot applies. A replaced model's
+    # results are hidden by WorkerJobs.results_stale (job generations, under doc_lock): no rule here.
     def _current(self, data):
         self.sync()
         return bool(data.get('current', True))
 
     def _on_built(self, data, job):
-        if not self._current(data):
-            with self._app.doc_lock:   # a replaced model's job built after the replace: not this model's session
-                self.stale_build = data['summary']
+        if not self._current(data):   # a replaced model's job: WorkerJobs.results_stale hides its session
             return
         with self._app.doc_lock:   # lock order: doc_lock is never taken while self.lock is held
             spec = self._app.bridge_state.results_spec

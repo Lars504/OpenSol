@@ -68,9 +68,10 @@ there and in `static/` together.
   object identity and dropped on a new `document_generation` (`sync()`). Read its fields under `state.lock`.
 - Read the bridge through `app.results_bridge()` (results_api registers its `_bridge_snapshot`; callable under
   doc_lock), never `app.bridge_state` directly: it hides the old model's session after a New / Open
-  (`WorkerJobs.results_stale` / `ResultsState.stale_build`, as gui ResultsPanel drops its summary) and keeps the
-  summary of a run whose session closed (`closed_study`: a sweep whose last value failed; the pump drops it).
-  `stale_build` / `closed_study` are written under doc_lock, never under `state.lock` (lock order). The `GET
+  (`WorkerJobs.results_stale`: the last build's job generation, the one rule; as gui ResultsPanel drops its summary)
+  and keeps the summary of a run whose session closed (`closed_study`: a sweep whose last value failed; the pump
+  drops it). Lock order: `app.doc_lock` before `state.lock`, never doc_lock inside `state.lock`; `closed_study` is
+  written under doc_lock only. The `GET
   /api/results` reply carries `generation`: results.js forgets the shown field / profile when it changes.
 - A curve view is one `POST /api/results/view` request (`{view, ...choices, compared}`); every ResultPlotView rule
   (unit groups, colours, markers, overlays per drawn series, compared lines, export stems) is computed there.

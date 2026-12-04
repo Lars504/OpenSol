@@ -37,12 +37,16 @@
   const qs = (params) => Object.entries(params).filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== false)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v === true ? '1' : v)}`).join('&');
   const DTYPES = { float32: Float32Array, float64: Float64Array, uint8: Uint8Array };
+  // an array id the server's ArrayStore evicted before it was read (404): the reply holding it is asked again once
+  // (readField, replay frameAt, PlotView.draw, drawPolar), never an error banner
+  class ArrayEvicted extends Error {}
   async function fetchArray(id, dtype = 'float64') {
     const Kind = DTYPES[dtype];
     if (!Kind) throw new Error(`array ${id}: unsupported dtype ${dtype}`);
-    const data = await OS.apiBinary(`/array/${id}`);
-    if (!(data instanceof ArrayBuffer)) throw new Error(`array ${id}: apiBinary returned ${Object.prototype.toString.call(data)}`);
-    return new Kind(data);
+    const res = await fetch(`/array/${id}`, { cache: 'no-store' });
+    if (res.status === 404) throw new ArrayEvicted(`array ${id} is no longer stored`);
+    if (!res.ok) throw new Error(`array ${id}: HTTP ${res.status} ${res.statusText}: ${await res.text()}`);
+    return new Kind(await res.arrayBuffer());
   }
   function failed(what, e) {
     OS.showError(`${what}: ${e && e.message ? e.message : String(e)}`, e && e.traceback);
@@ -316,7 +320,13 @@
           ...overlays.map((o) => ({ name: o.name || '', x: o.x, y: o.y, color: o.color, width: o.width, dash: o.dash })),
           ...compared.map((c) => ({ name: c.name, x: c.x, y: c.y, color: c.color, width: 1.5, dash: c.dash }))];
         series = await Promise.all(entries.map(async (e) => ({ ...e, x: await this.array(e.x), y: await this.array(e.y) })));
-      } catch (e) { if (token === this.drawToken) failed('Results: curves not fetched', e); return; }
+      } catch (e) {
+        if (token !== this.drawToken) return;
+        if (e instanceof ArrayEvicted && !this.evictedRetry) { this.evictedRetry = true; this.refresh(); return; }   // new ids
+        failed('Results: curves not fetched', e);
+        return;
+      }
+      this.evictedRetry = false;
       if (token !== this.drawToken || plot !== this.shownPlot()) return;   // a newer draw / payload
       if (plot.has_log) {   // the plot's own log axes; a user toggle stays until they change (Qt rule)
         const key = JSON.stringify([plot.name, plot.log_x, plot.log_y]);
@@ -705,7 +715,7 @@
   }
 
   let fieldToken = 0;
-  async function readField(query, kind) {   // GET /api/results/field -> shown
+  async function readField(query, kind, retried = false) {   // GET /api/results/field -> shown
     const token = ++fieldToken;
     let reply;
     try { reply = await OS.api(`/api/results/field?${qs(query)}`); }
@@ -717,8 +727,13 @@
       setMessage(reply.message, true);
       return null;
     }
-    const shown = await withArrays(reply);
-    if (token !== fieldToken || !shown) return null;
+    let shown;
+    try { shown = await fieldArrays(reply); }
+    catch (e) {
+      if (!(e instanceof ArrayEvicted) || retried) { if (token === fieldToken) failed('Results: field values not fetched', e); return null; }
+      return token === fieldToken ? readField(query, kind, true) : null;   // read again: new array ids
+    }
+    if (token !== fieldToken) return null;
     showField({ ...shown, kind, query });
     return shown;
   }
@@ -730,9 +745,6 @@
     const elements = m ? { origin: m.origin, length: m.length, sets: await Promise.all(m.sets.map(
       async (set) => ({ alpha: set.alpha, segments: await fetchArray(set.segments, 'float32') }))) } : null;
     return { reply, values, mesh, elements };
-  }
-  async function withArrays(reply) {
-    try { return await fieldArrays(reply); } catch (e) { failed('Results: field values not fetched', e); return null; }
   }
 
   function restoreShownPlane() {   // an unstored vertical cut: the combos go back to the shown field's cut
@@ -885,7 +897,7 @@
         stopReplay(); setMessage('The snapshots changed: press Play again.', true); return;
       }
       const span = Math.max(2, Math.min(16, Math.floor(REPLAY_WINDOW_BYTES / Math.max(1, reply.frame_bytes))));
-      F.frames = { key, count: reply.count, window: span, cache: new Map() };
+      F.frames = { key, count: reply.count, window: span, cache: new Map(), wanted: [], reading: false };
       setMessage(reply.message);
     }
     let index = Number(F.slider.value);
@@ -917,11 +929,15 @@
   function frameAt(frames, index) {   // Promise of replay frame `index` {reply, values, mesh, elements}: read once
     let frame = frames.cache.get(index);
     if (!frame) {
+      const query = qs(fieldQuery({ kept: keptIndex(), index }));
       frame = (async () => {
-        const reply = await OS.api(`/api/results/frame?${qs(fieldQuery({ kept: keptIndex(), index }))}`);
-        if (!reply.available) throw new Error(reply.message);
-        if (reply.index !== index) throw new Error(`replay frame ${index} answered as frame ${reply.index}`);
-        return fieldArrays(reply);
+        for (let attempt = 0; ; attempt++) {
+          const reply = await OS.api(`/api/results/frame?${query}`);
+          if (!reply.available) throw new Error(reply.message);
+          if (reply.index !== index) throw new Error(`replay frame ${index} answered as frame ${reply.index}`);
+          try { return await fieldArrays(reply); }
+          catch (e) { if (!(e instanceof ArrayEvicted) || attempt >= 2) throw e; }   // evicted: read it again
+        }
       })();
       frame.catch(() => {});   // a prefetched frame's failure is reported when it is shown
       frames.cache.set(index, frame);
@@ -929,15 +945,25 @@
     return frame;
   }
 
-  function prefetch(frames, index) {   // the window from `index` on (wrapping when looping); frames behind released
-    const wanted = new Set();
+  // the window from `index` on (wrapping when looping), read one frame at a time in order (a burst of reads would
+  // also make the ArrayStore evict arrays before they are fetched); frames behind are released
+  function prefetch(frames, index) {
+    const wanted = [];
     for (let k = 0; k < frames.window; k++) {
       let at = index + k;
       if (at >= frames.count) { if (!F.loop.checked) break; at %= frames.count; }
-      wanted.add(at);
+      if (!wanted.includes(at)) wanted.push(at);
     }
-    for (const at of frames.cache.keys()) if (!wanted.has(at)) frames.cache.delete(at);
-    for (const at of wanted) frameAt(frames, at);
+    for (const at of frames.cache.keys()) if (!wanted.includes(at)) frames.cache.delete(at);
+    frames.wanted = wanted;
+    prefetchNext(frames);
+  }
+  function prefetchNext(frames) {
+    if (frames.reading || F.frames !== frames) return;
+    const next = frames.wanted.find((at) => !frames.cache.has(at));
+    if (next === undefined) return;
+    frames.reading = true;
+    frameAt(frames, next).catch(() => {}).finally(() => { frames.reading = false; prefetchNext(frames); });
   }
 
   let frameToken = 0;
@@ -1280,8 +1306,14 @@
       await loadPlotStyle();
       series = await Promise.all(lines.map(async (l) => ({ name: l.name || '', x: await fetchArray(l.x), y: await fetchArray(l.y),
                                                           color: l.color, width: l.width, dash: l.dash })));
-    } catch (e) { failed('Results: polar pattern not fetched', e); return; }
+    } catch (e) {
+      if (lines !== FF.polar) return;
+      if (e instanceof ArrayEvicted && !FF.evictedRetry) { FF.evictedRetry = true; FF.view.refresh(); return; }   // new ids
+      failed('Results: polar pattern not fetched', e);
+      return;
+    }
     if (lines !== FF.polar) return;
+    FF.evictedRetry = false;
     if (!FF.holder.plot) {
       FF.polarHost.replaceChildren();
       FF.holder.plot = OSPlot.create(FF.polarHost, { polar: true, title: R.texts.polar_title, style: styleStore.style || {} });
