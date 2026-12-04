@@ -211,9 +211,10 @@ def _array(values, name, axis, arrays):
 
 
 def drawn_axis_ticks(data, axis, scale, log):
-    """(Also scene_export's, for the canvas axes.) AxisTicks of a drawn axis with the Python tick texts (results_plots.axis_tick_strings, each tick at the step of
-    its level: `step` for the major ticks, `minor_steps` per minor tick) where plot.js drew a label; a drawn label that
-    differs from the Python rule raises (plot.js mirrors that rule)."""
+    """AxisTicks of a drawn axis (plot.js `tickJson`; also scene_export's, for the canvas axes) with the Python tick
+    texts (results_plots.axis_tick_strings, each tick at the step of its level: `step` for the major ticks,
+    `minor_steps` per minor tick) where plot.js drew a label; a drawn label that differs from the Python rule raises
+    (plot.js mirrors that rule)."""
     if data is None:
         return None
     _check_keys(data, _TICK_KEYS, f'view_state.ticks.{axis}', required=_TICK_KEYS)

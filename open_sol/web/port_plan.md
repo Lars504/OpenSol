@@ -20,10 +20,6 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | copy | original | fix |
 |---|---|---|
 | `app_state.examples.markdown_plain_text` (regex) | `gui/forms.markdown_plain_text` (Qt QTextDocument) | kept apart on purpose (the gui one needs Qt); goes with gui |
-| `web/results_views._fetch_feature_results`, `_derived_curve_plots` | `gui/results._fetch_feature_results`, `_evaluate_derived_curves` | move both to `app_state/results_study` (or model.result_views); gui and web import them |
-| `plot.js` style groups (LABEL / AXIS / LEGEND / SCALE_BAR / EXPORT groups), `LINE_CHOICES`, `MARKER_CHOICES`, `CHOICE_LABELS`, `CURVE_DEFAULTS`, tips; `DEFAULT_STYLE` | `gui/plot_controls._*_STYLE_GROUPS`, `_LINE_CHOICES`, `_MARKER_CHOICES`, `_CHOICE_LABELS`, `_DEFAULT_CURVE_SETTINGS`, `_*_TIP`; `viz.curve_figure.PlotStyle` defaults | one app_state module with the groups / choices / tips; the server sends them (as the canvas tools texts); `PlotStyle().to_dict()` for the defaults |
-| `plot.js SERIES_COLORS` | `app_state.results_plots.SERIES_COLORS` | send it with the plot data (or with `/api/results/tabs`) |
-| `web/scene_export` imports the private `plot_export._export_path`, `_ticks` | - | make them public in plot_export (two users) |
 
 ## 1. Module inventory (open_sol/gui, 12 660 lines)
 
@@ -36,7 +32,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | `canvas_field_image` | 74 | `app_state.canvas_field` + `scene_api` | **done** |
 | `canvas_sweep` | 118 | `app_state.canvas_sweep` + `scene_api` + `canvas.js` | **done** |
 | `canvas_interaction` | 275 | `app_state.canvas_edit` / `canvas_scene` + `scene_edit` + `canvas.js` | **done** |
-| `canvas` | 1303 | `app_state.canvas_model` / `canvas_scene` / `canvas_texts` + `scene_api` + `canvas.js` | **partial**: no Figure box (the canvas PlotPanel: Labels, scale bar and Exports editing of `canvas_plot_style`, export path, dpi); the stored style is used (scale bar, export) |
+| `canvas` | 1303 | `app_state.canvas_model` / `canvas_scene` / `canvas_texts` + `scene_api` + `canvas.js` (Figure box: `plot.js createControls` mode 'scene') | **done** (differences: section 4) |
 | `preview_3d` | 220 | `scene_export` (Agg PNG) + `canvas.js` | **done** |
 | `mesh_preview` | 47 | `app_state.mesh_store` + `mesh_api` + `mesh.js` | **done** |
 | `worker_bridge` | 120 | `web/worker_pump.py`; both mix in `app_state.worker_jobs.WorkerJobs` (every job rule) | **done** |
@@ -52,15 +48,15 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | `main_window` | 1249 | `server`, `run_api`, `windows_api`, `app_state.run_status` / `file_rules` / `result_pages`, `app.js` | **done** (App round 2: menus, toolbar, shortcuts, windows, Save run, Quit, layout) |
 | `solve_flow_view` | 418 | `app_state.flow_view` + `flow_api` + `flow.js` | **done** |
 | `results_common` | 25 | `model.session`, `model.result_views`, `app_state.results_text` | **done** |
-| `results` | 1034 | `app_state.results_tabs` / `results_text` + `results_api` / `results_views` + `results.js` | **done** (copies: section 0) |
-| `results_field` | 610 | `app_state.results_field` + `results_api` + `results.js` (+ the canvas) | **partial**: the Qt Field tab embeds the canvas Figure box (see `canvas`) |
+| `results` | 1034 | `app_state.results_tabs` / `results_text` + `results_api` / `results_views` + `results.js` | **done** |
+| `results_field` | 610 | `app_state.results_field` + `results_api` + `results.js` (+ the canvas and its Figure box) | **done** |
 | `results_sweep` | 63 | `model.result_views` + `results_views` | **done** |
 | `results_spectra` | 319 | `results_views` + `plot.js` (polar) | **done** |
 | `results_profile` | 186 | `app_state.results_profile` + `results_api` + `canvas.js` profile line | **done** |
 | `results_convergence` | 93 | `app_state.results_study` + `results_api` | **done** |
 | `estimation_results` | 77 | `app_state.results_study` + `results_api` | **done** |
 | `plot_view` | 458 | `results.js` (toolbar, Export curve data, Compare data) + `plot.js` | **done** |
-| `plot_controls` | 1464 | `plot.js createControls` + `plot_export` + `app_settings` (PlotStyle store) | **partial**: the canvas PlotPanel (Figure box) is not ported; the style groups are JS copies (section 0) |
+| `plot_controls` | 1464 | `app_state.plot_style_form` (tables, sent by `GET /api/plot/controls`) + `plot.js createControls` + `plot_export` + `app_settings` (PlotStyle store) | **done** |
 
 ## 2. Feature parity checklist
 
@@ -137,7 +133,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | Mouse: pan, wheel / right-drag zoom about the pointer, axis-margin zoom | done (agent-verified) |
 | Scale bar, axes | done (agent-verified) |
 | Export plot (WYSIWYG, with and without axes) | done (agent-verified) |
-| Figure box (Labels, scale bar, Exports of `canvas_plot_style`) | partial: the stored style is drawn and exported, not editable |
+| Figure box (Axes style + scale bar, Labels, Exports of `canvas_plot_style`) | done (agent-verified) |
 | View in browser button | done (agent-verified) |
 
 ### Results tabs
@@ -146,7 +142,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | Out-of-date banner, sweep label, level label, tab hiding | done (agent-verified) |
 | Field: field / plane, Follow live, Symmetric, Unfold, Show mesh | done (agent-verified) |
 | Field: snapshots, kept sweep values, replay (Play, Loop, Fixed colour limits) | done (agent-verified) |
-| Field: Export data…, Export volume…, Export figure, View in browser | partial: Export figure has no Figure box (canvas row) |
+| Field: Export data…, Export volume…, Export figure (+ Figure box), View in browser | done (agent-verified) |
 | Probes, Spectra, Far field (polar), DFT | done (agent-verified) |
 | Curves & tables, Derived values, Derived curves, Sweep, Parity sectors | done (agent-verified) |
 | Convergence (adapted meshes on the canvas, Keep adapted mesh) | done (agent-verified) |
@@ -205,9 +201,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 
 | item | owner files | what is missing |
 |---|---|---|
-| Canvas Figure box | `canvas.js`, `plot.js createControls` | a canvas mode of `createControls` (Labels, scale bar and Exports groups over `canvas_plot_style`, no Curves tab), canvas.js applying the PlotStyle fields it draws (font, sizes, scale bar), export path / dpi; the Field tab shows the same box |
-| Section 0 copies | results_views, plot.js, scene_export | as listed there |
-| Canvas differences kept on purpose | `canvas.js` | ellipse ROI handles are four edge grips (pyqtgraph: one scale and one rotate handle); no pyqtgraph ViewBox context menu (View All, X / Y axis, Mouse mode, Export…: the toolbar has Fit and Export); double-click fits the view (web only); View in browser sits in the canvas toolbar, not the plot corner |
+| Canvas differences kept on purpose | `canvas.js` | ellipse ROI handles are four edge grips (pyqtgraph: one scale and one rotate handle); no pyqtgraph ViewBox context menu (View All, X / Y axis, Mouse mode, Export…: the toolbar has Fit and Export); double-click fits the view (web only); View in browser sits in the canvas toolbar, not the plot corner; the Figure box sits under the canvas (Qt: in the Field tab only) and the Field tab shows a second one bound to the same store and export file; its Axes page has no x / y limits or tick steps (the view is the zoom) and the colour map row stays in the toolbar / Results Field tab |
 
 ## 5. Before deleting open_sol/gui
 
@@ -218,10 +212,9 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 - Qt-free names still defined in gui (ast scan: top-level functions / constants naming no Qt object). None is imported
   outside gui; check each against section 0 before deleting:
   - with a web or app_state counterpart (delete with gui): `app._install_exception_hooks` (`server.report_error`),
-    `helpers.run_user_operation` (the server's USER_ERRORS refusals), `results._fetch_feature_results` / `_evaluate_derived_curves` (section 0),
+    `helpers.run_user_operation` (the server's USER_ERRORS refusals),
     `results_common._error_text` (bridge call failures: worker_pump), `plot_view.write_export` (results_api export
-    replies), `PlotPanel._best_corner` (plot.js 'best' legend), the `plot_controls` style groups, choices and tips
-    (section 0).
+    replies), `PlotPanel._best_corner` (plot.js 'best' legend).
   - Qt export / drawing glue with no web use (plot_export draws from what plot.js sends): `plot_controls._shared_style`,
     `_drawn_tick_levels`, `_keep_drawn_ticks`, `_drawn_axis_ticks`, `_single_sample`, `_data_range`,
     `_colorbar_data`, `_pen_width_pt`; `canvas._PG_SYMBOLS`, `_plain_html`; `InteractionMixin._ellipse_origin`.
