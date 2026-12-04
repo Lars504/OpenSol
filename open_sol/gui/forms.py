@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..app_state.form_text import (list_text, param_label, param_tooltip, parse_list, parse_number_or_text,
                                    parse_table, selection_entries, table_text, value_text)
+from ..app_state.results_text import display_label  # noqa: F401 (re-exported)
 from ..app_state.form_text import NO_VALUE, SELECTION_KIND_LABELS, FormContext  # noqa: F401 (re-exported)
 from ..app_state.form_text import display_number, format_number, format_quantity  # noqa: F401 (re-exported)
 from ..app_state.form_text import face_cell_counts_text, face_labels_3d  # noqa: F401 (re-exported)
@@ -32,12 +33,6 @@ _STYLE_SELECTORS = ((QtWidgets.QAbstractButton, 'QAbstractButton'),   # combos: 
 
 
 # ---- text helpers ----
-def display_label(text):
-    """GUI text of a snapshot / field label: the ASCII 'lambda = <nm> nm' of core.wavelengths as 'λ = <nm> nm' (the
-    results combos' wording); None / '' unchanged. Labels stay ASCII in the model (snapshot matching, files)."""
-    return text.replace('lambda = ', 'λ = ') if text else text
-
-
 def rich_tooltip(*texts):
     """Rich-text tooltip (Qt word-wraps rich text, not plain text) of texts whose blank-line separated paragraphs
     become <p> and whose '- ' lines become list items; '' when every text is empty."""
