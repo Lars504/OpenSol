@@ -1396,10 +1396,12 @@ def _check_study_default_fit(results_by_name):
     keeps it, a node is never a candidate; the host branch on the cpu 2D solid (_host_fit_checks)."""
     from ..model.meshing import estimate_memory, estimate_meshes, fitted_memory_estimate
     from ..model.schema import get_registry, resolved_solvers, study_default_roles
+    from ..model.spec import MeshSpec
     from ..model.validate import validate
     from .cudss_factor import cudss_available
     registry = get_registry()
     spec = _precision_spec('heat', 'linear', TIME_DEPENDENT_STUDY, 'auto', None, 'gpu')
+    spec.meshes = [MeshSpec(mode='uniform', dx=float(spec.domain.size_x) / _DEVICE_FIT_CELLS)]
     meshes = estimate_meshes(spec, {}, registry)
     expected_roles = frozenset({('p', 'linear')}) if cudss_available() else frozenset()
     switched = bool(expected_roles)
@@ -1444,6 +1446,10 @@ def _check_study_default_fit(results_by_name):
                         'resolved_type': resolved.solver_type.name, 'infos': infos, **host_details}}
 
 
+# cells per axis of the gpu heat transient: its cuDSS factor (n log2 n) outgrows pcg multigrid (~n) above ~400 x 400
+# cells (2026-12 estimates: 920 vs 972 B / cell at the default 200 x 200, ~1100 vs 972 here), where the guard has a
+# lighter plain solver to switch to; estimates only, nothing is allocated
+_DEVICE_FIT_CELLS = 2000
 _HOST_FIT_CELLS = 1000   # cells per axis of the size-limit model: 2 x 1001^2 solid unknowns > SPLU_LIMIT_UNKNOWNS,
                          # while its 1e6 window cells pass the 1-unknown-per-cell rule
 
@@ -2811,8 +2817,10 @@ SOLVER_SELFTEST_CASES = (
     SelfTestCase(
         name='solver_study_default_fit',
         label='Automatic transient direct factor: memory fit guard',
-        description='meshing.fitted_memory_estimate on the CPU, no run: a 2D gpu heat transient (Automatic = the kept '
-                    'cuDSS factor of study_defaults) with a GPU budget 1 byte below its estimate resolves the linear '
+        description='meshing.fitted_memory_estimate on the CPU, no run: a 2D gpu heat transient on a '
+                    f'{_DEVICE_FIT_CELLS} x {_DEVICE_FIT_CELLS}-cell window (Automatic = the kept cuDSS factor of '
+                    'study_defaults, there heavier than pcg multigrid: n log n fill against ~n; the default 200 x 200 '
+                    'factor is the lighter one) with a GPU budget 1 byte below its estimate resolves the linear '
                     'role without the study (pcg multigrid) in fitted_memory_estimate, resolved_solvers and validate '
                     '(one info line at the physics); a budget of twice the estimate keeps the factor; a sparse_direct '
                     'node is never a candidate. The same for a 2D solid_mechanics stationary model (its gpu default: '

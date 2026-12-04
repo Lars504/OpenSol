@@ -909,7 +909,7 @@ class MultigridPreconditioner:
         if not low <= largest_diagonal <= high:   # NaN fails too
             raise ValueError(f'multigrid: largest operator diagonal {largest_diagonal:.3g} outside {low:g} - {high:g}, '
                              'where the float32 hierarchy under- / overflows (rescale the system, or use jacobi)')
-        seconds ={'aggregation': 0.0, 'products': 0.0, 'coarsest': 0.0}
+        seconds = {'aggregation': 0.0, 'products': 0.0, 'coarsest': 0.0}
         if self._device_cycle is not None:   # its plans and graphs hold the old hierarchy's vectors
             self.n_cycle_graphs += self._device_cycle.n_graphs
             self._device_cycle = None

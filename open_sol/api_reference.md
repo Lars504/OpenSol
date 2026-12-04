@@ -19,111 +19,111 @@ Line ranges in api_reference.md (Read with offset / limit; Grep '^## ' lists the
 - lines 613-925: Geometry
 - lines 927-1089: Materials
 - lines 1091-1139: Mesh
-- lines 1141-1302: Solvers
-- lines 1304-2074: Shared help texts
-- lines 2076-2206: Physics type `drift_diffusion` - Semiconductor (drift-diffusion, 2D)
-- lines 2208-2402: Physics type `elastic_waves` - Elastic and Acoustic Waves, time domain (2D, in-plane)
-- lines 2404-2541: Physics type `electric_currents` - Electric Currents
-- lines 2543-2732: Physics type `electrostatics` - Electrostatics
-- lines 2734-2914: Physics type `em_eme` - Electromagnetic Waves, eigenmode expansion (2D)
-- lines 2916-3071: Physics type `em_eme_3d` - Electromagnetic Waves, eigenmode expansion (3D)
-- lines 3073-3316: Physics type `em_fdfd_3d` - Electromagnetic Waves, frequency domain (3D)
-- lines 3318-3505: Physics type `em_fdfd_bor` - Electromagnetic Waves, frequency domain (axisymmetric, azimuthal order m)
-- lines 3507-3644: Physics type `em_fdfd_conical` - Electromagnetic Waves, frequency domain (out-of-plane wave number k_z)
-- lines 3646-3913: Physics type `em_fdfd_ez` - Electromagnetic Waves, frequency domain (2D, electric field out of plane)
-- lines 3915-4202: Physics type `em_fdfd_hz` - Electromagnetic Waves, frequency domain (2D, magnetic field out of plane)
-- lines 4204-4593: Physics type `em_fdfd_nonlinear` - Nonlinear optics, frequency domain (2D, harmonic channels)
-- lines 4595-4719: Physics type `em_fdfd_sphere` - Electromagnetic Waves, frequency domain (spherically symmetric, multipole orders)
-- lines 4721-4966: Physics type `em_fdtd_3d` - Electromagnetic Waves, time domain (3D)
-- lines 4968-5156: Physics type `em_fdtd_bor` - Electromagnetic Waves, time domain (axisymmetric, azimuthal order m)
-- lines 5158-5458: Physics type `em_fdtd_ez` - Electromagnetic Waves, time domain (2D, electric field out of plane)
-- lines 5460-5768: Physics type `em_fdtd_hz` - Electromagnetic Waves, time domain (2D, magnetic field out of plane)
-- lines 5770-5912: Physics type `em_modes` - Electromagnetic Waves, cross-section modes
-- lines 5914-6197: Physics type `heat` - Heat Transfer in Solids
-- lines 6199-6332: Physics type `laminar_flow` - Laminar Flow (2D)
-- lines 6334-6473: Physics type `magnetic_fields_ac` - Magnetic Fields, AC (2D)
-- lines 6475-6594: Physics type `magnetostatics` - Magnetostatics (2D)
-- lines 6596-6710: Physics type `magnetostatics_3d` - Magnetostatics (3D)
-- lines 6712-6951: Physics type `membrane` - Membrane
-- lines 6953-7146: Physics type `pressure_acoustics` - Pressure Acoustics, frequency domain
-- lines 7148-7558: Physics type `solid_mechanics` - Solid Mechanics (2D)
-  - lines 7156-7197: Settings (PhysicsSpec.settings)
-  - lines 7199-7278: Material properties (MaterialSpec.properties)
-  - lines 7280-7314: Fields
-  - lines 7316-7320: Source slots
-  - lines 7322-7328: Feature `solid_mechanics.fixed` - Fixed
-  - lines 7330-7336: Feature `solid_mechanics.roller` - Roller
-  - lines 7338-7344: Feature `solid_mechanics.symmetry` - Symmetry
-  - lines 7346-7355: Feature `solid_mechanics.displacement` - Displacement
-  - lines 7357-7363: Feature `solid_mechanics.fixed_domain` - Fixed (domain)
-  - lines 7365-7374: Feature `solid_mechanics.prescribed_displacement_domain` - Prescribed displacement (domain)
-  - lines 7376-7386: Feature `solid_mechanics.boundary_load` - Boundary load
-  - lines 7388-7398: Feature `solid_mechanics.segment_load` - Boundary load (segment)
-  - lines 7400-7410: Feature `solid_mechanics.body_force` - Body force
-  - lines 7412-7420: Feature `solid_mechanics.temperature_change` - Temperature change
-  - lines 7422-7430: Feature `solid_mechanics.solid_probe` - Solid probe
-  - lines 7432-7438: Feature `solid_mechanics.frequency_probe` - Frequency probe
-  - lines 7440-7446: Feature `solid_mechanics.resonance_table` - Resonance table
-  - lines 7448-7456: Feature `solid_mechanics.thermoelastic_damping` - Thermoelastic damping
-  - lines 7458-7482: Feature `solid_mechanics.optomechanical_coupling` - Optomechanical coupling
-  - lines 7484-7516: Feature `solid_mechanics.brillouin_scattering` - Brillouin scattering spectrum
-  - lines 7518-7529: Feature `solid_mechanics.electrode` - Electrode
-  - lines 7531-7542: Feature `solid_mechanics.electrode_domain` - Electrode (domain)
-  - lines 7544-7558: Feature `solid_mechanics.admittance` - Admittance
-- lines 7560-8002: Physics type `solid_mechanics_3d` - Solid Mechanics (3D)
-  - lines 7568-7594: Settings (PhysicsSpec.settings)
-  - lines 7596-7721: Material properties (MaterialSpec.properties)
-  - lines 7723-7766: Fields
-  - lines 7768-7773: Source slots
-  - lines 7775-7781: Feature `solid_mechanics_3d.fixed` - Fixed
-  - lines 7783-7789: Feature `solid_mechanics_3d.roller` - Roller
-  - lines 7791-7797: Feature `solid_mechanics_3d.symmetry` - Symmetry
-  - lines 7799-7807: Feature `solid_mechanics_3d.displacement` - Displacement
-  - lines 7809-7815: Feature `solid_mechanics_3d.fixed_domain` - Fixed (domain)
-  - lines 7817-7825: Feature `solid_mechanics_3d.prescribed_displacement_domain` - Prescribed displacement (domain)
-  - lines 7827-7839: Feature `solid_mechanics_3d.boundary_load` - Boundary load
-  - lines 7841-7853: Feature `solid_mechanics_3d.body_force` - Body force
-  - lines 7855-7863: Feature `solid_mechanics_3d.temperature_change` - Temperature change
-  - lines 7865-7873: Feature `solid_mechanics_3d.solid_probe` - Solid probe
-  - lines 7875-7881: Feature `solid_mechanics_3d.frequency_probe` - Frequency probe
-  - lines 7883-7889: Feature `solid_mechanics_3d.resonance_table` - Resonance table
-  - lines 7891-7899: Feature `solid_mechanics_3d.mode_shapes` - Mode shapes
-  - lines 7901-7920: Feature `solid_mechanics_3d.squeeze_film_damping` - Squeeze-film damping
-  - lines 7922-7930: Feature `solid_mechanics_3d.thermoelastic_damping` - Thermoelastic damping
-  - lines 7932-7945: Feature `solid_mechanics_3d.electrode` - Electrode
-  - lines 7947-7960: Feature `solid_mechanics_3d.electrode_domain` - Electrode (domain)
-  - lines 7962-7976: Feature `solid_mechanics_3d.admittance` - Admittance
-  - lines 7978-8002: Feature `solid_mechanics_3d.optomechanical_coupling` - Optomechanical coupling
-- lines 8004-8010: Coupling type `acoustics_em_acousto_optic` - Acousto-optic effect (elastic waves -> electromagnetic waves)
-- lines 8012-8018: Coupling type `currents_heat_joule` - Joule heating (electric currents -> heat)
-- lines 8020-8028: Coupling type `electrostatics_acoustics_piezo` - Piezoelectric coupling (electrostatics <-> elastic waves)
-- lines 8030-8038: Coupling type `electrostatics_em_pockels` - Pockels effect (electrostatics -> electromagnetic waves)
-- lines 8040-8046: Coupling type `em_acoustics_photoacoustic` - Photoacoustic heating (electromagnetic waves -> elastic waves)
-- lines 8048-8054: Coupling type `em_heat_joule` - Joule heating (electromagnetic waves -> heat)
-- lines 8056-8066: Coupling type `em_semiconductor_generation` - Photogeneration (electromagnetic waves -> semiconductor)
-- lines 8068-8074: Coupling type `em_solid_optical_force` - Optical force (electromagnetic waves -> solid mechanics)
-- lines 8076-8088: Coupling type `field_transfer` - Field transfer
-- lines 8090-8096: Coupling type `fluid_heat_convection` - Convective heat transport (laminar flow -> heat)
-- lines 8098-8104: Coupling type `heat_em_phase_change` - Phase change (heat -> electromagnetic waves)
-- lines 8106-8112: Coupling type `heat_em_thermo_optic` - Thermo-optic effect (heat -> electromagnetic waves)
-- lines 8114-8120: Coupling type `heat_solid_thermal_strain` - Thermal expansion (heat -> solid mechanics)
-- lines 8122-8128: Coupling type `magnetic_heat_induction` - Induction heating (magnetic fields AC -> heat)
-- lines 8130-8136: Coupling type `magnetic_solid_lorentz_force` - Lorentz force (magnetic fields -> solid mechanics)
-- lines 8138-8150: Coupling type `semiconductor_em_plasma_dispersion` - Free-carrier plasma dispersion (semiconductor -> electromagnetic waves)
-- lines 8152-8160: Coupling type `solid_em_strain_optic` - Strain-optic effect (solid mechanics -> electromagnetic waves)
-- lines 8162-8170: Coupling type `solid_membrane_tension` - Film prestress (solid mechanics -> membrane)
-- lines 8172-8198: Study type `eigenfrequency` - Eigenfrequency
-- lines 8200-8232: Study type `frequency_domain` - Frequency domain
-- lines 8234-8270: Study type `frequency_response` - Frequency response
-- lines 8272-8286: Study type `mode_analysis` - Mode analysis
-- lines 8288-8303: Study type `nonlinear_frequency_domain` - Nonlinear frequency domain
-- lines 8305-8327: Study type `optimization` - Optimization
-- lines 8329-8346: Study type `optomechanics` - Optomechanics
-- lines 8348-8365: Study type `stationary` - Stationary
-- lines 8367-8390: Study type `thermal_noise` - Thermal noise
-- lines 8392-8407: Study type `time_dependent` - Time dependent
-- lines 8409-8477: Templates
-- lines 8479-8735: Results, reports and files
+- lines 1141-1304: Solvers
+- lines 1306-2076: Shared help texts
+- lines 2078-2208: Physics type `drift_diffusion` - Semiconductor (drift-diffusion, 2D)
+- lines 2210-2404: Physics type `elastic_waves` - Elastic and Acoustic Waves, time domain (2D, in-plane)
+- lines 2406-2543: Physics type `electric_currents` - Electric Currents
+- lines 2545-2734: Physics type `electrostatics` - Electrostatics
+- lines 2736-2916: Physics type `em_eme` - Electromagnetic Waves, eigenmode expansion (2D)
+- lines 2918-3073: Physics type `em_eme_3d` - Electromagnetic Waves, eigenmode expansion (3D)
+- lines 3075-3318: Physics type `em_fdfd_3d` - Electromagnetic Waves, frequency domain (3D)
+- lines 3320-3507: Physics type `em_fdfd_bor` - Electromagnetic Waves, frequency domain (axisymmetric, azimuthal order m)
+- lines 3509-3646: Physics type `em_fdfd_conical` - Electromagnetic Waves, frequency domain (out-of-plane wave number k_z)
+- lines 3648-3915: Physics type `em_fdfd_ez` - Electromagnetic Waves, frequency domain (2D, electric field out of plane)
+- lines 3917-4204: Physics type `em_fdfd_hz` - Electromagnetic Waves, frequency domain (2D, magnetic field out of plane)
+- lines 4206-4595: Physics type `em_fdfd_nonlinear` - Nonlinear optics, frequency domain (2D, harmonic channels)
+- lines 4597-4721: Physics type `em_fdfd_sphere` - Electromagnetic Waves, frequency domain (spherically symmetric, multipole orders)
+- lines 4723-4968: Physics type `em_fdtd_3d` - Electromagnetic Waves, time domain (3D)
+- lines 4970-5158: Physics type `em_fdtd_bor` - Electromagnetic Waves, time domain (axisymmetric, azimuthal order m)
+- lines 5160-5460: Physics type `em_fdtd_ez` - Electromagnetic Waves, time domain (2D, electric field out of plane)
+- lines 5462-5770: Physics type `em_fdtd_hz` - Electromagnetic Waves, time domain (2D, magnetic field out of plane)
+- lines 5772-5914: Physics type `em_modes` - Electromagnetic Waves, cross-section modes
+- lines 5916-6199: Physics type `heat` - Heat Transfer in Solids
+- lines 6201-6334: Physics type `laminar_flow` - Laminar Flow (2D)
+- lines 6336-6475: Physics type `magnetic_fields_ac` - Magnetic Fields, AC (2D)
+- lines 6477-6596: Physics type `magnetostatics` - Magnetostatics (2D)
+- lines 6598-6712: Physics type `magnetostatics_3d` - Magnetostatics (3D)
+- lines 6714-6953: Physics type `membrane` - Membrane
+- lines 6955-7148: Physics type `pressure_acoustics` - Pressure Acoustics, frequency domain
+- lines 7150-7560: Physics type `solid_mechanics` - Solid Mechanics (2D)
+  - lines 7158-7199: Settings (PhysicsSpec.settings)
+  - lines 7201-7280: Material properties (MaterialSpec.properties)
+  - lines 7282-7316: Fields
+  - lines 7318-7322: Source slots
+  - lines 7324-7330: Feature `solid_mechanics.fixed` - Fixed
+  - lines 7332-7338: Feature `solid_mechanics.roller` - Roller
+  - lines 7340-7346: Feature `solid_mechanics.symmetry` - Symmetry
+  - lines 7348-7357: Feature `solid_mechanics.displacement` - Displacement
+  - lines 7359-7365: Feature `solid_mechanics.fixed_domain` - Fixed (domain)
+  - lines 7367-7376: Feature `solid_mechanics.prescribed_displacement_domain` - Prescribed displacement (domain)
+  - lines 7378-7388: Feature `solid_mechanics.boundary_load` - Boundary load
+  - lines 7390-7400: Feature `solid_mechanics.segment_load` - Boundary load (segment)
+  - lines 7402-7412: Feature `solid_mechanics.body_force` - Body force
+  - lines 7414-7422: Feature `solid_mechanics.temperature_change` - Temperature change
+  - lines 7424-7432: Feature `solid_mechanics.solid_probe` - Solid probe
+  - lines 7434-7440: Feature `solid_mechanics.frequency_probe` - Frequency probe
+  - lines 7442-7448: Feature `solid_mechanics.resonance_table` - Resonance table
+  - lines 7450-7458: Feature `solid_mechanics.thermoelastic_damping` - Thermoelastic damping
+  - lines 7460-7484: Feature `solid_mechanics.optomechanical_coupling` - Optomechanical coupling
+  - lines 7486-7518: Feature `solid_mechanics.brillouin_scattering` - Brillouin scattering spectrum
+  - lines 7520-7531: Feature `solid_mechanics.electrode` - Electrode
+  - lines 7533-7544: Feature `solid_mechanics.electrode_domain` - Electrode (domain)
+  - lines 7546-7560: Feature `solid_mechanics.admittance` - Admittance
+- lines 7562-8004: Physics type `solid_mechanics_3d` - Solid Mechanics (3D)
+  - lines 7570-7596: Settings (PhysicsSpec.settings)
+  - lines 7598-7723: Material properties (MaterialSpec.properties)
+  - lines 7725-7768: Fields
+  - lines 7770-7775: Source slots
+  - lines 7777-7783: Feature `solid_mechanics_3d.fixed` - Fixed
+  - lines 7785-7791: Feature `solid_mechanics_3d.roller` - Roller
+  - lines 7793-7799: Feature `solid_mechanics_3d.symmetry` - Symmetry
+  - lines 7801-7809: Feature `solid_mechanics_3d.displacement` - Displacement
+  - lines 7811-7817: Feature `solid_mechanics_3d.fixed_domain` - Fixed (domain)
+  - lines 7819-7827: Feature `solid_mechanics_3d.prescribed_displacement_domain` - Prescribed displacement (domain)
+  - lines 7829-7841: Feature `solid_mechanics_3d.boundary_load` - Boundary load
+  - lines 7843-7855: Feature `solid_mechanics_3d.body_force` - Body force
+  - lines 7857-7865: Feature `solid_mechanics_3d.temperature_change` - Temperature change
+  - lines 7867-7875: Feature `solid_mechanics_3d.solid_probe` - Solid probe
+  - lines 7877-7883: Feature `solid_mechanics_3d.frequency_probe` - Frequency probe
+  - lines 7885-7891: Feature `solid_mechanics_3d.resonance_table` - Resonance table
+  - lines 7893-7901: Feature `solid_mechanics_3d.mode_shapes` - Mode shapes
+  - lines 7903-7922: Feature `solid_mechanics_3d.squeeze_film_damping` - Squeeze-film damping
+  - lines 7924-7932: Feature `solid_mechanics_3d.thermoelastic_damping` - Thermoelastic damping
+  - lines 7934-7947: Feature `solid_mechanics_3d.electrode` - Electrode
+  - lines 7949-7962: Feature `solid_mechanics_3d.electrode_domain` - Electrode (domain)
+  - lines 7964-7978: Feature `solid_mechanics_3d.admittance` - Admittance
+  - lines 7980-8004: Feature `solid_mechanics_3d.optomechanical_coupling` - Optomechanical coupling
+- lines 8006-8012: Coupling type `acoustics_em_acousto_optic` - Acousto-optic effect (elastic waves -> electromagnetic waves)
+- lines 8014-8020: Coupling type `currents_heat_joule` - Joule heating (electric currents -> heat)
+- lines 8022-8030: Coupling type `electrostatics_acoustics_piezo` - Piezoelectric coupling (electrostatics <-> elastic waves)
+- lines 8032-8040: Coupling type `electrostatics_em_pockels` - Pockels effect (electrostatics -> electromagnetic waves)
+- lines 8042-8048: Coupling type `em_acoustics_photoacoustic` - Photoacoustic heating (electromagnetic waves -> elastic waves)
+- lines 8050-8056: Coupling type `em_heat_joule` - Joule heating (electromagnetic waves -> heat)
+- lines 8058-8068: Coupling type `em_semiconductor_generation` - Photogeneration (electromagnetic waves -> semiconductor)
+- lines 8070-8076: Coupling type `em_solid_optical_force` - Optical force (electromagnetic waves -> solid mechanics)
+- lines 8078-8090: Coupling type `field_transfer` - Field transfer
+- lines 8092-8098: Coupling type `fluid_heat_convection` - Convective heat transport (laminar flow -> heat)
+- lines 8100-8106: Coupling type `heat_em_phase_change` - Phase change (heat -> electromagnetic waves)
+- lines 8108-8114: Coupling type `heat_em_thermo_optic` - Thermo-optic effect (heat -> electromagnetic waves)
+- lines 8116-8122: Coupling type `heat_solid_thermal_strain` - Thermal expansion (heat -> solid mechanics)
+- lines 8124-8130: Coupling type `magnetic_heat_induction` - Induction heating (magnetic fields AC -> heat)
+- lines 8132-8138: Coupling type `magnetic_solid_lorentz_force` - Lorentz force (magnetic fields -> solid mechanics)
+- lines 8140-8152: Coupling type `semiconductor_em_plasma_dispersion` - Free-carrier plasma dispersion (semiconductor -> electromagnetic waves)
+- lines 8154-8162: Coupling type `solid_em_strain_optic` - Strain-optic effect (solid mechanics -> electromagnetic waves)
+- lines 8164-8172: Coupling type `solid_membrane_tension` - Film prestress (solid mechanics -> membrane)
+- lines 8174-8200: Study type `eigenfrequency` - Eigenfrequency
+- lines 8202-8234: Study type `frequency_domain` - Frequency domain
+- lines 8236-8272: Study type `frequency_response` - Frequency response
+- lines 8274-8288: Study type `mode_analysis` - Mode analysis
+- lines 8290-8305: Study type `nonlinear_frequency_domain` - Nonlinear frequency domain
+- lines 8307-8329: Study type `optimization` - Optimization
+- lines 8331-8348: Study type `optomechanics` - Optomechanics
+- lines 8350-8367: Study type `stationary` - Stationary
+- lines 8369-8392: Study type `thermal_noise` - Thermal noise
+- lines 8394-8409: Study type `time_dependent` - Time dependent
+- lines 8411-8479: Templates
+- lines 8481-8737: Results, reports and files
 
 ## Model spec
 
@@ -1195,13 +1195,15 @@ Params (SolverSpec.settings):
 
 #### Solver type `explicit_kernels` - Explicit time stepping
 
-The fused GPU kernels of an explicit time-stepping engine (em_fdtd_ez / em_fdtd_hz / em_fdtd_3d, elastic_waves, laminar_flow); precision: see the setting. On the CPU backend the same steps run as numpy twins of the kernels, numba-compiled when numba is installed (OPEN_SOL_CPU_KERNELS=numpy keeps numpy); single or double there, several times slower than a GPU: small 2D models and tests.
+The fused GPU kernels of an explicit time-stepping engine (em_fdtd_ez / em_fdtd_hz / em_fdtd_3d, elastic_waves, laminar_flow); precision and spectrum_precision (em_fdtd_3d monitor spectra): see the settings. On the CPU backend the same steps run as numpy twins of the kernels, numba-compiled when numba is installed (OPEN_SOL_CPU_KERNELS=numpy keeps numpy); single or double there, several times slower than a GPU: small 2D models and tests.
 
 - Roles stepper; operators spd, complex_symmetric, general; backends gpu, cpu; precisions single, double, half_storage; grids tensor
 
 Params (SolverSpec.settings):
 - `precision` (default "single"; single | double | half_storage) - Solver precision
   single: float32 fields and arithmetic (every engine). double (em_fdtd_ez / em_fdtd_hz): float64 fields, coefficients and arithmetic, about 2x the field memory and time, for long or high-Q ring-downs where float32 coefficient rounding (~1e-7 of the mode frequency) drifts the phase; materials, coupling slots, absorbed power, probe traces and DFT spectra stay float32 / complex64; refused with nonlinear_medium and gain_medium. half_storage (em_fdtd_3d, elastic_waves, transient laminar_flow): fp16 storage, float32 arithmetic, about half the field memory and up to ~1.5-2x faster; results carry a ~1e-3 relative noise floor (-60 dB): flux spectra with deep nulls, harmonic inversion / Q values and steady states are refused or unusable (validation says so), decaying tails below ~1e-7 of the peak flush to zero.
+- `spectrum_precision` (default "double"; double | mixed) - Spectrum precision
+  How the running spectra (DFTs) of the em_fdtd_3d flux planes, flux boxes, far fields and mode monitors accumulate (other engines: double only; independent of precision). double: complex128 on the device, 64 B per plane cell and wavelength, summed every sample. mixed: each spectrum sums 64 samples in complex64 on the device, then that block is added into a complex128 total on the host and restarts from zero (gpu: an asynchronous copy into pinned memory, no host sync in the step loop): 32 B per plane cell and wavelength on the device, plus 64 B (totals) and 32 B (pinned copy) in host RAM. Its round-off is at most ~4e-6 (typically ~2e-7) of the sum of |sample| per spectrum, independent of the run length, vs ~1e-16 per sample for double: fluxes and mode powers agree with double to ~1e-5 of the gross power through the surface, also for near-cancelling net fluxes (a lossless box); a deep spectral null below ~1e-5 of the gross is not resolved. Extra cost: one block copy and host add per 64 samples (~5-25 % run time when the monitors are large against the grid). The DFT field layers (dft_plane) and harmonic FDTD stay complex64.
 
 #### Solver type `line_block` - Line-block direct solver
 
@@ -1282,7 +1284,7 @@ Params (SolverSpec.settings):
 - `em_fdfd_nonlinear` linear: operator general, Automatic `sparse_direct`, precisions double; back_end auto, scipy_splu, cusolver_qr, cudss, cudss_mixed, mumps, mumps_mixed, pardiso, pardiso_mixed only
 - `em_fdfd_sphere` linear: operator general, Automatic `sparse_direct`, precisions double; back_end auto, scipy_splu, cusolver_qr, cudss, cudss_mixed, mumps, mumps_mixed, pardiso, pardiso_mixed only
 - `em_fdfd_sphere` eigen: operator general, Automatic `arpack_shift_invert`, studies eigenfrequency, precisions double; factorization auto, superlu, cudss, mumps, pardiso only
-- `em_fdtd_3d` stepper: operator general, Automatic `explicit_kernels`, precisions single, half_storage
+- `em_fdtd_3d` stepper: operator general, Automatic `explicit_kernels`, precisions single, half_storage; spectrum_precision double, mixed only
 - `em_fdtd_ez` stepper: operator general, Automatic `explicit_kernels`, precisions single, double
 - `em_fdtd_hz` stepper: operator general, Automatic `explicit_kernels`, precisions single, double
 - `em_modes` eigen: operator general, Automatic `arpack_shift_invert`, precisions double; factorization auto, superlu, cudss, mumps, pardiso, cudss_mixed, mumps_mixed, pardiso_mixed only
@@ -4837,7 +4839,7 @@ Params:
 
 ### Feature `em_fdtd_3d.flux_plane` - Flux plane
 
-Spectral power through a plane spanning the whole physical window. Result 'flux_spectrum': power a.u. (dt-weighted spectra, Re(E x H*) without the 1/2, E averaged across the plane and over two steps as the 2D flux monitor), power_per_cw [W] = power / (2 |S|^2) when every source shares one waveform (cw time-averaged power at unit source amplitude). half_storage stepper: fp16 field noise (~1e-3 of the peak field, ~-60 dB in power), so integrated powers keep ~1e-3 and deep spectral nulls are not resolved.
+Spectral power through a plane spanning the whole physical window. Result 'flux_spectrum': power a.u. (dt-weighted spectra, Re(E x H*) without the 1/2, E averaged across the plane and over two steps as the 2D flux monitor), power_per_cw [W] = power / (2 |S|^2) when every source shares one waveform (cw time-averaged power at unit source amplitude). half_storage stepper: fp16 field noise (~1e-3 of the peak field, ~-60 dB in power), so integrated powers keep ~1e-3 and deep spectral nulls are not resolved. Spectra: four complex128 per plane cell and wavelength (64 B); the stepper's spectrum_precision mixed keeps 32 B of complex64 blocks on the device and the totals in host RAM (~1e-5 of the gross power through the surface).
 
 - Category monitor; selection none (a selection is ignored with a warning); result kind `flux_spectrum`
 
@@ -4854,7 +4856,7 @@ Params:
 
 ### Feature `em_fdtd_3d.flux_box` - Flux box
 
-Net outward spectral power through the six faces of a box object, each snapped to the nearest cell edge (trapezoid weights along face edges, corners shared); every face needs a cell on both sides. Result 'flux_spectrum': power a.u. (dt-weighted spectra, Re(E x H*) without the 1/2, E averaged across the plane and over two steps as the 2D flux monitor), power_per_cw [W] = power / (2 |S|^2) when every source shares one waveform (cw time-averaged power at unit source amplitude). half_storage stepper: fp16 field noise (~1e-3 of the peak field, ~-60 dB in power), so integrated powers keep ~1e-3 and deep spectral nulls are not resolved. Enclose a source to get its radiated power.
+Net outward spectral power through the six faces of a box object, each snapped to the nearest cell edge (trapezoid weights along face edges, corners shared); every face needs a cell on both sides. Result 'flux_spectrum': power a.u. (dt-weighted spectra, Re(E x H*) without the 1/2, E averaged across the plane and over two steps as the 2D flux monitor), power_per_cw [W] = power / (2 |S|^2) when every source shares one waveform (cw time-averaged power at unit source amplitude). half_storage stepper: fp16 field noise (~1e-3 of the peak field, ~-60 dB in power), so integrated powers keep ~1e-3 and deep spectral nulls are not resolved. Spectra: four complex128 per plane cell and wavelength (64 B); the stepper's spectrum_precision mixed keeps 32 B of complex64 blocks on the device and the totals in host RAM (~1e-5 of the gross power through the surface). Enclose a source to get its radiated power.
 
 - Category monitor; selection domain entities, object kinds box, exactly 1; result kind `flux_spectrum`
 
@@ -4946,7 +4948,7 @@ Params:
 - `wavelength_stop` [m] (default 8e-07; > 0) - Longest wavelength
   > wavelength_start (equal only with n_wavelengths = 1).
 - `n_wavelengths` (int; default 5; >= 1) - Number of wavelengths
-  Evenly spaced in wavelength (not frequency); 1 = the range centre. Each wavelength costs a cross-section mode solve at build (host scipy) and four complex128 window planes; 3-11 typical.
+  Evenly spaced in wavelength (not frequency); 1 = the range centre. Each wavelength costs a cross-section mode solve at build (host scipy) and four complex128 window planes (stepper spectrum_precision mixed: complex64 on the device, totals in host RAM); 3-11 typical.
 
 ### Feature `em_fdtd_3d.far_field` - Far-field pattern
 
@@ -4959,7 +4961,7 @@ Params:
 - `wavelength_stop` [m] (default 8e-07; > 0) - Longest wavelength
   > wavelength_start (equal only with n_wavelengths = 1).
 - `n_wavelengths` (int; default 5; >= 1) - Number of wavelengths
-  Evenly spaced in wavelength (not frequency); 1 = the range centre. Each wavelength stores four complex128 spectra on the six box faces (64 B per face cell).
+  Evenly spaced in wavelength (not frequency); 1 = the range centre. Each wavelength stores four complex128 spectra on the six box faces (64 B per face cell; stepper spectrum_precision mixed: 32 B of complex64 on the device, totals in host RAM).
 - `cut_plane` (default "xz"; xz | yz | xy) - Cut plane
   Angles run counter-clockwise from its first axis (+x for xz and xy, +y for yz) toward its second (+z, +z, +y).
 - `n_angles` (int; default 360; >= 1) - Number of angles
