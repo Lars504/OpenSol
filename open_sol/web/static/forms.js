@@ -238,7 +238,11 @@
     const input = row.querySelector('input[type=text], select, textarea, .fs-readonly');
     if (input) input.classList.toggle('invalid', Boolean(message));
     const readback = row.querySelector('.fs-readback');
-    if (readback) readback.textContent = live ? live.readback : (field.readback || '');
+    if (readback) {
+      readback.textContent = live ? live.readback : (field.readback || '');
+      const text = readback.parentElement.querySelector('input');   // the read-back never covers the typed text
+      if (text) text.style.paddingRight = readback.textContent ? `${readback.offsetWidth + 10}px` : '';
+    }
     if (input && input.tagName !== 'SELECT') {
       const tip = [message, field.tip].filter(Boolean).join('\n\n');
       input.title = tip;
