@@ -5,11 +5,15 @@ fields."""
 from dataclasses import replace
 
 from ..model.definition_helpers import DISCRETIZATION_SETTING
-from ..model.geometry import plane_axes
-from ..model.schema import FREE_MESH_KINDS, MESH_PARAMS, Param, param_in_space
+from ..core.backend import cupy_installed
+from ..model.geometry import GEOMETRY_KINDS, plane_axes
+from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_PARAMS, PRECISIONS, SOLVER_BACKENDS,
+                            SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES, Param, expected_auto_choice, fill_defaults,
+                            known_physics, param_in_space, solver_backend, solver_grid, solver_misfit,
+                            unavailable_reason, with_node_precision)
 from ..model.spec import RefinementSpec
-from .document import harmonic_channel_names
-from .form_text import face_labels_3d
+from .document import harmonic_channel_names, solver_users
+from .form_text import face_labels_3d, parse_number_or_text, selection_entries
 
 MAX_EVERY = 1_000_000_000   # largest 'Step every' / 'Transfer every'
 ELEMENT_MESH_SETTINGS = frozenset({DISCRETIZATION_SETTING})   # physics settings shown only on an element mesh
@@ -289,3 +293,238 @@ def set_mesh_mode(document, mesh_name, mode, origin=None):
     note = (f'Automatic sizes not filled in: {error or "no mesh estimate"}'
             if changed and fills_in and auto_dx is None else None)
     return changed, note
+
+
+# ---- solvers, parameters, selections (settings_panel) ----
+SOLVER_BACKEND = Param(
+    'backend', 'choice', 'auto', label='Run on', choices=SOLVER_BACKENDS,
+    choice_labels=(('auto', 'Automatic (graphics card)' if cupy_installed() else 'Automatic (processor)'),
+                   ('gpu', 'Graphics card'), ('cpu', 'Processor')),
+    help="Where every physics and solver runs: auto = gpu when cupy is installed, else cpu; cpu needs every physics "
+         "to declare it (describe: each physics type's Backends line; validation names the others)",
+    tip='Where the physics and their solvers run.\n\n'
+        'Automatic uses the graphics card when its software (cupy) is installed, else the processor. The processor '
+        'runs only some physics: the Add physics menu greys out the others and the check names any already in '
+        'the model.')
+SOLVER_PRECISION = Param(
+    'precision', 'choice', 'auto', label='Precision', choices=SOLVER_DEFAULT_PRECISIONS,
+    choice_labels=(('auto', 'Each solver its own'),
+                   *((name, text[0].upper() + text[1:]) for name, text in PRECISIONS.items())),
+    help='Model-wide solver precision (describe SolverDefaultsSpec.precision)',
+    tip='Number precision of every solver that offers it, for example double precision everywhere.\n\n'
+        'A solver you added keeps the precision set in its own settings. Solvers without that precision keep '
+        'their own, and the check lists them. Each solver its own: every solver uses its usual precision.')
+SUBPIXEL_SMOOTHING = Param(
+    'subpixel_smoothing', 'bool', False, label='Smooth material interfaces',
+    help='Anisotropic permittivity averaging at material interfaces (describe SolverDefaultsSpec.subpixel_smoothing)',
+    tip='Averages the permittivity of the cells and faces a material boundary cuts, so curved and slanted '
+        'boundaries are no longer staircased: resonances and modes converge faster with the mesh.\n\n'
+        'Used by the 2D time-domain and frequency-domain electromagnetic physics (not in an optimization study); '
+        'the other physics ignore it, and the check lists them.')
+CONFORMAL_BOUNDARIES = Param(
+    'conformal_boundaries', 'bool', False, label='Follow curved walls',
+    help='Curved walls at their drawn position (describe SolverDefaultsSpec.conformal_boundaries)',
+    tip='Places curved and slanted walls where they are drawn instead of on the nearest cell edges, so resonances '
+        'and flows converge faster with the mesh.\n\n'
+        'Used by the perfect electric conductors of the 2D time-domain electromagnetic physics and of the waveguide '
+        'cross-section modes, the solid walls of laminar flow, and in heat and the electric physics by held '
+        'temperatures and voltages, insulating walls and the heat flux, cooling, current and charge on object '
+        'boundaries; the other physics ignore it, and the check lists them.')
+SOLVERS_INTRO = ('Each physics hands its equations to a solver. Without solver nodes every physics uses its automatic '
+                  'choice, shown in the Solver group of its settings. Add a solver to change the method or its '
+                  'precision: it is assigned at once to every physics that can use it, and each physics can pick '
+                  'another one in its own settings.')
+PARAMETER_COLUMN_TIPS = (
+    'Name used to refer to this value in any field of the model.\n\n'
+    'Letters, digits and underscores, not starting with a digit.',
+    'A number or an expression of other parameters, constants and functions, such as 550*nm.',
+    'The evaluated value in base units: metres, seconds, kelvin and so on.',
+    'Free text, such as the meaning and the unit.')
+NUMBER_WORDS = ('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
+SELECTION_NOUNS = {'domain': 'area', 'boundary': 'edge', 'point': 'point', 'line': 'line'}
+COUPLINGS_INTRO = ('Couplings pass a result of one physics into another: for example, light absorbed in a metal '
+                    'heats it, or a rise in temperature changes the refractive index.')
+
+
+def count_words(count):
+    """'one' to 'ten', digits above."""
+    return NUMBER_WORDS[count] if 0 <= count < len(NUMBER_WORDS) else str(count)
+
+
+def selection_hint(feature_type):
+    """'Select one point.', 'Select one to four lines.', plus the boundary and uniform-mesh notes."""
+    minimum, maximum = feature_type.min_entities, feature_type.max_entities
+    if maximum == minimum:
+        count, plural = count_words(minimum), minimum != 1
+    elif maximum is None:
+        count, plural = f'at least {count_words(minimum)}', minimum != 1
+    else:
+        count, plural = f'{count_words(minimum)} to {count_words(maximum)}', True
+    nouns = [('line' if name == 'line' else GEOMETRY_KINDS[name].label.lower()) if name in GEOMETRY_KINDS
+             else str(name) for name in feature_type.object_kinds]
+    if not nouns:
+        nouns = [SELECTION_NOUNS.get(feature_type.selection_kind, str(feature_type.selection_kind))]
+    what = ' or '.join(f'{noun}s' if plural else noun for noun in nouns)
+    sentences = [f'Select {count} {what}.']
+    if feature_type.selection_kind == 'boundary':
+        if not feature_type.allow_outer_faces:
+            sentences.append('Domain edges cannot be selected.')
+        if not feature_type.allow_interior:
+            sentences.append('Object outlines cannot be selected.')
+    if feature_type.requires_uniform_mesh:
+        sentences.append('The mesh becomes uniform while this feature is enabled.')
+    return ' '.join(sentences)
+
+
+def automatic_solver_text(registry, solver_role, backend, grid, study):
+    """(label, tip) of a role's Automatic solver on this machine: the type label plus, for a direct solver, the back
+    end its 'auto' setting runs as here (schema.expected_auto_choice)."""
+    type_name, settings = solver_role.automatic(backend, grid, study)
+    try:
+        solver_type = registry.solver_type(type_name)
+    except KeyError:
+        return str(type_name), ''
+    label, tip = solver_type.label, solver_type.summary or solver_type.description
+    if backend not in ('gpu', 'cpu'):
+        return label, tip
+    expected = expected_auto_choice(fill_defaults(solver_type.params, settings), solver_role, backend, grid)
+    if expected is not None:
+        key, value = expected
+        param = next((param for param in solver_type.params if param.name == key), None)
+        choice_text = dict(param.choice_labels).get(value, value) if param is not None else value
+        label = f'{label}: {choice_text}'
+        tip += f'\n\nOn this computer it runs as: {choice_text}.'
+    return label, tip
+
+
+def solver_entries(registry, spec, physics_type, role, solver_role, grid):
+    """(entries, item tips, disabled reasons) of a physics' role combo on its solver grid kind: Automatic (value
+    None), then the solver nodes whose type fills the role (misfits and nodes set to a back end this machine cannot run
+    disabled with the reason)."""
+    backend = solver_backend(spec)
+    automatic_label, automatic_tip = automatic_solver_text(registry, solver_role, backend, grid, spec.study.type)
+    automatic_tip += ('\n\nUses the default solver settings and the precision chosen under Solvers; add a solver '
+                      'under Solvers to change them, then choose it here.')
+    entries, tips, disabled = [(None, f'Automatic ({automatic_label})')], {None: automatic_tip}, {}
+    for node in spec.solvers:
+        try:
+            solver_type = registry.solver_type(node.type)
+        except KeyError:
+            continue
+        if role not in solver_type.roles:
+            continue
+        entries.append((node.name, f'{node.name}  ({solver_type.label})'))
+        tips[node.name] = solver_type.summary or solver_type.description
+        settings = node.settings if isinstance(node.settings, dict) else {}
+        values = fill_defaults(solver_type.params,
+                               with_node_precision(spec, solver_type, settings, solver_role, backend, grid,
+                                                   spec.study.type))
+        reason = (solver_misfit(solver_type, values, physics_type, role, spec.study.type, backend, grid)
+                  or unavailable_reason(solver_type, values, backend) if backend in ('gpu', 'cpu') else '')
+        if reason:
+            disabled[node.name] = reason
+    return entries, tips, disabled
+
+
+def assigned_solver(spec, physics_name, role):
+    """Solver node assigned to a role of a physics (None = Automatic)."""
+    solvers = spec.physics_by_name(physics_name).solvers
+    return (solvers.get(role) or None) if isinstance(solvers, dict) else None
+
+
+def solver_roles_in_study(spec, physics_type):
+    """(role, solver_role) of a physics type the current study uses."""
+    return [(role, solver_role) for role, solver_role in physics_type.solver_roles.items()
+            if solver_role.used_in(spec.study.type)]
+
+
+def solver_role_label(role):
+    """'Linear system' style row label of a solver role."""
+    return SOLVER_ROLES[role]
+
+
+SOLVER_DEFAULT_PARAMS = (SOLVER_BACKEND, SOLVER_PRECISION, SUBPIXEL_SMOOTHING, CONFORMAL_BOUNDARIES)
+SOLVER_ROLE_TIP = 'How this physics solves its {role}.'
+SOLVER_COMBO_TIP = 'Solver for the {role} of this physics.'
+NO_SOLVER_TO_CHOOSE = 'This physics has no solver to choose in the current study.'
+SOLVE_FLOW_TIP = ('A flow chart of every step of a run of this model: meshes, materials, the solver each physics uses '
+                  'and why, the physics, couplings, the study loop and the results.\n\n'
+                  'Each step shows its estimated memory and run time; click a step to see the items and what they are '
+                  'computed from.')
+SOLVER_USED_BY_TIP = "Physics roles this solver fills. Assign it in the Solver group of a physics' settings."
+
+
+def solver_default_values(spec) -> dict:
+    defaults = spec.solver_defaults
+    return {param.name: getattr(defaults, param.name) for param in SOLVER_DEFAULT_PARAMS}
+
+
+def solver_in_use_text(registry, spec) -> str:
+    """One line per physics role the current study uses: the solver node, or Automatic (its type here)."""
+    lines = []
+    for physics, physics_type in known_physics(spec, registry):
+        for role, solver_role in solver_roles_in_study(spec, physics_type):
+            node = assigned_solver(spec, physics.name, role)
+            lines.append(f'{physics.name}, {SOLVER_ROLES[role].lower()}: '
+                         + (node or 'Automatic ({})'.format(automatic_solver_text(
+                             registry, solver_role, solver_backend(spec), solver_grid(spec, physics),
+                             spec.study.type)[0])))
+    return ('\n'.join(lines) if lines else
+            'No physics of this model has a solver to choose in the current study.')
+
+
+def solver_used_by_text(spec, name) -> str:
+    users = solver_users(spec, name)
+    return (', '.join(f'{physics} ({SOLVER_ROLES.get(role, role).lower()})' for physics, role in users)
+            or 'nothing yet: pick it in the Solver group of a physics')
+
+
+def solver_default_edit(attribute, value):
+    """(section, apply, label) of a solver_defaults field ('all': the tree label and the physics' solver fits follow
+    the backend)."""
+    return 'all', lambda spec: setattr(spec.solver_defaults, attribute, value), f'Set solver default {attribute}'
+
+
+def selection_kind_edit(selection_name, kind):
+    """apply of 'Set <selection> kind': entities the new kind cannot hold are dropped, an interface gets a side."""
+    def apply(spec):
+        selection = spec.selection(selection_name)
+        eligible = {entity for entity, _label, _tooltip in selection_entries(spec, kind, exclude=(selection_name,))}
+        selection.kind = kind
+        selection.entities = [entity for entity in selection.entities if entity in eligible]
+        selection.side = (selection.side or INTERFACE_SIDES[0]) if kind == 'interface' else ''
+    return apply
+
+
+def remove_parameters_edit(names):
+    """apply of 'Remove parameters' (ValueError without names)."""
+    names = set(names)
+    if not names:
+        raise ValueError('Remove parameters: select whole rows first')
+
+    def apply(spec):
+        missing = names - {parameter.name for parameter in spec.parameters}
+        if missing:
+            raise KeyError(f"no parameter {', '.join(sorted(missing))}")
+        spec.parameters = [parameter for parameter in spec.parameters if parameter.name not in names]
+    return apply
+
+
+def parameter_edit(registry, name, column, text):
+    """(section, apply, label) of a Parameters table cell commit: column 'name' (a rename rewrites expressions in every
+    section: 'all'), 'expression' (ValueError when empty) or 'description'; None when nothing changes."""
+    if column == 'name':
+        new_name = text.strip()
+        if new_name == name:
+            return None
+        return 'all', lambda spec: spec.rename_parameter(name, new_name, registry), f'Rename parameter {name}'
+    if column == 'expression':
+        if not text.strip():
+            raise ValueError(f"Parameter '{name}': an expression is required")
+        expression = parse_number_or_text(text)
+        return ('parameters', lambda spec: setattr(spec.parameter(name), 'expression', expression),
+                f'Set parameter {name}')
+    if column == 'description':
+        return ('parameters', lambda spec: setattr(spec.parameter(name), 'description', text),
+                f'Describe parameter {name}')
+    raise ValueError(f'unknown parameter column {column!r}')
