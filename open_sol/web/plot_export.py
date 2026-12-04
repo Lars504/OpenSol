@@ -11,7 +11,8 @@ from dataclasses import fields
 
 import numpy as np
 
-from ..viz.curve_figure import AxesData, AxisTicks, CurveData, PlotStyle, save_curve_figure
+from ..viz.curve_figure import (LEGEND_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks, CurveData, PlotStyle,
+                                save_curve_figure)
 
 CSS_PX_PER_INCH = 96.0                 # plot.js sizes are CSS px
 PX_PER_PT = CSS_PX_PER_INCH / 72.0     # plot.js widths / marker sizes are px, CurveData's pt
@@ -25,6 +26,7 @@ _VIEW_KEYS = {'xrange', 'yrange', 'y2range', 'xlog', 'ylog', 'series', 'labels',
 _VIEW_SERIES_KEYS = {'name', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis', 'visible'}
 _DATA_KEYS = {'name', 'x', 'y'}
 _TICK_KEYS = {'major', 'major_labels', 'minor', 'minor_labels'}
+_AXIS_PART_KEYS = {'labels': {'x', 'y', 'y2', 'title'}, 'scales': {'x', 'y', 'y2'}, 'ticks': {'x', 'y', 'y2'}}
 _STYLE_FIELDS = {style_field.name: style_field for style_field in fields(PlotStyle)}
 
 
@@ -38,9 +40,11 @@ def export(app, req):
     view = body['view_state']
     _check_keys(view, _VIEW_KEYS, 'view_state', required=_VIEW_KEYS - {'y2range'})
     path = _export_path(body['path'], body.get('format') or '')
-    style = _style(view['style'], body.get('style') or {}, view['legend'], view['labels'].get('title', ''))
-    curves = _curves(view['series'], body['series'])
     labels, scales, ticks = view['labels'], view['scales'], view['ticks']
+    for what, part in (('labels', labels), ('scales', scales), ('ticks', ticks)):
+        _check_keys(part, _AXIS_PART_KEYS[what], f'view_state.{what}')
+    style = _style(view['style'], body.get('style') or {}, view['legend'], labels.get('title', ''))
+    curves = _curves(view['series'], body['series'])
     axes = AxesData(x_label=str(labels.get('x', '')), y_label=str(labels.get('y', '')),
                     x_log=_bool(view['xlog'], 'xlog'), y_log=_bool(view['ylog'], 'ylog'),
                     x_range=_range(view['xrange'], 'xrange'), y_range=_range(view['yrange'], 'yrange'),
@@ -95,11 +99,12 @@ def _style(screen_style, overrides, legend, title):
         _check_keys(source, _STYLE_FIELDS, what)
         for key, value in source.items():
             default = getattr(PlotStyle, key)
-            if isinstance(value, bool) != isinstance(default, bool) or not isinstance(value, (type(default), int)):
+            accepted = (float, int) if isinstance(default, float) else type(default)
+            if isinstance(value, bool) != isinstance(default, bool) or not isinstance(value, accepted):
                 raise ValueError(f'{what}.{key} must be a {type(default).__name__}, not {value!r}')
             values[key] = type(default)(value)
     style = PlotStyle(**values)
-    for key, choices in (('tick_direction', ('in', 'out')),):
+    for key, choices in (('tick_direction', TICK_DIRECTIONS), ('legend_location', LEGEND_LOCATIONS)):
         if getattr(style, key) not in choices:
             raise ValueError(f'style.{key} must be one of {choices}')
     if legend == 'none':

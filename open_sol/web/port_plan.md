@@ -14,9 +14,10 @@ generic dict/list settings form, issues, messages, progress, memory, live-frame 
 Arriving while this was written (being written, not reviewed here): `mesh_api.py` (`/api/estimates`,
 `/api/mesh/preview`, `/api/mesh/built_counts`, `/api/mesh/memory_override`), `results_api.py` (result views, field
 arrays, View in browser page), `settings_api.py` (`/api/settings`, `/api/recent`, `/api/start_dir`, `/api/examples`).
-Not yet present: `forms_schema`, `scene_api`, `plot_export` (server start fails until every `server.EXTENSIONS` module
-exists with `register(app)`) and plot.js / forms.js / canvas.js / mesh.js / results.js; no `window.OS` plugin API in
-app.js yet. Rows below marked "not started" for mesh_preview / results* / helpers may already be partial: re-check.
+Since then (commits bd12a7b, 2f880fa; not reviewed here): all six `server.EXTENSIONS` modules exist
+(`forms_schema`, `scene_api`, `plot_export` too) and `static/{canvas,mesh,plot,results}.js`; no forms.js. Rows below
+for canvas*, mesh*, results*, plot*, forms / settings forms marked "not started" are now at least partial: re-check
+them at the start of sprint 2. Section 0 extraction started: `app_state/examples.py`, `app_state/defaults.py`.
 
 ## 0. Blocking constraint: `gui_on_top` contract
 
@@ -32,7 +33,7 @@ Sprint-1 duplications to remove in sprint 2 (each a second copy of a rule that a
 | copy | original | fix |
 |---|---|---|
 | ~~`web/app_settings.ExampleCatalog` / `examples_menu_tree`~~ | `gui/examples.py` | **done**: moved to `app_state/examples.py`; gui/examples and app_settings re-export it |
-| `web/model_view.examples` / `_example_entry` / `EXAMPLES_DIR` (third catalog copy) | `app_state/examples.py` | model_view imports `app_state.examples` (or drops `examples()`: `/api/examples` is the one list) |
+| ~~`web/model_view.examples` (third catalog copy)~~ | `app_state/examples.py` | **done** (bd12a7b: `/api/examples` is the one list); model_view still takes `EXAMPLES_DIR` through the app_settings re-export: import it from `app_state.examples` directly |
 | `app_state.examples.markdown_plain_text` (regex) vs `gui/forms.markdown_plain_text` (Qt QTextDocument render) | - | kept apart on purpose: the gui one needs Qt; the regex one moved with the catalog (example summaries). Revisit with the server-side Markdown renderer |
 | `web/model_view._flat_nodes` tree order | `gui/model_tree._tree_nodes` | shared tree-node list (Qt-free part of model_tree) |
 | `server.DEFAULT_TEMPLATE` | `app_state.defaults.DEFAULT_TEMPLATE` (gui/app imports it) | server imports it from app_state (server agent) |
@@ -60,7 +61,7 @@ Sprint-1 duplications to remove in sprint 2 (each a second copy of a rule that a
 | `estimation_results` | 186 | Estimation tab: fitted values, errors, measured vs model, plots, Use fitted values | widgets | table rows from `analytic.estimation_report` | `results_api` + `results.js` + `plot.js` | not started | - |
 | `canvas_sweep` | 191 | sweep sliders, shown sweep value, `at_sweep_values` estimates, status, Build mesh at value | sliders | `_sweep_axes`, `_nearest_index`, status text | `scene_api` + `canvas.js` | not started | estimates per slider move (CPU) -> debounce |
 | `results_sweep` | 203 | Sweep tab plots + overlays | ResultPlotView | all data via `analytic.sweep_quantities` / `sweep_overlay_xy` | `results_api` + `results.js` | not started | - |
-| `examples` | 217 -> 7 | Examples catalog (raw JSON scan) | none | **moved**: `app_state/examples.py` (+ `examples_menu_tree`, thread lock); gui/examples re-exports | `settings_api` `/api/examples` | **done** (model_view still has its own copy) | - |
+| `examples` | 217 -> 7 | Examples catalog (raw JSON scan) | none | **moved**: `app_state/examples.py` (+ `examples_menu_tree`, thread lock); gui/examples re-exports | `settings_api` `/api/examples` | **done** (no web copy left) | - |
 | `results_convergence` | 230 | Convergence tab, adapted meshes on canvas, Keep adapted mesh | widgets | table rows, Richardson text | `results_api` + `results.js` | not started | adapted meshes -> `mesh_api` |
 | `preview_3d` | 235 | mplot3d picture, drag to turn, stretch z, field cut planes, Reset, Export image | FigureCanvasQTAgg, mouse drag | redraw from `viz.scene_figure` | `scene_api` `/preview3d.png?azim&elev&stretch&planes` (Agg) + `canvas.js` drag -> throttled re-render | not started | matplotlib render cost per drag step: render small while dragging, full on release |
 | `mesh_preview` | 291 | `ElementMeshStore`: built + preview element meshes, keys, auto previews | QObject signals, QTimer | key/outdated/pending logic, `_built_mesh_drawings` | `mesh_api` + `mesh.js` | not started | tetra meshes: send edges as `$array` float32, cut planes server-side |

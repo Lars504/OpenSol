@@ -32,3 +32,18 @@ there and in `static/` together.
 - Examples: the only list is `GET /api/examples` (`app_state.examples.examples_menu_tree`, re-exported by
   app_settings; the `list_examples` op calls that route); `open_example` takes its `file`. The catalog is the Qt
   GUI's too: no local copy.
+
+## Results (`results_api`, `static/results.js`)
+
+- Session reads go through `app.worker_call` and are refused (`{available: false, message}`) while
+  `bridge_state.busy`, also when no session exists or it was lost (a sweep / refinement level that failed last): a
+  call would block the request thread until the job ends; views refetch on `built` / `study_finished`.
+- Never hold `app.doc_lock` across `worker_call`: deep-copy the document's definitions under the lock, then call.
+- Post-processing (derived values, derived curves, references) comes from the document's current definitions, never
+  the built spec's (gui sub file "Post-processing edits"); references over the session parameters.
+- Field images reach the browser on uniform cells: native non-uniform cells (graded snapshots, `x_centers` /
+  `y_centers` set) are resampled server-side to the containing cell (`viz.common.edges_from_centers`, never
+  midpoints); `resampled` says so.
+- `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.
+- Debt (port_plan.md section 0): local mirrors of Qt-module code (snapshot reads, sweep plots, derived rows, View in
+  browser target / folder / file stem) until they move to a shared Qt-free module; change both copies together.

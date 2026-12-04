@@ -29,11 +29,9 @@
   // ---------------------------------------------------------------- data
   async function fetchArray(ref) {
     // bytes at /array/<id> (little-endian C order); an evicted id 404s: the caller refetches the scene
-    const response = await fetch('/array/' + encodeURIComponent(ref.$array));
-    if (!response.ok) throw new Error(`array ${ref.$array}: HTTP ${response.status}`);
     const Type = DTYPES[ref.dtype];
     if (!Type) throw new Error(`unsupported array dtype ${ref.dtype}`);
-    return new Type(await response.arrayBuffer());
+    return new Type(await OS.apiBinary('/array/' + encodeURIComponent(ref.$array)));
   }
 
   function zQuery(prefix) { return layerZ == null ? '' : `${prefix}z=${encodeURIComponent(layerZ)}`; }
@@ -164,11 +162,7 @@
     return kind;
   }
 
-  function isDark() {
-    const bg = cssVar('--panel', '#ffffff');
-    const [r, g, b] = bg.startsWith('#') && bg.length === 7 ? rgb(bg) : [255, 255, 255];
-    return 0.299 * r + 0.587 * g + 0.114 * b < 128;
-  }
+  function isDark() { return OS.theme() === 'dark'; }
 
   // ---------------------------------------------------------------- drawing
   function tracePolylines(run, close) {
@@ -596,8 +590,6 @@
     canvas.addEventListener('dblclick', () => { fitView(); draw(); });
     new ResizeObserver(resize).observe(wrap);
     loadScene();   // the first state may have arrived before the mount
-    if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
-    new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   }
 
   function update(state) {
@@ -614,11 +606,12 @@
   }
 
   function start() {
-    if (!window.OS) { console.error('canvas.js: window.OS is missing (load app.js first)'); return; }
+    if (!window.OS) throw new Error('canvas.js: window.OS is missing (app.js must load first)');
     OS.registerPanel('model', { title: 'Model', area: 'right', order: 0, mount, update });
-    OS.on('state', update);
+    // update(state) runs after every state refetch (panel contract); 'select' arrives first on a selection change
     OS.on('select', () => { if (el && scene) loadSelection(); });
+    OS.on('theme', draw);
   }
 
-  if (window.OS) start(); else window.addEventListener('load', start, { once: true });
+  start();   // index.html loads app.js (window.OS) first
 })();
