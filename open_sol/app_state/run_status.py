@@ -30,6 +30,9 @@ BUILD_MEMORY_HEADERS = ('Build stage', 'Graphics card memory')
 PROGRESS_BAR_TIP = ('Progress of the whole run: every stage (background solve, wavelength solves, ...) and every '
                     'sweep value.\n\nThe Progress tab shows the current stage on its own.')
 MEMORY_STARTING = 'GPU: starting up…'
+QUIT_WAIT_TEXT = ('Waiting for the running solve…\nThe current calculation (on the graphics card or the processor) has '
+                  'to finish before open_sol can exit cleanly.\nForce quit ends the process now; unsaved changes are '
+                  'lost.')
 
 
 def finite(value) -> bool:

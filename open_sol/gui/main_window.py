@@ -13,7 +13,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .. import __version__
 from ..app_state.canvas_edit import CANVAS_TOOLS as _CANVAS_TOOLS, TOOLBAR_TOOLS as _TOOLBAR_TOOLS, add_object_kinds
 from ..app_state.run_status import (BUILD_MEMORY_HEADERS, BUILD_MEMORY_TIP, MEMORY_LEGEND, MEMORY_STARTING,
-                                     PROGRESS_BAR_TIP, PROGRESS_FIELDS, PROGRESS_STEPS, RunStatus)
+                                     PROGRESS_BAR_TIP, PROGRESS_FIELDS, PROGRESS_STEPS, QUIT_WAIT_TEXT, RunStatus)
+from ..app_state.defaults import ABOUT_TITLE, about_html
 from ..app_state.file_rules import (NO_RUN_TO_SAVE, WINDOW_TIP, copy_arguments, default_run_name, run_saved_text,
                                      write_window_copy)
 from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES,
@@ -102,9 +103,7 @@ class _WorkerWaitDialog(QtWidgets.QDialog):
         self.setWindowFlag(QtCore.Qt.WindowType.WindowCloseButtonHint, False)
         self._worker_stopped = worker_stopped
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel('Waiting for the running solve…\nThe current calculation (on the graphics '
-                                          'card or the processor) has to finish before open_sol can exit cleanly.\n'
-                                          'Force quit ends the process now; unsaved changes are lost.'))
+        layout.addWidget(QtWidgets.QLabel(QUIT_WAIT_TEXT))
         buttons = QtWidgets.QDialogButtonBox()
         force_button = buttons.addButton('Force quit', QtWidgets.QDialogButtonBox.ButtonRole.DestructiveRole)
         force_button.clicked.connect(lambda _checked=False: force_quit())
@@ -883,12 +882,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._raise_dock(self.results_dock)
 
     def _show_about(self):
-        QtWidgets.QMessageBox.about(
-            self, 'About open_sol',
-            f'<b>open_sol {__version__}</b><p>GPU-accelerated 2D and 3D multiphysics (electromagnetics, heat '
-            'transfer, electric currents, mechanics, acoustics, fluid flow and more), set up as a model of settings '
-            'rather than code; models run on the graphics card or on the processor.</p>'
-            '<p>Results are not saved with the model file.</p>')
+        QtWidgets.QMessageBox.about(self, ABOUT_TITLE, about_html(__version__))
 
     # ---- files ----
     def _confirm_discard_changes(self) -> bool:
