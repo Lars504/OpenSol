@@ -94,6 +94,8 @@ def field_payload(field, arrays) -> dict:
     reference = arrays.put(field.values)
     meta = {item.name: to_jsonable(getattr(field, item.name), arrays)
             for item in dataclasses.fields(field) if item.name != 'values'}
+    # the live panel's title and colour limits (app.js fetchFrame reads meta.label / unit / symmetric)
+    meta.update(label=field.info.label, unit=field.info.unit, symmetric=bool(field.info.signed))
     return {'id': reference[ARRAY_KEY], 'shape': reference['shape'], 'dtype': reference['dtype'], 'meta': meta}
 
 

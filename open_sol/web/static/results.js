@@ -73,15 +73,59 @@
                                 title: plot.name } };
   }
 
-  // one OSPlot per host element, recreated only when its axis options change (keeps the user's zoom on redraws)
-  function drawPlot(host, holder, data) {
-    const key = JSON.stringify(data.options);
-    if (!holder.plot || holder.key !== key) {
-      host.replaceChildren();
-      holder.plot = OSPlot.create(host, data.options);
-      holder.key = key;
+  // the shared curve PlotStyle (app_settings 'curve_plot_style', as the Qt _SharedPlotStyle): read once, given to
+  // every OSPlot so the screen and Export plot follow it; null entries are reset fields (PlotStyle default)
+  let plotStyle = null, plotStylePromise = null;
+  function loadPlotStyle() {
+    if (!plotStylePromise) {
+      plotStylePromise = OS.api('/api/settings').then((reply) => {
+        const stored = reply.settings.curve_plot_style;
+        if (!stored || typeof stored !== 'object') throw new Error('settings: curve_plot_style is not an object');
+        plotStyle = Object.fromEntries(Object.entries(stored).filter(([, v]) => v !== null));
+      }).catch((e) => { plotStylePromise = null; throw e; });   // retried by the next plot
     }
+    return plotStylePromise;
+  }
+
+  // one OSPlot per host element, recreated only when its axes change (labels, log modes): data and title changes go
+  // through setOptions / setSeries so the user's zoom survives a redraw (the Qt rule)
+  function drawPlot(host, holder, data) {
+    const { xlabel, ylabel, xlog, ylog } = data.options;
+    const key = JSON.stringify({ xlabel, ylabel, xlog, ylog });
+    if (!holder.plot || holder.key !== key) {
+      if (holder.plot) holder.plot.destroy();
+      host.replaceChildren();
+      holder.plot = OSPlot.create(host, { ...data.options, style: plotStyle || {} });
+      holder.key = key;
+      host.append(el('button', { class: 'res-export', text: 'Export plot…', title: 'Write this plot as shown '
+        + '(PDF, SVG, EPS or PNG)', onclick: () => exportPlot(holder) }));
+    } else {
+      holder.plot.setOptions(data.options);
+    }
+    holder.series = data.series;
+    holder.title = data.options.title || '';
     holder.plot.setSeries(data.series);
+  }
+
+  // Export plot: WYSIWYG through POST /api/plot/export (plot_export.py); the path from a prompt (no file dialog
+  // in OS) starting in the remembered export folder
+  async function exportPlot(holder) {
+    const plot = holder.plot;
+    if (!plot || !holder.series) return;
+    let start;
+    try { start = await OS.api('/api/start_dir?kind=export'); } catch (e) { failed('Export plot: no start folder', e); return; }
+    const stem = (holder.title || 'plot').replace(/[^\w.-]+/g, '_');
+    const sep = start.directory.includes('\\') && !start.directory.includes('/') ? '\\' : '/';
+    const path = window.prompt('Export plot to (.pdf, .svg, .eps or .png):',
+      `${start.directory.replace(/[\\/]+$/, '')}${sep}${stem}.pdf`);
+    if (path === null || !path.trim()) return;
+    const series = holder.series.map((s) => ({ name: String(s.name ?? ''), x: Array.from(s.x), y: Array.from(s.y) }));
+    let reply;
+    try { reply = await OS.post('/api/plot/export', { view_state: plot.viewState(), series, path: path.trim() }); }
+    catch (e) { failed('Export plot failed', e); return; }
+    if (reply && reply.ok === false) { OS.notice(`Export plot failed: ${reply.error}`, true); return; }
+    OS.notice(`Plot written to ${reply.path}`);
+    OS.post('/api/start_dir', { path: reply.path, kind: 'export' }).catch((e) => failed('Export folder not remembered', e));
   }
 
   /* --------------------------------------------------------------------------------------------- colour maps */
@@ -118,6 +162,7 @@
     .res-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .res-row select { max-width: 100%; }
     .res-plot { flex: 1; min-height: 220px; position: relative; }
+    .res-export { position: absolute; left: 4px; top: 2px; z-index: 1; font-size: 11px; padding: 1px 6px; opacity: 0.8; }
     .res-map { display: flex; gap: 6px; flex: 1; min-height: 220px; }
     .res-map canvas.img { flex: 1; min-width: 0; width: 100%; height: 100%; image-rendering: pixelated; }
     .res-map canvas.bar { width: 64px; height: 100%; }

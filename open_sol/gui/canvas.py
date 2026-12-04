@@ -10,8 +10,13 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
+from ..app_state.canvas_scene import (CATEGORY_COLORS, FACE_LABEL_COLOR as _FACE_LABEL_COLOR,  # noqa: F401 (re-exported)
+                                      HIGHLIGHT_COLOR, MATERIAL_COLORS, CellFrame as _CellFrame,
+                                      absent_from_layer as _absent_from_layer, channel_glyph_type,
+                                      enabled_features as _enabled_features, face_texts, glyph_color,
+                                      glyph_geometry, glyph_symbol, highlight_request,
+                                      layer_bounds as _layer_bounds, material_color as _material_color)
 from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..core.domain import containing_cell
 from ..core.mesh import has_uniform_spacing
 from ..model.expressions import error_message
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
@@ -39,14 +44,11 @@ _DRAG_TOOLS = frozenset({'rectangle', 'circle', 'ellipse', 'line'})
 _NODE_VIEWS = {MESHES_NODE: 'mesh', ('mesh',): 'mesh', COMPUTED_RESULTS_NODE: 'field'}
 DRAGGABLE_KINDS = frozenset(_POSITION_PARAMS)   # geometry kinds the canvas can move (settings panel drag hint)
 
-MATERIAL_COLORS = ('#8dd3c7', '#ffffb3', '#bebada', '#fb8072', '#80b1d3', '#fdb462', '#b3de69', '#fccde5',
-                   '#bc80bd', '#ccebc5', '#ffed6f', '#d9d9d9')
-CATEGORY_COLORS = {'source': '#d62728', 'probe': '#2ca02c', 'monitor': '#ff7f0e',
-                   'boundary_condition': '#1f77b4', 'domain_condition': '#9467bd'}
-_CATEGORY_SYMBOLS = {'source': 'star', 'probe': 'o'}
-HIGHLIGHT_COLOR = '#ffa000'
+# colours, glyph symbols and the rules the browser canvas shares: app_state.canvas_scene
+_PG_SYMBOLS = {'star': 'star', 'circle': 'o', 'diamond': 'd'}    # canvas_scene.glyph_symbol -> pyqtgraph symbol
+_GLYPH_PEN_STYLES = {'solid': QtCore.Qt.PenStyle.SolidLine, 'dash': QtCore.Qt.PenStyle.DashLine,
+                     'dashdot': QtCore.Qt.PenStyle.DashDotLine}
 _HOVER_COLOR = '#00a8d8'                # hovered settings selection entry / model tree node (dashed)
-_FACE_LABEL_COLOR = '#204a87'
 _CUT_LINE_COLOR = '#7a3db8'
 _LAYER_SHADE_RGBA = (0, 80, 200, 30)
 
@@ -183,112 +185,12 @@ def _display_grid(field_data):
     return native.resample(x0, x1, y0, y1, n_x, n_y), extent, native
 
 
-def _enabled_features(spec, physics, physics_type):
-    """Yield (feature, feature_type, entities) of the physics' enabled features; unresolvable ones are skipped."""
-    for feature in physics.features:
-        if not feature.enabled:
-            continue
-        try:
-            feature_type = physics_type.feature_type(feature.type)
-            entities = expand_entities(spec, feature.selection)
-        except (KeyError, ValueError, TypeError):
-            continue
-        yield feature, feature_type, entities
-
-
-def _layer_bounds(shapes, size_z):
-    """[(z_lo, z_hi)] layer slabs of a 3D model between its objects' z breakpoints (prism / box / cylinder ends,
-    sphere poles) inside [0, size_z]."""
-    breakpoints = {0.0, float(size_z)}
-    for name, shape in shapes.items():
-        kind = GEOMETRY_KINDS[shape.kind]
-        if kind.entity_kind == 'domain' and not kind.composite:
-            breakpoints.update(float(z) for z in z_extent(name, shapes) if math.isfinite(z) and 0.0 < z < size_z)
-    edges = sorted(breakpoints)
-    return [(lo, hi) for lo, hi in zip(edges[:-1], edges[1:]) if hi - lo > 1e-9 * size_z]
-
-
-def _absent_from_layer(name, shapes, layer, size_z, outlines):
-    """True when a primitive, point, line or sheet has nothing in the layer slab (composites always show); a domain
-    primitive's or sheet's outline at the layer's mid-height goes into outlines (the top view draws it, not computed
-    twice)."""
-    shape = shapes[name]
-    kind = GEOMETRY_KINDS[shape.kind]
-    if kind.composite:
-        return False
-    if kind.entity_kind in ('point', 'line'):
-        height = point_z(shape.values, size_z)
-        return not (layer[0] <= height < layer[1] or (height == layer[1] == size_z))
-    if kind.entity_kind == 'sheet' and shape.values['normal'] == 'z':   # a horizontal sheet: in its layer only
-        height = shape.values['position']
-        outlines[name] = outline(name, shapes)
-        return not (layer[0] <= height < layer[1] or (height == layer[1] == size_z))
-    drawn = outlines[name] = outline(name, shapes, z=0.5 * (layer[0] + layer[1]))
-    return not drawn
-
-
-def _material_color(index):
-    return MATERIAL_COLORS[index % len(MATERIAL_COLORS)]
-
-
 def _rgba(color, alpha=255):
     qcolor = QtGui.QColor(color)
     return qcolor.red(), qcolor.green(), qcolor.blue(), alpha
 
 
 # ---- evaluated model ----
-@dataclass(eq=False)
-class _CellFrame:
-    """Full-grid cell edges / centres [m] (physical frame) and the window cell ranges of a MeshEstimate; the z
-    fields (graded z included) only in 3D."""
-    x_edges: np.ndarray
-    y_edges: np.ndarray
-    x_centers: np.ndarray
-    y_centers: np.ndarray
-    x_window: tuple          # (first, last) physical cell index along x
-    y_window: tuple
-    z_edges: np.ndarray | None = None
-    z_centers: np.ndarray | None = None
-    z_window: tuple | None = None
-
-    @classmethod
-    def from_estimate(cls, mesh):
-        x_edges = np.asarray(mesh.x_edges, dtype=np.float64)    # same edges as Domain.cell_edges at build time
-        y_edges = np.asarray(mesh.y_edges, dtype=np.float64)
-        sides = mesh.npml_sides
-        frame = cls(x_edges, y_edges, 0.5 * (x_edges[1:] + x_edges[:-1]), 0.5 * (y_edges[1:] + y_edges[:-1]),
-                    (sides['x_lo'], x_edges.size - sides['x_hi'] - 2), (sides['y_lo'], y_edges.size - sides['y_hi'] - 2))
-        if mesh.z_edges is not None:
-            z_edges = np.asarray(mesh.z_edges, dtype=np.float64)
-            frame.z_edges, frame.z_centers = z_edges, 0.5 * (z_edges[1:] + z_edges[:-1])
-            frame.z_window = (sides.get('z_lo', 0), z_edges.size - sides.get('z_hi', 0) - 2)
-        return frame
-
-    def edges(self, axis):
-        return getattr(self, f'{axis}_edges')
-
-    def centers(self, axis):
-        return getattr(self, f'{axis}_centers')
-
-    def window(self, axis):
-        return getattr(self, f'{axis}_window')
-
-    def cell(self, axis, coordinate):
-        return containing_cell(coordinate, self.edges(axis), *self.window(axis))
-
-    def cell_x(self, x):
-        return self.cell('x', x)
-
-    def cell_y(self, y):
-        return self.cell('y', y)
-
-    def window_extent(self, axes=('x', 'y')):
-        """(u0, u1, v0, v1) [m] of the window along the scene axes (u, v)."""
-        (u_edges, (u_first, u_last)), (v_edges, (v_first, v_last)) = ((self.edges(axis), self.window(axis))
-                                                                        for axis in axes)
-        return u_edges[u_first], u_edges[u_last + 1], v_edges[v_first], v_edges[v_last + 1]
-
-
 @dataclass(eq=False)
 class _EvaluatedModel:
     """CPU evaluation of the document at one revision (SI units); size_x is None when the domain size failed."""
@@ -1601,35 +1503,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         return lines
 
     def _face_texts(self):
-        """{face: ['physics: condition', ...]} from bc_<face> settings and boundary features on outer faces (3D: z faces
-        too)."""
-        spec = self._document.spec
-        faces = outer_faces(spec)
-        texts = {face: [] for face in faces}
-        for physics, physics_type in known_physics(spec, self._registry):
-            settings = fill_defaults(physics_type.settings, physics.settings if isinstance(physics.settings, dict)
-                                     else {})
-            settings_by_name = {param.name: param for param in physics_type.settings}
-            claimed = set()
-            for face in faces:
-                bc_param = settings_by_name.get(f'bc_{face}')
-                if bc_param is not None:   # the settings form's drop-down text
-                    value = settings.get(f'bc_{face}')
-                    label = dict(bc_param.choice_labels).get(value, value) if isinstance(value, str) else value
-                    texts[face].append(f'{physics.name}: {label}')
-                    claimed.add(face)
-            for feature, feature_type, entities in _enabled_features(spec, physics, physics_type):
-                if feature_type.selection_kind != 'boundary':
-                    continue
-                for face in faces:
-                    if face in entities:
-                        texts[face].append(f'{physics.name}: {feature.name} ({feature_type.label})')
-                        claimed.add(face)
-            if any(feature_type.selection_kind == 'boundary' for feature_type in physics_type.features):
-                for face in faces:
-                    if face not in claimed:
-                        texts[face].append(f'{physics.name}: default')
-        return texts
+        """{face: ['physics: condition', ...]} of the outer faces (canvas_scene.face_texts)."""
+        return face_texts(self._document.spec, self._registry)
 
     def _draw_face_labels(self, model):
         """Labels of the shown plane's four outer faces (side views: z_lo / z_hi below / above)."""
@@ -1652,7 +1527,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         spec = self._document.spec
         for physics, physics_type in known_physics(spec, self._registry):
             for feature, feature_type, entities in _enabled_features(spec, physics, physics_type):
-                color = CATEGORY_COLORS.get(feature_type.category, '#555555')
+                color = glyph_color(feature_type)
                 feature_type = self._channel_glyph_type(physics, feature, feature_type)
                 for entity in entities:
                     shape = model.shapes.get(entity)
@@ -1664,16 +1539,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
                         self._draw_section_glyph(model, feature_type, shape, color, feature.name)
 
     def _channel_glyph_type(self, physics, feature, feature_type):
-        """em_fdfd_nonlinear channel features: the em_fdfd_ez / _hz FeatureType of the channel's polarisation (its
-        acts_on_hi_face places the glyph); any other feature: feature_type."""
-        params = feature.params if isinstance(feature.params, dict) else {}
-        polarization = harmonic_channel_polarizations(physics).get(params.get('channel'))
-        if polarization is None:
-            return feature_type
-        try:
-            return self._registry.physics_type(f'em_fdfd_{polarization}').feature_type(feature_type.name)
-        except KeyError:
-            return feature_type
+        return channel_glyph_type(self._registry, physics, feature, feature_type)
 
     def _draw_section_glyph(self, model, feature_type, shape, color, label):
         """Side views: glyph of one feature on the object's section (points and line crossings as markers, lines in
@@ -1683,7 +1549,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         if markers:
             marker_scene = np.asarray(markers) / model.scale
             self._add_overlay(_PassiveScatter(x=marker_scene[:, 0], y=marker_scene[:, 1], size=14,
-                                              symbol=_CATEGORY_SYMBOLS.get(feature_type.category, 'd'),
+                                              symbol=_PG_SYMBOLS[glyph_symbol(feature_type)],
                                               brush=pg.mkBrush(color), pen=pg.mkPen('w', width=1)), 10)
         if curves:
             solid = entity_kind == 'line' and feature_type.category == 'monitor'
@@ -1700,67 +1566,18 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._add_overlay(self._text_item(label, color, anchor_point, (0.0, 1.0)), 11)
 
     def _draw_glyph(self, model, feature_type, shape, color, label):
-        """Glyph of one feature on one object, on the cells the solver uses (half-open spans / boxes)."""
-        cells = model.cells
-        values = shape.values
-        entity_kind = GEOMETRY_KINDS[shape.kind].entity_kind
-        if entity_kind == 'point':
-            x, y = values['x'], values['y']
-            if cells is not None:
-                x, y = cells.x_centers[cells.cell_x(x)], cells.y_centers[cells.cell_y(y)]
-            item = _PassiveScatter(x=[x / model.scale], y=[y / model.scale], size=14,
-                                   symbol=_CATEGORY_SYMBOLS.get(feature_type.category, 'd'),
+        """Glyph of one feature on one object, on the cells the solver uses (canvas_scene.glyph_geometry)."""
+        glyph = glyph_geometry(model, feature_type, shape)
+        if glyph['points']:
+            points = np.asarray(glyph['points']) / model.scale
+            item = _PassiveScatter(x=points[:, 0], y=points[:, 1], size=14,
+                                   symbol=_PG_SYMBOLS[glyph_symbol(feature_type)],
                                    brush=pg.mkBrush(color), pen=pg.mkPen('w', width=1))
             self._add_overlay(item, 10)
-            anchor_point = (x, y)
-        elif entity_kind == 'line':
-            is_monitor = feature_type.category == 'monitor'
-            on_hi_face = is_monitor or feature_type.acts_on_hi_face
-            segment = self._line_glyph(model, values, on_hi_face)
-            style = QtCore.Qt.PenStyle.SolidLine if is_monitor else QtCore.Qt.PenStyle.DashLine
-            self._add_overlay(self._polyline_item([segment], pg.mkPen(color, width=3, style=style)), 10)
-            anchor_point = tuple(segment[0])
-        else:
-            if shape.kind == 'rectangle' and feature_type.category in ('source', 'monitor'):
-                polylines = [self._cell_box(model, values)]
-                style = QtCore.Qt.PenStyle.DashDotLine
-            else:
-                polylines = model.outlines.get(shape.name, [])
-                style = QtCore.Qt.PenStyle.DashLine
-            if polylines:
-                self._add_overlay(self._polyline_item(polylines, pg.mkPen(color, width=2, style=style)), 10)
-            x0, y0, x1, y1 = bounding_box(shape.name, model.shapes)
-            anchor_point = (x0, y1)
-        self._add_overlay(self._text_item(label, color, anchor_point, (0.0, 1.0)), 11)
-
-    @staticmethod
-    def _line_glyph(model, values, on_hi_face):
-        """(2, 2) segment [m] of a line feature: its cell span through the line cell's centre, or that cell's hi
-        face (monitors, hi-face sources); the raw segment without a mesh or when not axis-aligned."""
-        cells = model.cells
-        raw = np.array([[values['x0'], values['y0']], [values['x1'], values['y1']]], dtype=np.float64)
-        orientation = line_orientation(values, model.size_x, model.size_y)
-        if cells is None or orientation is None:
-            return raw
-        if orientation == 'horizontal':
-            lo, hi = sorted((values['x0'], values['x1']))
-            j = cells.cell_y(0.5 * (values['y0'] + values['y1']))
-            y = cells.y_edges[j + 1] if on_hi_face else cells.y_centers[j]
-            return np.array([[cells.x_edges[cells.cell_x(lo)], y], [cells.x_edges[cells.cell_x(hi) + 1], y]])
-        lo, hi = sorted((values['y0'], values['y1']))
-        i = cells.cell_x(0.5 * (values['x0'] + values['x1']))
-        x = cells.x_edges[i + 1] if on_hi_face else cells.x_centers[i]
-        return np.array([[x, cells.y_edges[cells.cell_y(lo)]], [x, cells.y_edges[cells.cell_y(hi) + 1]]])
-
-    @staticmethod
-    def _cell_box(model, values):
-        """Closed outline [m] of a rectangle as the cell-edge box [cell(x0), cell(x1)+1) x [cell(y0), cell(y1)+1)."""
-        x0, y0, x1, y1 = values['x0'], values['y0'], values['x1'], values['y1']
-        cells = model.cells
-        if cells is not None:
-            x0, x1 = cells.x_edges[cells.cell_x(x0)], cells.x_edges[cells.cell_x(x1) + 1]
-            y0, y1 = cells.y_edges[cells.cell_y(y0)], cells.y_edges[cells.cell_y(y1) + 1]
-        return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], dtype=np.float64)
+        if glyph['polylines']:
+            pen = pg.mkPen(color, width=glyph['width'], style=_GLYPH_PEN_STYLES[glyph['style']])
+            self._add_overlay(self._polyline_item(glyph['polylines'], pen), 10)
+        self._add_overlay(self._text_item(label, color, glyph['anchor'], (0.0, 1.0)), 11)
 
     def _draw_domain_outline(self, model):
         if model.domain_map is not None and model.domain_map.wrapped_faces():
@@ -1802,22 +1619,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         return (self._colormap_name or field_cmap) in DARK_CMAPS
 
     def _highlight_request(self, node=None):
-        """(entities, fill domain objects) of `node` (None: the current node, or every shift-click selected object): its
-        selection, or the geometry object itself."""
-        if node is None and self._document.geometry_group:
-            return list(self._document.geometry_group), True
-        node = self._document.current_node if node is None else node
-        if not node:
-            return [], False
-        if node[0] == 'geometry' and len(node) == 2:
-            return [node[1]], True
-        try:
-            kind = self._document.selection_kind(node)
-            if kind is None:
-                return [], False
-            return list(self._document.selection_of(node)), kind == 'domain'
-        except (KeyError, ValueError, TypeError):
-            return [], False
+        """(entities, fill domain objects) of `node` (canvas_scene.highlight_request; also preview_3d's)."""
+        return highlight_request(self._document, node)
 
     def _draw_highlight(self, model):
         """Highlight the current node's selection: faces, outlines, points and a translucent domain fill."""

@@ -48,6 +48,20 @@ there and in `static/` together.
 - Debt (port_plan.md section 0): local mirrors of Qt-module code (snapshot reads, sweep plots, derived rows, View in
   browser target / folder / file stem) until they move to a shared Qt-free module; change both copies together.
 
+## Plots (`static/plot.js`, `plot_export`)
+
+- `OSPlot` (API: plot.js header) is the browser's ResultPlotView; Export plot is WYSIWYG only if the owner gives
+  it the shared `curve_plot_style` (`setOptions({style})`, PlotStyle field names) and posts `plot.viewState()`
+  unchanged with the series data (same order and names) to `/api/plot/export`; the server never reads the style.
+- Sizes: CSS px at 96 per inch (export pt = px * 0.75); style sizes stay in pt.
+- Recreate an OSPlot only when its axes change (labels, log modes); data and titles go through `setSeries` /
+  `setOptions`, which keep a user zoom (per axis, until resetView / double click / a log switch). `destroy()` the
+  old one: it observes the document root and the colour scheme.
+- Legend toggles and hidden state go by series name: give series distinct names (unnamed ones have no entry).
+- Export draws one y axis: a visible right-axis series is refused (400).
+- Fast paths need finite, non-decreasing x (per-pixel min/max decimation, binary-searched hover); anything else is
+  drawn and scanned point by point. `viewState().ticks` exist only after the first draw (`change` fires after it).
+
 ## Mesh & estimates (`mesh_api`, `static/mesh.js`)
 
 - Element counts reach the estimates only through `document.set_element_counts` with the `element_mesh_key` taken

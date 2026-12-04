@@ -1167,8 +1167,20 @@ function openFileDialog({ mode, title, initialName = '', onPick }) {
 /* ==================================================================================== modal: template picker */
 /* list_templates: [{key, label, summary, builtin}]; list_examples: [{file (below examples/), folder, title, summary,
    physics, dimensions, error}] (model_view.templates / examples) */
+/* Examples come as the menu tree of GET /api/examples ({children: menu / example / separator nodes}): flattened to
+   its example entries, group = the menu labels above them. */
+function flattenExampleTree(nodes, labels = [], out = []) {
+  for (const node of nodes || []) {
+    if (node.kind === 'menu') flattenExampleTree(node.children, [...labels, node.label], out);
+    else if (node.kind === 'example') out.push({ ...node, group: labels.join(' / ') });
+  }
+  return out;
+}
+
 function normItems(result) {
-  const raw = Array.isArray(result) ? result : (result && (result.templates || result.examples || result.items)) || [];
+  const raw = Array.isArray(result) ? result
+    : result && Array.isArray(result.children) ? flattenExampleTree(result.children)
+      : (result && (result.templates || result.examples || result.items)) || [];
   return raw.map((x) => (typeof x === 'string' ? { name: x, label: x, description: '', group: '' } : {
     name: x.key ?? x.name ?? x.id, label: x.label ?? x.title ?? x.name ?? x.key,
     description: x.error ? `unreadable: ${x.error}` : (x.summary ?? x.description ?? ''),
