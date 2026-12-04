@@ -509,7 +509,8 @@
     R.progress.hidden = !v.progress;
     R.level.textContent = v.level_label;
     R.level.hidden = !v.level_label;
-    if (first || newResults) setMessage(v.message);   // an edit reload keeps the last export / error message
+    // an edit reload keeps the last export / error message; failed results replace the report, in red
+    if (first || newResults) setMessage(v.message, v.message_error);
     for (const [id] of TABS) R.tabs[id].hidden = !ALWAYS_SHOWN.has(id) && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);
     if (R.tabs[R.tab].hidden) R.tab = 'field';
     fillField(newResults);

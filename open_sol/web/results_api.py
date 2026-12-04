@@ -208,18 +208,18 @@ class _ResultsRoutes:
                  'profile_choices': [{'curve': name, 'label': label} for name, label in choices],
                  **_study_views(study, names_spec)}
         if build is None:
-            reply.update(message=lost_reason and out_of_date_text(None, lost_reason) or _NO_BUILD, physics=[],
-                         fields=[], planes=None, snapshots=None, kept_values=[], far_field={}, dft={})
+            reply.update(message=lost_reason and out_of_date_text(None, lost_reason) or _NO_BUILD, message_error=False,
+                         physics=[], fields=[], planes=None, snapshots=None, kept_values=[], far_field={}, dft={})
             return reply
         message = study_finished_text(study) if study is not None else built_text(build)
-        if errors:
-            message += '\nSome results failed: ' + '; '.join(errors)
+        if errors:   # replaces the report, in red (gui results _on_feature_results)
+            message = 'Some results failed: ' + '; '.join(errors)
         physics_names = list(dict.fromkeys(physics for physics, _info in build.fields))
         primary = next((physics for physics, info in build.fields if info.primary),
                        physics_names[0] if physics_names else None)
         centres = plane_centres(build)
         reply.update(
-            message=message, primary_physics=primary,
+            message=message, message_error=bool(errors), primary_physics=primary,
             physics=[{'name': name, 'text': physics_text(names_spec, registry, name),
                       'tip': field_list_tip(names_spec, name)} for name in physics_names],
             fields=[{'physics': physics, 'name': info.name, 'text': field_choice_text(info), 'unit': info.unit,
