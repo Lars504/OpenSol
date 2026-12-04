@@ -352,6 +352,8 @@ def field_color_levels(values, signed, color_range=None):
     limits box (default FieldInfo.signed)."""
     from ..viz.common import color_limits
     source = values if color_range is None else np.asarray(color_range, dtype=np.float64)
+    if source is None:
+        raise ValueError('field_color_levels needs values or color_range')
     return {'plain': [float(limit) for limit in color_limits(source, False)],
             'symmetric': [float(limit) for limit in color_limits(source, True)], 'default_symmetric': bool(signed)}
 

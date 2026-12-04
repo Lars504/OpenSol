@@ -180,7 +180,7 @@ async function run(op, args = {}) {
 
 /* ===================================================================================== event bus (OS.on) */
 const listeners = new Map();      // type -> [fn]
-const LOCAL_EVENTS = new Set(['state', 'select', 'theme']);
+const LOCAL_EVENTS = new Set(['state', 'select', 'theme', 'field_cut_requested']);   // OS.emit only, no SSE
 function emit(type, data) {
   for (const fn of listeners.get(type) || []) {
     try { fn(data); } catch (err) { showError(`'${type}' listener failed`, err.message, err.stack); }
@@ -920,17 +920,23 @@ function connect() {
   for (const type of sseTypes) listenSSE(src, type);
 }
 
-/* ============================================================================== live frame: viridis heatmap panel */
-const VIRIDIS = ['#440154', '#472d7b', '#3b528b', '#2c728e', '#21918c', '#28ae80', '#5ec962', '#addc30', '#fde725'];
-const LUT = (() => {   // 256 x rgb, linear between the stops (same stops as viz/page_common.js CMAPS.viridis)
-  const stops = VIRIDIS.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
-  const lut = new Uint8ClampedArray(256 * 3);
-  for (let k = 0; k < 256; k++) {
-    const t = (k / 255) * (stops.length - 1), i = Math.min(Math.floor(t), stops.length - 2), f = t - i;
-    for (let c = 0; c < 3; c++) lut[3 * k + c] = Math.round(stops[i][c] * (1 - f) + stops[i + 1][c] * f);
+/* ============================================================================ live frame: heatmap panel */
+/* OS.colormap(name) -> Promise<Uint8Array(256 * 3)>: a matplotlib colormap table (GET /api/results/colormap, the
+   names pyqtgraph takes, so both GUIs colour alike), fetched once per name */
+const COLORMAPS = new Map();
+function colormapTable(name) {
+  if (!name) throw new Error('colormap: no name');
+  if (!COLORMAPS.has(name)) {
+    const table = getBinary(`/api/results/colormap?name=${encodeURIComponent(name)}`).then((buffer) => {
+      const lut = new Uint8Array(buffer);
+      if (lut.length !== 256 * 3) throw new Error(`colormap ${name}: ${lut.length} bytes, expected 768`);
+      return lut;
+    });
+    table.catch(() => COLORMAPS.delete(name));   // retried by the next frame
+    COLORMAPS.set(name, table);
   }
-  return lut;
-})();
+  return COLORMAPS.get(name);
+}
 const DTYPES = { float32: Float32Array, f4: Float32Array, float64: Float64Array, f8: Float64Array };
 
 const heatCanvas = el('canvas', { class: 'heat' });
@@ -965,6 +971,9 @@ async function fetchFrame(d) {
   const values = new Typed(buffer);
   const nx = shape[0], ny = shape.length > 1 ? shape[1] : 1;
   const meta = d.meta || {};
+  const cmap = meta.info && meta.info.cmap;   // the field's own colormap (FieldInfo.cmap), as the Qt canvas
+  if (!cmap) throw new Error('live frame without meta.info.cmap');
+  const lut = await colormapTable(cmap);
   let vmin = meta.vmin, vmax = meta.vmax;
   if (typeof vmin !== 'number' || typeof vmax !== 'number') {
     let lo = Infinity, hi = -Infinity;
@@ -975,7 +984,7 @@ async function fetchFrame(d) {
   }
   if (!Number.isFinite(vmin) || !Number.isFinite(vmax)) { vmin = 0; vmax = 1; }  // all NaN / inf
   if (vmax === vmin) vmax = vmin + (Math.abs(vmin) || 1) * 1e-6;
-  frame = { values, nx, ny, meta, vmin, vmax, image: frameImage(values, nx, ny, vmin, vmax) };
+  frame = { values, nx, ny, meta, vmin, vmax, lut, image: frameImage(values, nx, ny, vmin, vmax, lut) };
   heatEmpty.hidden = true;
   heatTitle.textContent = [meta.label ?? meta.name ?? meta.quantity ?? '', meta.unit ? `[${meta.unit}]` : '',
                            meta.time !== undefined ? `t = ${fmtNumber(meta.time)}` : '',
@@ -984,7 +993,7 @@ async function fetchFrame(d) {
 }
 
 /* (nx, ny) array, i along x, C order (index i * ny + j) -> nx x ny image with y up; NaN transparent */
-function frameImage(values, nx, ny, vmin, vmax) {
+function frameImage(values, nx, ny, vmin, vmax, LUT) {
   const canvas = document.createElement('canvas');
   canvas.width = nx; canvas.height = ny;
   const ctx = canvas.getContext('2d');
@@ -1038,6 +1047,7 @@ function drawFrame() {
   ctx.strokeRect(x0 - 0.5, y0 - 0.5, pw + 1, ph + 1);
   // colour bar with 5 ticks
   const bx = x0 + pw + barGap, by = y0, bh = Math.max(ph, 60);
+  const LUT = frame.lut;
   for (let k = 0; k < 256; k++) {
     ctx.fillStyle = `rgb(${LUT[3 * k]},${LUT[3 * k + 1]},${LUT[3 * k + 2]})`;
     ctx.fillRect(bx, by + bh * (1 - (k + 1) / 256), barW, bh / 256 + 0.6);
@@ -1329,6 +1339,8 @@ const OS = window.OS = {
   genericForm,
   nodeMenu: openNodeMenu,
   fileDialog,
+  emit,          // OS.emit(type, data): a front-end event to the OS.on listeners (e.g. 'field_cut_requested')
+  colormap: colormapTable,
   start,
 };
 
