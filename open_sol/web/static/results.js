@@ -579,8 +579,7 @@
       el('div', { class: 'res-row' },
         el('button', { text: 'Export data…', title: 'Save the shown field (.npz / .csv)', onclick: () => exportField() }),
         F.exportVolume,
-        el('button', { text: 'View in browser', title: 'Write the interactive page of this field (a mode animation '
-          + 'when its physics has one, the DFT monitor of a DFT map) and open it in a new tab', onclick: () => viewInBrowser() }),
+        el('button', { text: 'View in browser', title: T.view_in_browser_tip, onclick: () => viewInBrowser() }),
         el('button', { text: 'Export figure…', title: 'Write the field map as shown (PDF, SVG, EPS or PNG)',
                        onclick: () => exportFigure() })),
       F.title, el('div', { class: 'res-map' }, F.image, F.bar), F.readout);
@@ -662,7 +661,9 @@
     else showState();
   }
 
-  // a cut chosen elsewhere (another view): pick the nearest cell centre on that axis (gui _on_canvas_cut_requested)
+  // a cut chosen elsewhere (another view): pick the nearest cell centre on that axis (gui _on_canvas_cut_requested);
+  // the field is read once the cuts settle (a dragged cut line sends a burst)
+  const CUT_DELAY_MS = 120;
   OS.on('field_cut_requested', ({ axis, position }) => {
     const planes = planeChoices();
     if (!planes || !planes.positions[axis] || !planes.positions[axis].length) return;
@@ -676,7 +677,7 @@
       values.forEach((value, i) => { if (Math.abs(value - position) < Math.abs(values[best] - position)) best = i; });
       F.position.selectedIndex = best;
     }
-    if (currentPlane() !== before) onPlaneChosen();
+    if (currentPlane() !== before) { clearTimeout(F.cutTimer); F.cutTimer = setTimeout(onPlaneChosen, CUT_DELAY_MS); }
   });
 
   function fieldQuery(extra) {
@@ -785,24 +786,26 @@
     F.slider.value = String(info ? info.start : 0);
     F.slider.disabled = !count;
     snapshotLabel();
-    rateLabel();
   }
 
-  let labelToken = 0;
+  // the slider's label and the replay rate text (server texts): one request in flight, the latest state next (a
+  // dragged slider or a fast replay asks once per answer, not per frame)
+  let labelToken = 0, labelBusy = false, labelAgain = false;
   async function snapshotLabel() {
     const info = snapshotInfo(), s = selection();
-    if (!info || !info.count || !s) { F.snapshotText.textContent = R.texts.no_snapshots || ''; return; }
     const token = ++labelToken;
+    if (!info || !info.count || !s) { F.snapshotText.textContent = R.texts.no_snapshots || ''; F.rate.textContent = ''; return; }
+    if (labelBusy) { labelAgain = true; return; }
+    labelBusy = true;
     try {
-      const reply = await OS.api(`/api/results/snapshot_label?${qs({ ...s, plane: currentPlane(), kept: keptIndex(), index: F.slider.value })}`);
-      if (token === labelToken) F.snapshotText.textContent = reply.text;
+      const reply = await OS.api(`/api/results/snapshot_label?${qs({ ...s, plane: currentPlane(), kept: keptIndex(),
+                                                                       index: F.slider.value, fps: F.fps.value })}`);
+      if (token === labelToken && !labelAgain) { F.snapshotText.textContent = reply.text; F.rate.textContent = reply.rate; }
     } catch (e) { failed('Results: snapshot label', e); }
+    finally { labelBusy = false; }
+    if (labelAgain) { labelAgain = false; snapshotLabel(); }
   }
-
-  function rateLabel() {
-    const info = snapshotInfo();
-    F.rate.textContent = info && info.rates ? info.rates[String(Math.max(1, Math.min(60, Number(F.fps.value) || 10)))] || '' : '';
-  }
+  const rateLabel = () => snapshotLabel();
 
   function onKeptValue() {   // the chosen sweep value's kept snapshots (or the session's), then show the slider's one
     setupSlider();
@@ -1197,7 +1200,7 @@
     D.key = el('select', { onchange: () => fillDft() });
     D.wavelength = el('select');
     D.quantity = el('select');
-    D.show = el('button', { text: 'Show in the Field tab', onclick: () => showDft() });
+    D.show = el('button', { text: 'Show on canvas', onclick: () => showDft() });
     page.append(el('div', { class: 'res-form' }, 'Monitor', D.key, 'Wavelength', D.wavelength, 'Quantity', D.quantity,
       el('span'), D.show), el('div', { class: 'res-note', text: R.texts.dft_note, title: R.texts.dft_tip }));
   }
@@ -1214,7 +1217,7 @@
     const dft = D.key.value;
     const shown = await readField({ dft, frequency: D.wavelength.value, intensity: D.quantity.value,
                                     unfold: F.unfold.checked, mesh: F.mesh.checked }, 'dft');
-    if (shown) { F.dft = dft; selectTab('field'); }
+    if (shown) F.dft = dft;   // the canvas shows it (os:field-shown), as does the Field tab's map
   }
 
   /* ================================================================================= Curves & tables (xy) */

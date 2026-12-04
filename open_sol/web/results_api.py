@@ -7,7 +7,7 @@ worker through app.worker_call; every rule is app_state's (results_field / resul
   GET  /api/results                         views of the current run (choices, tabs, banners, snapshots)
   GET  /api/results/field?physics&component&plane&snapshot&kept&unfold&mesh&live&dft...   one field image
   GET  /api/results/frames?physics&component&plane&kept&unfold   every replay frame + fixed colour limits
-  GET  /api/results/snapshot_label?physics&component&plane&index&kept
+  GET  /api/results/snapshot_label?physics&component&plane&index&kept&fps   slider label + replay rate text
   GET  /api/results/cut_centres?physics     3D, several meshes: the physics' own cut positions
   GET  /api/results/colormap?name           (256, 3) uint8 table (binary)
   GET  /api/results/readout?id&u&v          hover line of a field image reply (id = its array_id) at (u, v) [m]
@@ -35,8 +35,8 @@ from ..app_state.canvas_field import field_readout
 from ..app_state.canvas_scene import display_grid
 from ..app_state.canvas_texts import position_text
 from ..app_state import results_field, results_plots, results_tabs
-from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, file_stem,
-                                      mode_page_groups, mode_shape_keys, page_path, page_target)
+from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, VIEW_IN_BROWSER_TIP,
+                                      file_stem, mode_page_groups, mode_shape_keys, page_path, page_target)
 from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colormap_table,
                                        derived_export_table, derived_rows, evaluate_derived_with_definitions,
                                        field_cell_edges, field_color_levels, field_element_edges, field_export_text,
@@ -83,7 +83,8 @@ _TEXTS = {name.lower(): getattr(module, name) for module, names in (
     (results_study, ('CONVERGENCE_TABLE_TIP', 'CONVERGENCE_PLOT_TIP', 'KEEP_MESH_TIP', 'PARAMETERS_TABLE_TIP',
                      'DATA_TABLE_TIP', 'USE_FITTED_TIP'))) for name in names}
 _TEXTS.update(derived_headers=list(results_field.DERIVED_HEADERS), sectors_tip=SECTORS_TIP,
-              profile_choice_tip=PROFILE_CHOICE_TIP, parameter_columns=list(results_study.PARAMETER_COLUMNS),
+              profile_choice_tip=PROFILE_CHOICE_TIP, view_in_browser_tip=VIEW_IN_BROWSER_TIP,
+              parameter_columns=list(results_study.PARAMETER_COLUMNS),
               data_columns=list(results_study.DATA_COLUMNS))
 
 
@@ -207,8 +208,7 @@ class _ResultsRoutes:
                  **_study_views(study, names_spec)}
         if build is None:
             reply.update(message=lost_reason and out_of_date_text(None, lost_reason) or _NO_BUILD, physics=[],
-                         fields=[], planes=None, snapshots=None, kept_values=[], far_field={}, dft={},
-                         page_targets=[])
+                         fields=[], planes=None, snapshots=None, kept_values=[], far_field={}, dft={})
             return reply
         message = study_finished_text(study) if study is not None else built_text(build)
         if errors:
@@ -235,8 +235,7 @@ class _ResultsRoutes:
             far_field={key: wavelength_labels(results.get(split_key(key))) for key in tabs['far_field']},
             dft={key: {'wavelengths': wavelength_labels(results.get(split_key(key))),
                        'quantities': [list(choice) for choice in dft_intensity_choices(results.get(split_key(key)))]}
-                 for key in tabs['dft']},
-            page_targets=_page_targets(build) if study is not None else [])
+                 for key in tabs['dft']})
         return reply
 
     # ---- GET /api/results/field ----
@@ -401,8 +400,10 @@ class _ResultsRoutes:
         else:
             times, labels, _live = kept_snapshot_list(kept)
         index = _int_query(req, 'index') or 0
+        fps = min(max(_int_query(req, 'fps') or 10, FPS_RANGE[0]), FPS_RANGE[1])
         return {'text': snapshot_label(times, labels, index, study, query.physics, query.component, query.plane,
-                                       kept is not None)}
+                                       kept is not None),
+                'rate': replay_rate_text([float(time) for time in times], fps) if times else ''}
 
     def _cut_centres(self, app, req):
         """Cut positions of a physics' own mesh (3D, several meshes: Session.cut_centers)."""
@@ -847,10 +848,8 @@ def _plane_json(centres):
 
 
 def _snapshots_json(times, labels, live):
-    """Snapshot slider data: times, labels, start index and the replay rate text per frame rate."""
-    times = [float(time) for time in times]
-    return {'count': len(times), 'times': times, 'labels': list(labels), 'start': snapshot_start(times, live),
-            'rates': {str(fps): replay_rate_text(times, fps) for fps in range(FPS_RANGE[0], FPS_RANGE[1] + 1)}}
+    """Snapshot slider data: count and start index (labels and replay rates: GET snapshot_label)."""
+    return {'count': len(times), 'start': snapshot_start([float(time) for time in times], live)}
 
 
 def _mode_totals(sizes, groups):
@@ -862,15 +861,6 @@ def _mode_totals(sizes, groups):
         for chosen in combinations(groups, count):
             totals[','.join(chosen)] = mode_page_total_text(sizes, list(chosen))
     return totals
-
-
-def _page_targets(build):
-    """View in browser targets: every field 'physics.component', each mode_shapes and dft_fields result."""
-    targets = [{'what': f'{physics}.{info.name}', 'kind': 'field', 'label': f'{physics}: {info.label}'}
-               for physics, info in build.fields]
-    targets += [{'what': f'{physics}.{feature}', 'kind': kind, 'label': f'{physics}.{feature}'}
-                for physics, feature, kind in build.feature_results if kind in ('mode_shapes', 'dft_fields')]
-    return targets
 
 
 def _export_path(body, suffixes):

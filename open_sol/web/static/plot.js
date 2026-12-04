@@ -468,11 +468,10 @@
       let scale = 1, prefix = '';
       if (!log && style.si_prefix) {
         [scale, prefix] = siScale(Math.max(Math.abs(range[0]), Math.abs(range[1])));
-        if (!unit && (prefix === 'k' || prefix === 'm')) { scale = 1; prefix = ''; }
       }
-      let suffix = '';
+      let suffix = '';   // pyqtgraph AxisItem.labelString: '(µV/m)', unitless '(x0.001)'
       if (unit) suffix = `${prefix}${unit}`;
-      else if (scale !== 1) suffix = `×1e${Math.round(-Math.log10(scale))}`;
+      else if (scale !== 1) suffix = `x${gFormat(1 / scale)}`;
       const text = suffix ? (label ? `${label} (${suffix})` : suffix) : label;
       return {axis, range, log, scale, text, unit};
     }
@@ -617,7 +616,10 @@
       }
       const legend = legendSize(legendPx);
       drawn.legendHits = [];
+      const square = rect;   // the legend goes in a corner of the whole area, off the rings (the Qt plot's)
+      rect = {left: PAD, top: top0, w: cssW - 2 * PAD, h: cssH - top0 - PAD};
       drawn.legend = legend ? drawLegend(legend, legendPx, visible, X, {left: Y}) : 'none';
+      rect = square;
       drawn.ticks = {x: null, y: null, y2: null};
       drawn.labels = {x: '', y: '', y2: '', title};
       drawn.scales = {x: 1, y: 1, y2: 1};
@@ -1117,8 +1119,10 @@
     }
 
     setOptions(options || {});
-    return {setSeries, setOptions, setVisible, setAxes, viewState, on, resetView, destroy,
-            redraw: () => requestDraw(false)};
+    const plot = {setSeries, setOptions, setVisible, setAxes, viewState, on, resetView, destroy,
+                  redraw: () => requestDraw(false)};
+    wrap.osplot = plot;   // the instance on its element (devtools, UI checks: element.osplot.viewState())
+    return plot;
   }
 
   /* ======================================================================================== settings box (controls)

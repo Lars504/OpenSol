@@ -76,8 +76,14 @@ there and in `static/` together.
   without doc_lock; it raises `results_api.FieldRefused` when the field cannot be read now. Never call results_api's
   private helpers from another module: their signatures change.
 - Field map pan / zoom is client-only (`F.viewRange`, kept while the field's extent stays); Export figure sends it
-  as `view.xrange / yrange` (m). Show mesh sends built triangle edges (`mesh_elements`, scene_api's normalised frame)
-  when the field's mesh has them, else the cell lines (`mesh_lines`).
+  as `view.xrange / yrange` (m). Show mesh sends built element edges (`mesh_elements`, scene_api's normalised frame:
+  2D triangles, or a 3D cut's tetrahedron cross-sections through results_api's own TetrahedronCutCache under
+  doc_lock) when the field's mesh has them, else the cell lines (`mesh_lines`).
+- No number formatting in results.js: colour bar tick texts come with the levels (`levels.ticks`,
+  canvas_field.colorbar_ticks), the hover line from `GET /api/results/readout?id=<array_id>` (the canvas readout
+  rule over the last `_DISPLAYS_KEPT` field replies; one request in flight), slider label and replay rate from
+  `snapshot_label` (also one in flight). The views reply carries no per-snapshot lists (count and start only): it
+  is refetched after every document edit.
 
 ## Model canvas (`scene_api`, `static/canvas.js`)
 
@@ -144,6 +150,11 @@ there and in `static/` together.
   and on new data (`applyFixed`), never per draw (a mouse zoom moves them meanwhile); curve settings are per context
   (plot name) and not saved. Owners call `controls.apply(plot, context, series)` instead of `setSeries`.
 - Export plot series go binary (`OSPlot.encodeArray`: base64 little-endian float64), not as JSON number lists.
+- Tick texts: plot.js draws them per frame with a mirror of `app_state.results_plots.axis_tick_strings` (pyqtgraph's
+  rule, the Qt axes'); viewState ticks carry the major `step`, plot_export writes the Python texts and refuses (400)
+  an export whose drawn labels differ, so a change to either side shows at the first export. Unitless axes take
+  pyqtgraph's '(x0.001)' factor, also for k / m.
+- `element.osplot` is the instance of an OSPlot's element (UI checks read `viewState()` through it).
 
 ## Mesh & estimates (`mesh_api`, `static/mesh.js`)
 
