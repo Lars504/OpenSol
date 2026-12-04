@@ -24,6 +24,9 @@
      OS.showError(message, traceback)   red banner, stays until dismissed (never swallow errors)
      OS.notice(text)         status-bar notice (also logged)
      OS.theme()              -> 'dark' | 'light' (resolved; redraw canvases on the 'theme' event of OS.on)
+     OS.refresh()            coalesced GET /api/state refetch + redraw (then the 'state' event)
+     OS.genericForm(el, path, state)    the built-in generic editor of node `path` drawn into el (forms.js calls it on
+                             a {fallback: true} answer); repeated calls with unchanged data are no-ops (keeps focus)
      OS.start()              called once by index.html
    Sections below: helpers, state, errors, HTTP, events bus, panels, toolbar, tree, settings form, issues / status,
    log / progress, server events, live-frame heatmap, modals (file browser, template picker), layout, OS, start. */
@@ -95,7 +98,6 @@ const S = {
   describe: null,         // GET /api/describe (optional: tips / choices only)
   collapsed: new Set(),   // pathKeys the user collapsed in the tree (default: expanded)
   fieldErrors: {},        // key -> refusal message of the selected node's last failed set
-  formSig: '',            // signature of the generic settings form (skip identical rebuilds: keeps focus)
   rebuilding: false,      // true while the form is rebuilt (blur of removed inputs must not commit)
   undo: { can_undo: false, can_redo: false, undo_text: '', redo_text: '' },
   startupShown: false,    // state.startup_errors go to the banner once
@@ -219,7 +221,7 @@ function render() {
   if (!S.state || !S.started) return;
   const key = pathKey(S.state.selected);
   const selectionChanged = key !== S.selectedKey;
-  if (selectionChanged) { S.selectedKey = key; S.fieldErrors = {}; S.formSig = ''; }
+  if (selectionChanged) { S.selectedKey = key; S.fieldErrors = {}; formSigs = new WeakMap(); }
   renderToolbar();
   renderTree();
   renderStatus();
@@ -232,7 +234,7 @@ function render() {
 }
 
 async function loadDescribe() {
-  try { S.describe = await getJSON('/api/describe'); S.formSig = ''; render(); }
+  try { S.describe = await getJSON('/api/describe'); formSigs = new WeakMap(); render(); }
   catch (e) { logLine('warning', `describe unavailable (forms show no tips / choices): ${e.message}`); }
 }
 
@@ -502,10 +504,9 @@ const LIST_OF = { selection: 'selections', material: 'materials', physics: 'phys
                   derived_curve: 'derived_curves', parameter: 'parameters', geometry: 'geometry' };
 const ROOT_OF = { study: 'study', parameters: 'parameters' };
 
-function selectedNode() {
-  const st = S.state;
-  if ('node' in st) return st.node;
-  const spec = st.spec, path = st.selected;
+function nodeOf(st, path) {
+  if ('node' in st && pathKey(path) === pathKey(st.selected)) return st.node;
+  const spec = st.spec;
   if (!spec || !Array.isArray(path) || !path.length) return undefined;
   const byName = (list, name) => (Array.isArray(list) ? list.find((x) => x && x.name === name) : undefined);
   const [head, a, b] = path;
@@ -539,20 +540,35 @@ function paramInfo(node, key) {
 
 const settingsHost = el('div', { class: 'settings-host' });
 
+let formSigs = new WeakMap();   // host -> signature of the generic form drawn there (identical redraws skipped: focus)
+let genericDrew = false;       // set by genericForm while OS.formRenderer runs
+
+/* the settings panel: OS.formRenderer first (it may call OS.genericForm itself), the generic editor otherwise; the
+   generic form is drawn at most once per update (the signature makes a repeat call a no-op) */
 function renderSettings(state) {
   const host = settingsHost;
   const path = state.selected;
   if (typeof OS.formRenderer === 'function') {
     let handled = false;
+    genericDrew = false;
     try { handled = OS.formRenderer(host, path, state); }
     catch (err) { showError('Form renderer failed', err.message, err.stack); }
-    if (handled) { S.formSig = ''; return; }
+    if (handled) {
+      if (!genericDrew) formSigs.delete(host);   // the renderer drew its own form: a later generic one must rebuild
+      return;
+    }
   }
-  const node = selectedNode();
+  genericForm(host, path, state);
+}
+
+/* OS.genericForm(el, path, state): the generic editor of node `path` drawn into el */
+function genericForm(host, path, state) {
+  genericDrew = true;
+  const node = nodeOf(state, path);
   const nodeIssues = (state.issues || []).filter((i) => pathKey(i.path) === pathKey(path));
   const sig = JSON.stringify([path, node, nodeIssues, S.fieldErrors, !!S.describe, findTreeNode(path)?.label]);
-  if (sig === S.formSig) return;
-  S.formSig = sig;
+  if (sig === formSigs.get(host) && host.firstChild) return;
+  formSigs.set(host, sig);
 
   // keep the field being typed in across the rebuild
   const active = document.activeElement;
@@ -1260,6 +1276,8 @@ const OS = window.OS = {
   showError: (message, traceback) => showError('Error', message, traceback),
   notice: (text) => { notice(text); logLine('info', text); },
   theme: resolvedTheme,
+  refresh,
+  genericForm,
   start,
 };
 

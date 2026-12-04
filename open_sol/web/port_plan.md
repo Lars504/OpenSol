@@ -45,6 +45,10 @@ Sprint-1 duplications to remove in sprint 2 (each a second copy of a rule that a
 | `web/results_api._sweep_plot_label` / `_sweep_xy` / `_sorted` / `_final_value` | `gui/results_sweep._sweep_plot_label` / `_sweep_xy` / `_final_value`, `results_common._sorted_xy` | shared sweep-plot module (data side) |
 | `web/results_api._operation_text` / `_derived_row` / `_curve_error_notes` / `_evaluate_derived` | `gui/results._operation_text` / `_derived_rows` / `_derived_curve_note` / `_evaluate_derived_values` | shared derived-values module |
 | `web/results_api._page_target` / `web_page_directory` / `_file_stem` / `MODE_PAGE_ASK_BYTES` | `gui/main_window._web_page_target` / `web_page_directory` / `_MODE_PAGE_ASK_BYTES`, `plot_view.file_stem` | shared View in browser helpers |
+| `web/forms_schema._format_number` / `_value_text` / `_list_text` / `_table_text` / `_number_or_text` / `_split_top_level` / `_parse_text` / `_format_quantity` / `_param_tip` / `_Context` (readback, failed-parameter problem) / `selection_choices` | `gui/forms.format_number`, `value_text`, `list_text`, `table_text`, `parse_number_or_text`, `parse_list`, `parse_table`, `format_quantity`, `param_tooltip`, `ExpressionEdit._describe`, `FormContext`, `selection_entries` | sprint 2: shared Qt-free forms-text module, both import it |
+| `web/forms_schema._ROOT_TITLES` / `_NODE_TITLES`, tip texts, `_coupling_params`, `_slot_display`, feature channel / space rewrite | `gui/settings_panel` (same names, `_feature_params`) | sprint 2: move to the shared forms module |
+| (missing in web: Geometry root falls back) | `gui/settings_panel._DOMAIN_PARAMS` | sprint 2: move the Params to a Qt-free module, describe the domain form |
+| (missing in web: mesh mode read-only) | `gui/mesh_form._set_mesh_mode` (+ `_rounded_size`, `_smallest_automatic_size`) | sprint 2: move to app_state as a document operation, add a forms_schema setter |
 
 ## 1. Module inventory (open_sol/gui, 19 789 lines)
 
