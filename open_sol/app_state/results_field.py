@@ -329,3 +329,46 @@ def raw_result_problem(key_text, result):
     if result.get('decimation_stride', 1) > 1:
         return (f'{key_text} is a live preview (min / max per display bin), not the result: export after the run.')
     return ''
+
+
+# ---- field map drawing data (browser field view; the Qt canvas draws its own) ----
+FIELD_DEFAULT_COLORMAP = 'Field default'   # colormap choice of the field's own FieldInfo.cmap
+GRID_LINES_MAX = 300   # 'Show mesh': cell lines drawn per axis (thinned above, as the Qt canvas' mesh view)
+
+
+def colormap_table(name):
+    """(256, 3) uint8 lookup table of a matplotlib colormap name (the names pyqtgraph takes from matplotlib, so both
+    GUIs draw one map alike); ValueError for an unknown name."""
+    from matplotlib import colormaps
+    if name not in colormaps:
+        raise ValueError(f'unknown colormap {name!r} (e.g. {", ".join(COLORMAPS)})')
+    table = colormaps[name](np.linspace(0.0, 1.0, 256))[:, :3]
+    return np.ascontiguousarray(np.round(table * 255.0).astype(np.uint8))
+
+
+def field_color_levels(values, signed, color_range=None):
+    """{'plain': [low, high], 'symmetric': [low, high]} colour limits of a shown field (viz.common.color_limits over
+    every native cell value, or over color_range: the fixed limits of a replay); the view picks one by its Symmetric
+    limits box (default FieldInfo.signed)."""
+    from ..viz.common import color_limits
+    source = values if color_range is None else np.asarray(color_range, dtype=np.float64)
+    return {'plain': [float(limit) for limit in color_limits(source, False)],
+            'symmetric': [float(limit) for limit in color_limits(source, True)], 'default_symmetric': bool(signed)}
+
+
+def field_cell_edges(field_data, extent, shape):
+    """(u edges, v edges) [m] of the cells a shown field lives on ('Show mesh'): its own centres' cell edges (the
+    native cells of a non-uniform field), else the uniform cells of its extent and shape; at most GRID_LINES_MAX per
+    axis (thinned, last edge kept)."""
+    from ..viz.common import edges_from_centers
+    x0, x1, y0, y1 = (float(value) for value in field_data.extent)
+    if field_data.x_centers is not None and field_data.y_centers is not None:
+        edges = (edges_from_centers(np.asarray(field_data.x_centers, dtype=np.float64), x0, x1),
+                 edges_from_centers(np.asarray(field_data.y_centers, dtype=np.float64), y0, y1))
+    else:
+        edges = (np.linspace(extent[0], extent[1], shape[0] + 1), np.linspace(extent[2], extent[3], shape[1] + 1))
+    thinned = []
+    for axis_edges in edges:
+        step = max(1, math.ceil(axis_edges.size / GRID_LINES_MAX))
+        thinned.append(np.unique(np.append(axis_edges[::step], axis_edges[-1])))
+    return tuple(thinned)

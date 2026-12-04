@@ -42,3 +42,33 @@ def page_target(feature_results, physics, component, dft_key=None):
     if component.startswith('dft_'):   # a DFT intensity map shown as a field, not a field of the physics
         return dft_key
     return f'{physics}.{component}'
+
+
+# ---- the mode page size ask (a mode page past MODE_PAGE_ASK_BYTES: the user picks the kept groups) ----
+MODE_GROUP_LABELS = {'stress': 'Stress: von Mises, principal stresses, pressure, components',
+                     'strain': 'Strain: components, volumetric strain, strain energy density (with stress)'}
+MODE_PAGE_TITLE = 'Mode page size'
+MODE_DEFAULT_GROUPS = ('stress',)   # checked when the ask opens
+
+
+def mode_page_groups(sizes):
+    """(intro text, [(group, checkbox text, bytes)]) of the mode page ask; sizes: viz.mode_player.ModePageTooLarge.sizes
+    (bytes per group; the potential travels with the stress, the displacement is always kept)."""
+    from ..core.gpu_memory import format_bytes
+    intro = (f"The web page with every kept field would hold about {format_bytes(sum(sizes.values()))} of mode data, "
+             'slow to open in a browser.\nChoose what to colour by besides the displacement '
+             f"({format_bytes(sizes['displacement'])}):")
+    groups = []
+    for group, label in MODE_GROUP_LABELS.items():
+        if group in sizes:
+            size = sizes[group] + (sizes.get('potential', 0) if group == 'stress' else 0)
+            groups.append((group, f'{label}  ({format_bytes(size)})', size))
+    return intro, groups
+
+
+def mode_page_total_text(sizes, chosen):
+    """'Page mode data: about ...' of the chosen groups (mode_page_groups names)."""
+    from ..core.gpu_memory import format_bytes
+    group_sizes = {group: size for group, _text, size in mode_page_groups(sizes)[1]}
+    total = sizes['displacement'] + sum(group_sizes[group] for group in chosen)
+    return f'Page mode data: about {format_bytes(total)}'

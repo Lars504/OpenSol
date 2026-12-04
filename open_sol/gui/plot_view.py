@@ -10,9 +10,10 @@ from PySide6 import QtCore, QtWidgets
 
 from ..app_state.result_pages import file_stem  # noqa: F401 (re-exported)
 from ..app_state.results_plots import (ALL_COMPARED_PLOTS as _ALL_COMPARED_PLOTS, COMPARE_TIP as _COMPARE_TIP,
-                                       EXPORT_DATA_TIP as _EXPORT_DATA_TIP, compared_file_plots, curve_data_export,
-                                       series_display_x, unique_tag, unit_group_text as _unit_group_text, x_scale_of,
-                                       xy_axis)
+                                       COMPARED_DASHES, EXPORT_DATA_TIP as _EXPORT_DATA_TIP, POINT_MARKER,
+                                       SERIES_COLORS, compared_file_plots, compared_lines, curve_data_export,
+                                       series_display_x, unique_tag, unit_group_text as _unit_group_text,
+                                       unmatched_file_text, x_scale_of, xy_axis)
 from ..app_state.results_plots import (EXPORT_ERRORS, METRES_PER_NM, PLOT_FILE_TYPES,  # noqa: F401 (re-exported)
                                        TABLE_FILE_TYPES, WAVELENGTH_AXIS_LABEL, axis_label, exportable_xy)
 from ..io.model_io import export_curve_plots
@@ -23,11 +24,9 @@ from .forms import ERROR_COLOR, rich_tooltip, wrapped_label
 from .helpers import ask_save_path, remember_directory, start_directory
 from .plot_controls import PlotPanel
 
-SERIES_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#ff7f0e', '#9467bd', '#8c564b', '#e377c2', '#17becf', '#7f7f7f',
-                 '#bcbd22')
-POINT_OPTIONS = {'symbol': 'o', 'symbolSize': 5}   # curve_options of point data (tables, spectra, sweep values)
-_COMPARED_LINE_STYLES = (QtCore.Qt.PenStyle.DashLine, QtCore.Qt.PenStyle.DotLine, QtCore.Qt.PenStyle.DashDotLine,
-                         QtCore.Qt.PenStyle.DashDotDotLine)   # one per compared set, cycled
+POINT_OPTIONS = {'symbol': POINT_MARKER[0], 'symbolSize': POINT_MARKER[1]}   # curve_options of point data
+_COMPARED_LINE_STYLES = {'dash': QtCore.Qt.PenStyle.DashLine, 'dot': QtCore.Qt.PenStyle.DotLine,
+                         'dashdot': QtCore.Qt.PenStyle.DashDotLine, 'dashdotdot': QtCore.Qt.PenStyle.DashDotDotLine}
 _LIVE_INTERVAL_MS = 200   # shortest interval between two live redraws
 
 
@@ -427,8 +426,9 @@ class ResultPlotView(QtWidgets.QWidget):
                 self._add_compared(('plot', f'{file_name}: {choice}', plots[choice]))
                 continue
             self._add_compared(('match', file_name, plots))
-            if self._plot_list and not {name for name, _xy in self._plot_list} & set(plots):
-                failures.append(f'{file_name}: none of its plots is named like a plot here')
+            unmatched = unmatched_file_text(file_name, plots, [name for name, _xy in self._plot_list])
+            if unmatched:
+                failures.append(unmatched)
         if failures:
             self.message.emit('Compare data: ' + '; '.join(failures), True)
         elif paths and self.shown_plot()[1] is None:
@@ -446,38 +446,13 @@ class ResultPlotView(QtWidgets.QWidget):
         self._compared.clear()
         self._draw()
 
-    def _compared_sets(self, shown):
-        """[(set index, legend tag, xy)] drawn over plot `shown`: a fixed plot, a file's plot of the shown plot's name
-        ('match') or another plot of this view ('run', never over itself)."""
-        run_plots = dict(self._plot_list)
-        drawn = []
-        for index, (kind, tag, payload) in enumerate(self._compared):
-            if kind == 'plot':
-                xy = payload
-            elif kind == 'match':
-                xy = payload.get(shown)
-            else:
-                xy = None if payload == shown else run_plots.get(payload)
-            if xy is not None:
-                drawn.append((index, tag, xy))
-        return drawn
-
     def _draw_compared(self, shown, unit, x_label, x_units):
-        """Compared curves of the shown unit (or of no recorded unit): colour by series position, one line style per
-        compared set; a set with recorded units on another abscissa is named in the error line."""
-        skipped = []
-        for set_index, tag, xy in self._compared_sets(shown):
-            _x, set_x_label, set_x_units = xy_axis(xy)
-            recorded_units = xy.get('series_units') or {}
-            if recorded_units and (set_x_label, set_x_units) != (x_label, x_units):
-                skipped.append(f'{tag} ({set_x_label})')
-                continue
-            line_style = _COMPARED_LINE_STYLES[set_index % len(_COMPARED_LINE_STYLES)]
-            for position, (name, values) in enumerate(xy['series'].items()):
-                if name in recorded_units and recorded_units[name] != unit:
-                    continue
-                pen = pg.mkPen(SERIES_COLORS[position % len(SERIES_COLORS)], width=1.5, style=line_style)
-                self.plot.plot(series_display_x(xy, name), np.asarray(values, dtype=np.float64), pen=pen,
-                               name=f'{name} ({tag})', connect='finite')
-        if skipped:
-            self.add_error(f"Compared data on another horizontal axis than {x_label}, not drawn: {', '.join(skipped)}")
+        """Compared curves of the shown unit (app_state.results_plots.compared_lines): colour by series position, one
+        line style per compared set; a set with recorded units on another abscissa is named in the error line."""
+        lines, error = compared_lines(self._compared, shown, dict(self._plot_list), unit, x_label, x_units)
+        for set_index, position, name, x, y in lines:
+            pen = pg.mkPen(SERIES_COLORS[position % len(SERIES_COLORS)], width=1.5,
+                           style=_COMPARED_LINE_STYLES[COMPARED_DASHES[set_index % len(COMPARED_DASHES)]])
+            self.plot.plot(x, y, pen=pen, name=name, connect='finite')
+        if error:
+            self.add_error(error)

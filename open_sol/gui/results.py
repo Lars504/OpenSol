@@ -15,6 +15,7 @@ from ..app_state.results_field import (derived_export_table, derived_rows, raw_r
                                        evaluate_derived_with_definitions as _evaluate_derived_values)
 from ..app_state.results_plots import feature_curve_lines
 from ..app_state.results_tabs import (TABLE_X_TIP, XY_SERIES_TIP, curve_result_keys, keys_by_kind, table_headers,
+                                      table_overlay_column,
                                       table_x_columns, xy_table_view_xy)
 from ..app_state.results_text import (BUILD_FAILED_REASON as _BUILD_FAILED_REASON, RUN_DROPPED_REASON,
                                       RUN_NOTE as _RUN_NOTE, SECTORS_TIP, built_text, out_of_date_text,
@@ -880,7 +881,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         """Dashed analytic curves of each drawn series (a table's: of the chosen x_column) and, with the first unit
         group, the curves of no particular series in the first series colour."""
         key, result, _xy = self._xy_view_data()
-        x_column = self._current_table_x_column() if result.get('kind') == 'table' else None
+        x_column = table_overlay_column(result, self._current_table_x_column())
         report = self._xy_view.add_error
         for series, color in drawn.drawn:
             self._draw_feature_curves(plot, key, result, color, series, drawn.x_scale, any_series=False,

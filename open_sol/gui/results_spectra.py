@@ -9,17 +9,17 @@ import pyqtgraph as pg
 
 from ..app_state.results_tabs import (DFT_NOTE, DFT_TIP, FFT_DECIMATED_NOTE, POLAR_TITLE, PROBE_PREVIEW_NOTE,
                                       SPECTRUM_PLOT_TIP, SPECTRUM_SHOW_CHOICES as _SPECTRUM_SHOW_CHOICES,
-                                      SPECTRUM_SHOW_TIP, db_curve_transform, dft_field_data as _dft_field_data,
+                                      SPECTRUM_SHOW_TIP, far_field_overlay_options, fft_overlay_options, dft_field_data as _dft_field_data,
                                       dft_intensity_choices as _dft_intensity_choices, far_field_plots,
                                       far_field_polar, fft_eligible, fft_plots, polar_curve_transform, probe_fft_curve,
                                       probe_plots, probes_decimated, ratio_plots, spectrum_overlay_series,
                                       spectrum_plots, wavelength_labels as _wavelength_labels)
 from ..app_state.results_tabs import iteration_axis as _iteration_axis  # noqa: F401 (re-exported)
-from ..model.analytic import FFT_SERIES, split_key
+from ..model.analytic import split_key
 from ..viz.common import probe_spectrum
 from .forms import rich_tooltip, wrapped_label
 from .plot_view import POINT_OPTIONS, SERIES_COLORS
-from .results_common import _key_text, _series_x
+from .results_common import _key_text
 
 
 def _draw_polar(plot, angles, normalised_power):
@@ -198,8 +198,8 @@ class SpectraTabsMixin:
     def _fft_overlays(self, plot, drawn):
         for series, color in drawn.drawn:
             key = split_key(series)
-            self._draw_feature_curves(plot, key, self._timeseries(key), color, FFT_SERIES, any_series=False,
-                                      frequency=_series_x(drawn.xy, series), report=self._fft_view.add_error)
+            self._draw_feature_curves(plot, key, self._timeseries(key), color, report=self._fft_view.add_error,
+                                      **fft_overlay_options(drawn.xy, series))
 
     # ---- spectra tab ----
     def _update_spectra_views(self):
@@ -286,9 +286,8 @@ class SpectraTabsMixin:
             self._draw_polar_far_field()
         key = self._far_field_key()
         self._draw_feature_curves(
-            plot, key, self._results.get(key), SERIES_COLORS[0], wavelength=drawn.xy['wavelength'],
-            transform=db_curve_transform,
-            report=self._db_view.add_error)
+            plot, key, self._results.get(key), SERIES_COLORS[0], report=self._db_view.add_error,
+            **far_field_overlay_options(drawn.xy))
 
     # ---- DFT tab ----
     def _update_dft_controls(self):

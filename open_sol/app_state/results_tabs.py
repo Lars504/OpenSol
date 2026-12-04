@@ -6,9 +6,12 @@ import numpy as np
 
 from ..core.renderer import FieldInfo
 from ..core.wavelengths import wavelength_label
-from ..model.analytic import FAR_FIELD_DB_FLOOR, is_iteration_series, numeric_table_columns, result_curves, table_xy
-from ..model.result_views import curve_xy, sorted_xy
+from ..model.analytic import (FAR_FIELD_DB_FLOOR, is_iteration_series, numeric_table_columns, result_curves,
+                              sweep_curve, table_xy)
+from ..model.expressions import error_message
+from ..model.result_views import curve_xy, sorted_xy, sweep_plots, sweep_xy
 from ..viz.common import normalised_db, probe_spectrum, safe_ratio, time_unit
+from .results_plots import CURVE_ERRORS, REFERENCE_COLOR, SERIES_COLORS, feature_curve_lines
 from .results_text import display_label
 
 FLUX_SERIES = 'power'   # AnalyticCurveSpec.series of a flux spectrum's power (FLUX_QUANTITY)
@@ -138,6 +141,14 @@ def probe_fft_curve(key, result, remove_mean, spectrum=None):
 def fft_plots(curves):
     """The one 'Probe spectra' plot of probe_fft_curve entries (log y), [] without any."""
     return [('Probe spectra', curve_xy(curves, 'Frequency', 'Hz', 'FFT magnitude', log_y=True))] if curves else []
+
+
+def fft_overlay_options(xy, series):
+    """feature_curve_lines options of the analytic curves over one drawn probe spectrum series: the FFT series only,
+    at the series' frequencies."""
+    from ..model.analytic import FFT_SERIES
+    from ..model.result_views import series_x
+    return {'series': FFT_SERIES, 'any_series': False, 'frequency': series_x(xy, series)}
 
 
 # ---- spectra ----
@@ -285,6 +296,17 @@ def db_curve_transform(angle, values):
     return np.degrees(angle), normalised_db(values, FAR_FIELD_DB_FLOOR)[1]
 
 
+def far_field_overlay_options(xy):
+    """feature_curve_lines options of the analytic patterns over the far-field dB plot xy (its wavelength)."""
+    return {'wavelength': xy['wavelength'], 'transform': db_curve_transform}
+
+
+def table_overlay_column(result, x_column):
+    """x_column filter of the analytic curves over a Curves & tables plot: the chosen column of a table, None for an
+    xy result."""
+    return x_column if isinstance(result, dict) and result.get('kind') == 'table' else None
+
+
 def dft_intensity_choices(result):
     """[(choice label, result key)] of a fetched dft_fields metadata result; an H_z monitor adds 'hz_intensity'."""
     from ..physics.em.results import DFT_QUANTITY
@@ -342,3 +364,110 @@ def table_headers(result):
     columns = [str(column) for column in result['columns']]
     units = [str(unit) for unit in result.get('units') or [''] * len(columns)]
     return [column if unit in ('', '1') else f'{column} [{unit}]' for column, unit in zip(columns, units)]
+
+
+# ---- sweep ----
+def sweep_info_text(sweep, running):
+    """Line above the Sweep plots."""
+    if not sweep:
+        return 'No sweep in the last study.'
+    return (f"Sweep over {sweep['parameter']}: {len(sweep['values'])} values"
+            + (' done so far (running)' if running else ''))
+
+
+def sweep_view_plots(sweep):
+    """([(label, xy or None)], {label: quantity (kind, name, series)}, {label: {series: (swept value, result)}},
+    [error texts]) of every sweep_plots entry of a sweep table (model.result_views.sweep_xy)."""
+    plots, quantities, value_results, errors = [], {}, {}, []
+    for label, quantity in sweep_plots(sweep):
+        try:
+            xy, results = sweep_xy(sweep, *quantity)
+        except ValueError as exc:
+            errors.append(f'{label}: {error_message(exc)}')
+            xy, results = None, None
+        if results is not None:
+            value_results[label] = results
+        plots.append((label, xy))
+        quantities[label] = quantity
+    return plots, quantities, value_results, errors
+
+
+def sweep_point_markers(quantity, xy, series):
+    """True when a Sweep series is drawn with markers: scalar / band plots and one-point value curves (a line-only
+    one-point curve draws nothing)."""
+    return quantity[0] not in ('result', 'series') or np.size(xy['series'][series]) < 2
+
+
+def _sweep_curve_line(label, expression, spec, color, style, lines, errors, series=None):
+    """Append sweep_curve(expression) as a line (drawn with `series`, None: always); False (error appended) when it
+    fails."""
+    try:
+        x, y = sweep_curve(expression, spec)
+    except CURVE_ERRORS as exc:
+        errors.append(f'{label}: {error_message(exc)}')
+        return False
+    lines.append((label, np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64), color, style, series))
+    return True
+
+
+def sweep_overlay_lines(sweep, quantity, drawn, x_scale, value_results, curve_spec, curves_of, derived_values,
+                        parameters_of):
+    """([(legend name or None, x, y, colour, style 'dash' | 'reference', drawn series or None = always)], [error
+    texts]) drawn over one Sweep plot:
+    derived / final plots: the derived value's reference (document expression on sweep_curve's points, else the
+    run's per value) and the sweep analytic curves of series name or ''; table plots: the sweep analytic curves of
+    each drawn series (and of series '' in the first colour); result plots: each value's analytic curves at its
+    parameters. drawn: ((series, colour), ...); curves_of(target) -> the document's AnalyticCurveSpecs on target;
+    derived_values: the document's DerivedValueSpecs; parameters_of(value) -> parameters of that swept value."""
+    lines, errors = [], []
+    quantity_kind, name, result_series = quantity
+    if quantity_kind in ('derived', 'final'):
+        drawn_reference = False
+        for derived in derived_values:
+            if derived.name == name and derived.reference is not None:
+                expression = (derived.reference if isinstance(derived.reference, str)
+                              else repr(float(derived.reference)))
+                drawn_reference = _sweep_curve_line(f'{name} reference', expression, curve_spec, REFERENCE_COLOR,
+                                                    'reference', lines, errors) or drawn_reference
+        stored = (sweep.get('reference') or {}).get(name)
+        if not drawn_reference and stored is not None:   # definition removed or failing: the run's references
+            values = np.asarray(sweep['values'], dtype=np.float64)
+            order = np.argsort(values)
+            lines.append((f'{name} reference (run)', values[order], np.asarray(stored, dtype=np.float64)[order],
+                          REFERENCE_COLOR, 'reference', None))
+        analytic = [curve for curve in curves_of('sweep') if curve.series in ('', name)]
+        for position, curve in enumerate(analytic, start=1):   # colour 0 is the simulated series
+            _sweep_curve_line(f'{curve.name} (analytic)', curve.expression, curve_spec,
+                              SERIES_COLORS[position % len(SERIES_COLORS)], 'dash', lines, errors)
+    elif quantity_kind == 'table':
+        for series, color in (*drawn, ('', SERIES_COLORS[0])):
+            for curve in curves_of('sweep'):
+                if curve.series == series:
+                    _sweep_curve_line(f'{curve.name} (analytic)', curve.expression, curve_spec, color, 'dash',
+                                      lines, errors, series or None)
+    elif quantity_kind == 'result' and curves_of(name):   # each value's curves at its parameters
+        curves = curves_of(name)
+        for position, (series, color) in enumerate(drawn):
+            value, result = value_results[series]
+            kind = result.get('kind') if isinstance(result, dict) else None
+            if kind == 'flux_spectrum':
+                options = {'series': series_of_result(result_series, FLUX_SERIES), 'x_scale': x_scale}
+            elif kind == 'far_field':
+                options = {'transform': db_curve_transform}
+            elif kind == 'xy' and result['series']:
+                options = {'series': series_of_result(result_series, next(iter(result['series']))),
+                           'x_scale': x_scale}
+            elif kind == 'timeseries':
+                options = {}
+            else:
+                continue
+            value_lines, value_errors = feature_curve_lines(curves, result, parameters_of(value),
+                                                            legend=position == 0, **options)
+            errors += [text for text in value_errors if text not in errors]
+            lines += [(line_name, x, y, color, 'dash', series) for line_name, x, y in value_lines]
+    return lines, errors
+
+
+def series_of_result(series, default):
+    """A sweep 'result' quantity's series, '' = the result's default."""
+    return series or default

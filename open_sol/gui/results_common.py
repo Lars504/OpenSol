@@ -6,6 +6,7 @@ from PySide6 import QtCore
 import pyqtgraph as pg
 
 from ..app_state.results_plots import CURVE_ERRORS as _CURVE_ERRORS  # noqa: F401 (re-exported)
+from ..app_state.results_plots import REFERENCE_COLOR
 from ..app_state.results_tabs import FLUX_SERIES as _FLUX_SERIES  # noqa: F401 (re-exported)
 from ..app_state.results_tabs import key_text as _key_text  # noqa: F401 (re-exported)
 from ..app_state.results_tabs import time_text as _time_text  # noqa: F401 (re-exported)
@@ -16,7 +17,7 @@ from ..model.session import read_snapshot_field as _session_snapshot_field  # no
 
 _PROFILE_HINT = 'Draw a line over the field view to plot a profile, or choose the line of an analytic curve.'
 # derived references (Sweep, Derived curves): grey dotted, off the SERIES_COLORS palette
-_REFERENCE_PEN = pg.mkPen('#9a9a9a', width=2.5, style=QtCore.Qt.PenStyle.DotLine)
+_REFERENCE_PEN = pg.mkPen(REFERENCE_COLOR, width=2.5, style=QtCore.Qt.PenStyle.DotLine)
 
 
 def _error_text(error):

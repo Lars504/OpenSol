@@ -16,6 +16,12 @@ TABLE_FILE_TYPES = (('NumPy archive', '.npz'), ('CSV table', '.csv'))   # (dialo
 PLOT_FILE_TYPES = (('PDF document', '.pdf'), ('SVG drawing', '.svg'), ('EPS figure', '.eps'), ('PNG image', '.png'))
 EXPORT_ERRORS = (OSError, ValueError, RuntimeError, TypeError, KeyError)   # RuntimeError: e.g. a font matplotlib lacks
 ALL_COMPARED_PLOTS = 'All plots (each over the plot of the same name)'   # Compare data choice of a multi-plot file
+# series colour = position in the plotted xy (a skipped series keeps the later colours); the browser's plot.js too
+SERIES_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#ff7f0e', '#9467bd', '#8c564b', '#e377c2', '#17becf', '#7f7f7f',
+                 '#bcbd22')
+REFERENCE_COLOR = '#9a9a9a'   # derived references (Sweep, Derived curves): grey dotted, off the SERIES_COLORS palette
+POINT_MARKER = ('o', 5)       # (symbol, size px) of point data (tables, spectra, sweep values)
+COMPARED_DASHES = ('dash', 'dot', 'dashdot', 'dashdotdot')   # line style per compared set, cycled
 # a failing analytic curve: reported in the view's error line, not drawn (gui.helpers.USER_ERRORS + TypeError)
 CURVE_ERRORS = (ValueError, KeyError, ExpressionError, TypeError)
 COMPARE_TIP = ('Draw other curves over this plot, to compare runs with other parameters or other plots of this '
@@ -121,6 +127,66 @@ def unique_tag(tag, tags):
         copy_number += 1
         unique = f'{tag} {copy_number}'
     return unique
+
+
+def compared_sets(compared, shown, run_plots):
+    """[(set index, legend tag, xy)] drawn over plot `shown`; compared: [(kind, tag, payload)]: a fixed plot ('plot':
+    xy), a file's plot of the shown plot's name ('match': {name: xy}) or another plot of this view ('run': its name,
+    never over itself; run_plots {name: xy})."""
+    drawn = []
+    for index, (kind, tag, payload) in enumerate(compared):
+        if kind == 'plot':
+            xy = payload
+        elif kind == 'match':
+            xy = payload.get(shown)
+        elif kind == 'run':
+            xy = None if payload == shown else run_plots.get(payload)
+        else:
+            raise ValueError(f"compared set kind must be 'plot' | 'match' | 'run', got {kind!r}")
+        if xy is not None:
+            drawn.append((index, tag, xy))
+    return drawn
+
+
+def compared_lines(compared, shown, run_plots, unit, x_label, x_units):
+    """([(set index, series position, legend name, displayed x, y)], error text or ''): the compared curves of unit
+    `unit` (or of no recorded unit) over plot `shown` whose x axis is (x_label, x_units); a set with recorded units
+    on another abscissa is named in the error. Colour = series position, line style = COMPARED_DASHES[set index]."""
+    lines, skipped = [], []
+    for set_index, tag, xy in compared_sets(compared, shown, run_plots):
+        _x, set_x_label, set_x_units = xy_axis(xy)
+        recorded_units = xy.get('series_units') or {}
+        if recorded_units and (set_x_label, set_x_units) != (x_label, x_units):
+            skipped.append(f'{tag} ({set_x_label})')
+            continue
+        for position, (name, values) in enumerate(xy['series'].items()):
+            if name in recorded_units and recorded_units[name] != unit:
+                continue
+            lines.append((set_index, position, f'{name} ({tag})', series_display_x(xy, name),
+                          np.asarray(values, dtype=np.float64)))
+    error = (f"Compared data on another horizontal axis than {x_label}, not drawn: {', '.join(skipped)}"
+             if skipped else '')
+    return lines, error
+
+
+def compared_file_choices(path, tags):
+    """(file name stem, [(choice label, plot name or None = all, legend tag)]) of a curve data file for Compare data:
+    one choice for a one-plot file, else 'All plots' (each over the plot of the same name) then each plot; tags are
+    made unique against `tags` (the compared sets already shown). OSError / ValueError as read_curve_data."""
+    stem, plots = compared_file_plots(path)
+    if len(plots) == 1:
+        return stem, [(next(iter(plots)), next(iter(plots)), unique_tag(stem, tags))]
+    choices = [(ALL_COMPARED_PLOTS, None, unique_tag(stem, tags))]
+    choices += [(name, name, unique_tag(f'{stem}: {name}', tags)) for name in plots]
+    return stem, choices
+
+
+def unmatched_file_text(stem, file_plots, view_plots):
+    """Compare data 'All plots' of a file none of whose plots is named like a plot of the view: its error text, else
+    ''."""
+    if view_plots and not set(view_plots) & set(file_plots):
+        return f'{stem}: none of its plots is named like a plot here'
+    return ''
 
 
 # ---- analytic curves over a fetched 1D result ----
