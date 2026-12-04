@@ -142,16 +142,6 @@ def markdown_plain_text(text):
     return document.toPlainText()
 
 
-def table_number(value, digits=6):
-    """Table text of a number ('' for None, 'nan' / 'inf' as such, non-numbers as they are)."""
-    if value is None:
-        return ''
-    try:
-        return f'{float(value):.{digits}g}'
-    except (TypeError, ValueError):
-        return str(value)
-
-
 def read_only_table(columns, tip):
     """QTableWidget with these header labels (none: set when filled), no row numbers, the last column stretched,
     read-only, with a rich tooltip."""

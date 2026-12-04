@@ -17,11 +17,11 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              {name, kind, geometry [m] (canvas_edit.roi_geometry)} with roi_hint
   GET  /api/scene/hover      ?node=<JSON path> | entities=<JSON list>&fill=1: the hover highlight of a settings / tree
                              entry (same entity fields as /selection, drawn dashed)
-  GET  /api/scene/hit        ?x=&y=&px= click hit tests (px: metres per screen pixel)
   GET  /api/scene/readout    ?x=&y= hover readout (position, field value / mesh cell / material)
   POST /api/scene/toggle     {path, entity}: a selecting node's entity toggled (a canvas click)
-  POST /api/scene/field      {physics, component, plane, snapshot, unfold, colormap}: the field the canvas field view
-                             shows (the Results panel's; read on the worker) -> {key}; SSE scene_field {key}
+  POST /api/scene/field      {results.js's GET /api/results/field query, colormap, sweep_value}: the field the canvas
+                             field view shows (the Field tab's, read by app.read_results_field) -> {available, key,
+                             note} | {available: false, message}; SSE scene_field {key}
   GET  /api/scene/field_image ?low=&high=&log=1 (the Figure colour limits): uint8 colour indices (255 = not finite) +
                              lookup table, levels, colour bar ticks, title of the shown field
   GET  /api/scene/field_detail ?u0=&u1=&v0=&v1= [m] &px=&py= [m per physical pixel] (+ the colour limits): the zoomed
@@ -46,18 +46,20 @@ import numpy as np
 from ..app_state import canvas_texts
 from ..app_state.canvas_edit import (DRAW_COLOR, PROFILE_COLOR, ROI_COLOR, default_profile_line, roi_geometry,
                                      roi_target)
+from ..app_state.results_field import results_sweep_value
+from ..app_state.results_study import adapted_mesh_estimates
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
                                       detail_window, field_readout, field_title, shown_colormap)
-from ..app_state.canvas_model import (VIEW_AXES, VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer,
-                                      adapted_cells, adapted_mesh_estimates, cut_control, cut_position,
-                                      element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
-                                      grid_line_segments, highlighted_interface, interface_highlight, layer_choices,
-                                      mapped_mesh_polylines, node_view, scale_bar_lengths, section_glyph, shown_axes,
-                                      shows_interface, split_markers, tensor_grid_lines, tetrahedron_cut_plane)
-from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HIT_TOLERANCE_PX, HOVER_COLOR,
-                                      NEAREST_TOLERANCE_PX, channel_glyph_type, display_grid, enabled_features,
-                                      face_texts, glyph_color, glyph_geometry, glyph_symbol, highlight_request,
-                                      hit_entity, hit_object, material_color, nearest_outline, node_feature_type)
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, SCALE_BAR_TOLERANCE, VIEW_AXES,
+                                      VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
+                                      cut_control, cut_position, element_window_extent,
+                                      evaluate, evaluation_inputs, fit_box, fit_state, grid_line_segments,
+                                      highlighted_interface, interface_highlight, layer_choices, mapped_mesh_polylines,
+                                      node_view, scale_bar_lengths, section_glyph, shown_axes, shows_interface,
+                                      split_markers, tensor_grid_lines, tetrahedron_cut_plane)
+from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
+                                      display_grid, enabled_features, face_texts, glyph_color, glyph_geometry,
+                                      glyph_symbol, highlight_request, material_color)
 from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_TIP, model_values_enabled,
                                       shown_sweep_value, slider_rows, sweep_axes, sweep_status, valid_choice,
                                       value_estimates)
@@ -67,6 +69,7 @@ from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.expressions import error_message
 from ..model.geometry import GEOMETRY_KINDS, expand_entities, is_array_copy
 from ..model.schema import known_physics
+from ..viz.curve_figure import SCALE_BAR_GAP, SCALE_BAR_MARGIN, SCALE_BAR_PAD
 
 _CACHED_MODELS = 8
 _MODES = ('geometry', 'mesh', 'field')
@@ -81,7 +84,6 @@ def register(app):
     app.route('GET', '/api/scene', _get_scene, exact=True)
     app.route('GET', '/api/scene/selection', _get_selection, exact=True)
     app.route('GET', '/api/scene/hover', _get_hover, exact=True)
-    app.route('GET', '/api/scene/hit', _get_hit, exact=True)
     app.route('GET', '/api/scene/readout', _get_readout, exact=True)
     app.route('POST', '/api/scene/toggle', _post_toggle, exact=True)
     app.route('POST', '/api/scene/field', _post_field, exact=True)
@@ -158,7 +160,7 @@ class _RunningSweep:
 
 
 class _AdaptedMeshes:
-    """({mesh name: estimate}, level text) of the last study's mesh refinement level (canvas_model
+    """({mesh name: estimate}, level text) of the last study's mesh refinement level (results_study
     .adapted_mesh_estimates), computed once per (study summary, results spec) objects."""
 
     def __init__(self):
@@ -171,7 +173,7 @@ class _AdaptedMeshes:
         with self._lock:
             if key == self._key:
                 return self._value
-        value = adapted_mesh_estimates((study or {}).get('convergence') or None, results_spec, registry)
+        value = adapted_mesh_estimates(results_spec, (study or {}).get('convergence') or None, registry)
         with self._lock:
             self._key, self._value = key, value
             self._refs = (study, results_spec)   # keep the objects alive: ids stay unique while cached
@@ -378,7 +380,7 @@ def _scene_json(app, shown):
             'face_label_color': FACE_LABEL_COLOR, 'field_key': shown.field_key if field is not None else None,
             'dark': mode == 'field' and dark_field(field, shown.colormap),
             'has_field': shown.has_field, 'scale_bar': [list(entry) for entry in scale_bar_lengths(1.0)],
-            'scale_bar_fraction': 0.01 * app.app_settings.plot_style('canvas_plot_style').scale_bar_length,
+            'scale_bar_style': _scale_bar_style(app.app_settings.plot_style('canvas_plot_style')),
             'sweep': _sweep_json(shown), 'badge': None, 'legend': [], 'view': _view_json(model, mode),
             'hover_color': HOVER_COLOR, 'edit_colors': {'roi': ROI_COLOR, 'draw': DRAW_COLOR, 'profile': PROFILE_COLOR},
             'edit_hint': canvas_texts.SIDE_VIEW_EDIT_HINT, 'draw_allowed': valid and model.view == 'xy',
@@ -447,6 +449,17 @@ def _scene_json(app, shown):
     return base
 
 
+def _scale_bar_style(style):
+    """The canvas_plot_style's scale bar (gui.plot_controls._ScaleBar draws the same; sizes in pt) and the layout
+    constants of viz.curve_figure.scale_bar_layout / scale_bar_origin, which canvas.js mirrors."""
+    return {'show': bool(style.scale_bar), 'location': style.scale_bar_location,
+            'fraction': 0.01 * style.scale_bar_length, 'width': style.scale_bar_width, 'bar_color': style.bar_color(),
+            'font_size': style.scale_bar_font_size, 'bold': bool(style.scale_bar_bold),
+            'text_color': style.scale_bar_text_color, 'box': bool(style.scale_bar_box), 'background': style.background,
+            'font_family': style.font_family, 'tolerance': SCALE_BAR_TOLERANCE, 'margin': SCALE_BAR_MARGIN,
+            'pad': SCALE_BAR_PAD, 'gap': SCALE_BAR_GAP}
+
+
 def _view_json(model, mode):
     """3D view row: views, the shown one, Layer selector (top view) or the cut box (side views, a field's z cut)."""
     if model.size_z is None:
@@ -464,7 +477,8 @@ def _sweep_json(shown):
         return None
     rows = slider_rows(shown.axes, shown.choice, shown.parameters, shown.running)
     status = shown.sweep_status
-    return {'running': None if shown.running is None else list(shown.running), 'rows': [{'parameter': row.parameter, 'count': row.count, 'index': row.index, 'text': row.text,
+    return {'running': None if shown.running is None else list(shown.running),
+            'rows': [{'parameter': row.parameter, 'count': row.count, 'index': row.index, 'text': row.text,
                       'enabled': row.enabled, 'tip': SLIDER_TIP.format(parameter=row.parameter)} for row in rows],
             'choice': shown.choice, 'model_values': model_values_enabled(shown.choice, shown.running),
             'model_values_tip': MODEL_VALUES_TIP, 'build_mesh_tip': BUILD_MESH_TIP,
@@ -590,12 +604,12 @@ def _mesh_json(app, shown, lines, drawing=None):
         if drawing.kind == TETRAHEDRON_MESH:
             axis, position = tetrahedron_cut_plane(model, shown.view.mode, shown.field)
             segments, shell = app.tetrahedron_cuts.cut(drawing.lines, axis, position, model.scene_axes)
-            add_set(shell, 45)
-            add_set(segments, 90)
+            add_set(shell, ELEMENT_RING_ALPHA)
+            add_set(segments, ELEMENT_EDGE_ALPHA)
             texts = canvas_texts.tetrahedron_cut_texts(drawing, axis, position)
         else:
-            add_set(drawing.lines.ring_segments, 45)
-            add_set(drawing.lines.segments, 90)
+            add_set(drawing.lines.ring_segments, ELEMENT_RING_ALPHA)
+            add_set(drawing.lines.segments, ELEMENT_EDGE_ALPHA)
             texts = canvas_texts.triangle_drawing_texts(drawing)
         result['window'] = [float(value) for value in element_window_extent(drawing, model.scene_axes)]
         return result, texts
@@ -613,8 +627,8 @@ def _mesh_json(app, shown, lines, drawing=None):
 
 # ---- selection highlight ----
 def _selection_inputs(app):
-    """Under doc_lock: (node, group, highlight entities, fill domains, wanted selection kind, the node's FeatureType
-    or None) as the Qt canvas reads them (canvas_scene.highlight_request, node_feature_type)."""
+    """Under doc_lock: (node, group, highlight entities, fill domains, wanted selection kind) as the Qt canvas reads
+    them (canvas_scene.highlight_request)."""
     with app.doc_lock:
         document = app.document
         node = tuple(document.current_node or ())
@@ -623,14 +637,14 @@ def _selection_inputs(app):
         except (KeyError, ValueError):
             wanted = None
         entities, fill = highlight_request(document)
-        return node, list(document.geometry_group), entities, fill, wanted, node_feature_type(document, node)
+        return node, list(document.geometry_group), entities, fill, wanted
 
 
 def _selection_json(app, shown):
     """Highlight of the current node (gui.canvas._draw_highlight): an interface selection's outline segments and read
     side band (2D top views), else the entities (_entities_json); the editable ROI of a geometry node (roi_target)."""
     model = shown.model
-    node, group, entities, fill, wanted, _ = _selection_inputs(app)
+    node, group, entities, fill, wanted = _selection_inputs(app)
     result = {'revision': model.revision, 'node': list(node), 'group': group, 'wanted_kind': wanted,
               'entities': entities, 'faces': [], 'objects': [], 'points': [], 'all': False, 'mask': None,
               'interface': None, 'roi': None, 'roi_hint': ''}
@@ -713,44 +727,13 @@ def _entities_json(app, shown, entities, fill):
     return result
 
 
-# ---- hit tests and readout ----
-def _objects_at(model, x, y, pixel):
-    """Every pickable object under (x, y): points / lines within the nearest tolerance, domain objects whose outline
-    passes within the hit tolerance or that contain the point; topmost (last in spec order) first."""
-    found = []
-    for name in reversed(model.objects('point') + model.objects('line')):
-        if nearest_outline(model, x, y, [name], NEAREST_TOLERANCE_PX * pixel) is not None:
-            found.append(name)
-    for name in reversed(model.objects('domain')):
-        if nearest_outline(model, x, y, [name], HIT_TOLERANCE_PX * pixel) is not None or model.contains(name, x, y):
-            found.append(name)
-    return found
-
-
+# ---- routes ----
 def _get_scene(app, req):
     return _scene_json(app, _shown(app, _view_query(req)))
 
 
 def _get_selection(app, req):
     return _selection_json(app, _shown(app, _view_query(req)))
-
-
-def _get_hit(app, req):
-    """?x=&y= [m] and px = metres per screen pixel (the tolerances are pixels, as in the Qt canvas). -> {object: what
-    a plain click selects, objects: everything under the point, entity: what a click toggles in the current node's
-    selection (wanted_kind; None: no eligible one), inside}."""
-    x, y, pixel = _float_query(req, 'x'), _float_query(req, 'y'), _float_query(req, 'px')
-    if not pixel > 0.0:
-        raise ValueError(f'px (metres per pixel) must be > 0, got {pixel:g}')
-    model = _shown(app, _view_query(req)).model
-    if model.size_x is None:
-        return {'revision': model.revision, 'object': None, 'objects': [], 'entity': None, 'wanted_kind': None,
-                'inside': False}
-    _, _, _, _, wanted, feature_type = _selection_inputs(app)
-    entity = hit_entity(model, x, y, wanted, feature_type, pixel) if wanted is not None else None
-    return {'revision': model.revision, 'object': hit_object(model, x, y, pixel),
-            'objects': _objects_at(model, x, y, pixel), 'entity': entity, 'wanted_kind': wanted,
-            'inside': model.inside_domain(x, y)}
 
 
 def _get_readout(app, req):
@@ -784,39 +767,26 @@ def _post_toggle(app, req):
 
 # ---- field view ----
 def _post_field(app, req):
-    """{physics, component, plane: 'axis:position' | null, snapshot: int | null, unfold: bool, colormap: name | null,
-    sweep_value: [parameter, value] | null (a finished sweep's results: the field view's geometry at that value)}:
-    read the field the Results panel shows (results_api's reads and refusals) and show it in the canvas field view."""
-    from . import results_api   # its worker read and session rules (no copy); results_api never imports this module
+    """{the GET /api/results/field query of the field results.js shows (physics, component, plane, snapshot, kept,
+    unfold, live, dft, ...), colormap: name | null, sweep_value: [parameter, value] | null (a finished sweep's results:
+    the field view's geometry at that value)}: read that field as the Field tab does (app.read_results_field: its reads
+    and refusals) and show it in the canvas field view."""
+    from . import results_api   # FieldRefused; results_api never imports this module
     body = req.json if isinstance(req.json, dict) else {}
-    physics, component = body.get('physics'), body.get('component')
-    if not isinstance(physics, str) or not physics or not isinstance(component, str) or not component:
-        raise ValueError('POST /api/scene/field needs physics and component')
     colormap = body.get('colormap') or None
     if colormap is not None:
         colormap_lut(colormap)   # ValueError (400) for an unknown name, before the worker read
-    state = results_api._bridge_snapshot(app)
-    refusal = results_api._session_refusal(state)
-    if refusal:
-        return refusal
-    plane = results_api._plane_query(body.get('plane') or None, state.last_build_summary)
-    snapshot = body.get('snapshot')
-    if snapshot is not None and not isinstance(snapshot, int):
-        raise ValueError(f'snapshot must be an integer, got {snapshot!r}')
-    field = app.worker_call(results_api._read_field, physics, component, plane, snapshot,
-                            results_api.FIELD_MAX_PIXELS)
-    note = ''
-    if body.get('unfold'):
-        from ..core.mirror import unfold_faces, unfold_field
-        try:
-            field = unfold_field(field, unfold_faces(state.results_spec, field.physics))
-        except ValueError as exc:   # a field of unknown parity: shown folded, said so (as results_api)
-            note = f'Not unfolded: {exc}'
+    try:   # the Field tab's read (session / snapshot / kept / live / DFT rules, unfold) on the worker
+        field, note = app.read_results_field(body)
+    except results_api.FieldRefused as refused:
+        return {'available': False, 'message': str(refused)}
     sweep_value = body.get('sweep_value')
     if sweep_value is not None:
         if not (isinstance(sweep_value, list) and len(sweep_value) == 2 and isinstance(sweep_value[0], str)):
             raise ValueError(f'sweep_value must be [parameter, value], got {sweep_value!r}')
         sweep_value = (sweep_value[0], float(sweep_value[1]))
+    elif body.get('kept') not in (None, ''):   # a kept sweep value's snapshots: the field view's geometry there
+        sweep_value = results_sweep_value(results_api._bridge_snapshot(app).last_study_summary, int(body['kept']), None)
     key = app.scene_field.set(field, colormap, sweep_value)
     app.broadcast('scene_field', {'key': key})
     return {'available': True, 'key': key, 'note': note}

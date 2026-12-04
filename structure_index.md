@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-80
-- open_sol/core/: lines 82-124
-- open_sol/coupling/: lines 126-153
-- open_sol/fem/: lines 155-230
-- open_sol/gui/: lines 232-267
-- open_sol/io/: lines 269-273
-- open_sol/materials/: lines 275-293
-- open_sol/mesh_study/: lines 295-305
-- open_sol/model/: lines 307-382
-- open_sol/physics/: lines 384-386
-- open_sol/physics/acoustics/: lines 388-406
-- open_sol/physics/em/: lines 408-533
-- open_sol/physics/em/solvers/: lines 535-559
-- open_sol/physics/em3d/: lines 561-613
-- open_sol/physics/eme/: lines 615-633
-- open_sol/physics/fluid/: lines 635-646
-- open_sol/physics/heat/: lines 648-673
-- open_sol/physics/magnetic/: lines 675-706
-- open_sol/physics/mechanics/: lines 708-804
-- open_sol/physics/membrane/: lines 806-824
-- open_sol/physics/nlfd/: lines 826-846
-- open_sol/physics/potential/: lines 848-865
-- open_sol/physics/semiconductor/: lines 867-880
-- open_sol/solvers/: lines 882-903
-- open_sol/viz/: lines 905-916
-- open_sol/web/: lines 918-940
+- open_sol/app_state/: lines 52-82
+- open_sol/core/: lines 84-126
+- open_sol/coupling/: lines 128-155
+- open_sol/fem/: lines 157-232
+- open_sol/gui/: lines 234-269
+- open_sol/io/: lines 271-275
+- open_sol/materials/: lines 277-295
+- open_sol/mesh_study/: lines 297-307
+- open_sol/model/: lines 309-384
+- open_sol/physics/: lines 386-388
+- open_sol/physics/acoustics/: lines 390-408
+- open_sol/physics/em/: lines 410-535
+- open_sol/physics/em/solvers/: lines 537-561
+- open_sol/physics/em3d/: lines 563-615
+- open_sol/physics/eme/: lines 617-635
+- open_sol/physics/fluid/: lines 637-648
+- open_sol/physics/heat/: lines 650-675
+- open_sol/physics/magnetic/: lines 677-708
+- open_sol/physics/mechanics/: lines 710-806
+- open_sol/physics/membrane/: lines 808-826
+- open_sol/physics/nlfd/: lines 828-848
+- open_sol/physics/potential/: lines 850-867
+- open_sol/physics/semiconductor/: lines 869-882
+- open_sol/solvers/: lines 884-905
+- open_sol/viz/: lines 907-918
+- open_sol/web/: lines 920-942
 
 ## open_sol/
 
@@ -73,6 +73,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `result_settings.py`: Qt-free rules of the result settings forms both GUIs share (gui.result_settings_form aliases them, web.forms_schema describes its forms with them): derived value, analytic curve and derived curve Params, tips and form descriptions, the ...
 - `results_field.py`: Field tab and Derived values rules both GUIs share (Qt gui.results_field / gui.results, browser web.results_api): cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate, export ...
 - `results_plots.py`: Result curve plot rules both GUIs share (Qt gui.plot_view.ResultPlotView, browser web.results_api + static/plot.js): axis texts and the nm wavelength axis, unit-group texts, the Export curve data table (series on other abscissae on one x, ...
+- `results_profile.py`: Line profile result view both GUIs share (Qt gui.results_profile / canvas profile ROI, browser web.results_api): the profile choices (the drawn line, the line analytic curves), what a line curve's profile reads (fetch plan), the ...
+- `results_study.py`: Convergence (mesh refinement levels, summary 'convergence') and Estimation (summary 'estimation') result views both GUIs share (Qt gui.results_convergence / gui.estimation_results, browser web.results_api): table rows, info and Richardson ...
 - `results_tabs.py`: Data of the Probes, Spectra, Far field, DFT and Curves & tables result views both GUIs share (Qt gui.results_spectra / gui.results, browser web.results_api): which results each tab lists, their plots as xy dicts ...
 - `results_text.py`: Texts of the results views both GUIs share (Qt gui.results* / gui.helpers, browser web.results_api): display labels, durations, study and build summaries, the out-of-date banner causes, the running sweep value / mesh refinement level ...
 - `signals.py`: Qt-free synchronous signals for the shared model document: `Signal(*types)` as a class attribute gives every instance its own signal with connect / disconnect / emit (the QtCore.Signal call shape the Qt GUI uses); no threads, no queue.
@@ -241,7 +243,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `canvas_sweep.py`: Canvas sweep sliders (a ModelCanvas mixin): one slider per swept parameter above the legend, the shown sweep value, its estimates (document.at_sweep_values) and status line, and Build mesh at that value (GUI thread)
 - `document.py`: Re-export of the Qt-free model document (open_sol.app_state.document), so gui modules keep `from .document import`; the document and its node helpers live there.
 - `estimation_form.py`: Parameter estimation node (StudySpec.estimation): the study form's group, the node's form (a SettingsPanel mixin), its editors and texts (GUI thread, CPU only).
-- `estimation_results.py`: Results panel 'Estimation' tab (summary 'estimation' of a parameter estimation): fitted values with standard errors, measured versus model values, and plots of the misfit and the parameters over the runs (GUI thread).
+- `estimation_results.py`: Results panel 'Estimation' tab (summary 'estimation' of a parameter estimation): fitted values with standard errors, measured versus model values, and plots of the misfit and the parameters over the runs (GUI thread); the texts, rows, ...
 - `examples.py`: Examples menu catalog of the Qt GUI: a re-export of app_state.examples (shared with the browser GUI; new code goes there)
 - `forms.py`: Qt editors for model values (GUI thread, CPU only): ExpressionEdit, per-Param editors, ParamForm, SelectionPicker
 - `helpers.py`: Small GUI helpers shared by main_window, model_tree, settings_panel, canvas and results: user-error handling, file-dialog folders, the study-finished text and the mesh colours / texts (S7.2: which mesh a physics or field uses).
@@ -258,7 +260,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `results_common.py`: Worker-side snapshot reads, texts, the reference pen and the curve error types shared by ResultsPanel and its tab mixins (results_field, results_spectra, results_sweep, results_profile, results_convergence); the snapshot reads and sorted ...
 - `results_convergence.py`: Results panel Convergence tab (a ResultsPanel mixin): the mesh refinement levels of summary 'convergence' as a table and plots, the adapted meshes shown on the canvas and Keep adapted mesh (GUI thread).
 - `results_field.py`: Results panel Field tab (a ResultsPanel mixin): field and cut plane choice, session fields shown on the canvas, snapshots, kept sweep values, snapshot replay and the field / volume export writers (GUI thread; session reads through ...
-- `results_profile.py`: Results panel Line profile tab (a ResultsPanel mixin): profiles along an analytic curve's line or the canvas' drawn line, read from the session or a snapshot on the worker, and their export (GUI thread).
+- `results_profile.py`: Results panel Line profile tab (a ResultsPanel mixin): profiles along an analytic curve's line or the canvas' drawn line, read from the session or a snapshot on the worker, and their export (GUI thread)
 - `results_spectra.py`: Results panel Probes, Spectra, Far field and DFT tabs (a ResultsPanel mixin): their plots, overlays, controls and texts (GUI thread; DFT maps fetched through bridge.call)
 - `results_sweep.py`: Results panel Sweep tab (a ResultsPanel mixin): plots of the sweep values' results (analytic.sweep_quantities) with their analytic and reference overlays (GUI thread)
 - `settings_panel.py`: SettingsPanel: the editor form of the document's current model-tree node (GUI thread, CPU only)

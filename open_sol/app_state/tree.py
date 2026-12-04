@@ -6,7 +6,6 @@ from dataclasses import dataclass
 
 from ..core.constants import TENSOR_MESH
 from ..materials import REGISTRY as MATERIAL_LIBRARY
-from ..model.expressions import ExpressionError, error_message
 from ..model.geometry import GEOMETRY_KINDS, consumed_objects
 from ..model.schema import (FEATURE_CATEGORIES, ISSUE_LEVELS, MESH_KINDS, PHYSICS_GROUPS, SOLVER_ROLES,
                             coupling_type_accepts, feature_precision_note, fill_defaults, physics_type_misfit,
@@ -429,33 +428,6 @@ def set_estimation(document, enabled):
 
 _MODULE_OPS = {'set_estimation': set_estimation}
 
-
-def delete_current(document):
-    """Edit > Delete node (Delete in the model tree or the canvas): every shift-click selected object, else the
-    current named node (the estimation node switches the estimation off). ValueError '<what>: <reason>' (or the
-    reason alone) when it is refused; nothing changes then."""
-    group = document.geometry_group
-    if group:
-        _labelled(f'Delete {", ".join(group)}', document.delete_geometry, group)
-        return
-    path = tuple(document.current_node or ())
-    if path == ESTIMATION_NODE:
-        _labelled('Parameter estimation', set_estimation, document, False)
-        return
-    if len(path) < 2:
-        raise ValueError('Select a named model node to delete')
-    if path[0] == 'derived_plot':   # not a spec item: its curves are deleted one by one
-        raise ValueError(f"Plot '{path[1]}' is deleted with its last derived curve: delete the curves")
-    _labelled(f'Delete {path[-1]}', document.delete_node, path)
-
-
-def _labelled(label, operation, *args):
-    """operation(*args); a user error comes back as ValueError('<label>: <message>') (gui.helpers.run_user_operation's
-    text)."""
-    try:
-        operation(*args)
-    except (ValueError, KeyError, ExpressionError) as exc:
-        raise ValueError(f'{label}: {error_message(exc)}') from exc
 
 
 def run_node_action(document, op, args=None):

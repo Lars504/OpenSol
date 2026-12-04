@@ -102,7 +102,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   last level's).
 - Mesh refinement (StudySpec.adaptation): the results_spec stays the submitted spec (level 0 meshes); the last level's
   meshes exist only as summary 'convergence' adapted_meshes, so code showing the results' meshes takes them from there
-  (`ResultsPanel._adapted_mesh_estimates` -> `canvas.set_results_meshes`). A run emits Built per level
+  (`app_state.results_study.adapted_mesh_estimates` -> `canvas.set_results_meshes`; the web panel emits OS
+  `results_meshes`). A run emits Built per level
   (`_refinement_level` counts them).
 - Switch-on blockers (`settings_panel._adaptation_blocker`, app_state `estimation_blocker`) repeat validation's
   rules (`validate._check_adaptation` / `_check_estimation`): a new refusal there goes into the blocker too. The

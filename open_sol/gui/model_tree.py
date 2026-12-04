@@ -5,10 +5,10 @@ from functools import partial
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..app_state.canvas_edit import delete_target
 from ..app_state.mesh_texts import MESH_KIND_LABELS  # noqa: F401 (re-exported: mesh_form)
-from ..app_state.tree import (RENAME_OP, delete_current, issues_by_node, node_actions, run_node_action,
-                              select_geometry_range, set_estimation, tooltip_paragraphs, tree_mesh_estimates, tree_nodes,
-                              worst_issue_level)
+from ..app_state.tree import (RENAME_OP, issues_by_node, node_actions, run_node_action, select_geometry_range,
+                              set_estimation, tooltip_paragraphs, tree_mesh_estimates, tree_nodes, worst_issue_level)
 from ..app_state.tree import (RESULT_SETTING_ADDERS, RESULT_SETTINGS_TIPS,  # noqa: F401 (re-exported)
                               coupling_candidates, solver_candidates)
 from .forms import rich_tooltip
@@ -95,9 +95,12 @@ class ModelTree(QtWidgets.QTreeWidget):
 
     # ---- public ----
     def delete_current(self):
-        """Delete the document's current node (named nodes only), or every shift-click selected object
-        (app_state.tree.delete_current); refusals go to status_message."""
-        self._run_operation(partial(delete_current, self.document))
+        """Edit > Delete node (app_state.canvas_edit.delete_target: the grouped objects, else the current node)."""
+        operation, label = delete_target(self.document)
+        if operation is None:
+            self.status_message.emit(label)
+            return
+        self._run_operation(operation, label)
 
     def set_results_available(self, available):
         """Show / hide the 'Results' node (results of the last build / run exist)."""

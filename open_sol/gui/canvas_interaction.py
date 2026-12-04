@@ -10,10 +10,8 @@ from ..app_state.canvas_edit import (DRAW_COLOR as _DRAW_COLOR, MIN_DRAG_PX as _
                                      _PROFILE_COLOR, ROI_COLOR as _ROI_COLOR, add_drawn_object, commit_roi,
                                      default_profile_line, drawn_shape, point_params, polygon_params, roi_geometry,
                                      roi_target, select_at)
-from ..viz.common import line_profile
+from ..app_state.results_profile import drawn_line_profile
 from .canvas_common import _PassiveScatter, _SIDE_VIEW_EDIT_HINT
-
-_NATIVE_PROFILE_SAMPLES = 20_000   # drawn line profiles (exact field cells): at most this many samples
 
 
 class InteractionMixin:
@@ -272,12 +270,6 @@ class InteractionMixin:
         start, end = (self._profile_roi.mapToParent(handle.pos()) for handle in self._profile_roi.getHandles()[:2])
         scale = self._model.scale
         start, end = (start.x() * scale, start.y() * scale), (end.x() * scale, end.y() * scale)
-        field_data = self._current_field
-        native = self._native   # the field's own cells (never the decimated display grid), viz.common's rule
-        values, centres = ((native.values, (native.x_centers, native.y_centers)) if native is not None
-                           else (np.asarray(field_data.values), (None, None)))
-        distance, samples = line_profile(values, self._display[1], start, end, *centres,
-                                         max_samples=_NATIVE_PROFILE_SAMPLES)[:2]
-        resampled = getattr(field_data, 'native_shape', None) is not None   # a field resampled before it got here
-        self.profile_changed.emit({'distance': distance, 'values': samples, 'info': field_data.info,
-                                   'start': start, 'end': end, 'resampled': resampled})
+        # the field's own cells (never the decimated display grid): the browser's rule too (results_profile)
+        self.profile_changed.emit(drawn_line_profile(self._current_field, start, end,
+                                                     display=(self._display[0], self._display[1], self._native)))

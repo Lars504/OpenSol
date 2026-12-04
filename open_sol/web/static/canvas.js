@@ -4,24 +4,27 @@
    wheel zooms, double click fits; 'Stretch z' unlocks the aspect of side views), draws and asks the server. Tools
    (scene_edit.py, canvas_edit rules): Select (click: /api/scene/click selects / toggles; side views: double click picks
    the Top view's layer), rectangle / circle / ellipse / line rubber bands (preview and shape from the server), polygon
-   (clicks, double click / Enter closes, Esc cancels), point; the current object's ROI handles are dragged here and
-   committed once on release (/api/scene/roi_commit). Line profile tool: a segment over the field, OS event
-   'profile_line'. A shown field comes from the Results panel (POST /api/scene/field; SSE scene_field). The scale bar
+   (clicks, double click / Enter closes, Esc cancels), point; Del deletes the selection (/api/scene/delete); the
+   current object's ROI handles are dragged here and committed once on release (/api/scene/roi_commit). Line profile
+   tool: a segment over the field, OS event 'profile_line'. A shown field comes from the Results panel (POST /api/scene/field; SSE scene_field). The scale bar
    replaces the axes by default ('Axes' shows them). Export plot redraws into a display list for scene_export.py.
-   The '3d' panel is the 3D preview (server PNG, drag to turn).
+   The '3d' panel is the 3D preview (server PNG, drag to turn, right-drag to zoom).
    OS API (added here): OS.canvasTool(name?) -> tool, OS.canvasTools(), OS.canvasAddObjectKinds(),
    OS.canvasAddObject(kind), OS.highlight(entities, fill) | OS.highlight({node: path}) | OS.highlight(null) (hover
    highlight from other panels, also the local event 'highlight' with {entities, fill} | {node} | null),
    OS.canvasShowFieldMesh(flag), OS.canvasProfileLine() -> {p0, p1} | null.
    OS events emitted: 'profile_line' {p0, p1 [m], field, plane, axes, z?, final}, 'field_cut_requested' {axis,
    position [m] | null} (field view View / cut boxes: the Results panel reads that cut), 'canvas_tool' {tool};
-   received: 'profile_line_set' {p0, p1}, 'scene_sweep' (a running sweep's value), 'highlight'. */
+   received: 'profile_line_set' {p0, p1} | {p0: null, p1: null} (start the profile tool), 'results_meshes' (redraw
+   the field view's Show mesh), 'scene_sweep' (a running sweep's value), 'highlight'. */
 (function () {
   'use strict';
 
   const MARGIN = { left: 62, right: 14, top: 22, bottom: 40 };   // CSS px around the plot area (axes shown)
   const BARE_MARGIN = { left: 8, right: 8, top: 22, bottom: 8 };  // axes hidden (scale bar)
-  const COLORBAR_PX = 76;           // colour bar + its tick labels at the right of the plot (field view)
+  const COLORBAR_PX = 76;           // colour bar + its tick labels right of the plot: always kept (the plot never moves)
+  const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES)
+  const MIN_FRAME_FRACTION = 0.5;   // fitted frame: each side at least this share of its largest (gui.canvas)
   const MIN_DRAG_PX = 3;            // shorter drags are clicks (canvas_interaction._MIN_DRAG_PX)
   const FIT_PAD = 0.04;             // fitted view: this fraction of the box around it (pyqtgraph padding)
   const TICK_PX = 90;               // about one tick label per this many px
@@ -40,8 +43,12 @@
   const GRIP_PX = 8;                // handle / outline grab distance
   const PROFILE_EMIT_MS = 50;       // 'profile_line' events while dragging, at most one per this time
   const DASH_NAMES = Object.keys(DASHES);
+  const TEXT_BOX = 'rgba(255,255,255,0.67)';   // label boxes (pg.TextItem fill 255, 255, 255, 170)
+  const TEXT_BOX_DARK = 'rgba(20,22,28,0.6)';
+  const TEXT_PAD = 3;               // label text to its box edge [px]
+  const TEXT_LINE_PX = 15;          // label line height (12 px font)
 
-  let el = null, wrap = null, canvas = null, ctx = null, ui = {};
+  let el = null, area = null, wrap = null, canvas = null, ctx = null, ui = {};
   let scene = null;                 // decoded /api/scene payload
   let selection = null;             // /api/scene/selection payload
   let materialImage = null, maskImage = null, meshDrawing = null;
@@ -49,16 +56,18 @@
   let detail = null;                // {window, image}
   let view = null;                  // {cx, cy [m] at the plot centre, s / t: CSS px per metre along u / v}
   let fitted = null;                // {plane, detail, sweep} of the last fit decision (gui.canvas._view_key)
+  let boxAspect = null;             // plot frame height / width of the last fit (null: fill the area; _box_aspect)
   const choices = { mode: 'geometry', view: 'xy', layer: null, cuts: {}, lastSide: null, sweep: {}, stretch: false,
                     fieldMesh: false };
   let nodeView = null;              // the Mesh / Results node's view while it is the shown one (gui: _node_view)
   let shownVersion = null, shownSelection = null, nodeKey = null;
   let sceneToken = 0, selectionToken = 0, fieldToken = 0, detailToken = 0;
-  let showAxes = false;
+  let showAxes = false, axesChosen = false;
   let size = { w: 0, h: 0 };
   let pointer = null;               // drag state
   let readoutPoint = null, readoutBusy = false;
   let detailTimer = 0, sweepTimer = 0, reloadTimer = 0;
+  let sceneLoading = false, reloadAgain = false;   // a scene load in flight; an event reload waits for it
   let tools = null;                 // /api/scene/tools
   let tool = 'select';
   let rubber = null;                // rubber band {kind, start, end, free, points, busy, sent}
@@ -100,6 +109,7 @@
 
   async function loadScene() {
     const token = ++sceneToken;
+    sceneLoading = true;
     try {
       const data = await OS.api('/api/scene' + viewQuery());
       if (data.valid) {
@@ -114,6 +124,11 @@
       const dimensionsChanged = !scene || scene.dimensions !== data.dimensions;
       scene = data;
       if (dimensionsChanged) loadTools();   // Add object kinds follow the model's dimension
+      if (!axesChosen && data.scale_bar_style && showAxes === data.scale_bar_style.show) {
+        showAxes = !data.scale_bar_style.show;   // the Figure style's 'Scale bar instead of axes' until 'Axes' is used
+        ui.axes.checked = showAxes;
+        placePlot();
+      }
       adoptChoices(data);
       materialImage = data.valid && data.preview ? indexImage(data.materialIndex, data.preview) : null;
       meshDrawing = data.valid && data.mesh ? meshPaths(data.mesh) : null;
@@ -127,6 +142,11 @@
       await loadSelection();
     } catch (error) {
       if (token === sceneToken) OS.showError(`Model view: ${error.message || error}`);
+    } finally {
+      if (token === sceneToken) {
+        sceneLoading = false;
+        if (reloadAgain) { reloadAgain = false; loadScene(); }
+      }
     }
   }
 
@@ -208,8 +228,10 @@
   }
 
   function scheduleReload() {
+    // server events (a running sweep's steps, mesh store, issues): coalesced, and never cancelling a load in flight
+    // (a newer load supersedes the older one: steps faster than a load would never show)
     clearTimeout(reloadTimer);
-    reloadTimer = setTimeout(loadScene, RELOAD_DELAY_MS);
+    reloadTimer = setTimeout(() => { if (sceneLoading) reloadAgain = true; else loadScene(); }, RELOAD_DELAY_MS);
   }
 
   // ---------------------------------------------------------------- images
@@ -268,7 +290,7 @@
   // ---------------------------------------------------------------- view transform and fit
   function margins() {
     const base = showAxes ? MARGIN : BARE_MARGIN;
-    return Object.assign({}, base, { right: base.right + (fieldShown() ? COLORBAR_PX : 0) });
+    return Object.assign({}, base, { right: base.right + COLORBAR_PX });
   }
 
   function plotRect() {
@@ -277,15 +299,41 @@
   }
 
   function fitBox(box) {
+    // gui.canvas._reset_view_if_needed's fit: the frame tight to the box (placePlot), the box over the whole frame
+    // (unequal scales where the frame could not follow the box); 1D models: a line of zero height gets the u scale
     if (!box) return;
     const [u0, u1, v0, v1] = box;
+    const width = Math.max(u1 - u0, 1e-30), height = v1 - v0;
+    const flat = !(height > 1e-9 * width);
+    boxAspect = scene && scene.stretched || flat ? null : height / width;
+    placePlot();
     const rect = plotRect();
-    const width = Math.max(u1 - u0, 1e-30), height = Math.max(v1 - v0, 1e-30);
-    // 1D models: a line of zero height still gets a visible band; 'Stretch z' fills both directions
     const s = rect.w / (width * (1 + 2 * FIT_PAD));
-    const t = height > 1e-9 * width ? rect.h / (height * (1 + 2 * FIT_PAD)) : Infinity;
-    const stretched = scene && scene.stretched && Number.isFinite(t);
-    view = { cx: 0.5 * (u0 + u1), cy: 0.5 * (v0 + v1), s: stretched ? s : Math.min(s, t), t: stretched ? t : Math.min(s, t) };
+    view = { cx: 0.5 * (u0 + u1), cy: 0.5 * (v0 + v1), s, t: flat ? s : rect.h / (height * (1 + 2 * FIT_PAD)) };
+  }
+
+  function placePlot() {
+    // gui.canvas._place_plot: the plot frame at the top of the area, tight to the fitted box's aspect but each view
+    // side at least MIN_FRAME_FRACTION of its largest (the whole area without a box); the text box takes the rest
+    if (!area) return;
+    const areaW = Math.max(Math.floor(area.clientWidth), 60), areaH = Math.max(Math.floor(area.clientHeight), 60);
+    const maxH = Math.max(areaH - INFO_MIN_PX - 2, 50);
+    let width = areaW, height = maxH;
+    if (boxAspect != null) {
+      const m = margins(), extraW = m.left + m.right, extraH = m.top + m.bottom;
+      const largestW = Math.max(areaW - extraW, 1), largestH = Math.max(maxH - extraH, 1);
+      let viewW = largestW, viewH = viewW * boxAspect;
+      if (viewH > largestH) { viewH = largestH; viewW = viewH / boxAspect; }
+      viewW = Math.max(viewW, MIN_FRAME_FRACTION * largestW);
+      viewH = Math.max(viewH, MIN_FRAME_FRACTION * largestH);
+      width = Math.min(Math.round(viewW + extraW), areaW);
+      height = Math.min(Math.round(viewH + extraH), maxH);
+    }
+    wrap.style.left = Math.floor((areaW - width) / 2) + 'px';
+    wrap.style.width = width + 'px';
+    wrap.style.height = height + 'px';
+    ui.infoBox.style.top = (height + 2) + 'px';
+    setCanvasSize(width, height);
   }
 
   function applyFit(fit) {
@@ -420,19 +468,29 @@
   }
 
   function drawText(text, x, y, color, align, baseline, angle) {
-    if (rec) {
-      rec.push({ type: 'text', x, y, text: String(text), color, ha: align, size: 12,
-                 va: { top: 'top', bottom: 'bottom', middle: 'center' }[baseline] || 'center',
-                 angle: angle ? -angle * 180 / Math.PI : 0 });
-    }
+    // a label on a translucent box anchored like a pg.TextItem (canvas._text_item): the box's edge / centre (align,
+    // baseline in the text's own frame, turned by angle [rad, canvas sense]) at the point
+    text = String(text);
+    const back = isDark() ? TEXT_BOX_DARK : TEXT_BOX;
+    const width = ctx.measureText(text).width + 2 * TEXT_PAD, height = TEXT_LINE_PX + 2 * TEXT_PAD;
+    const bx = align === 'left' ? 0 : align === 'right' ? -width : -0.5 * width;
+    const by = baseline === 'top' ? 0 : baseline === 'bottom' ? -height : -0.5 * height;
     const [sx, sy] = toScreen(x, y);
+    if (rec) {   // recorded at the box centre: matplotlib aligns turned text by its turned box
+      const cx = bx + 0.5 * width, cy = by + 0.5 * height, c = Math.cos(angle || 0), sn = Math.sin(angle || 0);
+      const [wx, wy] = toWorld(sx + cx * c - cy * sn, sy + cx * sn + cy * c);
+      rec.push({ type: 'text', x: wx, y: wy, text, color, ha: 'center', va: 'center', size: 12,
+                 angle: angle ? -angle * 180 / Math.PI : 0, background: back });
+    }
     ctx.save();
     ctx.translate(sx, sy);
     if (angle) ctx.rotate(angle);
+    ctx.fillStyle = back;
+    ctx.fillRect(bx, by, width, height);
     ctx.fillStyle = color;
-    ctx.textAlign = align;
-    ctx.textBaseline = baseline;
-    ctx.fillText(text, 0, 0);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx + 0.5 * width, by + 0.5 * height);
     ctx.restore();
   }
 
@@ -494,7 +552,7 @@
     ctx.restore();
     ctx.strokeStyle = rule; ctx.lineWidth = 1; ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
     if (fieldShown()) drawColorbar(ink, ink2, rule);
-    if (showAxes) drawAxes(ink, ink2, rule); else drawScaleBar(ink);
+    if (showAxes) drawAxes(ink, ink2, rule); else drawScaleBar();
   }
 
   function drawModel(ink2) {
@@ -503,9 +561,11 @@
     if (scene.mode === 'geometry' && materialImage) drawImageAt(materialImage, scene.preview.extent);
     if (scene.layer_shade) fillBox(0, scene.size[0], scene.layer_shade[0], scene.layer_shade[1], LAYER_SHADE);
     if (scene.absorbing) for (const [u0, u1, v0, v1] of scene.absorbing.rings) fillBox(u0, u1, v0, v1, ABSORBING_FILL);
-    if (meshDrawing) drawMesh(dark);
+    // mesh lines and the domain outline stay dark over a dark field (gui.canvas: only object outlines turn light);
+    // the dark theme draws them light
+    if (meshDrawing) drawMesh(isDark());
     if (scene.outlines_hidden) return;   // a 3D side cut of an earlier build on a now-2D model
-    strokeRun(scene.domain, dark ? '#ffffff' : cssVar('--ink', '#16181d'), 1.5);
+    strokeRun(scene.domain, isDark() ? '#ffffff' : '#000000', 1.5);
     drawObjects(outline, ink2);
     if (scene.mode === 'geometry') {
       drawFeatures();
@@ -552,10 +612,10 @@
       if (object.hidden) continue;
       strokeRun(object.lines, object.consumed ? consumedColor : color, object.consumed ? 1 : 1.5,
                 object.consumed ? DASHES.dash : null);
-      for (const [x, y] of markersOf(object.lines)) drawSymbol(x, y, 'plus', 5.5, null, color, 1.5);
+      for (const [x, y] of markersOf(object.lines)) drawSymbol(x, y, 'plus', 5.5, null, color, 3);
       if (object.box) {
         const [u0, v0, u1, v1] = object.box;
-        drawText(object.name, 0.5 * (u0 + u1), 0.5 * (v0 + v1), labelColor, 'center', 'middle');
+        drawText(object.name, 0.5 * (u0 + u1), 0.5 * (v0 + v1), isDark() ? labelColor : '#404040', 'center', 'middle');
       }
     }
   }
@@ -839,40 +899,102 @@
     ctx.restore();
   }
 
-  function scaleBarChoice() {
-    // the longest of the server's round lengths (canvas_model.scale_bar_lengths) within its share of the view width
-    // (and height: a second, vertical bar with 'Stretch z')
-    if (!scene || !scene.scale_bar || !view) return null;
-    const rect = plotRect(), fraction = scene.scale_bar_fraction || 0.25;
-    const pick = (longest) => { let chosen = null; for (const entry of scene.scale_bar) if (entry[0] <= longest) chosen = entry; return chosen; };
-    const x = pick(fraction * rect.w / view.s);
-    if (!x) return null;
-    return { x, y: scene.stretched ? pick(fraction * rect.h / view.t) : null };
+  function contentBounds() {
+    // [u0, u1, v0, v1] [m] of the drawn images (gui.plot_controls._ScaleBar._content_bounds: the view box's
+    // childrenBounds; overlays never count), null without one: the scale bar sits in its corner
+    const boxes = [];
+    if (scene.mode === 'geometry' && materialImage) boxes.push(scene.preview.extent);
+    if (fieldShown()) boxes.push(field.data.extent);
+    if (maskImage && selection && selection.mask_extent && selection.revision === scene.revision) boxes.push(selection.mask_extent);
+    if (hover && hover.mask && hover.data.mask_extent && hover.data.revision === scene.revision) boxes.push(hover.data.mask_extent);
+    if (!boxes.length) return null;
+    return [Math.min(...boxes.map((b) => b[0])), Math.max(...boxes.map((b) => b[1])),
+            Math.min(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))];
   }
 
-  function drawScaleBar(ink) {
+  function scaleBarChoice() {
+    // gui.plot_controls._ScaleBar.refresh: the longest of the server's round lengths (canvas_model.scale_bar_lengths)
+    // within the style's share of the view width, and of its height where the scales differ (a vertical bar)
+    if (!scene || !scene.scale_bar || !view || !scene.scale_bar_style) return null;
+    const style = scene.scale_bar_style, rect = plotRect();
+    const pick = (longest) => { let chosen = null; for (const entry of scene.scale_bar) if (entry[0] <= longest) chosen = entry; return chosen; };
+    const x = pick(style.fraction * rect.w / view.s);
+    if (!x) return null;
+    const y = Math.abs(view.t / view.s - 1) > style.tolerance ? pick(style.fraction * rect.h / view.t) : null;
+    return { x, y, content: contentBounds() };
+  }
+
+  function scaleBarLayout(lineWidth, xBar, xText, yBar, yText, style) {
+    // mirror of viz.curve_figure.scale_bar_layout (change both): box [w, h], bar lines, text centres in pt from the
+    // box's lower left corner, y up
+    const half = 0.5 * lineWidth, gap = style.gap, pad = style.pad;
+    let bars, centres, left, right, bottom, top;
+    if (yBar <= 0) {
+      bars = [[0, half, xBar, half]];
+      centres = [[0.5 * xBar, lineWidth + gap + 0.5 * xText[1]]];
+      left = Math.min(0, 0.5 * (xBar - xText[0])); right = Math.max(xBar, 0.5 * (xBar + xText[0]));
+      bottom = 0; top = lineWidth + gap + xText[1];
+    } else {
+      const cornerX = yText[1] + gap + half, cornerY = xText[1] + gap + half;
+      bars = [[cornerX - half, cornerY, cornerX + xBar, cornerY], [cornerX, cornerY, cornerX, cornerY + yBar]];
+      centres = [[cornerX + 0.5 * xBar, 0.5 * xText[1]], [0.5 * yText[1], cornerY + 0.5 * yBar]];
+      left = Math.min(0, centres[0][0] - 0.5 * xText[0]); right = Math.max(cornerX + xBar, centres[0][0] + 0.5 * xText[0]);
+      bottom = Math.min(0, centres[1][1] - 0.5 * yText[0]); top = Math.max(cornerY + yBar, centres[1][1] + 0.5 * yText[0]);
+    }
+    const dx = pad - left, dy = pad - bottom;
+    return { box: [right - left + 2 * pad, top - bottom + 2 * pad],
+             bars: bars.map(([a, b, c, d]) => [a + dx, b + dy, c + dx, d + dy]),
+             centres: centres.map(([a, b]) => [a + dx, b + dy]) };
+  }
+
+  function scaleBarOrigin(location, box, viewSize, content, margin) {
+    // mirror of viz.curve_figure.scale_bar_origin (change both): pt from the view's lower left corner
+    let x0 = 0, x1 = viewSize[0], y0 = 0;
+    if (content) {
+      const ix0 = Math.max(content[0], 0), ix1 = Math.min(content[1], viewSize[0]);
+      const iy0 = Math.max(content[2], 0), iy1 = Math.min(content[3], viewSize[1]);
+      if (ix1 - ix0 >= box[0] + 2 * margin && iy1 - iy0 >= box[1] + 2 * margin) { x0 = ix0; x1 = ix1; y0 = iy0; }
+    }
+    return [location === 'lower left' ? x0 + margin : x1 - margin - box[0], y0 + margin];
+  }
+
+  function drawScaleBar() {
+    // in the style of canvas_plot_style, in a bottom corner of the drawn content (as the Qt canvas and the export)
     const choice = scaleBarChoice();
     if (!choice) return;
-    const chosen = choice.x;
-    const rect = plotRect();
-    const px = chosen[0] * view.s, x = rect.x + 14, y = rect.y + rect.h - 14;
-    const back = isDark() || scene.dark ? 'rgba(0,0,0,0.55)' : 'rgba(255,255,255,0.75)';
-    ctx.font = '12px system-ui, sans-serif';
-    const textWidth = ctx.measureText(chosen[1]).width;
-    ctx.fillStyle = back;
-    ctx.fillRect(x - 6, y - 24, Math.max(px, textWidth) + 12, 32);
-    ctx.fillStyle = isDark() || scene.dark ? '#ffffff' : ink;
-    ctx.fillRect(x, y - 3, px, 4);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    ctx.fillText(chosen[1], x + 0.5 * px, y - 6);
-    if (choice.y) {   // vertical bar of the stretched height, right of the horizontal one
-      const py = choice.y[0] * view.t, vx = x + Math.max(px, textWidth) + 22;
-      ctx.fillStyle = back; ctx.fillRect(vx - 20, y - py - 6, 30, py + 14);
-      ctx.fillStyle = isDark() || scene.dark ? '#ffffff' : ink;
-      ctx.fillRect(vx, y - py, 4, py);
-      ctx.save(); ctx.translate(vx - 4, y - 0.5 * py); ctx.rotate(-Math.PI / 2);
-      ctx.textBaseline = 'bottom'; ctx.fillText(choice.y[1], 0, 0); ctx.restore();
+    const style = scene.scale_bar_style, rect = plotRect(), pt = 96 / 72;   // CSS px per pt
+    const family = style.font_family ? '"' + style.font_family + '", ' : '';
+    ctx.save();
+    ctx.font = (style.bold ? 'bold ' : '') + (style.font_size * pt) + 'px ' + family + 'system-ui, sans-serif';
+    const textSize = (text) => {
+      const m = ctx.measureText(text);
+      return [m.width / pt, (m.fontBoundingBoxAscent + m.fontBoundingBoxDescent || style.font_size * pt * 1.2) / pt];
+    };
+    const xText = textSize(choice.x[1]), yText = choice.y ? textSize(choice.y[1]) : [0, 0];
+    const layout = scaleBarLayout(style.width, choice.x[0] * view.s / pt, xText,
+                                  choice.y ? choice.y[0] * view.t / pt : 0, yText, style);
+    const [u0, v0] = toWorld(rect.x, rect.y + rect.h);
+    const c = choice.content;
+    const content = c && [(c[0] - u0) * view.s / pt, (c[1] - u0) * view.s / pt, (c[2] - v0) * view.t / pt,
+                          (c[3] - v0) * view.t / pt];
+    const origin = scaleBarOrigin(style.location, layout.box, [rect.w / pt, rect.h / pt], content, style.margin);
+    const at = (x, y) => [rect.x + (origin[0] + x) * pt, rect.y + rect.h - (origin[1] + y) * pt];
+    if (style.box) {
+      const [a, b] = at(0, layout.box[1]);
+      ctx.fillStyle = style.background; ctx.fillRect(a, b, layout.box[0] * pt, layout.box[1] * pt);
     }
+    ctx.strokeStyle = style.bar_color; ctx.lineWidth = style.width * pt; ctx.lineCap = 'butt';
+    for (const [x0, y0, x1, y1] of layout.bars) {
+      const [a, b] = at(x0, y0), [c1, d] = at(x1, y1);
+      ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c1, d); ctx.stroke();
+    }
+    ctx.fillStyle = style.text_color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const texts = [choice.x[1]].concat(choice.y ? [choice.y[1]] : []);
+    texts.forEach((text, k) => {
+      const [a, b] = at(layout.centres[k][0], layout.centres[k][1]);
+      ctx.save(); ctx.translate(a, b); if (k === 1) ctx.rotate(-Math.PI / 2); ctx.fillText(text, 0, 0); ctx.restore();
+    });
+    ctx.restore();
   }
 
   // ---------------------------------------------------------------- controls and texts
@@ -1078,9 +1200,18 @@
   }
 
   function setProfileLine(data) {
-    // OS event 'profile_line_set' {p0, p1} [m]: move the line (the profile tool and its field view)
+    // OS event 'profile_line_set' {p0, p1} [m]: move the line (the profile tool and its field view); {p0: null, p1:
+    // null}: Results 'Draw profile line' (gui: canvas.set_tool('profile'), the line kept or the default one), the
+    // Model panel brought to the front to draw it
+    if (data && data.p0 === null && data.p1 === null) {
+      if (OS.showPanel) OS.showPanel('model');
+      setTool('profile');
+      return;
+    }
     const valid = (point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
-    if (!data || !valid(data.p0) || !valid(data.p1)) throw new Error("profile_line_set needs {p0: [x, y], p1: [x, y]}");
+    if (!data || !valid(data.p0) || !valid(data.p1)) {
+      throw new Error('profile_line_set needs {p0: [x, y], p1: [x, y]} or {p0: null, p1: null}');
+    }
     profile = { p0: data.p0.slice(), p1: data.p1.slice() };
     if (tool !== 'profile') setTool('profile');
     draw();
@@ -1304,6 +1435,11 @@
     } else if (event.key === 'Enter' && tool === 'polygon') {
       finishPolygon();
       event.preventDefault();
+    } else if (event.key === 'Delete' && !polygon.length && !rubber && !event.repeat) {
+      // Edit > Delete node while the canvas has focus (main_window: Del on the tree or canvas); a refusal comes back
+      // as the server's notice (the Qt status bar)
+      event.preventDefault();
+      OS.post('/api/scene/delete', {}).catch((error) => OS.showError(`Delete: ${error.message || error}`));
     }
   }
 
@@ -1418,7 +1554,7 @@
     const ticks = showAxes ? axisTicks() : null;
     const body = { path, size: { width: size.w, height: size.h }, range: { x: [u0, u1], y: [v0, v1] }, scale: scene.scale,
                    labels: { ...axisLabels(), title: scene.title || '' },
-                   ticks: ticks ? { x: tickData(ticks.x), y: tickData(ticks.y) } : {}, equal_aspect: !scene.stretched,
+                   ticks: ticks ? { x: tickData(ticks.x), y: tickData(ticks.y) } : {}, equal_aspect: false,
                    scale_bar: showAxes ? null : scaleBarChoice(), colorbar: fieldShown(), items };
     try {
       const reply = await OS.post('/api/scene/export?' + new URLSearchParams(colorQuery()), body);
@@ -1464,20 +1600,17 @@
     }
   }
 
-  function resize() {
-    const box = wrap.getBoundingClientRect();
+  function setCanvasSize(width, height) {
+    // a new frame keeps the shown range (pyqtgraph): each scale follows its side
     const dpr = window.devicePixelRatio || 1;
-    const fittedBefore = view && size.w > 0;
-    const old = plotRect();
-    size = { w: Math.max(Math.floor(box.width), 50), h: Math.max(Math.floor(box.height), 50) };
-    canvas.width = Math.round(size.w * dpr); canvas.height = Math.round(size.h * dpr);
-    canvas.style.width = size.w + 'px'; canvas.style.height = size.h + 'px';
-    if (fittedBefore) {   // keep the shown span: scale with the smaller relative change of the plot area
+    if (width === size.w && height === size.h && canvas.width === Math.round(width * dpr)) return;
+    const old = size.w > 0 ? plotRect() : null;
+    size = { w: width, h: height };
+    canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
+    canvas.style.width = width + 'px'; canvas.style.height = height + 'px';
+    if (view && old) {
       const rect = plotRect();
-      const factor = Math.min(rect.w / old.w, rect.h / old.h);
-      view.s *= factor; view.t *= factor;
-    } else if (scene && scene.fit) {
-      fitBox(scene.fit.box);
+      view.s *= rect.w / old.w; view.t *= rect.h / old.h;
     }
     draw();
     scheduleDetail();
@@ -1516,26 +1649,29 @@
         <label data-role="stretch-box" hidden title="Scale the height to fill the view, so thin layers become visible (not to scale then)"><input
           type="checkbox" data-act="stretch"> Stretch z</label>
       </div>
-      <div data-role="wrap" tabindex="0" style="flex:1 1 auto;min-height:240px;position:relative;outline:none">
-        <canvas style="position:absolute;inset:0;touch-action:none;cursor:default"></canvas>
-      </div>
-      <div data-role="sweep" hidden style="flex:0 0 auto;padding:4px 6px;border-top:1px solid var(--rule)">
-        <div data-role="sweep-rows"></div>
-        <div style="display:flex;gap:8px;align-items:center;margin-top:2px">
-          <button type="button" data-act="model-values">Model values</button>
-          <button type="button" data-act="build-mesh">Build mesh</button>
-          <span data-role="sweep-status" class="num"></span>
+      <div data-role="area" style="flex:1 1 auto;min-height:280px;position:relative;overflow:hidden">
+        <div data-role="wrap" tabindex="0" style="position:absolute;left:0;top:0;width:100%;height:100%;outline:none">
+          <canvas style="position:absolute;inset:0;touch-action:none;cursor:default"></canvas>
         </div>
-      </div>
-      <div style="flex:0 0 auto;max-height:9em;overflow:auto;padding:4px 6px;font-size:12px;user-select:text">
-        <div data-role="hint" style="color:var(--warning)"></div>
-        <div data-role="info"></div>
+        <div data-role="info-box" style="position:absolute;left:0;right:0;bottom:0;top:100%;overflow:auto;padding:2px 6px;font-size:12px;user-select:text">
+          <div data-role="hint" style="color:var(--warning)"></div>
+          <div data-role="info"></div>
+          <div data-role="sweep" hidden style="padding:4px 0">
+            <div data-role="sweep-rows"></div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:2px">
+              <button type="button" data-act="model-values">Model values</button>
+              <button type="button" data-act="build-mesh">Build mesh</button>
+              <span data-role="sweep-status" class="num"></span>
+            </div>
+          </div>
+        </div>
       </div>`;
     const q = (selector) => el.querySelector(selector);
+    area = q('[data-role="area"]');
     wrap = q('[data-role="wrap"]');
     canvas = wrap.querySelector('canvas');
     ctx = canvas.getContext('2d');
-    ui = { info: q('[data-role="info"]'), hint: q('[data-role="hint"]'), readout: q('[data-role="readout"]'),
+    ui = { info: q('[data-role="info"]'), infoBox: q('[data-role="info-box"]'), hint: q('[data-role="hint"]'), readout: q('[data-role="readout"]'),
            viewRow: q('[data-role="view-row"]'), viewSelect: q('[data-act="view"]'),
            layerBox: q('[data-role="layer-box"]'), layerSelect: q('[data-act="layer"]'),
            cutBox: q('[data-role="cut-box"]'), cutLabel: q('[data-role="cut-label"]'), cutInput: q('[data-act="cut"]'),
@@ -1555,7 +1691,8 @@
       ui.modes.push(button);
     }
     q('[data-act="fit"]').addEventListener('click', () => { if (scene && scene.fit) { fitBox(scene.fit.box); draw(); scheduleDetail(); } });
-    q('[data-act="axes"]').addEventListener('change', (event) => { showAxes = event.target.checked; resize(); });
+    ui.axes = q('[data-act="axes"]');
+    ui.axes.addEventListener('change', (event) => { showAxes = event.target.checked; axesChosen = true; placePlot(); });
     for (const input of [ui.log, ui.low, ui.high]) input.addEventListener('change', () => { if (field) loadField(); });
     ui.viewSelect.addEventListener('change', () => {
       const name = ui.viewSelect.value;
@@ -1610,7 +1747,7 @@
     ui.browser.addEventListener('click', () => viewInBrowser());
     ui.fieldMesh.addEventListener('change', () => { choices.fieldMesh = ui.fieldMesh.checked; loadScene(); });
     ui.stretch.addEventListener('change', () => { choices.stretch = ui.stretch.checked; loadScene(); });
-    new ResizeObserver(resize).observe(wrap);
+    new ResizeObserver(placePlot).observe(area);
     syncControls();
     loadScene();   // the first state may have arrived before the mount
   }
@@ -1634,7 +1771,8 @@
   // (small pictures while dragging, a full one on release), redraws only while the panel is visible
   const PREVIEW_DELAY_MS = 300;     // gui.preview_3d._REDRAW_DELAY_MS
   const PREVIEW_DRAG_SCALE = 0.4;   // picture size while dragging
-  const P3 = { el: null, box: null, img: null, note: null, stretch: null, planes: null, view: null, key: null,
+  const PREVIEW_ZOOM = [0.02, 50];   // scene_export._PREVIEW_ZOOM
+  const P3 = { el: null, box: null, img: null, note: null, stretch: null, planes: null, view: null, zoom: 1, key: null,
                busy: false, again: null, dirty: true, timer: 0, drag: null, url: null };
 
   function mountPreview(element) {
@@ -1651,28 +1789,36 @@
       </div>
       <div data-role="p3-note" style="color:var(--ink-2);padding:2px 4px;font-size:12px;white-space:pre-wrap"></div>
       <div data-role="p3-box" title="Drag to turn the model" style="flex:1 1 auto;min-height:200px;position:relative;overflow:hidden">
-        <img alt="" draggable="false" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;cursor:grab">
+        <img alt="" draggable="false" title="Drag to turn the model, right-drag to zoom (down: closer)" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;cursor:grab">
       </div>`;
     const q = (selector) => element.querySelector(selector);
     P3.box = q('[data-role="p3-box"]'); P3.img = P3.box.querySelector('img'); P3.note = q('[data-role="p3-note"]');
     P3.stretch = q('[data-act="p3-stretch"]'); P3.planes = q('[data-act="p3-planes"]');
     P3.stretch.addEventListener('change', () => schedulePreview(0));
     P3.planes.addEventListener('change', () => schedulePreview(0));
-    q('[data-act="p3-reset"]').addEventListener('click', () => { P3.view = null; schedulePreview(0); });
+    q('[data-act="p3-reset"]').addEventListener('click', () => { P3.view = null; P3.zoom = 1; schedulePreview(0); });
     q('[data-act="p3-export"]').addEventListener('click', exportPreview);
+    P3.img.addEventListener('contextmenu', (event) => event.preventDefault());   // the right button zooms
     P3.img.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || !P3.view) return;
-      P3.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, view: P3.view.slice() };
+      if ((event.button !== 0 && event.button !== 2) || !P3.view) return;
+      P3.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, view: P3.view.slice(), zoom: event.button === 2,
+                  lastY: event.clientY };
       P3.img.setPointerCapture(event.pointerId);
-      P3.img.style.cursor = 'grabbing';
+      P3.img.style.cursor = event.button === 2 ? 'zoom-in' : 'grabbing';
     });
     P3.img.addEventListener('pointermove', (event) => {
       const drag = P3.drag;
       if (!drag || drag.id !== event.pointerId) return;
-      // mplot3d's mouse rotation: half a turn per view size
       const box = P3.box.getBoundingClientRect();
-      P3.view = [drag.view[0] + 180 * (event.clientY - drag.y) / box.height,
-                 drag.view[1] - 180 * (event.clientX - drag.x) / box.width];
+      if (drag.zoom) {   // mplot3d's right-drag zoom: limits x h / (h - dy) per move (down: closer)
+        const step = event.clientY - drag.lastY;
+        drag.lastY = event.clientY;
+        if (!step || box.height + step <= 0) return;
+        P3.zoom = Math.min(PREVIEW_ZOOM[1], Math.max(PREVIEW_ZOOM[0], P3.zoom * (box.height + step) / box.height));
+      } else {   // mplot3d's mouse rotation: half a turn per view size
+        P3.view = [drag.view[0] + 180 * (event.clientY - drag.y) / box.height,
+                   drag.view[1] - 180 * (event.clientX - drag.x) / box.width];
+      }
       renderPreview(true);
     });
     const release = (event) => {
@@ -1714,6 +1860,7 @@
     const factor = small ? PREVIEW_DRAG_SCALE : dpr;
     const query = { width: Math.max(16, Math.round(box.width * factor)), height: Math.max(16, Math.round(box.height * factor)) };
     if (P3.view) { query.elev = P3.view[0]; query.azim = P3.view[1]; }
+    if (P3.zoom !== 1) query.zoom = P3.zoom;
     if (P3.stretch.checked) query.stretch = '1';
     if (P3.planes.checked) query.planes = '1';
     try {
@@ -1743,7 +1890,7 @@
     const box = P3.box.getBoundingClientRect();
     try {
       const reply = await OS.post('/api/scene/preview3d_export', {
-        path, elev: P3.view ? P3.view[0] : null, azim: P3.view ? P3.view[1] : null, width: Math.round(box.width),
+        path, elev: P3.view ? P3.view[0] : null, azim: P3.view ? P3.view[1] : null, zoom: P3.zoom, width: Math.round(box.width),
         height: Math.round(box.height), stretch: P3.stretch.checked, planes: P3.planes.checked });
       OS.notice(`Saved ${reply.path}`);
     } catch (error) {
@@ -1766,6 +1913,9 @@
     // a running sweep's value (scene_api: sweep_step hook; cleared when the study ends)
     for (const type of ['scene_sweep', 'study_finished', 'study_failed']) OS.on(type, () => { if (el) scheduleReload(); });
     OS.on('profile_line_set', setProfileLine);
+    // the Convergence tab's level changed: the field view's 'Show mesh' draws that level's meshes (the server reads
+    // them from the study summary: scene_api, results_study.adapted_mesh_estimates; gui canvas.set_results_meshes)
+    OS.on('results_meshes', () => { if (el && choices.mode === 'field') scheduleReload(); });
     OS.on('highlight', (data) => highlight(data == null ? null : data));
     Object.assign(OS, {
       canvasTool: (name) => (name === undefined ? tool : setTool(name)),
@@ -1782,12 +1932,23 @@
     });
     loadTools();
     // the Results panel's shown field (results.js dispatches it): the canvas field view shows the same one
-    window.addEventListener('os:field-shown', (event) => {
-      OS.post('/api/scene/field', event.detail).then((reply) => {
-        if (reply.available === false) OS.notice(reply.message);
+    // (its field query + colormap: POST /api/scene/field reads it as the Field tab did); one post at a time, the latest
+    // waiting (replay frames); an evicted live frame is not worth a notice (the next one follows)
+    let fieldPosting = false, fieldNext = null;
+    const postField = (detail) => {
+      if (fieldPosting) { fieldNext = detail; return; }
+      fieldPosting = true;
+      OS.post('/api/scene/field', detail).then((reply) => {
+        if (reply.available === false) { if (detail.live == null) OS.notice(reply.message); }
         else if (reply.note) OS.notice(reply.note);
-      }).catch((error) => OS.showError(`Model view field: ${error.message || error}`));
-    });
+      }).catch((error) => OS.showError(`Model view field: ${error.message || error}`)).finally(() => {
+        fieldPosting = false;
+        const next = fieldNext;
+        fieldNext = null;
+        if (next) postField(next);
+      });
+    };
+    window.addEventListener('os:field-shown', (event) => postField(event.detail));
   }
 
   start();   // index.html loads app.js (window.OS) first

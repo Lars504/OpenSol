@@ -7,6 +7,7 @@ results_api routes the requests."""
 import collections
 import copy
 import dataclasses
+import json
 import os
 import threading
 import types
@@ -14,10 +15,18 @@ import types
 import numpy as np
 
 from ..app_state.result_pages import file_stem
+from ..app_state.mesh_texts import field_mesh_name, several_meshes
 from ..app_state.results_field import curves_by_name, derived_definition
 from ..app_state.results_plots import (COMPARED_DASHES, POINT_MARKER, REFERENCE_COLOR, SERIES_COLORS, axis_label,
                                        compared_file_plots, compared_lines, feature_curve_lines, series_display_x,
                                        unique_tag, unit_group_text, unmatched_file_text, x_scale_of, xy_axis)
+from ..app_state.results_profile import (PROFILE_EMPTY, PROFILE_HINT, ProfileRefused, curve_profile,
+                                         drawn_line_profile, line_curve_fetch, profile_analytic_name,
+                                         profile_export_stem, profile_plots, profile_result, profile_text,
+                                         read_line_curve, segment_profile)
+from ..app_state.results_study import (CONVERGENCE_EMPTY, CONVERGENCE_REFERENCE_SERIES, ESTIMATION_EMPTY,
+                                       ESTIMATION_LINE_SERIES, convergence_plots, convergence_report,
+                                       estimation_plots, estimation_report)
 from ..app_state.results_tabs import (FFT_DECIMATED_NOTE, PROBE_PREVIEW_NOTE, curve_result_keys,
                                       far_field_overlay_options, far_field_plots, far_field_polar, fft_eligible,
                                       fft_overlay_options, fft_plots, key_text, keys_by_kind, polar_curve_transform,
@@ -31,7 +40,8 @@ from ..model.analytic import (built_parameters, derived_curve_plots, is_waveleng
 from ..model.result_views import curve_error_notes, feature_fetcher
 from ..viz.result_plots import table_cell_text, xy_series_groups
 
-VIEWS = ('probes', 'fft', 'spectra', 'far_field', 'xy', 'derived_series', 'derived_curves', 'sweep')
+VIEWS = ('probes', 'fft', 'spectra', 'far_field', 'xy', 'derived_series', 'derived_curves', 'sweep', 'convergence',
+         'estimation', 'profile')
 _LIVE_FRAMES_KEPT = 8   # live_frame payloads kept for a Follow live read (newest)
 _DASH = 'dash'
 _REFERENCE_DASH = 'dot'
@@ -89,6 +99,7 @@ class ResultsState:
         self.derived_values = {}         # name -> (derived_definition, value, error text or None)
         self.live_frames = collections.OrderedDict()   # live_frame id -> payload
         self.fft_cache = {}              # key -> (result, sample count, remove_mean, spectrum)
+        self.profile_fetched = None      # (fetch key, build, study, read) of the last Line profile read
 
     def sync(self):
         """Reset after a document replace (new / open): its results belong to the old model."""
@@ -110,6 +121,7 @@ class ResultsState:
         with self.lock:
             self.fetched_for, self.results, self.result_errors, self.parameters = None, {}, [], None
             self.live_series, self.fft_cache, self.lost_reason, self.derived_values = {}, {}, None, {}
+            self.profile_fetched = None
             if self.running and self.refinement_level is not None:   # the next refinement level was built
                 self.refinement_level += 1
                 self.progress_text = self._refinement_text(data['summary'])
@@ -281,6 +293,7 @@ class View:
     raw_keys: list = dataclasses.field(default_factory=list)
     table_keys: tuple = ()           # raw keys that are tables (exported as .csv by default)
     empty_text: str = 'compute first'
+    raw_profile: str = ''            # 'Raw profile…' file name (export_profile of the same request); '' = none
     extra: dict = dataclasses.field(default_factory=dict)
 
 
@@ -509,10 +522,106 @@ def _sweep_view(context, request):
                 extra={'info': sweep_info_text(sweep, sweep is not None and not study_sweep)})
 
 
+def _convergence_view(context, request):
+    report = convergence_report(context.study)
+    reference = CONVERGENCE_REFERENCE_SERIES
+    return View(convergence_plots(report, context.curve_spec),
+                markers=lambda name, xy, s: s not in reference, reference=lambda name, xy, s: s in reference,
+                note=lambda name, xy: _run_note(context), export_stem=lambda name: name or 'convergence',
+                empty_text=CONVERGENCE_EMPTY)
+
+
+def _estimation_view(context, request):
+    return View(estimation_plots(estimation_report(context.study)),
+                markers=lambda name, xy, s: s not in ESTIMATION_LINE_SERIES,
+                note=lambda name, xy: _run_note(context), export_stem=lambda name: name or 'estimation',
+                empty_text=ESTIMATION_EMPTY)
+
+
+def _fetched(context, fetch_key, read):
+    """read() once per (fetch key, build, study): the Line profile's session read (an expression edit redraws from
+    it, as the Qt tab's _profile_fetched); fetch_key None: always read."""
+    state, build, study = context.state, context.build, context.study
+    with state.lock:
+        cached = state.profile_fetched
+    if (fetch_key is not None and cached is not None and cached[0] == fetch_key and cached[1] is build
+            and cached[2] is study):
+        return cached[3]
+    value = read()
+    if fetch_key is not None:
+        with state.lock:
+            state.profile_fetched = (fetch_key, build, study, value)
+    return value
+
+
+def _field_mesh(context, field_data):
+    """Mesh name of a FieldData of the results ('' with one mesh)."""
+    return field_mesh_name(field_data, context.curve_spec) if several_meshes(context.curve_spec) else ''
+
+
+def line_profile(context, request):
+    """Profile dict of a Line profile request: {curve: line analytic curve name, plane?: the Field tab's cut 'z:<m>'}
+    or {line: {p0, p1}, field: the shown field's query} (a drawn line); None without a choice. ProfileRefused when it
+    cannot be shown."""
+    curve_name, line = request.get('curve'), request.get('line')
+    if curve_name:
+        with context.app.doc_lock:
+            curve = copy.deepcopy(context.app.document.spec.analytic_curve(curve_name))   # KeyError: gone
+            spec = context.app.document.spec.copy()
+        if context.build is None or context.refusal is not None:
+            raise ProfileRefused(f'{curve_name}: build or compute first (the profile reads the final state).'
+                                 if context.build is None else f'{curve_name}: {context.refusal}')
+        plane = request.get('plane')
+        default_plane = None if not plane or not str(plane).startswith('z:') else ('z', float(str(plane)[2:]))
+        plan = line_curve_fetch(curve, spec, context.parameters, context.study, default_plane)
+        data = _fetched(context, plan['fetch_key'], lambda: context.app.worker_call(read_line_curve, plan))
+        if plan['kind'] in ('segment', 'segment_snapshot'):
+            return segment_profile(curve, data, context.parameters, False, plan.get('moment'))
+        return curve_profile(spec, curve, context.parameters, data, plan.get('moment'), False,
+                             _field_mesh(context, data[0]))
+    if line:
+        query = request.get('field')
+        if not isinstance(query, dict):
+            raise ValueError('a drawn line profile needs field= (the query of the field it was drawn on)')
+        start, end = (tuple(float(value) for value in line[point]) for point in ('p0', 'p1'))
+        key = json.dumps(query, sort_keys=True)
+        field_data = _fetched(context, key, lambda: context.read_field(query))
+        return drawn_line_profile(field_data, start, end, mid_run=bool(query.get('live')),
+                                  mesh=_field_mesh(context, field_data))
+    return None
+
+
+def _profile_view(context, request):
+    errors, info = [], PROFILE_HINT
+    try:
+        profile = line_profile(context, request)
+    except ProfileRefused as refused:
+        profile = None
+        if refused.error:
+            errors.append(str(refused))
+        else:
+            info = str(refused)
+    if profile is not None:
+        info = profile_text(profile)
+        if profile.get('error'):
+            errors.append(profile['error'])
+
+    def overlays(name, xy):
+        analytic = (profile or {}).get('analytic')
+        if analytic is None:
+            return [], []
+        return [_line(profile_analytic_name(profile), analytic[0], analytic[1], SERIES_COLORS[0], width=2.0)], []
+    return View(profile_plots(profile), overlays=overlays, errors=errors,
+                export_stem=lambda name: profile_export_stem(profile), empty_text=PROFILE_EMPTY,
+                raw_profile=profile_result(profile)[1] if profile is not None else '',
+                extra={'info': info})
+
+
 # ---- context ----
-def build_context(app, state, bridge, refusal):
+def build_context(app, state, bridge, refusal, read_field=None):
     """Everything a view reads, gathered once: the session results (fetched when readable), the document's analytic /
-    derived definitions (copies), the curve parameters, the tab keys and the run state."""
+    derived definitions (copies), the curve parameters, the tab keys and the run state; read_field(query dict) ->
+    FieldData of a Field tab query (results_api: drawn line profiles)."""
     state.sync()
     results = state.session_results(bridge, refusal)
     with app.doc_lock:
@@ -531,7 +640,7 @@ def build_context(app, state, bridge, refusal):
         app=app, state=state, results=results, study=bridge.last_study_summary, build=bridge.last_build_summary,
         refusal=refusal, curves_of=curves_of, derived_values=derived_values, derived_curves=derived_curves,
         curve_spec=curve_spec, parameters=state.curve_parameters(bridge, document_spec), running=running,
-        tabs=tab_keys(bridge.last_build_summary, wavelength_keys))
+        tabs=tab_keys(bridge.last_build_summary, wavelength_keys), read_field=read_field)
 
 
 # ---- compared data (Compare data) ----
@@ -649,7 +758,9 @@ def view_payload(app, view, compared=(), unmatched_files=()):
         extra['polar'] = [dict(line, x=store(line['x']), y=store(line['y'])) for line in extra['polar']]
     return {'available': True, 'plots': plots, 'errors': errors, 'empty_text': view.empty_text,
             'all_stem': file_stem(view.export_stem(None) if view.export_stem else 'curves', 'curves'),
-            'raw': [{'key': key_text(key), 'label': f'Raw result: {key_text(key)}…',
+            'raw': [{'route': 'export_result', 'body': {'key': key_text(key)}, 'label': f'Raw result: {key_text(key)}…',
                      'name': file_stem(key_text(key)) + ('.csv' if key in view.table_keys else '.npz')}
-                    for key in view.raw_keys],
+                    for key in view.raw_keys] + ([{'route': 'export_profile', 'body': {}, 'label': 'Raw profile…',
+                                                   'name': view.raw_profile}]
+                                                 if view.raw_profile else []),
             **extra}

@@ -76,7 +76,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..app_state.defaults import DEFAULT_TEMPLATE
 from ..app_state.document import ModelDocument
-from ..app_state.tree import delete_current, select_geometry_range
+from ..app_state.tree import select_geometry_range
 from ..model.expressions import error_message
 from ..model.schema import ISSUE_LEVELS, get_registry, with_gui_run_features
 from ..model.templates import make_template
@@ -544,11 +544,6 @@ class WebApp:
             else:
                 raise ValueError('delete needs path or names (geometry objects)')
 
-    def _cmd_delete_current(self):
-        """Edit > Delete node / the Delete key in the tree or canvas (app_state.tree.delete_current)."""
-        with self.doc_lock:
-            delete_current(self.document)
-
     def _cmd_rename(self, path, name):
         with self.doc_lock:
             self.document.rename_node(_node_path(path), name)
@@ -660,7 +655,7 @@ COMMANDS = {
     'select': WebApp._cmd_select, 'select_geometry': WebApp._cmd_select_geometry,
     'toggle_geometry_group': WebApp._cmd_toggle_geometry_group,
     'select_geometry_range': WebApp._cmd_select_geometry_range, 'set': WebApp._cmd_set, 'add': WebApp._cmd_add,
-    'delete': WebApp._cmd_delete, 'delete_current': WebApp._cmd_delete_current, 'rename': WebApp._cmd_rename, 'duplicate': WebApp._cmd_duplicate,
+    'delete': WebApp._cmd_delete, 'rename': WebApp._cmd_rename, 'duplicate': WebApp._cmd_duplicate,
     'move': WebApp._cmd_move, 'enable': WebApp._cmd_enable, 'undo': WebApp._cmd_undo, 'redo': WebApp._cmd_redo,
     'new': WebApp._cmd_new, 'open': WebApp._cmd_open, 'open_example': WebApp._cmd_open_example,
     'save': WebApp._cmd_save, 'build': WebApp._cmd_build, 'compute': WebApp._cmd_compute, 'stop': WebApp._cmd_stop,

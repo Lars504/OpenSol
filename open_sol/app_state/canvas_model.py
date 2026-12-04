@@ -3,20 +3,17 @@ the CPU evaluation of the document (or of its sweep-value estimates) for one vie
 field's cut plane), the view rules (cut positions and steps, layer choices, node views) and the drawing data of the
 geometry and mesh views (absorbing rings, tensor grid lines, polar mesh lines, element mesh cut planes, fit boxes) as
 plain numbers / numpy arrays; texts: `canvas_texts`. Qt-free: the front ends only draw what these return."""
-import copy
 import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..model.expressions import error_message, evaluate_parameters
+from ..model.expressions import error_message
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
                               is_array_copy, material_preview, outline, preview_pixel_centers, rasterize,
                               rasterize_window, resolve_geometry, section_mask, vertical_section, z_extent)
 from ..model.interface_sampling import interface_objects, interface_selection, object_outline
-from ..model.meshing import MESH_ESTIMATE_ERRORS, estimate_mesh
-from ..model.spec import ModelSpec
 from ..viz.common import length_unit, tetrahedron_mesh_cut
 from .canvas_scene import CellFrame, absent_from_layer, layer_bounds
 from .document import COMPUTED_RESULTS_NODE, MESHES_NODE
@@ -37,6 +34,7 @@ MATERIAL_PREVIEW_CELLS = 400
 INTERFACE_OUTLINE_SAMPLES = 2000   # interface selection outlines: sample spacing = plane size / this
 INTERFACE_BAND_PX = 6              # width of the shaded read side of an interface selection [preview pixels]
 GRID_LINES_MAX = 300               # mesh grid lines drawn per axis
+ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # element edges (0..255): absorbing ring / tetra shell, the rest
 SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y scale differs from x by more than this
 
 
@@ -733,31 +731,6 @@ def interface_highlight(model, spec, selection):
 
 
 # ---- results meshes ----
-def convergence_last_level(report) -> int:
-    """Level number of the last mesh refinement level of a summary 'convergence' report (0 without levels)."""
-    levels = list((report or {}).get('levels') or [])
-    return int(levels[-1].get('level') or 0) if levels else 0
-
-
-def adapted_mesh_estimates(report, results_spec, registry):
-    """({mesh name: estimate}, level text) of the refined meshes a mesh refinement study's results were computed on
-    when they are not the model's (last level > 0; summary 'convergence' adapted_meshes over the run's spec), for
-    'Show mesh' in the field view; ({}, '') otherwise or when not estimable."""
-    last_level = convergence_last_level(report)
-    if not report or last_level <= 0 or results_spec is None:
-        return {}, ''
-    try:
-        adapted = ModelSpec.from_dict({'meshes': copy.deepcopy(list(report.get('adapted_meshes') or []))}).meshes
-        by_name = {mesh_spec.name: mesh_spec for mesh_spec in adapted}
-        level_spec = results_spec.copy()
-        level_spec.meshes = [by_name.get(mesh_spec.name, mesh_spec) for mesh_spec in level_spec.meshes]
-        parameters = evaluate_parameters(level_spec.parameters)
-        estimates = {name: estimate_mesh(level_spec, parameters, registry, name) for name in by_name}
-    except MESH_ESTIMATE_ERRORS:
-        return {}, ''
-    return estimates, f'mesh refinement level {last_level}'
-
-
 def adapted_cells(adapted):
     """CellFrame of an adapted tensor mesh estimate (None: a mapped domain or another mesh kind: no cells)."""
     if adapted is None or adapted.kind != TENSOR_MESH or adapted.domain_map is not None:

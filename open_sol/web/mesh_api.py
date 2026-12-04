@@ -24,9 +24,9 @@ Element counts reach the document only through the store (set_element_counts), a
 """
 import threading
 
-from ..app_state.canvas_model import adapted_mesh_estimates, convergence_last_level
+from ..app_state.results_study import adapted_mesh_estimates, last_level
 from ..app_state.document import EstimateFailure
-from ..app_state.mesh_store import AUTO_PREVIEW_DELAY_S, ElementMeshStore
+from ..app_state.mesh_store import AUTO_PREVIEW_DELAY_S, ELEMENT_NAMES, ElementMeshStore
 from ..app_state.mesh_texts import mesh_color
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
@@ -34,7 +34,6 @@ from ..core.time_estimate import format_seconds, item_text
 from ..model.meshing import awaits_built_mesh, backend_memory, memory_by_owner, memory_owner_text
 from ..model.schema import FREE_MESH_KINDS, memory_check_level, solver_backend
 
-_ELEMENT_NAMES = {TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
 _KIND_TEXTS = {TENSOR_MESH: 'rectangular cells', TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
 _LARGEST_OWNERS = 12          # memory owners listed per device / host table
 _LARGEST_TIME_ITEMS = 5
@@ -199,7 +198,7 @@ def _mesh_json(document, index, mesh_spec, used) -> dict:
         entry.update(n_elements=int(estimate.n_elements), n_nodes=int(estimate.n_nodes),
                      n_edges=int(estimate.n_edges), counts_built=built, awaits_built=bool(awaits_built_mesh(estimate)),
                      h_min=float(sizing.h_min), h_max=float(sizing.h_max), growth=float(sizing.growth),
-                     size_text=f"{'' if built else '~'}{int(estimate.n_elements):,} {_ELEMENT_NAMES[kind]}")
+                     size_text=f"{'' if built else '~'}{int(estimate.n_elements):,} {ELEMENT_NAMES[kind]}")
     else:
         three_d = estimate.dz_cells is not None
         entry.update(nx=int(estimate.nx), ny=int(estimate.ny), nz=int(estimate.nz) if three_d else None,
@@ -304,8 +303,8 @@ def _convergence_report(app):
 
 def _get_adapted(app, _req):
     report, results_spec, registry = _convergence_report(app)
-    level = convergence_last_level(report)
-    estimates, level_text = adapted_mesh_estimates(report, results_spec, registry)
+    level = last_level(report)
+    estimates, level_text = adapted_mesh_estimates(results_spec, report, registry)
     return {'level': level, 'level_text': level_text, 'meshes': sorted(estimates),
             'can_keep': bool(report and level > 0 and report.get('adapted_meshes'))}
 

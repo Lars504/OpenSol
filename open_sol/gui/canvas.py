@@ -15,8 +15,9 @@ from ..app_state.canvas_edit import DRAGGABLE_KINDS  # noqa: F401 (re-exported: 
 from ..app_state.canvas_sweep import BUILD_MESH_TIP, MODEL_VALUES_TIP
 from ..app_state.canvas_field import (DETAIL_DELAY_MS, dark_field, field_readout,
                                       uniform_tick_strings as _uniform_tick_strings)
-from ..app_state.canvas_model import (VIEW_CUT_AXIS as _VIEW_CUT_AXIS, VIEWS as _VIEWS, TetrahedronCutCache,
-                                      absorbing_layer, adapted_cells, cut_position, cut_tolerance,
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, VIEW_CUT_AXIS as _VIEW_CUT_AXIS,
+                                      VIEWS as _VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
+                                      cut_position, cut_tolerance,
                                       element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
                                       grid_line_segments, highlighted_interface, interface_highlight, layer_choices,
                                       mapped_mesh_polylines, node_view, picked_layer, section_glyph, shows_interface,
@@ -960,7 +961,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         window outline; legend lines."""
         axis, position = tetrahedron_cut_plane(model, self.mode, self._current_field)
         segments, shell_segments = self._tetrahedron_cut_cache.cut(drawing.lines, axis, position, model.scene_axes)
-        self._draw_element_edges(model, drawing, ((shell_segments, 45), (segments, 90)))
+        self._draw_element_edges(model, drawing, ((shell_segments, ELEMENT_RING_ALPHA), (segments, ELEMENT_EDGE_ALPHA)))
         return _plain_html(canvas_texts.tetrahedron_cut_texts(drawing, axis, position))
 
     def _face_texts(self):
@@ -1213,7 +1214,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
     def _draw_triangle_lines(self, model, drawing):
         """Element edges of a MeshDrawing (absorbing-ring edges fainter) and the dashed window outline; legend lines."""
         mesh_lines = drawing.lines
-        self._draw_element_edges(model, drawing, ((mesh_lines.ring_segments, 45), (mesh_lines.segments, 90)))
+        self._draw_element_edges(model, drawing, ((mesh_lines.ring_segments, ELEMENT_RING_ALPHA),
+                                                    (mesh_lines.segments, ELEMENT_EDGE_ALPHA)))
         return _plain_html(canvas_texts.triangle_drawing_texts(drawing))
 
     def _draw_mapped_mesh(self, model):
