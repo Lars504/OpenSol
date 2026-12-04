@@ -27,7 +27,6 @@
   const BARE_MARGIN = { left: 8, right: 8, top: 22, bottom: 8 };  // axes hidden (scale bar)
   const COLORBAR_PX = 76;           // colour bar + its tick labels right of the plot: always kept (the plot never moves)
   const INFO_MIN_PX = 40;           // text box below the plot: at least two lines (gui.canvas._INFO_BOX_MIN_LINES)
-  const MIN_FRAME_FRACTION = 0.5;   // fitted frame: each side at least this share of its largest (gui.canvas)
   const MIN_DRAG_PX = 3;            // shorter drags are clicks (canvas_interaction._MIN_DRAG_PX)
   const FIT_PAD = 0.04;             // fitted view: this fraction of the box around it (pyqtgraph padding)
   const TICK_PX = 90;               // about one tick label per this many px
@@ -37,10 +36,6 @@
   const DTYPES = { float64: Float64Array, float32: Float32Array, int32: Int32Array, uint8: Uint8Array,
                    uint16: Uint16Array, int16: Int16Array };
   const DASHES = { solid: [], dash: [7, 4], dashdot: [9, 3, 2, 3] };
-  const ABSORBING_FILL = 'rgba(110,110,110,0.22)';
-  const MASK_ALPHA = 80;            // highlight fill (gui.canvas._show_highlight_mask)
-  const CUT_LINE_COLOR = '#7a3db8';
-  const LAYER_SHADE = 'rgba(0,80,200,0.12)';
   const MODES = [['geometry', 'Geometry'], ['mesh', 'Mesh'], ['field', 'Field']];
   const HANDLE_PX = 4.5;            // ROI / profile handle half size
   const GRIP_PX = 8;                // handle / outline grab distance
@@ -48,13 +43,13 @@
   const WHEEL_ZOOM = 1.02;          // wheel: scale per 1/8 of a 120-unit notch (pyqtgraph wheelScaleFactor -1/8)
   const PROFILE_EMIT_MS = 50;       // 'profile_line' events while dragging, at most one per this time
   const DASH_NAMES = Object.keys(DASHES);
-  const TEXT_BOX = 'rgba(255,255,255,0.67)';   // label boxes (pg.TextItem fill 255, 255, 255, 170)
   const TEXT_BOX_DARK = 'rgba(20,22,28,0.6)';
   const TEXT_PAD = 3;               // label text to its box edge [px]
   const TEXT_LINE_PX = 15;          // label line height (12 px font)
 
   let el = null, area = null, wrap = null, canvas = null, ctx = null, ui = {};
   let scene = null;                 // decoded /api/scene payload
+  let style = null;                 // the scene's drawing style (app_state.canvas_scene colours, frame fraction)
   let selection = null;             // /api/scene/selection payload
   let materialImage = null, maskImage = null, meshDrawing = null;
   let field = null;                 // {key, data (field_image reply), image (canvas), lut}
@@ -136,6 +131,7 @@
       generation = data.generation;
       const dimensionsChanged = !scene || scene.dimensions !== data.dimensions;
       scene = data;
+      style = data.style;
       if (dimensionsChanged) loadTools();   // Add object kinds follow the model's dimension
       if (!axesChosen && data.scale_bar_style && showAxes === data.scale_bar_style.show) {
         showAxes = !data.scale_bar_style.show;   // the Figure style's 'Scale bar instead of axes' until 'Axes' is used
@@ -275,7 +271,7 @@
 
   function maskCanvas(mask, shape, color) {
     const colour = rgb(color);
-    return imageCanvas(mask, shape, (value) => value ? colour : null, MASK_ALPHA);
+    return imageCanvas(mask, shape, (value) => value ? colour : null, style.highlight_fill_alpha);
   }
 
   function lutImage(indices, shape, lut) {
@@ -342,7 +338,7 @@
 
   function placePlot() {
     // gui.canvas._place_plot: the plot frame at the top of the area, tight to the fitted box's aspect but each view
-    // side at least MIN_FRAME_FRACTION of its largest (the whole area without a box); the text box takes the rest
+    // side at least min_frame_fraction of its largest (the whole area without a box); the text box takes the rest
     if (!area) return;
     const areaW = Math.max(Math.floor(area.clientWidth), 60), areaH = Math.max(Math.floor(area.clientHeight), 60);
     const maxH = Math.max(areaH - INFO_MIN_PX - 2, 50);
@@ -352,8 +348,8 @@
       const largestW = Math.max(areaW - extraW, 1), largestH = Math.max(maxH - extraH, 1);
       let viewW = largestW, viewH = viewW * boxAspect;
       if (viewH > largestH) { viewH = largestH; viewW = viewH / boxAspect; }
-      viewW = Math.max(viewW, MIN_FRAME_FRACTION * largestW);
-      viewH = Math.max(viewH, MIN_FRAME_FRACTION * largestH);
+      viewW = Math.max(viewW, style.min_frame_fraction * largestW);   // a box comes with a scene: style is set
+      viewH = Math.max(viewH, style.min_frame_fraction * largestH);
       width = Math.min(Math.round(viewW + extraW), areaW);
       height = Math.min(Math.round(viewH + extraH), maxH);
     }
@@ -499,7 +495,7 @@
     // a label on a translucent box anchored like a pg.TextItem (canvas._text_item): the box's edge / centre (align,
     // baseline in the text's own frame, turned by angle [rad, canvas sense]) at the point
     text = String(text);
-    const back = isDark() ? TEXT_BOX_DARK : TEXT_BOX;
+    const back = isDark() ? TEXT_BOX_DARK : style.label_fill;
     const width = ctx.measureText(text).width + 2 * TEXT_PAD, height = TEXT_LINE_PX + 2 * TEXT_PAD;
     const bx = align === 'left' ? 0 : align === 'right' ? -width : -0.5 * width;
     const by = baseline === 'top' ? 0 : baseline === 'bottom' ? -height : -0.5 * height;
@@ -587,8 +583,8 @@
     const dark = scene.dark || isDark();
     const outline = dark ? 'rgba(255,255,255,0.82)' : 'rgba(40,40,40,0.86)';
     if (scene.mode === 'geometry' && materialImage) drawImageAt(materialImage, scene.preview.extent);
-    if (scene.layer_shade) fillBox(0, scene.size[0], scene.layer_shade[0], scene.layer_shade[1], LAYER_SHADE);
-    if (scene.absorbing) for (const [u0, u1, v0, v1] of scene.absorbing.rings) fillBox(u0, u1, v0, v1, ABSORBING_FILL);
+    if (scene.layer_shade) fillBox(0, scene.size[0], scene.layer_shade[0], scene.layer_shade[1], style.layer_shade);
+    if (scene.absorbing) for (const [u0, u1, v0, v1] of scene.absorbing.rings) fillBox(u0, u1, v0, v1, style.absorbing_fill);
     // mesh lines and the domain outline stay dark over a dark field (gui.canvas: only object outlines turn light);
     // the dark theme draws them light
     if (meshDrawing) drawMesh(isDark());
@@ -610,7 +606,7 @@
     const dpr = window.devicePixelRatio || 1;
     // normalised units -> device px (u and v scale apart with 'Stretch z'); stroked untransformed: 1 CSS px lines
     const matrix = new DOMMatrix([dpr * view.s * frame.length, 0, 0, -dpr * view.t * frame.length, dpr * ox, dpr * oy]);
-    const base = dark ? '255,255,255' : '0,0,0';
+    const base = dark ? '255,255,255' : style.grid_line_rgb.join(',');
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.lineWidth = dpr;
@@ -630,7 +626,7 @@
       }
     }
     ctx.restore();
-    if (meshDrawing.polylines) strokeRun(meshDrawing.polylines, `rgba(${base},0.31)`, 1);
+    if (meshDrawing.polylines) strokeRun(meshDrawing.polylines, `rgba(${base},${style.grid_line_alpha})`, 1);
     if (meshDrawing.window) strokeBox(meshDrawing.window, '#606060', 1, DASHES.dash);
   }
 
@@ -675,7 +671,7 @@
     if (!line) return;
     const ends = line.axis === 'x' ? [[line.position, 0], [line.position, scene.size[1]]]
       : [[0, line.position], [scene.size[0], line.position]];
-    strokePoints(ends, CUT_LINE_COLOR, 2, DASHES.dash);
+    strokePoints(ends, style.cut_line, 2, DASHES.dash);
   }
 
   function drawSelection() {

@@ -35,6 +35,7 @@ INTERFACE_OUTLINE_SAMPLES = 2000   # interface selection outlines: sample spacin
 INTERFACE_BAND_PX = 6              # width of the shaded read side of an interface selection [preview pixels]
 GRID_LINES_MAX = 300               # mesh grid lines drawn per axis
 ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # element edges (0..255): absorbing ring / tetra shell, the rest
+MIN_FRAME_FRACTION = 0.5          # fitted view frame: each side at least this fraction of the largest it can be
 SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y scale differs from x by more than this
 
 

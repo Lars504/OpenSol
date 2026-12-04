@@ -58,14 +58,17 @@ from ..app_state.results_field import results_sweep_value
 from ..app_state.results_study import adapted_mesh_estimates
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
                                       detail_window, field_readout, field_title, shown_colormap)
-from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, SCALE_BAR_TOLERANCE, VIEW_AXES,
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION, SCALE_BAR_TOLERANCE,
+                                      VIEW_AXES,
                                       VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
                                       cut_control, cut_position, element_window_extent,
                                       evaluate, evaluation_inputs, fit_box, fit_state, grid_line_segments,
                                       highlighted_interface, interface_highlight, layer_choices, mapped_mesh_polylines,
                                       node_view, scale_bar_lengths, section_glyph, shown_axes, shows_interface,
                                       split_markers, tensor_grid_lines, tetrahedron_cut_plane)
-from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
+from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
+                                      LABEL_FILL_RGBA, LAYER_SHADE_RGBA,
+                                      FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
                                       display_grid, enabled_features, face_texts, glyph_color, glyph_geometry,
                                       glyph_symbol, highlight_request, material_color)
 from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_TIP, model_values_enabled,
@@ -383,6 +386,18 @@ def _shown(app, view) -> _Shown:
 
 
 # ---- JSON ----
+def _css_rgba(rgba):
+    red, green, blue, alpha = rgba
+    return f'rgba({red},{green},{blue},{alpha / 255:.3g})'
+
+
+# the canvases' drawing style (app_state.canvas_scene / canvas_model; gui.canvas draws with the same)
+_STYLE = {'cut_line': CUT_LINE_COLOR, 'layer_shade': _css_rgba(LAYER_SHADE_RGBA),
+          'absorbing_fill': _css_rgba(ABSORBING_FILL_RGBA), 'highlight_fill_alpha': HIGHLIGHT_FILL_ALPHA,
+          'grid_line_alpha': GRID_LINE_RGBA[3] / 255, 'grid_line_rgb': list(GRID_LINE_RGBA[:3]),
+          'label_fill': _css_rgba(LABEL_FILL_RGBA), 'min_frame_fraction': MIN_FRAME_FRACTION}
+
+
 class _Polylines:
     """All polylines of one response in one float64 (N, 2) array + int32 starts (P + 1): an item refers to the
     contiguous run [first, first + count) of polyline indices."""
@@ -427,6 +442,7 @@ def _scene_json(app, shown):
             'scale_bar_style': _scale_bar_style(app.app_settings.plot_style('canvas_plot_style')),
             'sweep': _sweep_json(shown), 'badge': None, 'legend': [], 'view': _view_json(model, mode),
             'hover_color': HOVER_COLOR, 'edit_colors': {'roi': ROI_COLOR, 'draw': DRAW_COLOR, 'profile': PROFILE_COLOR},
+            'style': _STYLE,
             'edit_hint': canvas_texts.SIDE_VIEW_EDIT_HINT, 'draw_allowed': valid and model.view == 'xy',
             'stretched': False, 'field_cuts': None,
             'field_name': None if field is None else f'{field.physics}.{field.component}'}
@@ -665,7 +681,7 @@ def _mesh_json(app, shown, lines, drawing=None):
     grid = tensor_grid_lines(model)
     if grid is None:
         return result, [canvas_texts.MESH_UNAVAILABLE_TEXT]
-    add_set(grid_line_segments(grid), 80)
+    add_set(grid_line_segments(grid), GRID_LINE_RGBA[3])
     result['window'] = list(grid['window'])
     return result, canvas_texts.tensor_mesh_texts(model, mesh, grid)
 

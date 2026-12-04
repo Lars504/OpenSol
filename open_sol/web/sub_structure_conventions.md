@@ -91,6 +91,9 @@ there and in `static/` together.
   bar space always kept); the scale bar layout (`scaleBarLayout` / `scaleBarOrigin` = viz.curve_figure
   `scale_bar_layout` / `scale_bar_origin`, style from scene `scale_bar_style`), placed in a corner of the drawn images
   only (pyqtgraph childrenBounds: overlays never count).
+- Drawing style constants (cut line, layer shade, absorbing fill, highlight alpha, grid lines, label fill, frame
+  fraction) live in `app_state.canvas_scene` / `canvas_model` and reach canvas.js as the scene's `style`; never
+  retype a gui.canvas colour in JS (only the dark theme's own colours are JS).
 - Colormaps reach the page as a 255-entry lookup table with uint8 colour indices (255 = not finite), never as JS
   colormap copies; the field view's style (colour limits, log) is a query of the field image / detail GETs.
 - The canvas field shows what the Results panel shows: results.js dispatches the DOM event `os:field-shown` with its

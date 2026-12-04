@@ -27,6 +27,13 @@ GLYPH_SYMBOLS = {'source': 'star', 'probe': 'circle'}   # point glyph per catego
 HIGHLIGHT_COLOR = '#ffa000'
 HOVER_COLOR = '#00a8d8'                  # hovered settings selection entry / model tree node (dashed)
 FACE_LABEL_COLOR = '#204a87'
+# drawing style of both canvases (RGBA 0..255; scene_api sends it as the scene's `style`)
+CUT_LINE_COLOR = '#7a3db8'                     # a side view's cut line in the top view
+LAYER_SHADE_RGBA = (0, 80, 200, 30)            # side views: the shown layer's band
+ABSORBING_FILL_RGBA = (110, 110, 110, 55)      # the absorbing ring / layers
+HIGHLIGHT_FILL_ALPHA = 80                      # selection / hover mask fill
+GRID_LINE_RGBA = (0, 0, 0, 80)                 # tensor / mapped mesh lines (the dark web theme: white, same alpha)
+LABEL_FILL_RGBA = (255, 255, 255, 170)         # label boxes (pg.TextItem fill)
 
 DISPLAY_PIXELS_MAX = 4_000_000   # field display / detail images: at most this many pixels
 
