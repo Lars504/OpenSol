@@ -34,8 +34,9 @@ from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, 
                                       mode_page_groups, mode_shape_keys, page_path, page_target)
 from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colormap_table,
                                        derived_export_table, derived_rows, evaluate_derived_with_definitions,
-                                       field_cell_edges, field_color_levels, field_export_text, frames_range,
-                                       kept_snapshot_list, kept_snapshots, kept_sweep_values, plane_centres,
+                                       field_cell_edges, field_color_levels, field_element_edges, field_export_text,
+                                       frames_range, kept_snapshot_list, kept_snapshots, kept_sweep_values,
+                                       plane_centres,
                                        plane_choices, raw_result_problem, replay_frames_text, replay_rate_text,
                                        snapshot_label, snapshot_plane, snapshot_start, stored_snapshot_problem,
                                        unstored_cut_message, volume_export_text, PLANE_AXIS_LABELS)
@@ -324,9 +325,27 @@ class _ResultsRoutes:
                  'native_shape': None if field.native_shape is None else list(field.native_shape),
                  'resampled': native is not None, 'note': note}
         if query.mesh:
-            u_edges, v_edges = field_cell_edges(field, extent, values.shape)
-            reply['mesh_lines'] = {'u': app.store_array(u_edges), 'v': app.store_array(v_edges)}
+            reply.update(self._mesh_json(app, field, spec, extent, values.shape))
         return reply
+
+    @staticmethod
+    def _mesh_json(app, field, spec, extent, shape):
+        """Show mesh: {mesh_elements: {origin, length, sets: [{segments: float32 (2k, 2) (p - origin) / length
+        (scene_api's mesh view frame), alpha}]}} of a field on built triangles, else {mesh_lines: {u, v}} (its cell
+        edges)."""
+        store = getattr(app, 'mesh_store', None)
+        if store is not None:
+            with app.doc_lock:   # the pump replaces the store's built drawings under it
+                edge_sets = field_element_edges(field, spec, store.built_drawing)
+            if edge_sets is not None:
+                u0, u1, v0, v1 = (float(value) for value in extent)
+                origin, length = np.array([0.5 * (u0 + u1), 0.5 * (v0 + v1)]), max(u1 - u0, v1 - v0, 1e-300)
+                return {'mesh_elements': {
+                    'origin': origin.tolist(), 'length': length,
+                    'sets': [{'segments': app.store_array(((segments - origin) / length).astype(np.float32)),
+                              'alpha': alpha} for segments, alpha in edge_sets if len(segments)]}}
+        u_edges, v_edges = field_cell_edges(field, extent, shape)
+        return {'mesh_lines': {'u': app.store_array(u_edges), 'v': app.store_array(v_edges)}}
 
     # ---- GET /api/results/frames ----
     def _frames(self, app, req):

@@ -561,8 +561,13 @@
     F.bar = el('canvas', { class: 'bar' });
     F.title = el('div', { class: 'res-msg' });
     F.readout = el('div', { class: 'res-readout' });
+    F.image.title = 'Wheel: zoom about the pointer; drag: pan; double-click: the whole field';
+    F.image.style.cursor = 'grab';
     F.image.addEventListener('mousemove', hover);
     F.image.addEventListener('mouseleave', () => { F.readout.textContent = ''; });
+    F.image.addEventListener('wheel', zoomField, { passive: false });
+    F.image.addEventListener('pointerdown', startPan);
+    F.image.addEventListener('dblclick', () => { F.viewRange = null; drawField(); });
     new ResizeObserver(() => drawField()).observe(F.image);
     const label = (text, ...nodes) => [el('span', { text }), el('span', { class: 'res-row' }, ...nodes)];
     page.append(
@@ -707,7 +712,10 @@
     try {
       const values = await fetchArray(reply.array_id, reply.dtype);
       const mesh = reply.mesh_lines ? [await fetchArray(reply.mesh_lines.u), await fetchArray(reply.mesh_lines.v)] : null;
-      return { reply, values, mesh };
+      const m = reply.mesh_elements;
+      const elements = m ? { origin: m.origin, length: m.length, sets: await Promise.all(m.sets.map(
+        async (set) => ({ alpha: set.alpha, segments: await fetchArray(set.segments, 'float32') }))) } : null;
+      return { reply, values, mesh, elements };
     } catch (e) { failed('Results: field values not fetched', e); return null; }
   }
 
@@ -899,32 +907,40 @@
     if (token !== lutToken || shown !== F.shown) return;
     const [low, high] = shownLevels(reply);
     F.title.textContent = reply.title;
-    const [nu, nv] = reply.shape, values = shown.values;
-    const span = high - low || 1;
-    const image = new ImageData(nu, nv), pixels = image.data;
-    for (let iu = 0; iu < nu; iu++) {
-      for (let iv = 0; iv < nv; iv++) {
-        const value = values[iu * nv + iv], p = ((nv - 1 - iv) * nu + iu) * 4;   // v up
-        if (!Number.isFinite(value)) { pixels[p + 3] = 0; continue; }
-        const k = Math.max(0, Math.min(255, Math.round(((value - low) / span) * 255))) * 3;
-        pixels[p] = table[k]; pixels[p + 1] = table[k + 1]; pixels[p + 2] = table[k + 2]; pixels[p + 3] = 255;
-      }
+    const tileKey = `${low}|${high}|${F.cmap.value || reply.cmap}`;
+    if (F.tileOf !== shown || F.tileKey !== tileKey) {   // the coloured image: once per field / limits / colormap
+      F.tile = fieldTile(shown, table, low, high);
+      F.tileOf = shown;
+      F.tileKey = tileKey;
     }
-    const tile = document.createElement('canvas');
-    tile.width = nu; tile.height = nv;
-    tile.getContext('2d').putImageData(image, 0, 0);
-    const box = imageBox(canvas, reply);
+    const view = fieldView(reply), box = imageBox(canvas, view);
+    const X = (u) => box.x + ((u - view[0]) / (view[1] - view[0])) * box.w;
+    const Y = (v) => box.y + (1 - (v - view[2]) / (view[3] - view[2])) * box.h;
+    const [u0, u1, v0, v1] = reply.extent;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(box.x, box.y, box.w, box.h); ctx.clip();
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(tile, box.x, box.y, box.w, box.h);
-    if (shown.mesh) {   // Show mesh: the cell lines of the field's cells
-      const [u0, u1, v0, v1] = reply.extent;
-      const X = (u) => box.x + ((u - u0) / (u1 - u0)) * box.w, Y = (v) => box.y + (1 - (v - v0) / (v1 - v0)) * box.h;
+    ctx.drawImage(F.tile, X(u0), Y(v1), X(u1) - X(u0), Y(v0) - Y(v1));
+    if (shown.elements) {   // Show mesh on built triangles: their edges (absorbing ring fainter), as the mesh view
+      const { origin, length } = shown.elements;
+      for (const set of shown.elements.sets) {
+        const seg = set.segments;
+        ctx.strokeStyle = `rgba(0,0,0,${(set.alpha / 255).toFixed(3)})`; ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let i = 0; i + 3 < seg.length; i += 4) {
+          ctx.moveTo(X(origin[0] + seg[i] * length), Y(origin[1] + seg[i + 1] * length));
+          ctx.lineTo(X(origin[0] + seg[i + 2] * length), Y(origin[1] + seg[i + 3] * length));
+        }
+        ctx.stroke();
+      }
+    } else if (shown.mesh) {   // Show mesh: the cell lines of the field's cells
       ctx.strokeStyle = 'rgba(0,0,0,0.32)'; ctx.lineWidth = 1;
       ctx.beginPath();
-      for (const u of shown.mesh[0]) { ctx.moveTo(X(u), box.y); ctx.lineTo(X(u), box.y + box.h); }
-      for (const v of shown.mesh[1]) { ctx.moveTo(box.x, Y(v)); ctx.lineTo(box.x + box.w, Y(v)); }
+      for (const u of shown.mesh[0]) { ctx.moveTo(X(u), Y(v0)); ctx.lineTo(X(u), Y(v1)); }
+      for (const v of shown.mesh[1]) { ctx.moveTo(X(u0), Y(v)); ctx.lineTo(X(u1), Y(v)); }
       ctx.stroke();
     }
+    ctx.restore();
     const ink = getComputedStyle(R.root).color || '#000';
     const top = 8 * dpr, bottom = bar.height - 8 * dpr, gw = 14 * dpr;
     for (let y = top; y < bottom; y++) {
@@ -944,23 +960,90 @@
     return levels[symmetric];
   }
 
-  function imageBox(canvas, reply) {   // physical aspect kept, centred
-    const [u0, u1, v0, v1] = reply.extent;
+  function fieldTile(shown, table, low, high) {   // the field image (one pixel per display cell, v up)
+    const [nu, nv] = shown.reply.shape, values = shown.values;
+    const span = high - low || 1;
+    const image = new ImageData(nu, nv), pixels = image.data;
+    for (let iu = 0; iu < nu; iu++) {
+      for (let iv = 0; iv < nv; iv++) {
+        const value = values[iu * nv + iv], p = ((nv - 1 - iv) * nu + iu) * 4;   // v up
+        if (!Number.isFinite(value)) { pixels[p + 3] = 0; continue; }
+        const k = Math.max(0, Math.min(255, Math.round(((value - low) / span) * 255))) * 3;
+        pixels[p] = table[k]; pixels[p + 1] = table[k + 1]; pixels[p + 2] = table[k + 2]; pixels[p + 3] = 255;
+      }
+    }
+    const tile = document.createElement('canvas');
+    tile.width = nu; tile.height = nv;
+    tile.getContext('2d').putImageData(image, 0, 0);
+    return tile;
+  }
+
+  // the shown view range [u0, u1, v0, v1] (m): the user's zoom while the field's extent stays (replay frames, another
+  // field on the same cells), else the whole field; zoom and pan keep the field's aspect
+  function fieldView(reply) {
+    const key = reply.extent.join(',');
+    if (F.viewExtent !== key) { F.viewExtent = key; F.viewRange = null; }
+    return F.viewRange || reply.extent;
+  }
+
+  function imageBox(canvas, view) {   // physical aspect kept, centred
+    const [u0, u1, v0, v1] = view;
     const w = canvas.width, h = canvas.height, aspect = Math.abs((u1 - u0) / (v1 - v0)) || 1;
     let bw = w, bh = w / aspect;
     if (bh > h) { bh = h; bw = h * aspect; }
     return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
   }
 
+  function fieldPoint(event) {   // {u, v (m), box, view, inside} of a pointer event over the field map
+    const reply = F.shown.reply, dpr = window.devicePixelRatio || 1, rect = F.image.getBoundingClientRect();
+    const view = fieldView(reply), box = imageBox(F.image, view);
+    const px = (event.clientX - rect.left) * dpr - box.x, py = (event.clientY - rect.top) * dpr - box.y;
+    return { u: view[0] + (px / box.w) * (view[1] - view[0]), v: view[3] - (py / box.h) * (view[3] - view[2]),
+             box, view, inside: px >= 0 && py >= 0 && px < box.w && py < box.h };
+  }
+
+  function zoomField(event) {   // wheel: zoom about the pointer (out to the whole field)
+    if (!F.shown) return;
+    event.preventDefault();
+    const { u, v, view, inside } = fieldPoint(event);
+    if (!inside) return;
+    const f = Math.exp(Math.max(-1, Math.min(1, event.deltaY * 0.0015))), whole = F.shown.reply.extent;
+    if (f > 1 && (view[1] - view[0]) * f >= whole[1] - whole[0]) { F.viewRange = null; drawField(); return; }
+    F.viewRange = [u + (view[0] - u) * f, u + (view[1] - u) * f, v + (view[2] - v) * f, v + (view[3] - v) * f];
+    drawField();
+  }
+
+  function startPan(event) {   // drag: pan the zoomed view
+    if (!F.shown || event.button !== 0) return;
+    const start = fieldPoint(event);
+    if (!start.inside) return;
+    const dpr = window.devicePixelRatio || 1, x0 = event.clientX, y0 = event.clientY;
+    const { box, view } = start;
+    F.image.setPointerCapture(event.pointerId);
+    F.image.style.cursor = 'grabbing';
+    const move = (e) => {
+      const du = (-(e.clientX - x0) * dpr / box.w) * (view[1] - view[0]);
+      const dv = ((e.clientY - y0) * dpr / box.h) * (view[3] - view[2]);
+      if (!du && !dv) return;
+      F.viewRange = [view[0] + du, view[1] + du, view[2] + dv, view[3] + dv];
+      drawField();
+    };
+    const end = () => {
+      F.image.removeEventListener('pointermove', move);
+      F.image.style.cursor = 'grab';
+    };
+    F.image.addEventListener('pointermove', move);
+    F.image.addEventListener('pointerup', end, { once: true });
+    F.image.addEventListener('pointercancel', end, { once: true });
+  }
+
   function hover(event) {
     const shown = F.shown;
     if (!shown) return;
-    const reply = shown.reply, dpr = window.devicePixelRatio || 1, rect = F.image.getBoundingClientRect();
-    const box = imageBox(F.image, reply);
-    const px = (event.clientX - rect.left) * dpr - box.x, py = (event.clientY - rect.top) * dpr - box.y;
-    if (px < 0 || py < 0 || px >= box.w || py >= box.h) { F.readout.textContent = ''; return; }
+    const reply = shown.reply, point = fieldPoint(event);
     const [nu, nv] = reply.shape, [u0, u1, v0, v1] = reply.extent;
-    const iu = Math.min(nu - 1, Math.floor((px / box.w) * nu)), iv = Math.min(nv - 1, Math.floor((1 - py / box.h) * nv));
+    const iu = Math.floor(((point.u - u0) / (u1 - u0)) * nu), iv = Math.floor(((point.v - v0) / (v1 - v0)) * nv);
+    if (!point.inside || iu < 0 || iv < 0 || iu >= nu || iv >= nv) { F.readout.textContent = ''; return; }
     const u = u0 + ((iu + 0.5) / nu) * (u1 - u0), v = v0 + ((iv + 0.5) / nv) * (v1 - v0);
     F.readout.textContent = `${reply.axes[0]} = ${fmt(u)} m, ${reply.axes[1]} = ${fmt(v)} m: `
       + `${fmt(shown.values[iu * nv + iv])}${reply.unit && reply.unit !== '1' ? ' ' + reply.unit : ''}`;
@@ -996,6 +1079,11 @@
     body.cmap = F.cmap.value || F.shown.reply.cmap;
     body.levels = shownLevels(F.shown.reply);
     body.view = { width: F.image.clientWidth + F.bar.clientWidth, height: F.image.clientHeight };
+    if (F.viewRange) {   // the zoomed view range (WYSIWYG)
+      const view = fieldView(F.shown.reply);
+      body.view.xrange = [view[0], view[1]];
+      body.view.yrange = [view[2], view[3]];
+    }
     postExport('export_figure', body);
   }
 
