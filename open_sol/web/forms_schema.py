@@ -246,7 +246,8 @@ def _build_geometry(form):
     form.param_fields(parameters, axis_params(shown, axis), values, ctx, 'params.',
                       lambda key: form.set_key(f'params.{key}'),
                       unknown_remover=_remover(form, 'geometry', lambda spec: spec.geometry_object(name).params,
-                                               'parameter'))
+                                               'parameter'),
+                      declared=[param.name for param in kind.params])   # a 2D object's unset z is not unknown
     hint = geometry_object_hint(spec, geometry_object)
     if hint:
         form.note(parameters, 'canvas_hint', hint)
