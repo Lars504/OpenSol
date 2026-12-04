@@ -141,12 +141,13 @@ def cut_line(model, last_side_view, cuts):
 def tensor_mesh_texts(model, mesh, grid):
     """Legend lines of a tensor mesh (the Mesh node's estimate wording): sizes, z cells (3D), thinning."""
     u_axis, v_axis = model.scene_axes
-    dt_text = 'no time step' if mesh.dt is None else f"time step {format_quantity(float(mesh.dt), 's')}"
+    # MeshEstimate.dt is the Courant step of a physics stepping on the grid; None says nothing of the others (a
+    # transient heat study's own dt): no time step text then
+    dt_text = '' if mesh.dt is None else f"; Courant time step {format_quantity(float(mesh.dt), 's')}"
     z_count = f' × {mesh.nz}' if mesh.dz_cells is not None else ''
     lines = [f'{mesh.nx} × {mesh.ny}{z_count} = {int(mesh.n_cells):,} cells (absorbing layer included), '
              f'{"uniform" if mesh.uniform else "graded"}; cell size '
-             f"{format_quantity(float(mesh.dx_min), 'm')} to {format_quantity(float(mesh.dx_max), 'm')}; "
-             f'{dt_text}']
+             f"{format_quantity(float(mesh.dx_min), 'm')} to {format_quantity(float(mesh.dx_max), 'm')}{dt_text}"]
     if mesh.dz_cells is not None:   # 3D: the top view draws the xy plan, Front / Side the z cells
         drawn = ('Front / Side views draw them' if model.view == 'xy' else
                  f'drawn: the {u_axis} and z cell edges of the cut {model.cut_axis} = '

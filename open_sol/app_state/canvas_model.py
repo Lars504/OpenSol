@@ -362,7 +362,7 @@ def _evaluate_layers(model, spec, parameters, mode, view, layer, field_data):
     if mode == 'field' and model.view == 'xy' and plane is not None:
         model.field_cut = True
         model.cut = float(plane[1])
-        model.layer = next((bounds for bounds in model.layers if bounds[0] <= model.cut <= bounds[1]), None)
+        model.layer = layer_at(model.layers, model.cut)
     if model.layer is not None and model.view == 'xy':
         model.hidden = {name for name in model.shapes
                         if absent_from_layer(name, model.shapes, model.layer, model.size_z, model.outlines)}
@@ -421,10 +421,19 @@ def layer_choices(model):
             + [(f'z {lo / scale:.4g} to {hi / scale:.4g} {unit}', (lo, hi)) for lo, hi in model.layers])
 
 
+def layer_at(layers, z):
+    """The layer slab (z_lo, z_hi) holding height z [m] by the containing-cell rule (a breakpoint belongs to the upper
+    layer, the domain top to the last one), None outside every layer."""
+    for index, (low, high) in enumerate(layers):
+        if low <= z < high or (z == high and index == len(layers) - 1):
+            return low, high
+    return None
+
+
 def picked_layer(model, z):
     """Side views: the layer slab holding height z [m] (a double click makes it the Top view's layer), None when z is
     in none or that layer is shown already."""
-    layer = next((bounds for bounds in model.layers if bounds[0] <= z < bounds[1]), None)
+    layer = layer_at(model.layers, z)
     return None if layer is None or layer == model.layer else layer
 
 
@@ -560,7 +569,8 @@ def tetrahedron_cut_plane(model, mode, field_data):
 
 
 class TetrahedronCutCache:
-    """The last tetrahedron_mesh_cut (a drawing is cut again only when its data, plane or scene axes change)."""
+    """The last tetrahedron_mesh_cut (a drawing is cut again only when its data, plane or scene axes change). Safe to
+    share between threads (the server's request threads): a call returns the cut of its own arguments."""
 
     def __init__(self):
         self._entry = None
@@ -568,9 +578,10 @@ class TetrahedronCutCache:
     def cut(self, data, axis, position, scene_axes):
         """(segments, shell_segments) (2k, 2) [m] of the tetrahedra's cross-sections with the plane."""
         key = (id(data), axis, position, tuple(scene_axes))
-        if self._entry is None or self._entry[0] != key or self._entry[1] is not data:
-            self._entry = (key, data, tetrahedron_mesh_cut(data, axis, position, scene_axes))
-        return self._entry[2]
+        entry = self._entry   # one read: another thread may replace the entry meanwhile
+        if entry is None or entry[0] != key or entry[1] is not data:
+            entry = self._entry = (key, data, tetrahedron_mesh_cut(data, axis, position, scene_axes))
+        return entry[2]
 
 
 def element_window_extent(drawing, scene_axes):
