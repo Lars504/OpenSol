@@ -64,6 +64,20 @@ there and in `static/` together.
   all frames); colours come from `OS.colormap(name)` (server LUT, never a JS colormap). A live-frame id can be
   evicted before it is read: that refusal is expected (the next frame follows), not an error.
 - `window.open` for View in browser must run inside the click, before any await (popup blockers).
+- Study tabs (Parity sectors, Convergence, Estimation) arrive whole in the `GET /api/results` reply (`_study_views`:
+  texts, colours, table rows from `app_state.results_study` / `results_text`); Keep adapted mesh / Use fitted values
+  are `POST /api/results/keep_adapted_mesh` / `use_fitted` (one document edit each, under doc_lock).
+- OS events of the Results panel (no direct calls into canvas.js): it listens to `profile_line` {p0, p1, z?} (the
+  canvas profile tool's line, metres in the shown field's axes) and emits `profile_line_set` {p0: null, p1: null}
+  (Draw profile line: start the tool) and `results_meshes` {level, meshes, text} (the last refinement level's
+  meshes, re-emitted only when they change; level 0 / [] = the model's). A drawn-line profile request carries the
+  shown field's query (`field`, mesh dropped) and is read again server-side (`app.read_results_field`).
+- `app.read_results_field(body)` is the Field tab's read for other modules (scene_api's canvas field): call it
+  without doc_lock; it raises `results_api.FieldRefused` when the field cannot be read now. Never call results_api's
+  private helpers from another module: their signatures change.
+- Field map pan / zoom is client-only (`F.viewRange`, kept while the field's extent stays); Export figure sends it
+  as `view.xrange / yrange` (m). Show mesh sends built triangle edges (`mesh_elements`, scene_api's normalised frame)
+  when the field's mesh has them, else the cell lines (`mesh_lines`).
 
 ## Model canvas (`scene_api`, `static/canvas.js`)
 
@@ -107,6 +121,11 @@ there and in `static/` together.
 - Export draws one y axis: a visible right-axis series is refused (400).
 - Fast paths need finite, non-decreasing x (per-pixel min/max decimation, binary-searched hover); anything else is
   drawn and scanned point by point. `viewState().ticks` exist only after the first draw (`change` fires after it).
+- `OSPlot.createControls` is the Qt PlotPanel box (Axes / Curves / Labels / Exports) over a style store
+  (`{style, set, reset, on}`; `style` is null until the settings load). Fixed limits and tick steps apply on edit
+  and on new data (`applyFixed`), never per draw (a mouse zoom moves them meanwhile); curve settings are per context
+  (plot name) and not saved. Owners call `controls.apply(plot, context, series)` instead of `setSeries`.
+- Export plot series go binary (`OSPlot.encodeArray`: base64 little-endian float64), not as JSON number lists.
 
 ## Mesh & estimates (`mesh_api`, `static/mesh.js`)
 
