@@ -544,7 +544,7 @@
 
   /* ================================================================================================= Field */
   const F = { shown: null, symmetric: null, frames: null, playing: null, follow: true, pausedByView: false,
-              cutCentres: null, dft: null };
+              cutCentres: null, dft: null, liveSent: null };   // liveSent: 'physics.component' of set_live_field
   function buildField(page) {
     const T = R.texts;
     F.physics = el('select', { title: 'Physics whose fields the Field list shows', onchange: () => onPhysics() });
@@ -632,6 +632,7 @@
     fillSelect(F.keptSel, v.kept_values.map((k) => [k.index === null ? '' : String(k.index), k.label]), F.keptSel.value);
     F.keptLabel.hidden = F.keptSel.hidden = v.kept_values.length < 2;
     setupSlider();
+    if (selection()) sendLiveField(selection());
     if (v.available && !v.busy && selection() && (!F.shown || (newResults && (F.shown.kind === 'state' || F.shown.kind === 'live')))) {
       showState(true);
     }
@@ -675,9 +676,18 @@
     const s = selection();
     if (!s) return;
     F.symmetric = null;
-    OS.command('set_live_field', s).catch(() => {});   // a refusal is shown by OS.command
+    sendLiveField(s);
     snapshotLabel();
     showState();
+  }
+
+  // the worker's live field follows the chosen field, also when a views load refills the lists (gui _fill_field_list
+  // -> _apply_field_choice): else a new model's run keeps the old model's choice (a 'not available' warning per frame)
+  function sendLiveField(s) {
+    const key = `${s.physics}.${s.component}`;
+    if (key === F.liveSent) return;
+    F.liveSent = key;
+    OS.command('set_live_field', s).catch(() => { F.liveSent = null; });   // a refusal is shown by OS.command
   }
 
   function onPlaneChosen() {
