@@ -432,7 +432,8 @@ class WebApp:
         array = self.arrays.get(array_id)
         if array is None:
             raise FileNotFoundError(f'array {array_id!r} is not (or no longer) stored')
-        return ('application/octet-stream', memoryview(array).cast('B'),
+        # reshape(-1).view(uint8), not memoryview.cast: cast refuses zero-size arrays (an empty ring / segment set)
+        return ('application/octet-stream', memoryview(array.reshape(-1).view('u1')),
                 {'X-Array-Shape': ','.join(map(str, array.shape)), 'X-Array-Dtype': array.dtype.name,
                  'Cache-Control': 'no-store'})
 
