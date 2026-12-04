@@ -44,7 +44,12 @@ _MODEL_TRAP = {'numerical_aperture': 1.2, 'fill_factor': 1.0, 'immersion_index':
                'focus_depths': [3e-6], 'lateral_range': 0.5e-6}   # water immersion: n1 = n2
 _MODEL_TOLERANCE = 1e-2              # relative height and stiffnesses vs exact Mie coefficients
 _BOR_CELL = 20e-9
-_BOR_CELLS = (90, 160)               # window (r, z) cells; 106 x 192 with the CPML
+# window (r, z) cells; 216 x 192 with the CPML. The beam line runs to r = 4 um: a line end where the beam still holds
+# 5 % of its peak (r 1.8 um) moved q_z 'past' by -0.013, 1.5 % (r 2.7 um) by -0.004; 20 vs 10 nm cells changed it by
+# 0.0006 (.temp_scratchpad/bor_force_refinement). ~1.2e5 unknowns: the cpu 'auto' takes PARDISO (~0.5 s), SuperLU took
+# 9 - 27 s at 6e4 - 9e4 unknowns.
+_BOR_CELLS = (200, 160)
+_BOR_LINE_END_LEVEL = 1e-2           # beam |E| at the line end / its peak on the line: above it the specs refuse
 _BOR_PML = 16
 _BOR_LINE_ROW = 16                   # z = 0.33 um
 _BOR_FOCUS_ROW = 90                  # z = 1.81 um
@@ -238,7 +243,21 @@ def _bor_force_spec(run):
         study=StudySpec(type=STATIONARY_STUDY))
 
 
+def _bor_line_end_level():
+    """Beam |E| at the far end of the beam line over its peak on the line (bor_focused_beam.line_end_level)."""
+    from ...core.constants import C0
+    from .bor_focused_beam import line_end_level
+    return line_end_level(2.0 * math.pi * C0 / _WAVELENGTH, _N_WATER, _BOR_BEAM['numerical_aperture'],
+                          _BOR_BEAM['fill_factor'], _BOR_CELLS[0] * _BOR_CELL,
+                          cell_centre(_BOR_LINE_ROW, _BOR_CELL) - _bor_focus_z(), 1.0)
+
+
 def _bor_force_specs():
+    level = _bor_line_end_level()
+    if not level <= _BOR_LINE_END_LEVEL:
+        raise ValueError(f'em_trap_bor_force: the beam line ends at r = {_BOR_CELLS[0] * _BOR_CELL * 1e6:g} um where '
+                         f'the beam is still {level:.3g} of its peak (above {_BOR_LINE_END_LEVEL:g}); the cut edge '
+                         'shifts the force near the equilibrium: widen _BOR_CELLS[0]')
     return {run: _bor_force_spec(run) for run in ('below', 'past', 'empty')}
 
 
@@ -282,6 +301,7 @@ def _check_bor_force(results_by_name):
                        else abs(force - expected) / force_unit)
         details[run] = {'q_z': force / force_unit, 'expected_q_z': expected / force_unit,
                         'relative': force / expected - 1.0, 'staircase_radius': radius}
+    details['line_end_level'] = _bor_line_end_level()
     return scaled_worst_result(errors, _BOR_TOLERANCES, **details)
 
 

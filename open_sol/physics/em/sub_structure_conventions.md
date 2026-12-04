@@ -576,7 +576,9 @@ type's vocabulary and refusals are in its help texts and validation.
   ring weight 2 pi for a travelling order, `ring_angle(1)` when a focused beam drives (the beam's physical force, its
   power convention); an order sum adds its orders (cross terms vanish over phi). It sees the whole structure (the
   coverslip interface and the bead's reflections included): the cross-check of the em_fdfd_sphere optical_trap,
-  self-test em_trap_bor_force (selftests_optical_trap).
+  self-test em_trap_bor_force (selftests_optical_trap). Keep the beam line's end below 1 % of the beam's peak (the
+  validation warning): near the trap equilibrium F_z is a small difference of large terms, and a cut edge at 5 % of
+  the peak moved q_z by -0.013 (23 %), at 1.5 % by -0.004; 20 vs 10 nm cells moved it by 0.0006.
 - 2D fill is mild (SuperLU copes to ~1e6 unknowns): cuDSS (unmeasured) buys host relief at the largest many-order
   grids. Not yet: the 2.16 metric layer, a measured line-block vs SuperLU crossover, line-block port mode solves.
 - Self-tests: selftests_bor, selftests_bor_orders, selftests_bor_backend; examples em/analytic_bor_*. SuperLU-only
