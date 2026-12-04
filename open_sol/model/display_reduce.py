@@ -50,7 +50,8 @@ class DisplayReduction:
         _checked_mode(self.mode)
         if self.unit not in ('cells', 'nodes', 'elements'):
             raise ValueError(f"DisplayReduction unit must be 'cells', 'nodes' or 'elements', got {self.unit!r}")
-        object.__setattr__(self, 'per_pixel', tuple(float(count) for count in self.per_pixel))
+        # 9 significant digits: a pixel of exactly 4 cells reads 4.0, not the 4.000000000000038 of its float span
+        object.__setattr__(self, 'per_pixel', tuple(float(f'{float(count):.9g}') for count in self.per_pixel))
 
     def then(self, outer):
         """This reduction followed by `outer` (a further reduction of these pixels; None: this one)."""
