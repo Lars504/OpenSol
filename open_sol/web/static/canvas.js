@@ -551,9 +551,11 @@
     if (scene.mode === 'geometry' && materialImage) drawImageAt(materialImage, scene.preview.extent);
     if (scene.layer_shade) fillBox(0, scene.size[0], scene.layer_shade[0], scene.layer_shade[1], LAYER_SHADE);
     if (scene.absorbing) for (const [u0, u1, v0, v1] of scene.absorbing.rings) fillBox(u0, u1, v0, v1, ABSORBING_FILL);
-    if (meshDrawing) drawMesh(dark);
+    // mesh lines and the domain outline stay dark over a dark field (gui.canvas: only object outlines turn light);
+    // the dark theme draws them light
+    if (meshDrawing) drawMesh(isDark());
     if (scene.outlines_hidden) return;   // a 3D side cut of an earlier build on a now-2D model
-    strokeRun(scene.domain, dark ? '#ffffff' : cssVar('--ink', '#16181d'), 1.5);
+    strokeRun(scene.domain, isDark() ? '#ffffff' : '#000000', 1.5);
     drawObjects(outline, ink2);
     if (scene.mode === 'geometry') {
       drawFeatures();
