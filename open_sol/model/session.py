@@ -412,7 +412,7 @@ class Session:
                       reduction=None) -> FieldData:
         """Field on a uniform display grid over physical_extent(): when the mesh is non-uniform or the window has more
         than max_pixels cells, the cells reduced per pixel on the run backend before the host copy (native_shape and
-        FieldData.reduction set; reduction: a model.display_reduce mode 'peak' | 'mean' | 'nearest', None = the
+        FieldData.reduction set; reduction: a viz.display_reduce mode 'peak' | 'mean' | 'nearest', None = the
         field's default_reduction). physics=None -> unique owner; plane as in field(). The physics' own mesh; a
         triangle mesh: a raster of max_pixels over the window (FE values at the pixel centres combined with the
         display nodes inside each pixel by the same mode, + triangulation); a polar / spherical window: the

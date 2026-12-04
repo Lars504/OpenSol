@@ -9,7 +9,7 @@ import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import FieldInfo
-from ..model.display_reduce import DisplayReduction
+from ..viz.display_reduce import DisplayReduction
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
 from ..model.spec import ModelSpec
 from .model_io import _write_npz, _write_text_atomic, load_model, save_model

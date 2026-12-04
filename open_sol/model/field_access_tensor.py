@@ -11,7 +11,7 @@ from ..core.grid_transfer import GridTransfer
 from ..core.metric import window_metric, window_metric_3d
 from ..core.mirror import field_parity, image_sign, mirror_faces, touch_factor
 from .analytic import segment_cells, segment_trilinear_weights
-from .display_reduce import DisplayReduction, default_reduction, display_plans, plans_reduction, reduce_to_pixels
+from ..viz.display_reduce import DisplayReduction, default_reduction, display_plans, plans_reduction, reduce_to_pixels
 from .field_access import DISPLAY_MAX_PIXELS, FieldAccess, cut_plane, mode_volume_ratio
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData, host_float32
 from .geometry import point_z, rasterize_box, rasterize_mapped, rasterize_mapped_box, rasterize_window

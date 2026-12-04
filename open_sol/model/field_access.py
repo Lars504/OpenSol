@@ -49,7 +49,7 @@ class FieldAccess:
 
     def display_field(self, physics, component, max_pixels, plane, mode=None):
         """FieldData on a uniform display grid of at most max_pixels pixels (Session.display_field; mode: the
-        model.display_reduce reduction, None = the field's default_reduction)."""
+        viz.display_reduce reduction, None = the field's default_reduction)."""
         raise NotImplementedError
 
     def canvas_field(self, physics, component, plane, max_cells):

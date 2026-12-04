@@ -1,4 +1,4 @@
-"""Self-tests of the display reduction (model.display_reduce) and its users: the block reduction rules on uniform and
+"""Self-tests of the display reduction (viz.display_reduce) and its users: the block reduction rules on uniform and
 graded cells (peak, signed peak, area mean, NaN, nearest = the old sampling, shapes, detail windows, element-mesh
 nodes), the canvas display grid and title (app_state.canvas_scene / canvas_field), the results.npz round trip of a
 reduced snapshot, and Session.display_field of a CPU run (the worker path); registered by study.register."""
@@ -58,7 +58,7 @@ def _old_nearest(edges, n_pixels):
 def _spike_checks(add, rng):
     """A one-cell spike (unsigned, and a negative one among positive noise on a signed field) is the shown peak
     at every reduction factor, on uniform and graded cells, wherever it sits."""
-    from .display_reduce import axis_plan, reduce_to_pixels
+    from ..viz.display_reduce import axis_plan, reduce_to_pixels
     worst = {}
     for kind in ('uniform', 'graded'):
         n_cells = 97
@@ -84,7 +84,7 @@ def _spike_checks(add, rng):
 def _rule_checks(add, rng):
     """Signed ties, area means against loops on graded cells, NaN, dtypes, nearest = the old rule, shapes, one-cell and
     empty axes, detail sub-windows."""
-    from .display_reduce import (DisplayReduction, axis_plan, display_plans, display_shape, plans_reduction,
+    from ..viz.display_reduce import (DisplayReduction, axis_plan, display_plans, display_shape, plans_reduction,
                                  reduce_to_pixels)
     block = np.array([[3.0, -4.0], [1.0, 2.0]], dtype=np.float32)
     plan = axis_plan(np.array([0.0, 1.0, 2.0]), 1)
@@ -156,7 +156,7 @@ def _rule_checks(add, rng):
 
 def _point_checks(add):
     """Element-mesh rasters: a spike node shows in its pixel (peak, signed), the centre samples stay elsewhere."""
-    from .display_reduce import point_bins, reduce_points_into
+    from ..viz.display_reduce import point_bins, reduce_points_into
     base = np.zeros((4, 4), dtype=np.float32)
     points = np.array([[0.1, 0.1], [0.12, 0.13], [0.6, 0.9], [2.0, 2.0]])   # the last one outside the raster
     bins = point_bins(points, (0.0, 1.0, 0.0, 1.0), (4, 4))
@@ -208,7 +208,7 @@ def _round_trip_checks(add):
 
     from ..core.renderer import FieldInfo
     from ..io.results_io import ResultsData, load_results, save_results
-    from .display_reduce import DisplayReduction
+    from ..viz.display_reduce import DisplayReduction
     from .field_data import FieldData
     from .session import Snapshot
     reduction = DisplayReduction('peak', (3.0, 2.5), 'cells', False)
@@ -245,7 +245,7 @@ def _check_display_reduction(_results_by_name):
 def _check_session_display(_results_by_name):
     """Session.display_field of the heated_slab template run on the CPU: peak / nearest / mean against the native
     window values (error = failed sub-checks, tolerance 0)."""
-    from .display_reduce import axis_plan, reduce_to_pixels
+    from ..viz.display_reduce import axis_plan, reduce_to_pixels
     from .study import RunControl, StudyFailed, release_session, run_study
     from .templates import make_template
     spec = make_template('heated_slab')
@@ -291,7 +291,7 @@ DISPLAY_SELFTEST_CASES = (
     SelfTestCase(
         name='display_reduction',
         label='Display reduction: peak-preserving pixels of large and graded fields',
-        description='CPU checks of model.display_reduce (no model run): a one-cell spike (and a negative one among '
+        description='CPU checks of viz.display_reduce (no model run): a one-cell spike (and a negative one among '
                     'positive noise on a signed field) is the shown extreme at 1.5 to 33 native cells per pixel on '
                     'uniform and graded cells; signed peak keeps the larger magnitude (+ on ties); peak, signed peak '
                     'and the overlap-area mean equal loop references on random graded cells with NaN (1e-12); an '

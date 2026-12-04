@@ -7,7 +7,7 @@ import numpy as np
 from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
 from ..core.mirror import mirror_faces, touch_factor
-from .display_reduce import DisplayReduction, default_reduction, point_bins, reduce_points_into
+from ..viz.display_reduce import DisplayReduction, default_reduction, point_bins, reduce_points_into
 from .field_access import ElementAccess, mode_volume_ratio
 from .field_data import FieldData
 from .interface_sampling import interface_selection

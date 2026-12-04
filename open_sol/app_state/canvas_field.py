@@ -179,7 +179,7 @@ def field_moment(field_data):
 
 
 def reduction_text(reduction):
-    """'1 px ≈ 3×3 cells (peak)' of a model.display_reduce DisplayReduction ('≤' when per_pixel is a bound: graded
+    """'1 px ≈ 3×3 cells (peak)' of a viz.display_reduce DisplayReduction ('≤' when per_pixel is a bound: graded
     cells, element-mesh nodes); '' for None."""
     if reduction is None:
         return ''

@@ -6,7 +6,7 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.renderer import FieldInfo
-from .display_reduce import DisplayReduction
+from ..viz.display_reduce import DisplayReduction
 
 COORDINATE_AXES = ('x', 'y', 'z')
 PLANE_AXES = {'z': ('x', 'y'), 'y': ('x', 'z'), 'x': ('y', 'z')}   # in-plane (u, v) axes of a cut normal to axis
@@ -37,7 +37,7 @@ class FieldData:
     triangulation: tuple | None = None    # triangle meshes: (nodes (n, 2) float64 [m], triangles (k, 3) int32, node
                                           # values (n,) float32) of the display triangulation; values = its raster
     reduction: DisplayReduction | None = None   # display values that reduce several native cells / nodes per pixel:
-                                                # how (model.display_reduce); None = native or finer pixels
+                                                # how (viz.display_reduce); None = native or finer pixels
 
 
 @dataclass

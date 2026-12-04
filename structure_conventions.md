@@ -149,7 +149,7 @@ first bring the background physics (those without the study's hook) to a station
   masks, x / y expressions); script `rect_mask / circle_mask` clamp the same way (float64 centres), so a script
   waveguide reaching the window edge runs through the PML as in a model (`clamp_to_physical=False`: window only).
 - Shown fields (live frames, snapshots above 250k cells, canvas and Field tab images, detail images, exported
-  figures) are reduced per pixel only through `model.display_reduce` (peak by default: a one-cell feature survives;
+  figures) are reduced per pixel only through `viz.display_reduce` (peak by default: a one-cell feature survives;
   `default_reduction` is the one mode rule), never by keeping one cell of a block; a reduced FieldData carries
   `reduction` and the field title says so. Analysis reads (derived values, profiles meant as data, exports of cell
   values) take native fields (`Session.field`), never display fields (model sub file "Display reduction").

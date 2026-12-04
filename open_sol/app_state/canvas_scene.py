@@ -1,6 +1,6 @@
 """Model-canvas rules both GUIs share (Qt `gui.canvas` / `canvas_interaction`, browser `web.scene_api` /
 `results_api`): canvas colours, the tensor cell frame of a mesh estimate, the uniform display grid of a field image
-(native cells reduced per pixel by model.display_reduce) and its reduction, 3D layer slabs, outer-face texts, feature
+(native cells reduced per pixel by viz.display_reduce) and its reduction, 3D layer slabs, outer-face texts, feature
 glyph geometry, the highlight request of a node and the click hit tests. numpy only; a `model` argument is any evaluated view with the
 attributes each function names (gui.canvas._EvaluatedModel, web.scene_api._Scene)."""
 import math
@@ -13,7 +13,7 @@ from ..core.mesh import has_uniform_spacing
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, expand_entities, line_orientation, outline, point_z,
                               z_extent)
 from ..model.schema import fill_defaults, known_physics
-from ..model.display_reduce import axis_plan, default_reduction, display_plans, plans_reduction, reduce_to_pixels
+from ..viz.display_reduce import axis_plan, default_reduction, display_plans, plans_reduction, reduce_to_pixels
 from ..model.spec import outer_faces
 from ..viz.common import containing_cells, edges_from_centers
 from .document import harmonic_channel_polarizations
@@ -145,7 +145,7 @@ def _centred_span(centers, span):
 class NativeCells:
     """Native cells of a field whose display grid is not its cells (non-uniform centres, or more cells than
     DISPLAY_PIXELS_MAX): values (nx, ny), centres and edges [m] (graded: viz.common.edges_from_centers, outer edges =
-    the extent) and the display reduction (model.display_reduce mode; signed: peak keeps the sign of the largest
+    the extent) and the display reduction (viz.display_reduce mode; signed: peak keeps the sign of the largest
     magnitude)."""
     values: np.ndarray
     x_centers: np.ndarray

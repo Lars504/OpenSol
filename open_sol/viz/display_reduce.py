@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..core.backend import array_module_of
-from ..viz.common import containing_cells
+from .common import containing_cells
 
 # 'peak': the block maximum; on a signed field (FieldInfo.signed) the value of largest magnitude with its sign, so a
 # one-cell hot spot, null or thin layer survives any reduction. 'mean': the area mean of the native cells (overlap
