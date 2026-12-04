@@ -5,7 +5,6 @@ import contextlib
 import os
 import sys
 import time
-import tempfile
 from functools import partial
 from pathlib import Path
 
@@ -15,10 +14,11 @@ from .. import __version__
 from ..app_state.canvas_edit import CANVAS_TOOLS as _CANVAS_TOOLS, TOOLBAR_TOOLS as _TOOLBAR_TOOLS, add_object_kinds
 from ..app_state.run_status import (BUILD_MEMORY_HEADERS, BUILD_MEMORY_TIP, MEMORY_LEGEND, MEMORY_STARTING,
                                      PROGRESS_BAR_TIP, PROGRESS_FIELDS, PROGRESS_STEPS, RunStatus)
+from ..app_state.file_rules import (NO_RUN_TO_SAVE, WINDOW_TIP, copy_arguments, default_run_name, run_saved_text,
+                                     write_window_copy)
 from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES,
                                       MODE_PAGE_TITLE, mode_page_groups, mode_page_total_text, mode_shape_keys,
                                       page_path, page_target)
-from ..io.model_io import save_model
 from ..model.expressions import error_message
 from ..model.schema import ISSUE_LEVELS, Issue, with_gui_run_features
 from ..model.templates import template_entries
@@ -30,7 +30,6 @@ from .helpers import (USER_ERRORS, ask_run_directory, ask_save_path, remember_di
                       start_directory)
 from .mesh_preview import ElementMeshStore
 from .model_tree import ISSUE_LEVEL_PIXMAPS, ModelTree, decode_node_path, encode_node_path
-from .plot_view import file_stem
 from .preview_3d import Preview3DPanel
 from .results import ResultsPanel
 from .settings_panel import SettingsPanel
@@ -158,12 +157,6 @@ def _ask_mode_page_fields(parent, sizes):
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]   # folder holding the open_sol package (launch_window)
 _CASCADE_OFFSET_PX = 40     # a window started by another one sits this far right and down of the saved place
-
-
-def window_copy_directory():
-    """Folder of the model copies Duplicate in new window hands to the new process (`app.main --copy`, which deletes
-    its copy once read and refuses a file anywhere else)."""
-    return os.path.join(tempfile.gettempdir(), 'open_sol_window_copies')
 
 
 def launch_window(arguments):
@@ -380,8 +373,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                                  tip='Save the last computed run (summary.json, log, model, result '
                                                      'arrays) into a folder, as the command-line run does')
         self.quit_action = self._make_action('&Quit', self.close, 'Ctrl+Q', 'Close open_sol')
-        window_tip = ('; it computes on its own, with its own graphics card memory budget, so computing in both '
-                      'windows at once shares the card')
+        window_tip = WINDOW_TIP
         self.new_window_action = self._make_action('New &window', self._new_window, 'Ctrl+Shift+N',
                                                    f'Open another open_sol window on the default template{window_tip}')
         self.open_in_new_window_action = self._make_action(
@@ -974,21 +966,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self._commit_pending_edit()
         name = os.path.basename(self.document.path) if self.document.path else 'Untitled'
         try:
-            os.makedirs(window_copy_directory(), exist_ok=True)
-            prefix = f"{file_stem(os.path.splitext(name)[0], 'model')}_"
-            handle, copy_path = tempfile.mkstemp(prefix=prefix, suffix='.json', dir=window_copy_directory())
-            os.close(handle)
-        except OSError as exc:
-            self._report_file_failure('Duplicate failed', f'Could not write the model copy: {error_message(exc)}')
-            return
-        try:
-            save_model(self.document.spec, copy_path)
+            copy_path = write_window_copy(self.document.spec, name)
         except (OSError, ValueError) as exc:
-            os.remove(copy_path)
             self._report_file_failure('Duplicate failed', f'Could not write the model copy: {error_message(exc)}')
             return
-        copy_folder = f'--copy-folder={self.document.spec.source_folder}'   # relative cad_solid files keep their folder
-        if not self._start_window(['--copy', copy_path, f'--copy-name={name}', copy_folder], 'Duplicate failed',
+        if not self._start_window(copy_arguments(copy_path, name, self.document.spec.source_folder),
+                                  'Duplicate failed',
                                   f'Opening a copy of {name} in a new window'):
             with contextlib.suppress(OSError):
                 os.remove(copy_path)
@@ -1031,11 +1014,10 @@ class MainWindow(QtWidgets.QMainWindow):
         bridge = self.bridge
         spec, build_summary, study_summary = bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary
         if bridge.busy or spec is None or study_summary is None:
-            self.show_status('No finished run to save: compute first')
+            self.show_status(NO_RUN_TO_SAVE)
             return
         model_file = self._job_model_file   # the run's model file, not the document opened since
-        stem = os.path.splitext(os.path.basename(model_file or 'model.json'))[0]
-        directory = ask_run_directory(self, self.document, f'{stem}_out')
+        directory = ask_run_directory(self, self.document, default_run_name(model_file))
         if not directory:
             return
         log_entries = list(self._job_log)
@@ -1047,7 +1029,7 @@ class MainWindow(QtWidgets.QMainWindow):
         def saved(path):
             remember_directory(path)
             self.show_status(f'Saved the run to {path}')
-            self.log_message('info', f'Run saved to {path} (summary.json, log.txt, model.json, results.npz)')
+            self.log_message('info', run_saved_text(path))
 
         def failed(message):
             self._report_file_failure('Save run failed', f'Could not save the run to {directory}:\n{message}')
