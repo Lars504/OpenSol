@@ -65,6 +65,22 @@ there and in `static/` together.
 - 'Override memory warning' is `POST /api/mesh/memory_override` (one 'all' edit of `solver_defaults.memory_check`),
   offered by the same rule as the mesh form (`memory_verdict` over, or already overridden).
 
+## Forms (`forms_schema`, `static/forms.js`)
+
+- Every form edit is `POST /api/forms/edit` on a field `key` of the node's described form: the server rebuilds that
+  form to find the setter, so a field the form no longer shows cannot be edited. Keys are unique per form
+  (`_Form.add` raises). Text-like fields send text, parsed server-side by the Param kind (expressions stay strings);
+  a parse problem refuses (400), a `check_value` problem is stored and shown (as the Qt forms).
+- A new node kind: a builder in `_BUILDERS` and its kind in forms.js `DESCRIBED` (roots that fall back:
+  `ROOT_FALLBACK`); the rest answer `{fallback: true}` and go to `OS.genericForm`.
+- forms.js refetches on a `state.version` change and touches the DOM only when the description changed (same keys /
+  kinds / choices: patched in place); a focused or uncommitted input keeps its text and focus. Markdown is rendered
+  from escaped text; a lone '~' is never struck through (gui sub file "Model descriptions").
+- Debt (port_plan.md section 0): copies of Qt-module code (gui.forms text / parse rules, settings_panel titles, tips,
+  coupling / feature param rewrites): change both copies together. The domain form (`_DOMAIN_PARAMS`) and the mesh
+  mode switch (`mesh_form._set_mesh_mode` fills in sizes) live only in Qt: the Geometry root falls back and mesh mode
+  is read-only here until they move to a Qt-free module.
+
 ## Front end (`static/`)
 
 - Every asset path is absolute (`/static/...`).
