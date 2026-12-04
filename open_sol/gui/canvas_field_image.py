@@ -5,6 +5,7 @@ import html
 import math
 
 from ..app_state.canvas_field import color_scale, color_values, detail_window, field_title, shown_colormap
+from ..app_state.mesh_texts import field_mesh_name
 
 
 class FieldImageMixin:
@@ -35,7 +36,10 @@ class FieldImageMixin:
             self._colorbar_cmap = cmap_name
         self._colorbar.rounding = 10.0 ** math.floor(math.log10(high - low)) / 100.0
         self._colorbar.setLevels((low, high))
-        self._plot.setTitle(html.escape(field_title(field_data, self._document.spec, self._results_level_text)))
+        spec = self._document.spec
+        # the refinement level names only a refined mesh's field (results_study.results_level_text(report, mesh))
+        level_text = self._results_level_text if field_mesh_name(field_data, spec) in self._results_meshes else ''
+        self._plot.setTitle(html.escape(field_title(field_data, spec, level_text)))
         self._reset_view_if_needed(self._model)
         self._update_field_detail()   # at once: a stale detail of the previous field must not linger
         self.plot_panel.apply()       # the new title in the figure style

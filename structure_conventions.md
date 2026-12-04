@@ -148,6 +148,11 @@ first bring the background physics (those without the study's hook) to a station
   stay elementwise and never write into them. They are clamped by default (PML cells take the nearest window centre:
   masks, x / y expressions); script `rect_mask / circle_mask` clamp the same way (float64 centres), so a script
   waveguide reaching the window edge runs through the PML as in a model (`clamp_to_physical=False`: window only).
+- Shown fields (live frames, snapshots above 250k cells, canvas and Field tab images, detail images, exported
+  figures) are reduced per pixel only through `model.display_reduce` (peak by default: a one-cell feature survives;
+  `default_reduction` is the one mode rule), never by keeping one cell of a block; a reduced FieldData carries
+  `reduction` and the field title says so. Analysis reads (derived values, profiles meant as data, exports of cell
+  values) take native fields (`Session.field`), never display fields (model sub file "Display reduction").
 - `Domain.size_x/y` are requested; `physical_extent()` is the meshed window (use it for display). `Domain.dx` =
   dx_min on graded grids. `boundary_config=None` pads `npml` (15) on every side; a boundary_config must carry
   `npml_sides` (padding), and a periodic axis of `Domain.uniform` / `Domain3D.uniform` must be a whole number of
@@ -557,7 +562,7 @@ first bring the background physics (those without the study's hook) to a station
   examples / cache / subsets / backends / timing, schema, 3D prisms, CAD solids and sheets, polar / spherical /
   cylindrical domains, 1D models, arrays, per-physics meshes / build / Session, triangle / tetrahedron / swept prism
   meshing, memory estimate, build memory, session lifetime, GPU OOM, conformal, subpixel, materials, BuildContext masks,
-  Session reads, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
+  Session reads, display reduction, ring angle of derived values, validation, worker, progress stages, run_study, reused sweep builds,
   studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
   estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.

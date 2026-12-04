@@ -9,6 +9,7 @@ import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import FieldInfo
+from ..model.display_reduce import DisplayReduction
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
 from ..model.spec import ModelSpec
 from .model_io import _write_npz, _write_text_atomic, load_model, save_model
@@ -508,6 +509,7 @@ def _snapshot_field_entries(fields, prefix, arrays, digests):
                         'time_label': field_data.time_label, 'native_shape': field_data.native_shape,
                         'plane': field_data.plane, 'axes': list(field_data.axes), 'unfolded': field_data.unfolded,
                         'mesh': field_data.mesh,
+                        'reduction': None if field_data.reduction is None else field_data.reduction.record(),
                         'triangulation': _triangulation_entry(field_data.triangulation, f'{prefix}{key}/', arrays,
                                                               digests)}
     return entries
@@ -654,6 +656,11 @@ def _read_snapshot(snapshot_entries, prefix, npz, array_names):
                     label=snapshot_entries['label'])
 
 
+def _reduction(entry):
+    """DisplayReduction of a stored field's 'reduction' metadata (None: native values, or a save before it)."""
+    return None if entry is None else DisplayReduction(**entry)
+
+
 def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
     """{key: FieldData} of one snapshot cut from its metadata entries and the npz arrays under prefix + key."""
     fields = {}
@@ -676,5 +683,6 @@ def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
             mapped_centres=((npz[field_prefix + 'mapped_x'], npz[field_prefix + 'mapped_y']) if has_mapped
                             else None),
             mesh=str(field_entries['mesh']),
-            triangulation=_read_triangulation(field_entries['triangulation'], field_prefix, npz))
+            triangulation=_read_triangulation(field_entries['triangulation'], field_prefix, npz),
+            reduction=_reduction(field_entries.get('reduction')))   # older saves: none recorded
     return fields

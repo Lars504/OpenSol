@@ -6,6 +6,7 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.renderer import FieldInfo
+from .display_reduce import DisplayReduction
 
 COORDINATE_AXES = ('x', 'y', 'z')
 PLANE_AXES = {'z': ('x', 'y'), 'y': ('x', 'z'), 'x': ('y', 'z')}   # in-plane (u, v) axes of a cut normal to axis
@@ -26,7 +27,7 @@ class FieldData:
     time_label: str | None
     x_centers: np.ndarray | None = None   # cell centres when values sit on native (possibly non-uniform) cells;
     y_centers: np.ndarray | None = None   # None = uniform cells over extent
-    native_shape: tuple | None = None     # (nu, nv) window cells when values are a nearest-cell display resampling
+    native_shape: tuple | None = None     # (nu, nv) window cells when values are a display resampling (reduction)
     plane: tuple | None = None            # 3D models: (normal axis 'x' | 'y' | 'z', cell-centre position [m]); None 2D
     axes: tuple = ('x', 'y')              # names of the values' first / second axis (PLANE_AXES of the plane)
     unfolded: bool = False                # already mirrored over the mirror faces (core.mirror.unfold_field)
@@ -35,6 +36,8 @@ class FieldData:
     mesh: str = ''                        # model mesh the field lives on (S7.2); '' outside a Session / older saves
     triangulation: tuple | None = None    # triangle meshes: (nodes (n, 2) float64 [m], triangles (k, 3) int32, node
                                           # values (n,) float32) of the display triangulation; values = its raster
+    reduction: DisplayReduction | None = None   # display values that reduce several native cells / nodes per pixel:
+                                                # how (model.display_reduce); None = native or finer pixels
 
 
 @dataclass

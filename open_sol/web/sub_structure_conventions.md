@@ -57,9 +57,10 @@ there and in `static/` together.
 - Post-processing (derived values, derived curves, references) comes from the document's current definitions, never
   the built spec's (gui sub file "Post-processing edits"); references over the session parameters.
 - Field images reach the browser on uniform cells through the Qt canvas' rule (`app_state.canvas_scene.display_grid`):
-  native non-uniform cells (graded snapshots) are resampled server-side to the containing cell, uniform centres keep
-  their cells (extent = centres +- half a spacing, so use the reply's `extent`), float64 maps stay float64 (`dtype`);
-  `resampled` says whether it resampled.
+  native non-uniform cells (graded snapshots) and fields above DISPLAY_PIXELS_MAX are reduced server-side per pixel
+  (model.display_reduce, peak by default; the reply's `title` names it), uniform centres keep their cells (extent =
+  centres +- half a spacing, so use the reply's `extent`), float64 maps stay float64 (`dtype`); `resampled` says
+  whether the image is not the field's cells (hover and colour levels then read the native cells).
 - `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.
 - No local mirror of Qt-module code: snapshot reads (`model.session.read_snapshot_field`), sweep plots and derived
   texts / checks (`model.result_views`) and View in browser rules (`app_state.result_pages`) are the Qt GUI's own.
@@ -144,6 +145,8 @@ there and in `static/` together.
   extent, not per field key: live / replay frames of one plane reuse it. canvas.js never cancels a scene load or
   field image in flight on a new frame (coalesced: frames faster than a round trip otherwise show none), keeps the
   last frame drawn until the next lands, and draws the image reply's own `title` (title and image are one frame).
+  An array id evicted before it is fetched (404, `ArrayEvicted`) re-reads the whole reply (`readReply`, 3 tries; a
+  load a waiting one supersedes drops it quietly); only a store too small for one reply shows an error.
 - The scene carries the document `generation`: a new one (New / Open / a copy) makes canvas.js drop every view choice,
   tool state, profile and 3D view (gui: the canvas is reset on document replace).
 - View in browser has ONE handler (results.js `viewInBrowser`): the canvas button emits the local event

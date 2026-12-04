@@ -1,7 +1,7 @@
 """Model-canvas rules both GUIs share (Qt `gui.canvas` / `canvas_interaction`, browser `web.scene_api` /
 `results_api`): canvas colours, the tensor cell frame of a mesh estimate, the uniform display grid of a field image
-(native non-uniform cells resampled), 3D layer slabs, outer-face texts, feature glyph geometry, the
-highlight request of a node and the click hit tests. numpy only; a `model` argument is any evaluated view with the
+(native cells reduced per pixel by model.display_reduce) and its reduction, 3D layer slabs, outer-face texts, feature
+glyph geometry, the highlight request of a node and the click hit tests. numpy only; a `model` argument is any evaluated view with the
 attributes each function names (gui.canvas._EvaluatedModel, web.scene_api._Scene)."""
 import math
 from dataclasses import dataclass
@@ -13,6 +13,7 @@ from ..core.mesh import has_uniform_spacing
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, expand_entities, line_orientation, outline, point_z,
                               z_extent)
 from ..model.schema import fill_defaults, known_physics
+from ..model.display_reduce import axis_plan, default_reduction, display_plans, plans_reduction, reduce_to_pixels
 from ..model.spec import outer_faces
 from ..viz.common import containing_cells, edges_from_centers
 from .document import harmonic_channel_polarizations
@@ -110,16 +111,26 @@ class CellFrame:
 
 
 # ---- field display grid ----
-def _decimate_uniform(values):
-    """values nearest-sampled down to at most DISPLAY_PIXELS_MAX cells (same extent); unchanged when smaller."""
-    n_x, n_y = values.shape
-    shrink = math.sqrt(min(1.0, DISPLAY_PIXELS_MAX / max(1, n_x * n_y)))
-    if shrink >= 1.0:
-        return values
-    n_x_display, n_y_display = max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
-    ix = ((np.arange(n_x_display) + 0.5) * (n_x / n_x_display)).astype(np.int64)
-    iy = ((np.arange(n_y_display) + 0.5) * (n_y / n_y_display)).astype(np.int64)
-    return values[np.ix_(ix, iy)]
+def _field_cells(field_data, shape):
+    """(extent, x_edges, y_edges, graded) of a field's cells [m]: native non-uniform centres -> cell edges from
+    viz.common.edges_from_centers within the extent (graded True); uniform centres span centre +- half a spacing
+    (downsampled DFT maps sit on their sample centres, not spread over the box edges); no centres: uniform cells over
+    the extent."""
+    extent = tuple(float(value) for value in field_data.extent)
+    x_centers, y_centers = field_data.x_centers, field_data.y_centers
+    if x_centers is not None and y_centers is not None:
+        x_centers = np.asarray(x_centers, dtype=np.float64)
+        y_centers = np.asarray(y_centers, dtype=np.float64)
+        if (x_centers.size, y_centers.size) != tuple(shape):
+            raise ValueError(f'field centres ({x_centers.size}, {y_centers.size}) do not match values {tuple(shape)}')
+        x_uniform = x_centers.size < 3 or has_uniform_spacing(np.diff(x_centers))
+        y_uniform = y_centers.size < 3 or has_uniform_spacing(np.diff(y_centers))
+        if not (x_uniform and y_uniform):
+            x0, x1, y0, y1 = extent
+            return extent, edges_from_centers(x_centers, x0, x1), edges_from_centers(y_centers, y0, y1), True
+        extent = (*_centred_span(x_centers, extent[:2]), *_centred_span(y_centers, extent[2:]))
+    x0, x1, y0, y1 = extent
+    return extent, np.linspace(x0, x1, shape[0] + 1), np.linspace(y0, y1, shape[1] + 1), False
 
 
 def _centred_span(centers, span):
@@ -132,16 +143,17 @@ def _centred_span(centers, span):
 
 @dataclass
 class NativeCells:
-    """Native cells of a field on non-uniform centres: values (nx, ny), centres and the cell edges rebuilt from them
-    (viz.common.edges_from_centers, outer edges = the extent) [m], smallest centre spacing per axis (the extent's size
-    for a single cell)."""
+    """Native cells of a field whose display grid is not its cells (non-uniform centres, or more cells than
+    DISPLAY_PIXELS_MAX): values (nx, ny), centres and edges [m] (graded: viz.common.edges_from_centers, outer edges =
+    the extent) and the display reduction (model.display_reduce mode; signed: peak keeps the sign of the largest
+    magnitude)."""
     values: np.ndarray
     x_centers: np.ndarray
     y_centers: np.ndarray
     x_edges: np.ndarray
     y_edges: np.ndarray
-    finest_x: float
-    finest_y: float
+    mode: str
+    signed: bool
 
     def cell_indices(self, x, y):
         """(ix, iy) of the cells containing x, y [m] (arrays or scalars): viz.common.containing_cells, the rule of
@@ -149,45 +161,46 @@ class NativeCells:
         return containing_cells(x, self.x_edges), containing_cells(y, self.y_edges)
 
     def resample(self, x0, x1, y0, y1, n_x, n_y):
-        """Containing-cell values on n_x x n_y uniform pixels over (x0, x1, y0, y1) [m]."""
-        x_display = x0 + (np.arange(n_x) + 0.5) * ((x1 - x0) / n_x)
-        y_display = y0 + (np.arange(n_y) + 0.5) * ((y1 - y0) / n_y)
-        return self.values[np.ix_(*self.cell_indices(x_display, y_display))]
+        """n_x x n_y uniform pixels over (x0, x1, y0, y1) [m], each the display_reduce reduction of the native cells
+        it overlaps (a pixel inside one cell: that cell)."""
+        return reduce_to_pixels(self.values, axis_plan(self.x_edges, n_x, (x0, x1)),
+                                axis_plan(self.y_edges, n_y, (y0, y1)), self.mode, self.signed)
 
 
 def display_grid(field_data):
     """(values on a uniform display grid of at most DISPLAY_PIXELS_MAX cells, extent [m], NativeCells or None) of a
-    FieldData: float64 stays float64 (DFT maps ~1e-35 would underflow float32), others float32; non-uniform cell
-    centres are resampled nearest (and kept as NativeCells for a zoomed detail image, hover and profiles), large
-    uniform grids nearest-decimated; uniform centres span centre +- half a spacing (downsampled DFT maps sit on their
-    sample centres, not spread over the box edges)."""
+    FieldData: float64 stays float64 (DFT maps ~1e-35 would underflow float32), others float32; the field's own cells
+    when uniform and within DISPLAY_PIXELS_MAX (NativeCells None), else the display_reduce reduction of its cells
+    (graded cells without resampling; the field's default_reduction: a one-cell peak survives) with the cells kept as
+    NativeCells for a zoomed detail image, hover, colour limits and profiles."""
     values = np.asarray(field_data.values)
     values = values.astype(np.float64 if values.dtype == np.float64 else np.float32, copy=False)
     if values.ndim != 2:
         raise ValueError(f'field values must be 2D (nx, ny), got shape {values.shape}')
-    extent = tuple(float(value) for value in field_data.extent)
-    x_centers, y_centers = field_data.x_centers, field_data.y_centers
-    if x_centers is None or y_centers is None:
-        return _decimate_uniform(values), extent, None
-    x_centers = np.asarray(x_centers, dtype=np.float64)
-    y_centers = np.asarray(y_centers, dtype=np.float64)
-    if (x_centers.size, y_centers.size) != values.shape:
-        raise ValueError(f'field centres ({x_centers.size}, {y_centers.size}) do not match values {values.shape}')
-    x_uniform = x_centers.size < 3 or has_uniform_spacing(np.diff(x_centers))
-    y_uniform = y_centers.size < 3 or has_uniform_spacing(np.diff(y_centers))
-    if x_uniform and y_uniform:
-        centred = (*_centred_span(x_centers, extent[:2]), *_centred_span(y_centers, extent[2:]))
-        return _decimate_uniform(values), centred, None
-    x0, x1, y0, y1 = extent
-    native = NativeCells(values, x_centers, y_centers, edges_from_centers(x_centers, x0, x1),
-                         edges_from_centers(y_centers, y0, y1),
-                         float(np.diff(x_centers).min()) if x_centers.size > 1 else x1 - x0,
-                         float(np.diff(y_centers).min()) if y_centers.size > 1 else y1 - y0)
-    n_x = max(values.shape[0], math.ceil((x1 - x0) / native.finest_x))
-    n_y = max(values.shape[1], math.ceil((y1 - y0) / native.finest_y))
-    shrink = math.sqrt(min(1.0, DISPLAY_PIXELS_MAX / (n_x * n_y)))
-    n_x, n_y = max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
-    return native.resample(x0, x1, y0, y1, n_x, n_y), extent, native
+    extent, x_edges, y_edges, graded = _field_cells(field_data, values.shape)
+    if not graded and values.size <= DISPLAY_PIXELS_MAX:
+        return values, extent, None
+    native = NativeCells(values, 0.5 * (x_edges[1:] + x_edges[:-1]), 0.5 * (y_edges[1:] + y_edges[:-1]), x_edges,
+                         y_edges, default_reduction(field_data.info), bool(field_data.info.signed))
+    if graded:   # the field's own centres (edges_from_centers keeps them exactly only for midpoint centres)
+        native.x_centers = np.asarray(field_data.x_centers, dtype=np.float64)
+        native.y_centers = np.asarray(field_data.y_centers, dtype=np.float64)
+    u_plan, v_plan = display_plans(x_edges, y_edges, DISPLAY_PIXELS_MAX)
+    return reduce_to_pixels(values, u_plan, v_plan, native.mode, native.signed), extent, native
+
+
+def display_reduction(field_data):
+    """DisplayReduction of the image display_grid shows of field_data: the field's own (FieldData.reduction, e.g. the
+    worker's) followed by display_grid's; None when no pixel shows more than one cell."""
+    own = getattr(field_data, 'reduction', None)
+    shape = np.shape(field_data.values)
+    if len(shape) != 2:
+        raise ValueError(f'field values must be 2D (nx, ny), got shape {shape}')
+    _extent, x_edges, y_edges, graded = _field_cells(field_data, shape)
+    if not graded and math.prod(shape) <= DISPLAY_PIXELS_MAX:
+        return own
+    grid = plans_reduction(*display_plans(x_edges, y_edges, DISPLAY_PIXELS_MAX), default_reduction(field_data.info))
+    return grid if own is None else own.then(grid)
 
 
 # ---- 3D layers ----
