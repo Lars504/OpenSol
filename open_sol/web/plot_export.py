@@ -5,7 +5,9 @@ Request {view_state: plot.viewState(), series: [{name, x, y}] (the data of the v
 position when the names line up, else by unique name; x / y binary as plot.js OSPlot.encodeArray {$base64, dtype}
 (little-endian float64 / float32), a stored array reference {'$array': id} or a JSON list), path, format ('pdf' | 'svg' | 'eps' | 'png'; '' = the path's
 suffix), style: optional PlotStyle fields over the ones the screen used}; reply {ok, path}. Unknown keys, a
-missing series, a right-axis series or a bad path raise ValueError (400)."""
+missing series, a right-axis series or a bad path raise ValueError (400).
+GET /api/plot/controls: the settings box tables and PlotStyle defaults (app_state.plot_style_form.controls_definitions;
+plot.js OSPlot.load)."""
 import base64
 import binascii
 import math
@@ -14,6 +16,7 @@ from dataclasses import fields
 
 import numpy as np
 
+from ..app_state.plot_style_form import controls_definitions
 from ..app_state.results_plots import axis_tick_strings
 from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
                                 ColorbarData, CurveData, ImageLayer, PlotStyle, SceneData, save_curve_figure)
@@ -40,6 +43,12 @@ _STYLE_FIELDS = {style_field.name: style_field for style_field in fields(PlotSty
 
 def register(app):
     app.route('POST', '/api/plot/export', export)
+    app.route('GET', '/api/plot/controls', controls)
+
+
+def controls(app, req):
+    """The settings box definitions and PlotStyle defaults (app_state.plot_style_form; plot.js OSPlot.load)."""
+    return controls_definitions()
 
 
 def export(app, req):
