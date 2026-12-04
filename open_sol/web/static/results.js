@@ -451,7 +451,7 @@
     R.banner.hidden = !v.banner;
     R.progress.textContent = v.progress;
     R.progress.hidden = !v.progress;
-    if (first || !R.msg.classList.contains('bad')) setMessage(v.message);
+    if (first || newResults) setMessage(v.message);   // an edit reload keeps the last export / error message
     for (const [id] of TABS) R.tabs[id].hidden = id !== 'field' && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);
     if (R.tabs[R.tab].hidden) R.tab = 'field';
     fillField(newResults);
