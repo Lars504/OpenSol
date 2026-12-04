@@ -342,15 +342,20 @@ def colormap_table(name):
 
 
 def field_color_levels(values, signed, color_range=None):
-    """{'plain': [low, high], 'symmetric': [low, high]} colour limits of a shown field (viz.common.color_limits over
-    every native cell value, or over color_range: the fixed limits of a replay); the view picks one by its Symmetric
-    limits box (default FieldInfo.signed)."""
+    """{'plain': [low, high], 'symmetric': [low, high], 'default_symmetric', 'ticks': {'plain' | 'symmetric': [(value,
+    text)]}} colour limits of a shown field (viz.common.color_limits over every native cell value, or over
+    color_range: the fixed limits of a replay) with their colour bar ticks (canvas_field.colorbar_ticks); the view
+    picks one by its Symmetric limits box (default FieldInfo.signed)."""
     from ..viz.common import color_limits
+    from .canvas_field import colorbar_ticks
     source = values if color_range is None else np.asarray(color_range, dtype=np.float64)
     if source is None:
         raise ValueError('field_color_levels needs values or color_range')
-    return {'plain': [float(limit) for limit in color_limits(source, False)],
-            'symmetric': [float(limit) for limit in color_limits(source, True)], 'default_symmetric': bool(signed)}
+    levels = {kind: [float(limit) for limit in color_limits(source, kind == 'symmetric')]
+              for kind in ('plain', 'symmetric')}
+    return {**levels, 'default_symmetric': bool(signed),
+            'ticks': {kind: [[float(value), text] for value, text in colorbar_ticks(*limits)]
+                      for kind, limits in levels.items()}}
 
 
 ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # 'Show mesh' element edges (0..255): absorbing ring, window

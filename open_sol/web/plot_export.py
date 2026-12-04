@@ -14,6 +14,7 @@ from dataclasses import fields
 
 import numpy as np
 
+from ..app_state.results_plots import axis_tick_strings
 from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
                                 ColorbarData, CurveData, ImageLayer, PlotStyle, SceneData, save_curve_figure)
 from .jsonify import ARRAY_KEY
@@ -32,7 +33,7 @@ _VIEW_KEYS = {'xrange', 'yrange', 'y2range', 'xlog', 'ylog', 'series', 'labels',
               'style'}
 _VIEW_SERIES_KEYS = {'name', 'label', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis', 'visible'}
 _DATA_KEYS = {'name', 'x', 'y'}
-_TICK_KEYS = {'major', 'major_labels', 'minor', 'minor_labels'}
+_TICK_KEYS = {'major', 'major_labels', 'minor', 'minor_labels', 'step'}
 _AXIS_PART_KEYS = {'labels': {'x', 'y', 'y2', 'title'}, 'scales': {'x', 'y', 'y2'}, 'ticks': {'x', 'y', 'y2'}}
 _STYLE_FIELDS = {style_field.name: style_field for style_field in fields(PlotStyle)}
 
@@ -57,7 +58,8 @@ def export(app, req):
                     x_range=_range(view['xrange'], 'xrange'), y_range=_range(view['yrange'], 'yrange'),
                     x_scale=_positive(scales.get('x', 1.0), 'scales.x'),
                     y_scale=_positive(scales.get('y', 1.0), 'scales.y'),
-                    x_ticks=_ticks(ticks.get('x'), 'x'), y_ticks=_ticks(ticks.get('y'), 'y'))
+                    x_ticks=_ticks(ticks.get('x'), 'x', scales.get('x', 1.0), view['xlog']),
+                    y_ticks=_ticks(ticks.get('y'), 'y', scales.get('y', 1.0), view['ylog']))
     size = view['size']
     _check_keys(size, {'width', 'height'}, 'view_state.size', required={'width', 'height'})
     width, height = _positive(size['width'], 'size.width'), _positive(size['height'], 'size.height')
@@ -197,14 +199,30 @@ def _array(values, name, axis, arrays):
             raise ValueError(f'series {name!r} {axis}: {exc}') from exc
 
 
-def _ticks(data, axis):
+def _ticks(data, axis, scale, log):
+    """AxisTicks of a drawn axis with the Python tick texts (results_plots.axis_tick_strings) where plot.js drew a
+    label; a drawn label that differs from the Python rule raises (plot.js mirrors that rule)."""
     if data is None:
         return None
     _check_keys(data, _TICK_KEYS, f'view_state.ticks.{axis}', required=_TICK_KEYS)
     if len(data['major']) != len(data['major_labels']) or len(data['minor']) != len(data['minor_labels']):
         raise ValueError(f'view_state.ticks.{axis}: tick and label counts differ')
-    return AxisTicks(major=tuple(float(v) for v in data['major']), major_labels=tuple(map(str, data['major_labels'])),
-                     minor=tuple(float(v) for v in data['minor']), minor_labels=tuple(map(str, data['minor_labels'])))
+    step = float(data['step'])
+    levels = []
+    for values, drawn in ((data['major'], data['major_labels']), (data['minor'], data['minor_labels'])):
+        values = [float(value) for value in values]
+        view_values = [math.log10(value) for value in values] if log else values
+        texts = axis_tick_strings(view_values, 1.0 if log else float(scale), step, log)
+        labels = []
+        for value, label, text in zip(values, map(str, drawn), texts):
+            if label and label != text:
+                raise ValueError(f'view_state.ticks.{axis}: plot.js drew {label!r} at {value!r}, the Python tick rule '
+                                 f'gives {text!r} (static/plot.js and app_state.results_plots.axis_tick_strings '
+                                 'must agree)')
+            labels.append(text if label else '')
+        levels.append((tuple(values), tuple(labels)))
+    (major, major_labels), (minor, minor_labels) = levels
+    return AxisTicks(major=major, major_labels=major_labels, minor=minor, minor_labels=minor_labels)
 
 
 def _range(value, what):

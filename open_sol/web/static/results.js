@@ -36,12 +36,6 @@
   }
   const qs = (params) => Object.entries(params).filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== false)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v === true ? '1' : v)}`).join('&');
-  function fmt(v) {   // readout numbers only
-    if (v === null || v === undefined || !Number.isFinite(v)) return v === null || v === undefined ? '' : String(v);
-    const a = Math.abs(v);
-    if (a !== 0 && (a < 1e-3 || a >= 1e4)) return v.toExponential(3);
-    return String(Number(v.toPrecision(5)));
-  }
   const DTYPES = { float32: Float32Array, float64: Float64Array, uint8: Uint8Array };
   async function fetchArray(id, dtype = 'float64') {
     const Kind = DTYPES[dtype];
@@ -564,7 +558,7 @@
     F.image.title = 'Wheel: zoom about the pointer; drag: pan; double-click: the whole field';
     F.image.style.cursor = 'grab';
     F.image.addEventListener('mousemove', hover);
-    F.image.addEventListener('mouseleave', () => { F.readout.textContent = ''; });
+    F.image.addEventListener('mouseleave', () => { readoutNext = null; F.readout.textContent = ''; });
     F.image.addEventListener('wheel', zoomField, { passive: false });
     F.image.addEventListener('pointerdown', startPan);
     F.image.addEventListener('dblclick', () => { F.viewRange = null; drawField(); });
@@ -905,7 +899,7 @@
     try { table = await OS.colormap(F.cmap.value || reply.cmap); }
     catch (e) { failed('Results: colormap not fetched', e); return; }
     if (token !== lutToken || shown !== F.shown) return;
-    const [low, high] = shownLevels(reply);
+    const [low, high] = shownLevels(reply).limits;
     F.title.textContent = reply.title;
     const tileKey = `${low}|${high}|${F.cmap.value || reply.cmap}`;
     if (F.tileOf !== shown || F.tileKey !== tileKey) {   // the coloured image: once per field / limits / colormap
@@ -949,15 +943,20 @@
       bctx.fillRect(2 * dpr, y, gw, 1);
     }
     bctx.fillStyle = ink;
+    bctx.strokeStyle = ink;
     bctx.font = `${10 * dpr}px sans-serif`;
     bctx.textBaseline = 'middle';
-    for (const [f, value] of [[0, high], [0.5, (low + high) / 2], [1, low]]) bctx.fillText(fmt(value), gw + 5 * dpr, top + f * (bottom - top));
+    for (const [value, text] of shownLevels(reply).ticks) {   // server tick texts (canvas_field.colorbar_ticks)
+      const y = bottom - ((value - low) / ((high - low) || 1)) * (bottom - top);
+      bctx.fillRect(2 * dpr + gw, Math.round(y), 3 * dpr, Math.max(1, dpr));
+      bctx.fillText(text, gw + 7 * dpr, y);
+    }
   }
 
-  function shownLevels(reply) {   // the fixed replay limits when ticked, symmetric or plain by the box
+  function shownLevels(reply) {   // {limits, ticks}: the fixed replay limits when ticked, symmetric or plain by the box
     const symmetric = F.symmetricBox.checked ? 'symmetric' : 'plain';
     const levels = F.shown && F.shown.kind === 'frame' && F.fixed.checked && reply.fixed_levels ? reply.fixed_levels : reply.levels;
-    return levels[symmetric];
+    return { limits: levels[symmetric], ticks: levels.ticks[symmetric] };
   }
 
   function fieldTile(shown, table, low, high) {   // the field image (one pixel per display cell, v up)
@@ -1037,16 +1036,27 @@
     F.image.addEventListener('pointercancel', end, { once: true });
   }
 
+  // hover readout: the server's line (canvas readout rule) of the shown reply; one request in flight, latest next
+  let readoutBusy = false, readoutNext = null;
   function hover(event) {
     const shown = F.shown;
     if (!shown) return;
-    const reply = shown.reply, point = fieldPoint(event);
-    const [nu, nv] = reply.shape, [u0, u1, v0, v1] = reply.extent;
-    const iu = Math.floor(((point.u - u0) / (u1 - u0)) * nu), iv = Math.floor(((point.v - v0) / (v1 - v0)) * nv);
-    if (!point.inside || iu < 0 || iv < 0 || iu >= nu || iv >= nv) { F.readout.textContent = ''; return; }
-    const u = u0 + ((iu + 0.5) / nu) * (u1 - u0), v = v0 + ((iv + 0.5) / nv) * (v1 - v0);
-    F.readout.textContent = `${reply.axes[0]} = ${fmt(u)} m, ${reply.axes[1]} = ${fmt(v)} m: `
-      + `${fmt(shown.values[iu * nv + iv])}${reply.unit && reply.unit !== '1' ? ' ' + reply.unit : ''}`;
+    const point = fieldPoint(event);
+    if (!point.inside) { readoutNext = null; F.readout.textContent = ''; return; }
+    readoutNext = { id: shown.reply.array_id, u: point.u, v: point.v };
+    if (!readoutBusy) nextReadout();
+  }
+  async function nextReadout() {
+    const query = readoutNext;
+    readoutNext = null;
+    if (!query) return;
+    readoutBusy = true;
+    try {
+      const reply = await OS.api(`/api/results/readout?${qs(query)}`);
+      if (!readoutNext && F.shown && F.shown.reply.array_id === query.id) F.readout.textContent = reply.text;
+    } catch (e) { failed('Results: readout', e); }
+    finally { readoutBusy = false; }
+    nextReadout();
   }
 
   /* ---- exports / View in browser ---- */
@@ -1077,7 +1087,7 @@
     if (!path) return;
     const body = shownBody(path);
     body.cmap = F.cmap.value || F.shown.reply.cmap;
-    body.levels = shownLevels(F.shown.reply);
+    body.levels = shownLevels(F.shown.reply).limits;
     body.view = { width: F.image.clientWidth + F.bar.clientWidth, height: F.image.clientHeight };
     if (F.viewRange) {   // the zoomed view range (WYSIWYG)
       const view = fieldView(F.shown.reply);

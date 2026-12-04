@@ -14,7 +14,8 @@
        than MAX_FIXED_TICKS ticks = automatic); ok false: lowest >= highest (ignored)
      plot.viewState() -> {xrange, yrange, y2range, xlog, ylog, series: [{name, label, color, width, dash, marker,
                           markerSize, axis, visible}], labels: {x, y, y2, title}, scales: {x, y, y2},
-                          ticks: {x, y, y2} ({major, major_labels, minor, minor_labels} in data units | null),
+                          ticks: {x, y, y2} ({major, major_labels, minor, minor_labels} in data units, step: the
+                          major spacing (data units; log10 on a log axis) | null),
                           size: {width, height} (CSS px), legend (drawn location | 'none'), style}
      const off = plot.on('change', fn);  fn(viewState) after a view / visibility / option / data change
      plot.resetView();  plot.destroy();
@@ -141,19 +142,30 @@
     return trimNumber(abs !== 0 && (abs < 1e-3 || abs >= 1e6) ? value.toExponential(5) : value.toPrecision(6));
   }
 
-  function linearLabel(value, step) {   // tick text with the decimals of the step (steps are 1, 2, 5 x 10^k)
-    if (Math.abs(value) < step * 1e-6) value = 0;
-    const abs = Math.abs(value);
-    if (abs >= 1e6 || (abs !== 0 && abs < 1e-4)) return trimNumber(value.toExponential(Math.max(0, Math.min(
-      12, Math.ceil(Math.log10(abs) - Math.log10(step) - 1e-9)))));
-    return value.toFixed(Math.max(0, Math.min(15, Math.ceil(-Math.log10(step) - 1e-9))));
+  // Tick texts: app_state.results_plots.axis_tick_strings (pyqtgraph's rule, the Qt plots'); plot_export writes the
+  // Python texts and refuses an export whose drawn labels differ, so change both together
+  function gFormat(value) {   // Python '%g' (6 significant digits)
+    if (value === 0) return '0';
+    const [mant, exp] = value.toExponential(5).split('e');
+    const power = Number(exp);
+    const trimmed = (text) => (text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text);
+    if (power < -4 || power >= 6) return `${trimmed(mant)}e${power < 0 ? '-' : '+'}${String(Math.abs(power)).padStart(2, '0')}`;
+    return trimmed(value.toFixed(5 - power));
   }
 
-  function logMinorLabel(value) {   // 2, 0.05, 3×10⁻⁷
+  function linearLabel(value, step) {   // value and step in shown units (x scale)
+    step = Math.abs(step);
+    const places = step > 0 ? Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)) : 0;
+    if (Math.abs(value) < 1e-6 * step) value = 0;
     const abs = Math.abs(value);
-    if (abs >= 1e-3 && abs < 1e4) return trimNumber(value.toPrecision(3));
-    const exponent = Math.floor(Math.log10(abs) + 1e-9);
-    return `${trimNumber((value / Math.pow(10, exponent)).toPrecision(3))}×10${superscript(exponent)}`;
+    return value === 0 || abs < 1e-3 || abs >= 1e4 ? gFormat(value) : value.toFixed(places);
+  }
+
+  function logLabel(value) {   // log10 view coordinate -> 10ⁿ / m·10ⁿ (canvas_field.log_tick_strings)
+    let power = Math.floor(value), mantissa = Math.round(Math.pow(10, value - power));
+    if (mantissa >= 10) { mantissa = 1; power += 1; }
+    const decade = `10${power < 0 ? '⁻' : ''}${superscript(Math.abs(power))}`;
+    return mantissa === 1 ? decade : `${mantissa}·${decade}`;
   }
 
   function nextStep(step) {   // 1 -> 2 -> 5 -> 10
@@ -170,10 +182,11 @@
   /* Ticks of a linear axis: view range lo..hi over px pixels, labels in shown units (x scale); need(texts) = pixels
      a label needs along the axis. Major step raised along 1-2-5 until the labels fit (gui _ArticleAxis rule). */
   function linearTicks(lo, hi, px, scale, need, minorTicks, fixedStep) {
-    const ticks = {major: [], majorLabels: [], minor: [], minorLabels: []};
+    const ticks = {major: [], majorLabels: [], minor: [], minorLabels: [], step: 0};
     const span = hi - lo;
     if (!(span > 0) || !(px > 0)) return ticks;
     if (fixedStep > 0 && span / fixedStep <= MAX_FIXED_TICKS) {   // the user's step (data units), minor = step / 5
+      ticks.step = fixedStep;
       for (let k = Math.ceil(lo / fixedStep); k <= Math.floor(hi / fixedStep); k++) {
         ticks.major.push(k * fixedStep);
         ticks.majorLabels.push(linearLabel(k * fixedStep * scale, fixedStep * scale));
@@ -198,6 +211,7 @@
     }
     for (let k = first; k <= last; k++) ticks.major.push(k * step);
     ticks.majorLabels = labels;
+    ticks.step = step;
     if (minorTicks) {
       const lead = Math.round(step / Math.pow(10, Math.floor(Math.log10(step) + 1e-9)));
       const parts = lead === 2 ? 4 : 5;
@@ -214,19 +228,20 @@
   /* Ticks of a log axis (view range in log10): decades labelled 10ⁿ (every d-th decade where crowded), 2..9 minor;
      under two labelled decades the minor ticks are labelled too where they fit. Values stay log10 here. */
   function logTicks(lo, hi, px, need, minorTicks) {
-    const ticks = {major: [], majorLabels: [], minor: [], minorLabels: []};
+    const ticks = {major: [], majorLabels: [], minor: [], minorLabels: [], step: 0};
     const span = hi - lo;
     if (!(span > 0) || !(px > 0)) return ticks;
     let step = 1;
     for (let attempt = 0; attempt < 32; attempt++) {
       const labels = [];
-      for (let k = Math.ceil(lo / step); k <= Math.floor(hi / step); k++) labels.push(`10${superscript(k * step)}`);
+      for (let k = Math.ceil(lo / step); k <= Math.floor(hi / step); k++) labels.push(logLabel(k * step));
       if (labels.length < 2 || step * px / span >= need(labels)) break;
       step = nextStep(step);
     }
     for (let k = Math.ceil(lo / step); k <= Math.floor(hi / step); k++) {
-      ticks.major.push(k * step); ticks.majorLabels.push(`10${superscript(k * step)}`);
+      ticks.major.push(k * step); ticks.majorLabels.push(logLabel(k * step));
     }
+    ticks.step = step;
     if (!minorTicks && ticks.major.length >= 2) return ticks;
     if (step > 1) {
       for (let n = Math.ceil(lo); n <= Math.floor(hi); n++) {
@@ -246,7 +261,7 @@
     if (ticks.major.length < 2) {   // pyqtgraph labels the minor ticks of a short log axis
       for (const keep of [[2, 3, 4, 5, 6, 7, 8, 9], [2, 3, 5], [2, 5], [5]]) {
         const subset = minor.filter(entry => keep.includes(entry[2]));
-        const texts = subset.map(entry => logMinorLabel(entry[1]));
+        const texts = subset.map(entry => logLabel(entry[0]));
         let fits = true;
         const all = subset.map(entry => entry[0]).concat(ticks.major).sort((a, b) => a - b);
         for (let i = 1; i < all.length; i++) if ((all[i] - all[i - 1]) * px / span < need(texts)) fits = false;
@@ -255,7 +270,7 @@
     }
     if (!minorTicks && !labelled.length) return ticks;
     for (const [v, value, k] of minor) {
-      ticks.minor.push(v); ticks.minorLabels.push(labelled.includes(k) ? logMinorLabel(value) : '');
+      ticks.minor.push(v); ticks.minorLabels.push(labelled.includes(k) ? logLabel(v) : '');
     }
     return ticks;
   }
@@ -549,7 +564,7 @@
       const toData = (ticks, log) => {
         const f = log ? (v => Math.pow(10, v)) : (v => v);
         return {major: ticks.major.map(f), major_labels: ticks.majorLabels.slice(), minor: ticks.minor.map(f),
-                minor_labels: ticks.minorLabels.slice()};
+                minor_labels: ticks.minorLabels.slice(), step: ticks.step};
       };
       drawn.ticks = {x: toData(xTicks, xa.log), y: toData(yTicks, ya.log), y2: y2a ? toData(y2Ticks, y2a.log) : null};
       drawn.labels = {x: xa.text, y: ya.text, y2: y2a ? y2a.text : '', title};

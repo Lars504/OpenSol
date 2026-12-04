@@ -10,6 +10,7 @@ worker through app.worker_call; every rule is app_state's (results_field / resul
   GET  /api/results/snapshot_label?physics&component&plane&index&kept
   GET  /api/results/cut_centres?physics     3D, several meshes: the physics' own cut positions
   GET  /api/results/colormap?name           (256, 3) uint8 table (binary)
+  GET  /api/results/readout?id&u&v          hover line of a field image reply (id = its array_id) at (u, v) [m]
   GET  /api/results/derived                 Derived values rows of the stored values
   POST /api/results/evaluate                evaluate the derived values (current definitions) -> rows
   POST /api/results/view {view, ...}        a curve view (results_views.VIEWS)
@@ -20,6 +21,7 @@ worker through app.worker_call; every rule is app_state's (results_field / resul
   POST /api/results/keep_adapted_mesh {}              Convergence: the last level's meshes become model meshes
   POST /api/results/use_fitted {}                     Estimation: the parameters set to the fitted values
 """
+import collections
 import copy
 import dataclasses
 import os
@@ -29,7 +31,9 @@ import types
 import numpy as np
 
 from ..app_state.canvas_model import TetrahedronCutCache
+from ..app_state.canvas_field import field_readout
 from ..app_state.canvas_scene import display_grid
+from ..app_state.canvas_texts import position_text
 from ..app_state import results_field, results_plots, results_tabs
 from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, file_stem,
                                       mode_page_groups, mode_shape_keys, page_path, page_target)
@@ -67,6 +71,7 @@ _NO_BUILD = 'No results yet: build or compute the model first.'
 USER_EDIT_ERRORS = (ValueError, KeyError, ExpressionError)   # a refused document edit (gui.helpers.USER_ERRORS)
 _BUSY = 'A job is running: results are fetched when it has finished.'
 _TABLE_SUFFIXES = ('.npz', '.csv')
+_DISPLAYS_KEPT = 64   # field replies whose hover readout is served (a replay holds one per frame)
 _PLOT_SUFFIXES = ('.pdf', '.svg', '.eps', '.png')
 # tooltips and fixed texts of the Results tabs (the Qt panel's; JS shows them as given)
 _TEXTS = {name.lower(): getattr(module, name) for module, names in (
@@ -125,11 +130,13 @@ class _ResultsRoutes:
         self._page_ids = {}                   # path -> page id (a rewritten page keeps its id)
         self._pages_lock = threading.Lock()
         self._tetrahedron_cuts = TetrahedronCutCache()   # Show mesh of tetrahedra: used under app.doc_lock only
+        self._displays = collections.OrderedDict()   # array id -> (FieldData, values, extent, native) of the last
+        self._displays_lock = threading.Lock()       # _DISPLAYS_KEPT field replies (hover readouts)
 
     def get(self, app, req):
         handlers = {'': self._views, '/field': self._field, '/frames': self._frames, '/derived': self._derived,
                     '/snapshot_label': self._snapshot_label, '/cut_centres': self._cut_centres,
-                    '/colormap': self._colormap}
+                    '/colormap': self._colormap, '/readout': self._readout}
         return self._dispatch(app, req, handlers, 'GET')
 
     def post(self, app, req):
@@ -310,12 +317,17 @@ class _ResultsRoutes:
         field, note = self._unfolded(bridge, field, query)
         values, extent, native = display_grid(field)
         values = np.ascontiguousarray(values)
+        array_id = app.store_array(values)
+        with self._displays_lock:
+            self._displays[array_id] = (field, values, extent, native)
+            while len(self._displays) > _DISPLAYS_KEPT:
+                self._displays.popitem(last=False)
         spec = bridge.results_spec
         if spec is None:
             with app.doc_lock:
                 spec = app.document.spec.copy()
         reply = {'available': True, 'physics': field.physics, 'component': field.component,
-                 'array_id': app.store_array(values), 'shape': list(values.shape), 'dtype': values.dtype.name,
+                 'array_id': array_id, 'shape': list(values.shape), 'dtype': values.dtype.name,
                  'extent': [float(value) for value in extent], 'axes': list(field.axes), 'unit': field.info.unit,
                  'label': field.info.label, 'cmap': field.info.cmap, 'title': field_title(field, spec),
                  'levels': field_color_levels(values if native is None else native.values, field.info.signed),
@@ -400,6 +412,23 @@ class _ResultsRoutes:
         centres = app.worker_call(lambda session: {axis: [float(value) for value in session.cut_centers(axis, physics)]
                                                    for axis in 'xyz'})
         return {'available': True, 'planes': _plane_json(centres)}
+
+    def _readout(self, app, req):
+        """Hover line of a field image reply: 'x = 1.2 µm, y = 3 µm   Ez = 0.5 V/m' (canvas_texts.position_text and
+        canvas_field.field_readout, the canvas readout's rule); '' outside the field or once the reply was dropped."""
+        from ..viz.common import length_unit
+        with self._displays_lock:
+            entry = self._displays.get(_query(req, 'id') or '')
+        if entry is None:
+            return {'text': ''}
+        field, values, extent, native = entry
+        u, v = _float_param(req, 'u'), _float_param(req, 'v')
+        detail = field_readout(field, values, extent, native, u, v)
+        if not detail:
+            return {'text': ''}
+        x0, x1, y0, y1 = extent
+        scale, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
+        return {'text': f'{position_text(*field.axes, u, v, scale, unit)}   {detail}'}
 
     def _colormap(self, app, req):
         name = _query(req, 'name')
@@ -759,6 +788,17 @@ def _int_query(req, name):
         return int(text)
     except ValueError:
         raise ValueError(f'{name} must be an integer, got {text!r}') from None
+
+
+def _float_param(req, name):
+    text = _query(req, name)
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        raise ValueError(f'{name} must be a number, got {text!r}') from None
+    if not np.isfinite(value):
+        raise ValueError(f'{name} must be finite, got {text!r}')
+    return value
 
 
 def _plane_value(text):
