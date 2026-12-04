@@ -15,9 +15,9 @@ import numpy as np
 
 from ..app_state.result_pages import file_stem
 from ..app_state.results_field import curves_by_name, derived_definition
-from ..app_state.results_plots import (POINT_MARKER, REFERENCE_COLOR, SERIES_COLORS, axis_label, compared_file_plots,
-                                       compared_lines, feature_curve_lines, series_display_x, unit_group_text,
-                                       unmatched_file_text, x_scale_of, xy_axis)
+from ..app_state.results_plots import (COMPARED_DASHES, POINT_MARKER, REFERENCE_COLOR, SERIES_COLORS, axis_label,
+                                       compared_file_plots, compared_lines, feature_curve_lines, series_display_x,
+                                       unique_tag, unit_group_text, unmatched_file_text, x_scale_of, xy_axis)
 from ..app_state.results_tabs import (FFT_DECIMATED_NOTE, PROBE_PREVIEW_NOTE, curve_result_keys,
                                       far_field_overlay_options, far_field_plots, far_field_polar, fft_eligible,
                                       fft_overlay_options, fft_plots, key_text, keys_by_kind, polar_curve_transform,
@@ -279,6 +279,7 @@ class View:
     errors: list = dataclasses.field(default_factory=list)
     export_stem: object = None       # name (None: all plots) -> stem
     raw_keys: list = dataclasses.field(default_factory=list)
+    table_keys: tuple = ()           # raw keys that are tables (exported as .csv by default)
     empty_text: str = 'compute first'
     extra: dict = dataclasses.field(default_factory=dict)
 
@@ -450,7 +451,7 @@ def _xy_view(context, request):
         return lines + more[0], errors + more[1]
     return View([(key_name, xy)], overlays=overlays, markers=lambda name, xy, s: is_table,
                 note=lambda name, xy: _run_note(context), export_stem=lambda name: name or 'curves',
-                raw_keys=[key], extra=extra)
+                raw_keys=[key], table_keys=(key,) if is_table else (), extra=extra)
 
 
 def _derived_series_view(context, request):
@@ -557,9 +558,10 @@ class ComparedFiles:
     def resolve(self, compared):
         """[(kind, tag, payload)] of the browser's compared sets [{kind: 'file' | 'run', tag, path?, plot?}] and the
         'All plots' files (stem, plot names) for the unmatched check."""
-        entries, files = [], []
+        entries, files, tags = [], [], set()
         for entry in compared or []:
-            kind, tag = entry.get('kind'), str(entry.get('tag') or '')
+            kind, tag = entry.get('kind'), unique_tag(str(entry.get('tag') or ''), tags)
+            tags.add(tag)
             if kind == 'run':
                 entries.append(('run', tag, str(entry['plot'])))
             elif kind == 'file':
@@ -624,7 +626,8 @@ def view_payload(app, view, compared=(), unmatched_files=()):
             lines, error = compared_lines(compared, name, run_plots, unit, x_label, x_units)
             for set_index, position, line_name, x, y in lines:
                 compared_json.append({'group': index, 'set': set_index, 'name': line_name, 'x': store(x),
-                                      'y': store(y), 'color': SERIES_COLORS[position % len(SERIES_COLORS)]})
+                                      'y': store(y), 'color': SERIES_COLORS[position % len(SERIES_COLORS)],
+                                      'dash': COMPARED_DASHES[set_index % len(COMPARED_DASHES)]})
             if error:
                 compared_errors[index] = error
         overlays, overlay_errors = view.overlays(name, xy) if view.overlays is not None else ([], [])
@@ -646,5 +649,7 @@ def view_payload(app, view, compared=(), unmatched_files=()):
         extra['polar'] = [dict(line, x=store(line['x']), y=store(line['y'])) for line in extra['polar']]
     return {'available': True, 'plots': plots, 'errors': errors, 'empty_text': view.empty_text,
             'all_stem': file_stem(view.export_stem(None) if view.export_stem else 'curves', 'curves'),
-            'raw': [{'key': key_text(key), 'label': f'Raw result: {key_text(key)}…'} for key in view.raw_keys],
+            'raw': [{'key': key_text(key), 'label': f'Raw result: {key_text(key)}…',
+                     'name': file_stem(key_text(key)) + ('.csv' if key in view.table_keys else '.npz')}
+                    for key in view.raw_keys],
             **extra}
