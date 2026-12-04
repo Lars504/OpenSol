@@ -19,7 +19,16 @@ there and in `static/` together.
   TypeError (an `error` event): extend `to_jsonable`, do not stringify. Non-finite floats become null.
 - Errors: `server.USER_ERRORS` -> `{ok: false, error}`; anything else -> HTTP 500 + an `error` SSE event + stderr.
 - Loopback hosts only by default; the Host / Origin / JSON content-type checks (`_Handler._origin_allowed`) guard against
-  other web pages driving the server (it can open, save and run files). Remote use: SSH tunnel.
+  other web pages driving the server (it can open, save and run files). Remote use: SSH tunnel. Origin must equal
+  Host (another loopback port is another site), `Sec-Fetch-Site: cross-site` is refused for every method (GETs read
+  files too), and a request refused or failed before its body was read closes the connection (`Connection: close`):
+  the unread body would otherwise be parsed as the next keep-alive request. JSON bodies refuse NaN / Infinity.
+- A restarted server is another `instance` (in `/api/state`; array ids carry a per-process prefix, generations start
+  random): the page reloads instead of mixing the old process's ids and views with the new one's.
+- Paths in query strings: app.js `pathQuery` (UTF-8 bytes, lone surrogates as surrogateescape) and the server's
+  `parse_qs(errors='surrogateescape')`: a folder whose name is not UTF-8 stays reachable.
+- Bridge state (built results, summaries): `app.results_bridge()` everywhere (see Results), never `app.pump.results_spec`
+  or `app.bridge_state`; Save run's enable rule keeps the raw bridge as Qt's MainWindow._update_run_actions.
 - Model tree: `model_view.tree` is `app_state.tree.tree_nodes` as JSON (the Qt tree's nodes, labels and tooltips) and
   its context menus are `app_state.tree.node_actions` (`GET /api/tree/actions`, run by `POST /api/tree/action`;
   model_view is an extension for these routes): a node or menu rule changes there, never in app.js, which only draws
@@ -57,9 +66,9 @@ there and in `static/` together.
 - `results_views.ResultsState` is the server-side ResultsPanel: event hooks (hook thread) keep the live series,
   progress, kept values and the last `_LIVE_FRAMES_KEPT` live frames; fetched results are cached per (build, study)
   object identity and dropped on a new `document_generation` (`sync()`). Read its fields under `state.lock`.
-- Read the bridge through `app.results_bridge()` (= `results_api._bridge_snapshot(app)`; doc_lock held or not: an
-  RLock), never `app.bridge_state` directly: it hides the old
-  model's session after a New / Open (`ResultsState.stale_build`, as gui ResultsPanel drops its summary) and keeps the
+- Read the bridge through `app.results_bridge()` (results_api registers its `_bridge_snapshot`; callable under
+  doc_lock), never `app.bridge_state` directly: it hides the old model's session after a New / Open
+  (`WorkerJobs.results_stale` / `ResultsState.stale_build`, as gui ResultsPanel drops its summary) and keeps the
   summary of a run whose session closed (`closed_study`: a sweep whose last value failed; the pump drops it).
   `stale_build` / `closed_study` are written under doc_lock, never under `state.lock` (lock order). The `GET
   /api/results` reply carries `generation`: results.js forgets the shown field / profile when it changes.
@@ -333,8 +342,9 @@ there and in `static/` together.
 - `OS.fileDialog` mode 'open_many' resolves to a list of paths (Ctrl / Shift+click, typed names `"a" "b"`); the other
   modes to one path. `OS.alert(title, text)` is the OK message box (QMessageBox.warning / critical).
 - The tree redraws on every state refetch: keyboard focus is put back on the selected row when the tree had it, so
-  arrow keys keep working. A mouse click (not a key) on a node also raises Settings, on Results the results
-  (MainWindow._on_tree_item_clicked).
+  arrow keys keep working (also after a click: the click focus is on the row, the redraw replaces it). A selection by
+  click or by key raises Settings, on the Results node the results (Qt shows both docks side by side; here they share
+  the middle column).
 - What's this prefers `data-whatsthis` (a Param's `help`, sent as field `help`) over `title` (the tooltip).
 - An EventSource connection failure dispatches a plain `error` Event on the source: listenSSE ignores non-
   MessageEvents, or every disconnect would show as a server `error` event.

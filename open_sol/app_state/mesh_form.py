@@ -490,9 +490,9 @@ def mesh_estimate_text(document, mesh_name) -> tuple:
         lines = [f'Grid {estimate.nx} × {estimate.ny}{z_text} = {estimate.n_cells:,} cells', *memory_lines,
                  f"Cell size {format_quantity(estimate.dx_min, 'm')} to {format_quantity(estimate.dx_max, 'm')} "
                  f"({'uniform' if estimate.uniform else 'graded'})",
-                 f'Absorbing layer: {face_cell_counts_text(estimate.npml_sides)} cells',
-                 f"Time step {format_quantity(estimate.dt, 's')}" if estimate.dt is not None
-                 else 'No time step (no physics on this mesh runs in time)']
+                 f'Absorbing layer: {face_cell_counts_text(estimate.npml_sides)} cells']
+        if estimate.dt is not None:   # the EM Courant step only: other transient physics (heat, ...) set their own
+            lines.append(f"Courant time step {format_quantity(estimate.dt, 's')}")
     if estimate.wavelength_min is not None:   # auto mode
         origin = ("from the 'Shortest wavelength' setting" if estimate.wavelength_source == 'mesh'
                   else f"from the physics '{estimate.wavelength_source}'")

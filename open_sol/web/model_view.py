@@ -64,6 +64,8 @@ def issues_json(issues, node_paths) -> list:
     for issue in issues:
         path = issue_node_path(issue)
         while path not in node_paths:
+            if path == ('model',):   # parent_node ends there: a tree without its root would loop under doc_lock
+                raise RuntimeError(f'issue {issue.message!r} has no tree node: the tree has no model root')
             path = parent_node(path)
         result.append({'path': list(path), 'node_text': ' / '.join(str(part) for part in issue.path),
                        'severity': issue.level, 'message': issue.message,

@@ -234,6 +234,11 @@ class RunControl:
         with self._lock:
             self._live_field = (physics, component, int(max_pixels))
 
+    def clear_live_field(self):
+        """Back to the default live field (a new model: the old request names its physics)."""
+        with self._lock:
+            self._live_field = None
+
     @property
     def live_field(self):
         """(physics, component, max_pixels) requested for LiveFrames, or None (primary field of the first physics)."""

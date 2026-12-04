@@ -42,7 +42,7 @@ from ..model.scene_3d import build_scene
 from ..viz.curve_figure import (AxesData, AxisTicks, ColorbarData, CurveData, ImageLayer, SceneData, ScaleBarData,
                                 TextLabel, save_curve_figure)
 from ..viz.scene_figure import DEFAULT_VIEW, PLANE_CELLS, draw_scene_3d, new_scene_axes
-from . import results_api, scene_api
+from . import scene_api
 from .plot_export import CSS_PX_PER_INCH, PX_PER_PT, drawn_axis_ticks, export_path
 
 _RENDER_LOCK = threading.Lock()   # matplotlib figures rendered one at a time
@@ -263,7 +263,7 @@ def _preview_planes(app):
     field (gui.results.fetch_cut_planes; colours: the Results panel's, gui.results.cut_plane_colors)."""
     field_key, field, _, style, _ = app.scene_field.snapshot()
     with app.doc_lock:   # the snapshot: none of an old model's session after a New / Open
-        generation, bridge = app.document_generation, results_api._bridge_snapshot(app)
+        generation, bridge = app.document_generation, app.results_bridge()
     results_spec, build, busy = bridge.results_spec, bridge.last_build_summary, bridge.busy
     if field is None or field.plane is None or results_spec is None or build is None:
         return [], CUT_PLANES_NO_FIELD_TEXT, style

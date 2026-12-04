@@ -47,8 +47,8 @@ def register(app):
 def _chart(app) -> dict:
     """The cached chart of the current document and results, recomputed when either changed (under doc_lock)."""
     with app.flow_lock, app.doc_lock:
-        document, pump = app.document, app.bridge_state
-        results = (pump.results_spec, pump.last_build_summary, pump.last_study_summary)
+        document, bridge = app.document, app.results_bridge()   # a replaced model's run measures nothing here
+        results = (bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary)
         inputs = (app.document_generation, document.revision, document.estimate_inputs_version,
                   tuple(id(item) for item in results))
         cache = app.flow_cache

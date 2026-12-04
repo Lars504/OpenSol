@@ -24,6 +24,7 @@ Routes:
                                        model is still saved); answers at once, the end comes as log + status events.
 """
 import os
+import threading
 from types import SimpleNamespace
 
 from ..app_state.document import COMPUTED_RESULTS_NODE
@@ -61,6 +62,8 @@ class RunFollower:
 
     # ---- payload ----
     def save_run_state(self) -> dict:
+        """Save run is offered for the worker's last run even after New / Open (the raw bridge, as
+        MainWindow._update_run_actions: the old model's run is saved with its own model file)."""
         pump = self.app.pump
         enabled = not pump.busy and pump.results_spec is not None and pump.last_study_summary is not None
         return {'enabled': enabled, 'reason': '' if enabled else NO_RUN_TO_SAVE}
@@ -112,7 +115,7 @@ class RunFollower:
         app = self.app
         with app.doc_lock:
             self.status.study_started()
-            if data['current'] and app.pump.results_spec is not None:
+            if data['current'] and app.results_bridge().results_spec is not None:
                 app.document.select(COMPUTED_RESULTS_NODE)
         self._publish()
         app.broadcast('status', {'text': None, 'tab': 'results'})
@@ -220,7 +223,9 @@ def register(app):
             def saved(path):
                 app.broadcast('log', {'level': 'info', 'message': run_saved_text(path)})
                 app.broadcast('status', {'text': f'Saved the run to {path}', 'tab': None})
-                app.app_settings.remember_directory(path, 'run')   # the run folder's parent
+                # the run folder's parent; a settings write (file lock) never on the pump thread under doc_lock
+                threading.Thread(target=app.app_settings.remember_directory, args=(path, 'run'),
+                                 name='open_sol-web-remember-run', daemon=True).start()
 
             def failed(error):
                 text = f'Could not save the run to {directory}:\n{error.message}'   # _report_file_failure

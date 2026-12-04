@@ -36,7 +36,6 @@ from ..core.gpu_memory import format_bytes
 from ..core.time_estimate import format_seconds, item_text
 from ..model.meshing import awaits_built_mesh, backend_memory, memory_by_owner, memory_owner_text
 from ..model.schema import FREE_MESH_KINDS, memory_check_level, solver_backend
-from . import results_api
 
 _KIND_TEXTS = {TENSOR_MESH: 'rectangular cells', TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
 _LARGEST_OWNERS = 12          # memory owners listed per device / host table
@@ -310,7 +309,7 @@ def _post_memory_override(app, req):
 def _convergence_report(app):
     """(summary 'convergence' of the last study or None, results spec, registry), read under doc_lock."""
     with app.doc_lock:   # the snapshot: none after a New / Open (no old refinement meshes)
-        bridge = results_api._bridge_snapshot(app)
+        bridge = app.results_bridge()
         return (bridge.last_study_summary or {}).get('convergence') or None, bridge.results_spec, app.document.registry
 
 

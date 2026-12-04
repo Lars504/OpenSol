@@ -44,6 +44,7 @@ WINDOW_START_TIMEOUT_S = 60.0       # imports + worker start-up of the new proce
 _START_POLL_S = 0.2
 _WORKER_POLL_S = 0.25
 _LOG_TAIL_BYTES = 4000
+_PID_START_SLACK_S = 2.0            # process start (clock-tick rounded) vs its registry 'started' (after imports)
 WINDOWS_NOTE = ('Each window is its own process' + WINDOW_TIP.replace(';', ':', 1) + '.')
 
 
@@ -51,7 +52,8 @@ class WindowStartError(ValueError):
     """A window that did not start (a user-facing refusal: server USER_ERRORS -> 400 {error})."""
 
 
-def _alive(pid) -> bool:
+def _alive(pid, started=None) -> bool:
+    """Whether the window registered under pid (at time `started`) still runs."""
     if pid == os.getpid():
         return True
     if sys.platform == 'win32':
@@ -67,7 +69,27 @@ def _alive(pid) -> bool:
         return False
     except PermissionError:
         return True
-    return True
+    return _linux_process_matches(pid, started)
+
+
+def _linux_process_matches(pid, started) -> bool:
+    """Linux /proc check of a live pid: False for a zombie (a quit window not reaped yet) or a process that started
+    after the entry was registered (the pid was reused); True where /proc cannot tell."""
+    try:
+        with open(f'/proc/{pid}/stat', 'rb') as handle:
+            fields = handle.read().rsplit(b')', 1)[1].split()   # after the command name (it may hold spaces)
+        with open('/proc/stat', 'rb') as handle:
+            boot = next(float(line.split()[1]) for line in handle if line.startswith(b'btime '))
+    except FileNotFoundError:
+        return not os.path.isdir('/proc/self')   # vanished meanwhile (else no /proc, e.g. macOS: the pid test alone)
+    except (OSError, StopIteration, IndexError, ValueError):
+        return True
+    if fields[0] == b'Z':
+        return False
+    if started is None:
+        return True
+    start = boot + int(fields[19]) / os.sysconf('SC_CLK_TCK')   # field 22 (starttime): ticks since boot
+    return start <= float(started) + _PID_START_SLACK_S
 
 
 # ---- registry (this process's own entry) ----
@@ -96,7 +118,7 @@ def _update_model(app, data, _job):
 
 def running_windows(app) -> list:
     stored = app.app_settings.get(WINDOWS)
-    dead = {pid: None for pid in stored if not _alive(int(pid))}
+    dead = {pid: None for pid, entry in stored.items() if not _alive(int(pid), entry.get('started'))}
     if dead:
         app.app_settings.set(WINDOWS, dead)
     return [{'pid': int(pid), **entry, 'current': int(pid) == os.getpid()}
@@ -183,13 +205,13 @@ def register(app):
             app.app_settings.remember_directory(path, 'model')
             return started
         if mode == 'duplicate':
-            with app.doc_lock:
+            with app.doc_lock:   # a copy: the file is written outside the lock
                 name = os.path.basename(app.document.path) if app.document.path else 'Untitled'
-                spec = app.document.spec
-                try:
-                    copy_path = write_window_copy(spec, name)
-                except (OSError, ValueError) as exc:
-                    raise WindowStartError(f'Could not write the model copy: {error_message(exc)}') from None
+                spec = app.document.spec.copy()
+            try:
+                copy_path = write_window_copy(spec, name)
+            except (OSError, ValueError) as exc:
+                raise WindowStartError(f'Could not write the model copy: {error_message(exc)}') from None
             try:
                 return _launch(app, copy_arguments(copy_path, name, spec.source_folder))
             except BaseException:

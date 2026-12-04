@@ -100,6 +100,9 @@ const S = {
   run: null,              // last run_status payload (app_state.run_status texts, web/run_api.py)
   layout: {},             // app_settings 'layout': pane sizes, hidden panes, moved panels
   quitting: false,        // Quit asked: no reconnects, no unload question
+  instance: null,         // /api/state instance of the server process this page shows (another one: reload)
+  reloading: false,       // reloading for another server process: no unload question
+  treeActive: false,      // the last click / focus was in the model tree (its focus survives redraws)
   started: false,
 };
 const AREAS = ['middle', 'right', 'bottom'];
@@ -109,6 +112,10 @@ const panels = new Map();          // id -> {id, title, area, order, mount, upda
 function showError(title, message, traceback) {
   const banner = $('banner');
   console.error(title, message || '', traceback || '');
+  if (S.quitting) {   // the server is going or gone: failed requests of the panels are expected, Messages only
+    logLine('warning', `${title}${message ? ': ' + message : ''}`);
+    return;
+  }
   if (!banner) return;
   const item = el('div', { class: 'item' });
   const close = el('button', { text: 'Dismiss', onclick: () => { item.remove(); if (!banner.children.length) banner.hidden = true; } });
@@ -133,6 +140,21 @@ async function httpError(res) {
   const err = new Error(`HTTP ${res.status} ${res.statusText}${message ? ': ' + message : ''}`);
   err.traceback = traceback;
   return err;
+}
+/* a server path for a query string: encodeURIComponent, except a lone U+DC80..U+DCFF (Python's surrogateescape of a
+   non-UTF-8 byte in a file name, as JSON brings it) goes as that byte (%XX); encodeURIComponent would throw */
+function pathQuery(text) {
+  const s = String(text ?? '');
+  let out = '', run = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const previous = i > 0 ? s.charCodeAt(i - 1) : 0;
+    if (c >= 0xDC80 && c <= 0xDCFF && !(previous >= 0xD800 && previous <= 0xDBFF)) {
+      out += encodeURIComponent(run) + '%' + (c - 0xDC00).toString(16).toUpperCase();
+      run = '';
+    } else run += s[i];
+  }
+  return out + encodeURIComponent(run);
 }
 async function getJSON(path) {
   const res = await fetch(path, { cache: 'no-store' });
@@ -205,7 +227,10 @@ async function refresh() {
   try {
     do {
       fetchAgain = false;
-      S.state = await getJSON('/api/state');
+      const state = await getJSON('/api/state');
+      if (S.instance && state.instance !== S.instance) { serverReplaced(); return; }
+      S.instance = state.instance;
+      S.state = state;
       S.undo = { can_undo: !!S.state.can_undo, can_redo: !!S.state.can_redo,
                  undo_text: S.state.undo_text || '', redo_text: S.state.redo_text || '' };
       S.dirty = { dirty: !!S.state.dirty, path: S.state.path || '' };
@@ -225,6 +250,26 @@ async function refresh() {
   } finally {
     fetching = false;
   }
+}
+
+/* The page reconnected to another server process (restarted on the same port): every panel's data (views, array
+   ids, caches) belongs to the old one, so the page reloads; the old Messages lines are carried over (sessionStorage). */
+const RESTART_LOG_KEY = 'open_sol.previous_server_log';
+function serverReplaced() {
+  if (S.reloading) return;
+  S.reloading = true;
+  const lines = [...logEl.children].slice(-LOG_MAX).map((line) => [line.className, line.textContent]);
+  try { sessionStorage.setItem(RESTART_LOG_KEY, JSON.stringify(lines)); }
+  catch (e) { console.error('previous server log not kept', e); }
+  location.reload();
+}
+function restorePreviousLog() {
+  const text = sessionStorage.getItem(RESTART_LOG_KEY);
+  if (text === null) return;
+  sessionStorage.removeItem(RESTART_LOG_KEY);
+  for (const [level, line] of JSON.parse(text)) logEl.append(el('div', { class: level, text: line }));
+  logLine('warning', 'The server was restarted: this page was reloaded (the lines above are the previous server\'s; '
+                     + 'its unsaved changes and results are gone)');
 }
 
 function render() {
@@ -591,12 +636,18 @@ async function saveRun() {
   folder.value = info.folder; name.value = info.name;
   const target = el('div', { class: 'hint' }), err = el('div', { class: 'err', hidden: true });
   let token = 0;
+  // the target line and the red name problem follow every keystroke (gui.helpers.ask_run_directory validates live)
   const update = async () => {
     const mine = ++token;
     try {
-      const reply = await getJSON(`/api/run/folder?folder=${encodeURIComponent(folder.value)}&name=${encodeURIComponent(name.value)}`);
-      if (mine === token) target.textContent = reply.text;
-    } catch (e) { target.textContent = e.message; }
+      const [reply, checked] = await Promise.all([
+        getJSON(`/api/run/folder?folder=${pathQuery(folder.value)}&name=${pathQuery(name.value)}`),
+        postJSON('/api/run/check', { folder: folder.value, name: name.value })]);
+      if (mine !== token) return;
+      target.textContent = reply.text;
+      err.textContent = checked.problem || '';
+      err.hidden = !checked.problem;
+    } catch (e) { if (mine === token) { target.textContent = ''; err.textContent = e.message; err.hidden = false; } }
   };
   folder.addEventListener('input', update);
   name.addEventListener('input', update);
@@ -930,9 +981,7 @@ function renderTree() {
       if (row.querySelector('input.rename')) return;
       if (e.target.classList.contains('twist') && kids.length) { toggle(key); return; }
       treeClick(e, node.path);
-      // MainWindow._on_tree_item_clicked (mouse clicks only): the Results node shows the results, others the settings
-      if (key === RESULTS_KEY) showResults();
-      else if (panels.has('settings')) showPanel('settings');
+      showNodeView(key);
     });
     row.addEventListener('dblclick', () => { if (kids.length) toggle(key); });
     row.addEventListener('contextmenu', (e) => {
@@ -949,7 +998,9 @@ function renderTree() {
   };
   const previous = $('tree').querySelector('input.rename');
   if (previous) previous._leave();
-  const hadFocus = $('tree').contains(document.activeElement);   // keyboard navigation goes on after the redraw
+  // keyboard navigation and Del go on after the redraw: the tree had the focus, or the user's last click / key was
+  // in it (a redraw that removed the focused row left the focus on the body)
+  const hadFocus = $('tree').contains(document.activeElement) || (S.treeActive && document.activeElement === document.body);
   $('tree').replaceChildren(...(S.state.tree || []).map(build));
   $('tree').onpointerleave = () => { if (OS.highlight) OS.highlight(null); };
   if (renaming) {
@@ -957,11 +1008,17 @@ function renderTree() {
     if (row) attachRenameInput(row);
     else renaming.finish(null);   // the node is gone
   }
-  if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });
+  if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (hadFocus && !renaming) (selectedRow || $('tree')).focus({ preventScroll: true });
 }
 
 const RESULTS_KEY = pathKey(['computed_results']);   // app_state COMPUTED_RESULTS_NODE
+/* the view of a node the user picked in the tree (click or keys): the Results node shows the results, others the
+   settings (MainWindow._on_tree_item_clicked; Qt's Settings dock is always visible beside the Results dock) */
+function showNodeView(key) {
+  if (key === RESULTS_KEY) showResults();
+  else if (panels.has('settings')) showPanel('settings');
+}
 
 /* tree keys (QTreeWidget): Up / Down / Home / End move the selection over the shown rows, Left collapses or goes to
    the parent, Right expands or goes to the first child, F2 renames (the node menu's Rename entry) */
@@ -970,7 +1027,8 @@ function treeKey(e) {
   const rows = [...$('tree').querySelectorAll('.row')].filter((r) => r.offsetParent !== null);
   const at = rows.findIndex((r) => r.dataset.path === pathKey(S.state.selected));
   const node = at >= 0 ? findTreeNode(S.state.selected) : null;
-  const go = (row) => { if (row) { select(JSON.parse(row.dataset.path)); row.focus(); } };
+  // a key selection shows that node's view as a click does (Qt shows the Settings and Results docks side by side)
+  const go = (row) => { if (row) { select(JSON.parse(row.dataset.path)); row.focus(); showNodeView(row.dataset.path); } };
   const kids = node && node.children && node.children.length;
   const keys = {
     ArrowDown: () => go(rows[at < 0 ? 0 : Math.min(at + 1, rows.length - 1)]),
@@ -1129,7 +1187,8 @@ function menuLayer(entries, x, y, depth, leftEdge) {
   let left = x;
   if (left + r.width > innerWidth - 4) left = leftEdge !== undefined ? leftEdge - r.width : innerWidth - r.width - 4;
   layer.style.left = `${Math.max(4, left)}px`;
-  layer.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  const height = layer.getBoundingClientRect().height;   // after left: a layer squeezed by the window wraps its labels
+  layer.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
 }
 
 async function runMenuEntry(entry) {
@@ -1499,7 +1558,7 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
 
   const go = async (dir) => {
     err.hidden = true;
-    try { listing = await getJSON(`/api/files?dir=${encodeURIComponent(dir ?? '')}`); }
+    try { listing = await getJSON(`/api/files?dir=${pathQuery(dir)}`); }
     catch (e) { fail(e.message); return; }
     dirInput.value = listing.dir;
     chosen = null; picked = []; anchor = null;
@@ -1691,6 +1750,9 @@ async function start() {
   wireToolbar();
   on('canvas_tool', renderToolButtons);
   $('tree').addEventListener('keydown', treeKey);
+  // S.treeActive: the user's last click / focus was in the tree (renderTree gives the focus back after a redraw)
+  document.addEventListener('pointerdown', (e) => { S.treeActive = $('tree').contains(e.target); }, true);
+  document.addEventListener('focusin', (e) => { S.treeActive = $('tree').contains(e.target); });
   $('treePane').querySelector('.body').addEventListener('contextmenu', treeBackgroundMenu);
   wireSplitters();
   document.addEventListener('keydown', onKeyDown);
@@ -1700,7 +1762,7 @@ async function start() {
     if (menuEl && !menuEl.contains(e.target) && !$('menubar').contains(e.target)) closeMenu();
   });
   // a tab / window closed with unsaved changes asks first (the browser's own question: Qt's closeEvent)
-  window.addEventListener('beforeunload', (e) => { if (S.dirty.dirty && !S.quitting) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', (e) => { if (S.dirty.dirty && !S.quitting && !S.reloading) { e.preventDefault(); e.returnValue = ''; } });
   $('btnTheme').onclick = () => {
     const now = localStorage.getItem('open_sol.theme') || 'auto';
     applyTheme(THEMES[(THEMES.indexOf(now) + 1) % THEMES.length]);
@@ -1708,5 +1770,6 @@ async function start() {
   darkQuery.addEventListener('change', () => emit('theme', resolvedTheme()));
   applyTheme(localStorage.getItem('open_sol.theme') || 'auto');
   renderProgressPanel();
+  restorePreviousLog();
   connect();          // onopen refetches the state and the run status
 }

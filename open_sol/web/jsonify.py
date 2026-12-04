@@ -5,6 +5,7 @@ import enum
 import itertools
 import math
 import os
+import secrets
 import threading
 from collections import OrderedDict
 
@@ -18,7 +19,8 @@ _TUPLE_KEY_SEPARATOR = '/'   # dict keys that are tuples ((physics, feature) of 
 
 class ArrayStore:
     """Thread-safe LRU of arrays served at /array/<id>; the oldest go first past MAX_STORED_ARRAYS / _BYTES (a client
-    fetching late gets 404 and re-reads the state)."""
+    fetching late gets 404 and re-reads the state). Ids carry a random prefix per store: a page still holding ids of a
+    server that was restarted on the same port gets 404, never another array under a reused number."""
 
     def __init__(self, max_items=MAX_STORED_ARRAYS, max_bytes=MAX_STORED_BYTES):
         self._max_items = max_items
@@ -26,6 +28,7 @@ class ArrayStore:
         self._arrays = OrderedDict()          # id -> little-endian C-contiguous ndarray
         self._bytes = 0
         self._ids = itertools.count(1)
+        self._prefix = secrets.token_hex(4) + '-'
         self._lock = threading.Lock()
 
     def put(self, array) -> dict:
@@ -38,7 +41,7 @@ class ArrayStore:
             array = array.astype(np.uint8)
         stored = np.ascontiguousarray(array, dtype=array.dtype.newbyteorder('<'))
         with self._lock:
-            array_id = str(next(self._ids))
+            array_id = f'{self._prefix}{next(self._ids)}'
             self._arrays[array_id] = stored
             self._bytes += stored.nbytes
             while self._arrays and (len(self._arrays) > self._max_items or self._bytes > self._max_bytes):

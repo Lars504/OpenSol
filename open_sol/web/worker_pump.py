@@ -31,7 +31,8 @@ class WorkerPump(WorkerJobs):
         self._thread.start()
 
     def run_state(self) -> dict:
-        return {'built': self.results_spec is not None, 'running': self.busy, 'paused': self._paused,
+        return {'built': self.results_spec is not None and not self.results_stale, 'running': self.busy,
+                'paused': self._paused,
                 'job': self.job_kind}
 
     def shutdown(self, timeout=2.0) -> bool:

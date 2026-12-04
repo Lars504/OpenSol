@@ -84,7 +84,7 @@ from ..model.expressions import error_message
 from ..model.geometry import GEOMETRY_KINDS, expand_entities, is_array_copy
 from ..model.schema import known_physics
 from ..viz.curve_figure import SCALE_BAR_GAP, SCALE_BAR_MARGIN, SCALE_BAR_PAD
-from . import results_api   # FieldRefused, _bridge_snapshot; results_api never imports this module
+from . import results_api   # FieldRefused; results_api never imports this module
 
 _CACHED_MODELS = 8
 _MODES = ('geometry', 'mesh', 'field')
@@ -376,7 +376,7 @@ def _shown(app, view) -> _Shown:
                 element_status = canvas_texts.element_mesh_status(store, mesh_name, estimates, view.mode, mesh.kind)
         parameters = dict(document.parameters())
         registry = document.registry
-        bridge = results_api._bridge_snapshot(app)   # none after a New / Open: no old refinement meshes
+        bridge = app.results_bridge()   # none after a New / Open: no old refinement meshes
         study, results_spec = bridge.last_study_summary, bridge.results_spec
         generation = app.document_generation
     adapted_meshes, level_text = app.scene_adapted.get(study, results_spec, registry)
@@ -857,7 +857,7 @@ def _post_field(app, req):
         sweep_value = (sweep_value[0], float(sweep_value[1]))
     else:
         kept = body.get('kept')
-        bridge = results_api._bridge_snapshot(app)   # none after a New / Open: no old sweep value
+        bridge = app.results_bridge()   # none after a New / Open: no old sweep value
         study, results_spec = bridge.last_study_summary, bridge.results_spec
         # a kept sweep value's snapshots: that value; the session of a finished sweep: its last value, which the study
         # summary's parameters record (results_field.results_sweep_value; a running sweep's value wins anyway)
@@ -890,7 +890,7 @@ def _field_image_title(app, field):
     """The scene reply's field title of this field (its mesh's refinement level text included): canvas.js shows the
     image's own, so title and image are one frame of a live run. Reads mesh names only: no spec copy."""
     with app.doc_lock:
-        bridge = results_api._bridge_snapshot(app)
+        bridge = app.results_bridge()
         registry = app.document.registry
     adapted_meshes, level_text = app.scene_adapted.get(bridge.last_study_summary, bridge.results_spec, registry)
     with app.doc_lock:

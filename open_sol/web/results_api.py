@@ -97,7 +97,9 @@ def register(app):
     routes = _ResultsRoutes(app)
     app.read_results_field = routes.read_shown_field   # scene_api's canvas field view: the Field tab's read
     app.results_state = routes._state                  # _bridge_snapshot: whose session the bridge holds
-    app.results_bridge = lambda: _bridge_snapshot(app)   # the ONE public read of the bridge for other modules
+    # THE read of the bridge state for every other module (server /api/state, run_api, flow_api, mesh_api, scene_api):
+    # app.results_bridge() -> {results_spec, last_build_summary, last_study_summary, busy}, None-s for a replaced model
+    app.results_bridge = lambda: _bridge_snapshot(app)
     app.route('GET', ROUTE_PREFIX, routes.get)
     app.route('POST', ROUTE_PREFIX, routes.post)
     app.route('GET', PAGE_PREFIX, routes.page)
@@ -829,7 +831,7 @@ def _bridge_snapshot(app):
     a run whose session closed is kept (ResultsState.closed_study)."""
     with app.doc_lock:
         state = app.bridge_state
-        if state.last_build_summary is app.results_state.stale_build:
+        if state.last_build_summary is app.results_state.stale_build or state.results_stale:
             return types.SimpleNamespace(results_spec=None, last_build_summary=None, last_study_summary=None,
                                          busy=bool(state.busy))
         study = state.last_study_summary
