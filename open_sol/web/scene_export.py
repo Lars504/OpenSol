@@ -42,7 +42,7 @@ from ..model.scene_3d import build_scene
 from ..viz.curve_figure import (AxesData, AxisTicks, ColorbarData, CurveData, ImageLayer, SceneData, ScaleBarData,
                                 TextLabel, save_curve_figure)
 from ..viz.scene_figure import DEFAULT_VIEW, PLANE_CELLS, draw_scene_3d, new_scene_axes
-from . import scene_api
+from . import results_api, scene_api
 from .plot_export import CSS_PX_PER_INCH, PX_PER_PT, drawn_axis_ticks, export_path
 
 _RENDER_LOCK = threading.Lock()   # matplotlib figures rendered one at a time
@@ -262,17 +262,18 @@ def _preview_planes(app):
     """([FieldData] of the shown field on the x / y / z cuts, note, FieldStyle): read on the worker, cached per shown
     field (gui.results.fetch_cut_planes; colours: the Results panel's, gui.results.cut_plane_colors)."""
     field_key, field, _, style, _ = app.scene_field.snapshot()
-    with app.doc_lock:
-        generation, state = app.document_generation, app.bridge_state
-        results_spec, build, busy = state.results_spec, state.last_build_summary, bool(state.busy)
+    with app.doc_lock:   # the snapshot: none of an old model's session after a New / Open
+        generation, bridge = app.document_generation, results_api._bridge_snapshot(app)
+    results_spec, build, busy = bridge.results_spec, bridge.last_build_summary, bridge.busy
     if field is None or field.plane is None or results_spec is None or build is None:
         return [], CUT_PLANES_NO_FIELD_TEXT, style
     if busy:
         return [], CUT_PLANES_BUSY_TEXT, style
     cache = app.preview3d_cache
-    key = (generation, field_key, id(build))
+    key = (generation, field_key, build)   # the build object itself: an id() is reused once it is freed
     with cache.lock:
-        if cache.planes_key == key:
+        if (cache.planes_key is not None and cache.planes_key[:2] == key[:2]
+                and cache.planes_key[2] is build):
             planes, note = cache.planes
             return planes, note, style
     centres = {axis: list(getattr(build, f'{axis}_centers', ()) or ()) for axis in 'xyz'}

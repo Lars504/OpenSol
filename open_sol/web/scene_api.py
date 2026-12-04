@@ -84,6 +84,7 @@ from ..model.expressions import error_message
 from ..model.geometry import GEOMETRY_KINDS, expand_entities, is_array_copy
 from ..model.schema import known_physics
 from ..viz.curve_figure import SCALE_BAR_GAP, SCALE_BAR_MARGIN, SCALE_BAR_PAD
+from . import results_api   # FieldRefused, _bridge_snapshot; results_api never imports this module
 
 _CACHED_MODELS = 8
 _MODES = ('geometry', 'mesh', 'field')
@@ -375,7 +376,8 @@ def _shown(app, view) -> _Shown:
                 element_status = canvas_texts.element_mesh_status(store, mesh_name, estimates, view.mode, mesh.kind)
         parameters = dict(document.parameters())
         registry = document.registry
-        study, results_spec = app.bridge_state.last_study_summary, app.bridge_state.results_spec
+        bridge = results_api._bridge_snapshot(app)   # none after a New / Open: no old refinement meshes
+        study, results_spec = bridge.last_study_summary, bridge.results_spec
         generation = app.document_generation
     adapted_meshes, level_text = app.scene_adapted.get(study, results_spec, registry)
     adapted = adapted_meshes.get(mesh_name)
@@ -842,7 +844,6 @@ def _post_field(app, req):
     unfold, live, dft, ...), colormap, symmetric, color_range (FieldStyle), sweep_value: [parameter, value] | null}:
     read that field as the Field tab does (app.read_results_field: its reads and refusals) and show it in the canvas
     field view, its geometry at the sweep value of the results (gui ResultsPanel._show_results_sweep_value)."""
-    from . import results_api   # FieldRefused; results_api never imports this module
     body = req.json if isinstance(req.json, dict) else {}
     style = _field_style(body)   # bad values refused before the worker read
     try:   # the Field tab's read (session / snapshot / kept / live / DFT rules, unfold) on the worker
@@ -856,8 +857,8 @@ def _post_field(app, req):
         sweep_value = (sweep_value[0], float(sweep_value[1]))
     else:
         kept = body.get('kept')
-        with app.doc_lock:
-            study, results_spec = app.bridge_state.last_study_summary, app.bridge_state.results_spec
+        bridge = results_api._bridge_snapshot(app)   # none after a New / Open: no old sweep value
+        study, results_spec = bridge.last_study_summary, bridge.results_spec
         # a kept sweep value's snapshots: that value; the session of a finished sweep: its last value, which the study
         # summary's parameters record (results_field.results_sweep_value; a running sweep's value wins anyway)
         session_parameters = None if results_spec is None else built_parameters(results_spec, study)
@@ -885,6 +886,19 @@ def _color_query(req, field, display, style):
                        color_log=(req.query or {}).get('log') in ('1', 'true'))
 
 
+def _field_image_title(app, field):
+    """The scene reply's field title of this field (its mesh's refinement level text included): canvas.js shows the
+    image's own, so title and image are one frame of a live run. Reads mesh names only: no spec copy."""
+    with app.doc_lock:
+        bridge = results_api._bridge_snapshot(app)
+        registry = app.document.registry
+    adapted_meshes, level_text = app.scene_adapted.get(bridge.last_study_summary, bridge.results_spec, registry)
+    with app.doc_lock:
+        spec = app.document.spec
+        shown = level_text if field_mesh_name(field, spec) in adapted_meshes else ''
+        return field_title(field, spec, shown)
+
+
 def _get_field_image(app, req):
     key, field, display, style, _ = app.scene_field.snapshot()
     if field is None:
@@ -892,8 +906,7 @@ def _get_field_image(app, req):
     values, extent, native = display
     scale = _color_query(req, field, display, style)
     indices = color_indices(values, scale)
-    with app.doc_lock:   # the title reads the mesh names only: no spec copy
-        title = field_title(field, app.document.spec)
+    title = _field_image_title(app, field)
     name = shown_colormap(field, style.colormap)
     return {'key': key, 'available': True, 'image': _array_ref(app, indices), 'extent': [float(v) for v in extent],
             'lut': _array_ref(app, colormap_lut(name)), 'colormap': name, 'low': scale.low, 'high': scale.high,
