@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from ..model.definition_helpers import DISCRETIZATION_SETTING
 from ..core.backend import cupy_installed
+from ..model.expressions import CONSTANT_DESCRIPTIONS, FUNCTION_DESCRIPTIONS
 from ..model.geometry import GEOMETRY_KINDS, plane_axes
 from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_PARAMS, PRECISIONS, SOLVER_BACKENDS,
                             SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES, Param, expected_auto_choice, fill_defaults,
@@ -13,7 +14,8 @@ from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_PARAMS, PRECI
                             unavailable_reason, with_node_precision)
 from ..model.spec import RefinementSpec
 from .document import harmonic_channel_names, solver_users
-from .form_text import face_labels_3d, parse_number_or_text, selection_entries
+from .form_text import display_number, face_labels_3d, parse_number_or_text, selection_entries
+from .mesh_texts import mesh_summary_text, physics_mesh_name
 
 MAX_EVERY = 1_000_000_000   # largest 'Step every' / 'Transfer every'
 ELEMENT_MESH_SETTINGS = frozenset({DISCRETIZATION_SETTING})   # physics settings shown only on an element mesh
@@ -528,3 +530,77 @@ def parameter_edit(registry, name, column, text):
         return ('parameters', lambda spec: setattr(spec.parameter(name), 'description', text),
                 f'Describe parameter {name}')
     raise ValueError(f'unknown parameter column {column!r}')
+
+
+# ---- model, parameters, selections and couplings roots ----
+MODEL_TITLE_TIP = 'Free-text name of the model. It does not affect the simulation.'
+MODEL_DESCRIPTION_TIP = ('Free text saved with the model, shown formatted as Markdown (headings, **bold**, lists, '
+                         'tables). Double-click to edit. It does not affect the simulation.')
+MODEL_DESCRIPTION_PLACEHOLDER = 'What the model shows and how to read its results'
+PARAMETERS_HINT = ('A value can be a number or an expression of other parameters, units such as nm or fs, physical '
+                   'constants and functions such as sine or square root. Hover over this text for the full list.')
+SELECTIONS_INTRO = ('A selection is a named group of areas, edges, points or lines. Sources, materials and results can '
+                    'all use the same selection, so a change in one place updates them all.')
+PARAMETER_COLUMNS = ('Name', 'Expression', 'Value', 'Description')
+
+
+def model_counts_text(spec) -> str:
+    """'3 parameters, 1 geometry object, ...' of the Model form."""
+    counts = ((len(spec.parameters), 'parameter'), (len(spec.geometry), 'geometry object'),
+              (len(spec.selections), 'selection'), (len(spec.materials), 'material'),
+              (len(spec.physics), 'physics'), (len(spec.couplings), 'coupling'),
+              (len(spec.derived_values), 'derived value'))
+    return ', '.join(f"{count} {noun}{'' if count == 1 or noun == 'physics' else 's'}" for count, noun in counts)
+
+
+def expression_help_text() -> str:
+    """Tooltip of the parameters hint: the constants and units, the functions and the complex-number rule."""
+    return '\n\n'.join((
+        'Constants and units:\n' + '\n'.join(f'- {name}: {meaning}' for name, meaning in CONSTANT_DESCRIPTIONS.items()),
+        'Functions:\n' + '\n'.join(f'- {FUNCTION_DESCRIPTIONS[name]}' for name in sorted(FUNCTION_DESCRIPTIONS)),
+        'Complex numbers: write the imaginary unit as 1j (for example 2 + 3j). Steps inside an expression may be '
+        'complex, but the value itself must be real: take re(...), im(...), abs(...) or arg(...) of it.'))
+
+
+def parameter_value_text(name, values, errors) -> tuple:
+    """(text, problem) of a parameter's evaluated value: its number, else 'error' and why."""
+    if name in values:
+        return display_number(values[name]), None
+    return 'error', str(errors.get(name, 'not evaluated'))
+
+
+def couplings_empty_hint(spec) -> str:
+    """Why the Couplings root offers no coupling to add."""
+    if not spec.physics:
+        return ('A coupling needs two physics, such as a wave physics and a heat physics. Add them first: right-click '
+                'Model in the model tree and choose Add physics.')
+    if len(spec.physics) == 1:
+        return ('A coupling needs two physics, such as a wave physics and a heat physics. Add a second physics first: '
+                'right-click Model in the model tree and choose Add physics.')
+    return 'None of the couplings fits the physics in this model.'
+
+
+def study_type_label(registry, study_name) -> str:
+    """Label of a registered study type, else its name."""
+    try:
+        return registry.study_type(study_name).label
+    except KeyError:
+        return str(study_name)
+
+
+def physics_studies_text(registry, physics_type) -> str:
+    return ('Works with the study types: '
+            + (', '.join(study_type_label(registry, name) for name in physics_type.supported_studies) or 'none') + '.')
+
+
+def physics_mesh_entries(document) -> list:
+    """(value, label) of a physics' Mesh drop-down: the model's meshes with their size, then 'New mesh'."""
+    entries = [(mesh.name, f'{mesh.name}  ({mesh_summary_text(mesh, document.mesh_estimate(mesh.name)[0])})')
+               for mesh in document.spec.meshes]
+    entries.append((NEW_MESH_ENTRY, NEW_MESH_LABEL))
+    return entries
+
+
+def physics_mesh_value(spec, physics_name):
+    """Name of the mesh the physics runs on; its stored (unknown) name when that does not resolve."""
+    return physics_mesh_name(spec, physics_name) or spec.physics_by_name(physics_name).mesh

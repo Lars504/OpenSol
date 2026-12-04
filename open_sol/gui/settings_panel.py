@@ -8,8 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..app_state.node_forms import (COUPLING_EVERY_TIP as _COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS as _COUPLING_ROLE_TIPS,
                                     DOMAIN_PARAMS as _DOMAIN_PARAMS, ENABLED_TIP as _ENABLED_TIP,
-                                    MAX_EVERY as _MAX_EVERY, NEW_MESH_ENTRY as _NEW_MESH_ENTRY, NEW_MESH_LABEL,
-                                    NEW_MESH_TIP, PHYSICS_EVERY_TIP as _PHYSICS_EVERY_TIP,
+                                    MAX_EVERY as _MAX_EVERY, NEW_MESH_ENTRY as _NEW_MESH_ENTRY, NEW_MESH_TIP, PHYSICS_EVERY_TIP as _PHYSICS_EVERY_TIP,
                                     PHYSICS_MESH_TIP as _PHYSICS_MESH_TIP, SELECTION_KIND_TIP as _SELECTION_KIND_TIP,
                                     SELECTION_SIDE_LABELS, SELECTION_SIDE_TIP as _SELECTION_SIDE_TIP,
                                     axis_params as _axis_params, coupling_params, domain_edit, domain_values,
@@ -20,7 +19,11 @@ from ..app_state.node_forms import (COUPLING_EVERY_TIP as _COUPLING_EVERY_TIP, C
                                     SOLVER_USED_BY_TIP, SOLVERS_INTRO as _SOLVERS_INTRO, assigned_solver,
                                     parameter_edit, remove_parameters_edit, selection_hint as _selection_hint,
                                     selection_kind_edit, solver_default_edit, solver_default_values,
-                                    solver_entries, solver_in_use_text, solver_roles_in_study, solver_used_by_text)
+                                    solver_entries, solver_in_use_text, solver_roles_in_study, solver_used_by_text,
+                                    MODEL_DESCRIPTION_PLACEHOLDER, MODEL_DESCRIPTION_TIP, MODEL_TITLE_TIP,
+                                    PARAMETERS_HINT, SELECTIONS_INTRO, couplings_empty_hint, expression_help_text,
+                                    model_counts_text, parameter_value_text, physics_mesh_entries, physics_mesh_value,
+                                    physics_studies_text, study_type_label)
 from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LABELS as _ADAPTATION_METHOD_LABELS,
                                     ADAPTATION_OFF_HINT, ADAPTATION_ROWS as _ADAPTATION_ROWS,
                                     ADAPTATION_TIP as _ADAPTATION_TIP, DEFAULT_DELTA_S as _DEFAULT_DELTA_S,
@@ -34,7 +37,7 @@ from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LAB
                                     sweep_attribute_edit, sweep_form_values as _sweep_form_values, sweep_off_hint,
                                     sweep_preview as _sweep_preview, sweep_row_enabled, sweep_toggle)
 from ..core.constants import TENSOR_MESH
-from ..model.expressions import (CONSTANT_DESCRIPTIONS, FUNCTION_DESCRIPTIONS, ExpressionError, error_message)
+from ..model.expressions import (ExpressionError, error_message)
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, Z_PARAM_NAMES, plane_axes
 from ..model.schema import (ADAPTATION_METHODS, SELECTION_KINDS,
                             SOLVER_ROLES, coupling_type_accepts,
@@ -42,14 +45,13 @@ from ..model.schema import (ADAPTATION_METHODS, SELECTION_KINDS,
                             solver_backend, solver_grid)
 from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdit, ExpressionEdit,
                     FormContext, IntSpinBox, MarkdownTextEdit, NameEdit, NumberEdit, ParamForm, SelectionPicker, StoredCutsEdit,
-                    ValueComboBox, display_number, error_label, growing_form, hint_label,
+                    ValueComboBox, error_label, growing_form, hint_label,
                     param_row_label, rich_tooltip, tip_label, value_text,
                     wrapped_label)
 from .canvas import DRAGGABLE_KINDS
 from .document import ESTIMATION_NODE, MESHES_NODE, issue_node_path
 from .estimation_form import EstimationFormMixin
-from .helpers import (coupling_mesh_text, mesh_color, mesh_summary_text, mesh_swatch_html, physics_mesh_name,
-                      several_meshes)
+from .helpers import (coupling_mesh_text, mesh_color, mesh_swatch_html, several_meshes)
 from .model_tree import coupling_candidates, solver_candidates
 from .solve_flow_view import show_solve_flow
 from .material_form import MaterialFormMixin
@@ -402,18 +404,12 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         form = _form_layout(layout)
         title_edit = CommitLineEdit(str(spec.title))
         title_edit.value_committed.connect(self._set_title)
-        form.addRow(tip_label('Title', 'Free-text name of the model. It does not affect the simulation.'), title_edit)
-        description_edit = MarkdownTextEdit(spec.description or '', 'What the model shows and how to read its results')
-        description_edit.setToolTip('Free text saved with the model, shown formatted as Markdown (headings, **bold**, '
-                                    'lists, tables). Double-click to edit. It does not affect the simulation.')
+        form.addRow(tip_label('Title', MODEL_TITLE_TIP), title_edit)
+        description_edit = MarkdownTextEdit(spec.description or '', MODEL_DESCRIPTION_PLACEHOLDER)
+        description_edit.setToolTip(MODEL_DESCRIPTION_TIP)
         description_edit.value_committed.connect(self._set_description)
         form.addRow('Description', description_edit)
-        counts = ((len(spec.parameters), 'parameter'), (len(spec.geometry), 'geometry object'),
-                  (len(spec.selections), 'selection'), (len(spec.materials), 'material'),
-                  (len(spec.physics), 'physics'), (len(spec.couplings), 'coupling'),
-                  (len(spec.derived_values), 'derived value'))
-        layout.addWidget(hint_label(', '.join(f"{count} {noun}{'' if count == 1 or noun == 'physics' else 's'}"
-                                              for count, noun in counts)))
+        layout.addWidget(hint_label(model_counts_text(spec)))
 
     def _build_parameters(self, path, layout):
         spec = self._document.spec
@@ -444,16 +440,8 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         remove_button = QtWidgets.QPushButton('Remove selected')
         _on_click(remove_button, partial(self._remove_parameters, table))
         layout.addLayout(_button_row(add_button, remove_button))
-        expression_hint = hint_label(
-            'Double-click a cell to edit it.\n\n'
-            'A value can be a number or an expression of other parameters, units such as nm or fs, physical '
-            'constants and functions such as sine or square root. Hover over this text for the full list.')
-        expression_hint.setToolTip(rich_tooltip(
-            'Constants and units:\n' + '\n'.join(f'- {name}: {meaning}'
-                                                 for name, meaning in CONSTANT_DESCRIPTIONS.items()),
-            'Functions:\n' + '\n'.join(f'- {FUNCTION_DESCRIPTIONS[name]}' for name in sorted(FUNCTION_DESCRIPTIONS)),
-            'Complex numbers: write the imaginary unit as 1j (for example 2 + 3j). Steps inside an expression may be '
-            'complex, but the value itself must be real: take re(...), im(...), abs(...) or arg(...) of it.'))
+        expression_hint = hint_label('Double-click a cell to edit it.\n\n' + PARAMETERS_HINT)
+        expression_hint.setToolTip(rich_tooltip(expression_help_text()))
         layout.addWidget(expression_hint)
         return True
 
@@ -503,9 +491,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
                                         'Objects placed with expressions cannot be dragged.'))
 
     def _build_selections_root(self, path, layout):
-        layout.addWidget(hint_label('A selection is a named group of areas, edges, points or lines. Sources, '
-                                    'materials and results can all use the same selection, so a change in one place '
-                                    'updates them all.'))
+        layout.addWidget(hint_label(SELECTIONS_INTRO))
         buttons = []
         for kind in SELECTION_KINDS:
             button = QtWidgets.QPushButton(f'Add {kind} selection')
@@ -554,8 +540,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         self._refreshers.append(lambda: every.refresh_value(self._document.spec.physics_by_name(name).every))
         form.addRow(tip_label('Step every [time steps]', _PHYSICS_EVERY_TIP), every)
         self._add_summary(layout, physics_type)
-        study_labels = [self._study_label(study_name) for study_name in physics_type.supported_studies]
-        layout.addWidget(hint_label('Works with the study types: ' + (', '.join(study_labels) or 'none') + '.'))
+        layout.addWidget(hint_label(physics_studies_text(self._registry, physics_type)))
         self._add_param_group(layout, 'Settings', self._shown_physics_settings(physics, physics_type),
                               self._context(), 'physics', lambda spec: spec.physics_by_name(name).settings, name,
                               what='setting')
@@ -569,13 +554,8 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
     def _physics_mesh_row(self, physics_name):
         """Mesh combo of a physics (the model's meshes, then 'New mesh for this physics') beside a swatch in the
         chosen mesh's colour; both follow edits made elsewhere."""
-        spec = self._document.spec
-        entries = [(mesh.name,
-                    f'{mesh.name}  ({mesh_summary_text(mesh, self._document.mesh_estimate(mesh.name)[0])})')
-                   for mesh in spec.meshes]
-        entries.append((_NEW_MESH_ENTRY, NEW_MESH_LABEL))
         tips = {_NEW_MESH_ENTRY: NEW_MESH_TIP}
-        combo = ValueComboBox(entries, self._physics_mesh_value(physics_name), _PHYSICS_MESH_TIP, item_tips=tips)
+        combo = ValueComboBox(physics_mesh_entries(self._document), self._physics_mesh_value(physics_name), _PHYSICS_MESH_TIP, item_tips=tips)
         combo.value_committed.connect(_slot(self._set_physics_mesh, physics_name))
         swatch = QtWidgets.QLabel()
         swatch.setTextFormat(QtCore.Qt.TextFormat.RichText)
@@ -595,8 +575,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
 
     def _physics_mesh_value(self, physics_name):
         """Name of the mesh the physics runs on; its stored (unknown) name when that does not resolve."""
-        spec = self._document.spec
-        return physics_mesh_name(spec, physics_name) or spec.physics_by_name(physics_name).mesh
+        return physics_mesh_value(self._document.spec, physics_name)
 
     def _set_physics_mesh(self, physics_name, value):
         if value == _NEW_MESH_ENTRY:
@@ -639,10 +618,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
 
     def _study_label(self, study_name):
         """Label of a registered study type, else its name."""
-        try:
-            return self._registry.study_type(study_name).label
-        except KeyError:
-            return str(study_name)
+        return study_type_label(self._registry, study_name)
 
     def _build_feature(self, path, layout):
         physics_name, feature_name = path[1], path[2]
@@ -693,15 +669,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
                     partial(self._document.add_coupling, coupling_type.name, source, target)))
         if candidates:
             return
-        if not spec.physics:
-            layout.addWidget(hint_label('A coupling needs two physics, such as a wave physics and a heat physics. Add '
-                                        'them first: right-click Model in the model tree and choose Add physics.'))
-        elif len(spec.physics) == 1:
-            layout.addWidget(hint_label('A coupling needs two physics, such as a wave physics and a heat physics. Add '
-                                        'a second physics first: right-click Model in the model tree and choose Add '
-                                        'physics.'))
-        else:
-            layout.addWidget(hint_label('None of the couplings fits the physics in this model.'))
+        layout.addWidget(hint_label(couplings_empty_hint(spec)))
 
     def _build_coupling(self, path, layout):
         name = path[1]
@@ -1029,14 +997,10 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             for row in range(table.rowCount()):
                 name = table.item(row, 0).data(QtCore.Qt.ItemDataRole.UserRole)
                 value_item = table.item(row, 2)
-                if name in values:
-                    value_item.setText(display_number(values[name]))
-                    value_item.setForeground(normal_brush)
-                    value_item.setToolTip('')
-                else:
-                    value_item.setText('error')
-                    value_item.setForeground(error_brush)
-                    value_item.setToolTip(str(errors.get(name, 'not evaluated')))
+                text, problem = parameter_value_text(name, values, errors)
+                value_item.setText(text)
+                value_item.setForeground(error_brush if problem else normal_brush)
+                value_item.setToolTip(problem or '')
         finally:
             table.blockSignals(False)
 
