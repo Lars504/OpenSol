@@ -26,8 +26,9 @@ import json
 from dataclasses import dataclass
 
 from ..app_state.document import issue_node_path
-from ..app_state.form_text import (FormContext, list_text, param_tooltip, parse_list, parse_number_or_text, parse_table,
-                                   same_value, selection_entries, shown_unit, table_text, value_text)
+from ..app_state.form_text import (EMPTY_SELECTION_HINTS, FormContext, list_text, param_tooltip, parse_list,
+                                   parse_number_or_text, parse_table, same_value, selection_entries, shown_unit,
+                                   table_text, value_text)
 from ..app_state.node_forms import node_title
 from ..model.expressions import ExpressionError, error_message
 from ..model.schema import Param, fill_defaults, param_visible
@@ -335,10 +336,10 @@ def names_field(key, label, entries, checked, tip='', single=False, kind='names'
 
 def selection_field(spec, key, label, kind, selected, single=False, tip='', **entry_options) -> dict:
     """'selection' check list of form_text.selection_entries (gui.forms.SelectionPicker); hovering an entry
-    highlights it in the model view (OS.highlight), domains filled (hover_fill)."""
+    highlights it in the model view (OS.highlight), domains filled (hover_fill); empty_text: shown without entries."""
     entries = selection_entries(spec, kind, **entry_options)
     return {**names_field(key, label, entries, selected, tip=tip, single=single, kind='selection'),
-            'hover_fill': kind == 'domain'}
+            'hover_fill': kind == 'domain', 'empty_text': EMPTY_SELECTION_HINTS[kind]}
 
 
 # ---- endpoints' work (forms_schema registers the routes) ----

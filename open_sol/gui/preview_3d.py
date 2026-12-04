@@ -3,7 +3,7 @@ viz.scene_figure), redrawn 300 ms after an edit and only while visible; drag to 
 optionally the Results field on x, y and z cut planes (fetched through the ResultsPanel)."""
 from PySide6 import QtCore, QtWidgets
 
-from ..app_state.canvas_model import preview_z_stretch
+from ..app_state.canvas_model import PREVIEW_SCENE_ERRORS, preview_z_stretch
 from ..app_state.canvas_texts import (PREVIEW_2D_TEXT, PREVIEW_EXPORT_TIP, PREVIEW_EXPORT_TYPES, PREVIEW_NOTHING_TEXT, PREVIEW_PLANES_TIP,
                                       PREVIEW_RESET_TIP, PREVIEW_STRETCH_TIP, PREVIEW_TIP, cut_planes_failed_text,
                                       preview_note)
@@ -15,7 +15,6 @@ from .forms import rich_tooltip, wrapped_label
 from .helpers import ask_save_path, remember_directory
 
 _REDRAW_DELAY_MS = 300
-_SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # ExpressionError is a ValueError
 _EXPORT_ERRORS = (OSError, ValueError, RuntimeError)
 
 
@@ -125,7 +124,7 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._last_highlight = self._current_highlight()
         try:
             scene = build_scene(spec, self._document.parameters(), self._registry, highlight=self._last_highlight)
-        except _SCENE_ERRORS as exc:
+        except PREVIEW_SCENE_ERRORS as exc:
             self._show_note(f'Cannot draw the model: {error_message(exc)}', canvas=False)
             return
         self._ensure_canvas()

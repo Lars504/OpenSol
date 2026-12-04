@@ -740,6 +740,10 @@ def adapted_cells(adapted):
 
 
 # ---- 3D preview ----
+# a model the 3D preview cannot draw (ExpressionError is a ValueError): shown as text in the picture, not raised
+PREVIEW_SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)
+
+
 def preview_cut_planes(chosen, centres):
     """Cut planes [(axis, position [m])] of the 3D preview's field: the chosen plane on its axis, the middle window
     cell centre on the others (centres: {axis: window cell centres [m]} of the build summary)."""
