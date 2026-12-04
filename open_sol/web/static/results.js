@@ -184,7 +184,8 @@
       this.payload = null;
       this.arrays = new Map();      // array id -> Promise<Float64Array> of this payload
       this.holder = {};             // {plot: OSPlot, key, series}
-      this.token = 0;
+      this.token = 0;               // the latest view request
+      this.drawToken = 0;           // the latest draw (series / unit / log choices draw again without a request)
       this.dirty = true;
       this.plotSel = el('select', { title: plotTip || 'Plot shown', onchange: () => this.onPlot() });
       this.unitSel = el('select', { title: 'Curves of one unit are plotted together', onchange: () => this.onUnit() });
@@ -305,7 +306,7 @@
       const compared = plot.compared.filter((c) => c.group === groupIndex);
       if (plot.compared_errors[groupIndex]) errors.push(plot.compared_errors[groupIndex]);
       this.error.textContent = errors.join('; ');
-      const token = this.token;
+      const token = ++this.drawToken;
       let series;
       try {
         await loadPlotStyle();
@@ -315,8 +316,8 @@
           ...overlays.map((o) => ({ name: o.name || '', x: o.x, y: o.y, color: o.color, width: o.width, dash: o.dash })),
           ...compared.map((c) => ({ name: c.name, x: c.x, y: c.y, color: c.color, width: 1.5, dash: c.dash }))];
         series = await Promise.all(entries.map(async (e) => ({ ...e, x: await this.array(e.x), y: await this.array(e.y) })));
-      } catch (e) { failed('Results: curves not fetched', e); return; }
-      if (token !== this.token || plot !== this.shownPlot()) return;
+      } catch (e) { if (token === this.drawToken) failed('Results: curves not fetched', e); return; }
+      if (token !== this.drawToken || plot !== this.shownPlot()) return;   // a newer draw / payload
       if (plot.has_log) {   // the plot's own log axes; a user toggle stays until they change (Qt rule)
         const key = JSON.stringify([plot.name, plot.log_x, plot.log_y]);
         if (key !== this.logModesKey) { this.logModesKey = key; this.controls.setLogModes(plot.log_x, plot.log_y); }
@@ -1120,13 +1121,15 @@
       F.viewRange = [view[0] + du, view[1] + du, view[2] + dv, view[3] + dv];
       drawField();
     };
-    const end = () => {
+    const end = () => {   // up or cancel: all three listeners go (a once-listener of the other kind would stay)
       F.image.removeEventListener('pointermove', move);
+      F.image.removeEventListener('pointerup', end);
+      F.image.removeEventListener('pointercancel', end);
       F.image.style.cursor = 'grab';
     };
     F.image.addEventListener('pointermove', move);
-    F.image.addEventListener('pointerup', end, { once: true });
-    F.image.addEventListener('pointercancel', end, { once: true });
+    F.image.addEventListener('pointerup', end);
+    F.image.addEventListener('pointercancel', end);
   }
 
   // hover readout: the server's line (canvas readout rule) of the shown reply; one request in flight, latest next
@@ -1324,16 +1327,42 @@
         fillSelect(X.column, reply.x_columns.map((c) => [c, c || '(row)']), reply.x_column);
         X.column.hidden = !reply.table;
         X.view.plotHost.hidden = !reply.plot_visible;
-        X.table.replaceChildren(...(reply.table ? [tableElement(reply.table.headers, reply.table.rows)] : []));
+        fillTable(X.table, reply.table && reply.table.headers, reply.table && reply.table.rows);
       } });
     page.append(X.table);
   }
 
-  function tableElement(headers, rows, tips) {
-    return el('table', { class: 'res-table' },
-      el('thead', {}, el('tr', {}, ...headers.map((c) => el('th', { text: c })))),
-      el('tbody', {}, ...rows.map((row, r) => el('tr', {}, ...row.map((cell, c) =>
-        el('td', { text: cell, title: tips && tips[r] ? tips[r][String(c)] : undefined }))))));
+  // fillTable(box, headers, rows, tips?): box shows the table (headers null: none). The same table again keeps the
+  // shown one (Qt _fill_result_table: a refresh during a run does not rebuild it); rows are added TABLE_CHUNK at a
+  // time as the end comes into view, so a long table result costs its visible rows, not one DOM row per value
+  const TABLE_CHUNK = 500;
+  function fillTable(box, headers, rows, tips) {
+    const signature = JSON.stringify([headers, rows, tips || null]);
+    if (box.shownTable === signature) return;
+    box.shownTable = signature;
+    if (box.tableObserver) { box.tableObserver.disconnect(); box.tableObserver = null; }
+    if (!headers) { box.replaceChildren(); return; }
+    const body = el('tbody');
+    const sentinel = el('tr', {}, el('td', { colspan: String(Math.max(1, headers.length)) }));
+    let next = 0;
+    const more = () => {
+      const end = Math.min(rows.length, next + TABLE_CHUNK);
+      for (let r = next; r < end; r++) {
+        body.append(el('tr', {}, ...rows[r].map((cell, c) =>
+          el('td', { text: cell, title: tips && tips[r] ? tips[r][String(c)] : undefined }))));
+      }
+      next = end;
+      sentinel.firstChild.textContent = `${rows.length - next} more rows…`;
+      if (next < rows.length) body.append(sentinel);
+      else { sentinel.remove(); if (box.tableObserver) { box.tableObserver.disconnect(); box.tableObserver = null; } }
+    };
+    more();
+    box.replaceChildren(el('table', { class: 'res-table' },
+      el('thead', {}, el('tr', {}, ...headers.map((c) => el('th', { text: c })))), body));
+    if (next < rows.length) {
+      box.tableObserver = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) more(); });
+      box.tableObserver.observe(sentinel);
+    }
   }
 
   /* ========================================================================================= Derived values */
@@ -1350,7 +1379,7 @@
   }
 
   function showDerivedRows(reply) {
-    DV.table.replaceChildren(tableElement(R.texts.derived_headers, reply.rows.map((r) => r.texts), reply.rows.map((r) => r.tips)));
+    fillTable(DV.table, R.texts.derived_headers, reply.rows.map((r) => r.texts), reply.rows.map((r) => r.tips));
     DV.series.root.hidden = !R.views.derived_series;
   }
   let derivedToken = 0;
@@ -1420,16 +1449,16 @@
 
   function fillStudyTabs(v) {   // contents of the study summary tabs (app_state results_text / results_study)
     infoLine(SC.info, v.sectors.info);
-    SC.table.replaceChildren(...(v.sectors.headers.length ? [tableElement(v.sectors.headers, v.sectors.rows)] : []));
+    fillTable(SC.table, v.sectors.headers.length ? v.sectors.headers : null, v.sectors.rows);
     const c = v.convergence;
     infoLine(CV.info, c.info, c.color);
-    CV.table.replaceChildren(...(c.headers.length ? [tableElement(c.headers, c.rows)] : []));
+    fillTable(CV.table, c.headers.length ? c.headers : null, c.rows);
     CV.richardson.textContent = c.richardson;
     CV.keep.disabled = !c.can_keep;
     const e = v.estimation;
     infoLine(ES.info, e.info, e.color);
-    ES.parameters.replaceChildren(tableElement(R.texts.parameter_columns, e.parameters));
-    ES.data.replaceChildren(tableElement(R.texts.data_columns, e.data));
+    fillTable(ES.parameters, R.texts.parameter_columns, e.parameters);
+    fillTable(ES.data, R.texts.data_columns, e.data);
     ES.statistics.textContent = e.statistics;
     ES.use.disabled = !e.can_use;
   }
