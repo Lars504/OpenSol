@@ -7,12 +7,13 @@ from dataclasses import replace
 from ..model.definition_helpers import DISCRETIZATION_SETTING
 from ..core.backend import cupy_installed
 from ..model.expressions import CONSTANT_DESCRIPTIONS, FUNCTION_DESCRIPTIONS
-from ..model.geometry import GEOMETRY_KINDS, plane_axes
+from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, plane_axes
 from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_PARAMS, PRECISIONS, SOLVER_BACKENDS,
                             SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES, Param, expected_auto_choice, fill_defaults,
                             known_physics, param_in_space, solver_backend, solver_grid, solver_misfit,
                             unavailable_reason, with_node_precision)
 from ..model.spec import RefinementSpec
+from .canvas_edit import DRAGGABLE_KINDS
 from .document import harmonic_channel_names, solver_users
 from .form_text import display_number, face_labels_3d, parse_number_or_text, selection_entries
 from .mesh_texts import mesh_summary_text, physics_mesh_name
@@ -159,6 +160,21 @@ def axis_params(params, axis):
         label, tip = (text.format(**names) for text in texts)
         relabelled.append(replace(param, label=label, tip=f'{tip}\n\n{plane_tip}'))
     return tuple(relabelled)
+
+
+def geometry_object_hint(spec, geometry_object):
+    """Hint under a geometry object's parameters: how a prism extruded along x / y is drawn, or that a draggable
+    object can also be moved on the canvas; None for the others (composites, the 3D box / cylinder / sphere)."""
+    params = geometry_object.params if isinstance(geometry_object.params, dict) else {}
+    axis = params.get('axis') if spec.is_3d and geometry_object.kind in PRISM_KINDS else None
+    if axis in ('x', 'y'):
+        first, second = plane_axes(axis)
+        return (f'Extruded along {axis}: the shape is drawn in the {first}-{second} plane (the labels above name '
+                'those axes). Edit it here; the canvas shows it but cannot drag it.')
+    if geometry_object.kind in DRAGGABLE_KINDS:
+        return ('You can also drag the object on the canvas while it is selected here. Objects placed with '
+                'expressions cannot be dragged.')
+    return None
 
 
 def feature_params(physics, feature_type, space=''):

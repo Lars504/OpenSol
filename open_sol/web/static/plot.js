@@ -1575,6 +1575,7 @@
     return {$base64: btoa(text), dtype: 'float64'};
   }
 
-  window.OSPlot = {create, createControls, encodeArray, SERIES_COLORS, MARKERS, DASH_STYLES: Object.keys(DASHES),
-                   LEGEND_LOCATIONS};
+  // linearLabel: the axis_tick_strings mirror, shared with canvas.js (one JS copy of the Python rule)
+  window.OSPlot = {create, createControls, encodeArray, linearLabel, SERIES_COLORS, MARKERS,
+                   DASH_STYLES: Object.keys(DASHES), LEGEND_LOCATIONS};
 })();

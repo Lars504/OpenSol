@@ -35,6 +35,7 @@ INTERFACE_OUTLINE_SAMPLES = 2000   # interface selection outlines: sample spacin
 INTERFACE_BAND_PX = 6              # width of the shaded read side of an interface selection [preview pixels]
 GRID_LINES_MAX = 300               # mesh grid lines drawn per axis
 ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # element edges (0..255): absorbing ring / tetra shell, the rest
+MIN_FRAME_FRACTION = 0.5          # fitted view frame: each side at least this fraction of the largest it can be
 SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y scale differs from x by more than this
 
 
@@ -739,6 +740,10 @@ def adapted_cells(adapted):
 
 
 # ---- 3D preview ----
+# a model the 3D preview cannot draw (ExpressionError is a ValueError): shown as text in the picture, not raised
+PREVIEW_SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)
+
+
 def preview_cut_planes(chosen, centres):
     """Cut planes [(axis, position [m])] of the 3D preview's field: the chosen plane on its axis, the middle window
     cell centre on the others (centres: {axis: window cell centres [m]} of the build summary)."""

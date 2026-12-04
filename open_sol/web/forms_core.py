@@ -8,7 +8,7 @@ Section: {title, note, fields, key, level, collapsible, collapsed, check, disabl
 refinement, pole, estimation item), collapsible sections remember their state per key in the browser, `check` is a
 'bool' field drawn in the section header (a checkable group: sweep, mesh refinement, estimation), `disabled` a reason
 the whole section is greyed out (its fields are sent disabled too).
-Field: {key, label, kind, value, text, html, choices: [{value, label, tip, disabled, missing}], unit, tip, min, max,
+Field: {key, label, kind, value, text, html, choices: [{value, label, tip, disabled, missing}], unit, tip, help, min, max,
 enabled, reason, issue, readback, placeholder, single, swatch, level, action, suggestions, ...}; kind 'number' | 'expression' |
 'list' | 'table' | 'text' | 'markdown' | 'choice' | 'bool' | 'names' | 'selection' | 'readonly' | 'note' | 'button'
 | 'grid'. Number-like, list, table and text fields are committed as text (args {key, text}) and parsed here by their
@@ -20,14 +20,15 @@ the Results panel and commits nothing; 'show_panel': shows the panel `panel` (e.
 field are offered while typing (any text is accepted). A 'grid' holds rows of cell fields ({id, cells}) committed like
 any field. A check_value problem never blocks the commit (as in the Qt forms: the value is stored and shown in red); a
 parse problem does (ValueError -> 400). An edit reply may carry a `note` (an edit side effect the Qt GUI reports in
-its status bar). POST /api/forms/check {path, key, text} answers {issue, readback} of uncommitted text (the red mark
+its status bar). `help` is a Param's full help text (What's This, Shift+F1; Qt setWhatsThis). POST /api/forms/check {path, key, text} answers {issue, readback} of uncommitted text (the red mark
 and value read-back while typing)."""
 import json
 from dataclasses import dataclass
 
 from ..app_state.document import issue_node_path
-from ..app_state.form_text import (FormContext, list_text, param_tooltip, parse_list, parse_number_or_text, parse_table,
-                                   same_value, selection_entries, shown_unit, table_text, value_text)
+from ..app_state.form_text import (EMPTY_SELECTION_HINTS, FormContext, list_text, param_tooltip, parse_list,
+                                   parse_number_or_text, parse_table, same_value, selection_entries, shown_unit,
+                                   table_text, value_text)
 from ..app_state.node_forms import node_title
 from ..model.expressions import ExpressionError, error_message
 from ..model.schema import Param, fill_defaults, param_visible
@@ -216,7 +217,7 @@ class Form:
                                          else label_of)
 
     def set_key(self, key):
-        """apply(value) of a dotted spec key of this node (model_view.set_value, the 'set' command's function)."""
+        """apply(value) of a dotted spec key of this node (model_view.set_value)."""
         return lambda value: set_value(self.document, self.path, key, value)
 
     def name_field(self, fields):
@@ -260,7 +261,7 @@ class Form:
 def param_field(param, raw, ctx, key, disabled=None) -> dict:
     """Field description of one Param over its raw stored value (default filled in)."""
     field = {'key': key, 'label': param.label or param.name, 'unit': shown_unit(param.unit), 'tip': param_tooltip(param),
-             'value': raw, 'min': param.min, 'max': param.max, 'issue': None}
+             'help': param.help or None, 'value': raw, 'min': param.min, 'max': param.max, 'issue': None}
     kind = param.kind
     if kind in ('float', 'int', 'expression'):
         field.update(kind='expression' if kind == 'expression' or param.field_dependent or param.state_dependent
@@ -335,10 +336,10 @@ def names_field(key, label, entries, checked, tip='', single=False, kind='names'
 
 def selection_field(spec, key, label, kind, selected, single=False, tip='', **entry_options) -> dict:
     """'selection' check list of form_text.selection_entries (gui.forms.SelectionPicker); hovering an entry
-    highlights it in the model view (OS.highlight), domains filled (hover_fill)."""
+    highlights it in the model view (OS.highlight), domains filled (hover_fill); empty_text: shown without entries."""
     entries = selection_entries(spec, kind, **entry_options)
     return {**names_field(key, label, entries, selected, tip=tip, single=single, kind='selection'),
-            'hover_fill': kind == 'domain'}
+            'hover_fill': kind == 'domain', 'empty_text': EMPTY_SELECTION_HINTS[kind]}
 
 
 # ---- endpoints' work (forms_schema registers the routes) ----

@@ -5,7 +5,9 @@ order on the hook thread; after each change the server sends:
   run_status {label, label_tip, overall, stage_fraction, bar_text, fields: [[key, label, text]], build_memory:
              [[stage, size]], memory: {fraction, percent, text, warning} | null, memory_tip, memory_legend,
              save_run: {enabled, reason}, build_memory_tip, build_memory_headers, bar_tip, memory_starting}
-  status     {text, tab: 'log' | 'issues' | null}: a status-bar message (Qt show_status) and the bottom tab to raise
+  status     {text | null, tab: 'log' | 'issues' | 'results' | null}: a status-bar message (Qt show_status; null:
+             none) and the panel to raise (a study start raises Results and selects the tree's Results node)
+  alert      {title, text}: a message box (Save run failed; its log line comes first)
 and the RunStatus log lines as `log` events (so they also go to app.job_log, the saved run's log.txt). A build's
 warnings and a failed build's issues are app.build_issues (revision, [Issue]): /api/state lists them with the
 document's issues while the document is at the revision the job was requested at (MainWindow._refresh_validation).
@@ -24,6 +26,7 @@ Routes:
 import os
 from types import SimpleNamespace
 
+from ..app_state.document import COMPUTED_RESULTS_NODE
 from ..app_state.file_rules import (EXISTING_FOLDER_INFO, EXISTING_FOLDER_TITLE, NO_RUN_TO_SAVE, check_run_folder,
                                     default_run_name, run_folder_target_text, run_saved_text)
 from ..app_state.run_status import (BUILD_MEMORY_HEADERS, BUILD_MEMORY_TIP, MEMORY_STARTING, PROGRESS_BAR_TIP,
@@ -103,10 +106,16 @@ class RunFollower:
             lines = self.status.sweep_step(SimpleNamespace(**data))
         self._publish(lines)
 
-    def _on_study_started(self, _data, _job):
-        with self.app.doc_lock:
+    def _on_study_started(self, data, _job):
+        """MainWindow._on_study_started: the tree's Results node selected (not for a job of a replaced model), the
+        Results panel in front (a status event without text)."""
+        app = self.app
+        with app.doc_lock:
             self.status.study_started()
+            if data['current'] and app.pump.results_spec is not None:
+                app.document.select(COMPUTED_RESULTS_NODE)
         self._publish()
+        app.broadcast('status', {'text': None, 'tab': 'results'})
 
     def _on_study_finished(self, data, _job):
         with self.app.doc_lock:
@@ -214,9 +223,9 @@ def register(app):
                 app.app_settings.remember_directory(path, 'run')   # the run folder's parent
 
             def failed(error):
-                message = f'Save run failed: Could not save the run to {directory}: {error.message}'
-                app.broadcast('log', {'level': 'error', 'message': message})
-                app.broadcast('status', {'text': 'Save run failed: see the Messages tab', 'tab': 'log'})
+                text = f'Could not save the run to {directory}:\n{error.message}'   # _report_file_failure
+                app.broadcast('log', {'level': 'error', 'message': f"Save run failed: {text.replace(chr(10), ' ')}"})
+                app.broadcast('alert', {'title': 'Save run failed', 'text': text})
 
             pump.call(run_save, saved, failed, keep_if_replaced=True)
         app.broadcast('status', {'text': 'Saving the run…', 'tab': None})

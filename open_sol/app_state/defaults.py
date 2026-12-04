@@ -1,8 +1,17 @@
-"""Start-up defaults both GUIs share: the template a new window shows when no model file is given (or it fails to
-open), and the About text."""
+"""Start-up defaults and app-wide names both GUIs share: the template a new window shows when no model file is given
+(or it fails to open), the About and What's this texts, the settings store's names and the errors that are the
+user's (shown as a message, no traceback)."""
+from ..model.expressions import ExpressionError
 
 DEFAULT_TEMPLATE = 'dielectric_cylinder'   # a model.templates name
 ABOUT_TITLE = 'About open_sol'
+WHATS_THIS_TIP = "Click a control or a setting's label to read its description (Shift+F1; Esc cancels)."
+# organisation / application names of the user settings: Qt QSettings (gui.app), the browser GUI's
+# <config>/<organisation>/<application>.json (web.app_settings)
+SETTINGS_ORGANIZATION = 'open_sol'
+SETTINGS_APPLICATION = 'open_sol'
+# a refused edit or request: its message is for the user (ExpressionError is a ValueError, named for the reader)
+USER_ERRORS = (ValueError, KeyError, ExpressionError)
 
 
 def about_html(version) -> str:

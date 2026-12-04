@@ -16,7 +16,8 @@ from ..app_state.canvas_sweep import BUILD_MESH_TIP, MODEL_VALUES_TIP
 from ..app_state.result_pages import VIEW_IN_BROWSER_TIP
 from ..app_state.canvas_field import (DETAIL_DELAY_MS, dark_field, field_readout,
                                       uniform_tick_strings as _uniform_tick_strings)
-from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, VIEW_CUT_AXIS as _VIEW_CUT_AXIS,
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION,
+                                      VIEW_CUT_AXIS as _VIEW_CUT_AXIS,
                                       VIEWS as _VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
                                       cut_position, cut_tolerance,
                                       element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
@@ -26,7 +27,9 @@ from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, VI
                                       tetrahedron_cut_plane, view_is_stale)
 from ..app_state.canvas_scene import CATEGORY_COLORS, MATERIAL_COLORS  # noqa: F401 (re-exported: preview_3d)
 from ..app_state.canvas_scene import display_grid as _display_grid
-from ..app_state.canvas_scene import (FACE_LABEL_COLOR as _FACE_LABEL_COLOR, HIGHLIGHT_COLOR,
+from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
+                                      LABEL_FILL_RGBA, LAYER_SHADE_RGBA,
+                                      FACE_LABEL_COLOR as _FACE_LABEL_COLOR, HIGHLIGHT_COLOR,
                                       HOVER_COLOR as _HOVER_COLOR,
                                       channel_glyph_type, enabled_features as _enabled_features, face_texts,
                                       glyph_color, glyph_geometry, glyph_symbol, highlight_request,
@@ -49,10 +52,7 @@ from .canvas_sweep import SweepSlidersMixin
 _PG_SYMBOLS = {'star': 'star', 'circle': 'o', 'diamond': 'd'}    # canvas_scene.glyph_symbol -> pyqtgraph symbol
 _GLYPH_PEN_STYLES = {'solid': QtCore.Qt.PenStyle.SolidLine, 'dash': QtCore.Qt.PenStyle.DashLine,
                      'dashdot': QtCore.Qt.PenStyle.DashDotLine}
-_CUT_LINE_COLOR = '#7a3db8'
-_LAYER_SHADE_RGBA = (0, 80, 200, 30)
 _INFO_BOX_MIN_LINES = 2        # text lines always kept below the plot (banner, mesh badge, legend; more scroll)
-_MIN_FRAME_FRACTION = 0.5      # fitted view frame: each side at least this fraction of the largest it can be
 _COLORBAR_AXIS_WIDTH = 64     # px of the colour bar's tick labels, fixed so new levels do not resize the plot
 
 
@@ -194,29 +194,20 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._view_combo = QtWidgets.QComboBox()
         for view, label in _VIEWS:
             self._view_combo.addItem(label, view)
-        self._view_combo.setToolTip(rich_tooltip(
-            '3D models: Top shows one layer of the stack (or every footprint) and is where shapes are drawn and '
-            'moved. Front and Side show the vertical cut through the model at the chosen y or x: select and highlight '
-            'there; z faces can be clicked. Showing a result field, it chooses the cut plane of the Results panel.'))
+        self._view_combo.setToolTip(rich_tooltip(canvas_texts.VIEW_TIP))
         self._view_combo.currentIndexChanged.connect(self._on_view_changed)
         self._layer_label = QtWidgets.QLabel('Layer:')
         self._layer_combo = QtWidgets.QComboBox()
-        self._layer_combo.setToolTip(rich_tooltip(
-            '3D models: the layer of the stack shown and edited. Objects drawn while a layer is chosen get its bottom '
-            'and top height; "All layers" shows every object\'s footprint and draws full-height objects.'))
+        self._layer_combo.setToolTip(rich_tooltip(canvas_texts.LAYER_TIP))
         self._layer_combo.currentIndexChanged.connect(self._on_layer_changed)
         self._cut_label = QtWidgets.QLabel()
         self._cut_spin = QtWidgets.QDoubleSpinBox()
         self._cut_spin.setDecimals(4)
         self._cut_spin.setKeyboardTracking(False)
-        self._cut_spin.setToolTip(rich_tooltip('Position of the cut shown (a result field in the Top view: its height '
-                                               'z). The arrows step one mesh cell; a vertical cut is the dashed line '
-                                               'of the Top view, which can be dragged.'))
+        self._cut_spin.setToolTip(rich_tooltip(canvas_texts.CUT_TIP))
         self._cut_spin.valueChanged.connect(self._on_cut_changed)
         self._stretch_check = QtWidgets.QCheckBox('Stretch z')
-        self._stretch_check.setToolTip(rich_tooltip('Scale the height to fill the view, so thin layers become '
-                                                    'visible. The z axis is then not to scale with the horizontal '
-                                                    'axis.'))
+        self._stretch_check.setToolTip(rich_tooltip(canvas_texts.STRETCH_TIP))
         self._stretch_check.toggled.connect(self._on_stretch_toggled)
         self._view_row = QtWidgets.QWidget()
         view_layout = QtWidgets.QHBoxLayout(self._view_row)
@@ -785,15 +776,15 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             size_axis = model.size_x if axis == 'x' else model.size_y
             line = pg.InfiniteLine(pos=cut_position(model, axis, self._cuts) / model.scale, angle=90 if axis == 'x' else 0,
                                    movable=True, bounds=(0.0, size_axis / model.scale),
-                                   pen=pg.mkPen(_CUT_LINE_COLOR, width=2, style=QtCore.Qt.PenStyle.DashLine),
-                                   hoverPen=pg.mkPen(_CUT_LINE_COLOR, width=3))
+                                   pen=pg.mkPen(CUT_LINE_COLOR, width=2, style=QtCore.Qt.PenStyle.DashLine),
+                                   hoverPen=pg.mkPen(CUT_LINE_COLOR, width=3))
             line.sigPositionChangeFinished.connect(lambda moved, axis=axis: self._on_cut_line_moved(axis, moved))
             self._add_overlay(line, 13)
             return html.escape(canvas_texts.view_links_text(model, self._last_side_view))
         if model.layer is not None:
             item = QtWidgets.QGraphicsRectItem(self._scene_rect((0.0, model.plane_size()[0], *model.layer)))
             item.setPen(pg.mkPen(None))
-            item.setBrush(pg.mkBrush(*_LAYER_SHADE_RGBA))
+            item.setBrush(pg.mkBrush(*LAYER_SHADE_RGBA))
             self._add_overlay(item, -6)
         return html.escape(canvas_texts.view_links_text(model, self._last_side_view))
 
@@ -875,7 +866,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         return pg.PlotCurveItem(x=np.concatenate(xs), y=np.concatenate(ys), pen=pen, connect='finite')
 
     def _text_item(self, text, color, position, anchor, angle=0):
-        item = pg.TextItem(text, color=color, anchor=anchor, angle=angle, fill=pg.mkBrush(255, 255, 255, 170))
+        item = pg.TextItem(text, color=color, anchor=anchor, angle=angle, fill=pg.mkBrush(*LABEL_FILL_RGBA))
         item.setPos(position[0] / self._model.scale, position[1] / self._model.scale)
         return item
 
@@ -927,7 +918,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         for ring in rings:
             item = QtWidgets.QGraphicsRectItem(self._scene_rect(ring))
             item.setPen(pg.mkPen(None))
-            item.setBrush(pg.mkBrush(110, 110, 110, 55))
+            item.setBrush(pg.mkBrush(*ABSORBING_FILL_RGBA))
             self._add_overlay(item, -5)
         text = canvas_texts.absorbing_text(model, kind)
         return [html.escape(text)] if text else []
@@ -1131,7 +1122,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         image = self._highlight_image if image is None else image
         if mask is not None and mask.any():
             rgba = np.zeros(mask.shape + (4,), dtype=np.uint8)
-            rgba[mask] = _rgba(color, 80)
+            rgba[mask] = _rgba(color, HIGHLIGHT_FILL_ALPHA)
             image.setImage(rgba, autoLevels=False, levels=(0, 255), rect=self._scene_rect(model.preview[2]))
             image.show()
 
@@ -1178,7 +1169,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         if grid is None:
             return [html.escape(canvas_texts.MESH_UNAVAILABLE_TEXT)]
         ends = grid_line_segments(grid) / model.scale
-        self._add_overlay(pg.PlotCurveItem(x=ends[:, 0], y=ends[:, 1], connect='pairs', pen=pg.mkPen((0, 0, 0, 80))),
+        self._add_overlay(pg.PlotCurveItem(x=ends[:, 0], y=ends[:, 1], connect='pairs', pen=pg.mkPen(GRID_LINE_RGBA)),
                           -4)
         self._add_window_outline(*grid['window'])
         return _plain_html(canvas_texts.tensor_mesh_texts(model, mesh, grid))
@@ -1217,7 +1208,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
     def _draw_mapped_mesh(self, model):
         """Polar / spherical mesh: the arcs (r edges) and rays (angle edges) of the logical grid; legend lines."""
         polylines, r_step, angle_step = mapped_mesh_polylines(model)
-        self._add_overlay(self._polyline_item(polylines, pg.mkPen((0, 0, 0, 80))), -4)
+        self._add_overlay(self._polyline_item(polylines, pg.mkPen(GRID_LINE_RGBA)), -4)
         return _plain_html(canvas_texts.mapped_mesh_texts(model.mesh, model.domain_map, r_step, angle_step))
 
     # ---- view range ----
@@ -1259,7 +1250,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
 
     def _place_plot(self):
         """Plot frame at the top of the plot area, tight to `_box_aspect` (the whole area without one) but each view
-        side at least _MIN_FRAME_FRACTION of its largest (unequal scales then); the text box takes the rest below."""
+        side at least MIN_FRAME_FRACTION of its largest (unequal scales then); the text box takes the rest below."""
         area_width, area_height = self._plot_area.width(), self._plot_area.height()
         spacing = 2
         max_height = max(area_height - self._info_min_height - spacing, 1)
@@ -1275,8 +1266,8 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             if view_height > largest_view_height:
                 view_height = largest_view_height
                 view_width = view_height / self._box_aspect
-            view_width = max(view_width, _MIN_FRAME_FRACTION * largest_view_width)
-            view_height = max(view_height, _MIN_FRAME_FRACTION * largest_view_height)
+            view_width = max(view_width, MIN_FRAME_FRACTION * largest_view_width)
+            view_height = max(view_height, MIN_FRAME_FRACTION * largest_view_height)
             width = min(round(view_width + extra_width), area_width)
             height = min(round(view_height + extra_height), max_height)
         old = self._graphics.geometry()

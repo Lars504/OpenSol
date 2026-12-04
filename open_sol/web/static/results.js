@@ -389,24 +389,28 @@
                 action: () => { this.compared = []; this.refresh(); } }];
     }
 
-    async addFile() {
-      const path = await OS.fileDialog({ mode: 'open', title: 'Compare curve data', kind: 'import',
-                                         filter: ['.npz', '.csv'] });
-      if (!path) return;
-      let reply;
-      try { reply = await OS.post('/api/results/compare_file', { path, tags: this.compared.map((c) => c.tag) }); }
-      catch (e) { setMessage(e.message, true); return; }
-      if (!reply.available) { setMessage(reply.message, true); return; }
-      let choice = reply.choices[0];
-      if (reply.choices.length > 1) {
-        const select = el('select', {}, ...reply.choices.map((c, i) => el('option', { value: String(i), text: c.label })));
-        const ok = await modal('Compare data', [el('p', { text: `${reply.stem} holds ${reply.choices.length - 1} plots. Compare:` }), select],
-                               [['Cancel', false], ['OK', true]]);
-        if (!ok) return;
-        choice = reply.choices[Number(select.value)];
+    async addFile() {   // several files at once (Qt getOpenFileNames); failures are one message after the loop
+      const paths = await OS.fileDialog({ mode: 'open_many', title: 'Compare curve data', kind: 'import',
+                                          filter: ['.npz', '.csv'] });
+      if (!paths) return;
+      const failures = [];
+      for (const path of paths) {
+        let reply;
+        try { reply = await OS.post('/api/results/compare_file', { path, tags: this.compared.map((c) => c.tag) }); }
+        catch (e) { failures.push(e.message); continue; }
+        if (!reply.available) { failures.push(reply.message.replace(/^Compare data: /, '')); continue; }   // one prefix
+        let choice = reply.choices[0];
+        if (reply.choices.length > 1) {
+          const select = el('select', {}, ...reply.choices.map((c, i) => el('option', { value: String(i), text: c.label })));
+          const ok = await modal('Compare data', [el('p', { text: `${reply.stem} holds ${reply.choices.length - 1} plots. Compare:` }), select],
+                                 [['Cancel', false], ['OK', true]]);
+          if (!ok) continue;
+          choice = reply.choices[Number(select.value)];
+        }
+        this.compared.push({ kind: 'file', path, plot: choice.plot, tag: choice.tag });
       }
-      this.compared.push({ kind: 'file', path, plot: choice.plot, tag: choice.tag });
-      if (!this.shownPlot() || this.shownPlot().empty) setMessage(`Compared data is drawn over a plot: ${this.payload ? this.payload.empty_text : 'compute first'}.`);
+      if (failures.length) setMessage(`Compare data: ${failures.join('; ')}`, true);
+      else if (!this.shownPlot() || this.shownPlot().empty) setMessage(`Compared data is drawn over a plot: ${this.payload ? this.payload.empty_text : 'compute first'}.`);
       this.refresh();
     }
 
@@ -554,8 +558,8 @@
     F.planeLabel = el('span', { text: 'Cut plane' });
     F.planeRow = el('span', { class: 'res-row' }, F.axis, F.position);
     F.followBox = el('input', { type: 'checkbox', checked: true, onchange: () => { F.pausedByView = false; } });
-    F.cmap = el('select', { title: 'Colormap', onchange: () => drawField() });
-    F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; drawField(); } });
+    F.cmap = el('select', { title: 'Colormap', onchange: () => styleChanged() });
+    F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; styleChanged(); } });
     F.unfold = el('input', { type: 'checkbox', title: T.unfold_tip, onchange: () => reshow() });
     F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => {
       // the canvas field view follows (gui: canvas.set_show_field_mesh), as does this tab's map
@@ -573,7 +577,7 @@
                           onchange: () => { rateLabel(); if (F.playing) startTimer(); } });
     F.loop = el('input', { type: 'checkbox' });
     F.fixed = el('input', { type: 'checkbox', checked: true, title: T.fixed_limits_tip,
-                            onchange: () => { if (F.shown && F.shown.kind === 'frame') drawField(); } });
+                            onchange: () => { if (F.shown && F.shown.kind === 'frame') styleChanged(); } });
     F.rate = el('span', { class: 'res-msg' });
     F.exportVolume = el('button', { text: 'Export volume…', title: T.export_volume_tip, onclick: () => exportVolume() });
     F.image = el('canvas', { class: 'img' });
@@ -714,6 +718,9 @@
     }
     if (currentPlane() !== before) { clearTimeout(F.cutTimer); F.cutTimer = setTimeout(onPlaneChosen, CUT_DELAY_MS); }
   });
+  // the canvas' View in browser button: one handler for both buttons (gui: canvas.view_in_browser_requested ->
+  // MainWindow._view_in_browser); emitted inside its click, so window.open still runs before any await
+  OS.on('view_in_browser_requested', () => viewInBrowser());
 
   function fieldQuery(extra) {
     return { ...selection(), plane: currentPlane(), unfold: F.unfold.checked, mesh: F.mesh.checked, ...extra };
@@ -771,7 +778,20 @@
       component: reply.component, plane: reply.plane ? `${reply.plane[0]}:${reply.plane[1]}` : null,
       snapshot: shown.query.snapshot ?? null, kept: shown.query.kept ?? null, live: shown.query.live ?? null,
       dft: shown.query.dft ?? null, frequency: shown.query.frequency ?? null, intensity: shown.query.intensity ?? null,
-      unfold: F.unfold.checked, colormap: F.cmap.value && F.cmap.value !== 'auto' ? F.cmap.value : null, sweep_value: reply.sweep_value } }));
+      unfold: F.unfold.checked, sweep_value: reply.sweep_value, ...fieldStyle() } }));
+  }
+
+  function fieldStyle() {   // the colours the canvas field view and 3D preview planes follow (gui canvas set_colormap /
+    // set_symmetric, show_field's color_range: the fixed replay limits); canvas.js listens to 'os:field-style' too
+    const reply = F.shown && F.shown.reply;
+    const fixed = F.shown && F.shown.kind === 'frame' && F.fixed.checked && reply && reply.fixed_levels;
+    return { colormap: F.cmap.value || null, symmetric: F.symmetricBox.checked,   // '': the field's own
+             color_range: fixed ? reply.fixed_levels.plain : null };
+  }
+
+  function styleChanged() {
+    drawField();
+    if (F.shown) window.dispatchEvent(new CustomEvent('os:field-style', { detail: fieldStyle() }));
   }
 
   function showState(quiet) {   // gui show_selected_field: the session state

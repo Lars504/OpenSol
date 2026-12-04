@@ -3,8 +3,10 @@ viz.scene_figure), redrawn 300 ms after an edit and only while visible; drag to 
 optionally the Results field on x, y and z cut planes (fetched through the ResultsPanel)."""
 from PySide6 import QtCore, QtWidgets
 
-from ..app_state.canvas_model import preview_z_stretch
-from ..app_state.canvas_texts import PREVIEW_2D_TEXT, cut_planes_failed_text, preview_note
+from ..app_state.canvas_model import PREVIEW_SCENE_ERRORS, preview_z_stretch
+from ..app_state.canvas_texts import (PREVIEW_2D_TEXT, PREVIEW_EXPORT_TIP, PREVIEW_EXPORT_TYPES, PREVIEW_NOTHING_TEXT, PREVIEW_PLANES_TIP,
+                                      PREVIEW_RESET_TIP, PREVIEW_STRETCH_TIP, PREVIEW_TIP, cut_planes_failed_text,
+                                      preview_note)
 from ..model.expressions import error_message
 from ..model.scene_3d import build_scene
 from ..viz.scene_figure import DEFAULT_VIEW, PLANE_CELLS, draw_scene_3d, new_scene_axes
@@ -13,9 +15,7 @@ from .forms import rich_tooltip, wrapped_label
 from .helpers import ask_save_path, remember_directory
 
 _REDRAW_DELAY_MS = 300
-_SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # ExpressionError is a ValueError
 _EXPORT_ERRORS = (OSError, ValueError, RuntimeError)
-_EXPORT_TYPES = (('PNG image', '.png'), ('PDF document', '.pdf'), ('SVG image', '.svg'))
 
 
 class Preview3DPanel(QtWidgets.QWidget):
@@ -45,23 +45,17 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._timer.timeout.connect(self._redraw_if_visible)
 
         self._stretch_check = QtWidgets.QCheckBox('Stretch z')
-        self._stretch_check.setToolTip(rich_tooltip('Draw the height larger, so thin layers become visible. The '
-                                                    'height is then not to scale with the width.'))
+        self._stretch_check.setToolTip(rich_tooltip(PREVIEW_STRETCH_TIP))
         self._stretch_check.toggled.connect(lambda _checked: self._schedule(0))
         self._planes_check = QtWidgets.QCheckBox('Field cut planes')
-        self._planes_check.setToolTip(rich_tooltip(
-            'Show the field chosen in Results on three cuts through the model in one colour scale: the cut plane '
-            'chosen there, and the middle of the model across the other two directions.\n\n'
-            '- The objects are then drawn as outlines only.\n'
-            '- Colours follow the colormap and symmetric-limits choice of Results.\n'
-            '- The planes show the current results (after a build or a computation), not the edited model.'))
+        self._planes_check.setToolTip(rich_tooltip(PREVIEW_PLANES_TIP))
         self._planes_check.toggled.connect(self._on_planes_toggled)
         self._planes_check.setVisible(field_source is not None)
         reset_button = QtWidgets.QPushButton('Reset view')
-        reset_button.setToolTip('Back to the starting viewing direction and zoom.')
+        reset_button.setToolTip(PREVIEW_RESET_TIP)
         reset_button.clicked.connect(self._reset_view)
         export_button = QtWidgets.QPushButton('Export image…')
-        export_button.setToolTip('Save the picture as shown (PNG, PDF or SVG).')
+        export_button.setToolTip(PREVIEW_EXPORT_TIP)
         export_button.clicked.connect(self._export_image)
         controls = QtWidgets.QHBoxLayout()
         controls.setContentsMargins(4, 2, 4, 0)
@@ -75,10 +69,7 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._layout.setSpacing(2)
         self._layout.addLayout(controls)
         self._layout.addWidget(self._note)
-        self.setToolTip(rich_tooltip('Perspective picture of the model: drag with the left mouse button to turn it, '
-                                     'with the right one to zoom.\n\nView only: objects are drawn and edited on the '
-                                     'canvas. Dashed outlines are objects cut out of (or intersected with) another '
-                                     'in a combination.'))
+        self.setToolTip(rich_tooltip(PREVIEW_TIP))
 
         document.changed.connect(self._on_document_changed)
         document.replaced.connect(self._on_document_replaced)
@@ -133,7 +124,7 @@ class Preview3DPanel(QtWidgets.QWidget):
         self._last_highlight = self._current_highlight()
         try:
             scene = build_scene(spec, self._document.parameters(), self._registry, highlight=self._last_highlight)
-        except _SCENE_ERRORS as exc:
+        except PREVIEW_SCENE_ERRORS as exc:
             self._show_note(f'Cannot draw the model: {error_message(exc)}', canvas=False)
             return
         self._ensure_canvas()
@@ -214,9 +205,9 @@ class Preview3DPanel(QtWidgets.QWidget):
 
     def _export_image(self):
         if self._figure is None or self._canvas is None or not self._canvas.isVisible():
-            self.message.emit('Nothing to export: the 3D preview shows no model')
+            self.message.emit(PREVIEW_NOTHING_TEXT)
             return
-        path = ask_save_path(self, self._document, 'Export 3D preview', '3d_preview.png', _EXPORT_TYPES)
+        path = ask_save_path(self, self._document, 'Export 3D preview', '3d_preview.png', PREVIEW_EXPORT_TYPES)
         if not path:
             return
         remember_directory(path)

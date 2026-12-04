@@ -196,7 +196,7 @@
       const reply = await OS.post('/api/flow/picture', body);
       OS.notice(`Saved the solve flow picture to ${reply.path}`);
     } catch (error) {
-      OS.notice(`Save picture: ${error.message || error}`, true);
+      OS.alert('Save picture', `Could not write ${path}:\n${error.message || error}`);   // Qt: a warning box
     }
   }
 

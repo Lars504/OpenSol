@@ -20,11 +20,11 @@ Step-by-step conda setup (separate environment, optional cupy / GPU): `INSTALL.m
   CUDA-specific: `pip install cupy-cuda12x` (CUDA 12) or `cupy-cuda11x`. Without cupy open_sol and the GUI still
   start: Solvers 'Run on' Automatic then picks the processor (CPU backend), and the physics types without a CPU
   backend are greyed out / refused by validation.
-- From the repository root: `pip install -e ".[gui]"` (extras: `cuda12` / `cuda11` = cupy, `gui` = PySide6 +
-  pyqtgraph, `cudss` = nvmath-python for the cuDSS sparse direct solver on the GPU, which some 3D FEM examples and
+- From the repository root: `pip install -e .` (extras: `cuda12` / `cuda11` = cupy, `gui` = PySide6 +
+  pyqtgraph for the Qt GUI only (the browser GUI needs neither), `cudss` = nvmath-python for the cuDSS sparse direct solver on the GPU, which some 3D FEM examples and
   self-tests need, `mumps` = python-mumps and `pardiso` = pydiso for the multicore MUMPS / Intel MKL PARDISO sparse
   direct solvers on the processor). numpy, scipy and matplotlib are always installed. Install editable (`-e`): the
-  GUI's Examples menu reads `examples/` beside the package.
+  GUIs' Examples menu reads `examples/` beside the package.
 - MUMPS and PARDISO are optional host back ends of the direct and eigen solvers (`sparse_direct` back_end /
   `arpack_shift_invert` factorization `mumps`, `pardiso`, each also `_mixed`): opt-in per solver node, never chosen by
   Automatic, on both backends. python-mumps (BSD wrapper of the CeCILL-C MUMPS library) is best installed from
@@ -41,7 +41,15 @@ Step-by-step conda setup (separate environment, optional cupy / GPU): `INSTALL.m
 
 ## Quickstarts
 
-GUI: `python -m open_sol.gui`.
+GUI in the browser: `python -m open_sol.web [model.json]` starts a local server, prints its URL and opens the
+browser (`--no-browser`: the URL only; `--port N`: a fixed port, default a free one; `--host`: the address to listen
+on, default 127.0.0.1). It needs no extra package. The server listens on 127.0.0.1 only and refuses requests whose
+Host / Origin is not that address or a non-JSON POST (another web page cannot drive it); `--host 0.0.0.0` lets anyone
+who reaches the machine open, save and run files as you. On a remote GPU machine keep the default and tunnel:
+`python -m open_sol.web --port 8765 --no-browser` there, `ssh -L 8765:127.0.0.1:8765 <host>` locally, then open
+http://localhost:8765/. One server process is one window (one model, one GPU worker); File > New window starts
+another on a free port (tunnel that port too). The Qt GUI (`python -m open_sol.gui`, needs the `gui` extra) is being
+retired; the browser GUI imports its recent files, last folder and plot styles once (Linux; see `INSTALL.md`).
 
 1. Template, check, run (headless, the path for agents; the same as `examples/headless_run.py`):
 
@@ -89,7 +97,7 @@ GUI: `python -m open_sol.gui`.
 | The same from Python, results as arrays | `open_sol.api`: `template`, `load` / `save`, `check`, `run` -> `Results` (parameter sweeps: `examples/multiphysics/tfln_ring_thermo_optic.py`) |
 | Custom loops over a built model (solver steps the studies do not offer) | `open_sol.build(spec)` -> Session (`physics`, `runner.couplings`, `field`, `derived_values`) |
 | EM scripts without a model file, direct solver access | `open_sol.Simulation` (see `examples/em/*.py`) |
-| Interactive editing and plots | `python -m open_sol.gui` |
+| Interactive editing and plots | `python -m open_sol.web` (browser; `python -m open_sol.gui`: the Qt GUI being retired) |
 
 Never run `api.run` and the GUI's worker in one process: both use the GPU on their own thread.
 

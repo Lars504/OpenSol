@@ -20,6 +20,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   in the returned value fails the task). Its callbacks are dropped once the document is replaced
   (`advance_generation`, called by ResultsPanel on `replaced`) unless `keep_if_replaced` (Save run, View in browser:
   they act on the run they captured).
+- WorkerBridge only emits signals: its job rules are `app_state.worker_jobs.WorkerJobs` (shared with web.worker_pump);
+  change a rule there.
 - Bridge state (`WorkerBridge.results_spec`, `last_build_summary`, `last_study_summary`; when each is cleared: its
   handler) says whether a session / finished run exists: File > Save run, View in browser and the results panel read
   it (a sweep whose last value failed leaves no session: the banner names the cause, session fetches are skipped).

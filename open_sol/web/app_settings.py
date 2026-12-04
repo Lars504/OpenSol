@@ -20,13 +20,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
 from ..app_state.examples import EXAMPLES_DIR, ExampleCatalog, examples_menu_tree  # noqa: F401 (re-exported)
 from ..model.expressions import error_message
 from ..viz.curve_figure import PlotStyle
 
-# as gui.main_window SETTINGS_ORGANIZATION / SETTINGS_APPLICATION (the names app.main gives QSettings)
-SETTINGS_ORGANIZATION = 'open_sol'
-SETTINGS_APPLICATION = 'open_sol'
 SETTINGS_PATH_ENV = 'OPEN_SOL_WEB_SETTINGS'   # optional override of the settings file path (tests, portable setups)
 
 RECENT_FILES = 'recent_files'                 # [absolute model paths], newest first (gui.main_window key)
@@ -38,6 +36,7 @@ PLOT_STYLE_KEYS = ('curve_plot_style', 'canvas_plot_style')   # gui PlotPanel se
 LAYOUT = 'layout'                             # {panel or splitter name: size or [sizes]} (front-end units)
 THEME = 'theme'
 WINDOWS = 'web_windows'                       # {pid: {url, port, model, started}} of the running browser-GUI servers
+QT_SETTINGS_IMPORTED = 'qt_settings_imported'  # True once qt_settings.import_qt_settings ran for this file
 THEMES = ('system', 'light', 'dark')
 _MAX_LAYOUT_SIZES = 16
 
@@ -113,6 +112,12 @@ def _check_windows(key, value):
     return dict(value)
 
 
+def _check_bool(key, value):
+    if not isinstance(value, bool):
+        raise ValueError(f'setting {key!r} must be true or false, not {value!r}')
+    return value
+
+
 def _check_theme(key, value):
     if value not in THEMES:
         raise ValueError(f'setting {key!r} must be one of {", ".join(THEMES)}, not {value!r}')
@@ -161,6 +166,7 @@ SETTINGS = {RECENT_FILES: Setting([], _check_recent_files),
             LAYOUT: Setting({}, _check_layout, merge=True),
             THEME: Setting('system', _check_theme),
             WINDOWS: Setting({}, _check_windows, merge=True),
+            QT_SETTINGS_IMPORTED: Setting(False, _check_bool),
             **{key: Setting({}, _check_style_entries, merge=True) for key in PLOT_STYLE_KEYS}}
 
 
@@ -288,6 +294,10 @@ class AppSettings:
 
     def get(self, key):
         return self._stored(self._read_file(), key)
+
+    def stored_keys(self) -> set:
+        """Keys the file holds a value for (absent ones read as their defaults)."""
+        return {key for key, value in self._read_file().items() if value is not None}
 
     def get_all(self) -> dict:
         data = self._read_file()

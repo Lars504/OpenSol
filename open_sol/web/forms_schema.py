@@ -30,8 +30,8 @@ from ..app_state.node_forms import (COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS, COUP
                                     SELECTIONS_INTRO, SOLVE_FLOW_TIP, SOLVER_COMBO_TIP, SOLVER_DEFAULT_PARAMS,
                                     SOLVER_ROLE_TIP, SOLVER_USED_BY_TIP, SOLVERS_INTRO, assigned_solver,
                                     axis_params, coupling_params, couplings_empty_hint, domain_edit, domain_values,
-                                    expression_help_text, feature_params, model_counts_text, parameter_edit,
-                                    parameter_value_text, physics_mesh_entries, physics_mesh_value,
+                                    expression_help_text, feature_params, geometry_object_hint, model_counts_text,
+                                    parameter_edit, parameter_value_text, physics_mesh_entries, physics_mesh_value,
                                     physics_studies_text, remove_parameters_edit, selection_hint,
                                     selection_kind_edit, shown_physics_settings, solver_default_edit,
                                     solver_default_values, solver_entries, solver_in_use_text, solver_roles_in_study,
@@ -234,10 +234,14 @@ def _build_geometry(form):
                   if spec.is_3d or param.name not in Z_PARAM_NAMES or values.get(param.name) is not None)
     axis = values.get('axis') if spec.is_3d and geometry_object.kind in PRISM_KINDS else None
     ctx = form.context(exclude_names={name} | non_domain)
-    form.param_fields(form.section('Parameters'), axis_params(shown, axis), values, ctx, 'params.',
+    parameters = form.section('Parameters')
+    form.param_fields(parameters, axis_params(shown, axis), values, ctx, 'params.',
                       lambda key: form.set_key(f'params.{key}'),
                       unknown_remover=_remover(form, 'geometry', lambda spec: spec.geometry_object(name).params,
                                                'parameter'))
+    hint = geometry_object_hint(spec, geometry_object)
+    if hint:
+        form.note(parameters, 'canvas_hint', hint)
 
 
 def _build_selection(form):

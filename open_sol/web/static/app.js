@@ -35,7 +35,7 @@
      OS.refresh()            coalesced GET /api/state refetch + redraw (then the 'state' event)
      OS.nodeMenu(x, y, path) the context menu of node `path` at client (x, y) (the tree's right-click menu: entries
                              and rules from GET /api/tree/actions)
-     OS.fileDialog({mode: 'open' | 'save' | 'folder', title, kind, initialName, filter, startDir})
+     OS.fileDialog({mode: 'open' | 'open_many' | 'save' | 'folder', title, kind, initialName, filter, startDir})
                              -> Promise<path | null>: the server-side file browser (paths on the server machine; null
                              = cancelled); start folder and remembered folder per kind ('model' | 'run' | 'export' |
                              'import')
@@ -150,6 +150,19 @@ async function postJSON(path, obj) {
   return res.json();
 }
 
+/* POST to a route whose refusals are 400 {error} (server USER_ERRORS): {ok: true, value} | {ok: false, error};
+   other failures throw (as postJSON) */
+async function postRefusable(path, obj) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) });
+  if (res.status === 400) {
+    let error = res.statusText;
+    try { error = (await res.json()).error || error; } catch (_) { /* no JSON body */ }
+    return { ok: false, error };
+  }
+  if (!res.ok) throw await httpError(res);
+  return { ok: true, value: await res.json() };
+}
+
 /* POST a command. Returns the reply ({ok, result} | {ok:false, error}); transport / HTTP failures go to the banner and
    return null, so callers only handle refusals. */
 async function commandReply(op, args = {}) {
@@ -198,8 +211,10 @@ async function refresh() {
       S.dirty = { dirty: !!S.state.dirty, path: S.state.path || '' };
       if (!S.startupShown && S.started) {
         S.startupShown = true;
-        for (const e of S.state.startup_errors || []) {
-          showError('Start-up error', typeof e === 'string' ? e : e.message || JSON.stringify(e), e && e.traceback);
+        for (const e of S.state.startup_errors || []) {   // gui.app: the error line, then the 'Open failed' dialog
+          const text = typeof e === 'string' ? e : e.message || JSON.stringify(e);
+          logLine('error', text);
+          alertDialog('Open failed', text);
         }
         for (const text of S.state.startup_notices || []) notice(text);
       }
@@ -395,6 +410,7 @@ function renderToolbar() {
   $('btnStop').disabled = !controllable;
   $('btnPause').setAttribute('aria-pressed', r.paused ? 'true' : 'false');
   $('btnPause').textContent = r.paused ? 'Resume' : 'Pause';
+  renderToolButtons();
 }
 
 /* commit what the settings form holds before an operation that reads or replaces the model */
@@ -418,9 +434,37 @@ function wireToolbar() {
   $('btnUndo').onclick = () => flushed('undo');
   $('btnRedo').onclick = () => flushed('redo');
   $('btnBuild').onclick = () => flushed('build');
-  $('btnCompute').onclick = () => flushed('compute');
+  $('btnCompute').onclick = compute;
   $('btnPause').onclick = togglePause;
   $('btnStop').onclick = () => run('stop');
+}
+
+/* MainWindow._compute: validation errors refuse it (the Validation tab in front, the status text; no log line) */
+const VALIDATION_REFUSAL = /^\d+ validation errors?: /;   // server._cmd_compute's text
+async function compute() {
+  await flushEdits();
+  const reply = await commandReply('compute');
+  if (!reply) return;
+  if (reply.ok) { refresh(); return; }
+  if (!VALIDATION_REFUSAL.test(reply.error)) { refused('compute', reply.error); return; }
+  notice(reply.error, true);
+  refresh();
+  if (panels.has('issues')) showPanel('issues');
+}
+
+/* the canvas tools of the toolbar (OS.canvasTools entries with toolbar: true), drawn once the canvas is loaded */
+function renderToolButtons() {
+  const host = $('toolButtons');
+  if (!host) return;
+  if (!host.childElementCount && canvasReady()) {
+    host.replaceChildren(...OS.canvasTools().filter((t) => t.toolbar).map((t) => el('button', {
+      text: t.label, title: `Canvas tool: ${t.label.toLowerCase()}`, dataset: { tool: t.name },
+      onclick: () => { try { OS.canvasTool(t.name); } catch (e) { notice(e.message, true); } } })));
+    host.hidden = !host.childElementCount;
+    $('toolButtonsSep').hidden = host.hidden;
+  }
+  const current = canvasReady() ? OS.canvasTool() : null;
+  for (const b of host.children) b.setAttribute('aria-pressed', b.dataset.tool === current ? 'true' : 'false');
 }
 
 const togglePause = () => run(S.state && S.state.run && S.state.run.paused ? 'resume' : 'pause');
@@ -450,14 +494,19 @@ async function save(asNew) {
   return fileOp('save', file ? { file } : {}, 'Save failed');
 }
 
-/* a file operation: its status text on success; a refusal is an error line in Messages and a notice (Qt
-   _report_file_failure: log + dialog) */
+/* a failed new / open / save / window start (Qt _report_file_failure): an error line in Messages, then the dialog */
+function reportFileFailure(title, text) {
+  logLine('error', `${title}: ${String(text).replace(/\n/g, ' ')}`);
+  return alertDialog(title, text);
+}
+
+/* a file operation: its status text on success; a refusal goes to reportFileFailure (the server composes Qt's texts:
+   'Could not open <path>:\n<reason>') */
 async function fileOp(op, args, failure) {
   const reply = await commandReply(op, args);
   if (!reply) return false;
   if (!reply.ok) {
-    logLine('error', `${failure}: ${reply.error}`);
-    notice(`${failure}: ${reply.error}`, true);
+    await reportFileFailure(failure, reply.error);
     return false;
   }
   if (reply.result) notice(reply.result);
@@ -495,16 +544,13 @@ async function startWindow(mode, path, title, status) {
   const tab = window.open('', '_blank');
   if (tab) tab.document.write('<p style="font:14px sans-serif">Starting open_sol…</p>');
   notice(status);
-  try {
-    const reply = await postJSON('/api/windows/new', { mode, path });
-    if (tab) tab.location.href = reply.url;
-    else notice(`The new window is at ${reply.url} (the browser blocked the tab: open it by hand)`, true);
-    logLine('info', `${status}: ${reply.url}`);
-  } catch (e) {
-    if (tab) tab.close();
-    logLine('error', `${title}: ${e.message}`);
-    showError(title, e.message, e.traceback);
-  }
+  let reply;
+  try { reply = await postRefusable('/api/windows/new', { mode, path }); }
+  catch (e) { if (tab) tab.close(); showError(title, e.message, e.traceback); return; }
+  if (!reply.ok) { if (tab) tab.close(); reportFileFailure(title, reply.error); return; }
+  if (tab) tab.location.href = reply.value.url;
+  else notice(`The new window is at ${reply.value.url} (the browser blocked the tab: open it by hand)`, true);
+  logLine('info', `${status}: ${reply.value.url}`);
 }
 const newWindow = () => startWindow('new', null, 'New window failed', 'Opening a new window');
 async function openInNewWindow() {
@@ -677,7 +723,7 @@ function studyMenu() {
   return [
     item('Build', () => flushed('build'), { enabled: !r.running, key: 'F7',
       tip: 'Set up the model on the graphics card without running the study, and report any setup errors' }),
-    item('Compute', () => flushed('compute'), { enabled: !r.running, key: 'F8', tip: 'Validate, build and run the study' }),
+    item('Compute', compute, { enabled: !r.running, key: 'F8', tip: 'Validate, build and run the study' }),
     item(r.paused ? 'Resume' : 'Pause', togglePause, { enabled: controllable, tip: 'Pause or resume the running study' }),
     item('Stop', () => run('stop'), { enabled: controllable, tip: 'Stop the running study' }),
     SEP,
@@ -726,8 +772,9 @@ async function examplesMenu() {
   return convert(tree.children);
 }
 
-function helpMenu() {
-  return [item("What's this?", startWhatsThis, { key: 'Shift+F1', tip: WHATS_THIS_TIP }), SEP,
+async function helpMenu() {
+  const about = await aboutTexts();
+  return [item("What's this?", startWhatsThis, { key: 'Shift+F1', tip: about.whats_this_tip }), SEP,
           item('About open_sol', showAbout)];
 }
 
@@ -762,12 +809,20 @@ async function openMenubarMenu(index) {
 }
 
 /* ================================================================================== what's this / about */
-const WHATS_THIS_TIP = 'Click a control or a setting\'s label to read its description (Shift+F1; Esc cancels).';
+/* GET /api/about once: the About title / text and the What's this tip (app_state.defaults, Qt's wording) */
+let aboutReply = null;
+function aboutTexts() {
+  if (!aboutReply) {
+    aboutReply = getJSON('/api/about');
+    aboutReply.catch(() => { aboutReply = null; });   // retried next time
+  }
+  return aboutReply;
+}
 let whatsThis = false, whatsThisPopup = null;
-function startWhatsThis() {
+async function startWhatsThis() {
   whatsThis = true;
   document.body.classList.add('whats-this');
-  notice(WHATS_THIS_TIP);
+  try { notice((await aboutTexts()).whats_this_tip); } catch (e) { showError("What's this text unavailable", e.message, e.traceback); }
 }
 function endWhatsThis() { whatsThis = false; document.body.classList.remove('whats-this'); }
 function whatsThisClick(e) {
@@ -776,8 +831,10 @@ function whatsThisClick(e) {
   e.preventDefault();
   e.stopPropagation();
   endWhatsThis();
-  const target = e.target.closest('[title]');
-  whatsThisPopup = el('div', { class: 'whatsthis', text: target ? target.getAttribute('title') : 'No description here.' });
+  const described = e.target.closest('[data-whatsthis]');   // forms.js: a setting's help text (Qt setWhatsThis)
+  const target = described || e.target.closest('[title]');
+  const text = described ? described.dataset.whatsthis : target ? target.getAttribute('title') : '';
+  whatsThisPopup = el('div', { class: 'whatsthis', text: text || 'No description here.' });
   document.body.append(whatsThisPopup);
   whatsThisPopup.style.left = `${Math.min(e.clientX, innerWidth - whatsThisPopup.offsetWidth - 8)}px`;
   whatsThisPopup.style.top = `${Math.min(e.clientY + 12, innerHeight - whatsThisPopup.offsetHeight - 8)}px`;
@@ -785,7 +842,7 @@ function whatsThisClick(e) {
 
 async function showAbout() {
   let about;
-  try { about = await getJSON('/api/about'); } catch (e) { showError('About failed', e.message, e.traceback); return; }
+  try { about = await aboutTexts(); } catch (e) { showError('About failed', e.message, e.traceback); return; }
   const text = el('div', { class: 'msg' });
   text.innerHTML = about.html;   // app_state.defaults.about_html: fixed rich text of the server
   openModal([el('header', {}, el('span', { text: about.title })), text,
@@ -801,7 +858,7 @@ function onKeyDown(e) {
   const act = (fn) => { e.preventDefault(); fn(); };
   if (!mod && !e.altKey) {
     if (e.key === 'F7') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) flushed('build'); });
-    if (e.key === 'F8') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) flushed('compute'); });
+    if (e.key === 'F8') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) compute(); });
     if (e.key === 'F1' && e.shiftKey) return act(startWhatsThis);
     if (e.key === 'Escape') closeMenu();
     if (e.key === 'Delete' && !text && deleteScope(e.target)) act(deleteNode);
@@ -873,6 +930,9 @@ function renderTree() {
       if (row.querySelector('input.rename')) return;
       if (e.target.classList.contains('twist') && kids.length) { toggle(key); return; }
       treeClick(e, node.path);
+      // MainWindow._on_tree_item_clicked (mouse clicks only): the Results node shows the results, others the settings
+      if (key === RESULTS_KEY) showResults();
+      else if (panels.has('settings')) showPanel('settings');
     });
     row.addEventListener('dblclick', () => { if (kids.length) toggle(key); });
     row.addEventListener('contextmenu', (e) => {
@@ -880,6 +940,8 @@ function renderTree() {
       if (key !== pathKey(S.state.selected) && !grouped.has(key)) select(node.path);
       openNodeMenu(e.clientX, e.clientY, node.path);
     });
+    // gui.model_tree.node_hovered: the canvas highlights the hovered node's entities (canvas.js OS.highlight)
+    row.addEventListener('pointerenter', () => { if (OS.highlight) OS.highlight({ node: node.path }); });
     if (key === selectedKey) selectedRow = row;
     const li = el('li', { class: open || !kids.length ? '' : 'collapsed' }, row);
     if (kids.length) li.append(el('ul', {}, kids.map(build)));
@@ -887,13 +949,76 @@ function renderTree() {
   };
   const previous = $('tree').querySelector('input.rename');
   if (previous) previous._leave();
+  const hadFocus = $('tree').contains(document.activeElement);   // keyboard navigation goes on after the redraw
   $('tree').replaceChildren(...(S.state.tree || []).map(build));
+  $('tree').onpointerleave = () => { if (OS.highlight) OS.highlight(null); };
   if (renaming) {
     const row = $('tree').querySelector(`.row[data-path="${CSS.escape(renaming.key)}"]`);
     if (row) attachRenameInput(row);
     else renaming.finish(null);   // the node is gone
   }
   if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });
+  if (hadFocus && !renaming) (selectedRow || $('tree')).focus({ preventScroll: true });
+}
+
+const RESULTS_KEY = pathKey(['computed_results']);   // app_state COMPUTED_RESULTS_NODE
+
+/* tree keys (QTreeWidget): Up / Down / Home / End move the selection over the shown rows, Left collapses or goes to
+   the parent, Right expands or goes to the first child, F2 renames (the node menu's Rename entry) */
+function treeKey(e) {
+  if (e.target.closest('input.rename') || !S.state) return;
+  const rows = [...$('tree').querySelectorAll('.row')].filter((r) => r.offsetParent !== null);
+  const at = rows.findIndex((r) => r.dataset.path === pathKey(S.state.selected));
+  const node = at >= 0 ? findTreeNode(S.state.selected) : null;
+  const go = (row) => { if (row) { select(JSON.parse(row.dataset.path)); row.focus(); } };
+  const kids = node && node.children && node.children.length;
+  const keys = {
+    ArrowDown: () => go(rows[at < 0 ? 0 : Math.min(at + 1, rows.length - 1)]),
+    ArrowUp: () => go(rows[at < 0 ? 0 : Math.max(at - 1, 0)]),
+    Home: () => go(rows[0]),
+    End: () => go(rows[rows.length - 1]),
+    ArrowLeft: () => {
+      if (!node) return;
+      if (kids && !S.collapsed.has(pathKey(node.path))) toggle(pathKey(node.path));
+      else {
+        const parentItem = rows[at].parentElement.parentElement.closest('li');   // row < li < ul < parent li
+        if (parentItem) go(parentItem.querySelector(':scope > .row'));
+      }
+    },
+    ArrowRight: () => {
+      if (!kids) return;
+      if (S.collapsed.has(pathKey(node.path))) toggle(pathKey(node.path));
+      else go(rows[at + 1]);
+    },
+    F2: () => { if (node) renameFromKey(node.path); },
+  };
+  if (!keys[e.key] || e.ctrlKey || e.metaKey || e.altKey) return;
+  e.preventDefault();
+  keys[e.key]();
+}
+
+/* F2 on a tree node: the Rename entry of its menu when that is enabled (the server's rules) */
+async function renameFromKey(path) {
+  let reply;
+  try { reply = await getJSON(`/api/tree/actions?path=${encodeURIComponent(JSON.stringify(path))}`); }
+  catch (e) { showError('Could not read the node menu', e.message, e.traceback); return; }
+  const find = (entries) => {
+    for (const entry of entries || []) {
+      if (entry.op === RENAME_OP) return entry;
+      const hit = find(entry.children);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const entry = find(reply.actions);
+  if (entry && entry.enabled) runMenuEntry(entry);
+}
+
+/* right click on the tree's empty area: the model node's menu (gui.model_tree: no item -> ('model',)) */
+function treeBackgroundMenu(e) {
+  if (e.target.closest('.row')) return;
+  e.preventDefault();
+  openNodeMenu(e.clientX, e.clientY, ['model']);
 }
 
 function toggle(key) {
@@ -1103,16 +1228,28 @@ function renderSettings(state) {
 
 /* ============================================================================================ validation issues */
 const issuesHost = el('div', { class: 'issuelist' });
+/* MainWindow._refresh_validation: Level / Node / Message (the issue's own path); a double click selects its node and
+   shows its settings; the tab title counts errors and warnings */
 function renderIssues(state) {
   const issues = state.issues || [];
-  setBadge('issues', issues.length || '');
-  issuesHost.replaceChildren(...(issues.length ? issues.map((i) => {
-    const node = findTreeNode(i.path);
-    return el('div', { onclick: () => select(i.path) },
-      el('span', { class: `dot ${i.severity}` }),
-      el('span', { class: 'where', text: node ? node.label : (Array.isArray(i.path) ? i.path.join(' / ') : String(i.path)) }),
-      el('span', { text: i.message }));
-  }) : [el('div', { class: 'empty', text: 'No validation issues.' })]));
+  const counts = { error: 0, warning: 0 };
+  for (const i of issues) if (i.severity in counts) counts[i.severity] += 1;
+  setBadge('issues', ['error', 'warning'].filter((level) => counts[level])
+    .map((level) => `${counts[level]} ${level}${counts[level] !== 1 ? 's' : ''}`).join(', ').replace(/^(.+)$/, '($1)'));
+  if (!issues.length) { issuesHost.replaceChildren(el('div', { class: 'empty', text: 'No validation issues.' })); return; }
+  const rows = issues.map((i) => {
+    const row = el('tr', {}, el('td', {}, el('span', { class: `dot ${i.severity}` }), ` ${i.severity}`),
+      el('td', { text: i.node_text }), el('td', { text: i.message, title: i.message }));
+    row.onclick = () => { issuesHost.querySelectorAll('tr.sel').forEach((r) => r.classList.remove('sel')); row.classList.add('sel'); };
+    row.ondblclick = () => {
+      if (!findTreeNode(i.path)) { notice(`Node ${i.node_text} no longer exists`); return; }
+      select(i.path);
+      showPanel('settings');
+    };
+    return row;
+  });
+  issuesHost.replaceChildren(el('table', { class: 'issuetable' },
+    el('thead', {}, el('tr', {}, ['Level', 'Node', 'Message'].map((h) => el('th', { text: h })))), el('tbody', {}, rows)));
 }
 
 /* ================================================================================== status bar */
@@ -1155,8 +1292,23 @@ function logLine(level, message) {
   if (scroller && atBottom) scroller.scrollTop = scroller.scrollHeight;
 }
 function clearLog() { logEl.replaceChildren(); logCount = 0; setBadge('log', ''); }
-// the Qt Messages view's context menu
-logEl.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu([item('Clear messages', clearLog)], e.clientX, e.clientY); });
+// the Qt Messages view's context menu: its standard Copy / Select all, then Clear messages
+function selectedLogText() {
+  const sel = getSelection();
+  return sel && !sel.isCollapsed && logEl.contains(sel.anchorNode) ? sel.toString() : '';
+}
+logEl.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  const text = selectedLogText();
+  openMenu([
+    item('Copy', () => navigator.clipboard.writeText(text), { enabled: !!text, key: 'Ctrl+C' }),
+    item('Select all', () => { const range = document.createRange(); range.selectNodeContents(logEl);
+                                getSelection().removeAllRanges(); getSelection().addRange(range); },
+         { enabled: logEl.childElementCount > 0, key: 'Ctrl+A' }),
+    SEP,
+    item('Clear messages', clearLog),
+  ], e.clientX, e.clientY);
+});
 
 /* run_status (app_state.run_status.RunStatus via web/run_api.py): toolbar bar and text, Progress tab, memory gauge */
 const progressHost = el('div', { class: 'progress-tab' });
@@ -1220,7 +1372,8 @@ const EVENT_HANDLERS = {
   study_failed: () => refresh(),
   log: (d) => logLine(d.level, d.message),
   run_status: (d) => showRunStatus(d),
-  status: (d) => { notice(d.text); if (d.tab && panels.has(d.tab)) showPanel(d.tab); },   // MainWindow.show_status
+  status: (d) => { if (d.text != null) notice(d.text); if (d.tab && panels.has(d.tab)) showPanel(d.tab); },   // MainWindow.show_status
+  alert: (d) => alertDialog(d.title, d.text),   // run_api: a failure Qt shows in a message box
   shutdown: (d) => showShutdown(d),
   error: (d) => showError('Server error', d.message, d.traceback),
 };
@@ -1321,11 +1474,22 @@ function choose(title, text, buttons, info = '') {
   });
 }
 
+/* a message with OK (QMessageBox.critical / warning): Promise resolved when closed; the text keeps its line breaks */
+function alertDialog(title, text) {
+  return new Promise((resolve) => {
+    const ok = el('button', { class: 'primary', text: 'OK', onclick: () => closeModal() });
+    openModal([el('header', {}, el('span', { text: title })), el('div', { class: 'msg alert', text: String(text) }),
+               el('footer', {}, el('span', { class: 'grow' }), ok)], () => resolve());
+    ok.focus();
+  });
+}
+
 /* the server-side file browser; mode 'folder' lists folders only and picks the folder shown */
 function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null, startDir = null, filter = null }) {
-  const saving = mode === 'save', folders = mode === 'folder';
+  const saving = mode === 'save', folders = mode === 'folder', many = mode === 'open_many';
   const suffixes = Array.isArray(filter) && filter.length ? filter.map((x) => String(x).toLowerCase()) : null;
   let listing = null, chosen = null;
+  let picked = [], anchor = null;   // open_many: the selected file paths (list order) and the Shift+click anchor
   const dirInput = el('input', { type: 'text' });
   const list = el('div', { class: 'list' });
   const err = el('div', { class: 'err', hidden: true });
@@ -1338,7 +1502,7 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
     try { listing = await getJSON(`/api/files?dir=${encodeURIComponent(dir ?? '')}`); }
     catch (e) { fail(e.message); return; }
     dirInput.value = listing.dir;
-    chosen = null;
+    chosen = null; picked = []; anchor = null;
     // the server sorts: folders first, then by name
     const entries = listing.entries.filter((e) => e.is_dir || (!folders && (!suffixes
                                               || suffixes.some((x) => e.name.toLowerCase().endsWith(x)))));
@@ -1346,18 +1510,58 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
       const full = joinPath(listing.dir, e.name);
       const row = el('div', { class: 'entry' }, el('span', { text: (e.is_dir ? '\u{1F4C1} ' : '') + e.name }),
         el('span', { class: 'meta num', text: e.size_text }));
-      row.onclick = () => {
+      row.dataset.path = full;
+      row.onclick = (ev) => {
         if (e.is_dir) { go(full); return; }
+        if (many) { pickRows(row, ev); return; }
         list.querySelectorAll('.sel').forEach((n) => n.classList.remove('sel'));
         row.classList.add('sel'); chosen = full; nameInput.value = e.name;
       };
-      row.ondblclick = () => { if (!e.is_dir) { chosen = full; finish(); } };
+      row.ondblclick = () => {
+        if (e.is_dir) return;
+        if (many) { picked = [full]; nameInput.value = pickedText(); }
+        else chosen = full;
+        finish();
+      };
+      if (!e.is_dir) row.classList.add('file');
       return row;
     }) : [el('div', { class: 'empty', text: folders ? '(no folders here)' : '(empty folder)' })]));
+  };
+  // open_many (Qt getOpenFileNames): click picks one file, Ctrl/Cmd+click toggles, Shift+click picks a range
+  const pickedText = () => picked.length === 1 ? baseName(picked[0])
+    : picked.map((path) => `"${baseName(path)}"`).join(' ');
+  const pickRows = (row, ev) => {
+    const rows = [...list.querySelectorAll('.entry.file')];
+    const path = row.dataset.path;
+    if (ev.shiftKey && anchor !== null && rows.some((r) => r.dataset.path === anchor)) {
+      const [a, b] = [rows.findIndex((r) => r.dataset.path === anchor), rows.indexOf(row)].sort((x, y) => x - y);
+      picked = rows.slice(a, b + 1).map((r) => r.dataset.path);
+    } else if (ev.ctrlKey || ev.metaKey) {
+      picked = picked.includes(path) ? picked.filter((p) => p !== path) : [...picked, path];
+      anchor = path;
+    } else {
+      picked = [path]; anchor = path;
+    }
+    picked = rows.map((r) => r.dataset.path).filter((p) => picked.includes(p));   // list order
+    rows.forEach((r) => r.classList.toggle('sel', picked.includes(r.dataset.path)));
+    nameInput.value = pickedText();
+  };
+  // typed names of open_many: "a.csv" "b.csv" (Qt's form) or one bare name; relative to the shown folder
+  const typedPaths = (typed) => {
+    const quoted = [...typed.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    const names = quoted.length ? quoted : [typed];
+    return names.map((name) => /^([a-zA-Z]:)?[\\/]/.test(name) ? name : joinPath(listing ? listing.dir : '', name));
   };
   const pick = (path) => { modalCancel = null; closeModal(); onPick(path); };   // a pick, not a cancel
   const finish = async () => {
     if (folders) { if (listing) pick(listing.dir); else fail('No folder shown.'); return; }
+    if (many) {
+      const typed = nameInput.value.trim();
+      const paths = typed && typed !== pickedText() ? typedPaths(typed) : picked;
+      if (!paths.length) { fail('Choose a file.'); return; }
+      pick(paths);
+      return;
+    }
     let file = chosen;
     const typed = nameInput.value.trim();
     if (saving || (typed && (!chosen || baseName(chosen) !== typed))) {
@@ -1388,13 +1592,14 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
   (saving ? nameInput : dirInput).focus();
 }
 
-/* OS.fileDialog({mode: 'open' | 'save' | 'folder', title, kind, initialName, filter, startDir}) -> Promise<path |
-   null>: the server-side file browser (paths are the server's). The start folder is startDir, else GET
+/* OS.fileDialog({mode: 'open' | 'open_many' | 'save' | 'folder', title, kind, initialName, filter, startDir}) ->
+   Promise<path | null> (open_many: Promise<[path, ...] | null>, Ctrl/Shift+click picks several files, as Qt
+   getOpenFileNames): the server-side file browser (paths are the server's). The start folder is startDir, else GET
    /api/start_dir?kind= (app_settings.start_directory: the model's folder, else the last folder of this kind); a picked
    file is remembered for `kind` (POST /api/start_dir; a picked folder is remembered by the operation that uses it,
    e.g. Save run). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import'). filter: file
    suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode asks before replacing a file. */
-const FILE_DIALOG_MODES = ['open', 'save', 'folder'];
+const FILE_DIALOG_MODES = ['open', 'open_many', 'save', 'folder'];
 async function fileDialog({ mode = 'open', title = '', kind = 'model', initialName = '', filter = null,
                             startDir = null } = {}) {
   if (!FILE_DIALOG_MODES.includes(mode)) throw new Error(`OS.fileDialog: mode must be one of ${FILE_DIALOG_MODES.join(', ')}, got ${mode}`);
@@ -1404,7 +1609,7 @@ async function fileDialog({ mode = 'open', title = '', kind = 'model', initialNa
                      initialName, filter, startDir, onPick: resolve, onCancel: () => resolve(null) });
   });
   if (path !== null && mode !== 'folder') {
-    postJSON('/api/start_dir', { path, kind }).catch((e) => showError('File dialog folder not remembered', e.message, e.traceback));
+    postJSON('/api/start_dir', { path: mode === 'open_many' ? path[0] : path, kind }).catch((e) => showError('File dialog folder not remembered', e.message, e.traceback));
   }
   return path;
 }
@@ -1443,6 +1648,7 @@ const OS = window.OS = {
   registerPanel,
   formRenderer: null,
   showError: (message, traceback) => showError('Error', message, traceback),
+  alert: alertDialog,   // OS.alert(title, text) -> Promise: a message box with OK (Qt QMessageBox.warning)
   notice: (text, bad) => { notice(text, bad); logLine(bad ? 'warning' : 'info', text); },
   showPanel: (id) => {
     if (!panels.has(id)) throw new Error(`OS.showPanel: no panel '${id}'`);
@@ -1483,6 +1689,9 @@ async function start() {
   for (const panel of [...panels.values()].sort((a, b) => a.order - b.order)) placePanel(panel);
   wireMenubar();
   wireToolbar();
+  on('canvas_tool', renderToolButtons);
+  $('tree').addEventListener('keydown', treeKey);
+  $('treePane').querySelector('.body').addEventListener('contextmenu', treeBackgroundMenu);
   wireSplitters();
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('click', whatsThisClick, true);

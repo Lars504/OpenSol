@@ -12,7 +12,7 @@ from ..app_state.node_forms import (COUPLING_EVERY_TIP as _COUPLING_EVERY_TIP, C
                                     PHYSICS_MESH_TIP as _PHYSICS_MESH_TIP, SELECTION_KIND_TIP as _SELECTION_KIND_TIP,
                                     SELECTION_SIDE_LABELS, SELECTION_SIDE_TIP as _SELECTION_SIDE_TIP,
                                     axis_params as _axis_params, coupling_params, domain_edit, domain_values,
-                                    feature_params as _feature_params, node_title as _node_title,
+                                    feature_params as _feature_params, geometry_object_hint, node_title as _node_title,
                                     shown_physics_settings, COUPLINGS_INTRO as _COUPLINGS_INTRO,
                                     NO_SOLVER_TO_CHOOSE, PARAMETER_COLUMN_TIPS as _PARAMETER_COLUMN_TIPS,
                                     SOLVE_FLOW_TIP, SOLVER_COMBO_TIP, SOLVER_DEFAULT_PARAMS, SOLVER_ROLE_TIP,
@@ -38,7 +38,7 @@ from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LAB
                                     sweep_preview as _sweep_preview, sweep_row_enabled, sweep_toggle)
 from ..core.constants import TENSOR_MESH
 from ..model.expressions import (ExpressionError, error_message)
-from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, Z_PARAM_NAMES, plane_axes
+from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, Z_PARAM_NAMES
 from ..model.schema import (ADAPTATION_METHODS, SELECTION_KINDS,
                             SOLVER_ROLES, coupling_type_accepts,
                             feature_precision_note, fill_defaults, instance_space,
@@ -48,7 +48,6 @@ from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdi
                     ValueComboBox, error_label, growing_form, hint_label,
                     param_row_label, rich_tooltip, tip_label, value_text,
                     wrapped_label)
-from .canvas import DRAGGABLE_KINDS
 from .document import ESTIMATION_NODE, MESHES_NODE, issue_node_path
 from .estimation_form import EstimationFormMixin
 from .helpers import (coupling_mesh_text, mesh_color, mesh_swatch_html, several_meshes)
@@ -481,14 +480,9 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         self._add_param_group(layout, 'Parameters', _axis_params(shown_params, axis),
                               self._context(exclude_names={name} | non_domain), 'geometry',
                               lambda spec: spec.geometry_object(name).params, name, rebuild_keys=('axis',))
-        if axis in ('x', 'y'):
-            first, second = plane_axes(axis)
-            layout.addWidget(hint_label(f'Extruded along {axis}: the shape is drawn in the {first}-{second} plane '
-                                        '(the labels above name those axes). Edit it here; the canvas shows it but '
-                                        'cannot drag it.'))
-        elif geometry_object.kind in DRAGGABLE_KINDS:   # not composites, not the 3D box / cylinder / sphere
-            layout.addWidget(hint_label('You can also drag the object on the canvas while it is selected here. '
-                                        'Objects placed with expressions cannot be dragged.'))
+        hint = geometry_object_hint(spec, geometry_object)
+        if hint:
+            layout.addWidget(hint_label(hint))
 
     def _build_selections_root(self, path, layout):
         layout.addWidget(hint_label(SELECTIONS_INTRO))
