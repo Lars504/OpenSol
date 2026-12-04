@@ -1155,6 +1155,8 @@ function logLine(level, message) {
   if (scroller && atBottom) scroller.scrollTop = scroller.scrollHeight;
 }
 function clearLog() { logEl.replaceChildren(); logCount = 0; setBadge('log', ''); }
+// the Qt Messages view's context menu
+logEl.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu([item('Clear messages', clearLog)], e.clientX, e.clientY); });
 
 /* run_status (app_state.run_status.RunStatus via web/run_api.py): toolbar bar and text, Progress tab, memory gauge */
 const progressHost = el('div', { class: 'progress-tab' });
