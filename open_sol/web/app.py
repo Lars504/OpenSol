@@ -1,17 +1,22 @@
 """Command line of the browser GUI: start the server (one model, one GPU worker per process), print its URL and open
 the browser."""
 import argparse
+import os
 import sys
 import threading
 import traceback
 import webbrowser
 
+from ..app_state.defaults import DEFAULT_TEMPLATE
+from ..app_state.file_rules import copy_failed_text, copy_opened_text, copy_path_problem
+from ..model.expressions import error_message
 from .server import WebApp, WebServer
+from .windows_api import announce, withdraw
 
 _EPILOG = ('The server listens on 127.0.0.1 only, by default. For a remote GPU machine run it there with '
            "'--port 8765 --no-browser', forward the port with 'ssh -L 8765:127.0.0.1:8765 <host>' and open "
-           'http://localhost:8765/ locally. Each server process holds one model and one GPU worker: open another '
-           'model in a second server.')
+           'http://localhost:8765/ locally. Each server process holds one model and one GPU worker (one window): File > '
+           'New window starts another on a free port (forward that port too).')
 
 
 def main(argv=None) -> int:
@@ -23,15 +28,29 @@ def main(argv=None) -> int:
                              'it open, save and run files as you)')
     parser.add_argument('--port', type=int, default=0, help='port (default 0: a free one)')
     parser.add_argument('--no-browser', action='store_true', help='print the URL only')
+    # internal, from windows_api (Duplicate in new window): the copy (read as untitled, then deleted), its display
+    # name and the original's source_folder, as gui.app
+    parser.add_argument('--copy', default=None, help=argparse.SUPPRESS)
+    parser.add_argument('--copy-name', default='another window', help=argparse.SUPPRESS)
+    parser.add_argument('--copy-folder', default=None, help=argparse.SUPPRESS)
     arguments = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+    if arguments.copy is not None:
+        if arguments.model:
+            parser.error('give a model file or --copy, not both')
+        if copy_path_problem(arguments.copy):
+            parser.error(copy_path_problem(arguments.copy))
     sys.setswitchinterval(5e-4)          # request threads get the GIL back quickly from the worker thread
     app = WebApp(arguments.model)
     _report_uncaught(app)
+    if arguments.copy is not None:
+        _open_copy(app, arguments)
     try:
         server = WebServer(app, arguments.host, arguments.port)
     except BaseException:
         app.shutdown()
         raise
+    app.http_server = server             # windows_api: new windows on this host, Quit
+    announce(app, server)
     if not server.loopback_only:
         sys.stderr.write(f'warning: listening on {arguments.host}: anyone reaching it can open, save and run '
                          'models as you\n')
@@ -43,9 +62,26 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        app.shutdown()
-        server.server_close()
+        try:
+            withdraw(app)
+        finally:
+            app.shutdown()
+            server.server_close()
     return 0
+
+
+def _open_copy(app, arguments):
+    """Duplicate in new window's copy as an untitled model, then delete it (kept when it cannot be read)."""
+    with app.doc_lock:
+        try:
+            app.document.new_from_file(arguments.copy, source_folder=arguments.copy_folder)
+        except (OSError, ValueError, KeyError) as exc:
+            message = copy_failed_text(arguments.copy_name, arguments.copy, error_message(exc), DEFAULT_TEMPLATE)
+            app.startup_errors.append(message)
+            sys.stderr.write(message + '\n')
+            return
+    os.remove(arguments.copy)
+    app.startup_notices.append(copy_opened_text(arguments.copy_name))
 
 
 def _report_uncaught(app):

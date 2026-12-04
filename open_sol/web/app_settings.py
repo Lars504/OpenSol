@@ -37,6 +37,7 @@ DIRECTORY_KINDS = ('model', 'run', 'export', 'import')
 PLOT_STYLE_KEYS = ('curve_plot_style', 'canvas_plot_style')   # gui PlotPanel settings keys: ONE PlotStyle each
 LAYOUT = 'layout'                             # {panel or splitter name: size or [sizes]} (front-end units)
 THEME = 'theme'
+WINDOWS = 'web_windows'                       # {pid: {url, port, model, started}} of the running browser-GUI servers
 THEMES = ('system', 'light', 'dark')
 _MAX_LAYOUT_SIZES = 16
 
@@ -101,6 +102,17 @@ def _check_layout(key, value):
     return dict(value)
 
 
+def _check_windows(key, value):
+    if not isinstance(value, dict):
+        raise ValueError(f'setting {key!r} must be an object {{pid: window}}')
+    for pid, window in value.items():
+        if not pid.isdigit() or not isinstance(window, dict) or not isinstance(window.get('url'), str) \
+                or not isinstance(window.get('port'), int):
+            raise ValueError(f'{key}: entry {pid!r} must be {{url, port, model, started}} under a process id, got '
+                             f'{window!r}')
+    return dict(value)
+
+
 def _check_theme(key, value):
     if value not in THEMES:
         raise ValueError(f'setting {key!r} must be one of {", ".join(THEMES)}, not {value!r}')
@@ -148,6 +160,7 @@ SETTINGS = {RECENT_FILES: Setting([], _check_recent_files),
             DIRECTORIES: Setting({}, _check_directories, merge=True),
             LAYOUT: Setting({}, _check_layout, merge=True),
             THEME: Setting('system', _check_theme),
+            WINDOWS: Setting({}, _check_windows, merge=True),
             **{key: Setting({}, _check_style_entries, merge=True) for key in PLOT_STYLE_KEYS}}
 
 
