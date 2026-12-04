@@ -166,8 +166,18 @@ there and in `static/` together.
   `node_forms` (the Qt forms import the same; app_state sub file "Settings forms"): never a local copy. A setter
   may return `(changed, note)`; the note reaches the page as `OS.notice` (the Qt status-bar report). Web-only
   differences: the coupling 'Transfer every' and other spin boxes are plain numbers (`forms_core.plain_number`); the
-  Materials root adds a library material by choosing it in a drop-down; Show solve flow… is disabled until flow_api
-  exists; a Load… button opens the server file dialog (`action: 'file'`).
+  Materials root adds a library material by choosing it in a drop-down; Show solve flow… shows the 'flow' panel
+  (`action: 'show_panel'`); a Load… button opens the server file dialog (`action: 'file'`).
+
+## Solve flow (`flow_api`, `static/flow.js`)
+
+- The chart, its layout (scene px at 100 %), box texts, measured-values rule and details HTML are
+  `app_state.flow_view` (the Qt window paints the same layout): never place or word anything in flow.js. The server
+  draws the SVG; with no font metrics it elides box texts by a character-count estimate (`flow_api.elide`) and puts
+  the full texts in each box's `<title>`. The chart is cached per (generation, revision, estimate_inputs_version,
+  results objects); a click fetches only the details.
+- Save picture: `.svg` is the server's `picture.svg`; `.png` is that SVG rendered by the page at twice its size and
+  written by the server (it checks the PNG signature).
 
 ## Front end (`static/`)
 

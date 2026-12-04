@@ -60,7 +60,6 @@ from .forms_core import (Form, check_text, choice_field, edit_value, names_field
 _SELECTION_KIND_TEXTS = dict(SELECTION_KIND_LABELS)
 # form-only Params (the Qt forms use spin boxes / line edits with these ranges)
 _PHYSICS_EVERY = Param('every', 'int', 1, label='Step every', unit='1', min=1, max=MAX_EVERY, tip=PHYSICS_EVERY_TIP)
-_SOLVE_FLOW_NOT_PORTED = 'The solve flow window is not in the browser GUI yet (port_plan: flow_api).'
 _COUPLING_EVERY_PLACEHOLDER = 'Automatic'   # the Qt spin box's special text at 0
 _PARAMETER_EXPRESSION = Param('expression', 'float', None, tip=PARAMETER_COLUMN_TIPS[1])
 _PARAMETER_NAME = Param('name', 'str', '', tip=PARAMETER_COLUMN_TIPS[0])
@@ -422,8 +421,8 @@ def _build_solver(form):
                           lambda key: lambda value: form.mutate(*solver_default_edit(key, value)))
         in_use = form.section('In use')
         form.note(in_use, 'in_use', solver_in_use_text(form.registry, spec))
-        form.button(in_use, 'solve_flow', 'Show solve flow…', None, tip=SOLVE_FLOW_TIP,
-                    reason=_SOLVE_FLOW_NOT_PORTED)
+        form.button(in_use, 'solve_flow', 'Show solve flow…', lambda _value: True, tip=SOLVE_FLOW_TIP,
+                    action='show_panel', panel='flow')
         add_fields = form.section('Add a solver')
         fitting = [(role, solver_type) for role, solver_type, reason in solver_candidates(spec, form.registry)
                    if not reason]

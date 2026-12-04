@@ -83,7 +83,7 @@ from .jsonify import ArrayStore, to_jsonable
 from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_export', 'settings_api',
-              'model_view')
+              'model_view', 'flow_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag behind before it is dropped

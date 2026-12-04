@@ -419,7 +419,8 @@
   }
 
   /* buttons: plain (commit `value`), 'file' (server file dialog, commits the path), 'selection' (commits the ticked
-     row ids of grid `grid`), 'show_results' (shows the Results panel; nothing is committed) */
+     row ids of grid `grid`), 'show_results' (shows the Results panel; nothing is committed), 'show_panel' (shows panel
+     `panel`, e.g. 'flow') */
   function buttonEditor(field) {
     const reason = field.reason || '';
     const button = h('button', { type: 'button', text: field.text || field.label,
@@ -437,6 +438,7 @@
   async function pressButton(field) {
     const OS = os();
     if (field.action === 'show_results') { OS.showPanel('results'); return; }
+    if (field.action === 'show_panel') { OS.showPanel(field.panel); return; }
     if (field.action === 'file') {
       const file = field.file || {};
       const path = await OS.fileDialog({ mode: 'open', title: file.title || field.text, kind: file.kind || 'import',

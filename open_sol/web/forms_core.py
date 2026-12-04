@@ -15,7 +15,7 @@ enabled, reason, issue, readback, placeholder, single, swatch, level, action, su
 Param kind (as gui.forms' editors parse them) or the field's own parse function; the others as JSON values (args
 {key, value}). A 'button' commits its `value` (action 'file': the path the browser's file dialog picked, `file`
 {kind, title, filter} its options; 'selection': the row ids ticked in the grid named by `grid`; 'show_results': shows
-the Results panel and commits nothing); a disabled one carries its `reason`. A 'note' is a text across the row
+the Results panel and commits nothing; 'show_panel': shows the panel `panel` (e.g. 'flow') and commits nothing); a disabled one carries its `reason`. A 'note' is a text across the row
 (`level` hint / info / warning / error / title, optional `swatch` colour). `suggestions` [{value, label}] of a text
 field are offered while typing (any text is accepted). A 'grid' holds rows of cell fields ({id, cells}) committed like
 any field. A check_value problem never blocks the commit (as in the Qt forms: the value is stored and shown in red); a
