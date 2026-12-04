@@ -171,7 +171,7 @@ SETTINGS = {RECENT_FILES: Setting([], _check_recent_files),
 
 
 def _check_key(key):
-    if key not in SETTINGS:
+    if not isinstance(key, str) or key not in SETTINGS:
         raise ValueError(f'unknown setting {key!r} (known: {", ".join(SETTINGS)})')
     return SETTINGS[key]
 

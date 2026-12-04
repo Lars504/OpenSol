@@ -69,10 +69,16 @@ _PARAMETER_DESCRIPTION = Param('description', 'str', '', optional=True, tip=PARA
 def register(app):
     app.route('GET', '/api/forms/node', lambda app, req: node_form(app, path_of(req.query.get('path'))),
               exact=True)
-    app.route('POST', '/api/forms/edit', lambda app, req: edit(app, req.json or {}), exact=True)
-    app.route('POST', '/api/forms/check', lambda app, req: check(app, req.json or {}), exact=True)
+    app.route('POST', '/api/forms/edit', lambda app, req: edit(app, _object_body(req)), exact=True)
+    app.route('POST', '/api/forms/check', lambda app, req: check(app, _object_body(req)), exact=True)
     if 'forms.js' not in app.static_scripts:
         app.static_scripts.append('forms.js')
+
+
+def _object_body(req) -> dict:
+    if not isinstance(req.json, dict):
+        raise ValueError(f'expected a JSON object body, got {req.json!r}')
+    return req.json
 
 
 def node_form(app, path) -> dict:
@@ -93,6 +99,8 @@ def edit(app, body) -> dict:
     args = body.get('args') or {}
     if kind != 'field':
         raise ValueError(f"unknown form edit {kind!r}; valid: field")
+    if not isinstance(args, dict):
+        raise ValueError(f'args must be a JSON object, got {args!r}')
     key = args.get('key')
     with app.doc_lock:
         form = _build(app, path)

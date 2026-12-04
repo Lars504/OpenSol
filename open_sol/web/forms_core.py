@@ -52,6 +52,8 @@ class Setter:
 def path_of(raw):
     if isinstance(raw, (list, tuple)):
         parts = raw
+    elif not isinstance(raw, (str, type(None))):
+        raise ValueError(f'path must be a JSON list of strings, got {raw!r}')
     else:
         try:
             parts = json.loads(raw or 'null')

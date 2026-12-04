@@ -509,6 +509,7 @@ class WebApp:
             return list(self.document.current_node)
 
     def _cmd_toggle_geometry_group(self, name):
+        name = _text(name, 'name')
         with self.doc_lock:
             self.document.toggle_geometry_group(name)
 
@@ -520,7 +521,7 @@ class WebApp:
     def _cmd_add(self, what, **kwargs):
         """add {what: parameter | geometry | combine_geometry | selection | material | physics | feature | coupling |
         solver | mesh | derived_value | analytic_curve | derived_curve, ...the ModelDocument adder's arguments}."""
-        method_name = _ADDERS.get(what)
+        method_name = _ADDERS.get(what) if isinstance(what, str) else None
         if method_name is None:
             raise ValueError(f'cannot add {what!r}; valid: {", ".join(_ADDERS)}')
         with self.doc_lock:
@@ -537,13 +538,14 @@ class WebApp:
             self.document.redo()
 
     def _cmd_new(self, template=None):
+        template = None if template is None else _text(template, 'template')
         with self.doc_lock:
             self.document.new_model(template)
 
     def _cmd_open(self, file):
         """Open a model file; a failure is refused with Qt's text, and a file that does not exist leaves the recent
         files (gui.main_window._open_path). Returns the status text."""
-        file = os.path.abspath(os.path.expanduser(file))
+        file = os.path.abspath(os.path.expanduser(_text(file, 'file')))
         try:
             with self.doc_lock:
                 self.document.open(file)
@@ -559,7 +561,7 @@ class WebApp:
         """Untitled copy of an examples/ model (`file`: an entry of GET /api/examples). Save asks for a name, never
         overwrites the example; as gui.main_window._open_example it is not a recent file (a recent entry opens it
         titled, so Save would overwrite the example)."""
-        path = model_view.example_path(file)
+        path = model_view.example_path(_text(file, 'file'))
         try:
             with self.doc_lock:
                 self.document.new_from_file(path)
@@ -570,7 +572,7 @@ class WebApp:
     def _cmd_save(self, file=None):
         """Save (file: Save As); returns the status text (gui.main_window._save_to)."""
         with self.doc_lock:
-            target = os.path.expanduser(file) if file else self.document.path
+            target = os.path.abspath(os.path.expanduser(_text(file, 'file'))) if file else self.document.path
             if target is None:
                 self.document.save()      # its ValueError: no file yet (the page asks for a name first)
             try:
@@ -614,6 +616,9 @@ class WebApp:
             self.pump.resume()
 
     def _cmd_set_live_field(self, physics, component, max_pixels=250_000):
+        if not isinstance(max_pixels, (int, float)) or isinstance(max_pixels, bool) or max_pixels < 1:
+            raise ValueError(f'max_pixels must be a number >= 1, got {max_pixels!r}')
+        physics, component = _text(physics, 'physics'), _text(component, 'component')
         with self.doc_lock:
             self.pump.set_live_field(physics, component, int(max_pixels))
 
@@ -644,6 +649,13 @@ _ADDERS = {'parameter': 'add_parameter', 'geometry': 'add_geometry', 'combine_ge
            'feature': 'add_feature', 'coupling': 'add_coupling', 'solver': 'add_solver', 'mesh': 'add_mesh',
            'derived_value': 'add_derived_value', 'analytic_curve': 'add_analytic_curve',
            'derived_curve': 'add_derived_curve'}
+
+
+def _text(value, name) -> str:
+    """A command's string argument; ValueError (a refusal) for another JSON type."""
+    if not isinstance(value, str):
+        raise ValueError(f'{name} must be a string, got {value!r}')
+    return value
 
 
 def _node_path(path) -> tuple:
