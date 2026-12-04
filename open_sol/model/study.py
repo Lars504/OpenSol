@@ -35,6 +35,7 @@ from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, 
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
+from .result_views import count_text
 from .solver_hooks import (HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
                            ReducedWavelengthSolver, SolutionStateSolver, WarmStartSolver, hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
@@ -98,8 +99,7 @@ class Progress:
 def tick_count_text(summary) -> str:
     """'120 steps', '1 wavelength': a study summary's ticks counted in its tick_unit (GUI and run log share it)."""
     ticks = summary.get('ticks')
-    unit = summary.get('tick_unit') or 'step'
-    return f"{'?' if ticks is None else ticks} {unit}{'' if ticks == 1 else 's'}"
+    return count_text('?' if ticks is None else ticks, summary.get('tick_unit') or 'step')
 
 
 @dataclass

@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from ..model.result_views import count_text
 from .canvas_model import GRID_LINES_MAX   # 'Show mesh': cell lines per axis (thinned above, as the mesh view)
 from .results_tabs import time_text
 from .results_text import display_label, evaluation_mesh
@@ -70,12 +71,6 @@ def nearest_index(values, position):
     if position is None:
         return len(values) // 2
     return min(range(len(values)), key=lambda index: abs(values[index] - position))
-
-
-def cut_planes(centres, chosen):
-    """3D preview cuts: the chosen (axis, position) on its axis, the middle window cell centre on the others."""
-    return [chosen if axis == chosen[0] else (axis, values[len(values) // 2])
-            for axis in 'xyz' for values in (centres.get(axis) or [],) if values or axis == chosen[0]]
 
 
 # ---- snapshots ----
@@ -208,7 +203,7 @@ def replay_rate_text(times, fps):
 
 
 def replay_frames_text(count, key):
-    return f'Replay: {count} frames of {key}.'
+    return f"Replay: {count_text(count, 'frame')} of {key}."
 
 
 # ---- exports ----
@@ -356,6 +351,27 @@ def field_color_levels(values, signed, color_range=None):
         raise ValueError('field_color_levels needs values or color_range')
     return {'plain': [float(limit) for limit in color_limits(source, False)],
             'symmetric': [float(limit) for limit in color_limits(source, True)], 'default_symmetric': bool(signed)}
+
+
+ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # 'Show mesh' element edges (0..255): absorbing ring, window
+
+
+def field_element_edges(field_data, spec, built_drawing):
+    """'Show mesh' of a 2D field on a triangle mesh (gui canvas _draw_field_mesh): [(segment end points float64
+    (2k, 2) [m], alpha)] of the worker session's elements (built_drawing(mesh name) -> mesh_store.MeshDrawing |
+    None), absorbing-ring edges first; None when the field has no built triangles (cut planes and tetrahedra: its
+    cell lines, field_cell_edges)."""
+    from ..core.constants import TRIANGLE_MESH
+    from .mesh_texts import field_mesh_name
+    if field_data.plane is not None:
+        return None
+    name = field_mesh_name(field_data, spec)
+    drawing = built_drawing(name) if name else None
+    if drawing is None or drawing.kind != TRIANGLE_MESH:
+        return None
+    lines = drawing.lines
+    return [(np.asarray(lines.ring_segments, dtype=np.float64).reshape(-1, 2), ELEMENT_RING_ALPHA),
+            (np.asarray(lines.segments, dtype=np.float64).reshape(-1, 2), ELEMENT_EDGE_ALPHA)]
 
 
 def field_cell_edges(field_data, extent, shape):

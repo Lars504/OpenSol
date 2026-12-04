@@ -1910,14 +1910,14 @@
     });
     loadTools();
     // the Results panel's shown field (results.js dispatches it): the canvas field view shows the same one
-    // ({query, colormap}: POST /api/scene/field reads it as the Results panel did); one post at a time, the latest
+    // (its field query + colormap: POST /api/scene/field reads it as the Field tab did); one post at a time, the latest
     // waiting (replay frames); an evicted live frame is not worth a notice (the next one follows)
     let fieldPosting = false, fieldNext = null;
     const postField = (detail) => {
       if (fieldPosting) { fieldNext = detail; return; }
       fieldPosting = true;
       OS.post('/api/scene/field', detail).then((reply) => {
-        if (reply.available === false) { if (detail.query.live === undefined) OS.notice(reply.message); }
+        if (reply.available === false) { if (detail.live == null) OS.notice(reply.message); }
         else if (reply.note) OS.notice(reply.note);
       }).catch((error) => OS.showError(`Model view field: ${error.message || error}`)).finally(() => {
         fieldPosting = false;
