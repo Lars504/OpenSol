@@ -11,7 +11,6 @@ import pyqtgraph as pg
 
 from ..app_state import canvas_texts
 from ..app_state.canvas_edit import DRAG_TOOLS as _DRAG_TOOLS, TOOLS
-from ..app_state.canvas_edit import DRAGGABLE_KINDS  # noqa: F401 (re-exported: settings_panel)
 from ..app_state.canvas_sweep import BUILD_MESH_TIP, MODEL_VALUES_TIP
 from ..app_state.result_pages import VIEW_IN_BROWSER_TIP
 from ..app_state.canvas_field import (DETAIL_DELAY_MS, dark_field, field_readout,
