@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open_sol</title>
+<!-- Self-contained: only the two sibling files below, no external scripts, fonts or CDNs. -->
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- toolbar (main_window toolbar: file, undo, study run) -->
+  <div class="toolbar">
+    <button id="btnNew" title="New model from a template or example (Ctrl+N)">New</button>
+    <button id="btnOpen" title="Open a model file (Ctrl+O)">Open</button>
+    <button id="btnSave" title="Save (Ctrl+S); Shift+click: Save as">Save</button>
+    <span class="sep"></span>
+    <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+    <button id="btnRedo" title="Redo (Ctrl+Shift+Z / Ctrl+Y)" disabled>Redo</button>
+    <span class="sep"></span>
+    <button id="btnBuild" title="Build the model">Build</button>
+    <button id="btnCompute" class="primary" title="Run the study">Compute</button>
+    <button id="btnPause" title="Pause / resume the running study" disabled>Pause</button>
+    <button id="btnStop" title="Stop the running study" disabled>Stop</button>
+    <span class="grow"></span>
+    <span class="progress"><progress id="progBar" max="1" value="0" hidden></progress>
+      <span id="progText" class="num"></span></span>
+    <button id="btnTheme" title="Theme: auto / light / dark">Theme</button>
+  </div>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <!-- model tree -->
+  <section class="pane" id="treePane">
+    <h2>Model</h2>
+    <div class="body"><ul class="tree" id="tree"></ul></div>
+  </section>
+  <div class="split v" id="splitTree" data-var="--tree-w"></div>
+
+  <!-- settings form of the selected node -->
+  <section class="pane" id="settingsPane">
+    <h2>Settings</h2>
+    <div class="body" id="settings"><div class="empty">Select a node in the model tree.</div></div>
+  </section>
+  <div class="split v" id="splitSettings" data-var="--settings-w"></div>
+
+  <!-- view: latest live frame -->
+  <section class="pane" id="viewPane">
+    <h2>View <span class="hint" id="viewTitle"></span></h2>
+    <div class="view" id="view">
+      <canvas id="heat"></canvas>
+      <div class="empty" id="viewEmpty">No live frame yet. Build and compute to see the field here.</div>
+      <div class="readout num" id="readout"></div>
+    </div>
+  </section>
+
+  <div class="split h" id="splitBottom" data-var="--bottom-h"></div>
+
+  <!-- messages / validation / progress (main_window bottom tabs) -->
+  <section class="pane" id="bottomPane">
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="tabLog" aria-selected="true">Messages<span class="count" id="logCount"></span></button>
+      <button role="tab" data-tab="tabIssues">Validation<span class="count" id="issueCount"></span></button>
+      <button role="tab" data-tab="tabProgress">Progress</button>
+      <span class="grow"></span>
+      <button id="btnClearLog" title="Clear messages">Clear</button>
+    </div>
+    <div class="tabpage" id="tabLog"><pre class="log" id="log"></pre></div>
+    <div class="tabpage issuelist" id="tabIssues" hidden></div>
+    <div class="tabpage" id="tabProgress" hidden><dl class="kv" id="progressInfo"></dl></div>
+  </section>
+
+  <!-- status bar: notices, connection, file path and dirty mark -->
+  <div class="statusbar">
+    <span class="conn" id="conn">connecting</span>
+    <span class="grow" id="notice"></span>
+    <span id="memory" class="num"></span>
+    <span id="runState"></span>
+    <span id="dirty" class="dirty"></span>
+    <span id="filePath"></span>
+  </div>
+</div>
+
+<!-- modal shell, filled by the file browser / template picker -->
+<div class="modal" id="modal" hidden><div class="dialog" id="dialog"></div></div>
+
+<script src="app.js"></script>
+</body>
+</html>
