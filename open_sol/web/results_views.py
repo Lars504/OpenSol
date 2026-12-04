@@ -79,6 +79,10 @@ class ResultsState:
         # while app.bridge_state still holds it, its session is the old model's and the Results show nothing (gui
         # ResultsPanel._on_document_replaced drops its summary). Written under app.doc_lock, never under self.lock.
         self.stale_build = None
+        # (build summary, study summary) of the last finished run whose session closed (a sweep whose last value
+        # failed): the bridge drops that summary with its results_spec, gui ResultsPanel keeps it (sweep table, kept
+        # values, convergence / estimation reports). Valid while the bridge holds that build. Under app.doc_lock.
+        self.closed_study = None
         app.document.replaced.connect(self._on_replaced)
         self._reset()
         for event_type, handler in (('built', self._on_built), ('build_failed', self._on_build_failed),
@@ -167,6 +171,8 @@ class ResultsState:
         summary = data['summary'] or {}
         with self._app.doc_lock:
             spec = self._app.bridge_state.results_spec
+            if not summary.get('session_live', True):
+                self.closed_study = (self._app.bridge_state.last_build_summary, data['summary'])
         built = {} if spec is None else {derived.name: derived_definition(derived, curves_by_name(spec))
                                          for derived in spec.derived_values}
         with self.lock:

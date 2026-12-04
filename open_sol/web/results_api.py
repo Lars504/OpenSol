@@ -767,14 +767,19 @@ def _study_views(study, spec):
 def _bridge_snapshot(app):
     """results_spec, last_build_summary, last_study_summary and busy of app.bridge_state read together under doc_lock
     (the pump changes them under it): one consistent view of the last job's results. A session of the model before
-    the last New / Open reads as none (ResultsState.stale_build), as gui ResultsPanel drops its summary."""
+    the last New / Open reads as none (ResultsState.stale_build), as gui ResultsPanel drops its summary; the summary of
+    a run whose session closed is kept (ResultsState.closed_study)."""
     with app.doc_lock:
         state = app.bridge_state
         if state.last_build_summary is app.results_state.stale_build:
             return types.SimpleNamespace(results_spec=None, last_build_summary=None, last_study_summary=None,
                                          busy=bool(state.busy))
+        study = state.last_study_summary
+        closed = app.results_state.closed_study
+        if study is None and closed is not None and closed[0] is state.last_build_summary:
+            study = closed[1]   # its session closed: the bridge dropped the summary, the views keep it (gui)
         return types.SimpleNamespace(results_spec=state.results_spec, last_build_summary=state.last_build_summary,
-                                     last_study_summary=state.last_study_summary, busy=bool(state.busy))
+                                     last_study_summary=study, busy=bool(state.busy))
 
 
 def _session_refusal(bridge, state):
