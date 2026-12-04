@@ -171,7 +171,7 @@ def display_plans(u_edges, v_edges, max_pixels):
 def reduction_temporaries(u_edges, v_edges, max_pixels):
     """Upper bound of the elements reduce_to_pixels holds at once besides its input, for cells with these edges
     reduced to display_shape(u_edges, v_edges, max_pixels) by 'peak' on a signed field (the worst default; 'nearest'
-    holds one pixel image; 'mean' ~2.25 x the input, only on request): the first pass (the axis that shrinks more)
+    holds one pixel image; 'mean' 3-4 x the input, only on request): the first pass (the axis that shrinks more)
     keeps F = its pixels x the other axis' cells in 5 arrays (max, min, the gathered offset, the two scatter
     targets), the second the two first-pass results + 5 arrays of the n_u x n_v pixels; 0 when both plans are
     identities. F <= sqrt(cells x pixels): with cells >> pixels the total stays below ~5 x sqrt(cells x pixels)."""
@@ -277,6 +277,7 @@ def _extremes(values, plan, axis, xp, want_high, want_low):
                 xp.fmax(high, part, out=high)
             if want_low:
                 xp.fmin(low, part, out=low)
+            part = None   # freed before the next gather: 2 outputs + 3 group arrays at most (reduction_temporaries)
         if pixels is None:
             out_high, out_low = high, low
             continue
@@ -303,6 +304,7 @@ def _weighted_sums(arrays, plan, axis, xp):
             for index, array in enumerate(arrays):
                 term = xp.take(array, cells[:, offset], axis=axis) * weight
                 sums[index] = term if sums[index] is None else xp.add(sums[index], term, out=sums[index])
+                term = None   # freed before the next gather
         for index, total in enumerate(sums):
             if pixels is None:
                 outputs[index] = total
