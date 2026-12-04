@@ -697,7 +697,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {'ok': False, 'error': f'no route {method} {url.path}'})
                 return
             body = self._read_json() if method == 'POST' else None
-            query = {key: values[0] for key, values in parse_qs(url.query).items()}
+            # surrogateescape: a %XX byte of a non-UTF-8 file name stays that byte for os functions (app.js pathQuery)
+            query = {key: values[0] for key, values in parse_qs(url.query, errors='surrogateescape').items()}
             result = handler(app, Request(method, url.path, query, body, self))
             if result is _RESPONDED:
                 return

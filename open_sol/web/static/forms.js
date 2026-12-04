@@ -185,23 +185,25 @@
       res = await fetch('/api/forms/edit', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                              body: JSON.stringify({ path, edit: 'field', args: { key: field.key, ...payload } }) });
     } catch (e) { reportError(`Edit ${name} failed`, String(e)); return false; }
-    if (pathKey(path) !== S.key) return false;   // the form moved on meanwhile
+    const moved = pathKey(path) !== S.key;   // the form moved on meanwhile: a refusal still reaches the status bar
     if (res.status === 400) {
       const e = await readError(res);
-      S.errors.set(field.key, e.message);
-      showFieldError(field.key);
       notify(`${name}: ${e.message}`, true);
+      if (!moved) { S.errors.set(field.key, e.message); showFieldError(field.key); }
       return false;
     }
     if (!res.ok) { const e = await readError(res); reportError(`Edit ${name} failed`, e.message, e.traceback); return false; }
+    let reply;   // {ok, changed, note?}: a note is an edit's side effect
+    try { reply = await res.json(); }
+    catch (e) { reportError(`Edit ${name}: unreadable reply`, String(e)); return false; }
+    if (reply.note) notify(reply.note, false);
+    const OS = window.OS;
+    if (OS && typeof OS.refresh === 'function') OS.refresh();
+    if (moved) return false;
     S.errors.delete(field.key);
     S.live.delete(field.key);
     if ('text' in payload) S.committed.set(field.key, payload.text);
     showFieldError(field.key);
-    const reply = await res.json().catch(() => ({}));   // {ok, changed, note?}: a note is an edit's side effect
-    if (reply.note) notify(reply.note, false);
-    const OS = window.OS;
-    if (OS && typeof OS.refresh === 'function') OS.refresh();
     scheduleFetch();
     return true;
   }

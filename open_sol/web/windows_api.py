@@ -205,13 +205,13 @@ def register(app):
             app.app_settings.remember_directory(path, 'model')
             return started
         if mode == 'duplicate':
-            with app.doc_lock:
+            with app.doc_lock:   # a copy: the file is written outside the lock
                 name = os.path.basename(app.document.path) if app.document.path else 'Untitled'
-                spec = app.document.spec
-                try:
-                    copy_path = write_window_copy(spec, name)
-                except (OSError, ValueError) as exc:
-                    raise WindowStartError(f'Could not write the model copy: {error_message(exc)}') from None
+                spec = app.document.spec.copy()
+            try:
+                copy_path = write_window_copy(spec, name)
+            except (OSError, ValueError) as exc:
+                raise WindowStartError(f'Could not write the model copy: {error_message(exc)}') from None
             try:
                 return _launch(app, copy_arguments(copy_path, name, spec.source_folder))
             except BaseException:

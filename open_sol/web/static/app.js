@@ -140,6 +140,21 @@ async function httpError(res) {
   err.traceback = traceback;
   return err;
 }
+/* a server path for a query string: encodeURIComponent, except a lone U+DC80..U+DCFF (Python's surrogateescape of a
+   non-UTF-8 byte in a file name, as JSON brings it) goes as that byte (%XX); encodeURIComponent would throw */
+function pathQuery(text) {
+  const s = String(text ?? '');
+  let out = '', run = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const previous = i > 0 ? s.charCodeAt(i - 1) : 0;
+    if (c >= 0xDC80 && c <= 0xDCFF && !(previous >= 0xD800 && previous <= 0xDBFF)) {
+      out += encodeURIComponent(run) + '%' + (c - 0xDC00).toString(16).toUpperCase();
+      run = '';
+    } else run += s[i];
+  }
+  return out + encodeURIComponent(run);
+}
 async function getJSON(path) {
   const res = await fetch(path, { cache: 'no-store' });
   if (!res.ok) throw await httpError(res);
@@ -623,7 +638,7 @@ async function saveRun() {
   const update = async () => {
     const mine = ++token;
     try {
-      const reply = await getJSON(`/api/run/folder?folder=${encodeURIComponent(folder.value)}&name=${encodeURIComponent(name.value)}`);
+      const reply = await getJSON(`/api/run/folder?folder=${pathQuery(folder.value)}&name=${pathQuery(name.value)}`);
       if (mine === token) target.textContent = reply.text;
     } catch (e) { target.textContent = e.message; }
   };
@@ -1528,7 +1543,7 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
 
   const go = async (dir) => {
     err.hidden = true;
-    try { listing = await getJSON(`/api/files?dir=${encodeURIComponent(dir ?? '')}`); }
+    try { listing = await getJSON(`/api/files?dir=${pathQuery(dir)}`); }
     catch (e) { fail(e.message); return; }
     dirInput.value = listing.dir;
     chosen = null; picked = []; anchor = null;
