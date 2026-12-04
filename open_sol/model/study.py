@@ -33,7 +33,7 @@ from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                      Issue, Param, StudyType, get_registry, known_physics, resolve_values)
 from ..core import host_memory
-from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, earlier_derived_names,
+from .session import (LIVE_SOLUTION, SelectedSolution, Snapshot, StoredSolution, blank_field, earlier_derived_names,
                       live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
 from .solver_hooks import (HarmonicFrequencyPlanner, HarmonicSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
@@ -686,9 +686,11 @@ def sweep_table_copy(table):
 
 def _field_bytes(field_data):
     """Host bytes a stored FieldData holds of its own: values plus triangle node values (the display triangulation's
-    nodes / triangles are shared by every FieldData of a mesh view)."""
+    nodes / triangles are shared by every FieldData of a mesh view) plus its display image's values."""
     triangulation = field_data.triangulation
-    return field_data.values.nbytes + (0 if triangulation is None else np.asarray(triangulation[2]).nbytes)
+    display = field_data.display
+    return (field_data.values.nbytes + (0 if triangulation is None else np.asarray(triangulation[2]).nbytes)
+            + (0 if display is None else display.values.nbytes))
 
 
 def _snapshot_bytes(snapshots):
@@ -2283,8 +2285,9 @@ def register(registry):
 
 # ---- helpers ----
 class _SnapshotRecorder:
-    """Appends Snapshots of the stored fields to session.snapshots (native window cells up to _SNAPSHOT_PIXELS cells,
-    graded or not, else nearest-cell resampled; 3D: the mid-height z cut plus each StudySpec.stored_cuts plane in
+    """Appends Snapshots of the stored fields to session.snapshots (Session.stored_field: native window cells up to
+    _SNAPSHOT_PIXELS cells, graded or not, else the cell under each pixel centre, plus the display image where it
+    differs; 3D: the mid-height z cut plus each StudySpec.stored_cuts plane in
     Snapshot.cuts, and the profile of every 3D-segment line curve in Snapshot.segments); intermediate ones stop above
     1 GB. With a series_axis ('time' | 'wavelength') every record also
     evaluates the source-free derived values on the live state (derived_series). With session.keep_solutions each
@@ -2445,12 +2448,11 @@ class _SnapshotRecorder:
         blank physics' field is NaN, copied from its last stored FieldData without a read when there is one."""
         last = self._last_reads.get((key, cut_index))
         if physics in blank_physics and last is not None:
-            return replace(last, values=np.full_like(last.values, np.nan))
-        session = self._session
-        field_data = (session.field(component, physics=physics, plane=plane) if native[cut_index]
-                      else session.display_field(component, physics=physics, max_pixels=_SNAPSHOT_PIXELS, plane=plane))
+            return blank_field(last)
+        field_data = self._session.stored_field(component, physics=physics, plane=plane, max_pixels=_SNAPSHOT_PIXELS,
+                                                cells=native[cut_index])
         if physics in blank_physics:
-            field_data = replace(field_data, values=np.full_like(field_data.values, np.nan))
+            field_data = blank_field(field_data)
         self._last_reads[(key, cut_index)] = field_data
         return field_data
 

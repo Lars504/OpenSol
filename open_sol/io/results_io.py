@@ -2,7 +2,7 @@
 import hashlib
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePath
 
 import numpy as np
@@ -510,9 +510,25 @@ def _snapshot_field_entries(fields, prefix, arrays, digests):
                         'plane': field_data.plane, 'axes': list(field_data.axes), 'unfolded': field_data.unfolded,
                         'mesh': field_data.mesh,
                         'reduction': None if field_data.reduction is None else field_data.reduction.record(),
+                        'display': _display_entry(field_data, f'{prefix}{key}/', arrays),
                         'triangulation': _triangulation_entry(field_data.triangulation, f'{prefix}{key}/', arrays,
                                                               digests)}
     return entries
+
+
+def _display_entry(field_data, field_prefix, arrays):
+    """Metadata {'reduction'} of a FieldData's display image (its values go to field_prefix + 'display'); None
+    without one. ValueError for a display image that is not uniform pixels over the field's own extent (the only
+    kind saved: the reader rebuilds it from the field)."""
+    display = field_data.display
+    if display is None:
+        return None
+    if (display.x_centers is not None or display.mapped_centres is not None or display.display is not None
+            or tuple(display.extent) != tuple(field_data.extent)):
+        raise ValueError(f'{field_data.physics}.{field_data.component}: a display image is saved only as uniform '
+                         "pixels over the field's own extent")
+    arrays[field_prefix + 'display'] = np.asarray(display.values)
+    return {'reduction': None if display.reduction is None else display.reduction.record()}
 
 
 def _triangulation_entry(triangulation, field_prefix, arrays, digests):
@@ -672,7 +688,7 @@ def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
         has_mapped = field_prefix + 'mapped_x' in array_names     # native polar / spherical cells
         plane = _plane(field_entries)
         axes = field_entries['axes']
-        fields[key] = FieldData(
+        field_data = FieldData(
             physics, component, npz[field_prefix + 'values'],
             tuple(float(edge) for edge in field_entries['extent']), FieldInfo(**field_entries['info']),
             snapshot_time, field_entries['time_label'],
@@ -685,4 +701,9 @@ def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
             mesh=str(field_entries['mesh']),
             triangulation=_read_triangulation(field_entries['triangulation'], field_prefix, npz),
             reduction=_reduction(field_entries.get('reduction')))   # older saves: none recorded
+        display = field_entries.get('display')   # older saves: none (values shown as they are)
+        if display is not None:
+            field_data.display = replace(field_data, values=npz[field_prefix + 'display'],
+                                         reduction=_reduction(display['reduction']))
+        fields[key] = field_data
     return fields

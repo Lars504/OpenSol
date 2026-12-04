@@ -2,6 +2,7 @@
 LineAccess (1D models): the FieldAccess of tensor-grid Session views."""
 import itertools
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -11,7 +12,8 @@ from ..core.grid_transfer import GridTransfer
 from ..core.metric import window_metric, window_metric_3d
 from ..core.mirror import field_parity, image_sign, mirror_faces, touch_factor
 from .analytic import segment_cells, segment_trilinear_weights
-from ..viz.display_reduce import DisplayReduction, default_reduction, display_plans, plans_reduction, reduce_to_pixels
+from ..viz.display_reduce import (default_reduction, display_plans, pixel_reduction, plans_reduction, point_bins,
+                                  reduce_points_into, reduce_to_pixels)
 from .field_access import DISPLAY_MAX_PIXELS, FieldAccess, cut_plane, mode_volume_ratio
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData, host_float32
 from .geometry import point_z, rasterize_box, rasterize_mapped, rasterize_mapped_box, rasterize_window
@@ -93,13 +95,45 @@ class TensorAccess(FieldAccess):
                          renderer.time_label(), native_shape=native_shape, plane=plane, axes=axes,
                          mesh=self.domain.mesh_name, reduction=reduction)
 
-    def canvas_field(self, physics, component, plane, max_cells):
+    def stored_field(self, physics, component, plane, max_pixels, cells):
+        """cells: the field() values, else _sampled_data at max_pixels; values sampled on pixels (native_shape set)
+        get display = _display_data of the same device plane (one read) unless that reduces nothing."""
+        renderer = self.view.renderer(physics)
+        device_values, plane, axes = self._plane_field(renderer, component, plane)
+        if cells:
+            stored = self._native_field(physics, component, renderer, device_values, plane, axes, False)
+        else:
+            stored = self._sampled_data(physics, component, renderer, device_values, int(max_pixels), plane, axes)
+        if stored.native_shape is None:
+            return stored   # the cells themselves: display paths reduce them
+        display = self._display_data(physics, component, renderer, device_values, int(max_pixels), plane, axes, None)
+        return stored if display.reduction is None else replace(stored, display=display)
+
+    def _sampled_data(self, physics, component, renderer, device_values, max_pixels, plane, axes):
+        """FieldData of cell samples: the window values as they are when uniform within max_pixels, else the window
+        cell containing each pixel centre of a uniform grid (_sample_indices, on the run backend before the host
+        copy; native_shape set, reduction 'nearest' when a pixel spans several cells)."""
+        n_window_u, n_window_v = device_values.shape
+        native_shape = reduction = None
+        if not self.domain.non_uniform and n_window_u * n_window_v <= max_pixels:
+            values = host_float32(device_values)
+        else:
+            u_index, v_index, reduction = self._sample_indices(max_pixels, axes)
+            values = host_float32(device_values[u_index[:, None], v_index[None, :]])
+            native_shape = (int(n_window_u), int(n_window_v))
+        return FieldData(physics, component, values, self._plane_extent(plane), renderer.field_info(component),
+                         self.view.time, renderer.time_label(), native_shape=native_shape, plane=plane, axes=axes,
+                         mesh=self.domain.mesh_name, reduction=reduction)
+
+    def canvas_field(self, physics, component, plane, max_cells, samples=False):
         """Graded Cartesian planes of at most max_cells cells: the native cells (the canvas resamples them to the
-        zoomed range), else the display field."""
+        zoomed range), else the display field (samples: stored_field's samples with their display image)."""
         if self.domain.non_uniform:
             field_data = self.field(physics, component, plane, False)
             if field_data.values.size <= max_cells:
                 return field_data
+        if samples:
+            return self.stored_field(physics, component, plane, DISPLAY_MAX_PIXELS, False)
         return self.display_field(physics, component, DISPLAY_MAX_PIXELS, plane)
 
     def segment_profile(self, physics, component, start, end, sampling):
@@ -246,6 +280,35 @@ class TensorAccess(FieldAccess):
         if self.domain.dimensions == 3:
             return tuple(self.domain.plane_extent(plane[0]))
         return tuple(self.domain.physical_extent())
+
+    def _sample_indices(self, max_pixels, axes):
+        """Cached (device u index, device v index, DisplayReduction 'nearest' or None) of the window cells sampled by
+        a uniform grid of at most max_pixels square pixels (at least the finest cell) over the window axes `axes`:
+        the cell containing each pixel centre (_nearest_cells). The stored-snapshot sample rule of every saved run;
+        keep it bit-identical (analysis reads of old and new runs agree)."""
+        key = ('samples', max_pixels, tuple(axes))
+        indices = self._display_indices.get(key)
+        if indices is not None:
+            return indices
+        if max_pixels < 1:
+            raise ValueError(f'max_pixels must be >= 1, got {max_pixels}')
+        windows, all_edges = self.domain.physical_window(), self.domain.cell_edges()
+        u_edges, v_edges = (all_edges[index][windows[index].start:windows[index].stop + 1]
+                            for index in (COORDINATE_AXES.index(axis) for axis in axes))
+        width, height = float(u_edges[-1] - u_edges[0]), float(v_edges[-1] - v_edges[0])
+        finest = float(min(np.diff(u_edges).min(), np.diff(v_edges).min()))
+        pixel = max(finest, math.sqrt(width * height / max_pixels))
+        n_pixels_u = max(1, int(width / pixel))
+        n_pixels_v = max(1, int(height / pixel))
+        if n_pixels_u * n_pixels_v > max_pixels:   # float rounding guard
+            n_pixels_u = max(1, max_pixels // n_pixels_v)
+        per_pixel = (width / n_pixels_u / float(np.diff(u_edges).min()),
+                     height / n_pixels_v / float(np.diff(v_edges).min()))
+        indices = (_nearest_cells(u_edges, n_pixels_u, self.domain.xp), _nearest_cells(v_edges, n_pixels_v,
+                                                                                         self.domain.xp),
+                   pixel_reduction('nearest', per_pixel, 'cells', not self.domain.non_uniform))
+        self._display_indices[key] = indices
+        return indices
 
     def _display_plans(self, max_pixels, axes):
         """Cached display_reduce (u, v) AxisPlans of the display grid of at most max_pixels pixels over the window
@@ -666,13 +729,33 @@ class MappedAccess(TensorAccess):
         window cell within MAPPED_FIELD_PIXELS."""
         if native:
             return self._logical_field_data(physics, component, renderer, device_values, plane)
-        low, high = MAPPED_FIELD_PIXELS
-        return self._mapped_field_data(physics, component, renderer, device_values,
-                                       int(min(high, max(low, 4 * device_values.size))), plane)
+        return self._mapped_field_data(physics, component, renderer, device_values, self._field_pixels(device_values),
+                                       plane)
 
     def _display_data(self, physics, component, renderer, device_values, max_pixels, plane, axes, mode):
-        """The containing-cell image (mode is not applied: a pixel reads the cell under its centre)."""
+        """The containing-cell image with the cells whose drawing-plane centres lie in each pixel reduced into it by
+        mode (None: the field's default_reduction; _mapped_field_data)."""
+        if mode is None:
+            mode = default_reduction(renderer.field_info(component))
+        return self._mapped_field_data(physics, component, renderer, device_values, max_pixels, plane, mode)
+
+    def _sampled_data(self, physics, component, renderer, device_values, max_pixels, plane, axes):
+        """The containing-cell image (cell samples)."""
         return self._mapped_field_data(physics, component, renderer, device_values, max_pixels, plane)
+
+    def stored_field(self, physics, component, plane, max_pixels, cells):
+        """The containing-cell image (cells: at field()'s pixel count, else at max_pixels) with display = its
+        reduction (_mapped_field_data, one host copy) when a pixel holds several cells."""
+        renderer = self.view.renderer(physics)
+        device_values, plane, _axes = self._plane_field(renderer, component, plane)
+        pixels = self._field_pixels(device_values) if cells else int(max_pixels)
+        return self._mapped_field_data(physics, component, renderer, device_values, pixels, plane,
+                                       default_reduction(renderer.field_info(component)), samples=True)
+
+    def _field_pixels(self, device_values):
+        """Pixels of the field() image: 4 per window cell within MAPPED_FIELD_PIXELS."""
+        low, high = MAPPED_FIELD_PIXELS
+        return int(min(high, max(low, 4 * device_values.size)))
 
     def segment_profile(self, physics, component, start, end, sampling):
         raise ValueError('segment_profile samples Cartesian 3D models; on a cylindrical (r, phi, z) sector sample '
@@ -730,11 +813,15 @@ class MappedAccess(TensorAccess):
         arc = metric.length[1] if self.domain.dimensions == 3 else metric.y_length
         return arc.along_x, arc.along_y
 
-    def _mapped_field_data(self, physics, component, renderer, device_values, max_pixels, plane=None):
+    def _mapped_field_data(self, physics, component, renderer, device_values, max_pixels, plane=None, mode=None,
+                           samples=False):
         """FieldData of window values on a polar / spherical grid (a sector: its z cut `plane`): square pixels over the
         sector's drawing-plane box, each the window cell containing its centre, NaN outside the sector (host indices
         cached per max_pixels; the image is gathered on the host from the window cells, so a run allocates no
-        pixel-sized device arrays: at least 4 pixels per cell)."""
+        pixel-sized device arrays). mode: each pixel also takes the cells whose drawing-plane centres lie in it
+        (display_reduce.reduce_points_into: a one-cell peak survives; 'mean' weighted by the cells' drawing-plane
+        areas r dr d_angle); samples (with mode): the containing-cell values with that reduction as their display
+        image (FieldData.display) when a pixel holds several cell centres."""
         key = ('mapped', max_pixels)
         if key not in self._display_indices:
             if max_pixels < 1:
@@ -756,17 +843,39 @@ class MappedAccess(TensorAccess):
             cells_x, cells_y = (np.clip(np.searchsorted(edges, coordinate, side='right') - 1, 0, edges.size - 2)
                                 for edges, coordinate in ((x_edges, x_logical), (y_edges, y_logical)))
             flat = np.where(inside, cells_x * (y_edges.size - 1) + cells_y, 0).astype(np.int64)
-            # pixels coarser than the finest cell skip cells (no block reduction on mapped cells yet): said so
-            reduction = (DisplayReduction('nearest', (pixel / finest, pixel / finest), exact=False)
-                         if pixel > finest * (1.0 + 1e-6) else None)
+            # pixels coarser than the finest cell skip cells: said so (mode reduces them back in)
+            reduction = pixel_reduction('nearest', (pixel / finest, pixel / finest), exact=False)
             self._display_indices[key] = (flat.ravel(), inside.ravel(), (n_u, n_v), reduction)
         flat, inside, shape, reduction = self._display_indices[key]
         cell_values = np.ravel(host_float32(device_values))
         values = np.where(inside, cell_values[flat], np.float32(np.nan)).reshape(shape)
-        return FieldData(physics, component, values, self.domain_map.extent(),
-                         renderer.field_info(component), self.view.time, renderer.time_label(),
-                         native_shape=tuple(int(count) for count in device_values.shape), plane=plane,
-                         mesh=self.domain.mesh_name, reduction=reduction)
+        field_data = FieldData(physics, component, values, self.domain_map.extent(), renderer.field_info(component),
+                               self.view.time, renderer.time_label(),
+                               native_shape=tuple(int(count) for count in device_values.shape), plane=plane,
+                               mesh=self.domain.mesh_name, reduction=reduction)
+        if mode is None:
+            return field_data
+        bins, areas, pixel_area = self._mapped_bins(shape)
+        shown = replace(field_data, values=reduce_points_into(values, cell_values, bins, mode,
+                                                              field_data.info.signed, areas, pixel_area),
+                        reduction=pixel_reduction(mode, (bins.most,), exact=False))
+        if not samples:
+            return shown
+        return field_data if shown.reduction is None else replace(field_data, display=shown)
+
+    def _mapped_bins(self, shape):
+        """Cached (display_reduce.PointBins of the window cells' drawing-plane centres in the (n_u, n_v) pixels over
+        the sector's box, the cells' drawing-plane areas dr r_c d_angle [m^2] (flat, C order), pixel area [m^2])."""
+        key = ('mapped bins', shape)
+        if key not in self._display_indices:
+            x_centres, y_centres = self._mapped_centres()
+            points = np.stack([np.ravel(x_centres), np.ravel(y_centres)], axis=1)
+            radial = np.asarray(self.domain.cell_widths()[0][self.domain.physical_window()[0]], dtype=np.float64)
+            areas = (radial[:, None] * np.outer(*self._arc_factors())).ravel()
+            x_min, x_max, y_min, y_max = self.domain_map.extent()
+            self._display_indices[key] = (point_bins(points, (x_min, x_max, y_min, y_max), shape), areas,
+                                          (x_max - x_min) * (y_max - y_min) / (shape[0] * shape[1]))
+        return self._display_indices[key]
 
     def _logical_field_data(self, physics, component, renderer, device_values, plane=None):
         """FieldData of window values on the polar / spherical cells themselves (a sector: its z cut `plane`): axes
@@ -798,6 +907,11 @@ class LineAccess(MappedAccess):
     def _display_data(self, physics, component, renderer, device_values, max_pixels, plane, axes, mode):
         return self._line_field_data(physics, component, renderer, device_values)
 
+    def stored_field(self, physics, component, plane, max_pixels, cells):
+        """The cells along x, always (_line_field_data)."""
+        renderer = self.view.renderer(physics)
+        return self._line_field_data(physics, component, renderer, self._plane_field(renderer, component, plane)[0])
+
     def _line_field_data(self, physics, component, renderer, device_values):
         """FieldData of a 1D model: values (wx, 1) on its cells, x_centers the drawing-plane x (slab x, or r) [m],
         y_centers [0] (the x axis), extent the DomainMap strip, so line profiles along y = 0 read the cells."""
@@ -828,3 +942,12 @@ def _bilinear(x_centres, y_centres, values, points):
     (x_low, x_high, x_part), (y_low, y_high, y_part) = parts
     return ((1.0 - x_part) * ((1.0 - y_part) * values[x_low, y_low] + y_part * values[x_low, y_high])
             + x_part * ((1.0 - y_part) * values[x_high, y_low] + y_part * values[x_high, y_high]))
+
+
+def _nearest_cells(edges, n_pixels, xp):
+    """Device (xp) int64 index of the cell containing each of n_pixels uniform pixel centres over [edges[0],
+    edges[-1]] (no edge snap: the stored-snapshot sample rule, _sample_indices)."""
+    span = float(edges[-1] - edges[0])
+    pixel_centers = edges[0] + (np.arange(n_pixels) + 0.5) * (span / n_pixels)
+    cells = np.searchsorted(edges, pixel_centers, side='right') - 1
+    return xp.asarray(np.clip(cells, 0, len(edges) - 2).astype(np.int64))

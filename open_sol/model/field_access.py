@@ -52,8 +52,17 @@ class FieldAccess:
         viz.display_reduce reduction, None = the field's default_reduction)."""
         raise NotImplementedError
 
-    def canvas_field(self, physics, component, plane, max_cells):
-        """FieldData for the GUI canvas: the display field (TensorAccess: native graded cells within max_cells)."""
+    def stored_field(self, physics, component, plane, max_pixels, cells):
+        """FieldData whose values are cells or cell samples (analysis reads) with, where they differ from what is
+        shown, FieldData.display (Session.stored_field): cells = field(), else samples on a uniform grid of at most
+        max_pixels pixels."""
+        raise NotImplementedError
+
+    def canvas_field(self, physics, component, plane, max_cells, samples=False):
+        """FieldData for the GUI canvas: the display field (TensorAccess: native graded cells within max_cells);
+        samples: stored_field's samples at DISPLAY_MAX_PIXELS with their display image instead (snapshot reads)."""
+        if samples:
+            return self.stored_field(physics, component, plane, DISPLAY_MAX_PIXELS, False)
         return self.display_field(physics, component, DISPLAY_MAX_PIXELS, plane)
 
     def segment_profile(self, physics, component, start, end, sampling):
