@@ -464,7 +464,8 @@ def _geometry_group_actions(spec, names):
                    next((f'{name} is already part of a combination' for name in names if name in consumed), ''))
     label = ', '.join(names)
     entries = [_action(text, 'combine_geometry', {'kind': kind, 'names': list(names)}, enabled=not problem,
-                       reason=problem or GEOMETRY_KINDS[kind].summary, prefix=f'{GEOMETRY_KINDS[kind].label} of {label}')
+                       reason=problem or GEOMETRY_KINDS[kind].summary,
+                       prefix=f'{GEOMETRY_KINDS[kind].label} of {label}')
                for kind, text in (('union', 'Union'), ('intersection', 'Intersection'),
                                   ('difference', f'Difference ({names[0]} minus the others)'))]
     return [*entries, SEPARATOR, _action(f'Delete {len(names)} objects', 'delete_geometry', {'names': list(names)},

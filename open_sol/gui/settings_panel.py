@@ -982,6 +982,13 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
                               lambda spec: spec.coupling(name).params, name, what='parameter')
         self._add_technical_details(layout, f'coupling:{coupling_type.name}', coupling_type)
 
+    def _physics_type_named(self, spec, physics_name):
+        """Registered PhysicsType of the physics called physics_name, or None."""
+        try:
+            return self._registry.physics_type(spec.physics_by_name(physics_name).type)
+        except KeyError:
+            return None
+
     def _coupling_params(self, spec, coupling, coupling_type):
         return coupling_params(self._registry, spec, coupling, coupling_type)
 
