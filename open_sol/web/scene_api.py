@@ -43,7 +43,7 @@ replace).
 
 Thread rule (gui sub file): request threads run only spec / schema / expressions / numpy geometry / estimates. The
 document is read under `app.doc_lock`; the evaluation runs on a private spec copy outside it and is cached per
-(document generation, revision, estimate inputs, mesh, sweep value, view, shown field)."""
+(document generation, revision, estimate inputs, mesh, sweep value, view, shown field plane and extent)."""
 import html
 import json
 import math
@@ -354,9 +354,11 @@ def _shown(app, view) -> _Shown:
         choice = valid_choice(view.choice, axes)
         sweep_value = shown_sweep_value(axes, choice, view.mode, running, results_value)
         estimates = value_estimates(document, sweep_value)
+        # the evaluation reads the shown field's plane (view, cut, layer) and display extent only: a new frame of the
+        # same plane (live fields, replay) reuses the model
+        field_inputs = None if field is None else (None if field.plane is None else tuple(field.plane), display[1])
         key = (app.document_generation, document.revision, document.estimate_inputs_version, mesh_name, sweep_value,
-               view.mode == 'field', field_key if field is not None else None, view.view, view.layer,
-               tuple(sorted(view.cuts.items())))
+               view.mode == 'field', field_inputs, view.view, view.layer, tuple(sorted(view.cuts.items())))
         cached = app.scene_cache.get(key)
         inputs = None if cached is not None else evaluation_inputs(document, mesh_name, sweep_value, estimates,
                                                                    copy_spec=True)
@@ -890,15 +892,15 @@ def _get_field_image(app, req):
     values, extent, native = display
     scale = _color_query(req, field, display, style)
     indices = color_indices(values, scale)
-    with app.doc_lock:
-        spec = app.document.spec.copy()
+    with app.doc_lock:   # the title reads the mesh names only: no spec copy
+        title = field_title(field, app.document.spec)
     name = shown_colormap(field, style.colormap)
     return {'key': key, 'available': True, 'image': _array_ref(app, indices), 'extent': [float(v) for v in extent],
             'lut': _array_ref(app, colormap_lut(name)), 'colormap': name, 'low': scale.low, 'high': scale.high,
             'log': scale.log, 'auto_low': scale.auto_low, 'auto_high': scale.auto_high,
             'auto_texts': [f'{value:.4g}' for value in (scale.auto_low, scale.auto_high)],   # the Qt placeholders
             'limits_invalid': scale.limits_invalid, 'ticks': colorbar_ticks(scale.low, scale.high, scale.log),
-            'title': field_title(field, spec), 'native': native is not None, 'axes': list(field.axes),
+            'title': title, 'native': native is not None, 'axes': list(field.axes),
             'field': f'{field.physics}.{field.component}', 'plane': None if field.plane is None else list(field.plane),
             'profile_default': [list(point) for point in default_profile_line(extent)]}
 

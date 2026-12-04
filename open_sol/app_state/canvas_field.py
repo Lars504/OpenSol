@@ -89,12 +89,18 @@ def color_values(values, log_floor):
 def color_indices(values, scale):
     """uint8 colour indices 0..254 of values over [scale.low, scale.high] (log scale applied); 255 = not finite (drawn
     transparent): the browser's image, coloured by a 255-entry lookup table."""
-    shown = np.asarray(color_values(values, scale.log_floor), dtype=np.float64)
+    shown = color_values(values, scale.log_floor)
+    finite = np.isfinite(shown)
+    # float64 (a user's limits need not be float32 numbers), in place on one copy: a 4 M pixel image per request
+    scaled = np.array(shown, dtype=np.float64)
     span = scale.high - scale.low
-    with np.errstate(invalid='ignore'):
-        scaled = (shown - scale.low) * (254.0 / span if span > 0.0 else 0.0)
-    indices = np.clip(np.rint(np.nan_to_num(scaled, nan=0.0, posinf=254.0, neginf=0.0)), 0, 254).astype(np.uint8)
-    indices[~np.isfinite(shown)] = 255
+    with np.errstate(invalid='ignore', over='ignore'):
+        scaled -= scale.low
+        scaled *= 254.0 / span if span > 0.0 else 0.0
+        np.clip(scaled, 0.0, 254.0, out=scaled)
+        np.rint(scaled, out=scaled)
+        indices = scaled.astype(np.uint8)   # NaN casts to anything: set below
+    indices[~finite] = 255
     return indices
 
 
