@@ -29,7 +29,8 @@
    A redraw (setSeries) keeps a user zoom per axis (the Qt rule); resetView / double click returns to the data.
    Mouse: wheel zoom (over an axis: that axis only), drag pan, shift+drag box zoom, double click reset, legend click
    toggles a series (kept by name across setSeries), hover shows the nearest point.
-   Screen colours: the theme's, unless style.foreground / background differ from the PlotStyle defaults.
+   Screen colours: the theme's, unless style.foreground / background differ from the PlotStyle defaults
+   (OSPlot.ownColors(style), also the canvas').
    Export: POST /api/plot/export {view_state: plot.viewState(), series: [{name, x, y}], path, format}
    (web/plot_export.py -> viz.curve_figure.save_curve_figure, WYSIWYG); x / y as OSPlot.encodeArray (binary).
    Settings box: OSPlot.createControls(container, options) (the Qt PlotPanel tabs Axes / Curves / Labels / Exports;
@@ -333,6 +334,12 @@
     return ticks;
   }
 
+  /* the screen draws in the style's colours only when they differ from the PlotStyle defaults (else the theme's) */
+  function ownColors(style) {
+    const defaults = defs().defaults;
+    return style.background !== defaults.background || style.foreground !== defaults.foreground;
+  }
+
   /* the export's tick dict (plot_export.drawn_axis_ticks) of computeTicks' ticks: data units (10 ** v on a log axis) */
   function tickJson(ticks, log) {
     const f = log ? (v => Math.pow(10, v)) : (v => v);
@@ -509,7 +516,7 @@
     // ---- drawing ----
     function readTheme() {
       const styles = getComputedStyle(container);
-      const own = style.background !== DEFAULTS.background || style.foreground !== DEFAULTS.foreground;
+      const own = ownColors(style);
       return {bg: own ? style.background : cssVar(styles, ['--plot-bg', '--panel'], '#ffffff'),
               fg: own ? style.foreground : cssVar(styles, ['--plot-fg', '--ink'], '#16181d'),
               muted: cssVar(styles, ['--plot-muted', '--ink-3'], '#7c8494'),
@@ -1597,6 +1604,6 @@
   }
 
   // linearLabel: the axis_tick_strings mirror, shared with canvas.js (one JS copy of the Python rule)
-  window.OSPlot = {load, styleStore, create, createControls, encodeArray, linearLabel, computeTicks, tickJson, MARKERS,
-                   DASH_STYLES: Object.keys(DASHES)};
+  window.OSPlot = {load, styleStore, create, createControls, encodeArray, linearLabel, computeTicks, tickJson,
+                   ownColors, MARKERS, DASH_STYLES: Object.keys(DASHES)};
 })();
