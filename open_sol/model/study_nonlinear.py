@@ -1,7 +1,6 @@
 """The 'nonlinear_frequency_domain' StudyType (NLFD-chi): background physics to a stationary fixed point, then the
 cascaded chi(n) solve of every solver with solve_nonlinear (em_fdfd_nonlinear), one labelled snapshot per channel."""
 import math
-import time
 from dataclasses import asdict
 
 from ..core.constants import C0
@@ -10,7 +9,7 @@ from .schema import NONLINEAR_STUDY, STATIONARY_STUDY, StudyType
 from .solver_hooks import NonlinearSolver
 from .study import (_FEEDBACK_ROUNDS_PARAM, Cancelled, LogEvent, _SolverWarnings, _background_fixed_point_params,
                     _background_stage, _count_progress, _feedback_couplings, _feedback_rounds, _log_solve_summaries,
-                    _select, _solver_roles)
+                    _select, _solver_roles, run_clock)
 
 STUDY_NAME = NONLINEAR_STUDY
 _CHANNEL_STAGE = 'Channel solves'
@@ -76,7 +75,7 @@ def _solve_channels(session, solved, emit, control, service, log_details=True):
     solvers = {name: runner.physics[name] for name in solved}
     solver_warnings = _SolverWarnings(solvers, emit)
     n_total = sum(len(solver.channels) for solver in solvers.values())
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     records, done = {}, 0
     for position, (name, solver) in enumerate(solvers.items()):
         for line in (solver.mixing_lines() if log_details else ()):

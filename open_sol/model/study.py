@@ -81,7 +81,7 @@ class Progress:
     """Study progress: fraction of the whole run, simulated t / t_end [s], ticks done and their wall-clock rate;
     tick_unit names a tick ('step', 'iteration', 'wavelength', 'mode solve', 'eigen solve', 'factorisation', 'channel
     solve'). stages: the run's stage names in order, stages[stage_index] the current one with its own fraction and
-    wall time (None: fraction / wall_elapsed)."""
+    wall time (None: fraction / wall_elapsed). Wall times and rates are run_clock seconds: a pause does not count."""
     fraction: float
     t: float
     t_end: float
@@ -196,6 +196,21 @@ class Cancelled(Exception):
     """Raised by RunControl.checkpoint once the study was cancelled."""
 
 
+_PAUSED_TIME = threading.local()   # seconds this thread waited paused in RunControl.checkpoint
+
+
+def paused_seconds() -> float:
+    """Seconds the calling thread has waited paused in RunControl.checkpoint (since the thread started)."""
+    return getattr(_PAUSED_TIME, 'seconds', 0.0)
+
+
+def run_clock() -> float:
+    """time.perf_counter() without the time this thread waited paused: the clock of Progress wall times, tick rates and
+    the time-remaining estimates built on them (a Pause / Resume does not count as run time). The reported wall-clock
+    totals (summary wall_time, study times) stay time.perf_counter()."""
+    return time.perf_counter() - paused_seconds()
+
+
 class RunControl:
     """Thread-safe pause / cancel flags and the live-field request shared by the GUI side and the running study;
     live_results=False (headless) skips building LiveResults; keep_solutions (GUI default; headless off): snapshots
@@ -246,17 +261,25 @@ class RunControl:
             return self._live_field
 
     def checkpoint(self, service=None):
-        """service() on every call; raise Cancelled when cancelled; while paused keep calling service() every 20 ms."""
-        while True:
-            if service is not None:
-                service()
-            with self._lock:
-                cancelled, paused = self._cancelled, self._paused
-            if cancelled:
-                raise Cancelled('study cancelled')
-            if not paused:
-                return
-            time.sleep(_PAUSE_POLL_SECONDS)
+        """service() on every call; raise Cancelled when cancelled; while paused keep calling service() every 20 ms
+        (the time spent paused is taken off this thread's run_clock)."""
+        paused_since = None
+        try:
+            while True:
+                if service is not None:
+                    service()
+                with self._lock:
+                    cancelled, paused = self._cancelled, self._paused
+                if cancelled:
+                    raise Cancelled('study cancelled')
+                if not paused:
+                    return
+                if paused_since is None:
+                    paused_since = time.perf_counter()
+                time.sleep(_PAUSE_POLL_SECONDS)
+        finally:
+            if paused_since is not None:
+                _PAUSED_TIME.seconds = paused_seconds() + time.perf_counter() - paused_since
 
     def checkpoint_cancelled(self, service=None) -> bool:
         """checkpoint(service) as a flag: True when it raised Cancelled (the caller ends its loop)."""
@@ -1062,7 +1085,7 @@ def _run_time_dependent(session, values, emit, control, service):
     status = 'completed'
     progress_emit = _StageProgress(emit, ['Time stepping']).stage_emit('Time stepping')
     stepping_text = f"Stepping {', '.join(_physics_text(session, name) for name in runner.physics)}"
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     try:
         while runner.t < t_final - half_tick:
             control.checkpoint(service)   # before the due snapshot: a cancel here leaves only the final one
@@ -1146,7 +1169,7 @@ def solve_stationary(session, physics_names, values, emit, control, service, liv
     # the loop fills [0, loop_share] of the fraction, the single sink pass the rest; the fraction never decreases
     loop_share = len(loop) / (len(loop) + len(sinks)) if loop else 0.0
     fraction = 0.0
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
 
     def report(message):
         emit(_count_progress(runner, fraction, iteration, wall_start, message, 'iteration'))
@@ -1304,7 +1327,7 @@ def _run_coupled_wavelengths(session, harmonic, background, pulsed, readers, wav
                     'physics, continued from the previous wavelength in list order'))
     stage_emit = _StageProgress(emit, [_WAVELENGTH_STAGE]).stage_emit(_WAVELENGTH_STAGE)
     names, n_wavelengths, status, records = list(runner.physics), len(wavelengths), 'completed', []
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     for index, wavelength in enumerate(wavelengths):
         if control.checkpoint_cancelled(service):
             status = 'cancelled'
@@ -1324,7 +1347,7 @@ def _run_coupled_wavelengths(session, harmonic, background, pulsed, readers, wav
         recorder.record(final=index == n_wavelengths - 1, label=label, wavelength=wavelength)
         live.update()
         if index == 0:
-            wall = time.perf_counter() - wall_start
+            wall = run_clock() - wall_start
             emit(LogEvent('info', f'first wavelength {_duration_text(wall)}, all {n_wavelengths} about '
                                   f'{_duration_text(wall * n_wavelengths)}'))
     live.update(final=True)
@@ -1574,7 +1597,7 @@ def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit,
     pulsed_solvers = {name: runner.physics[name] for name in pulsed}
     solver_warnings = _SolverWarnings(solvers, emit)
     n_wavelengths = len(wavelengths)
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     for index, wavelength in enumerate(wavelengths):
         if control.checkpoint_cancelled(service):
             return index, 'cancelled'
@@ -1591,7 +1614,7 @@ def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit,
                         selections={name: (_select_harmonic_frequency, index) for name in pulsed_solvers})
         live.update()
         solver_warnings.check()
-        wall = time.perf_counter() - wall_start
+        wall = run_clock() - wall_start
         if index == 0:
             _log_solve_summaries(solvers, emit, f'; first wavelength {_duration_text(wall)}, all {n_wavelengths} '
                                                 f'about {_duration_text(wall * n_wavelengths)}')
@@ -1619,7 +1642,7 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
                           f'falls below {auto_shutoff:.3g} of its peak after the sources end ({source_end:.4g} s), at '
                           f'most {max_duration:.4g} s'))
     peak_energy, energy_ratio, chunk_ticks, stop = 0.0, 0.0, 1, None
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     try:
         while stop is None:
             control.checkpoint(service)
@@ -1646,7 +1669,7 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
             elif elapsed >= max_duration * (1.0 - 1e-9):
                 stop = 'max_duration'
             time.sleep(0)   # hand the GIL to the GUI thread (any positive sleep lasts >= ~1.4 ms on Windows)
-            wall = time.perf_counter() - wall_start
+            wall = run_clock() - wall_start
             ticks = runner.tick - tick_start
             emit(Progress(min(elapsed / max_duration, 1.0), runner.t, t_start + max_duration, runner.tick, wall,
                           ticks / wall if wall > 0.0 else 0.0,
@@ -1733,7 +1756,7 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
     runner = session.runner
     solvers = {name: runner.physics[name] for name in names}
     solver_warnings = _SolverWarnings(solvers, emit)
-    wall_start = time.perf_counter()
+    wall_start = run_clock()
     parity = parity_tag(session.spec, names)
     parity_text = f' [{parity}]' if parity else ''
     texts = {}
@@ -2179,6 +2202,7 @@ def _selftest_cases():
     from .selftests_line import LINE_SELFTEST_CASES
     from .selftests_mesh import MESH_SELFTEST_CASES
     from .selftests_per_mesh import PER_MESH_SELFTEST_CASES   # Session / results per mesh
+    from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
     from .selftests_snapshot_solutions import SNAPSHOT_SOLUTION_SELFTEST_CASES   # GUI snapshot solutions
     from .selftests_subpixel import SUBPIXEL_SELFTEST_CASES
     from .selftests_sweep import SWEEP_SELFTEST_CASES
@@ -2190,7 +2214,8 @@ def _selftest_cases():
             *CONFORMAL_CUT_SELFTEST_CASES, *CONFORMAL_POLAR_SELFTEST_CASES, *SWEEP_SELFTEST_CASES,
             *INTERFACE_SELFTEST_CASES, *LINE_SELFTEST_CASES, *TIME_SELFTEST_CASES, *FEM_SELFTEST_CASES,
             *ADAPTATION_SELFTEST_CASES, *PER_MESH_SELFTEST_CASES, *ESTIMATION_SELFTEST_CASES,
-            *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES)
+            *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
+            *PROGRESS_SELFTEST_CASES)
 
 
 def register(registry):
@@ -2587,7 +2612,7 @@ class _StageProgress:
     def __init__(self, emit, names):
         self._emit = emit
         self.names = tuple(names)
-        self._wall_start = time.perf_counter()
+        self._wall_start = run_clock()
 
     def stage_emit(self, name):
         index = self.names.index(name)
@@ -2596,7 +2621,7 @@ class _StageProgress:
             if isinstance(event, Progress):
                 stage_fraction = _clamped_fraction(event)
                 event = replace(event, fraction=(index + stage_fraction) / len(self.names),
-                                wall_elapsed=time.perf_counter() - self._wall_start, stages=self.names,
+                                wall_elapsed=run_clock() - self._wall_start, stages=self.names,
                                 stage_index=index, stage_fraction=stage_fraction, stage_elapsed=event.wall_elapsed)
             self._emit(event)
         return emit
@@ -2957,7 +2982,7 @@ def _next_output_time(t_now, t_start, output_interval, dt_sync):
 
 def _time_progress(runner, t_start, t_final, tick_start, wall_start, message=''):
     """Progress of a time-dependent run (rate = mean ticks per wall second since the start)."""
-    wall = time.perf_counter() - wall_start
+    wall = run_clock() - wall_start
     span = t_final - t_start
     fraction = min(max((runner.t - t_start) / span, 0.0), 1.0) if span > 0.0 else 1.0
     ticks = runner.tick - tick_start
@@ -2967,7 +2992,7 @@ def _time_progress(runner, t_start, t_final, tick_start, wall_start, message='')
 def _count_progress(runner, fraction, ticks, wall_start, message, tick_unit):
     """Progress of a stage counting solves (iterations, wavelengths, mode / eigen solves, factorisations): ticks done
     at their mean rate since wall_start, at the runner's current t."""
-    wall = time.perf_counter() - wall_start
+    wall = run_clock() - wall_start
     return Progress(fraction, runner.t, runner.t, ticks, wall, ticks / wall if wall > 0.0 else 0.0, message,
                     tick_unit=tick_unit)
 

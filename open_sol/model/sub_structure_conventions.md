@@ -373,7 +373,9 @@ templates, describe. Current state, no changelog.
 - Progress stages: every study run creates one `study._StageProgress(emit, names)` (only the stages this run has) and
   hands `stage_emit(name)` to each stage as its `emit`; a new study type or stage does the same, else the bar restarts
   at 0 per stage. A stage emits its own fraction 0..1 (solve counts: `_count_progress`; fixed points:
-  `_fixed_point_fraction`, never decreasing); messages name the physics (`_physics_text`).
+  `_fixed_point_fraction`, never decreasing); messages name the physics (`_physics_text`). Progress wall times and
+  rates (and first-item 'all N about' estimates) start and read `study.run_clock()` (a pause in
+  `RunControl.checkpoint` left out), never time.perf_counter(); summary wall_time stays the wall clock.
 - `run_study` (docstring: never raises, which session it returns): a sweep closes the previous value's session
   first, a failed last value its own (`session_live` False); a non-OOM failure of a single run keeps its session.
   Failed sweep values are listed in the sweep table `failed` (status stays 'completed'; api 'partial', CLI exit 1);

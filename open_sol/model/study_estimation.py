@@ -2,7 +2,6 @@
 per evaluation, scipy least_squares (TRF) or bounded Nelder-Mead searches the estimated parameters, and a run at the
 best point stays live (summary 'estimation')."""
 import math
-import time
 from dataclasses import replace
 
 import numpy as np
@@ -13,7 +12,7 @@ from .expressions import evaluate_parameters
 from .meshing import element_meshes_kept
 from .study import (LogEvent, Progress, StudyFailed, _build_and_run, _clamped_fraction, _collect_baseline,
                     _emit_study_failed, _fail_sweep_setup, _parity_sectors_requested, _record_failure, release_session,
-                    summed_runs)
+                    run_clock, summed_runs)
 
 _STAGE = 'Parameter estimation'
 
@@ -66,7 +65,7 @@ class _Estimation:
         self.best = None          # {'key', 'cost', 'residuals', 'derived', 'evaluation'} of the lowest cost
         self.points = {}          # z tuple -> such a record of every finite-cost evaluation
         self.history = {'evaluation': [], 'cost': [], 'parameters': {name: [] for name in resolved.names}}
-        self.wall_start = time.perf_counter()
+        self.wall_start = run_clock()   # Progress clock: pauses excluded
 
     # ---- driver ----
     def run(self):
@@ -249,7 +248,7 @@ class _Estimation:
                 inner = _clamped_fraction(event)
                 label = 'best point' if index >= self.resolved.max_evaluations else f'evaluation {index + 1}'
                 event = replace(event, fraction=min((index + inner) / planned, 1.0),
-                                wall_elapsed=time.perf_counter() - self.wall_start,
+                                wall_elapsed=run_clock() - self.wall_start,
                                 message=f'{label}: {event.message}' if event.message else label, stages=(_STAGE,),
                                 stage_index=0, stage_fraction=inner, stage_elapsed=event.wall_elapsed)
             self.emit(event)

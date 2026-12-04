@@ -1310,7 +1310,8 @@ _RESULTS_NOTES = (
         "t_end [s], tick, wall_elapsed, ticks_per_second, message, tick_unit 'step' | 'iteration' | 'wavelength' | "
         "'mode solve' | 'eigen solve' | 'factorisation' | 'channel solve', "
         'stages (stage names of the run in order, e.g. Background solve, Wavelength solves), stage_index (0-based), '
-        'stage_fraction, stage_elapsed [s]; fraction and wall_elapsed cover the whole run, each stage an equal share), '
+        'stage_fraction, stage_elapsed [s]; fraction and wall_elapsed cover the whole run, each stage an equal share; '
+        'wall_elapsed, stage_elapsed and ticks_per_second count running time, a pause excluded), '
         'SweepValueDone(index, count, parameter, value, sweep: a copy of the study sweep table so far, after each '
         'computed or failed sweep value), '
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
