@@ -1,60 +1,119 @@
-"""Mesh preview and model estimates for the browser (ports gui.mesh_preview's Build mesh and the mesh form's estimate
-texts; Qt-free).
+"""Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared
+app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 
 Routes (register):
-  GET  /api/estimates          estimates_json(document): every mesh's estimate, the memory estimate against the
-                               budgets (bars, per mesh / physics / owner), the memory verdict and the 'Override memory
-                               warning' state, the run-time estimates. Plain JSON (no arrays).
-  POST /api/mesh/preview       {mesh: name ('' / missing = the default mesh), axis: 'x'|'y'|'z' (3D cut / tensor
-                               plane, default 'z'), position: float [m] (3D cut, default the window middle)} ->
-                               {mesh, kind, source, n_elements, n_nodes, n_edges, segments_id, ring_segments_id,
-                               n_segments, n_ring_segments, window, extent, thinned, quality, seconds, reused,
-                               counts_applied} (element meshes: float32 (2k, 2) segment end points, rows 2i / 2i + 1 =
-                               one segment, ring = absorbing ring / shell) or {mesh, kind, source, n_elements, nx,
-                               ny, nz, x_lines_id, y_lines_id, window, extent, plane_axes} (tensor meshes: float32 grid
-                               line coordinates of the two in-plane axes). Element meshes are meshed on the worker
-                               (needs no session; the worker keeps the mesh, so a later Build reuses it) and their
-                               counts go to document.set_element_counts exactly as gui.mesh_preview; an 'issues' event
-                               follows.
-Built counts (no route): on built (not during a run job: its study still runs and would hold the worker call; its
-study_finished / study_failed follows) / build_failed / study_finished / study_failed (app.on_event, current jobs
-only) the counts of the element meshes the worker keeps (a build, a failed build that meshed, a preview) go to set_element_counts
-(mesh_preview._on_built / _on_build_failed), whether or not a browser is connected.
+  GET  /api/estimates          estimates_json(document): every mesh's estimate (and its colour), the memory estimate
+                               against the budgets (bars, per mesh / physics / owner), the memory verdict and the
+                               'Override memory warning' state, the run-time estimates. Plain JSON (no arrays).
+  POST /api/mesh/build         {mesh: name ('' / missing = the default mesh)}: the mesh form's Build mesh (a preview
+                               on the worker, logged) -> {refusal: '' when started}
+  GET  /api/mesh/status        ?mesh=: the mesh form's Build mesh status line -> {mesh, element, pending, text}
   POST /api/mesh/memory_override {on: bool} -> {on}: solver_defaults.memory_check 'warning' (on) / 'error', one
                                undoable 'all' edit (the mesh form's 'Override memory warning' tick box).
+The store (app.mesh_store, also drawn by scene_api's mesh view) is driven like gui.mesh_preview: its worker calls are
+pump calls (callbacks under doc_lock, dropped after a document replace), built / build_failed / study_finished /
+study_failed of current jobs reach it through app.on_event hooks (which take doc_lock), its auto-preview timer is a
+threading.Timer that runs under doc_lock. Its signals go out as SSE: mesh_store {mesh} (drawings / preview state
+changed), notice {text} (a preview finished / failed), log {level, message} (Build mesh results and stage times).
+Element counts reach the document only through the store (set_element_counts), as in the Qt GUI.
 """
-import time
-from functools import partial
-
-import numpy as np
+import threading
 
 from ..app_state.document import EstimateFailure
+from ..app_state.mesh_store import AUTO_PREVIEW_DELAY_S, ElementMeshStore
+from ..app_state.mesh_texts import mesh_color
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
 from ..core.time_estimate import format_seconds, item_text
-from ..model.geometry import resolve_geometry
-from ..model.meshing import (awaits_built_mesh, backend_memory, built_mesh_counts, element_mesh,
-                             kept_element_mesh_counts, memory_by_owner, memory_owner_text)
+from ..model.meshing import awaits_built_mesh, backend_memory, memory_by_owner, memory_owner_text
 from ..model.schema import FREE_MESH_KINDS, memory_check_level, solver_backend
-from ..viz.common import tetrahedron_mesh_cut, tetrahedron_mesh_data, triangle_mesh_lines
 
 _ELEMENT_NAMES = {TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
 _KIND_TEXTS = {TENSOR_MESH: 'rectangular cells', TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
-_PLANE_AXES = {'z': ('x', 'y'), 'y': ('x', 'z'), 'x': ('y', 'z')}   # cut axis -> in-plane (u, v) axes
-_EDGES_OF_AXIS = {'x': 'x_edges', 'y': 'y_edges', 'z': 'z_edges'}
 _LARGEST_OWNERS = 12          # memory owners listed per device / host table
 _LARGEST_TIME_ITEMS = 5
-_BUILT_EVENTS = ('built', 'build_failed', 'study_finished', 'study_failed')   # the worker may keep new meshes
 
 
 def register(app):
+    with app.doc_lock:
+        timer = _AutoPreviewTimer(app)
+        app.mesh_store = store = ElementMeshStore(app.document, app.pump, timer)
+        timer.store = store
+        app.document.replaced.connect(store.on_document_replaced)
+        store.changed.connect(lambda name: app.broadcast('mesh_store', {'mesh': name}))
+        store.message.connect(lambda text: app.broadcast('notice', {'text': text}))
+        store.log.connect(lambda level, text: app.broadcast('log', {'level': level, 'message': text}))
+    app.on_event('built', lambda data, job: _on_current(app, data, store.on_built))
+    app.on_event('build_failed', lambda data, job: _on_current(app, data, store.on_build_failed))
+    app.on_event('study_finished', lambda data, job: _on_current(
+        app, data, lambda: store.on_study_finished(data.get('summary'))))
+    app.on_event('study_failed', lambda data, job: _on_current(app, data, store.on_study_failed))
     app.route('GET', '/api/estimates', _get_estimates)
-    app.route('POST', '/api/mesh/preview', _post_preview)
-    for event_type in _BUILT_EVENTS:
-        app.on_event(event_type, partial(_apply_kept_counts, app, event_type))
+    app.route('POST', '/api/mesh/build', _post_build)
+    app.route('GET', '/api/mesh/status', _get_status)
     app.route('POST', '/api/mesh/memory_override', _post_memory_override)
     if 'mesh.js' not in app.static_scripts:   # index.html also lists it statically
         app.static_scripts.append('mesh.js')
+
+
+class _AutoPreviewTimer:
+    """The store's auto-preview timer (QTimer single shot of gui.mesh_preview): start() restarts the wait, the store's
+    run_auto_previews runs under doc_lock on the timer thread."""
+
+    def __init__(self, app):
+        self._app = app
+        self._timer = None
+        self.store = None
+
+    def start(self):
+        self.stop()
+        self._timer = threading.Timer(AUTO_PREVIEW_DELAY_S, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def stop(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _fire(self):
+        with self._app.doc_lock:
+            self.store.run_auto_previews()
+
+
+def _on_current(app, data, handler):
+    """Hook thread: a worker event of the current document's job reaches the store under doc_lock (gui.mesh_preview:
+    bridge.event_is_current)."""
+    if isinstance(data, dict) and data.get('current') is False:
+        return
+    with app.doc_lock:
+        handler()
+
+
+def _mesh_name(document, name):
+    name = name or document.default_mesh_name()
+    if name is None:
+        raise ValueError('the model has no mesh')
+    document.spec.mesh_by_name(name)   # KeyError (400) for an unknown mesh
+    return name
+
+
+def _post_build(app, req):
+    body = req.json if isinstance(req.json, dict) else {}
+    with app.doc_lock:
+        name = _mesh_name(app.document, body.get('mesh'))
+        return {'mesh': name, 'refusal': app.mesh_store.request_preview(name, log=True)}
+
+
+def _get_status(app, req):
+    with app.doc_lock:
+        document = app.document
+        name = _mesh_name(document, (req.query or {}).get('mesh'))
+        estimate = document.mesh_estimate(name)[0]
+        element = estimate is not None and estimate.kind in FREE_MESH_KINDS
+        store = app.mesh_store
+        return {'mesh': name, 'element': element, 'pending': element and store.pending(name),
+                'text': store.form_status(name, estimate.kind) if element else ''}
 
 
 # ---- estimates ----
@@ -115,7 +174,8 @@ def _mesh_json(document, index, mesh_spec, used) -> dict:
     """One mesh's estimate (mesh_form._update_mesh_estimate's numbers)."""
     name = mesh_spec.name
     estimate, error = document.mesh_estimate(name)
-    entry = {'name': name, 'index': index, 'used': used, 'error': error or None, 'kind': None, 'kind_text': '',
+    entry = {'name': name, 'index': index, 'color': mesh_color(document.spec, name), 'used': used,
+             'error': error or None, 'kind': None, 'kind_text': '',
              'element': False, 'size_text': '', 'counts_built': False, 'awaits_built': False}
     if estimate is None:
         return entry
@@ -212,152 +272,8 @@ def _time_json(estimate, message) -> dict:
                         for item in estimate.largest_items(_LARGEST_TIME_ITEMS)]}
 
 
-# ---- preview ----
-def _post_preview(app, req):
-    body = req.json if isinstance(req.json, dict) else {}
-    axis = body.get('axis') or 'z'
-    if axis not in _PLANE_AXES:
-        raise ValueError(f"axis must be one of x, y, z, got {axis!r}")
-    position = body.get('position')
-    with app.doc_lock:
-        document = app.document
-        generation = app.document_generation   # new / open replaces the model, not the ModelDocument object
-        name = body.get('mesh') or document.default_mesh_name()
-        if name is None:
-            raise ValueError('the model has no mesh')
-        document.spec.mesh_by_name(name)   # KeyError (400) for an unknown mesh
-        estimate, problem = document.mesh_estimate(name)
-        if estimate is None:
-            raise ValueError(f"Mesh '{name}' cannot be estimated: {problem}")
-        if estimate.kind not in FREE_MESH_KINDS:
-            return _tensor_preview(app, name, estimate, axis)
-        key, problem = document.element_mesh_key(name)
-        if key is None:
-            raise ValueError(f"Mesh '{name}' cannot be meshed: {problem}")
-        spec, parameters, kind = document.spec.copy(), dict(document.parameters()), estimate.kind
-    try:
-        result = app.worker_call(_mesh_on_worker, spec, parameters, name, kind, axis, position, needs_session=False)
-    except Exception as exc:
-        if type(exc).__name__ != 'WorkerCallError':   # server.WorkerCallError (not imported: no cycle)
-            raise
-        first = str(exc).splitlines()[0] if str(exc) else 'failed'
-        app.broadcast('log', {'level': 'error', 'message': f"Build mesh '{name}' failed: {exc}"})
-        raise ValueError(f"Mesh '{name}' failed: {first}") from exc
-    counts = result.pop('counts')
-    with app.doc_lock:
-        applied = app.document_generation == generation   # a replaced model's mesh is not this one's
-        if applied:
-            document.set_element_counts(name, key, counts)   # before 'issues': views read the new estimate
-            applied = document.element_mesh_key(name)[0] == key
-    app.broadcast('issues', {})
-    segments, ring = result.pop('segments'), result.pop('ring_segments')
-    stage_text = ', '.join(f'{stage} {format_seconds(seconds)}' for stage, seconds in result.pop('stage_seconds'))
-    text = (f"Mesh '{name}': {result['n_elements']:,} {_ELEMENT_NAMES[kind]}, {result['n_nodes']:,} nodes"
-            + (' (reused: made earlier from the same mesh settings and geometry)' if result['reused'] else ''))
-    app.broadcast('log', {'level': 'info', 'message': f'{text} ({stage_text})'})
-    return {'mesh': name, 'kind': kind, 'element': True, 'source': 'preview', 'key': key, 'counts_applied': applied, 'text': text,
-            'segments_id': app.store_array(segments), 'n_segments': int(len(segments) // 2),
-            'ring_segments_id': app.store_array(ring), 'n_ring_segments': int(len(ring) // 2), **result}
 
-
-def _mesh_on_worker(spec, parameters, name, kind, axis, position) -> dict:
-    """Worker thread: mesh `name` (element_mesh: the worker keeps it for the next build) and its drawing segments;
-    host numpy only."""
-    start = time.perf_counter()
-    shapes = resolve_geometry(spec, parameters)
-    resolved = time.perf_counter()
-    mesh, reused = element_mesh(spec, parameters, None, name, shapes=shapes)
-    meshed = time.perf_counter()
-    counts = built_mesh_counts(mesh)
-    if kind == TETRAHEDRON_MESH:
-        data = tetrahedron_mesh_data(mesh)
-        index = 'xyz'.index(axis)
-        low, high = data.window[index], data.window[index + 3]
-        cut = 0.5 * (low + high) if position is None else float(position)
-        plane_axes = _PLANE_AXES[axis]
-        segments, ring = tetrahedron_mesh_cut(data, axis, cut, plane_axes)
-        u, v = ('xyz'.index(plane_axes[0]), 'xyz'.index(plane_axes[1]))
-        drawing = {'n_elements': data.n_elements, 'n_nodes': data.n_points, 'n_edges': int(data.n_edges),
-                   'window': [data.window[u], data.window[v], data.window[u + 3], data.window[v + 3]],
-                   'extent': [data.extent[2 * u], data.extent[2 * u + 1], data.extent[2 * v], data.extent[2 * v + 1]],
-                   'extent_3d': list(data.extent), 'axis': axis, 'position': cut, 'plane_axes': list(plane_axes),
-                   'thinned': False, 'quality': {'smallest': data.smallest_quality, 'n_poor': data.n_poor}}
-    else:
-        lines = triangle_mesh_lines(mesh)
-        segments, ring = lines.segments, lines.ring_segments
-        drawing = {'n_elements': lines.n_elements, 'n_nodes': lines.n_points, 'n_edges': lines.n_edges,
-                   'window': list(lines.window), 'extent': list(lines.extent), 'plane_axes': ['x', 'y'],
-                   'thinned': bool(lines.thinned), 'quality': _plain(lines.quality)}
-    drawn = time.perf_counter()
-    return {'segments': np.ascontiguousarray(segments, dtype=np.float32).reshape(-1, 2),
-            'ring_segments': np.ascontiguousarray(ring, dtype=np.float32).reshape(-1, 2),
-            'counts': counts, 'reused': bool(reused), 'seconds': meshed - start,
-            'stage_seconds': [('geometry', resolved - start), ('mesh', meshed - resolved),
-                              ('display data', drawn - meshed)], **drawing}
-
-
-def _plain(value):
-    """JSON-safe copy of a small dict of numbers (MeshQuality.as_dict); non-finite floats -> None."""
-    if isinstance(value, dict):
-        return {str(key): _plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(item) for item in value]
-    if isinstance(value, np.generic):
-        value = value.item()
-    if isinstance(value, float) and not np.isfinite(value):
-        return None
-    return value
-
-
-def _tensor_preview(app, name, estimate, axis) -> dict:
-    """Grid lines of a tensor mesh from its estimate (CPU, under doc_lock): the two in-plane axes of the cut axis
-    (2D: x, y)."""
-    three_d = estimate.dz_cells is not None
-    if not three_d:
-        axis = 'z'
-    u, v = _PLANE_AXES[axis]
-    lines = [np.asarray(getattr(estimate, _EDGES_OF_AXIS[name_])) for name_ in (u, v)]
-    if any(line is None or line.ndim != 1 for line in lines):
-        raise ValueError(f"Mesh '{name}': no grid lines along {u} / {v}")
-
-    def window_of(edges, axis_name):
-        low = int(estimate.npml_sides.get(f'{axis_name}_lo', 0))
-        high = int(estimate.npml_sides.get(f'{axis_name}_hi', 0))
-        return float(edges[low]), float(edges[len(edges) - 1 - high])
-
-    (u0, u1), (v0, v1) = window_of(lines[0], u), window_of(lines[1], v)
-    return {'mesh': name, 'kind': TENSOR_MESH, 'element': False, 'source': 'estimate', 'n_elements': int(estimate.n_cells),
-            'nx': int(estimate.nx), 'ny': int(estimate.ny), 'nz': int(estimate.nz) if three_d else None,
-            'x_lines_id': app.store_array(lines[0].astype(np.float32)),
-            'y_lines_id': app.store_array(lines[1].astype(np.float32)),
-            'n_x_lines': int(len(lines[0])), 'n_y_lines': int(len(lines[1])),
-            'window': [u0, v0, u1, v1],
-            'extent': [float(lines[0][0]), float(lines[0][-1]), float(lines[1][0]), float(lines[1][-1])],
-            'plane_axes': [u, v], 'axis': axis if three_d else None, 'thinned': False,
-            'text': f"Mesh '{name}': {int(estimate.n_cells):,} cells"}
-
-
-# ---- built meshes / override ----
-def _apply_kept_counts(app, event_type, data, job):
-    """app.on_event hook (hook thread, no lock held): counts of the worker's kept element meshes ->
-    set_element_counts (gui.mesh_preview._on_built / _on_build_failed: the document's estimate and memory issue then
-    are those of the built meshes); events of a replaced document's job (current False) are skipped, and so is a run
-    job's built (the worker call would wait for its study; its study_finished / study_failed applies them)."""
-    if isinstance(data, dict) and data.get('current') is False:
-        return
-    if event_type == 'built' and job == 'run':
-        return
-    with app.doc_lock:
-        document = app.document
-        generation = app.document_generation
-    kept = app.worker_call(kept_element_mesh_counts, needs_session=False)
-    with app.doc_lock:
-        if app.document_generation != generation:
-            return
-        for name, (key, counts) in kept.items():
-            document.set_element_counts(name, key, counts)   # emits issues_invalidated -> 'issues' when it applies
-
-
+# ---- override ----
 def _post_memory_override(app, req):
     body = req.json if isinstance(req.json, dict) else {}
     on = body.get('on')

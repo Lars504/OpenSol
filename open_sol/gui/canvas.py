@@ -17,7 +17,7 @@ from ..app_state.canvas_model import (INTERFACE_OUTLINE_SAMPLES as _INTERFACE_OU
                                       _VIEW_CUT_AXIS, VIEWS as _VIEWS, TetrahedronCutCache, absorbing_layer, cut_position,
                                       cut_tolerance, element_window_extent, evaluate, evaluation_inputs, fit_box,
                                       fit_state, grid_line_segments, layer_choices, mapped_mesh_polylines, node_view,
-                                      picked_layer, side_band as _side_band, spin_axis, split_markers as
+                                      picked_layer, section_glyph, side_band as _side_band, spin_axis, split_markers as
                                       _split_markers, tensor_grid_lines, tetrahedron_cut_plane, view_is_stale)
 from ..app_state.canvas_scene import CATEGORY_COLORS, MATERIAL_COLORS  # noqa: F401 (re-exported: preview_3d)
 from ..app_state.canvas_scene import display_grid as _display_grid
@@ -397,7 +397,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             self._current_field = field_data
             self._color_range = None if color_range is None else np.asarray(color_range)
         if self._current_field is None:
-            self._set_edit_message('No field to show yet: build / compute, then pick a field in the Results panel.')
+            self._set_edit_message(canvas_texts.NO_FIELD_TEXT)
             return
         if (self.mode != 'field' or not self._field_image.isVisible() or self._outlines_dark != self._dark_field()
                 or self._view_is_stale()):
@@ -1004,32 +1004,16 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         return channel_glyph_type(self._registry, physics, feature, feature_type)
 
     def _draw_section_glyph(self, model, feature_type, shape, color, label):
-        """Side views: glyph of one feature on the object's section (points and line crossings as markers, lines in
-        the cut as segments; no cell snapping)."""
-        curves, markers = _split_markers(model.outlines.get(shape.name, []))
-        entity_kind = GEOMETRY_KINDS[shape.kind].entity_kind
-        if markers:
-            marker_scene = np.asarray(markers) / model.scale
-            self._add_overlay(_PassiveScatter(x=marker_scene[:, 0], y=marker_scene[:, 1], size=14,
-                                              symbol=_PG_SYMBOLS[glyph_symbol(feature_type)],
-                                              brush=pg.mkBrush(color), pen=pg.mkPen('w', width=1)), 10)
-        if curves:
-            solid = entity_kind == 'line' and feature_type.category == 'monitor'
-            style = QtCore.Qt.PenStyle.SolidLine if solid else QtCore.Qt.PenStyle.DashLine
-            pen = pg.mkPen(color, width=3 if entity_kind == 'line' else 2, style=style)
-            self._add_overlay(self._polyline_item(curves, pen), 10)
-        if entity_kind == 'domain':
-            u0, _, _, v1 = model.plane_box(shape.name)
-            anchor_point = (u0, v1)
-        elif curves or markers:
-            anchor_point = tuple(curves[0][0]) if curves else tuple(markers[0])
-        else:
-            return
-        self._add_overlay(self._text_item(label, color, anchor_point, (0.0, 1.0)), 11)
+        """Side views: glyph of one feature on the object's section (canvas_model.section_glyph)."""
+        glyph = section_glyph(model, feature_type, shape)
+        if glyph is not None:
+            self._draw_glyph_items(model, glyph, feature_type, color, label)
 
     def _draw_glyph(self, model, feature_type, shape, color, label):
         """Glyph of one feature on one object, on the cells the solver uses (canvas_scene.glyph_geometry)."""
-        glyph = glyph_geometry(model, feature_type, shape)
+        self._draw_glyph_items(model, glyph_geometry(model, feature_type, shape), feature_type, color, label)
+
+    def _draw_glyph_items(self, model, glyph, feature_type, color, label):
         if glyph['points']:
             points = np.asarray(glyph['points']) / model.scale
             item = _PassiveScatter(x=points[:, 0], y=points[:, 1], size=14,

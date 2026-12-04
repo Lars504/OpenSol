@@ -1,214 +1,250 @@
-"""Model scene of the browser canvas (the geometry view of gui.canvas.ModelCanvas without Qt): GET /api/scene (the
-evaluated top view: outlines, material preview, absorbing ring, faces, feature glyphs, what each selection / material /
-feature uses), GET /api/scene/selection (highlight of the current node), GET /api/scene/hit (the click hit tests) and
-POST /api/scene/toggle (a selecting node's entity, as a canvas click). Colours, cell frame, layers, face texts, glyph
-geometry, highlight request and hit tests come from `app_state.canvas_scene`, which the Qt canvas imports too.
+"""Model canvas of the browser (gui.canvas.ModelCanvas without Qt): the geometry, mesh and field views of the
+document, every rule from app_state (canvas_model: evaluation, views, drawing data; canvas_texts: legend, banner, mesh
+badge, titles, readouts; canvas_field: colour scale, detail image, colour bar ticks; canvas_sweep: sweep sliders;
+canvas_scene: colours, glyphs, highlight, hit tests). canvas.js only draws, pans / zooms and keeps the view choices.
+
+Routes (view query of every GET: mode=geometry|mesh|field, view=xy|xz|yz, layer=<z_lo>,<z_hi> (absent: all layers),
+cut_x= / cut_y= [m] (side views), last_side=xz|yz (the top view's cut line), sweep=<JSON {parameter: value index}>):
+  GET  /api/scene            the evaluated view: outlines (one `lines` table), faces, glyphs, materials, absorbing ring,
+                             mesh drawing (mesh view), legend / banner / badge / title texts, 3D view controls, sweep
+                             slider rows and status, fit keys, scale bar lengths, node_view of the current node
+  GET  /api/scene/selection  highlight of the current node (faces / objects / points, domain fill mask)
+  GET  /api/scene/hit        ?x=&y=&px= click hit tests (px: metres per screen pixel)
+  GET  /api/scene/readout    ?x=&y= hover readout (position, field value / mesh cell / material)
+  POST /api/scene/toggle     {path, entity}: a selecting node's entity toggled (a canvas click)
+  POST /api/scene/field      {physics, component, plane, snapshot, unfold, colormap}: the field the canvas field view
+                             shows (the Results panel's; read on the worker) -> {key}; SSE scene_field {key}
+  GET  /api/scene/field_image ?low=&high=&log=1 (the Figure colour limits): uint8 colour indices (255 = not finite) +
+                             lookup table, levels, colour bar ticks, title of the shown field
+  GET  /api/scene/field_detail ?u0=&u1=&v0=&v1= [m] &px=&py= [m per physical pixel] (+ the colour limits): the zoomed
+                             detail image of native non-uniform cells, {window: null} when none is needed
+  POST /api/scene/build_mesh {sweep}: Build mesh at the shown sweep values (mesh_api's ElementMeshStore) -> {refusal}
 
 Thread rule (gui sub file): request threads run only spec / schema / expressions / numpy geometry / estimates. The
-document is read under `app.doc_lock`; the evaluation runs on a private copy of the spec outside it and is cached per
-(document, revision, active mesh, layer)."""
+document is read under `app.doc_lock`; the evaluation runs on a private spec copy outside it and is cached per
+(document generation, revision, estimate inputs, mesh, sweep value, view, shown field)."""
+import html
+import json
 import math
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
+from ..app_state import canvas_texts
+from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
+                                      detail_window, field_readout, field_title, shown_colormap)
+from ..app_state.canvas_model import (VIEW_AXES, VIEWS, TetrahedronCutCache, absorbing_layer, cut_control,
+                                      element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
+                                      grid_line_segments, layer_choices, mapped_mesh_polylines, node_view,
+                                      scale_bar_lengths, section_glyph, shown_axes, split_markers, tensor_grid_lines,
+                                      tetrahedron_cut_plane)
 from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HIT_TOLERANCE_PX, NEAREST_TOLERANCE_PX,
-                                      CellFrame, absent_from_layer, channel_glyph_type, face_texts, glyph_color,
+                                      channel_glyph_type, display_grid, enabled_features, face_texts, glyph_color,
                                       glyph_geometry, glyph_symbol, highlight_request, hit_entity, hit_object,
-                                      layer_bounds, material_color, nearest_outline, node_feature_type)
+                                      material_color, nearest_outline, node_feature_type)
+from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_TIP, model_values_enabled,
+                                      shown_sweep_value, slider_rows, sweep_axes, sweep_status, valid_choice,
+                                      value_estimates)
 from ..app_state.document import mesh_of_node
-from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..app_state.mesh_texts import field_mesh_name
+from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.expressions import error_message
-from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
-                              expand_entities, is_array_copy, material_preview, outline, preview_pixel_centers,
-                              rasterize, rasterize_window, resolve_geometry)
+from ..model.geometry import GEOMETRY_KINDS, expand_entities, is_array_copy
 from ..model.schema import known_physics
-from ..model.spec import ModelSpec
-from ..viz.common import length_unit
 
-_MATERIAL_PREVIEW_CELLS = 400    # as gui.canvas._MATERIAL_PREVIEW_CELLS
-_CACHED_SCENES = 8
+_CACHED_MODELS = 8
+_MODES = ('geometry', 'mesh', 'field')
 
 
-# ---- evaluated scene ----
-@dataclass(eq=False)
-class _Scene:
-    """CPU evaluation of one document revision in the top (xy) view; 3D models at one layer slab (gui.canvas
-    _EvaluatedModel with view 'xy')."""
-    revision: int
-    spec: ModelSpec
-    registry: object
-    mesh_name: str | None = None
-    size_x: float | None = None          # None: the domain failed (problems say why)
-    size_y: float | None = None
-    size_z: float | None = None          # 3D only
-    scale: float = 1e-6
-    unit: str = 'µm'
-    shapes: dict = field(default_factory=dict)
-    consumed: set = field(default_factory=set)
-    outlines: dict = field(default_factory=dict)     # name -> [(N, 2) float64 polylines [m]]
-    hidden: set = field(default_factory=set)         # 3D: objects absent from the shown layer
-    layers: list = field(default_factory=list)       # 3D: [(z_lo, z_hi)]
-    layer: tuple | None = None                       # 3D: the shown layer
-    problems: list = field(default_factory=list)
-    mesh: object = None
-    cells: CellFrame | None = None
-    preview: tuple | None = None                     # material_preview result
-    domain_map: object = None                        # mapped (polar / spherical / 1D) domains only
-    _masks: dict = field(default_factory=dict)
-    _pixel_centres: tuple | None = None
-    lock: threading.Lock = field(default_factory=threading.Lock)   # _masks of concurrent requests
+def register(app):
+    app.scene_field = _FieldState()      # the field the canvas field view shows (one per process, as one Qt canvas)
+    app.scene_cache = _ModelCache()
+    app.tetrahedron_cuts = TetrahedronCutCache()
+    app.route('GET', '/api/scene', _get_scene, exact=True)
+    app.route('GET', '/api/scene/selection', _get_selection, exact=True)
+    app.route('GET', '/api/scene/hit', _get_hit, exact=True)
+    app.route('GET', '/api/scene/readout', _get_readout, exact=True)
+    app.route('POST', '/api/scene/toggle', _post_toggle, exact=True)
+    app.route('POST', '/api/scene/field', _post_field, exact=True)
+    app.route('GET', '/api/scene/field_image', _get_field_image, exact=True)
+    app.route('GET', '/api/scene/field_detail', _get_field_detail, exact=True)
+    app.route('POST', '/api/scene/build_mesh', _post_build_mesh, exact=True)
+    with app.doc_lock:
+        app.document.replaced.connect(app.scene_field.clear)
+    app.static_scripts.append('canvas.js')
 
-    @property
-    def layer_z(self):
-        return None if self.layer is None else 0.5 * (self.layer[0] + self.layer[1])
 
-    def plane_extent(self):
-        if self.domain_map is not None:
-            return tuple(float(value) for value in self.domain_map.extent())
-        return 0.0, self.size_x, 0.0, self.size_y
+# ---- canvas state kept by the server ----
+class _FieldState:
+    """The shown field (a CPU FieldData read on the worker) and its display grid; replaced as a whole under its lock."""
 
-    def face_segments(self) -> dict:
-        """{outer face: (N, 2) polyline [m]}; rays joined by an angle_wrap are no faces."""
-        if self.domain_map is not None:
-            polylines = dict(self.domain_map.face_polylines())
-            for face in self.domain_map.wrapped_faces():
-                polylines.pop(face, None)
-            return {face: np.asarray(polyline, dtype=np.float64) for face, polyline in polylines.items()}
-        u, v = self.size_x, self.size_y
-        return {'x_lo': np.array([[0.0, 0.0], [0.0, v]]), 'x_hi': np.array([[u, 0.0], [u, v]]),
-                'y_lo': np.array([[0.0, 0.0], [u, 0.0]]), 'y_hi': np.array([[0.0, v], [u, v]])}
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.key = 0                  # bumped per shown field (canvas.js refetches the image on a new key)
+        self.field = None
+        self.display = None           # (values, extent, native) of canvas_scene.display_grid
+        self.colormap = None          # the Results panel's override, None = the field's own
 
-    def inside_domain(self, u, v):
-        if self.domain_map is not None:
-            return bool(self.domain_map.contains(u, v))
-        return 0.0 <= u <= self.size_x and 0.0 <= v <= self.size_y
-
-    def entity_kind(self, name):
-        return GEOMETRY_KINDS[self.shapes[name].kind].entity_kind
-
-    def objects(self, entity_kind, include_consumed=True):
-        """Pickable objects of an entity kind (array copies never; 3D: only those in the shown layer)."""
-        return [name for name in self.shapes if self.entity_kind(name) == entity_kind
-                and (include_consumed or name not in self.consumed) and name not in self.hidden
-                and not is_array_copy(name)]
-
-    def contains(self, name, u, v):
-        if self.layer_z is None:
-            return bool(rasterize(name, self.shapes, np.array([[u]]), np.array([[v]]), np)[0, 0])
-        _, cropped = rasterize_window(name, self.shapes, np.array([u]), np.array([v]), np, self.layer_z)
-        return bool(cropped.any())
-
-    def near_boundary(self, name, u, v, tolerance):
-        probes = ((u, v), (u - tolerance, v), (u + tolerance, v), (u, v - tolerance), (u, v + tolerance))
-        if self.layer_z is not None:
-            inside = np.array([self.contains(name, pu, pv) for pu, pv in probes])
-        else:
-            inside = rasterize(name, self.shapes, np.array([[p[0] for p in probes]]),
-                               np.array([[p[1] for p in probes]]), np)[0]
-        return bool(inside.any() and not inside.all())
-
-    def pixel_centres(self):
-        if self._pixel_centres is None:
-            index_image, _, extent = self.preview
-            self._pixel_centres = preview_pixel_centers(extent, index_image.shape)
-        return self._pixel_centres
-
-    def preview_mask(self, name):
-        """Bool mask of a domain object on the material-preview grid (None without a preview / on failure)."""
-        if self.preview is None:
-            return None
+    def set(self, field, colormap):
+        display = display_grid(field)
         with self.lock:
-            if name not in self._masks:
-                try:
-                    window, cropped = rasterize_window(name, self.shapes, *self.pixel_centres(), np, self.layer_z)
-                    mask = np.zeros(self.preview[0].shape, dtype=bool)
-                    mask[window] = cropped
-                    self._masks[name] = mask
-                except (ValueError, KeyError):
-                    self._masks[name] = None
-            return self._masks[name]
+            self.key += 1
+            self.field, self.display, self.colormap = field, display, colormap
+            return self.key
+
+    def clear(self):
+        with self.lock:
+            self.key += 1
+            self.field, self.display, self.colormap = None, None, None
+
+    def snapshot(self):
+        with self.lock:
+            return self.key, self.field, self.display, self.colormap
 
 
-def _evaluate(revision, spec, registry, parameters, evaluation_errors, mesh_name, mesh_result, z):
-    """_Scene of a private spec copy (gui.canvas.ModelCanvas._evaluate in the top view); z: the 3D layer holding it
-    (None: the layer at mid-height)."""
-    scene = _Scene(revision=revision, spec=spec, registry=registry, mesh_name=mesh_name)
-    scene.problems.extend(f'Parameter {name!r}: {message}' for name, message in evaluation_errors.items())
-    try:
-        window_map = domain_map(spec, parameters)
-    except ValueError as exc:
-        scene.problems.append(f'Domain: {exc}')
-        return scene
-    if window_map.mapped:
-        scene.domain_map = window_map
-        x0, x1, y0, y1 = window_map.extent()
-        scene.size_x, scene.size_y = float(x1 - x0), float(y1 - y0)
-    else:
-        scene.size_x, scene.size_y = float(window_map.size_x), float(window_map.size_y)
-    scene.scale, scene.unit = length_unit(max(scene.size_x, scene.size_y))
-    geometry_errors = {}
-    scene.shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
-    scene.problems.extend(f'Geometry {name!r}: {message}' for name, message in geometry_errors.items())
-    scene.consumed = consumed_objects(spec) | {name for name in scene.shapes if is_array_copy(name)}
-    mesh, mesh_error = mesh_result
-    if mesh_error:
-        scene.problems.append(f"Mesh '{mesh_name}': {mesh_error}" if len(spec.meshes) > 1 else f'Mesh: {mesh_error}')
-    if mesh is not None:
-        scene.mesh = mesh
-        scene.cells = (CellFrame.from_estimate(mesh) if mesh.kind == TENSOR_MESH and mesh.domain_map is None else None)
-    try:
-        scene.size_z = domain_size_z(spec, parameters)
-    except ValueError as exc:
-        scene.problems.append(f'Domain size_z: {exc}')
-    if scene.size_z is not None:
-        scene.layers = layer_bounds(scene.shapes, scene.size_z)
-        height = 0.5 * scene.size_z if z is None else float(z)
-        scene.layer = next((bounds for bounds in scene.layers if bounds[0] <= height <= bounds[1]), None)
-        if scene.layer is not None:
-            scene.hidden = {name for name in scene.shapes
-                            if absent_from_layer(name, scene.shapes, scene.layer, scene.size_z, scene.outlines)}
-    for name in scene.shapes:
-        if name in scene.hidden:
-            scene.outlines[name] = []
-        elif name not in scene.outlines:
-            scene.outlines[name] = outline(name, scene.shapes, z=scene.layer_z)
-    try:
-        scene.preview = material_preview(spec, parameters, max_cells=_MATERIAL_PREVIEW_CELLS, shapes=scene.shapes,
-                                         z=scene.layer_z)
-    except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
-        scene.problems.append(f'Material preview: {error_message(exc)}')
-    return scene
+class _ModelCache:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._models = OrderedDict()
+
+    def get(self, key):
+        with self._lock:
+            model = self._models.get(key)
+            if model is not None:
+                self._models.move_to_end(key)
+            return model
+
+    def put(self, key, model):
+        with self._lock:
+            self._models[key] = model
+            while len(self._models) > _CACHED_MODELS:
+                self._models.popitem(last=False)
 
 
-_cache = OrderedDict()            # (id(document), revision, mesh name, z) -> _Scene
-_cache_lock = threading.Lock()
+@dataclass
+class _View:
+    """canvas.js' view choices (gui.canvas: mode, _view, _layer, _cuts, _last_side_view, _sweep_choice)."""
+    mode: str
+    view: str
+    layer: tuple | None
+    cuts: dict
+    last_side: str | None
+    choice: dict
 
 
-def _scene(app, z=None):
-    """Cached _Scene of the document's current revision (inputs read under doc_lock, evaluated outside it)."""
+def _view_query(req) -> _View:
+    query = req.query or {}
+    mode = query.get('mode') or 'geometry'
+    if mode not in _MODES:
+        raise ValueError(f'mode must be one of {", ".join(_MODES)}, got {mode!r}')
+    view = query.get('view') or 'xy'
+    if view not in VIEW_AXES:
+        raise ValueError(f'view must be one of {", ".join(VIEW_AXES)}, got {view!r}')
+    layer = None
+    if query.get('layer'):
+        parts = query['layer'].split(',')
+        if len(parts) != 2:
+            raise ValueError(f"layer must be '<z_lo>,<z_hi>', got {query['layer']!r}")
+        layer = tuple(_finite(part, 'layer') for part in parts)
+    cuts = {axis: _finite(query[f'cut_{axis}'], f'cut_{axis}') for axis in ('x', 'y') if query.get(f'cut_{axis}')}
+    last_side = query.get('last_side') or None
+    if last_side is not None and last_side not in ('xz', 'yz'):
+        raise ValueError(f'last_side must be xz or yz, got {last_side!r}')
+    choice = {}
+    if query.get('sweep'):
+        choice = json.loads(query['sweep'])
+        if not isinstance(choice, dict) or not all(isinstance(index, int) for index in choice.values()):
+            raise ValueError('sweep must be a JSON object {parameter: value index}')
+    return _View(mode, view, layer, cuts, last_side, choice)
+
+
+def _finite(text, name):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f'{name} must be finite, got {text!r}')
+    return value
+
+
+def _float_query(req, key, required=True):
+    text = (req.query or {}).get(key)
+    if text is None or text == '':
+        if required:
+            raise ValueError(f'missing query parameter {key!r}')
+        return None
+    return _finite(text, key)
+
+
+# ---- evaluation ----
+@dataclass(eq=False)
+class _Shown:
+    """One evaluated canvas view and what was read with it under doc_lock."""
+    model: object
+    view: _View
+    spec: object                 # the model's private spec copy
+    registry: object
+    node: tuple
+    node_view: str | None
+    field_key: int
+    has_field: bool              # a field is shown (in any mode: the Results node switches to it)
+    field: object                # FieldData shown in the field view (None otherwise)
+    display: tuple | None
+    colormap: str | None
+    axes: tuple                  # sweep_axes
+    choice: dict                 # valid sweep choice
+    parameters: dict             # the document's parameters (slider labels)
+    sweep_status: object         # canvas_sweep.SweepStatus or None without sweep sliders
+    drawing: object              # mesh_store.MeshDrawing of the mesh view (None: none)
+    element_status: str          # mesh view status line of an element mesh not drawn yet
+
+
+def _shown(app, view) -> _Shown:
+    """Evaluate the document in the canvas view: inputs read under doc_lock (spec copied), evaluated outside it,
+    cached (EvaluatedModel caches preview masks: the same cached model serves concurrent requests)."""
+    field_key, field, display, colormap = app.scene_field.snapshot()
+    has_field = field is not None
+    if view.mode != 'field':
+        field = display = None
+    store = getattr(app, 'mesh_store', None)
     with app.doc_lock:
         document = app.document
+        spec = document.spec
         node = tuple(document.current_node or ())
-        mesh_name = mesh_of_node(document.spec, node) if node else None
-        mesh_name = mesh_name or document.default_mesh_name()
-        key = (id(document), document.revision, mesh_name, z)
-        with _cache_lock:
-            cached = _cache.get(key)
-            if cached is not None:
-                _cache.move_to_end(key)
-                return cached
-        spec = document.spec.copy()        # edits mutate the document's spec in place: evaluate a private copy
-        inputs = (document.revision, spec, document.registry, document.parameters(), document.evaluation_errors(),
-                  mesh_name, document.mesh_estimate(mesh_name) if mesh_name is not None else (None, None))
-    scene = _evaluate(*inputs, z)
-    with _cache_lock:
-        _cache[key] = scene
-        while len(_cache) > _CACHED_SCENES:
-            _cache.popitem(last=False)
-    return scene
+        mesh_name = None
+        if field is not None:
+            name = field_mesh_name(field, spec)
+            mesh_name = name if any(mesh_spec.name == name for mesh_spec in spec.meshes) else None
+        mesh_name = mesh_name or mesh_of_node(spec, node) or document.default_mesh_name()
+        axes = sweep_axes(spec)
+        choice = valid_choice(view.choice, axes)
+        sweep_value = shown_sweep_value(axes, choice, view.mode)
+        estimates = value_estimates(document, sweep_value)
+        key = (app.document_generation, document.revision, document.estimate_inputs_version, mesh_name, sweep_value,
+               view.mode == 'field', field_key if field is not None else None, view.view, view.layer,
+               tuple(sorted(view.cuts.items())))
+        cached = app.scene_cache.get(key)
+        inputs = None if cached is not None else evaluation_inputs(document, mesh_name, sweep_value, estimates,
+                                                                   copy_spec=True)
+        status = sweep_status(document, estimates, mesh_name, store) if axes else None
+        source = document if estimates is None else estimates
+        mesh = source.mesh_estimate(mesh_name)[0] if mesh_name is not None else None
+        drawing, element_status = None, ''
+        if view.mode == 'mesh' and mesh is not None and mesh.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
+            drawing = store.drawing(mesh_name, estimates) if store is not None else None
+            if drawing is None:   # may ask the store for an automatic preview (its timer starts it)
+                element_status = canvas_texts.element_mesh_status(store, mesh_name, estimates, view.mode, mesh.kind)
+        parameters = dict(document.parameters())
+        registry = document.registry
+    if cached is None:
+        model = evaluate(inputs, view.mode, view.view, view.layer, view.cuts, field,
+                         None if display is None else display[1])
+        cached = (model, inputs.spec)
+        app.scene_cache.put(key, cached)
+    model, spec = cached
+    return _Shown(model, view, spec, registry, node, node_view(node), field_key, has_field, field, display,
+                  colormap,
+                  axes, choice, parameters, status, drawing, element_status)
 
 
 # ---- JSON ----
@@ -218,9 +254,6 @@ class _Polylines:
 
     def __init__(self):
         self._lines = []
-
-    def empty_run(self) -> list:
-        return [len(self._lines), 0]
 
     def add(self, polylines) -> list:
         first = len(self._lines)
@@ -242,37 +275,99 @@ def _array_ref(app, array):
     return {'$array': app.store_array(array), 'shape': list(array.shape), 'dtype': array.dtype.name}
 
 
-def _scene_json(app, scene):
+def _scene_json(app, shown):
     """The /api/scene payload (arrays stored per response: the ArrayStore keeps views, no copies)."""
-    spec = scene.spec
-    base = {'revision': scene.revision, 'valid': scene.size_x is not None, 'problems': list(scene.problems),
-            'title': str(spec.title), 'dimensions': spec.dimensions, 'scale': scene.scale, 'unit': scene.unit,
-            'mesh_name': scene.mesh_name, 'highlight_color': HIGHLIGHT_COLOR, 'face_label_color': FACE_LABEL_COLOR}
-    if scene.size_x is None:
+    model, view, spec = shown.model, shown.view, shown.spec
+    mode = view.mode
+    field = shown.field
+    valid = model.size_x is not None
+    u_axis, v_axis = shown_axes(model, mode, field)
+    base = {'revision': model.revision, 'valid': valid, 'mode': mode, 'node_view': shown.node_view,
+            'banner': canvas_texts.banner_lines('', model.problems), 'title': '',
+            'dimensions': spec.dimensions if spec is not None else None, 'scale': model.scale, 'unit': model.unit,
+            'axes': [u_axis, v_axis], 'mesh_name': model.mesh_name, 'highlight_color': HIGHLIGHT_COLOR,
+            'face_label_color': FACE_LABEL_COLOR, 'field_key': shown.field_key if field is not None else None,
+            'dark': mode == 'field' and dark_field(field, shown.colormap),
+            'has_field': shown.has_field, 'scale_bar': [list(entry) for entry in scale_bar_lengths(1.0)],
+            'scale_bar_fraction': 0.01 * app.app_settings.plot_style('canvas_plot_style').scale_bar_length,
+            'sweep': _sweep_json(shown), 'badge': None, 'legend': [], 'view': _view_json(model, mode)}
+    legend = base['legend']
+    if spec is not None:
+        base['badge'] = canvas_texts.mesh_badge(spec, shown.registry, model, mode, shown.node)
+    if mode == 'field':
+        legend.append(html.escape(canvas_texts.FIELD_VIEW_HINT if field is not None else canvas_texts.NO_FIELD_TEXT))
+        if field is not None:
+            base['title'] = field_title(field, spec)
+    if not valid:
         return base
     lines = _Polylines()
-    base.update({'extent': list(scene.plane_extent()), 'size': [scene.size_x, scene.size_y],
-                 'size_z': scene.size_z, 'layers': [list(layer) for layer in scene.layers],
-                 'layer': None if scene.layer is None else list(scene.layer),
-                 'coordinates': spec.domain.coordinates})
-    # domain outline (polar: arcs only when the rays are joined)
-    if scene.domain_map is not None and scene.domain_map.wrapped_faces():
-        domain = list(scene.face_segments().values())
-    elif scene.domain_map is not None:
-        domain = [scene.domain_map.outline()]
-    else:
-        domain = [np.array([[0.0, 0.0], [scene.size_x, 0.0], [scene.size_x, scene.size_y], [0.0, scene.size_y],
-                            [0.0, 0.0]])]
-    base['domain'] = lines.add(domain)
-    base['objects'] = _objects_json(scene, lines)
-    base['faces'] = _faces_json(scene, lines)
-    base['features'] = _features_json(scene, lines, base['problems'])
-    base['materials'], base['preview'] = _materials_json(app, scene)
+    plane_key, detail, boxes = fit_state(model, mode, None if shown.display is None else shown.display[1], False)
+    base['fit'] = {'plane': json.dumps(plane_key, default=str), 'detail': json.dumps(detail, default=str),
+                   'sweep': json.dumps(model.sweep_value), 'box': fit_box(boxes)}
+    base.update({'extent': list(model.plane_extent()), 'size': list(model.plane_size()), 'scene_axes':
+                 list(model.scene_axes), 'coordinates': spec.domain.coordinates})
+    base['domain'] = lines.add(model.domain_outline())
+    base['objects'] = _objects_json(model, mode, lines)
+    base['faces'] = _faces_json(model, spec, shown.registry, lines)
     base['selections'] = [{'name': selection.name, 'kind': selection.kind, 'side': selection.side,
                            'entities': _expanded(spec, selection.entities)} for selection in spec.selections]
-    base['absorbing'] = _absorbing_json(scene)
+    base['features'] = []
+    base['preview'] = None
+    base['absorbing'] = None
+    if mode == 'geometry':
+        base['title'] = canvas_texts.geometry_title(spec, model)
+        base['features'] = _features_json(model, spec, shown.registry, lines, base['banner'])
+        base['materials'], base['preview'] = _materials_json(app, model, spec)
+        legend_entry = canvas_texts.materials_legend(model.preview)
+        if legend_entry is not None:
+            legend.append(canvas_texts.materials_legend_html(legend_entry))
+        rings, kind = absorbing_layer(model)
+        text = canvas_texts.absorbing_text(model, kind)
+        base['absorbing'] = {'rings': [list(ring) for ring in rings]} if rings else None
+        if text:
+            legend.append(html.escape(text))
+    elif mode == 'mesh':
+        base['title'] = canvas_texts.mesh_title(spec, model)
+        base['mesh'], mesh_lines = _mesh_json(app, shown, lines)
+        legend.extend(html.escape(line) for line in mesh_lines)
+    if mode != 'field' and model.size_z is not None:
+        text = canvas_texts.view_links_text(model, view.last_side)
+        if text:
+            legend.append(html.escape(text))
+        cut = canvas_texts.cut_line(model, view.last_side, view.cuts)
+        base['cut_line'] = None if cut is None else {'axis': cut[0], 'position': cut[1], 'high': cut[2]}
+        base['layer_shade'] = (list(model.layer) if model.view != 'xy' and model.layer is not None else None)
+    if (u_axis, v_axis) != tuple(model.scene_axes):   # a 3D side cut of an earlier build on a now-2D model
+        legend.append(html.escape(canvas_texts.SIDE_CUT_LEGEND))
+        base['outlines_hidden'] = True
     base['lines'] = lines.json(app)
     return base
+
+
+def _view_json(model, mode):
+    """3D view row: views, the shown one, Layer selector (top view) or the cut box (side views, a field's z cut)."""
+    if model.size_z is None:
+        return None
+    control = cut_control(model, mode)
+    return {'views': [list(entry) for entry in VIEWS], 'view': model.view,
+            'layers': [[label, None if layer is None else list(layer)] for label, layer in layer_choices(model)],
+            'layer': None if model.layer is None else list(model.layer), 'field_cut': model.field_cut,
+            'cut': control}
+
+
+def _sweep_json(shown):
+    """Sweep slider rows, Model values and Build mesh state, the size / memory line (None without a sweep)."""
+    if not shown.axes:
+        return None
+    rows = slider_rows(shown.axes, shown.choice, shown.parameters)
+    status = shown.sweep_status
+    return {'rows': [{'parameter': row.parameter, 'count': row.count, 'index': row.index, 'text': row.text,
+                      'enabled': row.enabled, 'tip': SLIDER_TIP.format(parameter=row.parameter)} for row in rows],
+            'choice': shown.choice, 'model_values': model_values_enabled(shown.choice),
+            'model_values_tip': MODEL_VALUES_TIP, 'build_mesh_tip': BUILD_MESH_TIP,
+            'status': None if status is None else {'text': status.text, 'over': status.over,
+                                                   'build_mesh': status.build_mesh,
+                                                   'build_mesh_enabled': status.build_mesh_enabled}}
 
 
 def _expanded(spec, entities):
@@ -282,121 +377,121 @@ def _expanded(spec, entities):
         return []
 
 
-def _objects_json(scene, lines):
+def _objects_json(model, mode, lines):
     objects = []
-    for name, shape in scene.shapes.items():
+    for name, shape in model.shapes.items():
         kind = GEOMETRY_KINDS[shape.kind]
+        hidden = name in model.hidden
         entry = {'name': name, 'kind': shape.kind, 'entity_kind': kind.entity_kind, 'composite': kind.composite,
-                 'consumed': name in scene.consumed, 'hidden': name in scene.hidden,
-                 'array_copy': is_array_copy(name), 'lines': lines.add(scene.outlines.get(name, []))}
-        if kind.entity_kind == 'point':
-            entry['point'] = [float(shape.values['x']), float(shape.values['y'])]
-        if name not in scene.hidden and kind.entity_kind in ('domain', 'sheet'):
+                 'consumed': name in model.consumed, 'hidden': hidden, 'array_copy': is_array_copy(name),
+                 'lines': lines.add(model.outlines.get(name, []))}
+        if kind.composite and mode == 'geometry' and not hidden:
             try:
-                x0, y0, x1, y1 = bounding_box(name, scene.shapes)
-                entry['box'] = [float(x0), float(y0), float(x1), float(y1)]
+                entry['box'] = [float(value) for value in model.plane_box(name)]   # u0, v0, u1, v1: the label
             except (ValueError, KeyError):
                 pass
         objects.append(entry)
     return objects
 
 
-def _faces_json(scene, lines):
-    """Outer faces of the top view: polyline, texts and the side they label (0..3 = lo x, hi x, lo y, hi y on a
-    Cartesian plane; None on a mapped domain: centred, unrotated)."""
-    texts = face_texts(scene.spec, scene.registry)
+def _faces_json(model, spec, registry, lines):
+    """Outer faces of the shown plane: polyline, texts and the edge they label (0..3 = lo u, hi u, lo v, hi v of the
+    plane; None on a mapped domain: centred, unrotated)."""
+    texts = face_texts(spec, registry)
     result = []
-    for face, segment in scene.face_segments().items():
+    for face, segment in model.face_segments().items():
         anchor = segment.mean(axis=0) if len(segment) == 2 else segment[len(segment) // 2]
+        side = model.plane_faces.index(face) if model.domain_map is None and face in model.plane_faces else None
         result.append({'name': face, 'lines': lines.add([segment]), 'texts': texts.get(face, []),
-                       'anchor': [float(anchor[0]), float(anchor[1])],
-                       'side': FACES.index(face) if scene.domain_map is None and face in FACES else None})
+                       'anchor': [float(anchor[0]), float(anchor[1])], 'side': side})
     return result
 
 
-def _glyph(scene, feature_type, shape, lines):
-    """canvas_scene.glyph_geometry as JSON: {object, lines (run), points, style, line_width, symbol, anchor}."""
-    glyph = glyph_geometry(scene, feature_type, shape)
-    return {'object': shape.name, 'lines': lines.add(glyph['polylines']), 'points': [list(p) for p in glyph['points']],
-            'style': glyph['style'], 'line_width': glyph['width'], 'symbol': glyph_symbol(feature_type),
-            'anchor': list(glyph['anchor'])}
-
-
-def _features_json(scene, lines, problems):
-    """Every physics feature: what it selects (entities, named selections expanded) and its glyphs (enabled ones)."""
-    spec = scene.spec
+def _features_json(model, spec, registry, lines, problems):
+    """Glyphs of the enabled features (canvas_scene.glyph_geometry; side views: canvas_model.section_glyph)."""
     result = []
-    for physics, physics_type in known_physics(spec, scene.registry):
-        try:
-            mesh_name = spec.mesh_of(physics).name
-        except KeyError:
-            mesh_name = None
-        for feature in physics.features:
-            try:
-                feature_type = physics_type.feature_type(feature.type)
-            except KeyError:
-                continue
-            entities = _expanded(spec, feature.selection)
-            entry = {'physics': physics.name, 'physics_type': physics.type, 'name': feature.name,
-                     'type': feature.type, 'label': feature_type.label, 'category': feature_type.category,
-                     'selection_kind': feature_type.selection_kind, 'enabled': bool(feature.enabled),
-                     'entities': entities, 'mesh': mesh_name,
-                     'color': glyph_color(feature_type), 'glyphs': []}
-            if feature.enabled:
-                glyph_type = channel_glyph_type(scene.registry, physics, feature, feature_type)
-                for entity in entities:
-                    shape = scene.shapes.get(entity)
-                    if shape is None or entity in scene.hidden:
-                        continue
-                    try:
-                        entry['glyphs'].append(_glyph(scene, glyph_type, shape, lines))
-                    except (ValueError, KeyError) as exc:
-                        problems.append(f'Feature {feature.name!r} on {entity!r}: {error_message(exc)}')
+    for physics, physics_type in known_physics(spec, registry):
+        for feature, feature_type, entities in enabled_features(spec, physics, physics_type):
+            color = glyph_color(feature_type)
+            glyph_type = channel_glyph_type(registry, physics, feature, feature_type)
+            entry = {'physics': physics.name, 'name': feature.name, 'color': color, 'glyphs': []}
+            for entity in entities:
+                shape = model.shapes.get(entity)
+                if shape is None or entity in model.hidden:
+                    continue
+                try:
+                    glyph = (glyph_geometry(model, glyph_type, shape) if model.view == 'xy'
+                             else section_glyph(model, glyph_type, shape))
+                except (ValueError, KeyError) as exc:
+                    problems.append(f'Feature {feature.name!r} on {entity!r}: {error_message(exc)}')
+                    continue
+                if glyph is not None:
+                    entry['glyphs'].append({'object': entity, 'lines': lines.add(glyph['polylines']),
+                                            'points': [[float(p[0]), float(p[1])] for p in glyph['points']],
+                                            'style': glyph['style'], 'line_width': glyph['width'],
+                                            'symbol': glyph_symbol(glyph_type), 'anchor': list(glyph['anchor'])})
             result.append(entry)
     return result
 
 
-def _materials_json(app, scene):
-    """([{name, color, entities, shown}], preview {index, extent, colors} or None): colour by position among the
-    preview's material names (gui.canvas._draw_materials), image value 0 = no material."""
-    names = [] if scene.preview is None else list(scene.preview[1])
+def _materials_json(app, model, spec):
+    """([{name, color, entities, shown}], preview {index, extent, names, colors} or None): colour by position among
+    the preview's material names, image value 0 = no material."""
+    names = [] if model.preview is None else list(model.preview[1])
     colors = {name: material_color(index) for index, name in enumerate(names)}
     materials = [{'name': material.name, 'color': colors.get(material.name), 'shown': material.name in colors,
-                  'entities': _expanded(scene.spec, material.selection)} for material in scene.spec.materials]
-    if scene.preview is None:
+                  'entities': _expanded(spec, material.selection)} for material in spec.materials]
+    if model.preview is None:
         return materials, None
-    index_image, _, extent = scene.preview
+    index_image, _, extent = model.preview
     dtype = np.uint8 if len(names) < 255 else np.uint16
     return materials, {'index': _array_ref(app, index_image.astype(dtype)),
                        'extent': [float(value) for value in extent], 'names': names,
-                       'colors': [colors[name] for name in names],
-                       'uncovered': bool((index_image == 0).any())}
+                       'colors': [colors[name] for name in names]}
 
 
-def _absorbing_json(scene):
-    """Grey absorbing ring: {inner, outer: [u0, u1, v0, v1] [m], text} or None (gui.canvas._draw_pml)."""
-    mesh = scene.mesh
-    if mesh is None:
-        return None
-    if mesh.kind == TRIANGLE_MESH:
-        inner, outer = (0.0, scene.size_x, 0.0, scene.size_y), tuple(float(v) for v in mesh.extent[:4])
-        text = f'Absorbing layer (grey ring): {mesh.sizing.pml_layers} element layers'
-    elif mesh.kind == TETRAHEDRON_MESH:
-        inner, outer = (0.0, scene.size_x, 0.0, scene.size_y), tuple(float(v) for v in mesh.extent[:4])
-        text = 'Absorbing shell (grey ring)'
-    elif scene.cells is not None:
-        cells = scene.cells
-        inner = tuple(float(value) for value in cells.window_extent())
-        outer = (float(cells.x_edges[0]), float(cells.x_edges[-1]), float(cells.y_edges[0]),
-                 float(cells.y_edges[-1]))
-        sides = {face: count for face, count in mesh.npml_sides.items() if count}
-        text = ('Absorbing layer (grey ring): ' + ', '.join(f'{face} {count}' for face, count in sides.items())
-                + ' cells') if sides else ''
-    else:
-        return None
-    if outer == inner:
-        return None
-    return {'inner': list(inner), 'outer': list(outer), 'text': text}
+# ---- mesh view ----
+def _mesh_json(app, shown, lines):
+    """Mesh view drawing ({frame: {origin, length}, sets: [{segments (float32 (2k, 2) end points normalised: (p -
+    origin) / length), alpha}], polylines: run, window: [u0, u1, v0, v1] dashed}) and its legend lines (plain)."""
+    model = shown.model
+    mesh = model.mesh
+    u0, u1, v0, v1 = model.plane_extent()
+    frame = {'origin': [0.5 * (u0 + u1), 0.5 * (v0 + v1)], 'length': max(u1 - u0, v1 - v0, 1e-300)}
+    result = {'frame': frame, 'sets': [], 'polylines': None, 'window': None}
+
+    def add_set(segments, alpha):
+        segments = np.asarray(segments, dtype=np.float64).reshape(-1, 2)
+        if len(segments):
+            normalised = ((segments - frame['origin']) / frame['length']).astype(np.float32)
+            result['sets'].append({'segments': _array_ref(app, normalised), 'alpha': alpha})
+
+    if mesh is not None and mesh.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
+        drawing = shown.drawing
+        if drawing is None:
+            return result, [canvas_texts.element_estimate_text(mesh), shown.element_status]
+        if drawing.kind == TETRAHEDRON_MESH:
+            axis, position = tetrahedron_cut_plane(model, 'mesh', None)
+            segments, shell = app.tetrahedron_cuts.cut(drawing.lines, axis, position, model.scene_axes)
+            add_set(shell, 45)
+            add_set(segments, 90)
+            texts = canvas_texts.tetrahedron_cut_texts(drawing, axis, position)
+        else:
+            add_set(drawing.lines.ring_segments, 45)
+            add_set(drawing.lines.segments, 90)
+            texts = canvas_texts.triangle_drawing_texts(drawing)
+        result['window'] = [float(value) for value in element_window_extent(drawing, model.scene_axes)]
+        return result, texts
+    if mesh is not None and model.domain_map is not None:
+        polylines, r_step, angle_step = mapped_mesh_polylines(model)
+        result['polylines'] = lines.add(polylines)
+        return result, canvas_texts.mapped_mesh_texts(mesh, model.domain_map, r_step, angle_step)
+    grid = tensor_grid_lines(model)
+    if grid is None:
+        return result, [canvas_texts.MESH_UNAVAILABLE_TEXT]
+    add_set(grid_line_segments(grid), 80)
+    result['window'] = list(grid['window'])
+    return result, canvas_texts.tensor_mesh_texts(model, mesh, grid)
 
 
 # ---- selection highlight ----
@@ -414,16 +509,17 @@ def _selection_inputs(app):
         return node, list(document.geometry_group), entities, fill, wanted, node_feature_type(document, node)
 
 
-def _selection_json(app, scene):
+def _selection_json(app, shown):
     """Highlight of the current node: faces / objects / points it selects, 'all', and the translucent domain fill as a
     uint8 mask on the preview grid (gui.canvas._draw_entities). Interface bands are not drawn (outlines only)."""
+    model = shown.model
     node, group, entities, fill, wanted, _ = _selection_inputs(app)
-    result = {'revision': scene.revision, 'node': list(node), 'group': group, 'wanted_kind': wanted,
+    result = {'revision': model.revision, 'node': list(node), 'group': group, 'wanted_kind': wanted,
               'entities': entities, 'faces': [], 'objects': [], 'points': [], 'all': False, 'mask': None}
-    if scene.size_x is None or not entities:
+    if model.size_x is None or not entities:
         return result
-    expanded = _expanded(scene.spec, entities)
-    faces = scene.face_segments()
+    expanded = _expanded(shown.spec, entities)
+    faces = model.face_segments()
     mask = None
     for entity in expanded:
         if entity in faces:
@@ -431,83 +527,85 @@ def _selection_json(app, scene):
             continue
         if entity == 'all':
             result['all'] = True
-            if scene.preview is not None:
-                if scene.domain_map is not None:
-                    pixel_u, pixel_v = scene.pixel_centres()
-                    mask = np.asarray(scene.domain_map.contains(pixel_u[:, None], pixel_v[None, :]), dtype=bool)
-                else:
-                    mask = np.ones(scene.preview[0].shape, dtype=bool)
+            pixels = model.domain_pixels()
+            if pixels is not None:
+                mask = pixels.copy() if mask is None else (mask | pixels)
             continue
-        shape = scene.shapes.get(entity)
-        if shape is None or entity in scene.hidden:
+        shape = model.shapes.get(entity)
+        if shape is None or entity in model.hidden:
             continue
         entity_kind = GEOMETRY_KINDS[shape.kind].entity_kind
         if entity_kind == 'point':
-            result['points'].append([float(shape.values['x']), float(shape.values['y'])])
+            _, markers = split_markers(model.outlines.get(entity, []))
+            result['points'].extend([float(marker[0]), float(marker[1])] for marker in markers)
             continue
         result['objects'].append(entity)
         if entity_kind == 'domain' and fill:
-            object_mask = scene.preview_mask(entity)
+            object_mask = model.preview_mask(entity)
             if object_mask is not None:
                 mask = object_mask.copy() if mask is None else (mask | object_mask)
     if mask is not None and mask.any():
         result['mask'] = _array_ref(app, mask.astype(np.uint8))
-        result['mask_extent'] = [float(value) for value in scene.preview[2]]
+        result['mask_extent'] = [float(value) for value in model.preview[2]]
     return result
 
 
-# ---- hit tests (app_state.canvas_scene) ----
-def _objects_at(scene, x, y, pixel):
+# ---- hit tests and readout ----
+def _objects_at(model, x, y, pixel):
     """Every pickable object under (x, y): points / lines within the nearest tolerance, domain objects whose outline
     passes within the hit tolerance or that contain the point; topmost (last in spec order) first."""
     found = []
-    for name in reversed(scene.objects('point') + scene.objects('line')):
-        if nearest_outline(scene, x, y, [name], NEAREST_TOLERANCE_PX * pixel) is not None:
+    for name in reversed(model.objects('point') + model.objects('line')):
+        if nearest_outline(model, x, y, [name], NEAREST_TOLERANCE_PX * pixel) is not None:
             found.append(name)
-    for name in reversed(scene.objects('domain')):
-        if (nearest_outline(scene, x, y, [name], HIT_TOLERANCE_PX * pixel) is not None
-                or scene.contains(name, x, y)):
+    for name in reversed(model.objects('domain')):
+        if nearest_outline(model, x, y, [name], HIT_TOLERANCE_PX * pixel) is not None or model.contains(name, x, y):
             found.append(name)
     return found
 
 
-def _float_query(req, key, required=True):
-    text = req.query.get(key)
-    if text is None or text == '':
-        if required:
-            raise ValueError(f'missing query parameter {key!r}')
-        return None
-    value = float(text)
-    if not math.isfinite(value):
-        raise ValueError(f'query parameter {key!r} must be finite, got {text!r}')
-    return value
-
-
-# ---- routes ----
 def _get_scene(app, req):
-    return _scene_json(app, _scene(app, _float_query(req, 'z', required=False)))
+    return _scene_json(app, _shown(app, _view_query(req)))
 
 
 def _get_selection(app, req):
-    return _selection_json(app, _scene(app, _float_query(req, 'z', required=False)))
+    return _selection_json(app, _shown(app, _view_query(req)))
 
 
 def _get_hit(app, req):
-    """?x=&y= [m] and px = metres per screen pixel (the tolerances are pixels, as in the Qt canvas); z: 3D layer.
-    -> {object: what a plain click selects, objects: everything under the point, entity: what a click toggles in the
-    current node's selection (wanted_kind; None: no eligible one), inside}."""
+    """?x=&y= [m] and px = metres per screen pixel (the tolerances are pixels, as in the Qt canvas). -> {object: what
+    a plain click selects, objects: everything under the point, entity: what a click toggles in the current node's
+    selection (wanted_kind; None: no eligible one), inside}."""
     x, y, pixel = _float_query(req, 'x'), _float_query(req, 'y'), _float_query(req, 'px')
     if not pixel > 0.0:
         raise ValueError(f'px (metres per pixel) must be > 0, got {pixel:g}')
-    scene = _scene(app, _float_query(req, 'z', required=False))
-    if scene.size_x is None:
-        return {'revision': scene.revision, 'object': None, 'objects': [], 'entity': None, 'wanted_kind': None,
+    model = _shown(app, _view_query(req)).model
+    if model.size_x is None:
+        return {'revision': model.revision, 'object': None, 'objects': [], 'entity': None, 'wanted_kind': None,
                 'inside': False}
     _, _, _, _, wanted, feature_type = _selection_inputs(app)
-    entity = hit_entity(scene, x, y, wanted, feature_type, pixel) if wanted is not None else None
-    return {'revision': scene.revision, 'object': hit_object(scene, x, y, pixel),
-            'objects': _objects_at(scene, x, y, pixel), 'entity': entity, 'wanted_kind': wanted,
-            'inside': scene.inside_domain(x, y)}
+    entity = hit_entity(model, x, y, wanted, feature_type, pixel) if wanted is not None else None
+    return {'revision': model.revision, 'object': hit_object(model, x, y, pixel),
+            'objects': _objects_at(model, x, y, pixel), 'entity': entity, 'wanted_kind': wanted,
+            'inside': model.inside_domain(x, y)}
+
+
+def _get_readout(app, req):
+    """?x=&y= [m]: the Qt canvas' hover line (position, then the field value, mesh cell or material under it)."""
+    x, y = _float_query(req, 'x'), _float_query(req, 'y')
+    shown = _shown(app, _view_query(req))
+    model, mode = shown.model, shown.view.mode
+    u_axis, v_axis = shown_axes(model, mode, shown.field)
+    text = canvas_texts.position_text(u_axis, v_axis, x, y, model.scale, model.unit)
+    detail = ''
+    if mode == 'field' and shown.display is not None:
+        values, extent, native = shown.display
+        detail = field_readout(shown.field, values, extent, native, x, y)
+    elif mode == 'mesh' and model.cells is not None:
+        detail = canvas_texts.mesh_readout(model, x, y)
+    elif mode == 'geometry' and model.preview is not None:
+        detail = canvas_texts.material_readout(model, x, y)
+    return {'text': f'{text}   {detail}' if detail else text}
 
 
 def _post_toggle(app, req):
@@ -521,9 +619,97 @@ def _post_toggle(app, req):
         return {'ok': True, 'selection': list(app.document.selection_of(tuple(path)))}
 
 
-def register(app):
-    app.route('GET', '/api/scene', _get_scene, exact=True)
-    app.route('GET', '/api/scene/selection', _get_selection, exact=True)
-    app.route('GET', '/api/scene/hit', _get_hit, exact=True)
-    app.route('POST', '/api/scene/toggle', _post_toggle, exact=True)
-    app.static_scripts.append('canvas.js')
+# ---- field view ----
+def _post_field(app, req):
+    """{physics, component, plane: 'axis:position' | null, snapshot: int | null, unfold: bool, colormap: name | null}:
+    read the field the Results panel shows (results_api's reads and refusals) and show it in the canvas field view."""
+    from . import results_api   # its worker read and session rules (no copy); results_api never imports this module
+    body = req.json if isinstance(req.json, dict) else {}
+    physics, component = body.get('physics'), body.get('component')
+    if not isinstance(physics, str) or not physics or not isinstance(component, str) or not component:
+        raise ValueError('POST /api/scene/field needs physics and component')
+    colormap = body.get('colormap') or None
+    if colormap is not None:
+        colormap_lut(colormap)   # ValueError (400) for an unknown name, before the worker read
+    state = results_api._bridge_snapshot(app)
+    refusal = results_api._session_refusal(state)
+    if refusal:
+        return refusal
+    plane = results_api._plane_query(body.get('plane') or None, state.last_build_summary)
+    snapshot = body.get('snapshot')
+    if snapshot is not None and not isinstance(snapshot, int):
+        raise ValueError(f'snapshot must be an integer, got {snapshot!r}')
+    field = app.worker_call(results_api._read_field, physics, component, plane, snapshot,
+                            results_api.FIELD_MAX_PIXELS)
+    note = ''
+    if body.get('unfold'):
+        from ..core.mirror import unfold_faces, unfold_field
+        try:
+            field = unfold_field(field, unfold_faces(state.results_spec, field.physics))
+        except ValueError as exc:   # a field of unknown parity: shown folded, said so (as results_api)
+            note = f'Not unfolded: {exc}'
+    key = app.scene_field.set(field, colormap)
+    app.broadcast('scene_field', {'key': key})
+    return {'available': True, 'key': key, 'note': note}
+
+
+def _color_query(req, field, display):
+    """canvas_field.ColorScale of the shown field with the client's Figure colour limits (low / high / log)."""
+    values, _, native = display
+    return color_scale(field, values, native, fixed_low=_float_query(req, 'low', required=False),
+                       fixed_high=_float_query(req, 'high', required=False),
+                       color_log=(req.query or {}).get('log') in ('1', 'true'))
+
+
+def _get_field_image(app, req):
+    key, field, display, colormap = app.scene_field.snapshot()
+    if field is None:
+        return {'key': key, 'available': False, 'message': canvas_texts.NO_FIELD_TEXT}
+    values, extent, native = display
+    scale = _color_query(req, field, display)
+    indices = color_indices(values, scale)
+    with app.doc_lock:
+        spec = app.document.spec.copy()
+    name = shown_colormap(field, colormap)
+    return {'key': key, 'available': True, 'image': _array_ref(app, indices), 'extent': [float(v) for v in extent],
+            'lut': _array_ref(app, colormap_lut(name)), 'colormap': name, 'low': scale.low, 'high': scale.high,
+            'log': scale.log, 'auto_low': scale.auto_low, 'auto_high': scale.auto_high,
+            'limits_invalid': scale.limits_invalid, 'ticks': colorbar_ticks(scale.low, scale.high, scale.log),
+            'title': field_title(field, spec), 'native': native is not None, 'axes': list(field.axes)}
+
+
+def _get_field_detail(app, req):
+    key, field, display, _ = app.scene_field.snapshot()
+    if field is None:
+        return {'key': key, 'window': None}
+    values, extent, native = display
+    view_range = tuple(_float_query(req, name) for name in ('u0', 'u1', 'v0', 'v1'))
+    screen_pixel = (_float_query(req, 'px'), _float_query(req, 'py'))
+    if not (screen_pixel[0] > 0.0 and screen_pixel[1] > 0.0):
+        raise ValueError('px / py (metres per physical pixel) must be > 0')
+    window = detail_window(values, extent, native, view_range, screen_pixel)
+    if window is None:
+        return {'key': key, 'window': None}
+    lo_x, hi_x, lo_y, hi_y, n_x, n_y = window
+    indices = color_indices(native.resample(lo_x, hi_x, lo_y, hi_y, n_x, n_y), _color_query(req, field, display))
+    return {'key': key, 'window': [lo_x, hi_x, lo_y, hi_y], 'image': _array_ref(app, indices)}
+
+
+def _post_build_mesh(app, req):
+    """{sweep: {parameter: value index}}: Build mesh at the shown sweep values (gui.canvas_sweep._build_sweep_mesh) ->
+    {refusal: '' when started}."""
+    body = req.json if isinstance(req.json, dict) else {}
+    choice = body.get('sweep') or {}
+    if not isinstance(choice, dict):
+        raise ValueError('sweep must be an object {parameter: value index}')
+    store = getattr(app, 'mesh_store', None)
+    if store is None:
+        raise ValueError('no mesh store (mesh_api not registered)')
+    with app.doc_lock:
+        document = app.document
+        axes = sweep_axes(document.spec)
+        estimates = value_estimates(document, shown_sweep_value(axes, valid_choice(choice, axes), 'mesh'))
+        name = mesh_of_node(document.spec, document.current_node) or document.default_mesh_name()
+        if name is None:
+            raise ValueError('the model has no mesh')
+        return {'refusal': store.request_preview(name, log=True, estimates=estimates)}

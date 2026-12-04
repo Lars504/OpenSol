@@ -447,6 +447,25 @@ def view_is_stale(model, mode, view, active_mesh, sweep_value, field_data):
 
 
 # ---- drawing data (geometry / mesh views) ----
+def section_glyph(model, feature_type, shape):
+    """Side views: glyph of one feature on the object's section like canvas_scene.glyph_geometry ({polylines,
+    points, style, width, anchor}): points and line crossings as markers, lines in the cut as segments, no cell
+    snapping; None when the cut misses the object."""
+    curves, markers = split_markers(model.outlines.get(shape.name, []))
+    entity_kind = GEOMETRY_KINDS[shape.kind].entity_kind
+    if entity_kind == 'domain':
+        u0, _, _, v1 = model.plane_box(shape.name)
+        anchor = (u0, v1)
+    elif curves or markers:
+        anchor = tuple(curves[0][0]) if curves else tuple(markers[0])
+    else:
+        return None
+    solid = entity_kind == 'line' and feature_type.category == 'monitor'
+    return {'polylines': curves, 'points': [tuple(marker) for marker in markers],
+            'style': 'solid' if solid else 'dash', 'width': 3 if entity_kind == 'line' else 2,
+            'anchor': tuple(float(value) for value in anchor)}
+
+
 def outer_rings(inner, outer):
     """Rectangles (u0, u1, v0, v1) [m] of the outer box beyond the inner one (u strips full height, v strips the inner
     width): an absorbing ring / shell."""
