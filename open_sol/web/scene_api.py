@@ -631,23 +631,10 @@ def _post_field(app, req):
     colormap = body.get('colormap') or None
     if colormap is not None:
         colormap_lut(colormap)   # ValueError (400) for an unknown name, before the worker read
-    state = results_api._bridge_snapshot(app)
-    refusal = results_api._session_refusal(state)
-    if refusal:
-        return refusal
-    plane = results_api._plane_query(body.get('plane') or None, state.last_build_summary)
-    snapshot = body.get('snapshot')
-    if snapshot is not None and not isinstance(snapshot, int):
-        raise ValueError(f'snapshot must be an integer, got {snapshot!r}')
-    field = app.worker_call(results_api._read_field, physics, component, plane, snapshot,
-                            results_api.FIELD_MAX_PIXELS)
-    note = ''
-    if body.get('unfold'):
-        from ..core.mirror import unfold_faces, unfold_field
-        try:
-            field = unfold_field(field, unfold_faces(state.results_spec, field.physics))
-        except ValueError as exc:   # a field of unknown parity: shown folded, said so (as results_api)
-            note = f'Not unfolded: {exc}'
+    try:   # the Field tab's read (session / snapshot / kept / live / DFT rules, unfold) on the worker
+        field, note = app.read_results_field(body)
+    except results_api.FieldRefused as refused:
+        return {'available': False, 'message': str(refused)}
     key = app.scene_field.set(field, colormap)
     app.broadcast('scene_field', {'key': key})
     return {'available': True, 'key': key, 'note': note}

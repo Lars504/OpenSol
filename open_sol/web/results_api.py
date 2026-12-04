@@ -82,6 +82,7 @@ _TEXTS.update(derived_headers=list(results_field.DERIVED_HEADERS), sectors_tip=S
 
 def register(app):
     routes = _ResultsRoutes(app)
+    app.read_results_field = routes.read_shown_field   # scene_api's canvas field view: the Field tab's read
     app.route('GET', ROUTE_PREFIX, routes.get)
     app.route('POST', ROUTE_PREFIX, routes.post)
     app.route('GET', PAGE_PREFIX, routes.page)
@@ -109,6 +110,9 @@ def _read_snapshot(session, index, key, plane):
 
 class _Refused(Exception):
     """A request the results cannot serve now: {available: False, message} (not an error)."""
+
+
+FieldRefused = _Refused   # public name of the refusal app.read_results_field raises (str(exc) = the message)
 
 
 class _ResultsRoutes:
@@ -272,6 +276,19 @@ class _ResultsRoutes:
         _refuse_session(bridge, self._state)
         return app.worker_call(_read_snapshot, query.snapshot, key, plane), ''
 
+    def read_shown_field(self, body):
+        """app.read_results_field: (FieldData unfolded as asked, note) of a Field tab query body {physics, component,
+        plane 'axis:m', snapshot, kept, unfold, live, dft, frequency, intensity} with the reads and refusals of GET
+        /api/results/field (results.js posts the shown one as 'os:field-shown'). Raises FieldRefused when it cannot be
+        read now; ValueError for a bad body. Never call it holding app.doc_lock (worker reads)."""
+        app = self._state._app
+        query = _field_body(body)
+        bridge = _bridge_snapshot(app)
+        field, problem = self._read_field(app, bridge, query)
+        if problem:
+            raise _Refused(problem)
+        return self._unfolded(bridge, field, query)
+
     def _unfolded(self, bridge, field, query):
         """(field unfolded over the mirror faces when asked, note: why not)."""
         if not query.unfold:
@@ -420,11 +437,10 @@ class _ResultsRoutes:
         """results_views.build_context with the Field tab's read (a drawn line profile reads the field it was drawn
         on: unfolded as shown)."""
         def read_field(body):
-            query = _field_body(body)
-            field, problem = self._read_field(app, bridge, query)
-            if problem:
-                raise ProfileRefused(problem)
-            return self._unfolded(bridge, field, query)[0]
+            try:
+                return self.read_shown_field(body)[0]
+            except _Refused as refused:
+                raise ProfileRefused(str(refused)) from None
         return build_context(app, self._state, bridge, refusal, read_field)
 
     def _compare_file(self, app, req):

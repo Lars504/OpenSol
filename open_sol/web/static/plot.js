@@ -1309,14 +1309,17 @@
       box.append(node('button', {text: 'Defaults', title: 'Reset the settings above', onclick: () => {
         store.reset(names).catch(() => {});
       }}));
-      const form = {refresh: () => { for (const [name, set] of Object.entries(setters)) set(store.style[name]); }};
+      // store.style is null until the settings load (its listener refreshes the forms then)
+      const form = {refresh: () => {
+        if (store.style) for (const [name, set] of Object.entries(setters)) set(store.style[name]);
+      }};
       forms.push(form);
       form.refresh();
       return box;
     }
 
     function commit(name, value, editor) {
-      if (store.style[name] === value) return;
+      if (store.style && store.style[name] === value) return;
       store.set({[name]: value}).catch(() => { if (editor) editor.classList.add(BAD); });
     }
 
