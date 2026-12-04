@@ -63,6 +63,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
 - `canvas_model.evaluate` leaves the canvas' own state to the caller: keep `model.layer` as the edited layer unless
   `model.field_cut` (a field's z cut picks its layer), and the view 'xy' when `model.size_z is None`.
   `EvaluatedModel` caches preview masks: the server shares one cached model between request threads.
+- `worker_jobs.WorkerJobs` holds the worker job rules of both GUIs (a mixin without `__init__`: WorkerBridge is also a
+  QObject); a front end only implements its `_emit_*` hooks and calls `_deliver_events` from its poll. A rule change
+  goes there, never into one front end.
 - `mesh_store.ElementMeshStore` runs on one thread at a time (the document's: Qt GUI thread, the server under
   doc_lock); its `bridge` is WorkerBridge or WorkerPump (failure callbacks get a message or a TaskFailed: read
   `getattr(error, 'message', error)`). `canvas_texts.element_mesh_status` may start an automatic preview

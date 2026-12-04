@@ -18,11 +18,10 @@ Built-in protocol (the front end in static/ is written against it):
                          run_state {built, running, paused, job}, sweep_step / sweep_value_done {event fields,
                          current}, error {message, traceback}. current = False: a job of a replaced document.
                          Extensions add: mesh_store {mesh} (mesh_api), scene_field {key} (scene_api), run_status /
-                         status (run_api), shutdown (windows_api).
-  GET  /api/state        {spec, tree (model_view.tree nodes), selected, node (model_view.node_dict: null for groups), geometry_group, issues,
+                         status / alert (run_api), shutdown (windows_api).
+  GET  /api/state        {spec, tree (model_view.tree nodes), selected, geometry_group, issues,
                          can_undo, can_redo, undo_text, redo_text, dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
                          startup_errors, startup_notices}
-  GET  /api/describe     model.describe.describe(as_dict=True) (?topic=<describe topic> for one topic)
   POST /api/command      {op, args} -> {ok: true, result} | {ok: false, error} (ops: COMMANDS below)
   GET  /api/files?dir=   {dir, parent, entries: [{name, is_dir, size, size_text, mtime}]} (hidden names skipped)
   GET  /array/<id>       raw little-endian C-order bytes (headers X-Array-Shape, X-Array-Dtype)
@@ -74,7 +73,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from ..app_state.defaults import DEFAULT_TEMPLATE
+from ..app_state.defaults import DEFAULT_TEMPLATE, USER_ERRORS as EDIT_ERRORS
 from ..app_state.document import ModelDocument
 from ..app_state.tree import select_geometry_range
 from ..model.expressions import error_message
@@ -94,9 +93,9 @@ CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag
 JOB_LOG_MAX_LINES = 100_000                 # as gui.main_window._JOB_LOG_MAX_LINES (View in browser / run log)
 _JOB_LOG_EVENTS = {'log': 'level', 'error': None}   # broadcast types recorded in app.job_log (None: level 'error')
 MAX_BODY_BYTES = 64 * 1024 ** 2
-# user errors: a message for the user, no traceback (gui.helpers.USER_ERRORS + the file errors of open / save)
-USER_ERRORS = (ValueError, KeyError, FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError,
-               FileExistsError)
+# user errors of a request: a message for the user, no traceback (app_state.defaults.USER_ERRORS + the file errors of
+# the file routes)
+USER_ERRORS = EDIT_ERRORS + (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError, FileExistsError)
 _LOOPBACK_NAMES = frozenset({'127.0.0.1', 'localhost', '::1', '[::1]'})
 _CONTENT_TYPES = {'.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
                   '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8',
@@ -219,8 +218,6 @@ class WebApp:
         self._event_hooks = {}            # event type -> [fn(data)] (on_event)
         self._hook_queue = queue.Queue()  # (fn, event_type, data, job) for the hook thread; None stops it
         threading.Thread(target=self._hook_loop, name='open_sol-web-hooks', daemon=True).start()
-        self._describe_cache = {}
-        self._describe_lock = threading.Lock()
         # (clock 'HH:MM:SS', level, message) of the messages since the last build / compute start (MainWindow._job_log)
         self.job_log = collections.deque(maxlen=JOB_LOG_MAX_LINES)
         self.document_generation = 0      # bumped on every document replace (new / open); compare, never `is document`
@@ -231,8 +228,8 @@ class WebApp:
                 try:
                     self.document.open(model_path)
                 except (OSError, ValueError, KeyError) as exc:
-                    message = (f'Could not open {model_path}: {error_message(exc)}; showing the {DEFAULT_TEMPLATE} '
-                               'template.')
+                    message = (f'Could not open {model_path}: {error_message(exc)}\n'   # gui.app's text
+                               f'Showing the {DEFAULT_TEMPLATE} template.')
                     self.startup_errors.append(message)
                     sys.stderr.write(message + '\n')
             self.pump = WorkerPump(self.doc_lock, self.broadcast, self.arrays, on_memory=self._on_memory,
@@ -360,7 +357,6 @@ class WebApp:
         self.route('GET', '/static', lambda app, req: self._static_file(req.path[len('/static/'):]))
         self.route('GET', '/events', lambda app, req: self._serve_events(req.handler))
         self.route('GET', '/api/state', lambda app, req: self.state())
-        self.route('GET', '/api/describe', lambda app, req: self.describe(req.query.get('topic')))
         self.route('POST', '/api/command', lambda app, req: self.command(req.json))
         self.route('GET', '/api/files', lambda app, req: self.list_files(req.query.get('dir')))
         self.route('GET', '/array', lambda app, req: self._array(req.path[len('/array/'):]))
@@ -387,7 +383,6 @@ class WebApp:
                 'spec': document.spec_dict(),
                 'tree': tree,
                 'selected': list(document.current_node),
-                'node': model_view.node_dict(document.spec_dict(), document.current_node),
                 'geometry_group': list(document.geometry_group),
                 'issues': model_view.issues_json(self._issues(), node_paths),
                 'can_undo': document.can_undo(), 'can_redo': document.can_redo(),
@@ -409,14 +404,6 @@ class WebApp:
             issues.extend(issue for issue in build_issues if key(issue) not in known)
         issues.sort(key=lambda issue: ISSUE_LEVELS.index(issue.level))
         return issues
-
-    def describe(self, topic=None):
-        from ..model.describe import describe   # heavy module: loaded on first use
-        with self._describe_lock:
-            if topic not in self._describe_cache:
-                self._describe_cache[topic] = to_jsonable(describe(topic, as_dict=True, registry=self.registry),
-                                                          self.arrays)
-            return self._describe_cache[topic]
 
     def list_files(self, directory=None) -> dict:
         if not directory:
@@ -507,10 +494,6 @@ class WebApp:
             self.document.select(_node_path(path))
             return list(self.document.current_node)
 
-    def _cmd_select_geometry(self, names, current):
-        with self.doc_lock:
-            self.document.select_geometry(names, current)
-
     def _cmd_toggle_geometry_group(self, name):
         with self.doc_lock:
             self.document.toggle_geometry_group(name)
@@ -519,10 +502,6 @@ class WebApp:
         """Tree Shift+click (app_state.tree.select_geometry_range); returns the anchor of the next range."""
         with self.doc_lock:
             return select_geometry_range(self.document, str(name), anchor, bool(add))
-
-    def _cmd_set(self, path, key, value):
-        with self.doc_lock:
-            return model_view.set_value(self.document, path, key, value)
 
     def _cmd_add(self, what, **kwargs):
         """add {what: parameter | geometry | combine_geometry | selection | material | physics | feature | coupling |
@@ -534,31 +513,6 @@ class WebApp:
             method = getattr(self.document, method_name)
             _bind(method, None, kwargs, f'add {what}')
             return method(**kwargs)
-
-    def _cmd_delete(self, path=None, names=None):
-        with self.doc_lock:
-            if names is not None:
-                self.document.delete_geometry(names)
-            elif path is not None:
-                self.document.delete_node(_node_path(path))
-            else:
-                raise ValueError('delete needs path or names (geometry objects)')
-
-    def _cmd_rename(self, path, name):
-        with self.doc_lock:
-            self.document.rename_node(_node_path(path), name)
-
-    def _cmd_duplicate(self, path):
-        with self.doc_lock:
-            return self.document.duplicate_node(_node_path(path))
-
-    def _cmd_move(self, path, delta):
-        with self.doc_lock:
-            self.document.move_node(_node_path(path), int(delta))
-
-    def _cmd_enable(self, path, enabled):
-        with self.doc_lock:
-            self.document.set_enabled(_node_path(path), bool(enabled))
 
     def _cmd_undo(self):
         with self.doc_lock:
@@ -573,16 +527,17 @@ class WebApp:
             self.document.new_model(template)
 
     def _cmd_open(self, file):
-        """Open a model file; a missing one leaves the recent files (gui.main_window._open_path). Returns the status
-        text."""
+        """Open a model file; a failure is refused with Qt's text, and a file that does not exist leaves the recent
+        files (gui.main_window._open_path). Returns the status text."""
         file = os.path.abspath(os.path.expanduser(file))
         try:
             with self.doc_lock:
                 self.document.open(file)
                 path = self.document.path
-        except FileNotFoundError:
-            self.app_settings.remove_recent_file(file)
-            raise
+        except (OSError, ValueError, KeyError) as exc:
+            if not os.path.exists(file):
+                self.app_settings.remove_recent_file(file)
+            raise ValueError(f'Could not open {file}:\n{error_message(exc)}') from None
         self._remember_model_file(path)
         return f'Opened {path}'
 
@@ -591,14 +546,23 @@ class WebApp:
         overwrites the example; as gui.main_window._open_example it is not a recent file (a recent entry opens it
         titled, so Save would overwrite the example)."""
         path = model_view.example_path(file)
-        with self.doc_lock:
-            self.document.new_from_file(path)
+        try:
+            with self.doc_lock:
+                self.document.new_from_file(path)
+        except (OSError, ValueError, KeyError) as exc:
+            raise ValueError(f'Could not open {path}:\n{error_message(exc)}') from None
         return f'Opened example {path} as an untitled model (Save As keeps your changes)'
 
     def _cmd_save(self, file=None):
         """Save (file: Save As); returns the status text (gui.main_window._save_to)."""
         with self.doc_lock:
-            self.document.save(os.path.expanduser(file) if file else None)
+            target = os.path.expanduser(file) if file else self.document.path
+            if target is None:
+                self.document.save()      # its ValueError: no file yet (the page asks for a name first)
+            try:
+                self.document.save(target)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f'Could not save {target}:\n{error_message(exc)}') from None
             path = self.document.path
         self._remember_model_file(path)
         return f'Saved {path} (results are not saved with the model: File > Save run)'
@@ -652,14 +616,12 @@ class WebApp:
 
 
 COMMANDS = {
-    'select': WebApp._cmd_select, 'select_geometry': WebApp._cmd_select_geometry,
-    'toggle_geometry_group': WebApp._cmd_toggle_geometry_group,
-    'select_geometry_range': WebApp._cmd_select_geometry_range, 'set': WebApp._cmd_set, 'add': WebApp._cmd_add,
-    'delete': WebApp._cmd_delete, 'rename': WebApp._cmd_rename, 'duplicate': WebApp._cmd_duplicate,
-    'move': WebApp._cmd_move, 'enable': WebApp._cmd_enable, 'undo': WebApp._cmd_undo, 'redo': WebApp._cmd_redo,
-    'new': WebApp._cmd_new, 'open': WebApp._cmd_open, 'open_example': WebApp._cmd_open_example,
-    'save': WebApp._cmd_save, 'build': WebApp._cmd_build, 'compute': WebApp._cmd_compute, 'stop': WebApp._cmd_stop,
-    'pause': WebApp._cmd_pause, 'resume': WebApp._cmd_resume, 'set_live_field': WebApp._cmd_set_live_field,
+    'select': WebApp._cmd_select, 'toggle_geometry_group': WebApp._cmd_toggle_geometry_group,
+    'select_geometry_range': WebApp._cmd_select_geometry_range, 'add': WebApp._cmd_add, 'undo': WebApp._cmd_undo,
+    'redo': WebApp._cmd_redo, 'new': WebApp._cmd_new, 'open': WebApp._cmd_open,
+    'open_example': WebApp._cmd_open_example, 'save': WebApp._cmd_save, 'build': WebApp._cmd_build,
+    'compute': WebApp._cmd_compute, 'stop': WebApp._cmd_stop, 'pause': WebApp._cmd_pause,
+    'resume': WebApp._cmd_resume, 'set_live_field': WebApp._cmd_set_live_field,
     'list_templates': WebApp._cmd_list_templates, 'list_examples': WebApp._cmd_list_examples,
 }
 # add {what} -> ModelDocument method (its keyword arguments come from the command args)

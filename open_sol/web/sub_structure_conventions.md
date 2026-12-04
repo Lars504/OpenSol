@@ -11,9 +11,9 @@ there and in `static/` together.
   signal handlers and pump handlers run under it and only queue SSE messages (`EventHub.publish` never blocks): never
   do I/O or wait there. `app.worker_call` blocks for the pump, so it refuses to run while the caller holds the lock.
 - Document edits are not re-entrant (as in the Qt GUI): a signal handler must not edit the document.
-- `WorkerPump` is a port of `gui.worker_bridge.WorkerBridge` (job tracking, generation, latest-value order): a change of
-  one is a change of the other. Differences: `on_error` gets the TaskFailed event, events carry `current` instead of an
-  `event_is_current` query.
+- `WorkerPump` and `gui.worker_bridge.WorkerBridge` share every job rule (`app_state.worker_jobs.WorkerJobs`: job
+  tracking, generations, pause / stop, latest-value order, call callbacks); they differ only in the `_emit_*` hooks:
+  `on_error` gets the TaskFailed event (Qt: its message), events carry `current` instead of an `event_is_current` query.
 - Payloads go through `jsonify.to_jsonable`: ndarrays become `{'$array': id, shape, dtype}` references into the LRU
   `ArrayStore` (bytes at `/array/<id>`, little-endian); never send arrays as JSON lists. An unknown type raises
   TypeError (an `error` event): extend `to_jsonable`, do not stringify. Non-finite floats become null.
@@ -29,6 +29,10 @@ there and in `static/` together.
   key under an inter-process file lock (atomic replace), so never cache and write back the whole object. Open / Save
   record the recent file and the model folder outside doc_lock; Open example does not (as the Qt GUI: a recent entry
   would open the example titled, and Save would overwrite it). `start_directory` falls back to the home folder.
+- `qt_settings.import_qt_settings` (web.app start only, never WebApp: tests construct that) copies the Qt GUI's
+  QSettings once per settings file (key `qt_settings_imported`), Linux INI only, never over a key the JSON holds, and
+  not while OPEN_SOL_WEB_SETTINGS is set. Its INI reader follows Qt's escaping (quotes, `\x` hex runs, octal,
+  unquoted commas = lists, `@@` / `@Invalid()` / `@Type(...)`): check a reader change against QSettings(IniFormat).
 - Plot styles: ONE PlotStyle per key (`PLOT_STYLE_KEYS`), shared by every plot of that kind (as the Qt GUI's
   `_SharedPlotStyle`), not one per plot.
 - Examples: the only list is `GET /api/examples` (`app_state.examples.examples_menu_tree`, re-exported by
@@ -264,7 +268,11 @@ there and in `static/` together.
   the Qt Validation tab shows them.
 - Save run folder rules (never enter an existing folder, free name, invalid names) are `app_state.file_rules`
   (`check_run_folder`, `next_free_name`, `folder_name_problem`), shared with gui.helpers.ask_run_directory. The save
-  is a pump job; its end arrives as `log` + `status` events.
+  is a pump job; its end arrives as `log` + `status` events, a failure as `log` + `alert` {title, text} (a message
+  box, as Qt's _report_file_failure).
+- File failures (new / open / open example / save, window starts) are refusals whose text the server composes as Qt
+  does ('Could not open <path>:\n<reason>'); the page logs them on one line and shows `OS.alert`. Window start
+  failures are `windows_api.WindowStartError` (a ValueError: 400), never a 500.
 - One window = one server process (its own GPU session and memory budget, as one Qt window = one process):
   New window / Open in new window / Duplicate start `python -m open_sol.web --port 0 --no-browser` (Duplicate writes
   the model to `file_rules.window_copy_directory()` and passes `--copy`, as gui.app). Every process registers
@@ -279,7 +287,8 @@ there and in `static/` together.
 - Every asset path is absolute (`/static/...`).
 - Plugins use only `window.OS`; a plugin's `mount` runs once, its `update` after every state refetch.
 - `OS.command` rejects after it has already shown the refusal: callers must `.catch` (and not show it again).
-- `set` keys are dotted paths (`domain.size_x`, `settings.wavelength`); names change only through `rename`.
+- Form `key`s of spec values are dotted paths (`domain.size_x`, `settings.wavelength`, model_view.set_value); names
+  change only through the tree's `rename_node` action (it renames the references too).
 - Events with `current: false` (a job of a replaced document) never reach `OS.on` handlers.
 - Every POST is JSON (the server's origin guard refuses anything else).
 - A custom `formRenderer` keeps the focused input itself (a refetch must not steal focus or the typed text).
@@ -295,5 +304,11 @@ there and in `static/` together.
   `PANEL_AREAS` puts Results in the middle column beside the right column's model canvas (Qt's Results dock beside
   the central canvas: a profile line drawn on the canvas shows in the profile plot at once). The front tab per area
   is localStorage (per browser, not a setting).
+- `OS.fileDialog` mode 'open_many' resolves to a list of paths (Ctrl / Shift+click, typed names `"a" "b"`); the other
+  modes to one path. `OS.alert(title, text)` is the OK message box (QMessageBox.warning / critical).
+- The tree redraws on every state refetch: keyboard focus is put back on the selected row when the tree had it, so
+  arrow keys keep working. A mouse click (not a key) on a node also raises Settings, on Results the results
+  (MainWindow._on_tree_item_clicked).
+- What's this prefers `data-whatsthis` (a Param's `help`, sent as field `help`) over `title` (the tooltip).
 - An EventSource connection failure dispatches a plain `error` Event on the source: listenSSE ignores non-
   MessageEvents, or every disconnect would show as a server `error` event.

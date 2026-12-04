@@ -1,6 +1,6 @@
 """Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt
 tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic
-parameter setter of `set`."""
+spec-key setter of the settings forms (set_value)."""
 import json
 from dataclasses import fields, is_dataclass
 from pathlib import Path
@@ -57,14 +57,16 @@ def _node_kind(path) -> str:
 
 
 def issues_json(issues, node_paths) -> list:
-    """[{path, severity, message, missing_package}]: path = the tree node showing the issue (its nearest ancestor
-    in node_paths, as app_state.tree.issues_by_node)."""
+    """[{path, node_text, severity, message, missing_package}]: path = the tree node showing the issue (its nearest
+    ancestor in node_paths, as app_state.tree.issues_by_node); node_text = the issue's own path joined by ' / ' (the
+    Qt Validation tab's Node column)."""
     result = []
     for issue in issues:
         path = issue_node_path(issue)
         while path not in node_paths:
             path = parent_node(path)
-        result.append({'path': list(path), 'severity': issue.level, 'message': issue.message,
+        result.append({'path': list(path), 'node_text': ' / '.join(str(part) for part in issue.path),
+                       'severity': issue.level, 'message': issue.message,
                        'missing_package': issue.missing_package})
     return result
 
@@ -96,39 +98,7 @@ def register(app):
     app.route('POST', '/api/tree/action', action)
 
 
-# ---- selected node ----
-def node_dict(spec_dict, path):
-    """The spec dict of the item at node `path` (from ModelDocument.spec_dict(): read only), None for group nodes
-    (('geometry',), ('meshes',), derived plots, 'Results', ...). ('model',): the top-level entries that are no item
-    lists (title, description, domain, ...); ('parameters',): {'parameters': [...]} (a table node)."""
-    path = tuple(path)
-    if path == ('model',):
-        return {key: value for key, value in spec_dict.items() if not isinstance(value, list)}
-    if path == ('parameters',):
-        return {'parameters': spec_dict['parameters']}
-    if path == ('study',):
-        return spec_dict['study']
-    if path == ESTIMATION_NODE:
-        return spec_dict['study'].get('estimation')
-    if len(path) == 3 and path[0] == 'feature':
-        physics = _named(spec_dict['physics'], path[1])
-        return None if physics is None else _named(physics['features'], path[2])
-    if len(path) == 2 and path[0] in _LIST_KEYS:
-        return _named(spec_dict[_LIST_KEYS[path[0]]], path[1])
-    return None
-
-
-def _named(items, name):
-    return next((item for item in items if item.get('name') == name), None)
-
-
-# ModelSpec list field (spec_dict key) of each named node kind
-_LIST_KEYS = {'parameter': 'parameters', 'geometry': 'geometry', 'selection': 'selections', 'material': 'materials',
-              'physics': 'physics', 'coupling': 'couplings', 'mesh': 'meshes', 'solver': 'solvers',
-              'derived': 'derived_values', 'curve': 'analytic_curves', 'derived_curve': 'derived_curves'}
-
-
-# ---- `set` command ----
+# ---- dotted spec keys (forms_core.set_key) ----
 def set_value(document, path, key, value) -> bool:
     """One undoable edit: key (dotted: 'domain.size_x', 'settings.wavelength', 'params.r', list items by index) of
     the spec object at node `path` set to the JSON value; False when nothing changed. KeyError / ValueError for
@@ -140,7 +110,7 @@ def set_value(document, path, key, value) -> bool:
     if not key or not all(parts):
         raise ValueError(f'invalid key {key!r}')
     if len(parts) == 1 and parts[0] == 'name' and path != ('model',):
-        raise ValueError("names change through the 'rename' command (it renames the references too)")
+        raise ValueError('names change through rename_node (it renames the references too)')
     if path == ('model',):
         section = 'model' if parts[0] in _MODEL_TEXT_KEYS else 'all'
     else:

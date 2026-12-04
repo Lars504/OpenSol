@@ -360,24 +360,28 @@
                 action: () => { this.compared = []; this.refresh(); } }];
     }
 
-    async addFile() {
-      const path = await OS.fileDialog({ mode: 'open', title: 'Compare curve data', kind: 'import',
-                                         filter: ['.npz', '.csv'] });
-      if (!path) return;
-      let reply;
-      try { reply = await OS.post('/api/results/compare_file', { path, tags: this.compared.map((c) => c.tag) }); }
-      catch (e) { setMessage(e.message, true); return; }
-      if (!reply.available) { setMessage(reply.message, true); return; }
-      let choice = reply.choices[0];
-      if (reply.choices.length > 1) {
-        const select = el('select', {}, ...reply.choices.map((c, i) => el('option', { value: String(i), text: c.label })));
-        const ok = await modal('Compare data', [el('p', { text: `${reply.stem} holds ${reply.choices.length - 1} plots. Compare:` }), select],
-                               [['Cancel', false], ['OK', true]]);
-        if (!ok) return;
-        choice = reply.choices[Number(select.value)];
+    async addFile() {   // several files at once (Qt getOpenFileNames); failures are one message after the loop
+      const paths = await OS.fileDialog({ mode: 'open_many', title: 'Compare curve data', kind: 'import',
+                                          filter: ['.npz', '.csv'] });
+      if (!paths) return;
+      const failures = [];
+      for (const path of paths) {
+        let reply;
+        try { reply = await OS.post('/api/results/compare_file', { path, tags: this.compared.map((c) => c.tag) }); }
+        catch (e) { failures.push(e.message); continue; }
+        if (!reply.available) { failures.push(reply.message.replace(/^Compare data: /, '')); continue; }   // one prefix
+        let choice = reply.choices[0];
+        if (reply.choices.length > 1) {
+          const select = el('select', {}, ...reply.choices.map((c, i) => el('option', { value: String(i), text: c.label })));
+          const ok = await modal('Compare data', [el('p', { text: `${reply.stem} holds ${reply.choices.length - 1} plots. Compare:` }), select],
+                                 [['Cancel', false], ['OK', true]]);
+          if (!ok) continue;
+          choice = reply.choices[Number(select.value)];
+        }
+        this.compared.push({ kind: 'file', path, plot: choice.plot, tag: choice.tag });
       }
-      this.compared.push({ kind: 'file', path, plot: choice.plot, tag: choice.tag });
-      if (!this.shownPlot() || this.shownPlot().empty) setMessage(`Compared data is drawn over a plot: ${this.payload ? this.payload.empty_text : 'compute first'}.`);
+      if (failures.length) setMessage(`Compare data: ${failures.join('; ')}`, true);
+      else if (!this.shownPlot() || this.shownPlot().empty) setMessage(`Compared data is drawn over a plot: ${this.payload ? this.payload.empty_text : 'compute first'}.`);
       this.refresh();
     }
 

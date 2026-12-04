@@ -12,9 +12,9 @@ from ..app_state.mesh_texts import (MESH_COLORS, MESH_KIND_LABELS, coupling_mesh
                                     mesh_summary_text, mesh_swatch_html, physics_mesh_name, several_meshes)
 from ..app_state.results_text import (evaluation_mesh, field_mesh_name,  # noqa: F401 (re-exported)
                                       format_duration, study_summary_text)
-from ..model.expressions import ExpressionError, error_message
+from ..app_state.defaults import USER_ERRORS  # noqa: F401 (re-exported)
+from ..model.expressions import error_message
 
-USER_ERRORS = (ValueError, KeyError, ExpressionError)
 _LAST_DIRECTORY_KEY = 'last_directory'   # QSettings key (app.main sets the organisation / application names)
 
 

@@ -15,7 +15,8 @@ from ..model.expressions import error_message
 from ..model.schema import get_registry
 from ..model.templates import make_template
 from .document import ModelDocument
-from .main_window import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION, MainWindow
+from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
+from .main_window import MainWindow
 from .worker_bridge import WorkerBridge
 
 # Light Fusion colours per palette role: (active / inactive, disabled)

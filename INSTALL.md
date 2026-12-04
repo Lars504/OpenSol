@@ -9,7 +9,7 @@ Run the commands in an **Anaconda Prompt** (Windows) or a terminal with conda on
 
 | Level | Packages | What it means |
 |---|---|---|
-| Essential | numpy, scipy, matplotlib, threadpoolctl (+ PySide6, pyqtgraph for the GUI) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
+| Essential | numpy, scipy, matplotlib, threadpoolctl (+ PySide6, pyqtgraph for the Qt GUI only; the browser GUI needs neither) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
 | Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO for CPU models of 100 000 unknowns or more); without them the same models run, slower or on the CPU only |
 | Optional | python-mumps, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh); psutil only refines a RAM reading |
 
@@ -35,12 +35,14 @@ Activate it again (`conda activate open_sol`) in every new prompt before you use
 numpy, scipy, matplotlib and threadpoolctl are required (scipy runs the CPU backend, the host direct solvers for FDFD,
 modes, eigenfrequencies, drift-diffusion and magnetic AC, and many self-tests; there is no scipy-less fallback).
 threadpoolctl lets open_sol hold the BLAS threads of the SuperLU factorisations at one, which made them about 3 times
-faster on a 24-thread machine; nothing needs setting. PySide6 and pyqtgraph run the GUI; leave them out only if you
-will use just the CLI / Python API.
+faster on a 24-thread machine; nothing needs setting. PySide6 and pyqtgraph run only the Qt GUI (`python -m
+open_sol.gui`, being retired); the browser GUI (`python -m open_sol.web`), the CLI and the Python API need neither.
 
 ```bash
-conda install -c conda-forge numpy scipy matplotlib threadpoolctl pyside6 pyqtgraph
+conda install -c conda-forge numpy scipy matplotlib threadpoolctl
 ```
+
+For the Qt GUI also `conda install -c conda-forge pyside6 pyqtgraph`.
 
 ## 3. Preferred on every machine: numba
 
@@ -77,11 +79,33 @@ the API reference is current):
 python -m open_sol selftest templates_validate
 ```
 
-Start the GUI:
+Start the GUI in the browser (a local server; it prints its URL and opens the browser):
 
 ```bash
-python -m open_sol.gui
+python -m open_sol.web
 ```
+
+Options: a model file to open, `--no-browser` (print the URL only), `--port N` (default: a free port), `--host`
+(default 127.0.0.1: only this machine reaches it; the server also refuses requests whose Host / Origin header is not
+that address and POSTs that are not JSON, so another web page cannot drive it; any other address lets everyone who
+reaches the machine open, save and run files as you). On a remote GPU machine keep the default and tunnel the port:
+
+```bash
+python -m open_sol.web --port 8765 --no-browser     # on the GPU machine
+ssh -L 8765:127.0.0.1:8765 user@gpu-machine          # on your computer, then open http://localhost:8765/
+```
+
+Each server process is one window (one model, one GPU worker, its own memory budget); File > New window starts another
+server on a free port, which needs its own tunnel. The Qt GUI (`python -m open_sol.gui`, `pip install -e ".[gui]"`)
+still works while it is being retired.
+
+Settings: the browser GUI keeps recent files, file-dialog folders, layout and plot styles in
+`~/.config/open_sol/open_sol.json` (Linux; `%APPDATA%\open_sol\open_sol.json` on Windows,
+`~/Library/Application Support/open_sol/open_sol.json` on macOS; `OPEN_SOL_WEB_SETTINGS` names another file). The Qt
+GUI's settings are QSettings: `~/.config/open_sol/open_sol.conf` on Linux, the registry key
+`HKEY_CURRENT_USER\Software\open_sol\open_sol` on Windows, a plist on macOS. On its first start the browser GUI
+imports the Qt GUI's recent files, last folder and plot styles from the Linux file (keys it already holds are kept;
+the window layout is not imported); on Windows and macOS nothing is imported.
 
 Without cupy the GUI's Solvers 'Run on' Automatic picks the CPU, and physics types that have no CPU backend are
 greyed out / refused by validation. Add `--backend cpu` to `check` / `run` to force the CPU on the CLI.

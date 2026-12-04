@@ -230,10 +230,20 @@ fieldset legend { color: var(--ink-3); font-size: 11px; font-weight: 650; text-t
 .log .warning { color: var(--warning); }
 .log .debug { color: var(--ink-3); }
 .log .time { color: var(--ink-3); }
-.issuelist div { padding: 3px 10px; cursor: pointer; border-bottom: 1px solid var(--rule); display: flex; gap: 8px;
-                 align-items: baseline; }
-.issuelist div:hover { background: var(--panel-2); }
-.issuelist .where { color: var(--ink-3); }
+.issuelist .empty { padding: 6px 10px; }
+.issuetable { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.issuetable th { text-align: left; font-weight: 500; color: var(--ink-3); padding: 3px 10px; border-bottom: 1px solid var(--rule); }
+.issuetable th:nth-child(1) { width: 90px; }
+.issuetable th:nth-child(2) { width: 220px; }
+.issuetable td { padding: 3px 10px; border-bottom: 1px solid var(--rule); overflow: hidden; text-overflow: ellipsis;
+                 white-space: nowrap; cursor: default; }
+.issuetable tbody tr:nth-child(even) { background: var(--panel-2); }
+.issuetable tr.sel td { background: var(--accent); color: var(--accent-ink); }
+.dialog .msg.alert { white-space: pre-wrap; max-width: 640px; }
+.toolbar .tools { display: inline-flex; gap: 6px; }
+.toolbar .tools[hidden], .toolbar .sep[hidden] { display: none; }
+.tree:focus { outline: none; }
+.tree .row:focus { outline: 1px dotted var(--accent); outline-offset: -1px; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; padding: 6px 10px; }
 .kv dt { color: var(--ink-3); }
 .kv dd { margin: 0; display: flex; align-items: center; gap: 8px; }

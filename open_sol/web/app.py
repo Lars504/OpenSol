@@ -10,10 +10,13 @@ import webbrowser
 from ..app_state.defaults import DEFAULT_TEMPLATE
 from ..app_state.file_rules import copy_failed_text, copy_opened_text, copy_path_problem
 from ..model.expressions import error_message
+from .qt_settings import import_qt_settings
 from .server import WebApp, WebServer
 from .windows_api import announce, withdraw
 
-_EPILOG = ('The server listens on 127.0.0.1 only, by default. For a remote GPU machine run it there with '
+_EPILOG = ('The server listens on 127.0.0.1 only, by default, and then refuses requests whose Host or Origin is not '
+           'a loopback name and POSTs that are not JSON (another web page cannot drive it). For a remote GPU machine '
+           'run it there with '
            "'--port 8765 --no-browser', forward the port with 'ssh -L 8765:127.0.0.1:8765 <host>' and open "
            'http://localhost:8765/ locally. Each server process holds one model and one GPU worker (one window): File > '
            'New window starts another on a free port (forward that port too).')
@@ -42,6 +45,10 @@ def main(argv=None) -> int:
     sys.setswitchinterval(5e-4)          # request threads get the GIL back quickly from the worker thread
     app = WebApp(arguments.model)
     _report_uncaught(app)
+    imported = import_qt_settings(app.app_settings)   # once per settings file: the Qt GUI's recent files, folders
+    if imported:
+        sys.stderr.write(imported + '\n')
+        app.startup_notices.append(imported)
     if arguments.copy is not None:
         _open_copy(app, arguments)
     try:
