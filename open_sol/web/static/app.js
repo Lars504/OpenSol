@@ -102,6 +102,7 @@ const S = {
   quitting: false,        // Quit asked: no reconnects, no unload question
   instance: null,         // /api/state instance of the server process this page shows (another one: reload)
   reloading: false,       // reloading for another server process: no unload question
+  treeActive: false,      // the last click / focus was in the model tree (its focus survives redraws)
   started: false,
 };
 const AREAS = ['middle', 'right', 'bottom'];
@@ -635,12 +636,18 @@ async function saveRun() {
   folder.value = info.folder; name.value = info.name;
   const target = el('div', { class: 'hint' }), err = el('div', { class: 'err', hidden: true });
   let token = 0;
+  // the target line and the red name problem follow every keystroke (gui.helpers.ask_run_directory validates live)
   const update = async () => {
     const mine = ++token;
     try {
-      const reply = await getJSON(`/api/run/folder?folder=${pathQuery(folder.value)}&name=${pathQuery(name.value)}`);
-      if (mine === token) target.textContent = reply.text;
-    } catch (e) { target.textContent = e.message; }
+      const [reply, checked] = await Promise.all([
+        getJSON(`/api/run/folder?folder=${pathQuery(folder.value)}&name=${pathQuery(name.value)}`),
+        postJSON('/api/run/check', { folder: folder.value, name: name.value })]);
+      if (mine !== token) return;
+      target.textContent = reply.text;
+      err.textContent = checked.problem || '';
+      err.hidden = !checked.problem;
+    } catch (e) { if (mine === token) { target.textContent = ''; err.textContent = e.message; err.hidden = false; } }
   };
   folder.addEventListener('input', update);
   name.addEventListener('input', update);
@@ -974,9 +981,7 @@ function renderTree() {
       if (row.querySelector('input.rename')) return;
       if (e.target.classList.contains('twist') && kids.length) { toggle(key); return; }
       treeClick(e, node.path);
-      // MainWindow._on_tree_item_clicked (mouse clicks only): the Results node shows the results, others the settings
-      if (key === RESULTS_KEY) showResults();
-      else if (panels.has('settings')) showPanel('settings');
+      showNodeView(key);
     });
     row.addEventListener('dblclick', () => { if (kids.length) toggle(key); });
     row.addEventListener('contextmenu', (e) => {
@@ -993,7 +998,9 @@ function renderTree() {
   };
   const previous = $('tree').querySelector('input.rename');
   if (previous) previous._leave();
-  const hadFocus = $('tree').contains(document.activeElement);   // keyboard navigation goes on after the redraw
+  // keyboard navigation and Del go on after the redraw: the tree had the focus, or the user's last click / key was
+  // in it (a redraw that removed the focused row left the focus on the body)
+  const hadFocus = $('tree').contains(document.activeElement) || (S.treeActive && document.activeElement === document.body);
   $('tree').replaceChildren(...(S.state.tree || []).map(build));
   $('tree').onpointerleave = () => { if (OS.highlight) OS.highlight(null); };
   if (renaming) {
@@ -1001,11 +1008,17 @@ function renderTree() {
     if (row) attachRenameInput(row);
     else renaming.finish(null);   // the node is gone
   }
-  if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });
+  if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (hadFocus && !renaming) (selectedRow || $('tree')).focus({ preventScroll: true });
 }
 
 const RESULTS_KEY = pathKey(['computed_results']);   // app_state COMPUTED_RESULTS_NODE
+/* the view of a node the user picked in the tree (click or keys): the Results node shows the results, others the
+   settings (MainWindow._on_tree_item_clicked; Qt's Settings dock is always visible beside the Results dock) */
+function showNodeView(key) {
+  if (key === RESULTS_KEY) showResults();
+  else if (panels.has('settings')) showPanel('settings');
+}
 
 /* tree keys (QTreeWidget): Up / Down / Home / End move the selection over the shown rows, Left collapses or goes to
    the parent, Right expands or goes to the first child, F2 renames (the node menu's Rename entry) */
@@ -1014,7 +1027,8 @@ function treeKey(e) {
   const rows = [...$('tree').querySelectorAll('.row')].filter((r) => r.offsetParent !== null);
   const at = rows.findIndex((r) => r.dataset.path === pathKey(S.state.selected));
   const node = at >= 0 ? findTreeNode(S.state.selected) : null;
-  const go = (row) => { if (row) { select(JSON.parse(row.dataset.path)); row.focus(); } };
+  // a key selection shows that node's view as a click does (Qt shows the Settings and Results docks side by side)
+  const go = (row) => { if (row) { select(JSON.parse(row.dataset.path)); row.focus(); showNodeView(row.dataset.path); } };
   const kids = node && node.children && node.children.length;
   const keys = {
     ArrowDown: () => go(rows[at < 0 ? 0 : Math.min(at + 1, rows.length - 1)]),
@@ -1173,7 +1187,8 @@ function menuLayer(entries, x, y, depth, leftEdge) {
   let left = x;
   if (left + r.width > innerWidth - 4) left = leftEdge !== undefined ? leftEdge - r.width : innerWidth - r.width - 4;
   layer.style.left = `${Math.max(4, left)}px`;
-  layer.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+  const height = layer.getBoundingClientRect().height;   // after left: a layer squeezed by the window wraps its labels
+  layer.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
 }
 
 async function runMenuEntry(entry) {
@@ -1735,6 +1750,9 @@ async function start() {
   wireToolbar();
   on('canvas_tool', renderToolButtons);
   $('tree').addEventListener('keydown', treeKey);
+  // S.treeActive: the user's last click / focus was in the tree (renderTree gives the focus back after a redraw)
+  document.addEventListener('pointerdown', (e) => { S.treeActive = $('tree').contains(e.target); }, true);
+  document.addEventListener('focusin', (e) => { S.treeActive = $('tree').contains(e.target); });
   $('treePane').querySelector('.body').addEventListener('contextmenu', treeBackgroundMenu);
   wireSplitters();
   document.addEventListener('keydown', onKeyDown);
