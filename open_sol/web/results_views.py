@@ -114,6 +114,8 @@ class ResultsState:
         self.stale_build = self._app.bridge_state.last_build_summary
 
     # ---- pump events (hook thread) ----
+    # The hooks read app.bridge_state itself (under doc_lock), never results_api._bridge_snapshot: they act on the job
+    # whose event this is (a current one) and maintain stale_build / closed_study, which the snapshot applies.
     def _current(self, data):
         self.sync()
         return bool(data.get('current', True))

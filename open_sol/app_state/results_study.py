@@ -59,10 +59,14 @@ def last_level(report) -> int:
     return int(levels[-1].get('level') or 0) if levels else 0
 
 
-def results_level_text(report) -> str:
+def results_level_text(report, mesh=None) -> str:
     """'mesh refinement level k' of results computed on a refined level's meshes (field titles, the canvas badge);
-    '' when they are the model's meshes (no level > 0)."""
-    return f'mesh refinement level {last_level(report)}' if can_keep_adapted_meshes(report) else ''
+    '' when they are the model's meshes (no level > 0) or mesh (a field's: None = any) was not refined."""
+    if not can_keep_adapted_meshes(report):
+        return ''
+    if mesh is not None and mesh not in {entry.get('name') for entry in report.get('adapted_meshes') or []}:
+        return ''
+    return f'mesh refinement level {last_level(report)}'
 
 
 def can_keep_adapted_meshes(report) -> bool:

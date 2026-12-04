@@ -34,6 +34,7 @@ from ..app_state.canvas_model import TetrahedronCutCache
 from ..app_state.canvas_field import field_readout
 from ..app_state.canvas_scene import display_grid
 from ..app_state.canvas_texts import position_text
+from ..app_state.mesh_texts import field_mesh_name
 from ..app_state import results_field, results_plots, results_tabs
 from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES, MODE_PAGE_TITLE, VIEW_IN_BROWSER_TIP,
                                       file_stem, mode_page_groups, mode_shape_keys, page_path, page_target)
@@ -339,7 +340,7 @@ class _ResultsRoutes:
                  'array_id': array_id, 'shape': list(values.shape), 'dtype': values.dtype.name,
                  'extent': [float(value) for value in extent], 'axes': list(field.axes), 'unit': field.info.unit,
                  'label': field.info.label, 'cmap': field.info.cmap,
-                 'title': field_title(field, spec, _level_text(bridge)),
+                 'title': field_title(field, spec, _level_text(bridge, field, spec)),
                  'levels': field_color_levels(values if native is None else native.values, field.info.signed),
                  'fixed_levels': None if color_range is None else field_color_levels(None, field.info.signed,
                                                                                      color_range),
@@ -653,7 +654,7 @@ class _ResultsRoutes:
         levels = body.get('levels')
         if not (isinstance(levels, list) and len(levels) == 2):
             raise ValueError('export_figure needs levels=[low, high] (the shown colour limits)')
-        save_field_figure(app, path, field, field_title(field, spec, _level_text(bridge)), cmap,
+        save_field_figure(app, path, field, field_title(field, spec, _level_text(bridge, field, spec)), cmap,
                           [float(value) for value in levels],
                           body.get('view') or {})
         return {'available': True, 'message': f'Figure written to {path}', 'path': path}
@@ -791,9 +792,9 @@ def _bridge_snapshot(app):
                                      last_study_summary=study, busy=bool(state.busy))
 
 
-def _level_text(bridge):
-    """'mesh refinement level k' of results on a refined level's meshes, '' otherwise (the canvas title's level)."""
-    return results_level_text(convergence_report(bridge.last_study_summary))
+def _level_text(bridge, field, spec):
+    """'mesh refinement level k' of a field on a refined level's mesh, '' otherwise (the canvas title's level)."""
+    return results_level_text(convergence_report(bridge.last_study_summary), field_mesh_name(field, spec))
 
 
 def _session_refusal(bridge, state):
