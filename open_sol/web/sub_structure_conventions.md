@@ -57,7 +57,8 @@ there and in `static/` together.
 - `results_views.ResultsState` is the server-side ResultsPanel: event hooks (hook thread) keep the live series,
   progress, kept values and the last `_LIVE_FRAMES_KEPT` live frames; fetched results are cached per (build, study)
   object identity and dropped on a new `document_generation` (`sync()`). Read its fields under `state.lock`.
-- Read the bridge through `results_api._bridge_snapshot(app)`, never `app.bridge_state` directly: it hides the old
+- Read the bridge through `app.results_bridge()` (= `results_api._bridge_snapshot(app)`; doc_lock held or not: an
+  RLock), never `app.bridge_state` directly: it hides the old
   model's session after a New / Open (`ResultsState.stale_build`, as gui ResultsPanel drops its summary) and keeps the
   summary of a run whose session closed (`closed_study`: a sweep whose last value failed; the pump drops it).
   `stale_build` / `closed_study` are written under doc_lock, never under `state.lock` (lock order). The `GET

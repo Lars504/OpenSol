@@ -93,6 +93,7 @@ def register(app):
     routes = _ResultsRoutes(app)
     app.read_results_field = routes.read_shown_field   # scene_api's canvas field view: the Field tab's read
     app.results_state = routes._state                  # _bridge_snapshot: whose session the bridge holds
+    app.results_bridge = lambda: _bridge_snapshot(app)   # the ONE public read of the bridge for other modules
     app.route('GET', ROUTE_PREFIX, routes.get)
     app.route('POST', ROUTE_PREFIX, routes.post)
     app.route('GET', PAGE_PREFIX, routes.page)
