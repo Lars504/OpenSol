@@ -722,15 +722,16 @@
     return shown;
   }
 
+  async function fieldArrays(reply) {   // {reply, values, mesh, elements} of a field reply (throws when not read)
+    const values = await fetchArray(reply.array_id, reply.dtype);
+    const mesh = reply.mesh_lines ? [await fetchArray(reply.mesh_lines.u), await fetchArray(reply.mesh_lines.v)] : null;
+    const m = reply.mesh_elements;
+    const elements = m ? { origin: m.origin, length: m.length, sets: await Promise.all(m.sets.map(
+      async (set) => ({ alpha: set.alpha, segments: await fetchArray(set.segments, 'float32') }))) } : null;
+    return { reply, values, mesh, elements };
+  }
   async function withArrays(reply) {
-    try {
-      const values = await fetchArray(reply.array_id, reply.dtype);
-      const mesh = reply.mesh_lines ? [await fetchArray(reply.mesh_lines.u), await fetchArray(reply.mesh_lines.v)] : null;
-      const m = reply.mesh_elements;
-      const elements = m ? { origin: m.origin, length: m.length, sets: await Promise.all(m.sets.map(
-        async (set) => ({ alpha: set.alpha, segments: await fetchArray(set.segments, 'float32') }))) } : null;
-      return { reply, values, mesh, elements };
-    } catch (e) { failed('Results: field values not fetched', e); return null; }
+    try { return await fieldArrays(reply); } catch (e) { failed('Results: field values not fetched', e); return null; }
   }
 
   function restoreShownPlane() {   // an unstored vertical cut: the combos go back to the shown field's cut
@@ -861,28 +862,36 @@
   const framesKey = () => JSON.stringify([selection(), currentPlane(), keptIndex(), F.unfold.checked, F.mesh.checked]);
   function framesMatch() { return F.frames && F.frames.key === framesKey(); }
 
+  // the frames are prepared (and held) by the server: GET frames answers their count, GET frame reads one; the
+  // browser keeps a window of frames from the shown one on (REPLAY_WINDOW_BYTES, 2..16 frames) and drops the rest,
+  // so a long replay of a fine field never holds every frame (nor makes the server's array store evict them unread)
+  const REPLAY_WINDOW_BYTES = 64e6;
   async function togglePlay() {
     if (F.playing) { stopReplay(); return; }
     if (!snapshotInfo() || !snapshotInfo().count) { setMessage('No snapshots to replay: run a study with an output interval first.', true); return; }
     F.play.textContent = 'Pause';
-    F.playing = true;
+    const playing = F.playing = {};   // this replay: a Pause / another Play while frames load ends it
     if (!framesMatch()) {
       setMessage('Loading replay frames…');
       const key = framesKey();
+      F.frames = null;
       let reply;
       try { reply = await OS.api(`/api/results/frames?${qs(fieldQuery({ kept: keptIndex() }))}`); }
-      catch (e) { stopReplay(); setMessage(`Replay failed: ${e.message}`, true); return; }
+      catch (e) { if (F.playing === playing) { stopReplay(); setMessage(`Replay failed: ${e.message}`, true); } return; }
+      if (F.playing !== playing) return;
       if (!reply.available) { stopReplay(); setMessage(reply.message, true); return; }
-      const frames = await Promise.all(reply.frames.map(withArrays));
-      if (frames.some((f) => !f)) { stopReplay(); return; }
-      F.frames = { key, frames };
+      if (reply.count !== Number(F.slider.max) + 1) {   // the run changed under the slider: its views reload
+        stopReplay(); setMessage('The snapshots changed: press Play again.', true); return;
+      }
+      const span = Math.max(2, Math.min(16, Math.floor(REPLAY_WINDOW_BYTES / Math.max(1, reply.frame_bytes))));
+      F.frames = { key, count: reply.count, window: span, cache: new Map() };
       setMessage(reply.message);
-      if (!F.playing) return;
     }
     let index = Number(F.slider.value);
     if (index > 0 && index >= Number(F.slider.max)) index = 0;
     F.slider.value = String(index);
-    showFrame(index);
+    snapshotLabel();
+    if (!(await showFrame(index)) || F.playing !== playing) return;
     startTimer();
   }
 
@@ -891,8 +900,9 @@
     F.timer = setInterval(advance, Math.round(1000 / Math.max(1, Math.min(60, Number(F.fps.value) || 10))));
   }
 
-  function advance() {
+  function advance() {   // the next frame once the shown one is drawn: a slow read slows the replay, never skips
     if (!framesMatch()) { stopReplay(); return; }
+    if (F.frameLoading) return;
     let next = Number(F.slider.value) + 1;
     if (next > Number(F.slider.max)) {
       if (!F.loop.checked) { stopReplay(); return; }
@@ -903,16 +913,62 @@
     showFrame(next);
   }
 
-  function showFrame(index) {
-    const frame = F.frames && F.frames.frames[index];
-    if (!frame) return;
+  function frameAt(frames, index) {   // Promise of replay frame `index` {reply, values, mesh, elements}: read once
+    let frame = frames.cache.get(index);
+    if (!frame) {
+      frame = (async () => {
+        const reply = await OS.api(`/api/results/frame?${qs(fieldQuery({ kept: keptIndex(), index }))}`);
+        if (!reply.available) throw new Error(reply.message);
+        if (reply.index !== index) throw new Error(`replay frame ${index} answered as frame ${reply.index}`);
+        return fieldArrays(reply);
+      })();
+      frame.catch(() => {});   // a prefetched frame's failure is reported when it is shown
+      frames.cache.set(index, frame);
+    }
+    return frame;
+  }
+
+  function prefetch(frames, index) {   // the window from `index` on (wrapping when looping); frames behind released
+    const wanted = new Set();
+    for (let k = 0; k < frames.window; k++) {
+      let at = index + k;
+      if (at >= frames.count) { if (!F.loop.checked) break; at %= frames.count; }
+      wanted.add(at);
+    }
+    for (const at of frames.cache.keys()) if (!wanted.has(at)) frames.cache.delete(at);
+    for (const at of wanted) frameAt(frames, at);
+  }
+
+  let frameToken = 0;
+  async function showFrame(index) {   // true once shown; the newest request wins (a dragged slider)
+    const frames = F.frames;
+    if (!frames || !(index >= 0 && index < frames.count)) return false;
+    const token = ++frameToken;
+    ++fieldToken;   // a field read still in flight would replace the frame
+    prefetch(frames, index);
+    F.frameLoading = true;
+    let frame;
+    try { frame = await frameAt(frames, index); }
+    catch (e) {
+      if (token !== frameToken) return false;
+      F.frameLoading = false;
+      stopReplay();
+      if (F.frames === frames) F.frames = null;
+      setMessage(`Replay failed: ${e.message}`, true);
+      return false;
+    }
+    if (token !== frameToken) return false;   // a newer frame is on its way
+    F.frameLoading = false;
+    if (F.frames !== frames) return false;
     pauseFollow();
     showField({ ...frame, kind: 'frame', query: fieldQuery({ snapshot: index, kept: keptIndex() }) });
+    return true;
   }
 
   function stopReplay() {
     clearInterval(F.timer);
     F.playing = null;
+    F.frameLoading = false;
     if (F.play) F.play.textContent = 'Play';
   }
 

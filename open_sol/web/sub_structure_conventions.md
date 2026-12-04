@@ -73,6 +73,10 @@ there and in `static/` together.
 - Field images: `levels` is `{plain, symmetric, default_symmetric}`, replay frames add `fixed_levels` (one range over
   all frames); colours come from `OS.colormap(name)` (server LUT, never a JS colormap). A live-frame id can be
   evicted before it is read: that refusal is expected (the next frame follows), not an error.
+- Replay: `GET frames` prepares the frames server-side (one replay held, dropped on a new run; snapshot reads of the
+  same field/cut/sweep value are served from it) and answers only `{count, frame_bytes}`; results.js reads frames one
+  by one (`GET frame?index`) and keeps a bounded window ahead (`REPLAY_WINDOW_BYTES`, 2..16), never every frame: all
+  frames at once would exceed the ArrayStore's byte cap on fine fields (early ids evicted before being fetched).
 - `window.open` for View in browser must run inside the click, before any await (popup blockers).
 - Study tabs (Parity sectors, Convergence, Estimation) arrive whole in the `GET /api/results` reply (`_study_views`:
   texts, colours, table rows from `app_state.results_study` / `results_text`); Keep adapted mesh / Use fitted values

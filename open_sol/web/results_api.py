@@ -6,7 +6,8 @@ worker through app.worker_call; every rule is app_state's (results_field / resul
 
   GET  /api/results                         views of the current run (choices, tabs, banners, snapshots)
   GET  /api/results/field?physics&component&plane&snapshot&kept&unfold&mesh&live&dft...   one field image
-  GET  /api/results/frames?physics&component&plane&kept&unfold   every replay frame + fixed colour limits
+  GET  /api/results/frames?physics&component&plane&kept   prepare a replay (held): {count, frame_bytes, message}
+  GET  /api/results/frame?physics&component&plane&kept&unfold&mesh&index   one frame of it (fixed colour limits)
   GET  /api/results/snapshot_label?physics&component&plane&index&kept&fps   slider label + replay rate text
   GET  /api/results/cut_centres?physics     3D, several meshes: the physics' own cut positions
   GET  /api/results/colormap?name           (256, 3) uint8 table (binary)
@@ -139,9 +140,12 @@ class _ResultsRoutes:
         self._tetrahedron_cuts = TetrahedronCutCache()   # Show mesh of tetrahedra: used under app.doc_lock only
         self._displays = collections.OrderedDict()   # array id -> (FieldData, values, extent, native) of the last
         self._displays_lock = threading.Lock()       # _DISPLAYS_KEPT field replies (hover readouts)
+        self._replay = None                          # the prepared replay (_replay_frames): one at a time
+        self._replay_lock = threading.Lock()
 
     def get(self, app, req):
-        handlers = {'': self._views, '/field': self._field, '/frames': self._frames, '/derived': self._derived,
+        handlers = {'': self._views, '/field': self._field, '/frames': self._frames, '/frame': self._frame,
+                    '/derived': self._derived,
                     '/snapshot_label': self._snapshot_label, '/cut_centres': self._cut_centres,
                     '/colormap': self._colormap, '/readout': self._readout}
         return self._dispatch(app, req, handlers, 'GET')
@@ -183,6 +187,7 @@ class _ResultsRoutes:
         state = self._state
         state.sync()
         bridge = _bridge_snapshot(app)
+        self._held_replay(bridge)   # drops a replay of an earlier run
         build, study, spec = bridge.last_build_summary, bridge.last_study_summary, bridge.results_spec
         refusal = _session_refusal(bridge, state)
         results = state.session_results(bridge, refusal)
@@ -284,6 +289,9 @@ class _ResultsRoutes:
         plane = snapshot_plane(study, query.plane, query.physics, query.snapshot, kept is not None)
         if query.plane is not None and plane is None:
             return None, unstored_cut_message(query.plane[0])
+        replay = self._held_replay(bridge, query)
+        if replay is not None and query.snapshot < len(replay['frames']):   # the canvas follows a replay
+            return replay['frames'][query.snapshot], ''
         key = f'{query.physics}.{query.component}'
         if kept is not None:   # host data of a kept sweep value: no worker call
             from ..model.session import nearest_snapshot_cut
@@ -383,12 +391,50 @@ class _ResultsRoutes:
         u_edges, v_edges = field_cell_edges(field, extent, shape)
         return {'mesh_lines': {'u': app.store_array(u_edges), 'v': app.store_array(v_edges)}}
 
-    # ---- GET /api/results/frames ----
+    # ---- GET /api/results/frames, frame ----
     def _frames(self, app, req):
-        """Every snapshot of the selected field (replay, prefetched once): frame images, their fixed colour limits
-        (frames_range) and the replay message."""
+        """Prepare the replay of the selected field: every snapshot frame read once and held server-side (as the Qt
+        panel's _replay_frames) with its fixed colour limits (frames_range); {count, frame_bytes, message}. The
+        browser then reads the frames one by one (GET frame), a bounded window ahead of the shown one."""
+        replay = self._replay_frames(app, _bridge_snapshot(app), _field_query(req))
+        frames = replay['frames']
+        return {'available': True, 'count': len(frames),
+                'frame_bytes': int(max(frame.values.nbytes for frame in frames)),
+                'message': replay_frames_text(len(frames), '.'.join(replay['key'][:2]))}
+
+    def _frame(self, app, req):
+        """Frame `index` of the prepared replay (prepared again when it no longer matches the query or the run):
+        a field reply with the replay's fixed colour limits."""
         query = _field_query(req)
+        index = _int_query(req, 'index')
         bridge = _bridge_snapshot(app)
+        replay = self._replay_frames(app, bridge, query)
+        count = len(replay['frames'])
+        if index is None or not 0 <= index < count:
+            raise ValueError(f'replay frame index must be 0..{count - 1}, got {index}')
+        return dict(self._field_json(app, bridge, replay['frames'][index], query, replay['range']), index=index)
+
+    @staticmethod
+    def _replay_key(query):
+        return query.physics, query.component, query.plane, query.kept
+
+    def _held_replay(self, bridge, query=None):
+        """The prepared replay when it belongs to the bridge's run (and to query's field, cut and sweep value), else
+        None; one of another run is dropped (its frames are host memory)."""
+        with self._replay_lock:
+            replay = self._replay
+            if replay is None:
+                return None
+            if replay['build'] is not bridge.last_build_summary or replay['study'] is not bridge.last_study_summary:
+                self._replay = None
+                return None
+        return replay if query is None or replay['key'] == self._replay_key(query) else None
+
+    def _replay_frames(self, app, bridge, query):
+        """{key, frames (labelled FieldData), range, build, study} of a replay query: the held one, else read."""
+        replay = self._held_replay(bridge, query)
+        if replay is not None:
+            return replay
         study = bridge.last_study_summary
         kept = kept_snapshots(study, query.kept)
         times = ((study or {}).get('snapshot_times') or []) if kept is None else kept
@@ -411,9 +457,11 @@ class _ResultsRoutes:
             _refuse_session(bridge, self._state)
             frames = app.worker_call(_snapshot_frames, key, plane)
         frames = [labelled_field(frame, study, index, kept) for index, frame in enumerate(frames)]
-        color_range = frames_range(frames)
-        replies = [self._field_json(app, bridge, frame, query, color_range) for frame in frames]
-        return {'available': True, 'frames': replies, 'message': replay_frames_text(len(frames), key)}
+        replay = {'key': self._replay_key(query), 'frames': frames, 'range': frames_range(frames),
+                  'build': bridge.last_build_summary, 'study': study}
+        with self._replay_lock:
+            self._replay = replay
+        return replay
 
     # ---- GET /api/results/snapshot_label, cut_centres, colormap ----
     def _snapshot_label(self, app, req):
