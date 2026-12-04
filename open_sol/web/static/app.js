@@ -1428,6 +1428,7 @@ const OS = window.OS = {
     return reply.result;
   },
   on,
+  emit,   // local events between panels (OS.on listeners; never sent to the server)
   get state() { return S.state; },
   get selected() { return S.state ? S.state.selected : null; },
   registerPanel,

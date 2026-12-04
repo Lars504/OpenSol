@@ -8,6 +8,7 @@ from ..model.expressions import ExpressionError, referenced_names
 from ..model.schema import output_field_names
 from .form_text import NO_VALUE, display_label  # noqa: F401 (results modules import it from here)
 from .mesh_texts import field_mesh_name, physics_mesh_name, several_meshes  # noqa: F401 (re-exported)
+from .canvas_field import field_title  # noqa: F401 (results modules import it from here)
 
 STALE_CHANGED = 'the model changed after the last build / run'   # out-of-date banner cause of an edit
 BUILD_FAILED_REASON = 'the last build failed'   # banner cause after BuildFailed (kept by the StudyFailed that follows)
@@ -114,18 +115,6 @@ def field_list_tip(spec, physics):
     """Tooltip of the field choice: the mesh of physics when the model has several, else ''."""
     mesh_name = physics_mesh_name(spec, physics) if physics is not None and several_meshes(spec) else ''
     return f"Fields of {physics} on its mesh '{mesh_name}'" if mesh_name else ''
-
-
-def field_title(field_data, spec, level_text=''):
-    """Title of a shown field map: 'physics: label (unit)  |  λ = ...  |  mesh 'm'  |  level k'."""
-    info = field_data.info
-    unit = f' ({info.unit})' if info.unit and info.unit != '1' else ''
-    time_text = f'  |  {display_label(field_data.time_label)}' if field_data.time_label else ''
-    mesh_name = field_mesh_name(field_data, spec) if several_meshes(spec) else ''
-    mesh_text = f"  |  mesh '{mesh_name}'" if mesh_name else ''
-    level = (f'  |  {level_text}' if level_text and not str(field_data.time_label or '').startswith('level ')
-             else '')
-    return f'{field_data.physics}: {info.label}{unit}{time_text}{mesh_text}{level}'
 
 
 def evaluation_mesh(spec, registry, expression) -> str:

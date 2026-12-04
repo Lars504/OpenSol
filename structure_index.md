@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-74
-- open_sol/core/: lines 76-118
-- open_sol/coupling/: lines 120-147
-- open_sol/fem/: lines 149-224
-- open_sol/gui/: lines 226-261
-- open_sol/io/: lines 263-267
-- open_sol/materials/: lines 269-287
-- open_sol/mesh_study/: lines 289-299
-- open_sol/model/: lines 301-376
-- open_sol/physics/: lines 378-380
-- open_sol/physics/acoustics/: lines 382-400
-- open_sol/physics/em/: lines 402-527
-- open_sol/physics/em/solvers/: lines 529-553
-- open_sol/physics/em3d/: lines 555-607
-- open_sol/physics/eme/: lines 609-627
-- open_sol/physics/fluid/: lines 629-640
-- open_sol/physics/heat/: lines 642-667
-- open_sol/physics/magnetic/: lines 669-700
-- open_sol/physics/mechanics/: lines 702-798
-- open_sol/physics/membrane/: lines 800-818
-- open_sol/physics/nlfd/: lines 820-840
-- open_sol/physics/potential/: lines 842-859
-- open_sol/physics/semiconductor/: lines 861-874
-- open_sol/solvers/: lines 876-897
-- open_sol/viz/: lines 899-910
-- open_sol/web/: lines 912-928
+- open_sol/app_state/: lines 52-75
+- open_sol/core/: lines 77-119
+- open_sol/coupling/: lines 121-148
+- open_sol/fem/: lines 150-225
+- open_sol/gui/: lines 227-262
+- open_sol/io/: lines 264-268
+- open_sol/materials/: lines 270-288
+- open_sol/mesh_study/: lines 290-300
+- open_sol/model/: lines 302-377
+- open_sol/physics/: lines 379-381
+- open_sol/physics/acoustics/: lines 383-401
+- open_sol/physics/em/: lines 403-528
+- open_sol/physics/em/solvers/: lines 530-554
+- open_sol/physics/em3d/: lines 556-608
+- open_sol/physics/eme/: lines 610-628
+- open_sol/physics/fluid/: lines 630-641
+- open_sol/physics/heat/: lines 643-668
+- open_sol/physics/magnetic/: lines 670-701
+- open_sol/physics/mechanics/: lines 703-799
+- open_sol/physics/membrane/: lines 801-819
+- open_sol/physics/nlfd/: lines 821-841
+- open_sol/physics/potential/: lines 843-860
+- open_sol/physics/semiconductor/: lines 862-875
+- open_sol/solvers/: lines 877-898
+- open_sol/viz/: lines 900-911
+- open_sol/web/: lines 913-931
 
 ## open_sol/
 
@@ -52,6 +52,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/app_state/
 
 - `__init__.py`: Front-end state shared by the Qt GUI (gui) and the browser GUI (web): the model document, its Qt-free signals, the Examples menu catalog and start-up defaults
+- `canvas_edit.py`: Model-canvas editing rules both GUIs share (Qt `gui.canvas_interaction`, browser `web.scene_api` + canvas.js): the canvas tools and Add object kinds, the editable ROI of the current object (target, handles, read-back with the half-pixel ...
 - `canvas_field.py`: Field image of the model canvas, shared by both GUIs (Qt `gui.canvas_field_image`, browser `web.scene_api`): the colour scale of a shown FieldData (symmetric limits, a replay's fixed range, the user's colour limits, log scale), its image ...
 - `canvas_model.py`: Evaluated model of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`): the CPU evaluation of the document (or of its sweep-value estimates) for one view (3D: Top layer, Front / Side cut, a field's ...
 - `canvas_scene.py`: Model-canvas rules both GUIs share (Qt `gui.canvas` / `canvas_interaction`, browser `web.scene_api` / `results_api`): canvas colours, the tensor cell frame of a mesh estimate, the uniform display grid of a field image (native non-uniform ...
@@ -229,7 +230,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__main__.py`: Entry point of ``python -m open_sol.gui [model.json]``.
 - `app.py`: GUI entry point: Qt application set-up, uncaught exceptions routed to the Messages tab, and the document / worker bridge / main window wiring.
 - `canvas.py`: ModelCanvas: geometry, mesh and field views of a ModelDocument (pyqtgraph) with editable ROIs and draw tools
-- `canvas_common.py`: Canvas names shared by ModelCanvas and its mixins (canvas_sweep, canvas_field_image, canvas_interaction): the position params of movable objects, the side-view edit hint, the display pixel limit and _PassiveScatter.
+- `canvas_common.py`: Canvas names shared by ModelCanvas and its mixins (canvas_sweep, canvas_field_image, canvas_interaction): the side-view edit hint, the display pixel limit and _PassiveScatter.
 - `canvas_field_image.py`: Canvas field image layer (a ModelCanvas mixin): the shown FieldData's display image, colour bar levels and the zoomed detail image resampled after a zoom or pan (GUI thread, numpy only)
 - `canvas_interaction.py`: Canvas editing interaction (a ModelCanvas mixin): the editable ROI of the current object, clicks and hit tests, the draw tools (rubber band, polygon) and the line profile ROI (GUI thread).
 - `canvas_sweep.py`: Canvas sweep sliders (a ModelCanvas mixin): one slider per swept parameter above the legend, the shown sweep value, its estimates (document.at_sweep_values) and status line, and Build mesh at that value (GUI thread)
@@ -923,6 +924,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `results_api.py`: Results routes of the web server (the data side of gui.results* and MainWindow's View in browser): the result views of the current run, session / snapshot / kept sweep value / live / DFT field images as binary arrays with their colour ...
 - `results_views.py`: Server half of the browser Results panel's curve views (gui.plot_view.ResultPlotView and the tab hooks of gui.results / results_spectra / results_sweep): the session's feature results fetched once per build / study, the live probe series, ...
 - `scene_api.py`: Model canvas of the browser (gui.canvas.ModelCanvas without Qt): the geometry, mesh and field views of the document, every rule from app_state (canvas_model: evaluation, views, drawing data; canvas_texts: legend, banner, mesh badge, ...
+- `scene_edit.py`: Model canvas edits of the browser (gui.canvas_interaction without Qt): the canvas tools, Add object kinds, the select tool's click, the draw tools and the editable ROI of the current object
+- `scene_export.py`: Model canvas Export plot and the 3D preview of the browser (gui.plot_controls' scene export of the canvas, gui.preview_3d.Preview3DPanel), both drawn with matplotlib (Agg) on the server.
 - `server.py`: Local HTTP server of the browser GUI: one ModelDocument and one BackendWorker per process (one browser window = one server process, as one Qt window = one process); the browser is a thin view, every decision is made here.
 - `settings_api.py`: Settings routes of the browser GUI: user settings (app_settings.AppSettings, the QSettings of the Qt GUI), recent files, file-dialog start folders and the Examples menu tree
 - `worker_pump.py`: Qt-free port of gui.worker_bridge.WorkerBridge for the web server: a pump thread drains BackendWorker events and latest-value slots (progress, live output, GPU memory) every 30 ms and publishes them as SSE events

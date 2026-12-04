@@ -1,14 +1,12 @@
 """Results panel Convergence tab (a ResultsPanel mixin): the mesh refinement levels of summary 'convergence' as a
 table and plots, the adapted meshes shown on the canvas and Keep adapted mesh (GUI thread)."""
-import copy
 
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.canvas_model import adapted_mesh_estimates
 from ..core.constants import TENSOR_MESH
-from ..model.expressions import evaluate_parameters, error_message
-from ..model.meshing import MESH_ESTIMATE_ERRORS, estimate_mesh
-from ..model.spec import ModelSpec
+from ..model.expressions import error_message
 from .forms import fill_table, read_only_table, rich_tooltip, table_number, wrapped_label
 from .helpers import USER_ERRORS, format_duration
 from .plot_view import POINT_OPTIONS, curve_xy, file_stem
@@ -74,7 +72,8 @@ class ConvergenceTabMixin:
         table.setColumnCount(0)
         self._keep_mesh_button.setEnabled(bool(report and last_level > 0 and report.get('adapted_meshes')))
         self._update_level_label(report, levels)
-        self._canvas.set_results_meshes(*self._adapted_mesh_estimates(report, last_level))
+        self._canvas.set_results_meshes(*adapted_mesh_estimates(report, self._bridge.results_spec,
+                                                                self._document.registry))
         self._convergence_view.request_redraw()
         if report is None:
             self._convergence_info.setText(_NO_CONVERGENCE)
@@ -157,24 +156,6 @@ class ConvergenceTabMixin:
         except KeyError:
             kind = TENSOR_MESH
         return 'Cells' if kind == TENSOR_MESH else 'Elements'
-
-    def _adapted_mesh_estimates(self, report, last_level):
-        """({mesh name: estimate}, level text) of the refined meshes the results were computed on when they are not
-        the model's (last level > 0), for the canvas 'Show mesh'; ({}, '') otherwise or when not estimable."""
-        spec = self._bridge.results_spec
-        if not report or last_level <= 0 or spec is None:
-            return {}, ''
-        try:
-            adapted = ModelSpec.from_dict({'meshes': copy.deepcopy(list(report.get('adapted_meshes') or []))}).meshes
-            by_name = {mesh_spec.name: mesh_spec for mesh_spec in adapted}
-            level_spec = spec.copy()
-            level_spec.meshes = [by_name.get(mesh_spec.name, mesh_spec) for mesh_spec in level_spec.meshes]
-            parameters = evaluate_parameters(level_spec.parameters)
-            estimates = {name: estimate_mesh(level_spec, parameters, self._document.registry, name)
-                         for name in by_name}
-        except MESH_ESTIMATE_ERRORS:
-            return {}, ''
-        return estimates, f'mesh refinement level {last_level}'
 
     def _convergence_plots(self):
         """[(name, xy)] of the Convergence view: the watched value (+ its Richardson extrapolation) and the relative

@@ -3,16 +3,20 @@ the CPU evaluation of the document (or of its sweep-value estimates) for one vie
 field's cut plane), the view rules (cut positions and steps, layer choices, node views) and the drawing data of the
 geometry and mesh views (absorbing rings, tensor grid lines, polar mesh lines, element mesh cut planes, fit boxes) as
 plain numbers / numpy arrays; texts: `canvas_texts`. Qt-free: the front ends only draw what these return."""
+import copy
 import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..model.expressions import error_message
+from ..model.expressions import error_message, evaluate_parameters
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
                               is_array_copy, material_preview, outline, preview_pixel_centers, rasterize,
                               rasterize_window, resolve_geometry, section_mask, vertical_section, z_extent)
+from ..model.interface_sampling import interface_objects, interface_selection, object_outline
+from ..model.meshing import MESH_ESTIMATE_ERRORS, estimate_mesh
+from ..model.spec import ModelSpec
 from ..viz.common import length_unit, tetrahedron_mesh_cut
 from .canvas_scene import CellFrame, absent_from_layer, layer_bounds
 from .document import COMPUTED_RESULTS_NODE, MESHES_NODE
@@ -674,3 +678,109 @@ def material_at(model, u, v):
     n_u, n_v = index_image.shape
     index = int(index_image[int((u - u0) / (u1 - u0) * n_u), int((v - v0) / (v1 - v0) * n_v)])
     return names[index - 1] if index > 0 else ''
+
+
+
+# ---- interface selections ----
+def highlighted_interface(spec, node, entities):
+    """The 'interface' SelectionSpec a node highlights: the selected named selection itself, or a derived value over
+    exactly one (interface_sampling.interface_selection of its entities); else None."""
+    if node and node[0] == 'selection' and len(node) == 2:
+        selection = next((item for item in spec.selections if item.name == node[1]), None)
+        return selection if selection is not None and selection.kind == 'interface' else None
+    return interface_selection(spec, entities)
+
+
+def shows_interface(model, interface):
+    """True when the highlight of an interface selection is its interface band (2D top views), not its outlines."""
+    return interface is not None and model.view == 'xy' and model.size_z is None
+
+
+def interface_highlight(model, spec, selection):
+    """An interface selection as interface sampling reads it (2D top views): (segments (n, 2, 2) [m] along its
+    objects' outlines (composites: the result's boundary; window-edge parts skipped), band: bool preview mask of the
+    side it reads or None)."""
+    try:
+        objects = interface_objects(spec, selection)
+    except (ValueError, TypeError):
+        return np.zeros((0, 2, 2)), None
+    u0, u1, v0, v1 = model.plane_extent()
+    spacing = max(u1 - u0, v1 - v0) / INTERFACE_OUTLINE_SAMPLES
+    if model.domain_map is not None:
+        def inside(points):
+            return np.asarray(model.domain_map.contains(points[:, 0], points[:, 1]), dtype=bool)
+    else:
+        def inside(points):
+            return (points[:, 0] > u0) & (points[:, 0] < u1) & (points[:, 1] > v0) & (points[:, 1] < v1)
+    segments, band = [], None
+    for name in objects:
+        shape = model.shapes.get(name)
+        if shape is None or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
+            continue
+        try:
+            points, normals, lengths = object_outline(name, model.shapes, spacing, inside)
+        except (ValueError, KeyError):
+            continue
+        half_tangents = np.column_stack([-normals[:, 1], normals[:, 0]]) * (0.5 * lengths)[:, None]
+        segments.append(np.stack([points - half_tangents, points + half_tangents], axis=1))   # (n, 2 ends, 2)
+        object_mask = model.preview_mask(name)
+        if object_mask is not None:
+            band_part = side_band(object_mask, selection.side)
+            band = band_part if band is None else band | band_part
+    if band is not None and model.domain_map is not None:   # the sector's pixels only
+        band &= model.domain_pixels()
+    return (np.concatenate(segments) if segments else np.zeros((0, 2, 2))), band
+
+
+# ---- results meshes ----
+def convergence_last_level(report) -> int:
+    """Level number of the last mesh refinement level of a summary 'convergence' report (0 without levels)."""
+    levels = list((report or {}).get('levels') or [])
+    return int(levels[-1].get('level') or 0) if levels else 0
+
+
+def adapted_mesh_estimates(report, results_spec, registry):
+    """({mesh name: estimate}, level text) of the refined meshes a mesh refinement study's results were computed on
+    when they are not the model's (last level > 0; summary 'convergence' adapted_meshes over the run's spec), for
+    'Show mesh' in the field view; ({}, '') otherwise or when not estimable."""
+    last_level = convergence_last_level(report)
+    if not report or last_level <= 0 or results_spec is None:
+        return {}, ''
+    try:
+        adapted = ModelSpec.from_dict({'meshes': copy.deepcopy(list(report.get('adapted_meshes') or []))}).meshes
+        by_name = {mesh_spec.name: mesh_spec for mesh_spec in adapted}
+        level_spec = results_spec.copy()
+        level_spec.meshes = [by_name.get(mesh_spec.name, mesh_spec) for mesh_spec in level_spec.meshes]
+        parameters = evaluate_parameters(level_spec.parameters)
+        estimates = {name: estimate_mesh(level_spec, parameters, registry, name) for name in by_name}
+    except MESH_ESTIMATE_ERRORS:
+        return {}, ''
+    return estimates, f'mesh refinement level {last_level}'
+
+
+def adapted_cells(adapted):
+    """CellFrame of an adapted tensor mesh estimate (None: a mapped domain or another mesh kind: no cells)."""
+    if adapted is None or adapted.kind != TENSOR_MESH or adapted.domain_map is not None:
+        return None
+    return CellFrame.from_estimate(adapted)
+
+
+# ---- 3D preview ----
+def preview_cut_planes(chosen, centres):
+    """Cut planes [(axis, position [m])] of the 3D preview's field: the chosen plane on its axis, the middle window
+    cell centre on the others (centres: {axis: window cell centres [m]} of the build summary)."""
+    return [chosen if axis == chosen[0] else (axis, centres_axis[len(centres_axis) // 2])
+            for axis in 'xyz' for centres_axis in (list(centres.get(axis) or []),)
+            if centres_axis or axis == chosen[0]]
+
+
+STRETCH_HEIGHT_FRACTION = 0.5   # 3D preview 'Stretch z': the box height becomes at least this fraction of its width
+
+
+def preview_z_stretch(size, stretched):
+    """Height scale of the 3D preview's box: 1, or with 'Stretch z' enough to make it STRETCH_HEIGHT_FRACTION of its
+    width (size: (x, y, z) [m])."""
+    if not stretched:
+        return 1.0
+    size_x, size_y, size_z = size
+    return max(1.0, STRETCH_HEIGHT_FRACTION * max(size_x, size_y) / size_z)

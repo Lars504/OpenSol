@@ -93,6 +93,24 @@ there and in `static/` together.
 - Material colour = position in `material_preview`'s names, not spec order. The highlight fill is a mask on the
   preview grid (composites have no outline).
 - Entity toggles of a selecting node go through `POST /api/scene/toggle` (no `/api/command` op).
+- Edits (`scene_edit`: click, draw tools, ROI commit) take the view query and edit the model evaluated for that
+  request; they refuse (`{ok: false}` / a hint, never 400) when `model.revision` no longer is the document's. Pixel
+  sizes are metres per CSS pixel per axis (`px`, `py`: they differ with 'Stretch z'); canvas_edit wants scene units
+  (divide by `model.scale`). canvas.js drags ROI handles / rubber bands / the profile line locally and commits ONCE on
+  release; the rubber band preview is one request in flight (latest position next).
+- Stretch z: the view has two scales (`view.s`, `view.t` px per metre); mesh Path2Ds are transformed with a DOMMatrix
+  into device pixels and stroked untransformed (an anisotropic canvas transform would distort line widths).
+- Export plot redraws with `rec` set: the drawing primitives (strokeRun / strokePoints / drawSymbol / drawText /
+  drawImageAt / fillBox / strokeBox / drawMesh) record what they draw in metres; draw anything new through them or
+  it is missing from exports. Overlays (ROI, rubber band, polygon, profile line) are left out, as in Qt. The colour
+  bar, axes ticks and scale bar are rebuilt on the server from flags / the same tick and bar choices.
+- A running sweep's value is server state (`app.scene_running`, set by the `sweep_step` hook, cleared on study end /
+  document replace): the hook broadcasts `scene_sweep` itself after setting it (hooks run after the broadcast that
+  triggered them). A finished sweep's results value comes with the shown field (`POST /api/scene/field`
+  `sweep_value`).
+- Cross-panel canvas events are local OS events (`OS.emit`): `profile_line`, `field_cut_requested`, `canvas_tool`
+  out; `profile_line_set`, `highlight` in (canvas.js header). The 3D preview panel (`preview3d`) renders on the
+  server (one matplotlib render at a time) and only while visible (ResizeObserver).
 
 ## Plots (`static/plot.js`, `plot_export`)
 
@@ -118,7 +136,7 @@ there and in `static/` together.
 - Mesh kinds reach JS as `element` (bool), never a kind string. Mesh-view segments arrive as float32 `(2k, 2)` end
   points already normalised by the scene's `mesh.frame` ((p - origin) / length): the canvas strokes one Path2D per
   set in that frame (canvas transforms are float32 in some browsers: metre coordinates x a large scale lose
-  precision); line width `1 / scale` keeps one CSS pixel. Triangles above `MESH_LINES_MAX_EDGES` arrive thinned.
+  precision), added to a device-pixel path through a DOMMatrix (see Stretch z above). Triangles above `MESH_LINES_MAX_EDGES` arrive thinned.
 - 'Override memory warning' is `POST /api/mesh/memory_override` (one 'all' edit of `solver_defaults.memory_check`),
   offered by the same rule as the mesh form (`memory_verdict` over, or already overridden).
 
