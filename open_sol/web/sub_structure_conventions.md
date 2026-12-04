@@ -159,6 +159,8 @@ there and in `static/` together.
   first; a lone '~' is never struck through): never render model text as HTML in JS.
 - `OS.flushEdits()` (forms.js) blurs the focused editor and waits for every commit in flight: anything that reads or
   replaces the model from outside the form (toolbar, menus) awaits it first, else the edit races the operation.
+- Hovering a 'selection' entry calls `OS.highlight([entity], field.hover_fill)` (canvas.js; domains filled, as
+  SelectionPicker.entities_hovered); leaving the list, a rebuild or another node clears it (`OS.highlight(null)`).
 - Texts, parse rules, titles, tips, Param rewrites and multi-step edits come from `app_state.form_text` /
   `node_forms` (the Qt forms import the same; app_state sub file "Settings forms"): never a local copy. A setter
   may return `(changed, note)`; the note reaches the page as `OS.notice` (the Qt status-bar report). Web-only

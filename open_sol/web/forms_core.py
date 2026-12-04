@@ -334,9 +334,11 @@ def names_field(key, label, entries, checked, tip='', single=False, kind='names'
 
 
 def selection_field(spec, key, label, kind, selected, single=False, tip='', **entry_options) -> dict:
-    """'selection' check list of form_text.selection_entries (gui.forms.SelectionPicker)."""
+    """'selection' check list of form_text.selection_entries (gui.forms.SelectionPicker); hovering an entry
+    highlights it in the model view (OS.highlight), domains filled (hover_fill)."""
     entries = selection_entries(spec, kind, **entry_options)
-    return names_field(key, label, entries, selected, tip=tip, single=single, kind='selection')
+    return {**names_field(key, label, entries, selected, tip=tip, single=single, kind='selection'),
+            'hover_fill': kind == 'domain'}
 
 
 # ---- endpoints' work (forms_schema registers the routes) ----

@@ -27,6 +27,7 @@
     pending: new Set(),      // commit promises in flight (OS.flushEdits waits for them)
     collapsed: new Map(),    // section key -> collapsed (the user's choice, per page session)
     fetching: null, refetch: false, host: null, swapping: false, detailsOpen: false,
+    hovered: null,           // JSON [entity, fill] of the selection entry highlighted in the model view
   };
 
   const pathKey = (path) => JSON.stringify(path ?? null);
@@ -366,8 +367,21 @@
     return list;
   }
 
+  /* the model view's hover highlight of a selection entry (gui.forms.SelectionPicker.entities_hovered) */
+  function hoverEntity(entity, fill) {
+    const want = entity == null ? null : JSON.stringify([entity, !!fill]);
+    if (want === S.hovered) return;
+    S.hovered = want;
+    if (entity == null) os().highlight(null);
+    else os().highlight([entity], !!fill);
+  }
+
   function fillChecks(list, field) {
     const checked = new Set(field.value || []);
+    if (field.kind === 'selection' && !list._hover) {
+      list._hover = true;
+      list.addEventListener('mouseleave', () => hoverEntity(null));
+    }
     if (!field.choices.length) { list.replaceChildren(h('span', { class: 'empty', text: '(nothing to select)' })); return; }
     list.replaceChildren(...field.choices.map((choice) => {
       const box = h('input', { type: 'checkbox' });
@@ -380,7 +394,11 @@
         else value = value.filter((v) => v !== choice.value);
         commit(current, { value }).then((ok) => { if (!ok) revert(list); });
       });
-      return h('label', { class: choice.missing ? 'missing' : null, title: choice.tip || null }, box, choice.label);
+      const label = h('label', { class: choice.missing ? 'missing' : null, title: choice.tip || null }, box, choice.label);
+      if (field.kind === 'selection' && !choice.missing) {
+        label.addEventListener('mouseenter', () => hoverEntity(choice.value, (currentField(field.key) || field).hover_fill));
+      }
+      return label;
     }));
   }
 
@@ -656,6 +674,7 @@
   }
 
   function rebuild(host, desc) {
+    hoverEntity(null);
     const kept = captureInputs();
     const details = S.root && S.root.querySelector('.fs-details');
     if (details) S.detailsOpen = details.open;
@@ -679,6 +698,7 @@
     const desc = JSON.parse(text);
     if (desc.fallback) {
       S.desc = desc; S.descText = text; S.structure = '';
+      hoverEntity(null);
       S.root = h('div', { class: 'fs-fallback' });
       host.replaceChildren(S.root);
       const OS = window.OS;
@@ -721,6 +741,7 @@
       S.key = key; S.path = nodePath.slice(); S.host = el; S.version = version;
       S.desc = null; S.descText = ''; S.structure = ''; S.errors.clear(); S.committed.clear(); S.live.clear();
       S.root = null;
+      hoverEntity(null);
       el.replaceChildren(h('div', { class: 'fs-fallback', text: 'Loading…' }));
       scheduleFetch();
       return true;
