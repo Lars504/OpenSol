@@ -24,6 +24,7 @@ Routes:
                                        model is still saved); answers at once, the end comes as log + status events.
 """
 import os
+import threading
 from types import SimpleNamespace
 
 from ..app_state.document import COMPUTED_RESULTS_NODE
@@ -220,7 +221,9 @@ def register(app):
             def saved(path):
                 app.broadcast('log', {'level': 'info', 'message': run_saved_text(path)})
                 app.broadcast('status', {'text': f'Saved the run to {path}', 'tab': None})
-                app.app_settings.remember_directory(path, 'run')   # the run folder's parent
+                # the run folder's parent; a settings write (file lock) never on the pump thread under doc_lock
+                threading.Thread(target=app.app_settings.remember_directory, args=(path, 'run'),
+                                 name='open_sol-web-remember-run', daemon=True).start()
 
             def failed(error):
                 text = f'Could not save the run to {directory}:\n{error.message}'   # _report_file_failure

@@ -1,7 +1,9 @@
 """Command line of the browser GUI: start the server (one model, one GPU worker per process), print its URL and open
 the browser."""
 import argparse
+import errno
 import os
+import signal
 import sys
 import threading
 import traceback
@@ -43,28 +45,36 @@ def main(argv=None) -> int:
         if copy_path_problem(arguments.copy):
             parser.error(copy_path_problem(arguments.copy))
     sys.setswitchinterval(5e-4)          # request threads get the GIL back quickly from the worker thread
-    app = WebApp(arguments.model)
-    _report_uncaught(app)
-    imported = import_qt_settings(app.app_settings)   # once per settings file: the Qt GUI's recent files, folders
-    if imported:
-        sys.stderr.write(imported + '\n')
-        app.startup_notices.append(imported)
-    if arguments.copy is not None:
-        _open_copy(app, arguments)
+    try:   # bound first: a port in use fails at once, before the worker starts and the model loads
+        server = WebServer(None, arguments.host, arguments.port)
+    except OSError as exc:
+        in_use = exc.errno in (errno.EADDRINUSE, getattr(errno, 'WSAEADDRINUSE', None))
+        parser.exit(1, f'{parser.prog}: cannot listen on {arguments.host} port {arguments.port}: '
+                       f'{exc.strerror or exc}' + (' (another program or open_sol window uses it: choose another '
+                                                   '--port, or --port 0 for a free one)' if in_use else '') + '\n')
     try:
-        server = WebServer(app, arguments.host, arguments.port)
+        app = WebApp(arguments.model)
     except BaseException:
-        app.shutdown()
+        server.server_close()
         raise
+    server.app = app
     app.http_server = server             # windows_api: new windows on this host, Quit
-    announce(app, server)
-    if not server.loopback_only:
-        sys.stderr.write(f'warning: listening on {arguments.host}: anyone reaching it can open, save and run '
-                         'models as you\n')
-    print(f'open_sol web GUI: {server.url}  (Ctrl+C stops it)', flush=True)
-    if not arguments.no_browser:
-        threading.Thread(target=webbrowser.open, args=(server.url,), daemon=True).start()
     try:
+        _report_uncaught(app)
+        imported = import_qt_settings(app.app_settings)   # once per settings file: the Qt GUI's recent files, folders
+        if imported:
+            sys.stderr.write(imported + '\n')
+            app.startup_notices.append(imported)
+        if arguments.copy is not None:
+            _open_copy(app, arguments)
+        announce(app, server)
+        if not server.loopback_only:
+            sys.stderr.write(f'warning: listening on {arguments.host}: anyone reaching it can open, save and run '
+                             'models as you\n')
+        print(f'open_sol web GUI: {server.url}  (Ctrl+C stops it)', flush=True)
+        if not arguments.no_browser:
+            threading.Thread(target=webbrowser.open, args=(server.url,), daemon=True).start()
+        _exit_on_terminate()
         server.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -75,6 +85,16 @@ def main(argv=None) -> int:
             app.shutdown()
             server.server_close()
     return 0
+
+
+def _exit_on_terminate():
+    """SIGTERM / SIGHUP (kill, a closed terminal) end serve_forever like Ctrl+C, so the registry entry is withdrawn
+    and the worker stopped instead of the process dying mid-write."""
+    def stop(signum, _frame):
+        raise KeyboardInterrupt(f'signal {signum}')
+    for name in ('SIGTERM', 'SIGHUP'):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
 
 
 def _open_copy(app, arguments):

@@ -43,7 +43,7 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
   app.build_issues: (revision, [Issue]) of the last build (run_api): /api/state lists them with the document's issues
       while document.revision == revision (MainWindow._refresh_validation).
   app.document_generation: int bumped (under doc_lock) on every document replace (new / open; the ModelDocument
-      object itself stays): read it under doc_lock before and after a worker_call to drop stale results.
+      object itself stays; a random start per process): read it under doc_lock before and after a worker_call to drop stale results.
   app.job_log: deque of (clock, level, message) of the log / error events since the last build / compute start;
       copy it under doc_lock.
   app.static_scripts: list of the extensions' static JS file names, informational only: index.html lists every
@@ -56,12 +56,15 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
       to report_error.
 """
 import collections
+import contextlib
 import importlib
 import inspect
 import json
+import math
 import mimetypes
 import os
 import queue
+import secrets
 import socket
 import sys
 import threading
@@ -89,6 +92,8 @@ EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_expo
               'model_view', 'flow_api', 'run_api', 'windows_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
+SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this long is dropped
+IDLE_CONNECTION_SECONDS = 300.0             # keep-alive connections without a request for this long are closed
 CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag behind before it is dropped
 JOB_LOG_MAX_LINES = 100_000                 # as gui.main_window._JOB_LOG_MAX_LINES (View in browser / run log)
 _JOB_LOG_EVENTS = {'log': 'level', 'error': None}   # broadcast types recorded in app.job_log (None: level 'error')
@@ -220,7 +225,9 @@ class WebApp:
         threading.Thread(target=self._hook_loop, name='open_sol-web-hooks', daemon=True).start()
         # (clock 'HH:MM:SS', level, message) of the messages since the last build / compute start (MainWindow._job_log)
         self.job_log = collections.deque(maxlen=JOB_LOG_MAX_LINES)
-        self.document_generation = 0      # bumped on every document replace (new / open); compare, never `is document`
+        # bumped on every document replace (new / open); compare, never `is document`. Starts at a random value: a
+        # page reconnecting to a restarted server sees a new generation (its view choices belong to the old model)
+        self.document_generation = secrets.randbelow(2 ** 31)
         self.build_issues = (None, [])    # (revision, [Issue]) of the last build: run_api sets it
         with self.doc_lock:
             self.document = ModelDocument(self.registry, make_template(DEFAULT_TEMPLATE, self.registry))
@@ -447,6 +454,8 @@ class WebApp:
 
     def _serve_events(self, handler):
         client = self.hub.subscribe()
+        # a client that stops reading (suspended laptop, dead tunnel) must not pin this thread in a blocked write
+        handler.connection.settimeout(SSE_WRITE_TIMEOUT_SECONDS)
         try:
             handler.send_response(HTTPStatus.OK)
             handler.send_header('Content-Type', 'text/event-stream; charset=utf-8')
@@ -464,8 +473,10 @@ class WebApp:
                     break
                 handler.wfile.write(message)
                 handler.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass                               # the page closed or reloaded
+        except OSError as exc:
+            if not _client_gone(exc):
+                raise
+            # the page closed or reloaded, or stopped reading (write timeout)
         finally:
             self.hub.unsubscribe(client)
             handler.close_connection = True
@@ -655,6 +666,7 @@ def _bind(function, owner, kwargs, what):
 class _Handler(BaseHTTPRequestHandler):
     server_version = 'open_sol-web'
     protocol_version = 'HTTP/1.1'
+    timeout = IDLE_CONNECTION_SECONDS     # socket reads: an idle keep-alive connection frees its thread
 
     def do_GET(self):
         self._handle('GET')
@@ -668,9 +680,14 @@ class _Handler(BaseHTTPRequestHandler):
     def _handle(self, method):
         app = self.server.app
         url = urlsplit(self.path)
+        # a body left unread would be parsed as the next request of this connection (a refused cross-site form POST
+        # could smuggle a JSON POST without Origin in its body): every reply before the body is read closes it
+        self._body_unread = bool(self.headers.get('Content-Length') not in (None, '', '0')
+                                 or self.headers.get('Transfer-Encoding'))
         try:
-            if not self._origin_allowed(method):
-                self._send_json(HTTPStatus.FORBIDDEN, {'ok': False, 'error': 'request from another origin refused'})
+            refusal = self._refusal(method)
+            if refusal:
+                self._send_json(HTTPStatus.FORBIDDEN, {'ok': False, 'error': refusal})
                 return
             handler = app.find_route(method, url.path)
             if handler is None:
@@ -679,55 +696,82 @@ class _Handler(BaseHTTPRequestHandler):
             body = self._read_json() if method == 'POST' else None
             query = {key: values[0] for key, values in parse_qs(url.query).items()}
             result = handler(app, Request(method, url.path, query, body, self))
+            if result is _RESPONDED:
+                return
+            if isinstance(result, tuple):
+                content_type, data, *extra = result
+                reply = (content_type, data, extra[0] if extra else {})
+            else:   # serialised here: a payload JSON cannot hold (NaN, an unknown type) is a 500, not a dead socket
+                reply = ('application/json; charset=utf-8', _json_bytes(result), {'Cache-Control': 'no-store'})
         except USER_ERRORS as exc:
             status = HTTPStatus.NOT_FOUND if isinstance(exc, FileNotFoundError) else HTTPStatus.BAD_REQUEST
             self._send_json(status, {'ok': False, 'error': error_message(exc)})
             return
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        except OSError as exc:
+            if _client_gone(exc):
+                self.close_connection = True
+                return
+            self._internal_error(app, method, url, exc)
             return
         except Exception as exc:
-            app.report_error(f'{method} {url.path}: {type(exc).__name__}: {exc}', traceback.format_exc())
+            self._internal_error(app, method, url, exc)
+            return
+        try:
+            self._send(HTTPStatus.OK, *reply)
+        except OSError as exc:
+            if not _client_gone(exc):
+                raise
+            self.close_connection = True
+
+    def _internal_error(self, app, method, url, exc):
+        app.report_error(f'{method} {url.path}: {type(exc).__name__}: {exc}', traceback.format_exc())
+        with contextlib.suppress(OSError):
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR,
                             {'ok': False, 'error': f'internal error: {type(exc).__name__}: {exc}'})
-            return
-        if result is _RESPONDED:
-            return
-        if isinstance(result, tuple):
-            content_type, data, *extra = result
-            self._send(HTTPStatus.OK, content_type, data, extra[0] if extra else {})
-        else:
-            self._send_json(HTTPStatus.OK, result)
 
-    def _origin_allowed(self, method) -> bool:
-        """DNS-rebinding / cross-site guard on a loopback server: the Host must be a loopback name; a POST must be
-        JSON (a cross-site form cannot send that without a preflight we never answer) from no or our own origin."""
+    def _refusal(self, method) -> str:
+        """DNS-rebinding / cross-site guard on a loopback server ('' = allowed): the Host must be a loopback name; a
+        browser's cross-site or other-port request (Sec-Fetch-Site) is refused unless it is a navigation (a link or
+        New window's tab: GETs change nothing); a POST must be JSON (a cross-site form cannot send that without a
+        preflight we never answer) from no Origin or the Host's own."""
         if not self.server.loopback_only:
-            return True
-        if urlsplit(f"//{self.headers.get('Host') or ''}").hostname not in _LOOPBACK_NAMES:
-            return False
+            return ''
+        host = self.headers.get('Host') or ''
+        if urlsplit(f'//{host}').hostname not in _LOOPBACK_NAMES:
+            return f'request for host {host!r} refused (loopback names only)'
+        if self.headers.get('Sec-Fetch-Site') in ('cross-site', 'same-site') and not (
+                method == 'GET' and self.headers.get('Sec-Fetch-Mode') == 'navigate'):
+            return 'request from another site refused'
         if method == 'POST':
             if not (self.headers.get('Content-Type') or '').startswith('application/json'):
-                return False
+                return 'POST bodies must be application/json'
             origin = self.headers.get('Origin')
-            if origin and urlsplit(origin).hostname not in _LOOPBACK_NAMES:
-                return False
-        return True
+            if origin is not None and urlsplit(origin).netloc.lower() != host.lower():
+                return f'request from origin {origin!r} refused'
+        return ''
 
     def _read_json(self):
-        length = int(self.headers.get('Content-Length') or 0)
-        if length > MAX_BODY_BYTES:
-            raise ValueError(f'request body of {length} bytes is too large')
+        if self.headers.get('Transfer-Encoding'):
+            raise ValueError('chunked request bodies are not supported: send Content-Length')
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            raise ValueError(f"bad Content-Length {self.headers.get('Content-Length')!r}") from None
+        if length < 0 or length > MAX_BODY_BYTES:
+            raise ValueError(f'request body of {length} bytes refused (0 to {MAX_BODY_BYTES} bytes)')
         raw = self.rfile.read(length) if length else b''
+        if len(raw) != length:
+            raise ValueError(f'request body ended after {len(raw)} of {length} bytes')
+        self._body_unread = False
         if not raw:
             return None
         try:
-            return json.loads(raw)
+            return json.loads(raw, parse_constant=_refuse_constant, parse_float=_finite_float)
         except ValueError as exc:
             raise ValueError(f'request body is not JSON: {exc}') from None
 
     def _send_json(self, status, payload):
-        data = json.dumps(payload, allow_nan=False, separators=(',', ':')).encode()
-        self._send(status, 'application/json; charset=utf-8', data, {'Cache-Control': 'no-store'})
+        self._send(status, 'application/json; charset=utf-8', _json_bytes(payload), {'Cache-Control': 'no-store'})
 
     def _send(self, status, content_type, data, headers):
         self.send_response(status)
@@ -735,13 +779,39 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data) if isinstance(data, bytes) else data.nbytes))
         for name, value in headers.items():
             self.send_header(name, value)
+        if getattr(self, '_body_unread', False):
+            self.close_connection = True
+            self.send_header('Connection', 'close')
         self.end_headers()
         self.wfile.write(data)
 
 
+def _json_bytes(payload) -> bytes:
+    return json.dumps(payload, allow_nan=False, separators=(',', ':')).encode()
+
+
+def _refuse_constant(name):
+    raise ValueError(f'{name} is not JSON (non-finite numbers are refused)')
+
+
+def _finite_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f'number {text} is out of range')
+    return value
+
+
+def _client_gone(exc) -> bool:
+    """The browser closed the connection (page closed / reloaded) or stopped reading it (SSE write timeout)."""
+    return isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError))
+
+
 class WebServer(ThreadingHTTPServer):
+    """The listening socket; app may be set after binding (web.app binds first: a port in use fails before the worker
+    and the model load). OSError when the address cannot be bound."""
     daemon_threads = True
-    allow_reuse_address = True
+    # SO_REUSEADDR lets a restart bind past TIME_WAIT on POSIX; on Windows it would let two servers share a port
+    allow_reuse_address = sys.platform != 'win32'
 
     def __init__(self, app, host, port):
         if ':' in host:
