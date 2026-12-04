@@ -236,14 +236,12 @@
       if (!log) spacings = uncrowded(spacings, lo, hi, px, scale, text);
     }
     let levels = [];
-    const seen = [];
-    for (const spacing of spacings) {   // pyqtgraph tickValues
+    for (const spacing of spacings) {   // pyqtgraph tickValues: without values within spacing / 100 of coarser ones
       const values = [];
       for (let k = Math.ceil(lo / spacing); k * spacing <= hi; k++) {
         const v = k * spacing;
-        if (!seen.some(old => Math.abs(old - v) <= spacing * 0.01)) values.push(v);
+        if (!levels.some(([coarse]) => Math.abs(v - Math.round(v / coarse) * coarse) <= spacing * 0.01)) values.push(v);
       }
-      seen.push(...values);
       levels.push([spacing, values]);
     }
     if (log) {   // pyqtgraph logTickValues
