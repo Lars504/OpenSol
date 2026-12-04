@@ -1,5 +1,9 @@
 /* open_sol web GUI: self-contained canvas-2D curve plot (no CDN), the browser's gui.plot_view.ResultPlotView.
    API (other modules code against it; keep it):
+     await OSPlot.load();   the definitions (GET /api/plot/controls: PlotStyle defaults, settings box tables, series
+                            colours) before create / createControls / computeTicks (they fail loudly without)
+     const store = OSPlot.styleStore(settingsKey, report)   the ONE shared style of a settings key (load() awaits the
+                            definitions too; API at its definition)
      const plot = OSPlot.create(container, {xlabel, ylabel, y2label, xunit, yunit, y2unit, xlog, ylog, title,
                                             style, legend, polar});
      polar: a fixed square view of +-1.25 with rings / spokes instead of axes; series are (r cos a, r sin a)
@@ -11,7 +15,7 @@
      plot.setAxes({limits: {x: [lo|null, hi|null], y: [...]}, steps: {x, y}}) -> {x: ok, y: ok}
        fixed limits in data units (a missing side from the data bounds; kept across setSeries until changed, a
        mouse zoom moves them), major tick steps in the shown (prefixed) unit of a linear axis (0 = automatic; more
-       than MAX_FIXED_TICKS ticks = automatic); ok false: lowest >= highest (ignored)
+       than the definitions' max_fixed_ticks = automatic); ok false: lowest >= highest (ignored)
      plot.viewState() -> {xrange, yrange, y2range, xlog, ylog, series: [{name, label, color, width, dash, marker,
                           markerSize, axis, visible}], labels: {x, y, y2, title}, scales: {x, y, y2},
                           ticks: {x, y, y2} ({major, major_labels, minor, minor_labels} in data units, step: the
@@ -29,13 +33,15 @@
    Export: POST /api/plot/export {view_state: plot.viewState(), series: [{name, x, y}], path, format}
    (web/plot_export.py -> viz.curve_figure.save_curve_figure, WYSIWYG); x / y as OSPlot.encodeArray (binary).
    Settings box: OSPlot.createControls(container, options) (the Qt PlotPanel tabs Axes / Curves / Labels / Exports;
-   API at its definition). */
+   mode 'scene': the canvas Figure box; API at its definition). Axis ticks for another drawing (canvas.js):
+   OSPlot.computeTicks(lo, hi, px, log, scale, text, minorTicks, fixedStep) and OSPlot.tickJson(ticks, log) (the
+   export's / viewState's tick dict). */
 (function () {
   'use strict';
 
-  // = gui.plot_view.SERIES_COLORS: series colour = position in the plotted list (a gap keeps the later colours)
-  const SERIES_COLORS = ['#1f77b4', '#d62728', '#2ca02c', '#ff7f0e', '#9467bd', '#8c564b', '#e377c2', '#17becf',
-                         '#7f7f7f', '#bcbd22'];
+  // GET /api/plot/controls (app_state.plot_style_form.controls_definitions): PlotStyle defaults, the settings box
+  // tables, series colours (a series colour = its position in the plotted list); OSPlot.load() fetches it once
+  let DEFS = null, defsPromise = null;
   const PX_PER_PT = 96 / 72;   // CSS px per pt (the export's size_inches = CSS px / 96)
   const SI_PREFIXES = ['y', 'z', 'a', 'f', 'p', 'n', 'µ', 'm', '', 'k', 'M', 'G', 'T', 'P', 'E', 'Z', 'Y'];
   const SUPERSCRIPTS = {'0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸',
@@ -46,25 +52,11 @@
   const POLAR_RINGS = [0.25, 0.5, 0.75, 1.0];   // polar mode grid (gui.results_spectra._draw_polar): rings at r,
   const POLAR_SPOKE_DEG = 30;                    // spokes every 30 deg, labels at 80 deg / 1.13, view +-1.25
   const POLAR_RANGE = 1.25;
-  const LEGEND_LOCATIONS = ['best', 'upper right', 'upper left', 'lower left', 'lower right', 'outside right',
-                            'none'];
   const CORNERS = ['upper right', 'upper left', 'lower left', 'lower right'];
   const BEST_SAMPLES = 400, BEST_SAMPLES_MAX = 20000;   // 'best' legend: points per curve (gui _BEST_SAMPLES; cap: speed)
-  // = viz.curve_figure.PlotStyle (names, defaults): the stored style passes as is and viewState().style goes to the
-  // export. The screen follows the first group; colours come from the theme, the rest only matter in the file.
-  const DEFAULT_STYLE = {font_family: '', title: '', x_label: '', y_label: '', label_size: 10.0, tick_label_size: 9.0,
-                         title_size: 11.0, si_prefix: true, axis_width: 0.8, tick_width: 0.8, tick_length: 3.5,
-                         tick_direction: 'in', minor_ticks: true, boxed: true, grid: false, legend_location: 'best',
-                         legend_size: 8.0,
-                         grid_alpha: 0.25, foreground: '#000000', background: '#ffffff', legend_frame: false,
-                         legend_columns: 1, scale_bar: true, scale_bar_location: 'lower right',
-                         scale_bar_length: 25.0, scale_bar_width: 2.0, scale_bar_line_color: '',
-                         scale_bar_font_size: 10.0, scale_bar_bold: true, scale_bar_text_color: '#808080',
-                         scale_bar_box: false, dpi: 600, transparent: false};
   const OPTION_KEYS = ['xlabel', 'ylabel', 'y2label', 'xunit', 'yunit', 'y2unit', 'xlog', 'ylog', 'title', 'style',
                        'legend', 'polar'];
   const SERIES_KEYS = ['name', 'label', 'x', 'y', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis'];
-  const MAX_FIXED_TICKS = 50;    // a fixed tick step giving more major ticks than this falls back to automatic
   const TEXT_FILL_LIMITS = [[0, 0.8], [2, 0.6], [4, 0.4], [6, 0.2]];   // pyqtgraph: [texts drawn, fill]
   const LINE_HEIGHT = 1.17;   // Qt font line height per pixel size (ascent + descent)
   const PAD = 8;                 // px around the drawing
@@ -74,19 +66,77 @@
 
   function fail(message) { throw new Error(`OSPlot: ${message}`); }
 
+  function load() {   // the definitions (once): await it before create / createControls / computeTicks
+    if (!defsPromise) {
+      defsPromise = OS.api('/api/plot/controls').then((reply) => {
+        for (const key of ['defaults', 'groups', 'choices', 'line_choices', 'marker_choices', 'curve_columns',
+                           'curve_defaults', 'size_editors', 'fonts', 'max_fixed_ticks', 'series_colors', 'tips']) {
+          if (!(key in reply)) fail(`/api/plot/controls misses '${key}'`);
+        }
+        DEFS = reply;
+        return reply;
+      }).catch((error) => { defsPromise = null; throw error; });
+    }
+    return defsPromise;
+  }
+
+  function defs() {
+    if (!DEFS) fail('the plot definitions are not loaded: await OSPlot.load() first');
+    return DEFS;
+  }
+
+  // the stored style of a settings key as the shared editable object of every box / plot using it (the Qt
+  // _SharedPlotStyle): {style (null until load), load(), set(changes), reset(names), on(fn) -> off}; an edit is stored
+  // first (POST /api/settings merges per field, null = default), then every listener follows. report(text) shows a
+  // failed store (the promise rejects too).
+  const stores = new Map();
+  function styleStore(key, report) {
+    if (stores.has(key)) return stores.get(key);
+    const store = {
+      style: null, promise: null, listeners: [],
+      load() {
+        if (!this.promise) {
+          this.promise = Promise.all([OS.api('/api/settings'), load()]).then(([reply]) => {
+            this.accept(reply.settings[key]);
+          }).catch((e) => { this.promise = null; throw e; });
+        }
+        return this.promise;
+      },
+      accept(stored) {
+        if (!stored || typeof stored !== 'object') fail(`settings: ${key} is not an object`);
+        this.style = Object.fromEntries(Object.entries(stored).filter(([, v]) => v !== null));
+        for (const fn of this.listeners.slice()) fn(this.style);
+      },
+      async set(changes) {
+        let reply;
+        try { reply = await OS.post('/api/settings', {key, value: changes}); }
+        catch (e) { if (report) report(`Plot settings: ${e.message}`); throw e; }
+        this.accept(reply.value);
+      },
+      reset(names) { return this.set(Object.fromEntries(names.map((name) => [name, null]))); },
+      on(fn) {
+        this.listeners.push(fn);
+        return () => { const i = this.listeners.indexOf(fn); if (i >= 0) this.listeners.splice(i, 1); };
+      },
+    };
+    stores.set(key, store);
+    return store;
+  }
+
   function checkKeys(object, allowed, what) {
     if (object === null || typeof object !== 'object') fail(`${what} must be an object`);
     for (const key of Object.keys(object)) if (!allowed.includes(key)) fail(`unknown ${what} key '${key}'`);
   }
 
   function checkStyle(style) {
-    checkKeys(style, Object.keys(DEFAULT_STYLE), 'style');
+    const defaults = defs().defaults;
+    checkKeys(style, Object.keys(defaults), 'style');
     for (const [key, value] of Object.entries(style)) {
-      if (typeof value !== typeof DEFAULT_STYLE[key]) fail(`style.${key} must be a ${typeof DEFAULT_STYLE[key]}`);
-    }
-    if ('tick_direction' in style && !['in', 'out'].includes(style.tick_direction)) fail('style.tick_direction');
-    if ('legend_location' in style && !LEGEND_LOCATIONS.includes(style.legend_location)) {
-      fail(`style.legend_location must be one of ${LEGEND_LOCATIONS.join(', ')}`);
+      if (typeof value !== typeof defaults[key]) fail(`style.${key} must be a ${typeof defaults[key]}`);
+      const choices = DEFS.choices[key];
+      if (choices && !choices.some(([choice]) => choice === value)) {
+        fail(`style.${key} must be one of ${choices.map(([choice]) => choice).join(', ')}`);
+      }
     }
   }
 
@@ -220,7 +270,7 @@
 
   /* Ticks of an axis as the Qt plots draw them (pyqtgraph AxisItem + gui _ArticleAxis): view range lo..hi (log10 on
      a log axis) over px pixels; text = {width(text) px, line: line height px, vertical}. Levels: the user's step
-     and a fifth of it (at most MAX_FIXED_TICKS major ticks), else pgSpacings (linear: uncrowded); each level
+     and a fifth of it (at most max_fixed_ticks major ticks), else pgSpacings (linear: uncrowded); each level
      without the values of coarser ones; a log axis keeps the levels of whole decades and, under three of them, adds
      1..9 per decade. Without minor ticks only the first level. Labels per level with that level's step while the
      text drawn so far fills less of the axis than TEXT_FILL_LIMITS allow (the first level always). Level 0 is
@@ -230,7 +280,7 @@
     const span = hi - lo;
     if (!(span > 0) || !(px > 0)) return ticks;
     let spacings;
-    if (!log && fixedStep > 0 && span <= MAX_FIXED_TICKS * fixedStep) spacings = [fixedStep, fixedStep / 5];
+    if (!log && fixedStep > 0 && span <= defs().max_fixed_ticks * fixedStep) spacings = [fixedStep, fixedStep / 5];
     else {
       spacings = pgSpacings(span, px);
       if (!log) spacings = uncrowded(spacings, lo, hi, px, scale, text);
@@ -281,6 +331,13 @@
       });
     }
     return ticks;
+  }
+
+  /* the export's tick dict (plot_export.drawn_axis_ticks) of computeTicks' ticks: data units (10 ** v on a log axis) */
+  function tickJson(ticks, log) {
+    const f = log ? (v => Math.pow(10, v)) : (v => v);
+    return {major: ticks.major.map(f), major_labels: ticks.majorLabels.slice(), minor: ticks.minor.map(f),
+            minor_labels: ticks.minorLabels.slice(), step: ticks.step, minor_steps: ticks.minorSteps.slice()};
   }
 
   /* auto range: the data plus pyqtgraph's ViewBox.suggestPadding per side (1 / sqrt(view px), within 2..10 %) over
@@ -342,7 +399,8 @@
     if (!(container instanceof HTMLElement)) fail('create needs a container element');
     const opts = {xlabel: '', ylabel: '', y2label: '', xunit: '', yunit: '', y2unit: '', xlog: false, ylog: false,
                   title: '', style: {}, legend: true, polar: false};
-    let style = Object.assign({}, DEFAULT_STYLE);
+    const DEFAULTS = defs().defaults;
+    let style = Object.assign({}, DEFAULTS);
     let series = [];                    // normalised entries (setSeries)
     const hidden = new Set();           // names toggled off in the legend (kept across setSeries)
     const view = {x: null, y: null, y2: null};   // view coordinates (log10 on a log axis)
@@ -451,7 +509,7 @@
     // ---- drawing ----
     function readTheme() {
       const styles = getComputedStyle(container);
-      const own = style.background !== DEFAULT_STYLE.background || style.foreground !== DEFAULT_STYLE.foreground;
+      const own = style.background !== DEFAULTS.background || style.foreground !== DEFAULTS.foreground;
       return {bg: own ? style.background : cssVar(styles, ['--plot-bg', '--panel'], '#ffffff'),
               fg: own ? style.foreground : cssVar(styles, ['--plot-fg', '--ink'], '#16181d'),
               muted: cssVar(styles, ['--plot-muted', '--ink-3'], '#7c8494'),
@@ -571,12 +629,7 @@
       drawn.legendHits = [];
       drawn.legend = legend ? drawLegend(legend, legendPx, visible, X, Ys) : 'none';
 
-      const toData = (ticks, log) => {
-        const f = log ? (v => Math.pow(10, v)) : (v => v);
-        return {major: ticks.major.map(f), major_labels: ticks.majorLabels.slice(), minor: ticks.minor.map(f),
-                minor_labels: ticks.minorLabels.slice(), step: ticks.step, minor_steps: ticks.minorSteps.slice()};
-      };
-      drawn.ticks = {x: toData(xTicks, xa.log), y: toData(yTicks, ya.log), y2: y2a ? toData(y2Ticks, y2a.log) : null};
+      drawn.ticks = {x: tickJson(xTicks, xa.log), y: tickJson(yTicks, ya.log), y2: y2a ? tickJson(y2Ticks, y2a.log) : null};
       drawn.labels = {x: xa.text, y: ya.text, y2: y2a ? y2a.text : '', title};
       drawn.scales = {x: xa.scale, y: ya.scale, y2: y2a ? y2a.scale : 1};
       finishDraw();
@@ -1058,7 +1111,7 @@
       if ('xlog' in changes && changes.xlog !== opts.xlog) { auto.x = true; view.x = null; }
       if ('ylog' in changes && changes.ylog !== opts.ylog) { auto.y = true; view.y = null; view.y2 = null; }
       Object.assign(opts, changes);
-      if ('style' in changes) style = Object.assign({}, DEFAULT_STYLE, changes.style);
+      if ('style' in changes) style = Object.assign({}, DEFAULTS, changes.style);
       if ('xlog' in changes || 'ylog' in changes) applyFixed();
       requestDraw(true);
     }
@@ -1081,7 +1134,7 @@
         const markerSize = item.markerSize === undefined ? 5 : +item.markerSize;   // gui POINT_OPTIONS symbolSize
         if (!(width > 0) || !(markerSize > 0)) fail(`series '${name}': width and markerSize must be > 0`);
         const label = item.label === undefined || item.label === null ? name : String(item.label);
-        return {name, label, x, y, color: item.color || SERIES_COLORS[index % SERIES_COLORS.length], width, dash,
+        return {name, label, x, y, color: item.color || DEFS.series_colors[index % DEFS.series_colors.length], width, dash,
                 marker, markerSize, axis, cache: {}};
       });
       applyFixed();
@@ -1161,82 +1214,26 @@
      axis style), Curves (per curve show, legend text, colour, line, width, marker, size, reset; legend style),
      Labels (texts, sizes, colours) and Exports (Export plot…, export file + Choose…, dpi, transparent). The style
      forms edit ONE shared PlotStyle (options.store, one per settings key); limits, steps and curve settings belong
-     to this box and its context (not saved).
+     to this box and its context (not saved). Every table (groups, labels, ranges, tips, choices, curve defaults) is
+     app_state.plot_style_form's: await OSPlot.load() before creating a box.
        const controls = OSPlot.createControls(container, {
-         store,              // {style, set(changes) -> Promise, reset(names) -> Promise, on(fn) -> off}: shared style
+         store,              // OSPlot.styleStore(key): {style, set(changes), reset(names), on(fn) -> off}
+         mode: 'curves',     // 'scene': the model canvas Figure box (the Qt canvas PlotPanel): Axes = the axis style
+                             //   and Scale bar groups (no limits / steps / Log rows), Labels, Exports; no Curves tab
          logAxes: true,      // false hides the Log boxes
          onLog(),            // the user toggled a Log box: redraw with controls.logModes()
          onCurves(),         // a Curves tab edit: send the series again through controls.apply
          onExport(),         // Export plot…
          chooseExport(),     // Choose… -> Promise<path | null>
+         onExportPath(path), // the export file was typed or chosen (an owner with several boxes keeps them in step)
        });
-       controls.apply(plot, context, series)   // instead of plot.setSeries: curve settings of `context` (e.g. the
-                                               // shown plot), the style, the limits / steps and visibility
+       controls.apply(plot, context, series)   // (curves mode) instead of plot.setSeries: curve settings of
+                                               // `context` (e.g. the shown plot), the style, limits / steps, visibility
        controls.logModes() -> {x, y};  controls.setLogModes(x, y)   (a model's own log axes; no onLog)
-       controls.exportPath() -> '' | path;  controls.destroy()
+       controls.exportPath() -> '' | path;  controls.setExportPath(path);  controls.destroy()
      Series widths / marker sizes follow the Curves tab (pt; Qt PlotPanel._style_curves): one width for every curve. */
-  const CURVE_DEFAULTS = {visible: true, label: '', color: '', line: '', line_width: 1.5, marker: '', marker_size: 4.0};
-  const LINE_CHOICES = [['', 'Auto'], ['solid', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted'], ['dashdot', 'Dash-dot'],
-                        ['dashdotdot', 'Dash-dot-dot'], ['none', 'No line']];
-  const MARKER_CHOICES = [['', 'Auto'], ['none', 'None'], ['o', 'Circle'], ['s', 'Square'], ['t1', 'Triangle'],
-                          ['d', 'Diamond'], ['x', 'Cross'], ['+', 'Plus'], ['star', 'Star']];
-  const CHOICE_LABELS = {
-    tick_direction: [['in', 'Inside'], ['out', 'Outside']],
-    legend_location: [['best', 'Best place'], ['upper right', 'Top right'], ['upper left', 'Top left'],
-                      ['lower left', 'Bottom left'], ['lower right', 'Bottom right'], ['outside right', 'Outside right'],
-                      ['none', 'Hidden']]};
-  const FONT_FAMILIES = ['DejaVu Sans', 'DejaVu Serif', 'Liberation Sans', 'Liberation Serif', 'Arial', 'Helvetica',
-                         'Times New Roman', 'Computer Modern', 'STIXGeneral'];
-  // [group title, [[PlotStyle field, label, kind, {min, max, step}, tooltip]]] per tab (gui plot_controls groups)
-  const LABEL_GROUPS = [
-    ['Text', [
-      ['font_family', 'Font', 'font', {}, 'Font of every text. The export needs a font matplotlib finds.'],
-      ['title', 'Title', 'text', {}, 'Title above the plot; empty = none.'],
-      ['x_label', 'x label', 'text', {}, 'Replaces the horizontal axis label; the unit is still appended.'],
-      ['y_label', 'y label', 'text', {}, 'Replaces the vertical axis label; the unit is still appended.'],
-      ['label_size', 'Axis label size (pt)', 'float', {min: 4, max: 40, step: 0.5}, ''],
-      ['tick_label_size', 'Tick label size (pt)', 'float', {min: 4, max: 40, step: 0.5}, ''],
-      ['title_size', 'Title size (pt)', 'float', {min: 4, max: 40, step: 0.5}, ''],
-      ['si_prefix', 'Prefixed units', 'bool', {},
-       'Linear axes show values in a prefixed unit (MHz) instead of powers of ten (1e6 Hz).']]],
-    ['Colours', [
-      ['foreground', 'Axes and text', 'color', {}, 'On screen the theme colours are kept while both colours are the defaults.'],
-      ['background', 'Background', 'color', {}, '']]]];
-  const AXIS_GROUPS = [
-    ['Axes and ticks', [
-      ['axis_width', 'Axis line width (pt)', 'float', {min: 0, max: 5, step: 0.1}, ''],
-      ['tick_width', 'Tick width (pt)', 'float', {min: 0, max: 5, step: 0.1}, ''],
-      ['tick_length', 'Tick length (pt)', 'float', {min: 0, max: 20, step: 0.5}, 'Major ticks; minor ticks are two thirds as long.'],
-      ['tick_direction', 'Ticks', 'choice', {}, ''],
-      ['minor_ticks', 'Minor ticks', 'bool', {}, 'Unlabelled ticks between the major ticks.'],
-      ['boxed', 'Frame on all sides', 'bool', {}, 'Axis lines and ticks also at the top and right.'],
-      ['grid', 'Grid', 'bool', {}, ''],
-      ['grid_alpha', 'Grid opacity', 'float', {min: 0, max: 1, step: 0.05}, '']]]];
-  const EXPORT_GROUPS = [
-    ['Export settings', [
-      ['dpi', 'Resolution (dpi)', 'int', {min: 72, max: 2400, step: 1}, 'Pixels per inch of PNG exports. The exported '
-       + 'figure has the size of the plot on screen: resize the window to change it.'],
-      ['transparent', 'Transparent background', 'bool', {}, '']]]];
-  const LEGEND_GROUPS = [
-    ['Legend', [
-      ['legend_location', 'Position', 'choice', {},
-       'Best place: the corner covering the fewest curve points, chosen on screen and used by the export.'],
-      ['legend_size', 'Font size (pt)', 'float', {min: 4, max: 40, step: 0.5}, ''],
-      ['legend_frame', 'Frame', 'bool', {}, ''],
-      ['legend_columns', 'Columns', 'int', {min: 1, max: 8, step: 1}, '']]]];
-  const CURVES_TIP = 'Untick a curve to hide it on screen and in the export (clicking its legend entry does the same). '
-    + 'Edit the legend text in the second column; empty restores the original name. Colour, line, line width, marker '
-    + 'and marker size apply to that curve only (Auto = as plotted; ↺ returns the colour to the plotted one). A curve '
-    + 'of a single point always keeps a marker unless its marker is None.';
-  const STEP_TIP = 'Distance between major ticks of this plot in the unit shown on the axis (with its prefix, e.g. 0.5 '
-    + `for 0.5 MHz). Empty = automatic. Linear axes only; a step giving more than ${MAX_FIXED_TICKS} ticks (e.g. after `
-    + 'switching to another plot) is ignored.';
-  const EXPORT_PLOT_TIP = 'Save the plot as shown (size on screen, fonts, curves, ticks, limits): PDF, SVG or EPS '
-    + '(vector, fonts kept as text) or PNG.';
-  const EXPORT_PATH_TIP = 'File the plot is written to, for this plot only (not saved). Empty: Export plot asks for a '
-    + 'file every time. Set: Export plot overwrites this file without asking, its ending (.pdf, .svg, .eps, .png) '
-    + 'choosing the format.';
   const BAD = 'osp-bad';
+  const CONTROL_MODES = ['curves', 'scene'];
   let controlsCss = false;
 
   function node(tag, attrs, ...children) {
@@ -1254,9 +1251,14 @@
   function shortNumber(value) { return Number.isFinite(value) ? trimNumber(value.toPrecision(4)) : ''; }
 
   function createControls(container, options) {
-    checkKeys(options, ['store', 'logAxes', 'onLog', 'onCurves', 'onExport', 'chooseExport'], 'controls option');
+    checkKeys(options, ['store', 'mode', 'logAxes', 'onLog', 'onCurves', 'onExport', 'chooseExport', 'onExportPath'],
+              'controls option');
+    const D = defs();
     const store = options.store;
     if (!store || typeof store.set !== 'function' || typeof store.on !== 'function') fail('createControls needs a store');
+    const mode = options.mode || 'curves';
+    if (!CONTROL_MODES.includes(mode)) fail(`controls mode must be one of ${CONTROL_MODES.join(', ')}, not ${mode}`);
+    const scene = mode === 'scene';
     if (!controlsCss) {
       controlsCss = true;
       document.head.append(node('style', {text: `
@@ -1279,7 +1281,7 @@
         .osp-row .grow { flex: 1; min-width: 10em; }` }));
     }
     let plot = null, offChange = null, context = null, curveRows = [], tableKey = null, rawSeries = [];
-    const curveSettings = new Map();   // context -> Map(curve key -> CURVE_DEFAULTS keys)
+    const curveSettings = new Map();   // context -> Map(curve key -> curve_defaults keys)
     const forms = [];                  // style forms: {refresh()}
     const logs = {x: false, y: false};
 
@@ -1293,7 +1295,7 @@
         title: `${side ? 'Highest' : 'Lowest'} ${axis} value shown, in the plotted unit without prefix (for example Hz `
           + 'rather than MHz; wavelengths in nm). Leave empty for automatic; the grey text is the current view.',
         onchange: () => applyAxes()}));
-      stepEdits[axis] = node('input', {type: 'text', size: 8, placeholder: 'tick step', title: STEP_TIP,
+      stepEdits[axis] = node('input', {type: 'text', size: 8, placeholder: 'tick step', title: D.tips.step,
                                        onchange: () => applyAxes()});
       axesGrid.append(options.logAxes === false ? node('span', {text: axis})
         : node('label', {}, logBoxes[axis], ` Log ${axis}`), ...limitEdits[axis], stepEdits[axis],
@@ -1348,10 +1350,10 @@
       const box = node('div', {cls: 'osp-groups'});
       for (const [title, rows] of groups) {
         const form = node('div', {cls: 'osp-form'});
-        for (const [name, label, kind, range, tip] of rows) {
-          const editor = styleEditor(name, kind, range, setters);
-          if (tip) editor.title = tip;
-          form.append(node('span', {text: label, title: tip || null}), editor);
+        for (const [name, label, kind, editor, tip] of rows) {
+          const element = styleEditor(name, kind, editor, setters);
+          if (tip) element.title = tip;
+          form.append(node('span', {text: label, title: tip || null}), element);
         }
         box.append(node('fieldset', {}, node('legend', {text: title}), form));
       }
@@ -1389,38 +1391,48 @@
           }});
         setters[name] = value => { editor.value = String(value); editor.classList.remove(BAD); };
       } else if (kind === 'choice') {
+        const choices = D.choices[name];
+        if (!choices) fail(`no choices for style field ${name}`);
         editor = node('select', {onchange: () => commit(name, editor.value)},
-          ...CHOICE_LABELS[name].map(([value, text]) => node('option', {value, text})));
+          ...choices.map(([value, text]) => node('option', {value, text})));
         setters[name] = value => { editor.value = value; };
+      } else if (kind === 'color' && range.follows) {   // '' = the followed field's colour (automatic)
+        const swatch = node('input', {type: 'color', onchange: () => commit(name, swatch.value)});
+        editor = node('span', {}, swatch, node('button', {text: '↺', title: 'Back to automatic',
+                                                          onclick: () => commit(name, '')}));
+        setters[name] = value => {
+          swatch.value = value || (store.style && store.style[range.follows]) || D.defaults[range.follows];
+        };
       } else if (kind === 'color') {
         editor = node('input', {type: 'color', onchange: () => commit(name, editor.value)});
         setters[name] = value => { editor.value = value; };
-      } else {   // text / font: committed on change
+      } else if (kind === 'text' || kind === 'font') {   // committed on change
         const listId = kind === 'font' ? `osp-fonts-${Math.random().toString(36).slice(2)}` : null;
         editor = node('input', {type: 'text', list: listId, placeholder: kind === 'font' ? '(default)'
           : name.endsWith('label') ? 'automatic' : 'none', onchange: () => commit(name, editor.value.trim())});
         setters[name] = value => { if (document.activeElement !== editor) editor.value = value; };
         if (listId) {
           return node('span', {}, editor, node('datalist', {id: listId},
-            ...FONT_FAMILIES.map(family => node('option', {value: family}))));
+            ...D.fonts.map(family => node('option', {value: family}))));
         }
+      } else {
+        fail(`unknown style editor kind ${kind} (${name})`);
       }
       return editor;
     }
 
     // ---- Curves tab ----
-    const curveTable = node('table', {cls: 'osp-curves', title: CURVES_TIP});
-    const curvesPage = node('div', {},
+    const curveTable = node('table', {cls: 'osp-curves', title: D.tips.curves});
+    const curvesPage = scene ? null : node('div', {},
       curveTable,
-      node('div', {cls: 'osp-row'}, node('button', {text: 'Show all, original names and looks',
-        title: 'Clear every curve setting of this plot (visibility, legend text, colour, line, line width, marker, marker size)',
+      node('div', {cls: 'osp-row'}, node('button', {text: 'Show all, original names and looks', title: D.tips.reset_curves,
         onclick: () => { curveSettings.delete(context); tableKey = null; curvesChanged(); }})),
-      styleForm(LEGEND_GROUPS));
+      styleForm(D.groups.legend));
 
     function settingsOf(key) {
       if (!curveSettings.has(context)) curveSettings.set(context, new Map());
       const map = curveSettings.get(context);
-      if (!map.has(key)) map.set(key, Object.assign({}, CURVE_DEFAULTS));
+      if (!map.has(key)) map.set(key, Object.assign({}, D.curve_defaults));
       return map.get(key);
     }
 
@@ -1436,7 +1448,8 @@
       return select;
     }
 
-    function sizeCell(key, option, min, max, step) {
+    function sizeCell(key, option) {
+      const {min, max, step} = D.size_editors[option];
       const input = node('input', {type: 'number', min, max, step, value: String(settingsOf(key)[option]),
         onchange: () => {
           const value = Number(input.value);
@@ -1451,8 +1464,7 @@
       const key = JSON.stringify([context, curveRows.map(row => [row.key, row.color])]);
       if (!force && key === tableKey) return;
       tableKey = key;
-      const head = node('tr', {}, ...['Curve', 'Legend text', 'Colour', 'Line', 'Width (pt)', 'Marker', 'Size (pt)']
-        .map(text => node('th', {text})));
+      const head = node('tr', {}, ...D.curve_columns.map(text => node('th', {text})));
       curveTable.replaceChildren(head, ...curveRows.map(row => {
         const settings = settingsOf(row.key);
         const show = node('input', {type: 'checkbox', onchange: () => {
@@ -1474,10 +1486,10 @@
           settings.color = ''; color.value = row.color; curvesChanged();
         }});
         return node('tr', {}, node('td', {}, node('label', {}, show, ` ${row.key}`)), node('td', {}, label),
-          node('td', {}, color, back), node('td', {}, choiceCell(row.key, 'line', LINE_CHOICES)),
-          node('td', {}, sizeCell(row.key, 'line_width', 0.1, 10, 0.25)),
-          node('td', {}, choiceCell(row.key, 'marker', MARKER_CHOICES)),
-          node('td', {}, sizeCell(row.key, 'marker_size', 1, 20, 0.5)));
+          node('td', {}, color, back), node('td', {}, choiceCell(row.key, 'line', D.line_choices)),
+          node('td', {}, sizeCell(row.key, 'line_width')),
+          node('td', {}, choiceCell(row.key, 'marker', D.marker_choices)),
+          node('td', {}, sizeCell(row.key, 'marker_size')));
       }));
     }
 
@@ -1494,7 +1506,7 @@
 
     function decorated(series) {   // the Curves tab settings over the owner's looks (Qt _style_curves)
       return series.map(entry => {
-        if (!entry.name) return Object.assign({}, entry, {width: CURVE_DEFAULTS.line_width * PX_PER_PT});
+        if (!entry.name) return Object.assign({}, entry, {width: D.curve_defaults.line_width * PX_PER_PT});
         const settings = settingsOf(entry.name);
         const single = entry.y && Array.prototype.filter.call(entry.y, Number.isFinite).length <= 1;
         let marker = entry.marker || '';
@@ -1510,19 +1522,25 @@
 
     // ---- Labels / Exports tabs ----
     const exportPathEdit = node('input', {type: 'text', cls: 'grow', placeholder: 'ask for a file on every export',
-                                          title: EXPORT_PATH_TIP});
+      title: D.tips.export_path,
+      onchange: () => { if (options.onExportPath) options.onExportPath(exportPathEdit.value.trim()); }});
     const exportsPage = node('div', {},
-      node('div', {cls: 'osp-row'}, node('button', {text: 'Export plot…', title: EXPORT_PLOT_TIP,
+      node('div', {cls: 'osp-row'}, node('button', {text: 'Export plot…', title: D.tips.export_plot,
                                                     onclick: () => { if (options.onExport) options.onExport(); }})),
       node('div', {cls: 'osp-row'}, node('span', {text: 'Export file'}), exportPathEdit,
         node('button', {text: 'Choose…', title: 'Pick the export file in a dialog', onclick: async () => {
           if (!options.chooseExport) return;
           const path = await options.chooseExport();
-          if (path) exportPathEdit.value = path;
+          if (!path) return;
+          exportPathEdit.value = path;
+          if (options.onExportPath) options.onExportPath(path);
         }})),
-      styleForm(EXPORT_GROUPS));
-    const pages = {Axes: node('div', {}, axesGrid, styleForm(AXIS_GROUPS)), Curves: curvesPage,
-                   Labels: styleForm(LABEL_GROUPS), Exports: exportsPage};
+      styleForm(D.groups.exports));
+    const pages = scene
+      ? {Axes: styleForm([...D.groups.axes, ...D.groups.scale_bar]), Labels: styleForm(D.groups.labels),
+         Exports: exportsPage}
+      : {Axes: node('div', {}, axesGrid, styleForm(D.groups.axes)), Curves: curvesPage,
+         Labels: styleForm(D.groups.labels), Exports: exportsPage};
     const bar = node('div', {cls: 'osp-tabbar'});
     const body = node('div', {cls: 'osp-page'});
     function selectPage(name) {
@@ -1531,7 +1549,8 @@
     }
     for (const name of Object.keys(pages)) bar.append(node('button', {text: name, onclick: () => selectPage(name)}));
     selectPage('Axes');
-    const root = node('details', {cls: 'osp-controls'}, node('summary', {text: 'Plot settings'}), bar, body);
+    const root = node('details', {cls: 'osp-controls'}, node('summary', {text: scene ? 'Figure' : 'Plot settings'}),
+                      bar, body);
     container.append(root);
 
     const offStore = store.on(() => {
@@ -1542,6 +1561,7 @@
     function reapply() { if (plot) apply(plot, context, rawSeries); }
 
     function apply(target, newContext, series) {
+      if (scene) fail('controls.apply: a scene box styles no OSPlot (its owner draws from the store)');
       if (target !== plot) {
         if (offChange) offChange();
         plot = target;
@@ -1562,6 +1582,7 @@
       logModes: () => Object.assign({}, logs),
       setLogModes(x, y) { logs.x = !!x; logs.y = !!y; logBoxes.x.checked = logs.x; logBoxes.y.checked = logs.y; },
       exportPath: () => exportPathEdit.value.trim(),
+      setExportPath(path) { exportPathEdit.value = path || ''; },
       destroy() { offStore(); if (offChange) offChange(); root.remove(); },
     };
   }
@@ -1576,6 +1597,6 @@
   }
 
   // linearLabel: the axis_tick_strings mirror, shared with canvas.js (one JS copy of the Python rule)
-  window.OSPlot = {create, createControls, encodeArray, linearLabel, SERIES_COLORS, MARKERS,
-                   DASH_STYLES: Object.keys(DASHES), LEGEND_LOCATIONS};
+  window.OSPlot = {load, styleStore, create, createControls, encodeArray, linearLabel, computeTicks, tickJson, MARKERS,
+                   DASH_STYLES: Object.keys(DASHES)};
 })();
