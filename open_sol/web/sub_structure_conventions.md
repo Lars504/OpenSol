@@ -11,9 +11,9 @@ there and in `static/` together.
   signal handlers and pump handlers run under it and only queue SSE messages (`EventHub.publish` never blocks): never
   do I/O or wait there. `app.worker_call` blocks for the pump, so it refuses to run while the caller holds the lock.
 - Document edits are not re-entrant (as in the Qt GUI): a signal handler must not edit the document.
-- `WorkerPump` is a port of `gui.worker_bridge.WorkerBridge` (job tracking, generation, latest-value order): a change of
-  one is a change of the other. Differences: `on_error` gets the TaskFailed event, events carry `current` instead of an
-  `event_is_current` query.
+- `WorkerPump` and `gui.worker_bridge.WorkerBridge` share every job rule (`app_state.worker_jobs.WorkerJobs`: job
+  tracking, generations, pause / stop, latest-value order, call callbacks); they differ only in the `_emit_*` hooks:
+  `on_error` gets the TaskFailed event (Qt: its message), events carry `current` instead of an `event_is_current` query.
 - Payloads go through `jsonify.to_jsonable`: ndarrays become `{'$array': id, shape, dtype}` references into the LRU
   `ArrayStore` (bytes at `/array/<id>`, little-endian); never send arrays as JSON lists. An unknown type raises
   TypeError (an `error` event): extend `to_jsonable`, do not stringify. Non-finite floats become null.
@@ -242,7 +242,8 @@ there and in `static/` together.
 - Every asset path is absolute (`/static/...`).
 - Plugins use only `window.OS`; a plugin's `mount` runs once, its `update` after every state refetch.
 - `OS.command` rejects after it has already shown the refusal: callers must `.catch` (and not show it again).
-- `set` keys are dotted paths (`domain.size_x`, `settings.wavelength`); names change only through `rename`.
+- Form `key`s of spec values are dotted paths (`domain.size_x`, `settings.wavelength`, model_view.set_value); names
+  change only through the tree's `rename_node` action (it renames the references too).
 - Events with `current: false` (a job of a replaced document) never reach `OS.on` handlers.
 - Every POST is JSON (the server's origin guard refuses anything else).
 - A custom `formRenderer` keeps the focused input itself (a refetch must not steal focus or the typed text).
