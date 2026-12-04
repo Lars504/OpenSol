@@ -48,12 +48,13 @@ from ..app_state.canvas_edit import (DRAW_COLOR, PROFILE_COLOR, ROI_COLOR, defau
                                      roi_target)
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
                                       detail_window, field_readout, field_title, shown_colormap)
-from ..app_state.canvas_model import (VIEW_AXES, VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer,
-                                      adapted_cells, adapted_mesh_estimates, cut_control, cut_position,
-                                      element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
-                                      grid_line_segments, highlighted_interface, interface_highlight, layer_choices,
-                                      mapped_mesh_polylines, node_view, scale_bar_lengths, section_glyph, shown_axes,
-                                      shows_interface, split_markers, tensor_grid_lines, tetrahedron_cut_plane)
+from ..app_state.canvas_model import (SCALE_BAR_TOLERANCE, VIEW_AXES, VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache,
+                                      absorbing_layer, adapted_cells, adapted_mesh_estimates, cut_control,
+                                      cut_position, element_window_extent, evaluate, evaluation_inputs, fit_box,
+                                      fit_state, grid_line_segments, highlighted_interface, interface_highlight,
+                                      layer_choices, mapped_mesh_polylines, node_view, scale_bar_lengths,
+                                      section_glyph, shown_axes, shows_interface, split_markers, tensor_grid_lines,
+                                      tetrahedron_cut_plane)
 from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HIT_TOLERANCE_PX, HOVER_COLOR,
                                       NEAREST_TOLERANCE_PX, channel_glyph_type, display_grid, enabled_features,
                                       face_texts, glyph_color, glyph_geometry, glyph_symbol, highlight_request,
@@ -67,6 +68,7 @@ from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.expressions import error_message
 from ..model.geometry import GEOMETRY_KINDS, expand_entities, is_array_copy
 from ..model.schema import known_physics
+from ..viz.curve_figure import SCALE_BAR_GAP, SCALE_BAR_MARGIN, SCALE_BAR_PAD
 
 _CACHED_MODELS = 8
 _MODES = ('geometry', 'mesh', 'field')
@@ -378,7 +380,7 @@ def _scene_json(app, shown):
             'face_label_color': FACE_LABEL_COLOR, 'field_key': shown.field_key if field is not None else None,
             'dark': mode == 'field' and dark_field(field, shown.colormap),
             'has_field': shown.has_field, 'scale_bar': [list(entry) for entry in scale_bar_lengths(1.0)],
-            'scale_bar_fraction': 0.01 * app.app_settings.plot_style('canvas_plot_style').scale_bar_length,
+            'scale_bar_style': _scale_bar_style(app.app_settings.plot_style('canvas_plot_style')),
             'sweep': _sweep_json(shown), 'badge': None, 'legend': [], 'view': _view_json(model, mode),
             'hover_color': HOVER_COLOR, 'edit_colors': {'roi': ROI_COLOR, 'draw': DRAW_COLOR, 'profile': PROFILE_COLOR},
             'edit_hint': canvas_texts.SIDE_VIEW_EDIT_HINT, 'draw_allowed': valid and model.view == 'xy',
@@ -445,6 +447,17 @@ def _scene_json(app, shown):
         base['outlines_hidden'] = True
     base['lines'] = lines.json(app)
     return base
+
+
+def _scale_bar_style(style):
+    """The canvas_plot_style's scale bar (gui.plot_controls._ScaleBar draws the same; sizes in pt) and the layout
+    constants of viz.curve_figure.scale_bar_layout / scale_bar_origin, which canvas.js mirrors."""
+    return {'show': bool(style.scale_bar), 'location': style.scale_bar_location,
+            'fraction': 0.01 * style.scale_bar_length, 'width': style.scale_bar_width, 'bar_color': style.bar_color(),
+            'font_size': style.scale_bar_font_size, 'bold': bool(style.scale_bar_bold),
+            'text_color': style.scale_bar_text_color, 'box': bool(style.scale_bar_box), 'background': style.background,
+            'font_family': style.font_family, 'tolerance': SCALE_BAR_TOLERANCE, 'margin': SCALE_BAR_MARGIN,
+            'pad': SCALE_BAR_PAD, 'gap': SCALE_BAR_GAP}
 
 
 def _view_json(model, mode):

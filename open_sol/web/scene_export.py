@@ -5,12 +5,13 @@ Routes (registered by scene_api):
   POST /api/scene/export       {path, format, size {width, height} [CSS px], range {x: [u0, u1], y: [v0, v1]} [m],
                                scale [m per shown unit], labels {x, y, title}, ticks {x, y} (AxisTicks fields in m;
                                null: with the scale bar), equal_aspect, scale_bar: {x: [m, text], y: [m, text] |
-                               null} | null, colorbar: bool (+ the field_image colour query low / high / log), items}
+                               null, content: [x0, x1, y0, y1] [m] of the drawn images (the bar's corner) | null} |
+                               null, colorbar: bool (+ the field_image colour query low / high / log), items}
                                -> {ok, path}: the canvas as drawn (WYSIWYG, as gui.plot_controls.PlotPanel.export):
                                items in drawing order, coordinates [m]: {type: 'lines', points [[x, y] | null (a
                                break)], color, width [px], dash: solid | dash | dashdot} | {type: 'marker', x, y,
                                symbol: circle | star | plus | diamond, size [px], fill, stroke, width [px]} | {type:
-                               'text', x, y, text, color, ha, va, angle [deg], size [px]} | {type: 'image', png: data
+                               'text', x, y, text, color, ha, va, angle [deg], size [px], background (CSS colour, optional)} | {type: 'image', png: data
                                URL, extent [x0, x1, y0, y1]} | {type: 'rect', extent, color}; colours CSS (#rgb,
                                #rrggbb, #rrggbbaa, rgb(), rgba()). Style: the 'canvas_plot_style' settings.
   GET  /api/scene/preview3d    ?elev=&azim= [deg] &width=&height= [px] &stretch=1&planes=1: the 3D preview picture
@@ -140,7 +141,8 @@ def _scene_items(items):
             texts.append(TextLabel(x=_number(item['x'], 'x'), y=_number(item['y'], 'y'), text=str(item['text']),
                                    color=_css_color(item['color']), ha=item.get('ha') or 'center',
                                    va=item.get('va') or 'center', angle=_number(item.get('angle', 0.0), 'angle'),
-                                   size=_number(item.get('size', 12.0), 'size') / PX_PER_PT, zorder=zorder))
+                                   size=_number(item.get('size', 12.0), 'size') / PX_PER_PT, zorder=zorder,
+                                   background=_css_color(item['background']) if item.get('background') else ''))
         elif kind == 'image':
             images.append(ImageLayer(rgba=_png_rgba(item['png']), extent=_extent(item['extent'], 'extent'),
                                      zorder=zorder))
@@ -188,9 +190,11 @@ def _post_export(app, req):
     scale_bar = None
     if bar is not None:
         x_bar, y_bar = bar.get('x'), bar.get('y')
+        content = bar.get('content')
         scale_bar = ScaleBarData(x_length=_number(x_bar[0], 'scale_bar.x'), x_text=str(x_bar[1]),
                                  y_length=_number(y_bar[0], 'scale_bar.y') if y_bar else 0.0,
-                                 y_text=str(y_bar[1]) if y_bar else '')
+                                 y_text=str(y_bar[1]) if y_bar else '',
+                                 content=None if content is None else _extent(content, 'scale_bar.content'))
     scene = SceneData(images=tuple(images), texts=tuple(texts), equal_aspect=bool(body.get('equal_aspect')),
                       colorbar=_colorbar(app, req) if body.get('colorbar') else None, scale_bar=scale_bar)
     style = app.app_settings.plot_style('canvas_plot_style')
