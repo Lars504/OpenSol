@@ -35,7 +35,7 @@
      OS.refresh()            coalesced GET /api/state refetch + redraw (then the 'state' event)
      OS.nodeMenu(x, y, path) the context menu of node `path` at client (x, y) (the tree's right-click menu: entries
                              and rules from GET /api/tree/actions)
-     OS.fileDialog({mode: 'open' | 'save' | 'folder', title, kind, initialName, filter, startDir})
+     OS.fileDialog({mode: 'open' | 'open_many' | 'save' | 'folder', title, kind, initialName, filter, startDir})
                              -> Promise<path | null>: the server-side file browser (paths on the server machine; null
                              = cancelled); start folder and remembered folder per kind ('model' | 'run' | 'export' |
                              'import')
@@ -1323,9 +1323,10 @@ function choose(title, text, buttons, info = '') {
 
 /* the server-side file browser; mode 'folder' lists folders only and picks the folder shown */
 function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null, startDir = null, filter = null }) {
-  const saving = mode === 'save', folders = mode === 'folder';
+  const saving = mode === 'save', folders = mode === 'folder', many = mode === 'open_many';
   const suffixes = Array.isArray(filter) && filter.length ? filter.map((x) => String(x).toLowerCase()) : null;
   let listing = null, chosen = null;
+  let picked = [], anchor = null;   // open_many: the selected file paths (list order) and the Shift+click anchor
   const dirInput = el('input', { type: 'text' });
   const list = el('div', { class: 'list' });
   const err = el('div', { class: 'err', hidden: true });
@@ -1338,7 +1339,7 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
     try { listing = await getJSON(`/api/files?dir=${encodeURIComponent(dir ?? '')}`); }
     catch (e) { fail(e.message); return; }
     dirInput.value = listing.dir;
-    chosen = null;
+    chosen = null; picked = []; anchor = null;
     // the server sorts: folders first, then by name
     const entries = listing.entries.filter((e) => e.is_dir || (!folders && (!suffixes
                                               || suffixes.some((x) => e.name.toLowerCase().endsWith(x)))));
@@ -1346,18 +1347,58 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
       const full = joinPath(listing.dir, e.name);
       const row = el('div', { class: 'entry' }, el('span', { text: (e.is_dir ? '\u{1F4C1} ' : '') + e.name }),
         el('span', { class: 'meta num', text: e.size_text }));
-      row.onclick = () => {
+      row.dataset.path = full;
+      row.onclick = (ev) => {
         if (e.is_dir) { go(full); return; }
+        if (many) { pickRows(row, ev); return; }
         list.querySelectorAll('.sel').forEach((n) => n.classList.remove('sel'));
         row.classList.add('sel'); chosen = full; nameInput.value = e.name;
       };
-      row.ondblclick = () => { if (!e.is_dir) { chosen = full; finish(); } };
+      row.ondblclick = () => {
+        if (e.is_dir) return;
+        if (many) { picked = [full]; nameInput.value = pickedText(); }
+        else chosen = full;
+        finish();
+      };
+      if (!e.is_dir) row.classList.add('file');
       return row;
     }) : [el('div', { class: 'empty', text: folders ? '(no folders here)' : '(empty folder)' })]));
+  };
+  // open_many (Qt getOpenFileNames): click picks one file, Ctrl/Cmd+click toggles, Shift+click picks a range
+  const pickedText = () => picked.length === 1 ? baseName(picked[0])
+    : picked.map((path) => `"${baseName(path)}"`).join(' ');
+  const pickRows = (row, ev) => {
+    const rows = [...list.querySelectorAll('.entry.file')];
+    const path = row.dataset.path;
+    if (ev.shiftKey && anchor !== null && rows.some((r) => r.dataset.path === anchor)) {
+      const [a, b] = [rows.findIndex((r) => r.dataset.path === anchor), rows.indexOf(row)].sort((x, y) => x - y);
+      picked = rows.slice(a, b + 1).map((r) => r.dataset.path);
+    } else if (ev.ctrlKey || ev.metaKey) {
+      picked = picked.includes(path) ? picked.filter((p) => p !== path) : [...picked, path];
+      anchor = path;
+    } else {
+      picked = [path]; anchor = path;
+    }
+    picked = rows.map((r) => r.dataset.path).filter((p) => picked.includes(p));   // list order
+    rows.forEach((r) => r.classList.toggle('sel', picked.includes(r.dataset.path)));
+    nameInput.value = pickedText();
+  };
+  // typed names of open_many: "a.csv" "b.csv" (Qt's form) or one bare name; relative to the shown folder
+  const typedPaths = (typed) => {
+    const quoted = [...typed.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    const names = quoted.length ? quoted : [typed];
+    return names.map((name) => /^([a-zA-Z]:)?[\\/]/.test(name) ? name : joinPath(listing ? listing.dir : '', name));
   };
   const pick = (path) => { modalCancel = null; closeModal(); onPick(path); };   // a pick, not a cancel
   const finish = async () => {
     if (folders) { if (listing) pick(listing.dir); else fail('No folder shown.'); return; }
+    if (many) {
+      const typed = nameInput.value.trim();
+      const paths = typed && typed !== pickedText() ? typedPaths(typed) : picked;
+      if (!paths.length) { fail('Choose a file.'); return; }
+      pick(paths);
+      return;
+    }
     let file = chosen;
     const typed = nameInput.value.trim();
     if (saving || (typed && (!chosen || baseName(chosen) !== typed))) {
@@ -1388,13 +1429,14 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
   (saving ? nameInput : dirInput).focus();
 }
 
-/* OS.fileDialog({mode: 'open' | 'save' | 'folder', title, kind, initialName, filter, startDir}) -> Promise<path |
-   null>: the server-side file browser (paths are the server's). The start folder is startDir, else GET
+/* OS.fileDialog({mode: 'open' | 'open_many' | 'save' | 'folder', title, kind, initialName, filter, startDir}) ->
+   Promise<path | null> (open_many: Promise<[path, ...] | null>, Ctrl/Shift+click picks several files, as Qt
+   getOpenFileNames): the server-side file browser (paths are the server's). The start folder is startDir, else GET
    /api/start_dir?kind= (app_settings.start_directory: the model's folder, else the last folder of this kind); a picked
    file is remembered for `kind` (POST /api/start_dir; a picked folder is remembered by the operation that uses it,
    e.g. Save run). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import'). filter: file
    suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode asks before replacing a file. */
-const FILE_DIALOG_MODES = ['open', 'save', 'folder'];
+const FILE_DIALOG_MODES = ['open', 'open_many', 'save', 'folder'];
 async function fileDialog({ mode = 'open', title = '', kind = 'model', initialName = '', filter = null,
                             startDir = null } = {}) {
   if (!FILE_DIALOG_MODES.includes(mode)) throw new Error(`OS.fileDialog: mode must be one of ${FILE_DIALOG_MODES.join(', ')}, got ${mode}`);
@@ -1404,7 +1446,7 @@ async function fileDialog({ mode = 'open', title = '', kind = 'model', initialNa
                      initialName, filter, startDir, onPick: resolve, onCancel: () => resolve(null) });
   });
   if (path !== null && mode !== 'folder') {
-    postJSON('/api/start_dir', { path, kind }).catch((e) => showError('File dialog folder not remembered', e.message, e.traceback));
+    postJSON('/api/start_dir', { path: mode === 'open_many' ? path[0] : path, kind }).catch((e) => showError('File dialog folder not remembered', e.message, e.traceback));
   }
   return path;
 }
