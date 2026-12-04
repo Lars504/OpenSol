@@ -273,3 +273,26 @@ def material_readout(model, u, v):
 
 def element_kind_noun(kind):
     return 'tetrahedra' if kind == TETRAHEDRON_MESH else 'triangles' if kind == TRIANGLE_MESH else 'cells'
+
+
+PROFILE_NEEDS_FIELD_TEXT = 'The line profile needs a field: show a result first.'
+
+# ---- 3D preview ----
+PREVIEW_2D_TEXT = "The 3D preview shows 3D models: set 'Depth (z, 3D only)' in the domain settings."
+PREVIEW_PROBLEMS_SHOWN = 3
+CUT_PLANES_NO_FIELD_TEXT = 'Field cut planes: build (and run) the 3D model, then choose the field in Results.'
+CUT_PLANES_BUSY_TEXT = 'Field cut planes: drawn again when the running job has finished.'
+
+
+def preview_note(problems, planes_note=''):
+    """Note under the 3D preview: the first PREVIEW_PROBLEMS_SHOWN objects not drawn, then why no field cut planes
+    are drawn ('' while they are or the box is off)."""
+    shown = list(problems[:PREVIEW_PROBLEMS_SHOWN]) + (['…'] if len(problems) > PREVIEW_PROBLEMS_SHOWN else [])
+    notes = (['Not drawn: ' + '; '.join(shown)] if shown else []) + ([planes_note] if planes_note else [])
+    return '\n'.join(notes)
+
+
+def cut_planes_failed_text(message):
+    """Note of a failed field cut plane read: its first line."""
+    text = str(message).strip()
+    return f"Field cut planes not drawn: {text.splitlines()[0] if text else 'unknown error'}"

@@ -10,44 +10,43 @@ from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
 from ..app_state import canvas_texts
+from ..app_state.canvas_edit import DRAG_TOOLS as _DRAG_TOOLS, TOOLS
+from ..app_state.canvas_edit import DRAGGABLE_KINDS  # noqa: F401 (re-exported: settings_panel)
 from ..app_state.canvas_sweep import BUILD_MESH_TIP, MODEL_VALUES_TIP
 from ..app_state.canvas_field import (DETAIL_DELAY_MS, dark_field, field_readout,
                                       uniform_tick_strings as _uniform_tick_strings)
-from ..app_state.canvas_model import (INTERFACE_OUTLINE_SAMPLES as _INTERFACE_OUTLINE_SAMPLES, VIEW_CUT_AXIS as
-                                      _VIEW_CUT_AXIS, VIEWS as _VIEWS, TetrahedronCutCache, absorbing_layer, cut_position,
-                                      cut_tolerance, element_window_extent, evaluate, evaluation_inputs, fit_box,
-                                      fit_state, grid_line_segments, layer_choices, mapped_mesh_polylines, node_view,
-                                      picked_layer, section_glyph, side_band as _side_band, spin_axis, split_markers as
-                                      _split_markers, tensor_grid_lines, tetrahedron_cut_plane, view_is_stale)
+from ..app_state.canvas_model import (VIEW_CUT_AXIS as _VIEW_CUT_AXIS, VIEWS as _VIEWS, TetrahedronCutCache,
+                                      absorbing_layer, adapted_cells, cut_position, cut_tolerance,
+                                      element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
+                                      grid_line_segments, highlighted_interface, interface_highlight, layer_choices,
+                                      mapped_mesh_polylines, node_view, picked_layer, section_glyph, shows_interface,
+                                      spin_axis, split_markers as _split_markers, tensor_grid_lines,
+                                      tetrahedron_cut_plane, view_is_stale)
 from ..app_state.canvas_scene import CATEGORY_COLORS, MATERIAL_COLORS  # noqa: F401 (re-exported: preview_3d)
 from ..app_state.canvas_scene import display_grid as _display_grid
-from ..app_state.canvas_scene import (FACE_LABEL_COLOR as _FACE_LABEL_COLOR, HIGHLIGHT_COLOR, CellFrame as _CellFrame,
+from ..app_state.canvas_scene import (FACE_LABEL_COLOR as _FACE_LABEL_COLOR, HIGHLIGHT_COLOR,
+                                      HOVER_COLOR as _HOVER_COLOR,
                                       channel_glyph_type, enabled_features as _enabled_features, face_texts,
                                       glyph_color, glyph_geometry, glyph_symbol, highlight_request,
                                       material_color as _material_color)
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.geometry import GEOMETRY_KINDS, expand_entities, preview_pixel_centers
-from ..model.interface_sampling import interface_objects, interface_selection, object_outline
 from ..model.schema import known_physics
 from .document import mesh_of_node
 from .forms import rich_tooltip, wrapped_label
 from .helpers import field_mesh_name
 from .plot_controls import PlotPanel, log_tick_strings
-from .canvas_common import _POSITION_PARAMS, _PassiveScatter
+from .canvas_common import _PassiveScatter
 from .canvas_field_image import FieldImageMixin
 from .canvas_interaction import InteractionMixin
 from .canvas_sweep import SweepSlidersMixin
 
-TOOLS = ('select', 'rectangle', 'circle', 'ellipse', 'polygon', 'point', 'line', 'profile')
-_DRAG_TOOLS = frozenset({'rectangle', 'circle', 'ellipse', 'line'})
-DRAGGABLE_KINDS = frozenset(_POSITION_PARAMS)   # geometry kinds the canvas can move (settings panel drag hint)
 
 # colours, glyph symbols, the evaluated model, view rules and texts the browser canvas shares: app_state.canvas_scene,
 # canvas_model, canvas_texts, canvas_field
 _PG_SYMBOLS = {'star': 'star', 'circle': 'o', 'diamond': 'd'}    # canvas_scene.glyph_symbol -> pyqtgraph symbol
 _GLYPH_PEN_STYLES = {'solid': QtCore.Qt.PenStyle.SolidLine, 'dash': QtCore.Qt.PenStyle.DashLine,
                      'dashdot': QtCore.Qt.PenStyle.DashDotLine}
-_HOVER_COLOR = '#00a8d8'                # hovered settings selection entry / model tree node (dashed)
 _CUT_LINE_COLOR = '#7a3db8'
 _LAYER_SHADE_RGBA = (0, 80, 200, 30)
 _INFO_BOX_MIN_LINES = 2        # text lines always kept below the plot (banner, mesh badge, legend; more scroll)
@@ -364,7 +363,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         requested = tool
         self._cancel_drawing()
         if tool == 'profile' and self._current_field is None:
-            self._set_edit_message('The line profile needs a field: show a result first.')
+            self._set_edit_message(canvas_texts.PROFILE_NEEDS_FIELD_TEXT)
             tool = 'select'
         if tool != 'profile':
             self._remove_profile_roi()
@@ -1073,7 +1072,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         if not entities:
             return
         interface = self._highlight_interface(entities)
-        if interface is not None and model.view == 'xy' and model.size_z is None:
+        if shows_interface(model, interface):
             self._draw_interface_highlight(model, interface)
             return
         self._draw_entities(model, entities, fill_domains, pg.mkPen(HIGHLIGHT_COLOR, width=4), self._highlight_items,
@@ -1140,52 +1139,17 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             image.show()
 
     def _highlight_interface(self, entities):
-        """The 'interface' SelectionSpec the current node highlights (the selection itself, or a derived value over
-        exactly one), else None."""
-        node = self._document.current_node
-        spec = self._document.spec
-        if node and node[0] == 'selection' and len(node) == 2:
-            selection = next((item for item in spec.selections if item.name == node[1]), None)
-            return selection if selection is not None and selection.kind == 'interface' else None
-        return interface_selection(spec, entities)
+        """The 'interface' SelectionSpec the current node highlights (canvas_model.highlighted_interface)."""
+        return highlighted_interface(self._document.spec, self._document.current_node, entities)
 
     def _draw_interface_highlight(self, model, selection):
-        """An interface selection as interface sampling reads it: its objects' outlines (composites: the result's
-        boundary; window-edge parts skipped) and a translucent band on the side it reads."""
-        try:
-            objects = interface_objects(self._document.spec, selection)
-        except (ValueError, TypeError):
-            return
-        u0, u1, v0, v1 = model.plane_extent()
-        spacing = max(u1 - u0, v1 - v0) / _INTERFACE_OUTLINE_SAMPLES
-        if model.domain_map is not None:
-            def inside(points):
-                return np.asarray(model.domain_map.contains(points[:, 0], points[:, 1]), dtype=bool)
-        else:
-            def inside(points):
-                return (points[:, 0] > u0) & (points[:, 0] < u1) & (points[:, 1] > v0) & (points[:, 1] < v1)
-        segments, band = [], None
-        for name in objects:
-            shape = model.shapes.get(name)
-            if shape is None or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
-                continue
-            try:
-                points, normals, lengths = object_outline(name, model.shapes, spacing, inside)
-            except (ValueError, KeyError):
-                continue
-            half_tangents = np.column_stack([-normals[:, 1], normals[:, 0]]) * (0.5 * lengths)[:, None]
-            segments.append(np.stack([points - half_tangents, points + half_tangents], axis=1))   # (n, 2 ends, 2)
-            object_mask = model.preview_mask(name)
-            if object_mask is not None:
-                side_band = _side_band(object_mask, selection.side)
-                band = side_band if band is None else band | side_band
-        if segments:
-            ends = np.concatenate(segments) / model.scale
+        """An interface selection as interface sampling reads it: outline segments and the translucent band of the
+        side it reads (canvas_model.interface_highlight)."""
+        segments, band = interface_highlight(model, self._document.spec, selection)
+        if len(segments):
+            ends = segments / model.scale
             self._add_overlay(pg.PlotCurveItem(x=ends[:, :, 0].ravel(), y=ends[:, :, 1].ravel(), connect='pairs',
                                                pen=pg.mkPen(HIGHLIGHT_COLOR, width=4)), 15, self._highlight_items)
-        if band is not None and model.domain_map is not None:   # the sector's pixels only
-            pixel_u, pixel_v = preview_pixel_centers(model.preview[2], model.preview[0].shape)
-            band &= model.domain_map.contains(pixel_u[:, None], pixel_v[None, :])
         self._show_highlight_mask(model, band)
 
     def _draw_field_mesh(self, model):
@@ -1199,8 +1163,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
             return self._draw_triangle_lines(model, drawing)[:1]
         adapted = self._results_meshes.get(model.mesh_name)
         if adapted is not None and adapted.kind == TENSOR_MESH:
-            cells = _CellFrame.from_estimate(adapted) if adapted.domain_map is None else None
-            lines = self._draw_mesh(replace(model, mesh=adapted, cells=cells))[:1]
+            lines = self._draw_mesh(replace(model, mesh=adapted, cells=adapted_cells(adapted)))[:1]
             return [f'{html.escape(self._results_level_text.capitalize())}: {line}' for line in lines]
         return self._draw_mesh(model)[:1]
 

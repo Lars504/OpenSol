@@ -9,6 +9,7 @@ from ..model.expressions import error_message
 from ..model.schema import FREE_MESH_KINDS, solver_backend
 from ..model.study import sweep_values_of
 from .mesh_texts import memory_estimate_text, several_meshes
+from .results_field import nearest_index  # noqa: F401 (canvas modules import it from here)
 
 SWEEP_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # a sweep value spec / estimate that fails
 SLIDER_TIP = ('Show the geometry, materials and mesh with {parameter} at one of its sweep values (Model values: back '
@@ -16,11 +17,6 @@ SLIDER_TIP = ('Show the geometry, materials and mesh with {parameter} at one of 
 BUILD_MESH_TIP = ('Mesh the shown mesh at the chosen sweep values (the model values until a slider is moved) and show '
                   'it in the mesh view. Its real element count then sets the memory estimate of this value.')
 MODEL_VALUES_TIP = 'Show the model again with its own parameter values.'
-
-
-def nearest_index(values, value) -> int:
-    """Index of the entry of values closest to value."""
-    return min(range(len(values)), key=lambda position: abs(values[position] - value))
 
 
 def sweep_axes(spec) -> tuple:

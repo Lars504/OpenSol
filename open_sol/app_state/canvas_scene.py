@@ -25,6 +25,7 @@ CATEGORY_COLORS = {'source': '#d62728', 'probe': '#2ca02c', 'monitor': '#ff7f0e'
 GLYPH_DEFAULT_COLOR = '#555555'          # feature categories without a CATEGORY_COLORS entry
 GLYPH_SYMBOLS = {'source': 'star', 'probe': 'circle'}   # point glyph per category, else 'diamond'
 HIGHLIGHT_COLOR = '#ffa000'
+HOVER_COLOR = '#00a8d8'                  # hovered settings selection entry / model tree node (dashed)
 FACE_LABEL_COLOR = '#204a87'
 
 DISPLAY_PIXELS_MAX = 4_000_000   # field display / detail images: at most this many pixels

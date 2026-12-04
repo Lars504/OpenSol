@@ -3,6 +3,8 @@ viz.scene_figure), redrawn 300 ms after an edit and only while visible; drag to 
 optionally the Results field on x, y and z cut planes (fetched through the ResultsPanel)."""
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.canvas_model import preview_z_stretch
+from ..app_state.canvas_texts import PREVIEW_2D_TEXT, cut_planes_failed_text, preview_note
 from ..model.expressions import error_message
 from ..model.scene_3d import build_scene
 from ..viz.scene_figure import DEFAULT_VIEW, PLANE_CELLS, draw_scene_3d, new_scene_axes
@@ -14,8 +16,6 @@ _REDRAW_DELAY_MS = 300
 _SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # ExpressionError is a ValueError
 _EXPORT_ERRORS = (OSError, ValueError, RuntimeError)
 _EXPORT_TYPES = (('PNG image', '.png'), ('PDF document', '.pdf'), ('SVG image', '.svg'))
-_STRETCH_HEIGHT_FRACTION = 0.5   # 'Stretch z': the box height becomes at least this fraction of its width
-_PROBLEMS_SHOWN = 3
 
 
 class Preview3DPanel(QtWidgets.QWidget):
@@ -128,8 +128,7 @@ class Preview3DPanel(QtWidgets.QWidget):
     def _redraw(self):
         spec = self._document.spec
         if spec.domain.size_z is None:
-            self._show_note("The 3D preview shows 3D models: set 'Depth (z, 3D only)' in the domain settings.",
-                            canvas=False)
+            self._show_note(PREVIEW_2D_TEXT, canvas=False)
             return
         self._last_highlight = self._current_highlight()
         try:
@@ -148,10 +147,8 @@ class Preview3DPanel(QtWidgets.QWidget):
                       highlight_color=HIGHLIGHT_COLOR, z_stretch=self._z_stretch(scene.size), view=self._view,
                       field_planes=field_planes, cmap=cmap, symmetric=symmetric)
         self._canvas.draw_idle()
-        problems = scene.problems[:_PROBLEMS_SHOWN] + (['…'] if len(scene.problems) > _PROBLEMS_SHOWN else [])
-        notes = (['Not drawn: ' + '; '.join(problems)] if problems else []) + (
-            [self._planes_note] if self._planes_check.isChecked() and self._planes_note else [])
-        self._show_note('\n'.join(notes), canvas=True)
+        self._show_note(preview_note(scene.problems, self._planes_note if self._planes_check.isChecked() else ''),
+                        canvas=True)
 
     # ---- field cut planes ----
     def _on_planes_toggled(self, checked):
@@ -185,16 +182,12 @@ class Preview3DPanel(QtWidgets.QWidget):
 
     def _on_planes_failed(self, message):
         self._planes_pending = False
-        first_line = str(message).strip().splitlines()[0] if str(message).strip() else 'unknown error'
-        self._planes, self._planes_note = [], f'Field cut planes not drawn: {first_line}'
+        self._planes, self._planes_note = [], cut_planes_failed_text(message)
         self._schedule(0)
 
     def _z_stretch(self, size) -> float:
-        """Height scale of the box: 1, or with 'Stretch z' enough to make it _STRETCH_HEIGHT_FRACTION of its width."""
-        if not self._stretch_check.isChecked():
-            return 1.0
-        size_x, size_y, size_z = size
-        return max(1.0, _STRETCH_HEIGHT_FRACTION * max(size_x, size_y) / size_z)
+        """Height scale of the box (canvas_model.preview_z_stretch)."""
+        return preview_z_stretch(size, self._stretch_check.isChecked())
 
     def _ensure_canvas(self):
         """Create matplotlib's Qt canvas on first use (matplotlib picks PySide6, imported first by gui/__init__)."""

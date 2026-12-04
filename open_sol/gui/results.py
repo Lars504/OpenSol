@@ -9,6 +9,8 @@ import os
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.canvas_model import preview_cut_planes
+from ..app_state.canvas_texts import CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT
 from ..app_state.results_field import DERIVED_HEADERS, EXPORT_TABLE_TIP, curves_by_name as _curves_by_name
 from ..app_state.results_field import derived_definition as _derived_definition
 from ..app_state.results_field import (derived_export_table, derived_rows, raw_result_problem,
@@ -225,13 +227,11 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         axis, the middle window cell on the others) -> on_result([FieldData]); '' when sent, else why not."""
         selection, chosen = self._selected_field(), self._selected_plane()
         if self._summary is None or self._bridge.results_spec is None or selection is None or chosen is None:
-            return 'Field cut planes: build (and run) the 3D model, then choose the field in Results.'
+            return CUT_PLANES_NO_FIELD_TEXT
         if self._bridge.busy:
-            return 'Field cut planes: drawn again when the running job has finished.'
+            return CUT_PLANES_BUSY_TEXT
         physics, component = selection
-        planes = [chosen if axis == chosen[0] else (axis, centres[len(centres) // 2])
-                  for axis in 'xyz' for centres in (self._plane_centres.get(axis) or [],)
-                  if centres or axis == chosen[0]]
+        planes = preview_cut_planes(chosen, self._plane_centres)
         self._call(lambda session, physics=physics, component=component, planes=planes:
                    [session.display_field(component, physics, max_pixels=max_pixels, plane=plane) for plane in planes],
                    on_result, on_error=on_error)
