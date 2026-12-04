@@ -62,6 +62,8 @@ class RunFollower:
 
     # ---- payload ----
     def save_run_state(self) -> dict:
+        """Save run is offered for the worker's last run even after New / Open (the raw bridge, as
+        MainWindow._update_run_actions: the old model's run is saved with its own model file)."""
         pump = self.app.pump
         enabled = not pump.busy and pump.results_spec is not None and pump.last_study_summary is not None
         return {'enabled': enabled, 'reason': '' if enabled else NO_RUN_TO_SAVE}
@@ -113,7 +115,7 @@ class RunFollower:
         app = self.app
         with app.doc_lock:
             self.status.study_started()
-            if data['current'] and app.pump.results_spec is not None:
+            if data['current'] and app.results_bridge().results_spec is not None:
                 app.document.select(COMPUTED_RESULTS_NODE)
         self._publish()
         app.broadcast('status', {'text': None, 'tab': 'results'})

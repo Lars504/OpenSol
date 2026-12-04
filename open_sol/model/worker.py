@@ -135,6 +135,9 @@ class BackendWorker:
     def set_live_field(self, physics, component, max_pixels=250_000):
         self.control.set_live_field(physics, component, max_pixels)
 
+    def clear_live_field(self):
+        self.control.clear_live_field()
+
     def shutdown(self, timeout=2.0):
         """Cancel the study, drop queued jobs and calls, join the thread; True when it stopped within timeout."""
         with self._condition:

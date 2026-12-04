@@ -53,6 +53,7 @@ class WorkerJobs:
         self.device = None                    # DeviceInfo of the worker's GPU, None until reported
         self.last_memory_status = None        # newest MemoryStatus, None until reported
         self.generation = 0                   # bumped by advance_generation (document replaced)
+        self._results_generation = 0          # generation of the job that built results_spec (results_stale)
         self._event_generation = 0            # generation of the job whose events / live values go out
         self._event_handlers = {
             Built: self._on_built, BuildFailed: self._on_build_failed, StudyStarted: self._on_study_started,
@@ -84,9 +85,17 @@ class WorkerJobs:
         """False while delivering events / live values of a job submitted before the last advance_generation."""
         return self._event_generation == self.generation
 
+    @property
+    def results_stale(self) -> bool:
+        """True while results_spec's session was built for a document replaced since (its job's generation is not the
+        current one): the views show no results then (gui ResultsPanel drops its summary on replace)."""
+        return self.results_spec is not None and self._results_generation != self.generation
+
     def advance_generation(self):
-        """Document replaced: jobs still queued or running keep running, but their events stop being current."""
+        """Document replaced: jobs still queued or running keep running, but their events stop being current; the
+        live-field request (the old model's physics) goes back to the default."""
         self.generation += 1
+        self._worker.clear_live_field()
 
     # ---- jobs and study control ----
     def build(self, spec):
@@ -241,6 +250,7 @@ class WorkerJobs:
     # ---- event rules ----
     def _on_built(self, event):
         self.results_spec = self._jobs[0].spec if self._jobs else None
+        self._results_generation = self._jobs[0].generation if self._jobs else self.generation
         self._session_serial = event.session_serial
         self.last_build_summary, self.last_study_summary = event.summary, None
         with self._state_change():

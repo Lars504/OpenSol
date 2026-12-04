@@ -40,7 +40,10 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
       returns its result or raises WorkerCallError (message + worker traceback); TimeoutError after timeout s.
       Never call it while holding doc_lock (RuntimeError: the pump needs the lock to deliver the result).
   app.broadcast(event_type, data_dict); app.store_array(ndarray) -> id (served at /array/<id>, LRU-bounded);
-  app.bridge_state: results_spec, last_build_summary, last_study_summary (WorkerBridge's meaning and clearing rules).
+  app.bridge_state: results_spec, last_build_summary, last_study_summary (WorkerBridge's meaning and clearing rules):
+      the raw worker state, also a replaced model's session. Views read app.results_bridge() instead (results_api's
+      _bridge_snapshot: {results_spec, last_build_summary, last_study_summary, busy}, None-s while the session is a
+      replaced model's; callable under doc_lock).
   app.build_issues: (revision, [Issue]) of the last build (run_api): /api/state lists them with the document's issues
       while document.revision == revision (MainWindow._refresh_validation).
   app.document_generation: int bumped (under doc_lock) on every document replace (new / open; the ModelDocument
@@ -75,6 +78,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..app_state.defaults import DEFAULT_TEMPLATE, USER_ERRORS as EDIT_ERRORS
@@ -285,6 +289,18 @@ class WebApp:
                 self.report_error(f'{event_type} hook {getattr(fn, "__qualname__", fn)!r} failed: {exc}',
                                   traceback.format_exc())
 
+    def results_bridge(self):
+        """The bridge state every view reads (results_spec, last_build_summary, last_study_summary, busy): results_api
+        replaces this default with its _bridge_snapshot (stale builds, closed studies); a session of a replaced model
+        reads as none here too."""
+        with self.doc_lock:
+            pump = self.pump
+            stale = pump.results_stale
+            return SimpleNamespace(results_spec=None if stale else pump.results_spec,
+                                   last_build_summary=None if stale else pump.last_build_summary,
+                                   last_study_summary=None if stale else pump.last_study_summary,
+                                   busy=bool(pump.busy))
+
     def store_array(self, array) -> str:
         return self.arrays.put(array)['$array']
 
@@ -384,10 +400,10 @@ class WebApp:
     def state(self) -> dict:
         with self.doc_lock:
             document, pump = self.document, self.pump
-            results_available = pump.results_spec is not None
-            tree, node_paths = model_view.tree(document, self.registry, results_available)
+            results_spec = self.results_bridge().results_spec   # None for a replaced model's session
+            tree, node_paths = model_view.tree(document, self.registry, results_spec is not None)
             run = pump.run_state()
-            run['results_current'] = document.results_current(pump.results_spec)
+            run['results_current'] = document.results_current(results_spec)
             return to_jsonable({
                 'spec': document.spec_dict(),
                 'tree': tree,
