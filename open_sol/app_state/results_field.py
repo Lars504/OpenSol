@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from .canvas_model import GRID_LINES_MAX   # 'Show mesh': cell lines per axis (thinned above, as the mesh view)
 from .results_tabs import time_text
 from .results_text import display_label, evaluation_mesh
 
@@ -333,7 +334,6 @@ def raw_result_problem(key_text, result):
 
 # ---- field map drawing data (browser field view; the Qt canvas draws its own) ----
 FIELD_DEFAULT_COLORMAP = 'Field default'   # colormap choice of the field's own FieldInfo.cmap
-GRID_LINES_MAX = 300   # 'Show mesh': cell lines drawn per axis (thinned above, as the Qt canvas' mesh view)
 
 
 def colormap_table(name):
