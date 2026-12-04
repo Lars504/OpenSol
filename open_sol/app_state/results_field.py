@@ -1,0 +1,376 @@
+"""Field tab and Derived values rules both GUIs share (Qt gui.results_field / gui.results, browser web.results_api):
+cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate,
+export messages, and the Derived values table (a stored value shown only while its definition is unchanged; the
+export table). numpy only."""
+import math
+
+import numpy as np
+
+from .results_tabs import time_text
+from .results_text import display_label, evaluation_mesh
+
+COLORMAPS = ('viridis', 'inferno', 'magma', 'plasma', 'cividis', 'turbo', 'RdBu_r', 'coolwarm', 'seismic', 'gray',
+             'YlOrBr')   # Field tab colormap choices besides the field's own
+PLANE_AXIS_LABELS = {'x': 'Side (yz at x)', 'y': 'Front (xz at y)', 'z': 'Horizontal (xy at z)'}   # cut axis choice
+NO_SNAPSHOTS = 'No snapshots'
+CURRENT_SWEEP_VALUE = 'Current results (last value)'
+DERIVED_EXPORT_COLUMNS = ('name', 'expression', 'operation', 'value', 'reference', 'relative_error', 'tolerance')
+DERIVED_HEADERS = ('Name', 'Expression', 'Operation', 'Value', 'Reference', 'Relative error', 'Tolerance')
+PLANE_AXIS_TIP = ('3D models: direction of the cut through the field.\n\n'
+                  '- Horizontal (z): the layout seen from above, at one height.\n'
+                  '- Front (y) and Side (x): vertical cuts through the layer stack.\n\n'
+                  'Snapshots show the stored cut nearest the one chosen here (the mid-height horizontal cut is always '
+                  'stored; vertical cuts only when listed in the stored cut planes of the study); live frames always '
+                  'show the mid-height cut. Line curves without their own height use the horizontal cut chosen here, '
+                  'or mid-height while a vertical cut is shown.')
+PLANE_POSITION_TIP = '3D models: position of the cut through the field (a cell centre)'
+UNFOLD_TIP = ('Show the whole structure: the field is mirrored across every mirror boundary of the domain, with the '
+              'sign each field component takes under that mirror, and an axisymmetric field across its rotation axis '
+              '(heat, electric currents, electrostatics, semiconductors, solids, acoustics, magnetics).\n\n'
+              'Exports and line profiles then use the unfolded field too.')
+SHOW_MESH_TIP = ("Draw the cell lines of the mesh the shown field lives on (its physics' mesh, as the model defines it "
+                 'now) over the field.\n\nTriangle meshes: the triangles the results were computed on. After mesh '
+                 "refinement: the mesh of the last level.")
+SWEEP_VALUE_TIP = ('Sweeps that keep the fields of every value: the sweep value whose stored snapshots the slider '
+                   'shows.\n\nThe first entry is the current results (the last value); the others are read from the '
+                   'kept snapshots.')
+PLAY_TIP = ('Replay the stored snapshots of the selected field in order, one frame per tick.\n\n'
+            "Snapshots are evenly spaced in simulated time (the study's output interval), "
+            'so the replay runs in linear time; only the last frame (the final state) can follow a shorter or, once '
+            'the stored snapshots reach 1 GB, a longer gap.')
+FIXED_LIMITS_TIP = ('On: one colour scale over all replay frames, so field strengths compare between frames.\n\n'
+                    'Off: each frame scales to its own range, so weak fields (early or late in the run) stay visible.')
+EXPORT_VOLUME_TIP = ('3D models: save the selected field of the current state in every cell of the model (not only '
+                     'the cut shown) as a NumPy archive (.npz) with the cell centres along x, y and z.\n\n'
+                     'Large models need a lot of memory: above 1 GiB of values the export is refused; export cut '
+                     'planes instead, or use the scripting interface with a larger limit.')
+EXPORT_TABLE_TIP = ('Save the table (values of the last Evaluate, references, relative errors and tolerances) with '
+                    'the model title and the parameter values of the run, as CSV by default.')
+
+
+# ---- cut planes ----
+def plane_centres(summary):
+    """{axis: window cell centres [m]} of a 3D BuildSummary (empty lists in 2D)."""
+    return {axis: [float(value) for value in getattr(summary, f'{axis}_centers', ()) or ()] for axis in 'xyz'}
+
+
+def plane_choices(centres, axis):
+    """[(text, position)] of the cut positions on axis ('x = 1.25 µm', 4 significant digits in one length unit)."""
+    from ..viz.common import length_unit
+    values = centres.get(axis) or []
+    if not values:
+        return []
+    scale, unit = length_unit(max(abs(value) for value in values) or 1e-6)
+    return [(f'{axis} = {position / scale:.4g} {unit}', float(position)) for position in values]
+
+
+def nearest_index(values, position):
+    """Index of the value nearest position (None: the middle one)."""
+    if position is None:
+        return len(values) // 2
+    return min(range(len(values)), key=lambda index: abs(values[index] - position))
+
+
+def cut_planes(centres, chosen):
+    """3D preview cuts: the chosen (axis, position) on its axis, the middle window cell centre on the others."""
+    return [chosen if axis == chosen[0] else (axis, values[len(values) // 2])
+            for axis in 'xyz' for values in (centres.get(axis) or [],) if values or axis == chosen[0]]
+
+
+# ---- snapshots ----
+def snapshot_solution(summary, physics, index, kept_value) -> bool:
+    """True when snapshot `index` of the live session ('all': every snapshot) keeps a solution of physics (summary
+    snapshot_solutions): any field and cut renders from it. Never for a kept sweep value (kept_value True)."""
+    summary = summary or {}
+    if kept_value or summary.get('session_live') is False:
+        return False
+    solutions = summary.get('snapshot_solutions') or []
+    if index == 'all':
+        times = summary.get('snapshot_times') or []
+        return bool(solutions) and len(solutions) == len(times) and all(physics in names for names in solutions)
+    return 0 <= index < len(solutions) and physics in solutions[index]
+
+
+def stored_snapshot_problem(summary, physics, component, index, kept_value):
+    """'' when snapshots store physics.component or snapshot `index` ('all': every one) keeps its physics' solution,
+    else the message saying it is not stored."""
+    key = f'{physics}.{component}'
+    stored = (summary or {}).get('stored_fields') or []
+    if key in stored or snapshot_solution(summary, physics, index, kept_value):
+        return ''
+    return (f"{key} is not stored in snapshots (stored: {', '.join(stored) or 'none'}); add it to the study's stored "
+            'fields.')
+
+
+def snapshot_plane(summary, plane, physics, index, kept_value):
+    """Cut plane snapshots are read on: the chosen plane in 2D (None) or on z; a vertical cut only when the study
+    stores a cut on that axis (summary stored_cuts) or the snapshot keeps a solution of physics, else None."""
+    if plane is None or plane[0] == 'z':
+        return plane
+    if physics is not None and snapshot_solution(summary, physics, index, kept_value):
+        return plane
+    stored = (summary or {}).get('stored_cuts') or []
+    return plane if any(axis == plane[0] for axis, _ in stored) else None
+
+
+def unstored_cut_message(axis):
+    """Message of a vertical cut snapshots do not hold."""
+    return (f"Snapshots hold no {axis} cut: add one to the study's stored cut planes and run again; the current "
+            'results (live state) can be cut anywhere.')
+
+
+def snapshot_label(times, labels, index, summary, physics, component, plane, kept_value):
+    """Snapshot line '3/10: t = 1.2 ns' (or the snapshot's label) with ' (field not stored)' / the unstored vertical
+    cut note; NO_SNAPSHOTS without snapshots."""
+    if not times:
+        return NO_SNAPSHOTS
+    note = ''
+    if physics is not None:
+        stored = (summary or {}).get('stored_fields') or []
+        if not snapshot_solution(summary, physics, index, kept_value) and f'{physics}.{component}' not in stored:
+            note = ' (field not stored)'
+        elif plane is not None and snapshot_plane(summary, plane, physics, index, kept_value) is None:
+            note = ' (this vertical cut is not stored: add it to the stored cut planes)'
+    label = labels[index] if index < len(labels) else None
+    moment = display_label(label) or f't = {time_text(times[index])}'
+    return f'{index + 1}/{len(times)}: {moment}{note}'
+
+
+def snapshot_start(times, live):
+    """Slider position of a new snapshot list: `live` (the snapshot holding the live state) when valid, else the
+    last."""
+    last = max(0, len(times) - 1)
+    return live if live is not None and 0 <= live <= last else last
+
+
+def kept_sweep_values(summary):
+    """[(label, sweep value index or None)] of the Field tab's sweep value choice: the session first, then every
+    value whose snapshots the sweep kept; one entry (hidden) without kept values."""
+    sweep = (summary or {}).get('sweep') or {}
+    kept = sweep.get('snapshots') or []
+    choices = [(CURRENT_SWEEP_VALUE, None)]
+    for index, (value, snapshots) in enumerate(zip(sweep.get('values') or [], kept)):
+        if snapshots:
+            choices.append((f"{sweep['parameter']} = {float(value):.6g}", index))
+    return choices
+
+
+def kept_snapshots(summary, value_index):
+    """Kept host Snapshots of sweep value value_index (None: the session's, so None)."""
+    if value_index is None:
+        return None
+    kept = ((summary or {}).get('sweep') or {}).get('snapshots') or []
+    return kept[value_index] if value_index < len(kept) else None
+
+
+def kept_snapshot_list(kept):
+    """(times, labels, live index) of a kept sweep value's snapshots (live: the last flagged live, else None)."""
+    flagged = [index for index, snapshot in enumerate(kept) if snapshot.live]
+    return ([snapshot.time for snapshot in kept], [snapshot.label for snapshot in kept],
+            flagged[-1] if flagged else None)
+
+
+def results_sweep_value(summary, value_index, session_parameters):
+    """(parameter, value) of the shown results of a sweep: the chosen kept value, else the session's value (its last
+    value; None until the session parameters are known); None without a sweep."""
+    sweep = (summary or {}).get('sweep') or {}
+    parameter, values = sweep.get('parameter'), sweep.get('values') or []
+    if parameter is None:
+        return None
+    if value_index is not None and value_index < len(values):
+        return parameter, float(values[value_index])
+    if session_parameters is not None and parameter in session_parameters:
+        return parameter, float(session_parameters[parameter])
+    return None
+
+
+# ---- replay ----
+def frames_range(frames):
+    """[min, max] of the finite values over every FieldData in frames (colour limits of a replay), None if none."""
+    lows, highs = [], []
+    for frame in frames:
+        values = frame.values
+        finite = np.isfinite(values)
+        if not finite.all():   # NaN (blank) or infinite cells: a copy of the finite ones
+            values = values[finite]
+        if values.size:
+            lows.append(float(values.min()))
+            highs.append(float(values.max()))
+    return np.array([min(lows), max(highs)]) if lows else None
+
+
+def replay_rate_text(times, fps):
+    """'= <simulated time> per s' of a replay: median snapshot spacing x fps ('' without a time axis)."""
+    spacings = np.diff(np.asarray(times, dtype=np.float64))
+    spacings = spacings[spacings > 0.0]
+    return '' if not spacings.size else f'= {time_text(float(np.median(spacings)) * fps)} per s'
+
+
+def replay_frames_text(count, key):
+    return f'Replay: {count} frames of {key}.'
+
+
+# ---- exports ----
+def field_export_text(field_data, path):
+    """Message after a field export: a display resampling (snapshot, live frame) is named in it."""
+    if field_data.native_shape is None:
+        return f'Field data written to {path}'
+    n_window_x, n_window_y = field_data.native_shape
+    return (f'Field data written to {path}: the displayed field, resampled from the {n_window_x} × {n_window_y} '
+            'simulation cells (noted in the file). For the values on the simulation cells show the current state '
+            '(not a snapshot or live frame) and export again.')
+
+
+def volume_export_text(volume, path):
+    shape = ' × '.join(str(count) for count in volume.values.shape)
+    return f'Volume data ({shape} cells) written to {path}'
+
+
+# ---- derived values ----
+def derived_definition(derived, curves):
+    """What a DerivedValueSpec's value depends on (expression, selection, operation, source, at, window, wavelength,
+    fit, degree, point; a derived-curve source adds that curve's expression and inputs, curves = {name:
+    DerivedCurveSpec}): a stored value is shown only while it is unchanged (reference / tolerance are judged at
+    display)."""
+    from ..model.analytic import is_curve_source
+    curve = curves.get(derived.source) if is_curve_source(derived.source) else None
+    curve_definition = None
+    if curve is not None:   # input order matters: the first array input gives the abscissa
+        curve_definition = (str(curve.expression),
+                            tuple((str(alias), str(key)) for alias, key in curve.inputs.items()))
+    return (str(derived.expression), tuple(derived.selection), str(derived.operation), derived.source,
+            _optional_text(derived.at), tuple(str(bound) for bound in derived.window or ()),
+            _optional_text(derived.wavelength), str(derived.fit), str(derived.degree), str(derived.point),
+            curve_definition)
+
+
+def _optional_text(value):
+    return None if value is None else str(value)
+
+
+def curves_by_name(spec):
+    """{name: DerivedCurveSpec} of a spec (derived-value curve sources)."""
+    return {curve.name: curve for curve in spec.derived_curves}
+
+
+def derived_rows(spec, registry, stored_values, parameters, operation_label=str):
+    """[(texts, tips, numbers)] per derived value of spec (the document's current definitions): the seven table texts,
+    {column: tooltip} and the export row (name, expression, operation, value, reference, relative error, tolerance;
+    None where unknown). stored_values: {name: (definition, value, error text or None)} of the last evaluation;
+    parameters: the session's (references), None = no session; operation_label: the operation key's text."""
+    from ..app_state.mesh_texts import several_meshes
+    from ..model.result_views import derived_expression_text, derived_reference_check, operation_text
+    curves = curves_by_name(spec)
+    rows = []
+    for derived in spec.derived_values:
+        definition = derived_definition(derived, curves)
+        stored = stored_values.get(derived.name)
+        value, value_tip = math.nan, ''
+        if stored is None or stored[0] != definition:   # never evaluated, or edited since
+            value_text = ''
+            value_tip = 'Not evaluated for this definition: press Evaluate.'
+        elif not math.isfinite(float(stored[1])):
+            value_text = 'failed'
+            value_tip = stored[2] or 'Not a finite number. Any failure is logged as a warning in the Messages tab.'
+        else:
+            value = float(stored[1])
+            value_text = f'{value:.6g}'
+        reference, reference_problem, error, verdict = derived_reference_check(derived, value, parameters)
+        reference_text, reference_tip, error_text = '', '', ''
+        tolerance_text = '' if derived.tolerance is None else f'{float(derived.tolerance):.3g}'
+        if reference_problem is not None:
+            reference_text, reference_tip = 'failed', reference_problem
+        elif reference is not None:
+            reference_text = f'{reference:.6g}'
+            error_text = f'{error:.3g}' if math.isfinite(error) else ''
+            if verdict is not None:   # the headless self-test gate
+                tolerance_text += f': {verdict}'
+        if reference is None:
+            reference = math.nan
+        expression_text = derived_expression_text(derived)
+        texts = (derived.name, expression_text, operation_text(derived, operation_label), value_text,
+                 reference_text, error_text, tolerance_text)
+        numbers = (derived.name, expression_text, operation_text(derived),
+                   *(float(number) if math.isfinite(number) else None for number in (value, reference, error)),
+                   None if derived.tolerance is None else float(derived.tolerance))
+        mesh_tip = ''
+        if derived.source is None and several_meshes(spec):
+            mesh_name = evaluation_mesh(spec, registry, derived.expression)
+            mesh_tip = (f"Evaluated on mesh '{mesh_name}' (the mesh of the first physics the expression names); "
+                        'fields of other meshes are interpolated onto it.')
+        rows.append((texts, {1: mesh_tip, 3: value_tip, 4: reference_tip}, numbers))
+    return rows
+
+
+def derived_export_table(rows):
+    """'table' result of the Derived values rows (derived_rows); ValueError with the user's message when there is
+    none or none was evaluated for the current definitions."""
+    if not rows:
+        raise ValueError('No derived values to export: add one under Result settings.')
+    if not any(numbers[3] is not None for _texts, _tips, numbers in rows):
+        raise ValueError('No derived value evaluated for the current definitions: press Evaluate first.')
+    return {'kind': 'table', 'columns': list(DERIVED_EXPORT_COLUMNS),
+            'rows': [list(numbers) for _texts, _tips, numbers in rows]}
+
+
+def evaluate_derived_with_definitions(session, derived_specs, curves):
+    """Worker: {name: (derived_definition, value, error text or None)} of DerivedValueSpec copies
+    (result_views.evaluate_derived_values); NaN for a failing one."""
+    from ..model.result_views import evaluate_derived_values
+    by_name = {curve.name: curve for curve in curves}
+    values = evaluate_derived_values(session, derived_specs, curves)
+    return {derived.name: (derived_definition(derived, by_name), *values[derived.name]) for derived in derived_specs}
+
+
+def raw_result_problem(key_text, result):
+    """Why a raw result cannot be exported ('' when it can)."""
+    if not isinstance(result, dict):
+        return 'No result to export yet: compute first.'
+    if result.get('decimation_stride', 1) > 1:
+        return (f'{key_text} is a live preview (min / max per display bin), not the result: export after the run.')
+    return ''
+
+
+# ---- field map drawing data (browser field view; the Qt canvas draws its own) ----
+FIELD_DEFAULT_COLORMAP = 'Field default'   # colormap choice of the field's own FieldInfo.cmap
+GRID_LINES_MAX = 300   # 'Show mesh': cell lines drawn per axis (thinned above, as the Qt canvas' mesh view)
+
+
+def colormap_table(name):
+    """(256, 3) uint8 lookup table of a matplotlib colormap name (the names pyqtgraph takes from matplotlib, so both
+    GUIs draw one map alike); ValueError for an unknown name."""
+    from matplotlib import colormaps
+    if name not in colormaps:
+        raise ValueError(f'unknown colormap {name!r} (e.g. {", ".join(COLORMAPS)})')
+    table = colormaps[name](np.linspace(0.0, 1.0, 256))[:, :3]
+    return np.ascontiguousarray(np.round(table * 255.0).astype(np.uint8))
+
+
+def field_color_levels(values, signed, color_range=None):
+    """{'plain': [low, high], 'symmetric': [low, high]} colour limits of a shown field (viz.common.color_limits over
+    every native cell value, or over color_range: the fixed limits of a replay); the view picks one by its Symmetric
+    limits box (default FieldInfo.signed)."""
+    from ..viz.common import color_limits
+    source = values if color_range is None else np.asarray(color_range, dtype=np.float64)
+    if source is None:
+        raise ValueError('field_color_levels needs values or color_range')
+    return {'plain': [float(limit) for limit in color_limits(source, False)],
+            'symmetric': [float(limit) for limit in color_limits(source, True)], 'default_symmetric': bool(signed)}
+
+
+def field_cell_edges(field_data, extent, shape):
+    """(u edges, v edges) [m] of the cells a shown field lives on ('Show mesh'): its own centres' cell edges (the
+    native cells of a non-uniform field), else the uniform cells of its extent and shape; at most GRID_LINES_MAX per
+    axis (thinned, last edge kept)."""
+    from ..viz.common import edges_from_centers
+    x0, x1, y0, y1 = (float(value) for value in field_data.extent)
+    if field_data.x_centers is not None and field_data.y_centers is not None:
+        edges = (edges_from_centers(np.asarray(field_data.x_centers, dtype=np.float64), x0, x1),
+                 edges_from_centers(np.asarray(field_data.y_centers, dtype=np.float64), y0, y1))
+    else:
+        edges = (np.linspace(extent[0], extent[1], shape[0] + 1), np.linspace(extent[2], extent[3], shape[1] + 1))
+    thinned = []
+    for axis_edges in edges:
+        step = max(1, math.ceil(axis_edges.size / GRID_LINES_MAX))
+        thinned.append(np.unique(np.append(axis_edges[::step], axis_edges[-1])))
+    return tuple(thinned)

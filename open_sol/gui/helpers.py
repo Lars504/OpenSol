@@ -1,20 +1,17 @@
 """Small GUI helpers shared by main_window, model_tree, settings_panel, canvas and results: user-error handling,
 file-dialog folders, the study-finished text and the mesh colours / texts (S7.2: which mesh a physics or field uses)."""
-import html
-import math
-import numbers
 import os
 import re
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..app_state.mesh_texts import (MESH_COLORS, MESH_KIND_LABELS, coupling_mesh_text,  # noqa: F401 (re-exported)
-                                    evaluation_mesh, memory_estimate_text, mesh_color, mesh_kind_problem,
-                                    mesh_kind_shown, mesh_kind_text, mesh_size_text, mesh_summary_text,
-                                    physics_mesh_name, several_meshes)
+                                    memory_estimate_text, mesh_badge_html, mesh_color,
+                                    mesh_kind_problem, mesh_kind_shown, mesh_kind_text, mesh_size_text,
+                                    mesh_summary_text, mesh_swatch_html, physics_mesh_name, several_meshes)
+from ..app_state.results_text import (evaluation_mesh, field_mesh_name,  # noqa: F401 (re-exported)
+                                      format_duration, study_summary_text)
 from ..model.expressions import ExpressionError, error_message
-from ..model.study import tick_count_text
-from .forms import NO_VALUE
 
 USER_ERRORS = (ValueError, KeyError, ExpressionError)
 _LAST_DIRECTORY_KEY = 'last_directory'   # QSettings key (app.main sets the organisation / application names)
@@ -174,38 +171,8 @@ def ask_run_directory(parent, document, default_name) -> str:
     return chosen[0] if chosen else ''
 
 
-def format_duration(seconds) -> str:
-    """Wall-clock duration as '12.3 s', '4 min 05 s' or '2 h 07 min' (log, toolbar, Results line); NO_VALUE when not
-    a finite number."""
-    if not isinstance(seconds, numbers.Real) or isinstance(seconds, bool) or not math.isfinite(seconds):
-        return NO_VALUE
-    seconds = max(0.0, float(seconds))
-    if seconds < 60.0:
-        return f'{seconds:.1f} s'
-    whole_seconds = int(round(seconds))
-    if whole_seconds < 3600:
-        return f'{whole_seconds // 60} min {whole_seconds % 60:02d} s'
-    return f'{whole_seconds // 3600} h {(whole_seconds % 3600) // 60:02d} min'
-
-
-def study_summary_text(summary, duration_text) -> str:
-    """'Study completed: 120 steps in 4.2 s', counted in the summary's tick_unit (as the run log)."""
-    return f"Study {summary.get('status', 'completed')}: {tick_count_text(summary)} in {duration_text}"
-
-
 # ---- meshes (S7.2): colours and texts naming the mesh of a physics, coupling or field (the Qt-free ones live in
 # app_state.mesh_texts, re-exported above) ----
-def mesh_swatch_html(color) -> str:
-    """Rich-text colour swatch of a mesh (legends, labels)."""
-    return f'<span style="background-color:{color}">&nbsp;&nbsp;&nbsp;</span>'
-
-
-def mesh_badge_html(spec, mesh_name, detail='') -> str:
-    """Rich-text badge: swatch + "Mesh 'name'" in the mesh colour, then the escaped detail text."""
-    color = mesh_color(spec, mesh_name)
-    tail = f' – {html.escape(detail)}' if detail else ''
-    return (f'{mesh_swatch_html(color)} <b style="color:{color}">Mesh &#39;{html.escape(str(mesh_name))}&#39;</b>'
-            f'{tail}')
 
 
 def mesh_swatch_icon(color, overlay=None, size=16) -> QtGui.QIcon:
@@ -224,8 +191,3 @@ def mesh_swatch_icon(color, overlay=None, size=16) -> QtGui.QIcon:
     finally:
         painter.end()
     return QtGui.QIcon(pixmap)
-
-
-def field_mesh_name(field_data, spec) -> str:
-    """Mesh a FieldData lives on: its own `mesh` (stage P3), else its physics' mesh in spec (the built spec)."""
-    return getattr(field_data, 'mesh', '') or physics_mesh_name(spec, field_data.physics)

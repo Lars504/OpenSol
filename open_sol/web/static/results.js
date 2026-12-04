@@ -1,7 +1,10 @@
-/* open_sol web GUI: Results panel (port of the data side of gui/results*.py). Every number comes from the server's
-   /api/results routes (open_sol/web/results_api.py); big arrays arrive as binary through /array/<id>. Sub-tabs: Field
-   (session field / snapshot maps on a canvas with colour bar), Curves (feature results: probes, spectra, far field, xy,
-   tables), Sweep, Derived. Reloads on 'built' / 'study_finished'; View in browser opens /page/<id> in a new tab. */
+/* open_sol web GUI: Results panel (the browser's gui/results*.py). Every rule, text and number comes from the server's
+   /api/results routes (open_sol/web/results_api.py, results_views.py: app_state rules); big arrays arrive as binary
+   through /array/<id>. This file only lays out the controls, draws (field map, OSPlot curves, the far-field polar
+   plot) and keeps the choices. Tabs (hidden without content, Field always): Field, Probes, Spectra, Far field, DFT,
+   Curves & tables, Derived values, Derived curves, Sweep. Each curve plot is a PlotView (gui.plot_view.ResultPlotView:
+   plot / unit / series choice, Export curve data, Compare data, Export plot). Listens to OS 'field_cut_requested'
+   {axis, position} (a cut chosen in another view, gui ResultsPanel._on_canvas_cut_requested). */
 'use strict';
 
 (() => {
@@ -24,57 +27,32 @@
     }
     return node;
   }
-  const qs = (params) => Object.entries(params).filter(([, v]) => v !== null && v !== undefined && v !== '')
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
-  function fmt(v) {
+  const qs = (params) => Object.entries(params).filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== false)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v === true ? '1' : v)}`).join('&');
+  function fmt(v) {   // readout numbers only
     if (v === null || v === undefined || !Number.isFinite(v)) return v === null || v === undefined ? '' : String(v);
     const a = Math.abs(v);
     if (a !== 0 && (a < 1e-3 || a >= 1e4)) return v.toExponential(3);
     return String(Number(v.toPrecision(5)));
   }
-  // SI prefix for an axis of unit m / s / Hz: [scale, shown unit]
-  const PREFIXES = [[1e-15, 'f'], [1e-12, 'p'], [1e-9, 'n'], [1e-6, 'µ'], [1e-3, 'm'], [1, ''], [1e3, 'k'],
-                    [1e6, 'M'], [1e9, 'G'], [1e12, 'T']];
-  function siScale(unit, values) {
-    if (!['m', 's', 'Hz'].includes(unit)) return [1, unit];
-    let big = 0;
-    for (const v of values) if (Number.isFinite(v)) big = Math.max(big, Math.abs(v));
-    if (!big) return [1, unit];
-    let best = PREFIXES[0];
-    for (const p of PREFIXES) if (big >= p[0] * 0.999) best = p;
-    if (unit === 'm' && best[0] > 1) best = [1, ''];   // no km
-    return [best[0], best[1] + unit];
-  }
-  const axisText = (label, unit) => (unit && unit !== '1' ? `${label} [${unit}]` : label);
-
-  // typed array of a stored array id (apiBinary may hand an ArrayBuffer or a typed array)
-  async function fetchArray(id, dtype) {
-    const Kind = { float32: Float32Array, float64: Float64Array }[dtype];
+  const DTYPES = { float32: Float32Array, float64: Float64Array, uint8: Uint8Array };
+  async function fetchArray(id, dtype = 'float64') {
+    const Kind = DTYPES[dtype];
     if (!Kind) throw new Error(`array ${id}: unsupported dtype ${dtype}`);
     const data = await OS.apiBinary(`/array/${id}`);
-    if (data instanceof Kind) return data;
-    if (data instanceof ArrayBuffer) return new Kind(data);
-    if (ArrayBuffer.isView(data)) return new Kind(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-    throw new Error(`array ${id}: apiBinary returned ${Object.prototype.toString.call(data)}`);
+    if (!(data instanceof ArrayBuffer)) throw new Error(`array ${id}: apiBinary returned ${Object.prototype.toString.call(data)}`);
+    return new Kind(data);
   }
-
-  // OSPlot series of a server xy plot ({x_label, x_unit, y_label, series: [{name, unit, x, y}]}), x scaled to SI prefix
-  async function plotSeries(plot) {
-    await loadPlotStyle();   // drawPlot (sync) reads the cached style
-    const xs = await Promise.all(plot.series.map((s) => fetchArray(s.x, 'float64')));
-    const ys = await Promise.all(plot.series.map((s) => fetchArray(s.y, 'float64')));
-    const [scale, unit] = siScale(plot.x_unit, xs.length ? xs[0] : []);
-    const series = plot.series.map((s, i) => ({
-      name: s.unit && s.unit !== '1' ? `${s.name} [${s.unit}]` : s.name,
-      x: scale === 1 ? xs[i] : Float64Array.from(xs[i], (v) => v / scale), y: ys[i] }));
-    const units = [...new Set(plot.series.map((s) => s.unit).filter((u) => u && u !== '1'))];
-    const ylabel = plot.y_label + (units.length === 1 && !plot.y_label.includes('[') ? ` [${units[0]}]` : '');
-    return { series, options: { xlabel: axisText(plot.x_label, unit), ylabel, xlog: plot.log_x, ylog: plot.log_y,
-                                title: plot.name } };
+  function failed(what, e) {
+    OS.showError(`${what}: ${e && e.message ? e.message : String(e)}`, e && e.traceback);
   }
+  function fillSelect(select, items, keep) {   // items [[value, text, title?]]; keep: value to keep when listed
+    select.replaceChildren(...items.map(([value, text, title]) => el('option', { value, text, title })));
+    if (keep !== undefined && keep !== null && items.some(([value]) => value === keep)) select.value = keep;
+  }
+  const selectedValues = (select) => [...select.selectedOptions].map((o) => o.value);
 
-  // the shared curve PlotStyle (app_settings 'curve_plot_style', as the Qt _SharedPlotStyle): read once, given to
-  // every OSPlot so the screen and Export plot follow it; null entries are reset fields (PlotStyle default)
+  // the shared curve PlotStyle (app_settings 'curve_plot_style', as the Qt _SharedPlotStyle)
   let plotStyle = null, plotStylePromise = null;
   function loadPlotStyle() {
     if (!plotStylePromise) {
@@ -82,124 +60,347 @@
         const stored = reply.settings.curve_plot_style;
         if (!stored || typeof stored !== 'object') throw new Error('settings: curve_plot_style is not an object');
         plotStyle = Object.fromEntries(Object.entries(stored).filter(([, v]) => v !== null));
-      }).catch((e) => { plotStylePromise = null; throw e; });   // retried by the next plot
+      }).catch((e) => { plotStylePromise = null; throw e; });
     }
     return plotStylePromise;
   }
 
-  // a holder's OSPlot destroyed (it observes the document root and the colour scheme) -> an empty holder
-  function dropPlot(holder) {
-    if (holder && holder.plot) holder.plot.destroy();
-    return {};
+  /* dropdown menu of a button: items() -> [{label, action, disabled} | {label, items: [...]} | 'sep'] */
+  let openMenu = null;
+  function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } }
+  document.addEventListener('pointerdown', (e) => { if (openMenu && !openMenu.contains(e.target)) closeMenu(); }, true);
+  function menuButton(text, title, items) {
+    const button = el('button', { text: `${text} ▾`, title });
+    button.addEventListener('click', () => {
+      if (openMenu) { closeMenu(); return; }
+      const rect = button.getBoundingClientRect();
+      openMenu = el('div', { class: 'res-menu', style: `left:${rect.left}px; top:${rect.bottom + 2}px` },
+        ...menuEntries(items()));
+      document.body.append(openMenu);
+    });
+    return button;
+  }
+  function menuEntries(items) {
+    return items.map((item) => {
+      if (item === 'sep') return el('hr');
+      if (item.items) {
+        return el('div', { class: 'res-sub' }, el('div', { class: 'res-subtitle', text: item.label }),
+          ...(item.items.length ? menuEntries(item.items) : [el('div', { class: 'res-item', disabled: true, text: '(none)' })]));
+      }
+      return el('div', { class: 'res-item', disabled: !!item.disabled, text: item.label,
+        onclick: () => { if (item.disabled) return; closeMenu(); item.action(); } });
+    });
   }
 
-  // one OSPlot per host element, recreated only when its axes change (labels, log modes): data and title changes go
-  // through setOptions / setSeries so the user's zoom survives a redraw (the Qt rule)
-  function drawPlot(host, holder, data) {
-    const { xlabel, ylabel, xlog, ylog } = data.options;
-    const key = JSON.stringify({ xlabel, ylabel, xlog, ylog });
-    if (!holder.plot || holder.key !== key) {
-      if (holder.plot) holder.plot.destroy();
-      host.replaceChildren();
-      holder.plot = OSPlot.create(host, { ...data.options, style: plotStyle || {} });
-      holder.key = key;
-      host.append(el('button', { class: 'res-export', text: 'Export plot…', title: 'Write this plot as shown '
-        + '(PDF, SVG, EPS or PNG)', onclick: () => exportPlot(holder) }));
-    } else {
-      holder.plot.setOptions(data.options);
-    }
-    holder.series = data.series;
-    holder.title = data.options.title || '';
-    holder.plot.setSeries(data.series);
+  /* modal dialog: body nodes + buttons [[text, value]] -> Promise<value> (Escape: null) */
+  function modal(title, body, buttons) {
+    return new Promise((resolve) => {
+      const dialog = el('dialog', { class: 'res-dialog' }, el('h3', { text: title }), ...body,
+        el('div', { class: 'res-row res-buttons' }, ...buttons.map(([text, value]) =>
+          el('button', { text, onclick: () => { dialog.close(); resolve(value); } }))));
+      dialog.addEventListener('cancel', () => resolve(null));
+      dialog.addEventListener('close', () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+    });
   }
 
-  // Export plot: WYSIWYG through POST /api/plot/export (plot_export.py); the path from a prompt (no file dialog
-  // in OS) starting in the remembered export folder
-  async function exportPlot(holder) {
-    const plot = holder.plot;
-    if (!plot || !holder.series) return;
-    let start;
-    try { start = await OS.api('/api/start_dir?kind=export'); } catch (e) { failed('Export plot: no start folder', e); return; }
-    const stem = (holder.title || 'plot').replace(/[^\w.-]+/g, '_');
-    const sep = start.directory.includes('\\') && !start.directory.includes('/') ? '\\' : '/';
-    const path = window.prompt('Export plot to (.pdf, .svg, .eps or .png):',
-      `${start.directory.replace(/[\\/]+$/, '')}${sep}${stem}.pdf`);
-    if (path === null || !path.trim()) return;
-    const series = holder.series.map((s) => ({ name: String(s.name ?? ''), x: Array.from(s.x), y: Array.from(s.y) }));
+  async function saveDialog(title, initialName, suffixes) {
+    return OS.fileDialog({ mode: 'save', title, kind: 'export', initialName, filter: suffixes });
+  }
+  const TABLE_SUFFIXES = ['.npz', '.csv'], PLOT_SUFFIXES = ['.pdf', '.svg', '.eps', '.png'];
+
+  /* POST an export; its {available, message} goes to the message line */
+  async function postExport(route, body) {
     let reply;
-    try { reply = await OS.post('/api/plot/export', { view_state: plot.viewState(), series, path: path.trim() }); }
-    catch (e) { failed('Export plot failed', e); return; }
-    if (reply && reply.ok === false) { OS.notice(`Export plot failed: ${reply.error}`, true); return; }
-    OS.notice(`Plot written to ${reply.path}`);
-    OS.post('/api/start_dir', { path: reply.path, kind: 'export' }).catch((e) => failed('Export folder not remembered', e));
-  }
-
-  /* --------------------------------------------------------------------------------------------- colour maps */
-  const STOPS = {
-    viridis: ['#440154', '#472d7b', '#3b528b', '#2c728e', '#21918c', '#28ae80', '#5ec962', '#addc30', '#fde725'],
-    inferno: ['#000004', '#1f0c48', '#550f6d', '#88226a', '#ba3655', '#e35933', '#f98e09', '#f5db4b', '#fcffa4'],
-    RdBu_r: ['#053061', '#2166ac', '#4393c3', '#92c5de', '#f7f7f7', '#f4a582', '#d6604d', '#b2182b', '#67001f'],
-    gray: ['#000000', '#ffffff'],
-  };
-  const LUTS = {};
-  function lut(name) {
-    if (!STOPS[name]) name = 'viridis';
-    if (LUTS[name]) return LUTS[name];
-    const stops = STOPS[name].map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
-    const table = new Uint8ClampedArray(256 * 3);
-    for (let k = 0; k < 256; k++) {
-      const t = (k / 255) * (stops.length - 1), i = Math.min(Math.floor(t), stops.length - 2), f = t - i;
-      for (let c = 0; c < 3; c++) table[k * 3 + c] = stops[i][c] + (stops[i + 1][c] - stops[i][c]) * f;
-    }
-    return (LUTS[name] = table);
+    try { reply = await OS.post(`/api/results/${route}`, body); }
+    catch (e) { setMessage(e.message, true); return null; }
+    setMessage(reply.message, !reply.available);
+    return reply;
   }
 
   /* ------------------------------------------------------------------------------------------------ styles */
   document.head.append(el('style', { text: `
-    .res { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 6px; }
+    .res { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 4px; }
     .res-tabs { display: flex; gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--rule); }
-    .res-tabs button { border: none; background: none; padding: 4px 10px; cursor: pointer; color: inherit; }
+    .res-tabs button { border: none; background: none; padding: 4px 8px; cursor: pointer; color: inherit; }
     .res-tabs button[aria-selected="true"] { border-bottom: 2px solid var(--accent); font-weight: 600; }
-    .res-msg { font-size: 12px; opacity: 0.85; user-select: text; white-space: pre-wrap; }
-    .res-msg.bad { color: var(--error); opacity: 1; }
+    .res-msg { font-size: 12px; opacity: 0.9; user-select: text; white-space: pre-wrap; }
+    .res-msg.bad, .res-error { color: var(--error, #c62828); opacity: 1; }
+    .res-error { font-size: 12px; user-select: text; white-space: pre-wrap; }
+    .res-banner { background: #fff3cd; color: #664d03; padding: 3px 6px; font-size: 12px; }
+    .res-progress { background: #e7f0fb; color: #1a3a66; padding: 3px 6px; font-size: 12px; }
+    .res-note { font-size: 12px; opacity: 0.85; white-space: pre-wrap; }
     .res-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .res-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow: auto; }
-    .res [hidden] { display: none !important; }
+    .res [hidden], .res-menu [hidden] { display: none !important; }
     .res-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .res-row select { max-width: 100%; }
-    .res-plot { flex: 1; min-height: 220px; position: relative; }
-    .res-export { position: absolute; left: 4px; top: 2px; z-index: 1; font-size: 11px; padding: 1px 6px; opacity: 0.8; }
-    .res-map { display: flex; gap: 6px; flex: 1; min-height: 220px; }
-    .res-map canvas.img { flex: 1; min-width: 0; width: 100%; height: 100%; image-rendering: pixelated; }
-    .res-map canvas.bar { width: 64px; height: 100%; }
+    .res-grow { flex: 1; }
+    .res-view { display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 240px; }
+    .res-plot { flex: 1; min-height: 200px; position: relative; }
+    .res-polar { min-height: 260px; height: 300px; position: relative; }
+    .res-list { min-height: 3.2em; max-height: 90px; }
+    .res-map { display: flex; gap: 6px; flex: 1; min-height: 240px; }
+    .res-map canvas.img { flex: 1; min-width: 0; width: 100%; height: 100%; }
+    .res-map canvas.bar { width: 74px; height: 100%; }
     .res-table { border-collapse: collapse; font-size: 12px; user-select: text; }
     .res-table th, .res-table td { border: 1px solid var(--rule); padding: 2px 6px; text-align: right; }
     .res-table th { position: sticky; top: 0; background: var(--panel); }
     .res-readout { font-size: 12px; min-height: 1.2em; font-variant-numeric: tabular-nums; }
+    .res-form { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; align-items: center; }
+    .res-menu { position: fixed; z-index: 1000; background: var(--panel, #fff); border: 1px solid var(--rule);
+                box-shadow: 0 2px 8px rgba(0,0,0,.2); padding: 3px 0; font-size: 13px; min-width: 160px; }
+    .res-menu hr { margin: 3px 0; border: none; border-top: 1px solid var(--rule); }
+    .res-item { padding: 3px 14px; cursor: pointer; white-space: nowrap; }
+    .res-item:hover { background: var(--accent); color: #fff; }
+    .res-item[disabled] { opacity: .45; cursor: default; background: none; color: inherit; }
+    .res-subtitle { padding: 3px 10px; opacity: .7; font-size: 12px; }
+    .res-sub .res-item { padding-left: 24px; }
+    .res-dialog { max-width: 560px; }
+    .res-dialog label { display: block; margin: 3px 0; }
+    .res-buttons { justify-content: flex-end; margin-top: 8px; }
   ` }));
 
   /* ------------------------------------------------------------------------------------------------- state */
-  const R = {
-    views: null,            // last GET /api/results
-    tab: 'field',
-    root: null, msg: null, tabs: {}, pages: {},
-    loading: 0,             // token of the last views load (a later one wins)
-    field: { data: null, values: null, holder: null },
-    curves: { holder: {}, key: null },
-    sweep: { holder: {} },
-    derived: { holder: {}, seriesHolder: {} },
-  };
-  const TABS = [['field', 'Field'], ['curves', 'Curves & tables'], ['sweep', 'Sweep'], ['derived', 'Derived']];
+  const R = { views: null, tab: 'field', root: null, msg: null, tabs: {}, pages: {}, loading: 0, texts: {} };
+  const TABS = [['field', 'Field'], ['probes', 'Probes'], ['spectra', 'Spectra'], ['far_field', 'Far field'],
+                ['dft', 'DFT'], ['xy', 'Curves & tables'], ['derived_values', 'Derived values'],
+                ['derived_curves', 'Derived curves'], ['sweep', 'Sweep']];
+  const views = [];   // every PlotView (redrawn when shown / when the results change)
 
   function setMessage(text, bad) {
+    if (!R.msg) return;
     R.msg.textContent = text || '';
     R.msg.classList.toggle('bad', !!bad);
   }
-  function failed(what, e) { OS.showError(what, e && e.message ? e.message : String(e), e && e.traceback); }
+
+  /* ============================================================================================== PlotView */
+  class PlotView {
+    /* request(): the view request ({view, ...choices}) or null; onPayload(reply): the owner's extra data */
+    constructor(host, { request, leading = [], onPayload = null, plotTip = '', seriesTip = '' }) {
+      this.request = request;
+      this.onPayload = onPayload;
+      this.compared = [];           // [{kind: 'file' | 'run', tag, path?, plot}]
+      this.payload = null;
+      this.arrays = new Map();      // array id -> Promise<Float64Array> of this payload
+      this.holder = {};             // {plot: OSPlot, key, series}
+      this.token = 0;
+      this.dirty = true;
+      this.plotSel = el('select', { title: plotTip || 'Plot shown', onchange: () => this.onPlot() });
+      this.unitSel = el('select', { title: 'Curves of one unit are plotted together', onchange: () => this.onUnit() });
+      this.seriesSel = el('select', { title: seriesTip || 'Plot every curve of the chosen unit, or one of them alone',
+                                      onchange: () => this.draw() });
+      const exportData = menuButton('Export curve data', R.texts.export_data_tip, () => this.exportItems());
+      const compare = menuButton('Compare data', R.texts.compare_tip, () => this.compareItems());
+      const exportPlot = el('button', { text: 'Export plot…', title: 'Write the plot as shown (PDF, SVG, EPS or PNG)',
+                                        onclick: () => this.exportPlot() });
+      this.plotHost = el('div', { class: 'res-plot' });
+      this.note = el('div', { class: 'res-note' });
+      this.error = el('div', { class: 'res-error' });
+      this.root = el('div', { class: 'res-view' },
+        el('div', { class: 'res-row' }, ...leading, this.plotSel, this.unitSel, this.seriesSel,
+          el('span', { class: 'res-grow' }), exportData, compare, exportPlot),
+        this.plotHost, this.note, this.error);
+      host.append(this.root);
+      views.push(this);
+    }
+
+    visible() { return this.root.offsetParent !== null; }
+
+    requestRedraw() {   // now when shown, else when its tab is shown
+      this.dirty = true;
+      if (this.visible()) this.refresh();
+    }
+
+    async refresh() {
+      this.dirty = false;
+      const request = this.request();
+      const token = ++this.token;
+      if (!request) { this.payload = null; this.fill(); return; }
+      let reply;
+      try { reply = await OS.post('/api/results/view', { ...request, compared: this.compared }); }
+      catch (e) { if (token === this.token) { this.error.textContent = e.message; } return; }
+      if (token !== this.token) return;
+      if (!reply.available) { this.payload = null; this.fill(); this.error.textContent = reply.message || ''; return; }
+      this.payload = reply;
+      this.arrays = new Map();
+      if (this.onPayload) this.onPayload(reply);
+      this.fill();
+    }
+
+    fill() {   // plot choices (kept by name), then units and series
+      const plots = this.payload ? this.payload.plots : [];
+      fillSelect(this.plotSel, plots.map((p, i) => [String(i), p.name]), undefined);
+      const keep = plots.findIndex((p) => p.name === this.shownName);
+      this.plotSel.value = String(keep >= 0 ? keep : 0);
+      this.plotSel.hidden = plots.length < 2;
+      this.onPlot();
+    }
+
+    shownPlot() { return this.payload ? this.payload.plots[Number(this.plotSel.value) || 0] || null : null; }
+
+    onPlot() {
+      const plot = this.shownPlot();
+      if (plot) this.shownName = plot.name;
+      const groups = plot ? plot.groups : [];
+      const unit = this.unitSel.value !== '' ? this.shownUnit : null;
+      fillSelect(this.unitSel, groups.map((g, i) => [String(i), g.text]), undefined);
+      const index = groups.findIndex((g) => g.unit === unit);
+      this.unitSel.value = String(index >= 0 ? index : 0);
+      this.unitSel.hidden = groups.length < 2;
+      this.onUnit();
+    }
+
+    onUnit() {
+      const plot = this.shownPlot();
+      const group = plot && plot.groups[Number(this.unitSel.value) || 0];
+      if (group) this.shownUnit = group.unit;
+      const names = group ? group.series : [];
+      const chosen = this.seriesSel.value;
+      fillSelect(this.seriesSel, [['', 'All series'], ...names.map((n) => [n, n])], chosen);
+      this.seriesSel.hidden = names.length < 2;
+      this.draw();
+    }
+
+    array(id) {
+      if (!this.arrays.has(id)) this.arrays.set(id, fetchArray(id, 'float64'));
+      return this.arrays.get(id);
+    }
+
+    async draw() {
+      const payload = this.payload, plot = this.shownPlot();
+      const errors = payload ? [...payload.errors] : [];
+      this.note.textContent = plot ? plot.note || '' : '';
+      if (!plot || plot.empty) {
+        if (this.holder.plot) this.holder.plot.destroy();
+        this.holder = {};
+        const empty = payload ? `No plot yet: ${payload.empty_text}.` : '';
+        this.plotHost.replaceChildren(el('div', { class: 'res-msg', text: empty }));
+        this.error.textContent = errors.join('; ');
+        return;
+      }
+      const groupIndex = Number(this.unitSel.value) || 0, group = plot.groups[groupIndex];
+      const chosen = this.seriesSel.value || null;
+      const drawn = plot.series.filter((s) => s.group === groupIndex && (!chosen || s.name === chosen) && !s.empty);
+      const names = new Set(drawn.map((s) => s.name));
+      const shows = (o) => (o.series !== null ? names.has(o.series) : o.group !== null ? o.group === groupIndex : true);
+      const overlays = plot.overlays.filter(shows);
+      for (const e of plot.overlay_errors) if (shows(e) && !errors.includes(e.text)) errors.push(e.text);
+      const compared = plot.compared.filter((c) => c.group === groupIndex);
+      if (plot.compared_errors[groupIndex]) errors.push(plot.compared_errors[groupIndex]);
+      this.error.textContent = errors.join('; ');
+      const token = this.token;
+      let series;
+      try {
+        await loadPlotStyle();
+        const entries = [
+          ...drawn.map((s) => ({ name: s.name, x: s.x, y: s.y, color: s.color, width: s.width, dash: s.dash,
+                                 marker: s.marker || undefined, markerSize: s.markerSize })),
+          ...overlays.map((o) => ({ name: o.name || '', x: o.x, y: o.y, color: o.color, width: o.width, dash: o.dash })),
+          ...compared.map((c) => ({ name: c.name, x: c.x, y: c.y, color: c.color, width: 1.5, dash: c.dash }))];
+        series = await Promise.all(entries.map(async (e) => ({ ...e, x: await this.array(e.x), y: await this.array(e.y) })));
+      } catch (e) { failed('Results: curves not fetched', e); return; }
+      if (token !== this.token || plot !== this.shownPlot()) return;
+      const options = { xlabel: plot.x_label, xunit: plot.x_units || '', ylabel: group.y_label,
+                        yunit: group.y_units || '', xlog: plot.has_log && plot.log_x, ylog: plot.has_log && plot.log_y,
+                        title: '' };
+      drawPlot(this.plotHost, this.holder, options, series);
+    }
+
+    exportItems() {
+      const payload = this.payload, plot = this.shownPlot();
+      const plots = payload ? payload.plots.filter((p) => !p.empty) : [];
+      return [{ label: 'Shown plot', action: () => this.exportCurves(false) },
+              { label: 'All plots', disabled: plots.length < 2, action: () => this.exportCurves(true) },
+              ...(payload && payload.raw.length ? ['sep', ...payload.raw.map((r) => ({
+                label: r.label, action: () => this.exportRaw(r) }))] : [])];
+    }
+
+    async exportCurves(all) {
+      const request = this.request(), plot = this.shownPlot();
+      if (!request) { setMessage('No curve data to export yet: compute first.', true); return; }
+      const stem = all ? this.payload.all_stem : plot ? plot.export_stem : 'curves';
+      const path = await saveDialog('Export curve data', `${stem}.npz`, all ? ['.npz'] : TABLE_SUFFIXES);
+      if (!path) return;
+      await postExport('export_curves', { request, all, plot: plot ? plot.name : null, path });
+    }
+
+    async exportRaw(raw) {
+      const path = await saveDialog('Export result', raw.name, raw.name.endsWith('.csv') ? ['.csv', '.npz'] : TABLE_SUFFIXES);
+      if (path) await postExport('export_result', { key: raw.key, path });
+    }
+
+    compareItems() {
+      const shown = this.shownPlot();
+      const others = this.payload ? this.payload.plots.filter((p) => !p.empty && (!shown || p.name !== shown.name)) : [];
+      return [{ label: 'Add curve data file', action: () => this.addFile() },
+              { label: 'Add plot of this run', items: others.map((p) => ({
+                label: p.name, action: () => { this.compared.push({ kind: 'run', tag: p.name, plot: p.name }); this.refresh(); } })) },
+              { label: 'Clear compared data', disabled: !this.compared.length,
+                action: () => { this.compared = []; this.refresh(); } }];
+    }
+
+    async addFile() {
+      const path = await OS.fileDialog({ mode: 'open', title: 'Compare curve data', kind: 'import',
+                                         filter: ['.npz', '.csv'] });
+      if (!path) return;
+      let reply;
+      try { reply = await OS.post('/api/results/compare_file', { path, tags: this.compared.map((c) => c.tag) }); }
+      catch (e) { setMessage(e.message, true); return; }
+      if (!reply.available) { setMessage(reply.message, true); return; }
+      let choice = reply.choices[0];
+      if (reply.choices.length > 1) {
+        const select = el('select', {}, ...reply.choices.map((c, i) => el('option', { value: String(i), text: c.label })));
+        const ok = await modal('Compare data', [el('p', { text: `${reply.stem} holds ${reply.choices.length - 1} plots. Compare:` }), select],
+                               [['Cancel', false], ['OK', true]]);
+        if (!ok) return;
+        choice = reply.choices[Number(select.value)];
+      }
+      this.compared.push({ kind: 'file', path, plot: choice.plot, tag: choice.tag });
+      if (!this.shownPlot() || this.shownPlot().empty) setMessage(`Compared data is drawn over a plot: ${this.payload ? this.payload.empty_text : 'compute first'}.`);
+      this.refresh();
+    }
+
+    async exportPlot() {
+      const holder = this.holder, plot = this.shownPlot();
+      if (!holder.plot || !holder.series) { setMessage(`No plot to export yet: ${this.payload ? this.payload.empty_text : 'compute first'}.`, true); return; }
+      const path = await saveDialog('Export plot', `${plot ? plot.export_stem : 'plot'}.pdf`, PLOT_SUFFIXES);
+      if (path) exportOSPlot(holder, path);
+    }
+  }
+
+  // one OSPlot per host, recreated only when its axes change (labels, units, log modes): data changes go through
+  // setSeries so the user's zoom survives a redraw (the Qt rule)
+  function drawPlot(host, holder, options, series) {
+    const { xlabel, ylabel, xunit, yunit, xlog, ylog } = options;
+    const key = JSON.stringify({ xlabel, ylabel, xunit, yunit, xlog, ylog });
+    if (!holder.plot || holder.key !== key) {
+      if (holder.plot) holder.plot.destroy();
+      host.replaceChildren();
+      holder.plot = OSPlot.create(host, { ...options, style: plotStyle || {} });
+      holder.key = key;
+    } else {
+      holder.plot.setOptions(options);
+    }
+    holder.series = series;
+    holder.plot.setSeries(series);
+  }
+
+  async function exportOSPlot(holder, path) {
+    // the data of the view_state series in their order (plot_export matches them by position)
+    const series = holder.series.map((s) => ({ name: String(s.name ?? ''), x: Array.from(s.x), y: Array.from(s.y) }));
+    let reply;
+    try { reply = await OS.post('/api/plot/export', { view_state: holder.plot.viewState(), series, path }); }
+    catch (e) { setMessage(`Export failed: ${e.message}`, true); return; }
+    setMessage(`Plot written to ${reply.path}`);
+  }
 
   /* ------------------------------------------------------------------------------------------------- mount */
   function mount(root) {
     R.root = root;
+    R.banner = el('div', { class: 'res-banner', hidden: true });
+    R.progress = el('div', { class: 'res-progress', hidden: true });
     R.msg = el('div', { class: 'res-msg' });
     const bar = el('div', { class: 'res-tabs', role: 'tablist' });
     const body = el('div', { class: 'res-body' });
@@ -209,13 +410,23 @@
       bar.append(R.tabs[id]);
       body.append(R.pages[id]);
     }
-    root.replaceChildren(el('div', { class: 'res' }, bar, R.msg, body));
+    root.replaceChildren(el('div', { class: 'res' }, R.banner, R.progress, bar, body, R.msg));
+    loadViews(true, true);
+  }
+
+  let built = false;
+  function buildTabs() {   // after the first views (tips come with them)
+    if (built) return;
+    built = true;
     buildField(R.pages.field);
-    buildCurves(R.pages.curves);
+    buildProbes(R.pages.probes);
+    buildSpectra(R.pages.spectra);
+    buildFarField(R.pages.far_field);
+    buildDft(R.pages.dft);
+    buildXy(R.pages.xy);
+    buildDerived(R.pages.derived_values);
+    buildDerivedCurves(R.pages.derived_curves);
     buildSweep(R.pages.sweep);
-    buildDerived(R.pages.derived);
-    selectTab(R.tab);
-    loadViews();
   }
 
   function selectTab(id) {
@@ -224,183 +435,386 @@
       R.tabs[tab].setAttribute('aria-selected', String(tab === id));
       R.pages[tab].hidden = tab !== id;
     }
-    showTab();
+    for (const view of views) if (view.dirty && view.visible()) view.refresh();
+    if (id === 'far_field') drawPolar();
   }
 
-  // content of the shown tab from the current views (each fetches only what it shows)
-  function showTab() {
-    if (!R.views) return;
-    if (R.tab === 'field') showField();
-    else if (R.tab === 'curves') showCurves();
-    else if (R.tab === 'sweep') showSweep();
-    else if (R.tab === 'derived' && !D.data && R.views.available && !R.views.busy) evaluateDerived(true);
-  }
-
-  async function loadViews() {
+  async function loadViews(first, newResults) {   // newResults: a run / build event (the field is shown again)
     const token = ++R.loading;
-    let views;
-    try { views = await OS.api('/api/results'); } catch (e) { failed('Results: could not list the result views', e); return; }
+    let v;
+    try { v = await OS.api('/api/results'); } catch (e) { failed('Results: could not list the result views', e); return; }
     if (token !== R.loading) return;
-    R.views = views;
-    const parts = [views.message || ''];
-    if (views.out_of_date) parts.push('The model changed since these results: they are out of date.');
-    if (views.busy) parts.push('A job is running: results update when it finishes.');
-    setMessage(parts.filter(Boolean).join('\n'), !!views.out_of_date);
-    R.tabs.sweep.hidden = !(views.sweep && views.sweep.length);
-    R.tabs.curves.hidden = !(views.results && views.results.length);
-    R.tabs.derived.hidden = !(views.derived_values.length || views.derived_curves.length || views.derived_series);
+    R.views = v;
+    R.texts = v.texts;
+    buildTabs();
+    R.banner.textContent = v.banner;
+    R.banner.hidden = !v.banner;
+    R.progress.textContent = v.progress;
+    R.progress.hidden = !v.progress;
+    if (first || newResults) setMessage(v.message);   // an edit reload keeps the last export / error message
+    for (const [id] of TABS) R.tabs[id].hidden = id !== 'field' && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);
     if (R.tabs[R.tab].hidden) R.tab = 'field';
-    D.data = null;   // derived values are evaluated again for the new results (on the Derived tab)
-    fillFieldChoices();
-    fillCurveChoices();
-    fillSweepChoices();
+    fillField(newResults);
+    fillLists();
+    for (const view of views) view.dirty = true;
+    loadDerived();
     selectTab(R.tab);
   }
 
   /* ================================================================================================= Field */
-  const F = {};
+  const F = { shown: null, symmetric: null, frames: null, playing: null, follow: true, pausedByView: false,
+              cutCentres: null, dft: null };
   function buildField(page) {
-    F.physics = el('select', { title: 'Physics', onchange: () => { fillComponents(); showField(); } });
-    F.component = el('select', { title: 'Field component', onchange: showField });
-    F.axis = el('select', { title: 'Cut plane (3D)', onchange: () => { fillPositions(); showField(); } });
-    F.position = el('select', { title: 'Cut position', onchange: showField });
-    F.planeRow = el('span', { class: 'res-row' }, 'Cut', F.axis, F.position);
-    F.snapshot = el('input', { type: 'range', min: '-1', max: '-1', value: '-1', step: '1',
-                               title: 'Snapshot (leftmost: the current results state)',
-                               oninput: () => { snapshotLabel(); }, onchange: showField });
-    F.snapshotText = el('span', { class: 'res-msg' });
-    F.unfold = el('input', { type: 'checkbox', onchange: showField });
-    F.cmap = el('select', { title: 'Colour map', onchange: () => drawField() },
-      ...['auto', 'viridis', 'inferno', 'RdBu_r', 'gray'].map((n) => el('option', { value: n, text: n })));
-    F.browser = el('button', { text: 'View in browser', title: 'Write the interactive page of this field (a mode ' +
-      'animation when its physics has one) and open it in a new tab', onclick: () => viewInBrowser() });
+    const T = R.texts;
+    F.physics = el('select', { title: 'Physics whose fields the Field list shows', onchange: () => onPhysics() });
+    F.component = el('select', { onchange: () => onFieldChosen() });
+    F.axis = el('select', { title: T.plane_axis_tip, onchange: () => { fillPositions(); onPlaneChosen(); } });
+    F.position = el('select', { title: T.plane_position_tip, onchange: () => onPlaneChosen() });
+    F.planeLabel = el('span', { text: 'Cut plane' });
+    F.planeRow = el('span', { class: 'res-row' }, F.axis, F.position);
+    F.followBox = el('input', { type: 'checkbox', checked: true, onchange: () => { F.pausedByView = false; } });
+    F.cmap = el('select', { title: 'Colormap', onchange: () => drawField() });
+    F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; drawField(); } });
+    F.unfold = el('input', { type: 'checkbox', title: T.unfold_tip, onchange: () => reshow() });
+    F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => reshow() });
+    F.keptSel = el('select', { title: T.sweep_value_tip, onchange: () => onKeptValue() });
+    F.keptLabel = el('span', { text: 'Sweep value' });
+    F.slider = el('input', { type: 'range', min: '0', max: '0', value: '0', step: '1', disabled: true,
+                             oninput: () => { snapshotLabel(); if (F.frames && framesMatch()) showFrame(Number(F.slider.value)); },
+                             onchange: () => { if (!(F.frames && framesMatch())) scheduleSnapshot(); } });
+    F.snapshotText = el('span', { class: 'res-msg', text: T.no_snapshots });
+    F.play = el('button', { text: 'Play', title: T.play_tip, onclick: () => togglePlay() });
+    F.fps = el('input', { type: 'number', min: '1', max: '60', value: '10', style: 'width: 4em',
+                          onchange: () => { rateLabel(); if (F.playing) startTimer(); } });
+    F.loop = el('input', { type: 'checkbox' });
+    F.fixed = el('input', { type: 'checkbox', checked: true, title: T.fixed_limits_tip,
+                            onchange: () => { if (F.shown && F.shown.kind === 'frame') drawField(); } });
+    F.rate = el('span', { class: 'res-msg' });
+    F.exportVolume = el('button', { text: 'Export volume…', title: T.export_volume_tip, onclick: () => exportVolume() });
     F.image = el('canvas', { class: 'img' });
     F.bar = el('canvas', { class: 'bar' });
+    F.title = el('div', { class: 'res-msg' });
     F.readout = el('div', { class: 'res-readout' });
     F.image.addEventListener('mousemove', hover);
     F.image.addEventListener('mouseleave', () => { F.readout.textContent = ''; });
     new ResizeObserver(() => drawField()).observe(F.image);
+    const label = (text, ...nodes) => [el('span', { text }), el('span', { class: 'res-row' }, ...nodes)];
     page.append(
-      el('div', { class: 'res-row' }, F.physics, F.component),
-      F.planeRow,
-      el('div', { class: 'res-row' }, 'Snapshot', F.snapshot, F.snapshotText),
-      el('div', { class: 'res-row' }, el('label', {}, F.unfold, ' Unfold mirror planes'), F.cmap, F.browser),
-      el('div', { class: 'res-map' }, F.image, F.bar),
-      F.readout);
+      el('div', { class: 'res-form' },
+        ...label('Physics', F.physics), ...label('Field', F.component), F.planeLabel, F.planeRow,
+        el('span'), el('span', { class: 'res-row' }, el('label', {}, F.followBox, ' Follow live updates'),
+          el('button', { text: 'Show', title: 'Show the selected field of the current results', onclick: () => showState() })),
+        ...label('Colormap', F.cmap), el('span'), el('label', {}, F.symmetricBox, ' Symmetric limits about 0'),
+        el('span'), el('span', { class: 'res-row' }, el('label', {}, F.unfold, ' Unfold mirror planes'),
+          el('label', {}, F.mesh, ' Show mesh')),
+        F.keptLabel, F.keptSel,
+        ...label('Snapshot', F.slider), el('span'), F.snapshotText,
+        ...label('Replay', F.play, F.fps, 'fps', el('label', {}, F.loop, ' Loop')),
+        el('span'), el('span', { class: 'res-row' }, el('label', {}, F.fixed, ' Fixed colour limits'), F.rate)),
+      el('div', { class: 'res-row' },
+        el('button', { text: 'Export data…', title: 'Save the shown field (.npz / .csv)', onclick: () => exportField() }),
+        F.exportVolume,
+        el('button', { text: 'View in browser', title: 'Write the interactive page of this field (a mode animation '
+          + 'when its physics has one, the DFT monitor of a DFT map) and open it in a new tab', onclick: () => viewInBrowser() }),
+        el('button', { text: 'Export figure…', title: 'Write the field map as shown (PDF, SVG, EPS or PNG)',
+                       onclick: () => exportFigure() })),
+      F.title, el('div', { class: 'res-map' }, F.image, F.bar), F.readout);
   }
 
-  function fillSelect(select, items, keep) {
-    const previous = keep ? select.value : null;
-    select.replaceChildren(...items.map(([value, text]) => el('option', { value, text })));
-    if (previous !== null && items.some(([value]) => value === previous)) select.value = previous;
-  }
+  const selection = () => (F.physics && F.physics.value && F.component.value
+    ? { physics: F.physics.value, component: F.component.value } : null);
+  const currentPlane = () => (R.views && R.views.planes && F.axis.value && F.position.value !== ''
+    ? `${F.axis.value}:${F.position.value}` : null);
+  const keptIndex = () => (F.keptSel.value === '' ? null : Number(F.keptSel.value));
 
-  function fillFieldChoices() {
+  function fillField(newResults) {
     const v = R.views;
-    const fields = (v && v.fields) || [];
-    const physics = [...new Set(fields.map((f) => f.physics))];
-    const labels = Object.fromEntries(((v && v.physics) || []).map((p) => [p.name, `${p.name} (${p.label})`]));
     const had = F.physics.value;
-    fillSelect(F.physics, physics.map((p) => [p, labels[p] || p]), true);
-    if (!had) {   // first fill: the physics of the first primary field
-      const primary = fields.find((f) => f.primary);
-      if (primary) F.physics.value = primary.physics;
-    }
+    fillSelect(F.physics, v.physics.map((p) => [p.name, p.text, p.tip]), had);
+    if (!had && v.primary_physics) F.physics.value = v.primary_physics;
     fillComponents(true);
-    const planes = v && v.planes;
-    F.planeRow.hidden = !planes;
+    fillSelect(F.cmap, v.colormaps.map((name, i) => [i ? name : '', name]), F.cmap.value);
+    const planes = planeChoices();
+    F.planeLabel.hidden = F.planeRow.hidden = F.exportVolume.hidden = !planes;
     if (planes) {
-      fillSelect(F.axis, [['z', 'Horizontal (xy at z)'], ['y', 'Front (xz at y)'], ['x', 'Side (yz at x)']]
-        .filter(([axis]) => planes[axis] && planes[axis].length), true);
+      fillSelect(F.axis, planes.axes.map((a) => [a.axis, a.text]), F.axis.value || 'z');
       fillPositions(true);
     }
-    const snaps = v && v.snapshots;
-    const count = snaps ? snaps.times.length : 0;
-    F.snapshot.max = String(count - 1);
-    F.snapshot.disabled = !count;
-    if (Number(F.snapshot.value) > count - 1) F.snapshot.value = '-1';
-    snapshotLabel();
+    fillSelect(F.keptSel, v.kept_values.map((k) => [k.index === null ? '' : String(k.index), k.label]), F.keptSel.value);
+    F.keptLabel.hidden = F.keptSel.hidden = v.kept_values.length < 2;
+    setupSlider();
+    if (v.available && !v.busy && selection() && (!F.shown || (newResults && (F.shown.kind === 'state' || F.shown.kind === 'live')))) {
+      showState(true);
+    }
   }
 
+  function planeChoices() { return F.cutCentres || (R.views && R.views.planes); }
+
   function fillComponents(keep) {
-    const fields = ((R.views && R.views.fields) || []).filter((f) => f.physics === F.physics.value);
+    const fields = R.views.fields.filter((f) => f.physics === F.physics.value);
     const before = F.component.value;
-    fillSelect(F.component, fields.map((f) => [f.name, axisText(f.label, f.unit)]), keep);
+    fillSelect(F.component, fields.map((f) => [f.name, f.text]), keep ? before : undefined);
     if (!keep || !fields.some((f) => f.name === before)) {
       const primary = fields.find((f) => f.primary);
       if (primary) F.component.value = primary.name;
     }
+    const physics = R.views.physics.find((p) => p.name === F.physics.value);
+    F.component.title = physics ? physics.tip : '';
   }
 
   function fillPositions(keep) {
-    const centres = (R.views && R.views.planes && R.views.planes[F.axis.value]) || [];
-    const [scale, unit] = siScale('m', centres);
+    const planes = planeChoices();
+    const positions = (planes && planes.positions[F.axis.value]) || [];
     const before = F.position.value;
-    fillSelect(F.position, centres.map((c) => [String(c), `${F.axis.value} = ${fmt(c / scale)} ${unit}`]), keep);
-    if (!keep || F.position.value !== before) F.position.selectedIndex = Math.floor(centres.length / 2);
+    fillSelect(F.position, positions.map((p) => [String(p.position), p.text]), keep ? before : undefined);
+    if (!keep || F.position.value !== before) F.position.selectedIndex = Math.floor(positions.length / 2);
   }
 
-  function snapshotLabel() {
-    const snaps = R.views && R.views.snapshots;
-    const index = Number(F.snapshot.value);
-    if (!snaps || !snaps.times.length) { F.snapshotText.textContent = 'No snapshots'; return; }
-    if (index < 0) { F.snapshotText.textContent = `current state (${snaps.times.length} snapshots)`; return; }
-    const label = snaps.labels[index];
-    const key = `${F.physics.value}.${F.component.value}`;
-    const kept = (snaps.solutions[index] || []).includes(F.physics.value) || snaps.stored_fields.includes(key);
-    F.snapshotText.textContent = `${index + 1}/${snaps.times.length}: ${label || `t = ${fmt(snaps.times[index])} s`}`
-      + (kept ? '' : ' (field not stored)');
+  async function onPhysics() {
+    fillComponents(false);
+    F.cutCentres = null;
+    if (R.views.planes && R.views.physics.some((p) => p.tip)) {   // several meshes: the physics' own cut positions
+      try {
+        const reply = await OS.api(`/api/results/cut_centres?${qs({ physics: F.physics.value })}`);
+        if (reply.available) { F.cutCentres = reply.planes; fillPositions(true); }
+      } catch (e) { failed('Results: cut positions not fetched', e); }
+    }
+    onFieldChosen();
   }
 
-  function fieldQuery() {
-    const query = { physics: F.physics.value, component: F.component.value };
-    if (R.views && R.views.planes && F.axis.value) query.plane = `${F.axis.value}:${F.position.value}`;
-    if (Number(F.snapshot.value) >= 0) query.snapshot = F.snapshot.value;
-    if (F.unfold.checked) query.unfold = '1';
-    return query;
+  function onFieldChosen() {   // gui _apply_field_choice: symmetric default, live field; then show
+    const s = selection();
+    if (!s) return;
+    F.symmetric = null;
+    OS.command('set_live_field', s).catch(() => {});   // a refusal is shown by OS.command
+    snapshotLabel();
+    showState();
+  }
+
+  function onPlaneChosen() {
+    snapshotLabel();
+    if (F.shown && (F.shown.kind === 'snapshot' || F.shown.kind === 'frame')) { stopReplay(); fetchSnapshot(); }
+    else showState();
+  }
+
+  // a cut chosen elsewhere (another view): pick the nearest cell centre on that axis (gui _on_canvas_cut_requested)
+  OS.on('field_cut_requested', ({ axis, position }) => {
+    const planes = planeChoices();
+    if (!planes || !planes.positions[axis] || !planes.positions[axis].length) return;
+    const before = currentPlane();
+    if ((position === null || position === undefined) && F.axis.value === axis) return;
+    F.axis.value = axis;
+    fillPositions(false);
+    if (position !== null && position !== undefined) {
+      const values = planes.positions[axis].map((p) => p.position);
+      let best = 0;
+      values.forEach((value, i) => { if (Math.abs(value - position) < Math.abs(values[best] - position)) best = i; });
+      F.position.selectedIndex = best;
+    }
+    if (currentPlane() !== before) onPlaneChosen();
+  });
+
+  function fieldQuery(extra) {
+    return { ...selection(), plane: currentPlane(), unfold: F.unfold.checked, mesh: F.mesh.checked, ...extra };
   }
 
   let fieldToken = 0;
-  async function showField() {
-    snapshotLabel();
-    const v = R.views;
-    if (!v || !v.available || !F.physics.value || !F.component.value) {
-      F.data = null; drawField(); return;
-    }
-    if (v.busy) return;
+  async function readField(query, kind) {   // GET /api/results/field -> shown
     const token = ++fieldToken;
     let reply;
-    try { reply = await OS.api(`/api/results/field?${qs(fieldQuery())}`); }
-    catch (e) { failed('Results: field not fetched', e); return; }
-    if (token !== fieldToken) return;
-    if (!reply.available) { setMessage(reply.message, true); return; }
-    if (reply.note) OS.notice(reply.note, true);
-    let values;
-    try { values = await fetchArray(reply.array_id, reply.dtype); }
-    catch (e) { failed('Results: field values not fetched', e); return; }
-    if (token !== fieldToken) return;
-    F.data = reply;
-    F.values = values;
+    try { reply = await OS.api(`/api/results/field?${qs(query)}`); }
+    catch (e) { setMessage(`Field not read: ${e.message}`, true); return null; }
+    if (token !== fieldToken) return null;
+    if (!reply.available) {
+      if (kind === 'live') return null;   // an evicted live frame (a newer one is on its way): not an error
+      if (reply.snapshot_problem && F.shown) restoreShownPlane();
+      setMessage(reply.message, true);
+      return null;
+    }
+    const shown = await withArrays(reply);
+    if (token !== fieldToken || !shown) return null;
+    showField({ ...shown, kind, query });
+    return shown;
+  }
+
+  async function withArrays(reply) {
+    try {
+      const values = await fetchArray(reply.array_id, reply.dtype);
+      const mesh = reply.mesh_lines ? [await fetchArray(reply.mesh_lines.u), await fetchArray(reply.mesh_lines.v)] : null;
+      return { reply, values, mesh };
+    } catch (e) { failed('Results: field values not fetched', e); return null; }
+  }
+
+  function restoreShownPlane() {   // an unstored vertical cut: the combos go back to the shown field's cut
+    const plane = F.shown && F.shown.reply.plane;
+    if (!plane || plane[0] === F.axis.value) return;
+    F.axis.value = plane[0];
+    fillPositions(false);
+    const index = [...F.position.options].findIndex((o) => Number(o.value) === plane[1]);
+    if (index >= 0) F.position.selectedIndex = index;
+    snapshotLabel();
+  }
+
+  function showField(shown) {
+    F.shown = shown;
+    if (shown.reply.note) setMessage(shown.reply.note, true);
+    if (F.symmetric === null) F.symmetricBox.checked = shown.reply.levels.default_symmetric;
     drawField();
+    // the canvas field view shows the same field (canvas.js posts it to /api/scene/field)
+    window.dispatchEvent(new CustomEvent('os:field-shown', { detail: { physics: reply.physics,
+      component: reply.component, plane: reply.plane ? `${reply.plane[0]}:${reply.plane[1]}` : null,
+      snapshot: reply.snapshot, unfold: F.unfold.checked, colormap: F.cmap.value === 'auto' ? null : F.cmap.value } }));
   }
 
-  function fieldCmap() {
-    const chosen = F.cmap.value;
-    if (chosen !== 'auto') return chosen;
-    return F.data && F.data.signed ? 'RdBu_r' : (F.data && STOPS[F.data.cmap] ? F.data.cmap : 'viridis');
+  function showState(quiet) {   // gui show_selected_field: the session state
+    stopReplay();
+    if (!selection()) { if (!quiet) setMessage('No fields yet: build the model first.', true); return; }
+    if (!R.views.available || R.views.busy) return;
+    F.dft = null;
+    readField(fieldQuery({}), 'state');
   }
 
-  // layout of the image in the canvas: physical aspect kept, centred
-  function imageBox(canvas, data) {
-    const [u0, u1, v0, v1] = data.extent;
-    const w = canvas.width, h = canvas.height, aspect = Math.abs((u1 - u0) / (v1 - v0)) || 1;
-    let bw = w, bh = w / aspect;
-    if (bh > h) { bh = h; bw = h * aspect; }
-    return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
+  function reshow() {   // unfold / mesh toggled: the same view again
+    if (!F.shown) return;
+    if (F.shown.kind === 'frame') { F.frames = null; showFrame(Number(F.slider.value)); fetchSnapshot(); return; }
+    readField({ ...F.shown.query, unfold: F.unfold.checked, mesh: F.mesh.checked }, F.shown.kind);
   }
 
-  function drawField() {
+  function pauseFollow() {   // a snapshot / DFT view unticks Follow live; the next run ticks it again
+    if (F.followBox.checked) { F.followBox.checked = false; F.pausedByView = true; }
+  }
+
+  // Follow live: a live frame of the selected field is shown (newest wins while one is read)
+  let liveBusy = false, livePending = null;
+  function followLive(d) {
+    const s = selection();
+    if (!F.followBox || !F.followBox.checked || !s || !d.meta || d.meta.physics !== s.physics || d.meta.component !== s.component) return;
+    if (liveBusy) { livePending = d; return; }
+    liveBusy = true;
+    readField({ live: d.id, unfold: F.unfold.checked, mesh: F.mesh.checked }, 'live').finally(() => {
+      liveBusy = false;
+      if (livePending) { const next = livePending; livePending = null; followLive(next); }
+    });
+  }
+  OS.on('live_frame', followLive);
+
+  /* ---- snapshots ---- */
+  function snapshotInfo() {
+    const kept = keptIndex();
+    if (kept === null) return R.views && R.views.snapshots;
+    const entry = R.views.kept_values.find((k) => k.index === kept);
+    return entry ? entry.snapshots : null;
+  }
+
+  function setupSlider() {
+    stopReplay();
+    F.frames = null;
+    const info = snapshotInfo();
+    const count = info ? info.count : 0;
+    F.slider.max = String(Math.max(0, count - 1));
+    F.slider.value = String(info ? info.start : 0);
+    F.slider.disabled = !count;
+    snapshotLabel();
+    rateLabel();
+  }
+
+  let labelToken = 0;
+  async function snapshotLabel() {
+    const info = snapshotInfo(), s = selection();
+    if (!info || !info.count || !s) { F.snapshotText.textContent = R.texts.no_snapshots || ''; return; }
+    const token = ++labelToken;
+    try {
+      const reply = await OS.api(`/api/results/snapshot_label?${qs({ ...s, plane: currentPlane(), kept: keptIndex(), index: F.slider.value })}`);
+      if (token === labelToken) F.snapshotText.textContent = reply.text;
+    } catch (e) { failed('Results: snapshot label', e); }
+  }
+
+  function rateLabel() {
+    const info = snapshotInfo();
+    F.rate.textContent = info && info.rates ? info.rates[String(Math.max(1, Math.min(60, Number(F.fps.value) || 10)))] || '' : '';
+  }
+
+  function onKeptValue() {   // the chosen sweep value's kept snapshots (or the session's), then show the slider's one
+    setupSlider();
+    fetchSnapshot();
+  }
+
+  let snapshotTimer = null;
+  function scheduleSnapshot() { clearTimeout(snapshotTimer); snapshotTimer = setTimeout(fetchSnapshot, 150); }
+
+  function fetchSnapshot() {
+    const info = snapshotInfo();
+    if (!info || !info.count || !selection()) return;
+    pauseFollow();
+    F.dft = null;
+    readField(fieldQuery({ snapshot: F.slider.value, kept: keptIndex() }), 'snapshot');
+  }
+
+  /* ---- replay ---- */
+  const framesKey = () => JSON.stringify([selection(), currentPlane(), keptIndex(), F.unfold.checked, F.mesh.checked]);
+  function framesMatch() { return F.frames && F.frames.key === framesKey(); }
+
+  async function togglePlay() {
+    if (F.playing) { stopReplay(); return; }
+    if (!snapshotInfo() || !snapshotInfo().count) { setMessage('No snapshots to replay: run a study with an output interval first.', true); return; }
+    F.play.textContent = 'Pause';
+    F.playing = true;
+    if (!framesMatch()) {
+      setMessage('Loading replay frames…');
+      const key = framesKey();
+      let reply;
+      try { reply = await OS.api(`/api/results/frames?${qs(fieldQuery({ kept: keptIndex() }))}`); }
+      catch (e) { stopReplay(); setMessage(`Replay failed: ${e.message}`, true); return; }
+      if (!reply.available) { stopReplay(); setMessage(reply.message, true); return; }
+      const frames = await Promise.all(reply.frames.map(withArrays));
+      if (frames.some((f) => !f)) { stopReplay(); return; }
+      F.frames = { key, frames };
+      setMessage(reply.message);
+      if (!F.playing) return;
+    }
+    let index = Number(F.slider.value);
+    if (index > 0 && index >= Number(F.slider.max)) index = 0;
+    F.slider.value = String(index);
+    showFrame(index);
+    startTimer();
+  }
+
+  function startTimer() {
+    clearInterval(F.timer);
+    F.timer = setInterval(advance, Math.round(1000 / Math.max(1, Math.min(60, Number(F.fps.value) || 10))));
+  }
+
+  function advance() {
+    if (!framesMatch()) { stopReplay(); return; }
+    let next = Number(F.slider.value) + 1;
+    if (next > Number(F.slider.max)) {
+      if (!F.loop.checked) { stopReplay(); return; }
+      next = 0;
+    }
+    F.slider.value = String(next);
+    snapshotLabel();
+    showFrame(next);
+  }
+
+  function showFrame(index) {
+    const frame = F.frames && F.frames.frames[index];
+    if (!frame) return;
+    pauseFollow();
+    showField({ ...frame, kind: 'frame', query: fieldQuery({ snapshot: index, kept: keptIndex() }) });
+  }
+
+  function stopReplay() {
+    clearInterval(F.timer);
+    F.playing = null;
+    if (F.play) F.play.textContent = 'Play';
+  }
+
+  /* ---- drawing ---- */
+  let lutToken = 0;
+  async function drawField() {
+    const shown = F.shown;
     const canvas = F.image, bar = F.bar, dpr = window.devicePixelRatio || 1;
+    if (!canvas) return;
     for (const c of [canvas, bar]) {
       c.width = Math.max(1, Math.round(c.clientWidth * dpr));
       c.height = Math.max(1, Math.round(c.clientHeight * dpr));
@@ -408,13 +822,18 @@
     const ctx = canvas.getContext('2d'), bctx = bar.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     bctx.clearRect(0, 0, bar.width, bar.height);
-    const data = F.data;
-    if (!data || !F.values) return;
-    const [nu, nv] = data.shape, values = F.values, table = lut(fieldCmap());
-    const [low, high] = data.levels || [0, 1];
+    if (!shown) { F.title.textContent = ''; return; }
+    const reply = shown.reply;
+    const token = ++lutToken;
+    let table;
+    try { table = await OS.colormap(F.cmap.value || reply.cmap); }
+    catch (e) { failed('Results: colormap not fetched', e); return; }
+    if (token !== lutToken || shown !== F.shown) return;
+    const [low, high] = shownLevels(reply);
+    F.title.textContent = reply.title;
+    const [nu, nv] = reply.shape, values = shown.values;
     const span = high - low || 1;
-    const image = new ImageData(nu, nv);
-    const pixels = image.data;
+    const image = new ImageData(nu, nv), pixels = image.data;
     for (let iu = 0; iu < nu; iu++) {
       for (let iv = 0; iv < nv; iv++) {
         const value = values[iu * nv + iv], p = ((nv - 1 - iv) * nu + iu) * 4;   // v up
@@ -426,10 +845,18 @@
     const tile = document.createElement('canvas');
     tile.width = nu; tile.height = nv;
     tile.getContext('2d').putImageData(image, 0, 0);
-    const box = imageBox(canvas, data);
+    const box = imageBox(canvas, reply);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(tile, box.x, box.y, box.w, box.h);
-    // colour bar: gradient + low / mid / high labels
+    if (shown.mesh) {   // Show mesh: the cell lines of the field's cells
+      const [u0, u1, v0, v1] = reply.extent;
+      const X = (u) => box.x + ((u - u0) / (u1 - u0)) * box.w, Y = (v) => box.y + (1 - (v - v0) / (v1 - v0)) * box.h;
+      ctx.strokeStyle = 'rgba(0,0,0,0.32)'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const u of shown.mesh[0]) { ctx.moveTo(X(u), box.y); ctx.lineTo(X(u), box.y + box.h); }
+      for (const v of shown.mesh[1]) { ctx.moveTo(box.x, Y(v)); ctx.lineTo(box.x + box.w, Y(v)); }
+      ctx.stroke();
+    }
     const ink = getComputedStyle(R.root).color || '#000';
     const top = 8 * dpr, bottom = bar.height - 8 * dpr, gw = 14 * dpr;
     for (let y = top; y < bottom; y++) {
@@ -440,216 +867,307 @@
     bctx.fillStyle = ink;
     bctx.font = `${10 * dpr}px sans-serif`;
     bctx.textBaseline = 'middle';
-    for (const [f, value] of [[0, high], [0.5, (low + high) / 2], [1, low]]) {
-      bctx.fillText(fmt(value), gw + 5 * dpr, top + f * (bottom - top));
-    }
-    bctx.save();
-    bctx.translate(bar.width - 4 * dpr, (top + bottom) / 2);
-    bctx.rotate(-Math.PI / 2);
-    bctx.textAlign = 'center';
-    bctx.fillText(axisText(data.label, data.unit), 0, 0);
-    bctx.restore();
-    const when = data.time_label || (data.time ? `t = ${fmt(data.time)} s` : '');
-    F.readout.textContent = `${data.physics}.${data.component}${when ? ' at ' + when : ''}`
-      + (data.plane ? `, ${data.plane[0]} = ${fmt(data.plane[1])} m` : '') + (data.mesh ? `, mesh '${data.mesh}'` : '');
+    for (const [f, value] of [[0, high], [0.5, (low + high) / 2], [1, low]]) bctx.fillText(fmt(value), gw + 5 * dpr, top + f * (bottom - top));
+  }
+
+  function shownLevels(reply) {   // the fixed replay limits when ticked, symmetric or plain by the box
+    const symmetric = F.symmetricBox.checked ? 'symmetric' : 'plain';
+    const levels = F.shown && F.shown.kind === 'frame' && F.fixed.checked && reply.fixed_levels ? reply.fixed_levels : reply.levels;
+    return levels[symmetric];
+  }
+
+  function imageBox(canvas, reply) {   // physical aspect kept, centred
+    const [u0, u1, v0, v1] = reply.extent;
+    const w = canvas.width, h = canvas.height, aspect = Math.abs((u1 - u0) / (v1 - v0)) || 1;
+    let bw = w, bh = w / aspect;
+    if (bh > h) { bh = h; bw = h * aspect; }
+    return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
   }
 
   function hover(event) {
-    const data = F.data;
-    if (!data || !F.values) return;
-    const dpr = window.devicePixelRatio || 1, rect = F.image.getBoundingClientRect();
-    const box = imageBox(F.image, data);
+    const shown = F.shown;
+    if (!shown) return;
+    const reply = shown.reply, dpr = window.devicePixelRatio || 1, rect = F.image.getBoundingClientRect();
+    const box = imageBox(F.image, reply);
     const px = (event.clientX - rect.left) * dpr - box.x, py = (event.clientY - rect.top) * dpr - box.y;
     if (px < 0 || py < 0 || px >= box.w || py >= box.h) { F.readout.textContent = ''; return; }
-    const [nu, nv] = data.shape, [u0, u1, v0, v1] = data.extent;
+    const [nu, nv] = reply.shape, [u0, u1, v0, v1] = reply.extent;
     const iu = Math.min(nu - 1, Math.floor((px / box.w) * nu)), iv = Math.min(nv - 1, Math.floor((1 - py / box.h) * nv));
     const u = u0 + ((iu + 0.5) / nu) * (u1 - u0), v = v0 + ((iv + 0.5) / nv) * (v1 - v0);
-    const [scale, unit] = siScale('m', [u0, u1, v0, v1]);
-    F.readout.textContent = `${data.axes[0]} = ${fmt(u / scale)} ${unit}, ${data.axes[1]} = ${fmt(v / scale)} ${unit}: `
-      + `${fmt(F.values[iu * nv + iv])}${data.unit && data.unit !== '1' ? ' ' + data.unit : ''}`;
+    F.readout.textContent = `${reply.axes[0]} = ${fmt(u)} m, ${reply.axes[1]} = ${fmt(v)} m: `
+      + `${fmt(shown.values[iu * nv + iv])}${reply.unit && reply.unit !== '1' ? ' ' + reply.unit : ''}`;
+  }
+
+  /* ---- exports / View in browser ---- */
+  function shownBody(path) {
+    const query = { ...F.shown.query, unfold: F.unfold.checked, path };
+    delete query.mesh;
+    if (F.shown.kind === 'frame') query.snapshot = Number(F.slider.value);
+    return query;
+  }
+
+  async function exportField() {
+    if (!F.shown) { setMessage('No field shown: show a field first.', true); return; }
+    const path = await saveDialog('Export field data', `${F.shown.reply.export_stem}.npz`, TABLE_SUFFIXES);
+    if (path) postExport('export_field', shownBody(path));
+  }
+
+  async function exportVolume() {
+    const s = selection();
+    if (!s) { setMessage('Volume export needs a built 3D model: build it and select a field first.', true); return; }
+    const stem = F.shown ? F.shown.reply.export_stem : `${s.physics}_${s.component}`;
+    const path = await saveDialog('Export volume data', `${stem}_volume.npz`, ['.npz']);
+    if (path) postExport('export_volume', { ...s, path });
+  }
+
+  async function exportFigure() {
+    if (!F.shown) { setMessage('No field shown: show a field first.', true); return; }
+    const path = await saveDialog('Export figure', 'field.pdf', PLOT_SUFFIXES);
+    if (!path) return;
+    const body = shownBody(path);
+    body.cmap = F.cmap.value || F.shown.reply.cmap;
+    body.levels = shownLevels(F.shown.reply);
+    body.view = { width: F.image.clientWidth + F.bar.clientWidth, height: F.image.clientHeight };
+    postExport('export_figure', body);
   }
 
   async function viewInBrowser(fields) {
-    if (!F.physics.value || !F.component.value) { OS.notice('Nothing to view in the browser: show a field first', true); return; }
-    // open the tab now (inside the click): browsers block window.open after an await
-    const tab = window.open('', '_blank');
-    const body = { field: `${F.physics.value}.${F.component.value}` };
+    const s = F.shown ? { physics: F.shown.reply.physics, component: F.shown.reply.component } : selection();
+    if (!s) { setMessage('Nothing to view in the browser: show a field first.', true); return; }
+    const tab = window.open('', '_blank');   // inside the click: browsers block window.open after an await
+    const body = { field: `${s.physics}.${s.component}` };
+    if (F.shown && F.shown.kind === 'dft' && F.dft) body.dft = F.dft;
     if (fields) body.fields = fields;
     let reply;
     try { reply = await OS.post('/api/results/export_html', body); }
-    catch (e) { if (tab) tab.close(); failed('View in browser failed', e); return; }
-    if (!reply.available) { if (tab) tab.close(); OS.notice(reply.message, true); return; }
-    if (reply.too_large) {   // a mode animation past the size cap: choose the groups to keep
+    catch (e) { if (tab) tab.close(); setMessage(`View in browser failed: ${e.message}`, true); return; }
+    if (!reply.available) { if (tab) tab.close(); setMessage(reply.message, true); return; }
+    if (reply.too_large) {   // a mode animation past the size cap: the mode page ask
       if (tab) tab.close();
-      const names = Object.keys(reply.sizes);
-      const text = names.map((n) => `${n}: ${(reply.sizes[n] / 1e6).toFixed(0)} MB`).join('\n');
-      const answer = window.prompt(`The mode page would be large (limit ${(reply.max_bytes / 1e6).toFixed(0)} MB):\n`
-        + `${text}\nGroups to keep (comma separated):`, names.slice(0, 1).join(', '));
-      if (answer === null) { OS.notice('View in browser cancelled'); return; }
-      viewInBrowser(answer.split(',').map((s) => s.trim()).filter(Boolean));
+      const boxes = reply.groups.map((g) => el('input', { type: 'checkbox', checked: g.checked }));
+      const total = el('p');
+      const update = () => { total.textContent = reply.totals[reply.groups.filter((g, i) => boxes[i].checked).map((g) => g.group).join(',')]; };
+      boxes.forEach((b) => b.addEventListener('change', update));
+      update();
+      const ok = await modal(reply.title, [el('p', { text: reply.intro, style: 'white-space: pre-wrap' }),
+        ...reply.groups.map((g, i) => el('label', {}, boxes[i], ` ${g.text}`)), total], [['Cancel', false], ['OK', true]]);
+      if (!ok) return;
+      viewInBrowser(reply.groups.filter((g, i) => boxes[i].checked).map((g) => g.group));
       return;
     }
     if (tab) tab.location.href = reply.url; else window.open(reply.url, '_blank');
-    OS.notice(`Opened ${reply.what} in a new tab (written to ${reply.path})`);
+    setMessage(`Opened ${reply.what} in a new tab (written to ${reply.path})`);
   }
 
-  /* ================================================================================================ Curves */
-  const C = {};
-  function buildCurves(page) {
-    C.result = el('select', { title: 'Feature result', onchange: showCurves });
-    C.plotChoice = el('select', { title: 'Plot (far field: one per wavelength)', onchange: () => drawCurves() });
-    C.plot = el('div', { class: 'res-plot' });
-    C.table = el('div', { style: 'overflow:auto; max-height: 40%' });
-    page.append(el('div', { class: 'res-row' }, C.result, C.plotChoice), C.plot, C.table);
+  /* ================================================================================== Probes / Spectra / FF */
+  const P = {}, S = {}, FF = {}, D = {}, X = {}, W = {}, DV = {}, DC = {};
+  function resultList(onchange) {
+    return el('select', { multiple: true, class: 'res-list', title: R.texts.result_list_tip, onchange });
   }
 
-  function fillCurveChoices() {
-    const results = (R.views && R.views.results) || [];
-    const before = C.result.value;
-    const groups = {};
-    for (const r of results) (groups[r.group] = groups[r.group] || []).push(r);
-    C.result.replaceChildren(...Object.entries(groups).map(([group, items]) =>
-      el('optgroup', { label: group }, ...items.map((r) => el('option', { value: r.key, text: r.key,
-        disabled: !r.curves, title: r.curves ? r.kind : `${r.kind}: shown in View in browser` })))));
-    if (results.some((r) => r.key === before && r.curves)) C.result.value = before;
-    else { const first = results.find((r) => r.curves); if (first) C.result.value = first.key; }
-    C.data = null;
+  function buildProbes(page) {
+    P.list = resultList(() => { P.view.requestRedraw(); P.fft.requestRedraw(); });
+    P.removeMean = el('input', { type: 'checkbox', checked: true, onchange: () => P.fft.requestRedraw() });
+    page.append(P.list);
+    P.view = new PlotView(page, { request: () => (R.views.keys.probes.length ? { view: 'probes', keys: selectedValues(P.list) } : null) });
+    P.fft = new PlotView(page, {
+      request: () => (R.views.keys.probes.length ? { view: 'fft', keys: selectedValues(P.list), remove_mean: P.removeMean.checked } : null),
+      leading: [el('label', {}, P.removeMean, ' Remove mean before FFT')] });
   }
 
-  let curveToken = 0;
-  async function showCurves() {
-    const v = R.views;
-    if (!v || !v.available || v.busy || !C.result.value) return;
-    const token = ++curveToken;
-    let reply;
-    try { reply = await OS.api(`/api/results/curves?${qs({ key: C.result.value })}`); }
-    catch (e) { failed(`Results: ${C.result.value} not fetched`, e); return; }
-    if (token !== curveToken) return;
-    if (!reply.available) { setMessage(reply.message, true); return; }
-    C.data = reply;
-    const before = C.plotChoice.value;
-    fillSelect(C.plotChoice, reply.plots.map((p, i) => [String(i), p.name]), false);
-    if (reply.plots[Number(before)] && reply.plots.length > 1) C.plotChoice.value = before;
-    C.plotChoice.hidden = reply.plots.length < 2;
-    C.table.replaceChildren();
-    if (reply.table) C.table.append(tableElement(reply.table.columns, reply.table.rows));
-    drawCurves();
+  function buildSpectra(page) {
+    S.list = resultList(() => S.view.requestRedraw());
+    S.show = el('select', { title: R.texts.spectrum_show_tip, onchange: () => onSpectrumShow() },
+      ...R.texts.spectrum_show_choices.map((text, i) => el('option', { value: String(i), text })));
+    S.reference = el('select', { title: 'Result the ratios divide by', onchange: () => S.view.requestRedraw() });
+    S.referenceLabel = el('span', { text: 'Reference' });
+    page.append(S.list, el('div', { class: 'res-row' }, 'Show', S.show, S.referenceLabel, S.reference));
+    S.view = new PlotView(page, { plotTip: R.texts.spectrum_plot_tip, request: () => (R.views.keys.spectra.length ? {
+      view: 'spectra', keys: selectedValues(S.list), ratios: S.show.value === '1', reference: S.reference.value || null } : null) });
+    onSpectrumShow(true);
+  }
+  function onSpectrumShow(quiet) {
+    const ratios = S.show.value === '1';
+    S.reference.hidden = S.referenceLabel.hidden = !ratios;
+    if (!quiet) S.view.requestRedraw();
   }
 
-  async function drawCurves() {
-    const plot = C.data && C.data.plots[Number(C.plotChoice.value) || 0];
-    if (!plot) { C.plot.replaceChildren(el('div', { class: 'res-msg', text: 'Nothing to draw.' })); R.curves.holder = dropPlot(R.curves.holder); return; }
-    try { drawPlot(C.plot, R.curves.holder, await plotSeries(plot)); }
-    catch (e) { failed('Results: curve not drawn', e); }
+  function buildFarField(page) {
+    FF.key = el('select', { onchange: () => { FF.index = 0; FF.view.requestRedraw(); } });
+    FF.wavelength = el('select', { onchange: () => { FF.index = Number(FF.wavelength.value); FF.view.requestRedraw(); } });
+    FF.polarHost = el('div', { class: 'res-polar' });
+    FF.holder = {};
+    FF.index = 0;
+    page.append(el('div', { class: 'res-row' }, FF.key, FF.wavelength), FF.polarHost);
+    FF.view = new PlotView(page, {
+      request: () => (FF.key.value ? { view: 'far_field', key: FF.key.value, frequency_index: FF.index } : null),
+      onPayload: (reply) => {
+        fillSelect(FF.wavelength, reply.wavelengths.map((w, i) => [String(i), w]), String(reply.frequency_index));
+        FF.polar = reply.polar;
+        FF.polarArrays = null;
+        drawPolar();
+      } });
   }
 
-  function tableElement(columns, rows) {
+  async function drawPolar() {
+    if (!FF.polarHost || FF.polarHost.offsetParent === null) return;
+    const lines = FF.polar;
+    if (!lines) { if (FF.holder.plot) FF.holder.plot.destroy(); FF.holder = {}; FF.polarHost.replaceChildren(); return; }
+    let series;
+    try {
+      await loadPlotStyle();
+      series = await Promise.all(lines.map(async (l) => ({ name: l.name || '', x: await fetchArray(l.x), y: await fetchArray(l.y),
+                                                          color: l.color, width: l.width, dash: l.dash })));
+    } catch (e) { failed('Results: polar pattern not fetched', e); return; }
+    if (lines !== FF.polar) return;
+    if (!FF.holder.plot) {
+      FF.polarHost.replaceChildren();
+      FF.holder.plot = OSPlot.create(FF.polarHost, { polar: true, title: R.texts.polar_title, style: plotStyle || {} });
+    }
+    FF.holder.plot.setSeries(series);
+  }
+
+  function buildDft(page) {
+    D.key = el('select', { onchange: () => fillDft() });
+    D.wavelength = el('select');
+    D.quantity = el('select');
+    D.show = el('button', { text: 'Show in the Field tab', onclick: () => showDft() });
+    page.append(el('div', { class: 'res-form' }, 'Monitor', D.key, 'Wavelength', D.wavelength, 'Quantity', D.quantity,
+      el('span'), D.show), el('div', { class: 'res-note', text: R.texts.dft_note, title: R.texts.dft_tip }));
+  }
+  function fillDft() {
+    const choice = R.views.dft[D.key.value] || { wavelengths: [], quantities: [] };
+    fillSelect(D.wavelength, choice.wavelengths.map((w, i) => [String(i), w]), D.wavelength.value);
+    fillSelect(D.quantity, choice.quantities.map(([label, key]) => [key, label]), D.quantity.value);
+    D.show.disabled = !choice.wavelengths.length;
+  }
+  async function showDft() {
+    if (!D.key.value || D.wavelength.value === '') { setMessage('No DFT result yet: compute first.', true); return; }
+    stopReplay();
+    pauseFollow();
+    const dft = D.key.value;
+    const shown = await readField({ dft, frequency: D.wavelength.value, intensity: D.quantity.value,
+                                    unfold: F.unfold.checked, mesh: F.mesh.checked }, 'dft');
+    if (shown) { F.dft = dft; selectTab('field'); }
+  }
+
+  /* ================================================================================= Curves & tables (xy) */
+  function buildXy(page) {
+    X.key = el('select', { onchange: () => X.view.requestRedraw() });
+    X.column = el('select', { title: R.texts.table_x_tip, onchange: () => X.view.requestRedraw() });
+    X.choices = [];
+    X.table = el('div', { style: 'overflow:auto; max-height: 40%' });
+    X.view = new PlotView(page, {
+      leading: [X.key, X.column], seriesTip: R.texts.xy_series_tip,
+      request: () => (X.key.value ? { view: 'xy', key: X.key.value, x_column: X.column.value, x_columns: X.choices } : null),
+      onPayload: (reply) => {
+        X.choices = reply.x_columns;
+        fillSelect(X.column, reply.x_columns.map((c) => [c, c || '(row)']), reply.x_column);
+        X.column.hidden = !reply.table;
+        X.view.plotHost.hidden = !reply.plot_visible;
+        X.table.replaceChildren(...(reply.table ? [tableElement(reply.table.headers, reply.table.rows)] : []));
+      } });
+    page.append(X.table);
+  }
+
+  function tableElement(headers, rows, tips) {
     return el('table', { class: 'res-table' },
-      el('thead', {}, el('tr', {}, ...columns.map((c) => el('th', { text: c })))),
-      el('tbody', {}, ...rows.map((row) => el('tr', {}, ...row.map((cell) =>
-        el('td', { text: typeof cell === 'number' ? fmt(cell) : cell === null ? 'NaN' : String(cell) }))))));
+      el('thead', {}, el('tr', {}, ...headers.map((c) => el('th', { text: c })))),
+      el('tbody', {}, ...rows.map((row, r) => el('tr', {}, ...row.map((cell, c) =>
+        el('td', { text: cell, title: tips && tips[r] ? tips[r][String(c)] : undefined }))))));
   }
 
-  /* ================================================================================================= Sweep */
-  const W = {};
-  function buildSweep(page) {
-    W.choice = el('select', { title: 'Quantity plotted against the swept parameter', onchange: showSweep });
-    W.plot = el('div', { class: 'res-plot' });
-    page.append(el('div', { class: 'res-row' }, W.choice), W.plot);
-  }
-
-  function fillSweepChoices() {
-    const entries = (R.views && R.views.sweep) || [];
-    fillSelect(W.choice, entries.map((e, i) => [String(i), e.label]), true);
-  }
-
-  let sweepToken = 0;
-  async function showSweep() {
-    if (!R.views || !(R.views.sweep || []).length || W.choice.value === '') return;
-    const token = ++sweepToken;
-    let reply;
-    try { reply = await OS.api(`/api/results/sweep?${qs({ index: W.choice.value })}`); }
-    catch (e) { failed('Results: sweep plot not fetched', e); return; }
-    if (token !== sweepToken) return;
-    if (!reply.available) { W.plot.replaceChildren(el('div', { class: 'res-msg', text: reply.message })); R.sweep.holder = dropPlot(R.sweep.holder); return; }
-    try { drawPlot(W.plot, R.sweep.holder, await plotSeries(reply.plot)); }
-    catch (e) { failed('Results: sweep plot not drawn', e); }
-  }
-
-  /* =============================================================================================== Derived */
-  const D = {};
+  /* ========================================================================================= Derived values */
   function buildDerived(page) {
-    D.evaluate = el('button', { text: 'Evaluate', title: "Evaluate the model's derived values and curves on the "
-      + 'current results (their current definitions)', onclick: () => evaluateDerived(false) });
-    D.table = el('div', { style: 'overflow:auto' });
-    D.curveChoice = el('select', { title: 'Derived curve plot', onchange: drawDerivedCurve });
-    D.curveNotes = el('div', { class: 'res-msg' });
-    D.curvePlot = el('div', { class: 'res-plot' });
-    D.seriesPlot = el('div', { class: 'res-plot' });
-    page.append(el('div', { class: 'res-row' }, D.evaluate), D.table,
-      el('div', { class: 'res-row' }, D.curveChoice), D.curveNotes, D.curvePlot, D.seriesPlot);
+    DV.table = el('div', { style: 'overflow:auto' });
+    page.append(DV.table, el('div', { class: 'res-row' },
+      el('button', { text: 'Evaluate', title: "Evaluate the model's derived values on the current results (their current definitions)",
+                     onclick: () => evaluateDerived() }),
+      el('button', { text: 'Export table…', title: R.texts.export_table_tip, onclick: async () => {
+        const path = await saveDialog('Export derived values', 'derived_values.csv', ['.csv', '.npz']);
+        if (path) postExport('export_derived', { path });
+      } })));
+    DV.series = new PlotView(page, { request: () => (R.views.derived_series ? { view: 'derived_series' } : null) });
   }
 
+  function showDerivedRows(reply) {
+    DV.table.replaceChildren(tableElement(R.texts.derived_headers, reply.rows.map((r) => r.texts), reply.rows.map((r) => r.tips)));
+    DV.series.root.hidden = !R.views.derived_series;
+  }
   let derivedToken = 0;
-  async function evaluateDerived(quiet) {
+  async function loadDerived() {
+    const token = ++derivedToken;
+    try { const reply = await OS.api('/api/results/derived'); if (token === derivedToken) showDerivedRows(reply); }
+    catch (e) { failed('Results: derived values', e); }
+  }
+  async function evaluateDerived() {
     const token = ++derivedToken;
     let reply;
-    try { reply = await OS.api('/api/results/derived'); }
-    catch (e) { failed('Results: derived values not evaluated', e); return; }
+    try { reply = await OS.post('/api/results/evaluate', {}); } catch (e) { setMessage(e.message, true); return; }
     if (token !== derivedToken) return;
-    if (!reply.available && !quiet) OS.notice(reply.message, true);
-    D.data = reply;
-    const columns = ['name', 'expression', 'operation', 'value', 'reference', 'relative error', 'tolerance'];
-    D.table.replaceChildren(tableElement(columns, reply.rows.map((r) => [
-      r.name, r.expression, r.operation, r.value === null ? (r.error ? 'failed' : '') : r.value,
-      r.reference === null ? (r.reference_error ? 'failed' : '') : r.reference,
-      r.relative_error === null ? '' : r.relative_error,
-      r.tolerance === null ? '' : `${fmt(r.tolerance)}${r.verdict ? ': ' + r.verdict : ''}`])));
-    // failures as row tooltips (selectable text stays in the cells)
-    D.table.querySelectorAll('tbody tr').forEach((tr, i) => {
-      const r = reply.rows[i];
-      const tip = [r.error, r.reference_error].filter(Boolean).join('\n');
-      if (tip) tr.title = tip;
-    });
-    fillSelect(D.curveChoice, reply.curves.map((c, i) => [String(i), c.plot]), true);
-    D.curveChoice.hidden = !reply.curves.length;
-    drawDerivedCurve();
-    if (reply.series_plot) {
-      D.seriesPlot.hidden = false;
-      try { drawPlot(D.seriesPlot, R.derived.seriesHolder, await plotSeries(reply.series_plot)); }
-      catch (e) { failed('Results: derived series not drawn', e); }
-    } else { D.seriesPlot.hidden = true; D.seriesPlot.replaceChildren(); R.derived.seriesHolder = dropPlot(R.derived.seriesHolder); }
+    if (!reply.available) { setMessage(reply.message, true); return; }
+    showDerivedRows(reply);
   }
 
-  async function drawDerivedCurve() {
-    const entry = D.data && D.data.curves[Number(D.curveChoice.value) || 0];
-    D.curvePlot.hidden = !entry;
-    if (!entry) { D.curveNotes.textContent = ''; return; }
-    const errors = Object.entries(entry.errors).map(([name, text]) => `${name}: ${text}`);
-    D.curveNotes.textContent = [...entry.notes, ...(errors.length ? ['Not drawn: ' + errors.join('; ')] : [])].join('\n');
-    D.curveNotes.classList.toggle('bad', errors.length > 0);
-    if (!entry.xy) { D.curvePlot.replaceChildren(); R.derived.holder = dropPlot(R.derived.holder); return; }
-    try { drawPlot(D.curvePlot, R.derived.holder, await plotSeries(entry.xy)); }
-    catch (e) { failed('Results: derived curve not drawn', e); }
+  function buildDerivedCurves(page) {
+    DC.view = new PlotView(page, { plotTip: 'Plot shown: derived curves naming the same plot are drawn together',
+                                   request: () => (R.views.tabs.derived_curves ? { view: 'derived_curves' } : null) });
+  }
+
+  function buildSweep(page) {
+    W.info = el('div', { class: 'res-msg' });
+    page.append(W.info);
+    W.view = new PlotView(page, { plotTip: 'Quantity plotted against the swept parameter',
+                                  request: () => (R.views.tabs.sweep ? { view: 'sweep' } : null),
+                                  onPayload: (reply) => { W.info.textContent = reply.info; } });
+  }
+
+  /* lists / choices of the result tabs after a views load (selections kept by key) */
+  function fillLists() {
+    const keys = R.views.keys;
+    for (const [list, entries] of [[P.list, keys.probes], [S.list, keys.spectra]]) {
+      const before = new Set(selectedValues(list));
+      fillSelect(list, entries.map((k) => [k, k]));
+      for (const option of list.options) option.selected = before.has(option.value);
+    }
+    fillSelect(S.reference, [['', '(none)'], ...keys.spectra.map((k) => [k, k])], S.reference.value);
+    fillSelect(FF.key, keys.far_field.map((k) => [k, k]), FF.key.value);
+    fillSelect(D.key, keys.dft.map((k) => [k, k]), D.key.value);
+    fillDft();
+    fillSelect(X.key, keys.xy.map((k) => [k, k]), X.key.value);
   }
 
   /* ================================================================================================ events */
-  let reloadPending = false;
-  function scheduleReload() {   // several events in one burst (built + study_finished): one reload
-    if (reloadPending) return;
-    reloadPending = true;
-    setTimeout(() => { reloadPending = false; if (R.root) loadViews(); }, 0);
+  let reloadTimer = null;
+  let reloadNew = false;
+  function scheduleReload(delay, newResults) {   // a burst of events (built + study_finished, edits): one reload
+    reloadNew = reloadNew || newResults;
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      const fresh = reloadNew;
+      reloadNew = false;
+      if (R.root) loadViews(false, fresh);
+    }, delay);
   }
-  for (const type of ['built', 'study_finished', 'study_failed', 'build_failed', 'study_started']) {
-    OS.on(type, scheduleReload);
+  for (const type of ['built', 'study_finished', 'study_failed', 'build_failed', 'sweep_step', 'sweep_value_done']) {
+    OS.on(type, () => scheduleReload(50, true));
   }
+  OS.on('study_started', () => {
+    stopReplay();
+    if (F.pausedByView && F.followBox) { F.followBox.checked = true; F.pausedByView = false; }
+    setMessage('Study running…');
+    scheduleReload(50, true);
+  });
+  let liveTimer = null;
+  OS.on('live_results', () => {   // probe previews: at most every 200 ms, only while shown
+    if (liveTimer || !P.view) return;
+    liveTimer = setTimeout(() => { liveTimer = null; P.view.requestRedraw(); P.fft.requestRedraw(); }, 200);
+  });
 
   OS.registerPanel('results', {
     title: 'Results', area: 'right', order: 50, mount,
-    update(state) {   // the out-of-date note follows document edits; the data follows the events above
-      if (!R.root || !R.views) return;
-      const run = state && (state.run_state || state.run);
-      if (run && typeof run.running === 'boolean' && run.running !== R.views.busy) scheduleReload();
+    update() {   // document edits: banner, analytic curves, derived rows and tab visibility follow (debounced)
+      if (R.root && R.views) scheduleReload(300, false);
     },
   });
 })();

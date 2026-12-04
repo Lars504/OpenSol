@@ -9,8 +9,14 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtWidgets
 
 from ..app_state.result_pages import file_stem  # noqa: F401 (re-exported)
-from ..io.model_io import export_curve_plots, read_curve_data
-from ..model.analytic import is_wavelength_xy
+from ..app_state.results_plots import (ALL_COMPARED_PLOTS as _ALL_COMPARED_PLOTS, COMPARE_TIP as _COMPARE_TIP,
+                                       COMPARED_DASHES, EXPORT_DATA_TIP as _EXPORT_DATA_TIP, POINT_MARKER,
+                                       SERIES_COLORS, compared_file_plots, compared_lines, curve_data_export,
+                                       series_display_x, unique_tag, unit_group_text as _unit_group_text,
+                                       unmatched_file_text, x_scale_of, xy_axis)
+from ..app_state.results_plots import (EXPORT_ERRORS, METRES_PER_NM, PLOT_FILE_TYPES,  # noqa: F401 (re-exported)
+                                       TABLE_FILE_TYPES, WAVELENGTH_AXIS_LABEL, axis_label, exportable_xy)
+from ..io.model_io import export_curve_plots
 from ..model.expressions import error_message
 from ..model.result_views import curve_xy  # noqa: F401 (re-exported)
 from ..viz.result_plots import xy_series_groups
@@ -18,33 +24,10 @@ from .forms import ERROR_COLOR, rich_tooltip, wrapped_label
 from .helpers import ask_save_path, remember_directory, start_directory
 from .plot_controls import PlotPanel
 
-SERIES_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#ff7f0e', '#9467bd', '#8c564b', '#e377c2', '#17becf', '#7f7f7f',
-                 '#bcbd22')
-METRES_PER_NM = 1e-9   # every wavelength axis and label of the results panel is in nm
-WAVELENGTH_AXIS_LABEL = 'Wavelength (nm)'
-POINT_OPTIONS = {'symbol': 'o', 'symbolSize': 5}   # curve_options of point data (tables, spectra, sweep values)
-TABLE_FILE_TYPES = (('NumPy archive', '.npz'), ('CSV table', '.csv'))   # (dialog label, suffix); first = default
-EXPORT_ERRORS = (OSError, ValueError, RuntimeError, TypeError, KeyError)   # RuntimeError: e.g. a font matplotlib lacks
-PLOT_FILE_TYPES = (('PDF document', '.pdf'), ('SVG drawing', '.svg'), ('EPS figure', '.eps'), ('PNG image', '.png'))
-_NO_AXIS_UNITS = frozenset({'', '1', 'a.u.', 'dB', 'deg'})   # shown in the label instead of SI-prefixed axis units
-_COMPARED_LINE_STYLES = (QtCore.Qt.PenStyle.DashLine, QtCore.Qt.PenStyle.DotLine, QtCore.Qt.PenStyle.DashDotLine,
-                         QtCore.Qt.PenStyle.DashDotDotLine)   # one per compared set, cycled
-_ALL_COMPARED_PLOTS = 'All plots (each over the plot of the same name)'   # Compare data choice of a multi-plot file
+POINT_OPTIONS = {'symbol': POINT_MARKER[0], 'symbolSize': POINT_MARKER[1]}   # curve_options of point data
+_COMPARED_LINE_STYLES = {'dash': QtCore.Qt.PenStyle.DashLine, 'dot': QtCore.Qt.PenStyle.DotLine,
+                         'dashdot': QtCore.Qt.PenStyle.DashDotLine, 'dashdotdot': QtCore.Qt.PenStyle.DashDotDotLine}
 _LIVE_INTERVAL_MS = 200   # shortest interval between two live redraws
-_COMPARE_TIP = ('Draw other curves over this plot, to compare runs with other parameters or other plots of this '
-                'run.\n\n'
-                '- Add curve data file: a file saved with Export curve data (pick one of its plots, or all of them: '
-                'then each plot is drawn over the plot of the same name here), a raw result saved with Export curve '
-                'data (probe, spectrum, far field or table), or any CSV file with the horizontal axis values in its '
-                'first column\n'
-                '- Add plot of this run: another plot of this view, updated with every run\n'
-                '- Same colour = same curve position, one line style per compared set\n'
-                '- Only curves of the shown unit are drawn; a set with another horizontal axis is skipped\n'
-                '- Not saved with the model')
-_EXPORT_DATA_TIP = ('Save the curves with the model title and the parameter values of the run, for Compare data.\n\n'
-                    '- Shown plot: every curve of the chosen plot (all units), NPZ or CSV (x and one column per '
-                    'curve)\n'
-                    '- All plots: every plot of this view in one NPZ file')
 
 
 # ---- drawing helpers shared with gui/results ----
@@ -54,13 +37,6 @@ def series_pen(index, width=1.5):
 
 def dashed_pen(color, width=1.5):
     return pg.mkPen(color, width=width, style=QtCore.Qt.PenStyle.DashLine)
-
-
-def axis_label(label, unit):
-    """(label text, axis units or None): units without SI prefixes ('1', 'a.u.', dB, deg) go into the text."""
-    if unit in _NO_AXIS_UNITS:
-        return (label if unit in ('', '1') else f'{label} ({unit})'), None
-    return label, unit
 
 
 def make_plot(bottom_label='x', bottom_units=None, left_label='', left_units=None, legend=True, downsample=False):
@@ -75,38 +51,6 @@ def make_plot(bottom_label='x', bottom_units=None, left_label='', left_units=Non
     if legend:
         plot.addLegend(offset=(10, 10))
     return plot
-
-
-def xy_axis(xy):
-    """(displayed x, label, axis units) of an xy dict: wavelengths in nm, other axes through axis_label."""
-    x = np.asarray(xy['x'], dtype=np.float64)
-    if is_wavelength_xy(xy):
-        return x / METRES_PER_NM, WAVELENGTH_AXIS_LABEL, None
-    x_label, x_units = axis_label(xy.get('x_label') or 'x', xy.get('x_unit', ''))
-    return x, x_label, x_units
-
-
-def exportable_xy(xy):
-    """xy without series_x: a series on other abscissae goes onto the sorted union of every x, NaN off its own
-    samples (exact values in one table); an x repeated within a series is repeated in the union, so no sample is lost."""
-    series_x = xy.get('series_x')
-    if not series_x:
-        return xy
-    own_x = {name: np.asarray(series_x.get(name, xy['x']), dtype=np.float64) for name in xy['series']}
-    distinct = np.unique(np.concatenate(list(own_x.values())))
-    repeats = np.zeros(distinct.size, dtype=np.int64)   # most samples any series has at each distinct x
-    for x in own_x.values():
-        repeats = np.maximum(repeats, np.bincount(np.searchsorted(distinct, x), minlength=distinct.size))
-    union = np.repeat(distinct, repeats)
-    series = {}
-    for name, values in xy['series'].items():
-        order = np.argsort(own_x[name], kind='stable')
-        sorted_x = own_x[name][order]
-        rank = np.arange(sorted_x.size) - np.searchsorted(sorted_x, sorted_x, side='left')   # k-th sample at that x
-        column = np.full(union.size, np.nan)
-        column[np.searchsorted(union, sorted_x, side='left') + rank] = np.asarray(values)[order]
-        series[name] = column
-    return dict({key: value for key, value in xy.items() if key != 'series_x'}, x=union, series=series)
 
 
 def write_export(write, path, report, written='') -> bool:
@@ -131,18 +75,6 @@ def fill_combo(combo, labels, select=0):
     if 0 <= select < len(labels):
         combo.setCurrentIndex(select)
     combo.blockSignals(False)
-
-
-def _unit_group_text(unit, names):
-    """Unit-combo text of one xy unit group: 'unit: series, ...'."""
-    unit_text = {'': 'no unit', '1': 'dimensionless'}.get(unit, unit)
-    return f"{unit_text}: {', '.join(names)}"
-
-
-def _series_axis(xy, name, x_scale):
-    """Displayed x of one series: its own series_x entry (divided by x_scale), else the plot's x."""
-    own_x = (xy.get('series_x') or {}).get(name)
-    return xy_axis(xy)[0] if own_x is None else np.asarray(own_x, dtype=np.float64) / x_scale
 
 
 @dataclass(frozen=True)
@@ -329,21 +261,12 @@ class ResultPlotView(QtWidgets.QWidget):
             name, xy = self.shown_plot()
             plots = {} if xy is None else {name or 'plot': xy}
             stem, file_types = self._export_stem_hook(name), TABLE_FILE_TYPES
-        if not plots:
-            self.message.emit(f'No curve data to export yet: {self._empty_text}.', True)
-            return
-        if any(xy.get('preview') for xy in plots.values()):
-            self.message.emit('A live preview (min / max per display bin) is not the result: export after the run.',
-                              True)
-            return
         metadata = self._metadata_hook() if self._metadata_hook is not None else ('', {})
-        if metadata is None:
-            self.message.emit('These results are no longer held: build or compute again to export them with '
-                              'their parameters.', True)
+        try:
+            exported, title = curve_data_export(plots, metadata, self._empty_text)
+        except ValueError as exc:
+            self.message.emit(str(exc), True)
             return
-        title, parameters = metadata
-        exported = {name: dict(exportable_xy(xy), parameters=xy.get('parameters') or dict(parameters))
-                    for name, xy in plots.items()}
         path = ask_save_path(self, self._document, 'Export curve data', f'{file_stem(stem, "curves")}.npz',
                              file_types)
         if not path:
@@ -421,7 +344,7 @@ class ResultPlotView(QtWidgets.QWidget):
         unit, names, label = group
         chosen = self._chosen_series()
         _x, x_label, x_units = xy_axis(xy)
-        x_scale = METRES_PER_NM if is_wavelength_xy(xy) else 1.0
+        x_scale = x_scale_of(xy)
         drawn = []
         for position, series in enumerate(xy['series']):
             if series not in names or (chosen is not None and series != chosen):
@@ -434,7 +357,7 @@ class ResultPlotView(QtWidgets.QWidget):
             if options.get('symbol'):
                 options.setdefault('symbolBrush', color)
             options.setdefault('pen', series_pen(position))
-            self.plot.plot(_series_axis(xy, series, x_scale), values, name=series, connect='finite', **options)
+            self.plot.plot(series_display_x(xy, series), values, name=series, connect='finite', **options)
             drawn.append((series, color))
         if self._overlays_hook is not None:
             self._overlays_hook(self.plot, DrawnPlot(name, xy, unit, first_group, x_scale, tuple(drawn)))
@@ -486,12 +409,11 @@ class ResultPlotView(QtWidgets.QWidget):
         failures = []
         for path in paths:
             try:
-                plots = read_curve_data(path)
+                file_name, plots = compared_file_plots(path)
             except (OSError, ValueError) as exc:
                 failures.append(error_message(exc))
                 continue
             remember_directory(path)
-            file_name = os.path.splitext(os.path.basename(path))[0]
             if len(plots) == 1:
                 self._add_compared(('plot', file_name, next(iter(plots.values()))))
                 continue
@@ -504,8 +426,9 @@ class ResultPlotView(QtWidgets.QWidget):
                 self._add_compared(('plot', f'{file_name}: {choice}', plots[choice]))
                 continue
             self._add_compared(('match', file_name, plots))
-            if self._plot_list and not {name for name, _xy in self._plot_list} & set(plots):
-                failures.append(f'{file_name}: none of its plots is named like a plot here')
+            unmatched = unmatched_file_text(file_name, plots, [name for name, _xy in self._plot_list])
+            if unmatched:
+                failures.append(unmatched)
         if failures:
             self.message.emit('Compare data: ' + '; '.join(failures), True)
         elif paths and self.shown_plot()[1] is None:
@@ -515,50 +438,21 @@ class ResultPlotView(QtWidgets.QWidget):
         """Append a compared set (kind, legend tag, payload) with its tag made unique, then redraw."""
         kind, tag, payload = entry
         tags = {existing_tag for _kind, existing_tag, _payload in self._compared}
-        unique_tag, copy_number = tag, 1
-        while unique_tag in tags:   # legend names stay unique (the Curves tab keys curves by name)
-            copy_number += 1
-            unique_tag = f'{tag} {copy_number}'
-        self._compared.append((kind, unique_tag, payload))
+        # legend names stay unique (the Curves tab keys curves by name)
+        self._compared.append((kind, unique_tag(tag, tags), payload))
         self._draw()
 
     def _clear_compared(self):
         self._compared.clear()
         self._draw()
 
-    def _compared_sets(self, shown):
-        """[(set index, legend tag, xy)] drawn over plot `shown`: a fixed plot, a file's plot of the shown plot's name
-        ('match') or another plot of this view ('run', never over itself)."""
-        run_plots = dict(self._plot_list)
-        drawn = []
-        for index, (kind, tag, payload) in enumerate(self._compared):
-            if kind == 'plot':
-                xy = payload
-            elif kind == 'match':
-                xy = payload.get(shown)
-            else:
-                xy = None if payload == shown else run_plots.get(payload)
-            if xy is not None:
-                drawn.append((index, tag, xy))
-        return drawn
-
     def _draw_compared(self, shown, unit, x_label, x_units):
-        """Compared curves of the shown unit (or of no recorded unit): colour by series position, one line style per
-        compared set; a set with recorded units on another abscissa is named in the error line."""
-        skipped = []
-        for set_index, tag, xy in self._compared_sets(shown):
-            _x, set_x_label, set_x_units = xy_axis(xy)
-            recorded_units = xy.get('series_units') or {}
-            if recorded_units and (set_x_label, set_x_units) != (x_label, x_units):
-                skipped.append(f'{tag} ({set_x_label})')
-                continue
-            line_style = _COMPARED_LINE_STYLES[set_index % len(_COMPARED_LINE_STYLES)]
-            x_scale = METRES_PER_NM if is_wavelength_xy(xy) else 1.0
-            for position, (name, values) in enumerate(xy['series'].items()):
-                if name in recorded_units and recorded_units[name] != unit:
-                    continue
-                pen = pg.mkPen(SERIES_COLORS[position % len(SERIES_COLORS)], width=1.5, style=line_style)
-                self.plot.plot(_series_axis(xy, name, x_scale), np.asarray(values, dtype=np.float64), pen=pen,
-                               name=f'{name} ({tag})', connect='finite')
-        if skipped:
-            self.add_error(f"Compared data on another horizontal axis than {x_label}, not drawn: {', '.join(skipped)}")
+        """Compared curves of the shown unit (app_state.results_plots.compared_lines): colour by series position, one
+        line style per compared set; a set with recorded units on another abscissa is named in the error line."""
+        lines, error = compared_lines(self._compared, shown, dict(self._plot_list), unit, x_label, x_units)
+        for set_index, position, name, x, y in lines:
+            pen = pg.mkPen(SERIES_COLORS[position % len(SERIES_COLORS)], width=1.5,
+                           style=_COMPARED_LINE_STYLES[COMPARED_DASHES[set_index % len(COMPARED_DASHES)]])
+            self.plot.plot(x, y, pen=pen, name=name, connect='finite')
+        if error:
+            self.add_error(error)

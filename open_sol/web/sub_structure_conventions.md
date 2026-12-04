@@ -50,15 +50,42 @@ there and in `static/` together.
 - `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.
 - No local mirror of Qt-module code: snapshot reads (`model.session.read_snapshot_field`), sweep plots and derived
   texts / checks (`model.result_views`) and View in browser rules (`app_state.result_pages`) are the Qt GUI's own.
+- `results_views.ResultsState` is the server-side ResultsPanel: event hooks (hook thread) keep the live series,
+  progress, kept values and the last `_LIVE_FRAMES_KEPT` live frames; fetched results are cached per (build, study)
+  object identity and dropped on a new `document_generation` (`sync()`). Read its fields under `state.lock`.
+- A curve view is one `POST /api/results/view` request (`{view, ...choices, compared}`); every ResultPlotView rule
+  (unit groups, colours, markers, overlays per drawn series, compared lines, export stems) is computed there.
+  results.js only filters what the shown unit / series choice draws: series by `group`, overlays by `series` tag
+  (else `group`, else always), compared lines by `group`. Export curve data re-sends the same request, so the server
+  rebuilds exactly the view the user sees.
+- Compared sets live in the browser (`[{kind: 'file' | 'run', path?, plot, tag}]`, not saved); files are re-read
+  server-side per request (cached by mtime) and tags made unique there.
+- Field images: `levels` is `{plain, symmetric, default_symmetric}`, replay frames add `fixed_levels` (one range over
+  all frames); colours come from `OS.colormap(name)` (server LUT, never a JS colormap). A live-frame id can be
+  evicted before it is read: that refusal is expected (the next frame follows), not an error.
+- `window.open` for View in browser must run inside the click, before any await (popup blockers).
 
 ## Model canvas (`scene_api`, `static/canvas.js`)
 
-- Every geometry rule is Python: colours, cell frame, layers, face texts, glyph geometry, highlight request and hit
-  tests from `app_state.canvas_scene` (the Qt canvas imports the same); canvas.js only draws and pans / zooms.
-  Still mirrored from gui.canvas (change both): `_Scene` methods vs `_EvaluatedModel`, `_evaluate` (top view only),
-  the absorbing ring, domain outline and the `_draw_entities` highlight split.
-- Edits mutate `document.spec` in place: read under doc_lock into `spec.copy()`, evaluate outside it; scenes cache
-  per (document, revision, active mesh, z).
+- Every canvas rule is Python: evaluation and view rules (`app_state.canvas_model`), texts (`canvas_texts`: legend
+  and badge lines arrive as escaped rich text, banner lines as plain text), colour scale / ticks / detail window
+  (`canvas_field`), sweep sliders (`canvas_sweep`), colours, glyphs, highlight and hit tests (`canvas_scene`); the Qt
+  canvas imports the same. canvas.js keeps only the view choices (mode, view, layer, cuts, last side view, sweep
+  choice: sent with every scene GET), pan / zoom, drawing and the node-view switch state. Still mirrored from
+  gui.canvas (change both): the `_draw_entities` highlight split.
+- Colormaps reach the page as a 255-entry lookup table with uint8 colour indices (255 = not finite), never as JS
+  colormap copies; the field view's style (colour limits, log) is a query of the field image / detail GETs.
+- The canvas field shows what the Results panel shows: results.js dispatches the DOM event `os:field-shown`, canvas.js
+  posts it to `/api/scene/field` (read again on the worker), SSE `scene_field` switches every page to the field view.
+  The server keeps ONE shown field per process (`app.scene_field`, cleared on document replace).
+- Fit decisions: the server sends `fit` keys (`canvas_model.fit_state` as JSON strings) and the box; canvas.js only
+  compares strings (another sweep value keeps the zoom).
+- Edits mutate `document.spec` in place: read under doc_lock into `spec.copy()`, evaluate outside it; evaluated
+  models cache per (generation, revision, estimate_inputs_version, mesh, sweep value, field, view, layer, cuts):
+  set_element_counts changes estimates without a revision, so the key holds `estimate_inputs_version` and canvas.js
+  reloads on `issues` / `mesh_store`.
+- The hover readout is one request in flight (the latest point next); the detail image waits DETAIL_DELAY_MS after the
+  last pan / zoom.
 - Arrays are stored again per response (ArrayStore keeps views): never cache JSON holding array ids.
 - Geometry in metres; all polylines of a response are one `lines` table (points + starts), items refer to runs
   `[first, count]`, a one-vertex run is a marker.
@@ -83,18 +110,15 @@ there and in `static/` together.
 
 ## Mesh & estimates (`mesh_api`, `static/mesh.js`)
 
-- Element counts reach the estimates only through `document.set_element_counts` with the `element_mesh_key` taken
-  under doc_lock before meshing (copy spec + parameters, release, `worker_call(needs_session=False)`, lock again);
-  skip when `app.document` was replaced. Counts of an older key are kept but apply only while it is current.
-- Built / failed-build / study-end counts are server-side (`app.on_event` hook on built, build_failed,
-  study_finished, study_failed; `current` False skipped), never a browser call: no tab or several tabs must not
-  change them. Hooks share one daemon thread and a `worker_call` there waits while the worker runs a study, so a hook
-  never worker_calls on a run job's `built` (job 'run': skip; its study_finished / study_failed applies the counts).
-- Mesh kinds reach JS as `element` (bool), never a kind string. Preview arrays are float32 `(2k, 2)` segment end
-  points (element meshes; tetrahedra as a plane cut) or grid-line coordinates (tensor); triangles above
-  `MESH_LINES_MAX_EDGES` arrive thinned.
-- The canvas draws one Path2D per data set in normalised coordinates (canvas transforms are float32 in some browsers:
-  metre coordinates x a large scale lose precision); line width `1 / scale` keeps one CSS pixel.
+- Element meshes and their counts go through ONE `app_state.mesh_store.ElementMeshStore` per process
+  (`app.mesh_store`, the Qt GUI's rules): its worker calls are asynchronous pump calls (never `worker_call`), worker
+  events reach it through `app.on_event` hooks that take doc_lock and skip `current: false`, its auto-preview timer
+  runs under doc_lock. Server-side, so no tab or several tabs never change the counts. Its signals are SSE
+  `mesh_store` / `notice` / `log`.
+- Mesh kinds reach JS as `element` (bool), never a kind string. Mesh-view segments arrive as float32 `(2k, 2)` end
+  points already normalised by the scene's `mesh.frame` ((p - origin) / length): the canvas strokes one Path2D per
+  set in that frame (canvas transforms are float32 in some browsers: metre coordinates x a large scale lose
+  precision); line width `1 / scale` keeps one CSS pixel. Triangles above `MESH_LINES_MAX_EDGES` arrive thinned.
 - 'Override memory warning' is `POST /api/mesh/memory_override` (one 'all' edit of `solver_defaults.memory_check`),
   offered by the same rule as the mesh form (`memory_verdict` over, or already overridden).
 
@@ -108,11 +132,10 @@ there and in `static/` together.
   problem refuses (400), a `check_value` problem is stored and shown (as the Qt forms).
 - Every node kind of `tree_nodes` has a builder (`_BUILDERS` + the three modules' `BUILDERS`): a new node kind needs
   one, else it answers `{fallback: true}` (forms.js then draws `OS.genericForm`). forms.js decides nothing about kinds.
-- A setter that waits for the worker (Build mesh) is registered `unlocked=True`: `apply(app, value)` runs after the
-  document lock is released (`worker_call` refuses under it). Build mesh calls mesh_api's route through
-  `app.find_route` (no copy of its rules) and keeps its status in `app.forms_state['mesh_builds']` per mesh name
-  (stale on another `document_generation` or element mesh key). The Mesh panel does not redraw from a form build.
-- forms.js refetches on a `state.version` change and touches the DOM only when the description changed (same keys /
+- Build mesh (element mesh forms) uses `app.mesh_store` (mesh_api's one ElementMeshStore, as `POST /api/mesh/build`
+  / `GET /api/mesh/status`): the button starts `request_preview(log=True)` (a refusal: 400), the status note is
+  `form_status`. Setters run under doc_lock: never `worker_call` from one, start worker jobs through the store / pump.
+- forms.js refetches on a `state.version` change (and on the `mesh_store` event) and touches the DOM only when the description changed (same keys /
   kinds / choices / sections / buttons: patched in place, notes and read-only texts included); a focused or
   uncommitted input keeps its text and focus. Markdown arrives as server HTML (`app_state.markdown_html`, escaped
   first; a lone '~' is never struck through): never render model text as HTML in JS.

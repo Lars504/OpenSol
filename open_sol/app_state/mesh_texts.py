@@ -1,9 +1,11 @@
 """Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be
-clear): Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh form, canvas, results)."""
+clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree,
+mesh form, canvas, results). The *_html texts are rich text both GUIs show as HTML (names escaped)."""
+import html
+
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
-from ..model.expressions import ExpressionError, referenced_names
-from ..model.schema import MESH_PARAMS, output_field_names
+from ..model.schema import MESH_PARAMS
 
 # one fixed colour per model mesh (its index in ModelSpec.meshes): tree swatches, canvas badge, results labels
 MESH_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#9467bd', '#ff7f0e', '#17becf', '#8c564b', '#e377c2')
@@ -123,16 +125,19 @@ def memory_estimate_text(estimate, budget, host_budget=None, backend='gpu', scop
     return text
 
 
-def evaluation_mesh(spec, registry, expression) -> str:
-    """Mesh a derived-value expression is evaluated on (S7.2 D3): that of the first physics in model order whose
-    output fields it names; the default mesh when it names none; '' when unknown."""
-    try:
-        names = referenced_names(expression) if isinstance(expression, str) else set()
-    except ExpressionError:
-        names = set()
-    field_physics = output_field_names(spec, registry)
-    named = {field_physics[name][0] for name in names if name in field_physics}
-    first = next((physics.name for physics in spec.physics if physics.name in named), None)
-    if first is None:
-        return spec.meshes[0].name if spec.meshes else ''
-    return physics_mesh_name(spec, first)
+def mesh_swatch_html(color) -> str:
+    """Rich-text colour swatch of a mesh (legends, labels)."""
+    return f'<span style="background-color:{color}">&nbsp;&nbsp;&nbsp;</span>'
+
+
+def mesh_badge_html(spec, mesh_name, detail='') -> str:
+    """Rich-text badge: swatch + "Mesh 'name'" in the mesh colour, then the escaped detail text."""
+    color = mesh_color(spec, mesh_name)
+    tail = f' – {html.escape(detail)}' if detail else ''
+    return (f'{mesh_swatch_html(color)} <b style="color:{color}">Mesh &#39;{html.escape(str(mesh_name))}&#39;</b>'
+            f'{tail}')
+
+
+def field_mesh_name(field_data, spec) -> str:
+    """Mesh a FieldData lives on: its own `mesh` (stage P3), else its physics' mesh in spec (the built spec)."""
+    return getattr(field_data, 'mesh', '') or physics_mesh_name(spec, field_data.physics)

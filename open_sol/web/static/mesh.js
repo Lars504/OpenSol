@@ -1,21 +1,14 @@
-/* open_sol web GUI: mesh preview and model estimates (ports gui/mesh_preview.py and the mesh form's estimate texts).
-   Server side: open_sol/web/mesh_api.py (GET /api/estimates, POST /api/mesh/preview | memory_override). Panels:
-     'estimates' (middle, order 50): memory bars against the budgets (red over budget), the memory verdict and the
-                 'Override memory warning' tick box, tables of the meshes, memory by mesh / physics / owner, run times.
-     'mesh'      (right, order 10): Preview draws the selected mesh's edges (element meshes: segments meshed on the
-                 worker; 3D: a plane cut; tensor meshes: grid lines) on a HiDPI canvas; drag pans, wheel zooms about
-                 the cursor, double-click fits; equal aspect. One Path2D per data set, built once in normalised
-                 coordinates (canvas transforms are float32 in some browsers: metre-sized coordinates times a large
-                 scale lose precision), stroked once per frame.
+/* open_sol web GUI: model estimates (the mesh form's estimate texts). Server side: open_sol/web/mesh_api.py (GET
+   /api/estimates, POST /api/mesh/memory_override). Panel 'estimates' (middle, order 50): memory bars against the
+   budgets (red over budget), the memory verdict and the 'Override memory warning' tick box, tables of the meshes (in
+   their colours, mesh_texts.mesh_color from the server), memory by mesh / physics / owner, run times. Meshes are
+   drawn by the Model panel's mesh view (canvas.js, scene_api), built meshes and previews by mesh_api's store.
    Uses only window.OS (contract at the top of app.js). */
 'use strict';
 (() => {
   const OS = window.OS;
   if (!OS) throw new Error('mesh.js: window.OS missing (load app.js first)');
 
-  // as gui.helpers.MESH_COLORS (by index in spec.meshes)
-  const MESH_COLORS = ['#1f77b4', '#d62728', '#2ca02c', '#9467bd', '#ff7f0e', '#17becf', '#8c564b', '#e377c2'];
-  const meshColor = (index) => (index >= 0 ? MESH_COLORS[index % MESH_COLORS.length] : '#808080');
   const REFRESH_DELAY_MS = 120;
 
   /* ---------------------------------------------------------------------------------------------- helpers */
@@ -61,7 +54,7 @@
       h('tbody', {}, rows.map((cells) => h('tr', {}, cells.map((c) => (c instanceof Node && c.tagName === 'TD' ? c
         : h('td', {}, c)))))));
   }
-  const swatch = (index) => h('span', { class: 'mesh-swatch', style: `background:${meshColor(index)}` });
+  const swatch = (color) => h('span', { class: 'mesh-swatch', style: `background:${color}` });
 
   document.head.append(h('style', { text: `
     .mesh-est { padding: 8px 12px; overflow: auto; height: 100%; box-sizing: border-box; }
@@ -84,17 +77,6 @@
     .mesh-bad { color: var(--error); }
     .mesh-warn { color: var(--warning); }
     .mesh-dim { color: var(--ink-3); }
-    .mesh-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-    .mesh-bar-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px;
-                    border-bottom: 1px solid var(--rule); font-size: 12px; }
-    .mesh-bar-row .grow { flex: 1; }
-    .mesh-host { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-    .mesh-host canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
-    .mesh-host canvas.dragging { cursor: grabbing; }
-    .mesh-host .mesh-empty { position: absolute; inset: 0; display: flex; align-items: center;
-                             justify-content: center; color: var(--ink-3); padding: 16px; text-align: center; }
-    .mesh-status { padding: 4px 8px; font-size: 12px; color: var(--ink-2); border-top: 1px solid var(--rule);
-                   font-variant-numeric: tabular-nums; min-height: 1.4em; }
   ` }));
 
   /* ------------------------------------------------------------------------------- shared estimates fetch */
@@ -164,7 +146,7 @@
     if (verdict && verdict.pending.length) {
       parts.push(h('div', { class: 'mesh-warn', text:
         `Element counts of ${verdict.pending.map((n) => `'${n}'`).join(', ')} are estimated from the sizes; ` +
-        'Preview (Mesh panel) or Build makes the memory estimate that of the real mesh.' }));
+        'the mesh view of the Model panel (Build mesh) or Build makes the memory estimate that of the real mesh.' }));
     }
     if (est.override.offered) {
       const box = h('input', { type: 'checkbox', checked: est.override.on, onchange: async () => {
@@ -182,7 +164,7 @@
     parts.push(h('h3', { text: 'Meshes' }));
     parts.push(table(['Mesh', 'Kind', 'Size', 'Nodes', 'Smallest', 'Largest', 'Time step', 'Counts'],
       est.meshes.map((m) => {
-        const name = h('td', {}, swatch(m.index), m.name, m.used ? '' : h('span', { class: 'mesh-dim', text: ' (unused)' }));
+        const name = h('td', {}, swatch(m.color), m.name, m.used ? '' : h('span', { class: 'mesh-dim', text: ' (unused)' }));
         if (m.error) return [name, h('td', { class: 'mesh-bad', colspan: 7, text: m.error })];
         const free = m.element;
         return [name, m.kind_text, m.size_text, free ? fmtInt(m.n_nodes) : '',
@@ -244,236 +226,4 @@
       scheduleEstimates();
     } });
 
-  /* ------------------------------------------------------------------------------------------- Mesh panel */
-  const meshSelect = h('select', { title: 'Mesh to preview' });
-  const axisSelect = h('select', { title: 'Plane of a 3D mesh: normal axis', hidden: true },
-    ['z', 'y', 'x'].map((a) => h('option', { value: a, text: `cut ⟂ ${a}` })));
-  const positionInput = h('input', { type: 'number', step: 'any', hidden: true, style: 'width:8em',
-    title: 'Position of the cut plane [m] (empty: the middle of the window)', placeholder: 'middle' });
-  const previewButton = h('button', { text: 'Preview', title: 'Mesh the selected mesh (on the worker) and draw it; ' +
-    'its element counts then make the memory estimate exact (Build mesh)' });
-  const fitButton = h('button', { text: 'Fit', title: 'Fit the mesh into the view (double-click)' });
-  const canvas = h('canvas');
-  const emptyNote = h('div', { class: 'mesh-empty', text: 'Preview draws the selected mesh.' });
-  const status = h('div', { class: 'mesh-status' });
-  const host = h('div', { class: 'mesh-host' }, canvas, emptyNote);
-  const pane = h('div', { class: 'mesh-pane' },
-    h('div', { class: 'mesh-bar-row' }, meshSelect, axisSelect, positionInput, previewButton, fitButton,
-      h('span', { class: 'grow' })),
-    host, status);
-
-  // drawing state: normalised coordinates n = (x - origin) / length
-  let drawing = null;     // {reply, version, origin:[x, y], length, paths: {lines, ring, window}, bounds}
-  const view = { cx: 0, cy: 0, scale: 1 };   // centre (normalised) and CSS px per normalised unit
-  let frame = 0, statusText = '', cursorText = '';
-
-  function setStatus(text) { statusText = text; status.textContent = [statusText, cursorText].filter(Boolean).join('   ·   '); }
-
-  function selectedMesh() {
-    return meshSelect.value || (estimates && estimates.meshes.length ? estimates.meshes[0].name : '');
-  }
-  function meshEntry(name) { return estimates ? estimates.meshes.find((m) => m.name === name) : undefined; }
-
-  function fillMeshSelect(est) {
-    const current = meshSelect.value;
-    meshSelect.replaceChildren(...est.meshes.map((m) => h('option', { value: m.name, text: `${m.name} — ${m.kind_text || 'not estimated'}${m.size_text ? `, ${m.size_text}` : ''}`, style: `color:${meshColor(m.index)}` })));
-    if (est.meshes.some((m) => m.name === current)) meshSelect.value = current;
-    syncControls();
-    if (drawing && drawing.reply.mesh === selectedMesh() && drawing.version !== lastVersion) {
-      if (!drawing.reply.element) preview();   // cheap (the estimate's grid lines): follow the model
-      else setStatus(`${drawing.reply.text} (the model changed since this preview: Preview again)`);
-    }
-  }
-  function syncControls() {
-    const m = meshEntry(selectedMesh());
-    const threeD = !!(m && m.three_d);
-    axisSelect.hidden = !threeD;
-    positionInput.hidden = !(threeD && m.element);
-  }
-  estimateListeners.push((est) => {
-    try { fillMeshSelect(est); } catch (err) { OS.showError(`Mesh panel: ${err.message}`, err.stack); }
-  });
-  meshSelect.addEventListener('change', syncControls);
-  OS.on('select', (path) => {
-    if (Array.isArray(path) && path[0] === 'mesh' && [...meshSelect.options].some((o) => o.value === path[1])) {
-      meshSelect.value = path[1];
-      syncControls();
-    }
-  });
-
-  async function fetchFloats(id) {
-    const buffer = await OS.apiBinary(`/array/${id}`);
-    return new Float32Array(buffer);
-  }
-
-  let previewing = false;
-  async function preview() {
-    if (previewing) return;
-    const mesh = selectedMesh();
-    if (!mesh) { setStatus('The model has no mesh.'); return; }
-    previewing = true;
-    previewButton.disabled = true;
-    const version = lastVersion;
-    setStatus(`Meshing '${mesh}'…`);
-    try {
-      const body = { mesh, axis: axisSelect.hidden ? 'z' : axisSelect.value };
-      if (!positionInput.hidden && positionInput.value !== '') body.position = Number(positionInput.value);
-      const reply = await OS.post('/api/mesh/preview', body);
-      let lines, ring;
-      if (!reply.element) {
-        const [xs, ys] = await Promise.all([fetchFloats(reply.x_lines_id), fetchFloats(reply.y_lines_id)]);
-        lines = { xs, ys };
-      } else {
-        [lines, ring] = await Promise.all([fetchFloats(reply.segments_id), fetchFloats(reply.ring_segments_id)]);
-      }
-      const keepView = drawing && drawing.reply.mesh === reply.mesh && drawing.reply.kind === reply.kind
-        && String(drawing.reply.plane_axes) === String(reply.plane_axes);
-      drawing = makeDrawing(reply, lines, ring, version, keepView ? drawing : null);
-      if (!keepView) fit();
-      emptyNote.hidden = true;
-      const extra = !reply.element ? ` (${reply.n_x_lines - 1} × ${reply.n_y_lines - 1} in the ${reply.plane_axes.join('-')} plane)`
-        : `${reply.axis ? `, cut at ${reply.axis} = ${fmtSI(reply.position, 'm')}` : ''}${reply.thinned ? ', thinned: only region, outer and curved edges drawn' : ''}` +
-          `${reply.seconds !== undefined ? ` (${fmtSI(reply.seconds, 's')}${reply.reused ? ', reused' : ''})` : ''}`;
-      setStatus(`${reply.text}${extra}`);
-      if (reply.element && reply.counts_applied === false) {
-        OS.notice(`Mesh '${reply.mesh}': the model changed while meshing; its counts were kept for those inputs.`);
-      }
-    } catch (err) {
-      setStatus(`Mesh '${mesh}' failed: ${err.message}`);
-      OS.showError(`Mesh preview: ${err.message}`, err.traceback);
-    } finally {
-      previewing = false;
-      previewButton.disabled = false;
-    }
-  }
-
-  function makeDrawing(reply, lines, ring, version, previous) {
-    const [ex0, ex1, ey0, ey1] = reply.extent;
-    const origin = previous ? previous.origin : [(ex0 + ex1) / 2, (ey0 + ey1) / 2];
-    const length = previous ? previous.length : (Math.max(ex1 - ex0, ey1 - ey0) || 1);
-    const nx = (x) => (x - origin[0]) / length, ny = (y) => (y - origin[1]) / length;
-    const paths = { lines: new Path2D(), ring: new Path2D(), window: new Path2D() };
-    if (!reply.element) {
-      const [y0, y1, x0, x1] = [ny(ey0), ny(ey1), nx(ex0), nx(ex1)];
-      for (const x of lines.xs) { paths.lines.moveTo(nx(x), y0); paths.lines.lineTo(nx(x), y1); }
-      for (const y of lines.ys) { paths.lines.moveTo(x0, ny(y)); paths.lines.lineTo(x1, ny(y)); }
-    } else {
-      const add = (path, a) => {
-        for (let i = 0; i + 3 < a.length; i += 4) { path.moveTo(nx(a[i]), ny(a[i + 1])); path.lineTo(nx(a[i + 2]), ny(a[i + 3])); }
-      };
-      add(paths.lines, lines);
-      add(paths.ring, ring);
-    }
-    const [w0, v0, w1, v1] = reply.window;
-    paths.window.rect(nx(w0), ny(v0), nx(w1) - nx(w0), ny(v1) - ny(v0));
-    return { reply, version, origin, length, paths, bounds: [nx(ex0), nx(ex1), ny(ey0), ny(ey1)] };
-  }
-
-  function canvasSize() {
-    const rect = canvas.getBoundingClientRect();
-    return [Math.max(1, rect.width), Math.max(1, rect.height)];
-  }
-  let needsFit = false;   // fit asked while the panel was hidden (no size): fit on the next resize
-  function fit() {
-    if (!drawing) return;
-    const [w, hgt] = canvasSize();
-    needsFit = w < 2 || hgt < 2;
-    const [x0, x1, y0, y1] = drawing.bounds;
-    view.cx = (x0 + x1) / 2;
-    view.cy = (y0 + y1) / 2;
-    view.scale = 0.92 * Math.min(w / Math.max(x1 - x0, 1e-12), hgt / Math.max(y1 - y0, 1e-12));
-    redraw();
-  }
-  function redraw() { if (!frame) frame = requestAnimationFrame(draw); }
-
-  function draw() {
-    frame = 0;
-    const dpr = window.devicePixelRatio || 1;
-    const [w, hgt] = canvasSize();
-    const width = Math.round(w * dpr), height = Math.round(hgt * dpr);
-    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    if (!drawing) return;
-    const s = view.scale * dpr;   // device px per normalised unit; y up
-    ctx.setTransform(s, 0, 0, -s, width / 2 - s * view.cx, height / 2 + s * view.cy);
-    ctx.lineWidth = 1 / view.scale;      // 1 CSS px
-    ctx.lineJoin = 'miter';
-    const color = meshColor(meshEntry(drawing.reply.mesh) ? meshEntry(drawing.reply.mesh).index : -1);
-    ctx.globalAlpha = 0.45;
-    ctx.strokeStyle = css('--ink-3');
-    ctx.stroke(drawing.paths.ring);
-    ctx.globalAlpha = 0.9;
-    ctx.strokeStyle = drawing.reply.element ? color : css('--ink-2');
-    ctx.stroke(drawing.paths.lines);
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = 2 / view.scale;
-    ctx.strokeStyle = css('--accent');
-    ctx.stroke(drawing.paths.window);
-  }
-
-  // pan / zoom
-  let drag = null;
-  canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !drawing) return;
-    drag = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy };
-    canvas.setPointerCapture(e.pointerId);
-    canvas.classList.add('dragging');
-  });
-  canvas.addEventListener('pointermove', (e) => {
-    if (drag) {
-      view.cx = drag.cx - (e.clientX - drag.x) / view.scale;
-      view.cy = drag.cy + (e.clientY - drag.y) / view.scale;
-      redraw();
-    }
-    if (drawing) {
-      const [x, y] = worldAt(e);
-      const [u, v] = drawing.reply.plane_axes || ['x', 'y'];
-      cursorText = `${u} = ${fmtSI(x, 'm')}, ${v} = ${fmtSI(y, 'm')}`;
-      setStatus(statusText);
-    }
-  });
-  const endDrag = () => { drag = null; canvas.classList.remove('dragging'); };
-  canvas.addEventListener('pointerup', endDrag);
-  canvas.addEventListener('pointercancel', endDrag);
-  canvas.addEventListener('pointerleave', () => { cursorText = ''; setStatus(statusText); });
-  canvas.addEventListener('dblclick', fit);
-  canvas.addEventListener('wheel', (e) => {
-    if (!drawing) return;
-    e.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    const px = e.clientX - rect.left - rect.width / 2, py = e.clientY - rect.top - rect.height / 2;
-    const before = [view.cx + px / view.scale, view.cy - py / view.scale];
-    const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
-    view.scale = Math.min(Math.max(view.scale * factor, 1e-3), 1e9);
-    view.cx = before[0] - px / view.scale;
-    view.cy = before[1] + py / view.scale;
-    redraw();
-  }, { passive: false });
-  function worldAt(e) {
-    const rect = canvas.getBoundingClientRect();
-    const nxv = view.cx + (e.clientX - rect.left - rect.width / 2) / view.scale;
-    const nyv = view.cy - (e.clientY - rect.top - rect.height / 2) / view.scale;
-    return [drawing.origin[0] + nxv * drawing.length, drawing.origin[1] + nyv * drawing.length];
-  }
-
-  previewButton.addEventListener('click', preview);
-  fitButton.addEventListener('click', fit);
-  axisSelect.addEventListener('change', () => { positionInput.value = ''; if (drawing) preview(); });
-  positionInput.addEventListener('change', () => { if (drawing) preview(); });
-  OS.on('theme', redraw);
-  new ResizeObserver(() => {
-    if (needsFit) fit(); else redraw();
-    if (!estimates) scheduleEstimates();
-  }).observe(host);
-
-  OS.registerPanel('mesh', { title: 'Mesh', area: 'right', order: 10,
-    mount: (el) => { el.append(pane); },
-    update: (state) => {
-      if (state && state.version !== lastVersion) {   // the Estimates panel's update may not have run (hidden)
-        lastVersion = state.version;
-        scheduleEstimates();
-      }
-    } });
 })();

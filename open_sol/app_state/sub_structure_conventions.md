@@ -37,14 +37,26 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `MainWindow._populate_examples_menu` builds: change both with examples/README.md "Naming"; `ExampleModel.summary`
   uses the regex `markdown_plain_text`, the Qt tooltip passes gui.forms' Qt-rendered one), `defaults`
   (`DEFAULT_TEMPLATE`), `canvas_scene` (model canvas: colours, `CellFrame`, the field `display_grid` / `NativeCells`,
-  3D layer slabs, face texts, glyph geometry, `highlight_request`, hit tests) and `result_pages` (View in browser
+  3D layer slabs, face texts, glyph geometry, `highlight_request`, hit tests), `canvas_model` (the evaluated model
+  `EvaluatedModel` / `evaluate` per view, view rules, mesh-view drawing data, fit keys, scale bar lengths),
+  `canvas_texts` (legend, banner, mesh badge, titles, readouts: plain text, the Qt canvas escapes it; badge /
+  materials lines are rich text), `canvas_field` (colour scale, detail window, field title / readout, colour bar
+  ticks), `canvas_sweep` (sweep slider rows, shown sweep value, status line), `mesh_store` (`ElementMeshStore`: built
+  meshes and previews) and `result_pages` (View in browser
   target, page folder / path, `MODE_PAGE_ASK_BYTES`, `file_stem`). The data side of the result views (snapshot reads,
   sweep plots, derived-value texts and checks) is not front-end state: it lives in model (`session.read_snapshot_field`,
   `model.result_views`). canvas_scene functions take a duck-typed `model` (the attributes each
-  docstring names: gui.canvas `_EvaluatedModel`, web.scene_api `_Scene`) and hit tolerances as metres per screen pixel
+  docstring names: `canvas_model.EvaluatedModel`) and hit tolerances as metres per screen pixel
   (`pixel`; Qt: `_tolerance(1)`); results are plain floats / tuples / numpy arrays, never Qt symbols or pens (the
   front end maps style names: gui.canvas `_PG_SYMBOLS` / `_GLYPH_PEN_STYLES`). A rule change there changes both
   canvases: keep the Qt behaviour the reference.
+- `canvas_model.evaluate` leaves the canvas' own state to the caller: keep `model.layer` as the edited layer unless
+  `model.field_cut` (a field's z cut picks its layer), and the view 'xy' when `model.size_z is None`.
+  `EvaluatedModel` caches preview masks: the server shares one cached model between request threads.
+- `mesh_store.ElementMeshStore` runs on one thread at a time (the document's: Qt GUI thread, the server under
+  doc_lock); its `bridge` is WorkerBridge or WorkerPump (failure callbacks get a message or a TaskFailed: read
+  `getattr(error, 'message', error)`). `canvas_texts.element_mesh_status` may start an automatic preview
+  (`request_auto_preview`): call it only from a view that is shown.
 - Model tree (`tree`): node order, labels (mesh sizes from `tree_mesh_estimates`), plain-text tooltips
   (`tooltip_paragraphs`: Qt passes them to `rich_tooltip`, web joins them), mesh colours, disabled state, issue
   placement (`issues_by_node`) and the context menus (`node_actions` -> entries with op / args / enabled / reason, run

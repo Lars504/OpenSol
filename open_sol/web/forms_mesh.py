@@ -10,7 +10,7 @@ from ..app_state.mesh_form import (
     REFINEMENT_AXIS_TIP, REFINEMENT_DX, REFINEMENT_MARGIN, REFINEMENT_OBJECT_TIP, REFINEMENT_WHERE_ENTRIES,
     REFINEMENT_WHERE_TIP, REFINEMENTS_TITLE, RESET_AUTOMATIC_SIZES_TIP, SEGMENT_PARAMS, SEGMENT_PROFILE_ENTRIES,
     SEGMENT_PROFILE_TIP, add_mesh_axis_edit, add_mesh_band_edit, add_mesh_segment_edit, add_refinement_edit,
-    automatic_sizes_state, axis_cell_mode, element_build_status, element_build_texts, element_mesh_text,
+    automatic_sizes_state, axis_cell_mode, element_build_texts,
     memory_override_edit, memory_override_offered, memory_override_value, mesh_adders, mesh_axes_hint,
     mesh_axes_shown, mesh_axis_adders, mesh_axis_cells_edit, mesh_axis_edit, mesh_axis_item_edit, mesh_badge_text,
     mesh_estimate_text, mesh_form_numbers, mesh_form_params, mesh_methods_lines, mesh_user_entries, mesh_users,
@@ -234,56 +234,25 @@ def _axis_items(form, name, index, axis, list_name, items, disabled):
                                            f'Add {noun} to axis {axis}'))
 
 
-# ---- Build mesh (element meshes): POST /api/mesh/preview, its result kept per app in forms_state ----
+# ---- Build mesh (element meshes): app.mesh_store (web.mesh_api's ElementMeshStore), as POST /api/mesh/build ----
 def _element_build(form, name, kind):
-    app = form.app
+    """Build mesh starts a logged preview on the worker (a refusal: 400); the status line is the store's
+    form_status (GET /api/mesh/status), refetched on the store's `mesh_store` event."""
+    store = form.app.mesh_store
     title, tip, _noun = element_build_texts(kind)
     fields = form.section(title)
-    build = app.forms_state['mesh_builds'].get(name)
-    if build is not None and build['generation'] != app.document_generation:
-        build = None
-    key = form.document.element_mesh_key(name)[0]
-    pending = build is not None and build['pending']
-    current = build is not None and not pending and build['key'] == key
-    status = element_build_status(kind, pending, build['failure'] if current else '',
-                                  build['text'] if current else '', build is not None and not current and not pending)
-    form.add(fields, {'key': 'build', 'label': '', 'kind': 'button', 'text': 'Build mesh', 'tip': tip,
-                      'reason': 'Meshing…' if pending else '', 'value': True},
-             None if pending else partial(_build_mesh_now, name), unlocked=True)
-    form.note(fields, 'build.status', status, level='error' if current and build['failure'] else 'hint')
+    pending = store.pending(name)
+    form.button(fields, 'build', 'Build mesh', partial(_start_mesh_build, store, name), tip=tip,
+                reason='Meshing…' if pending else '')
+    form.note(fields, 'build.status', store.form_status(name, kind),
+              level='error' if not pending and store.failure(name) else 'hint')
 
 
-def _build_mesh_now(name, app, _value):
-    """Unlocked apply of Build mesh: the mesh_api preview route (worker call, outside the document lock); its
-    counts, quality or failure go to app.forms_state for the form's status line."""
-    from .server import Request   # the server module imports the extensions: no import cycle at load time
-    handler = app.find_route('POST', '/api/mesh/preview')
-    if handler is None:
-        raise RuntimeError('no POST /api/mesh/preview route: the mesh_api extension is not registered')
-    builds = app.forms_state['mesh_builds']
-    with app.doc_lock:
-        generation = app.document_generation
-        key, problem = app.document.element_mesh_key(name)
-        if key is None:
-            raise ValueError(f"Mesh '{name}' cannot be meshed: {problem}")
-        builds[name] = {'generation': generation, 'key': key, 'pending': True, 'failure': '', 'text': ''}
-    app.broadcast('issues', {})   # the open form shows 'Meshing…'
-    try:
-        result = handler(app, Request('POST', '/api/mesh/preview', {}, {'mesh': name}, None))
-    except Exception as exc:
-        builds[name] = {'generation': generation, 'key': key, 'pending': False, 'failure': error_message(exc),
-                        'text': ''}
-        app.broadcast('issues', {})
-        raise
-    quality = result.get('quality') or {}
-    tetrahedra = 'smallest' in quality
-    builds[name] = {'generation': generation, 'key': result.get('key', key), 'pending': False, 'failure': '',
-                    'text': element_mesh_text(result['kind'], result['n_elements'], result['n_nodes'],
-                                              smallest_quality=quality.get('smallest') if tetrahedra else None,
-                                              n_poor=quality.get('n_poor') or 0 if tetrahedra else 0,
-                                              min_angle=None if tetrahedra else quality.get('min_angle'))}
-    app.broadcast('issues', {})
-    return True, result.get('text')
+def _start_mesh_build(store, name, _value):
+    refusal = store.request_preview(name, log=True)
+    if refusal:
+        raise ValueError(refusal)
+    return False
 
 
 BUILDERS = {'meshes': _build_meshes_root, 'mesh': _build_mesh}

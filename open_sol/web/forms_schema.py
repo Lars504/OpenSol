@@ -72,7 +72,6 @@ def register(app):
               exact=True)
     app.route('POST', '/api/forms/edit', lambda app, req: edit(app, req.json or {}), exact=True)
     app.route('POST', '/api/forms/check', lambda app, req: check(app, req.json or {}), exact=True)
-    app.forms_state = {'mesh_builds': {}}   # per-app form state (forms_mesh: Build mesh results per mesh)
     if 'forms.js' not in app.static_scripts:
         app.static_scripts.append('forms.js')
 
@@ -89,8 +88,7 @@ def check(app, body) -> dict:
 
 
 def edit(app, body) -> dict:
-    """{path, edit, args}: edit 'field' (args {key, value} or {key, text}) of the node's described form; a field
-    whose edit waits for the worker (Build mesh) is applied outside the document lock."""
+    """{path, edit, args}: edit 'field' (args {key, value} or {key, text}) of the node's described form."""
     path = path_of(body.get('path'))
     kind = body.get('edit', 'field')
     args = body.get('args') or {}
@@ -104,10 +102,7 @@ def edit(app, body) -> dict:
         setter = form.setters.get(key)
         if setter is None:
             raise KeyError(f'form of {list(path)} has no editable field {key!r}; fields: {", ".join(form.setters)}')
-        value = edit_value(form, setter, key, args)
-        if not setter.unlocked:
-            return reply_of(setter.apply(value))
-    return reply_of(setter.apply(app, value))   # worker_call must not run under the document lock
+        return reply_of(setter.apply(edit_value(form, setter, key, args)))
 
 
 def _build(app, path) -> Form:
@@ -197,7 +192,7 @@ def _build_parameters(form):
                                     (expression_cell, 'expression', _PARAMETER_EXPRESSION),
                                     (value_cell, None, None), (description_cell, 'description', _PARAMETER_DESCRIPTION)):
             form._register(cell, cell_apply(column) if column else None, param, (lambda text: text) if column else None,
-                           ctx, False)
+                           ctx)
             cells.append(cell)
         rows.append({'id': name, 'cells': cells})
     fields = form.section()

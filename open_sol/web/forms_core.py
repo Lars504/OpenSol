@@ -43,10 +43,9 @@ NAME_PARAM = Param('name', 'str', '', label='Name',
 class Setter:
     kind: str
     param: object          # Param or None
-    apply: object          # apply(value) -> changed | (changed, note); unlocked: apply(app, value)
+    apply: object          # apply(value) -> changed | (changed, note)
     parse: object = None   # parse(text) -> value (ValueError = the parse problem), else by the Param kind
     ctx: object = None     # FormContext of the live check (expression problems, value read-back)
-    unlocked: bool = False   # applied outside the document lock (it waits for the worker)
 
 
 def path_of(raw):
@@ -153,24 +152,24 @@ class Form:
         if check is not None:
             field, apply = check
             field.setdefault('kind', 'bool')
-            self._register(field, apply, None, None, None, False)
+            self._register(field, apply, None, None, None)
             section['check'] = field
         self.sections.append(section)
         return section['fields']
 
-    def _register(self, field, apply, param, parse, ctx, unlocked):
+    def _register(self, field, apply, param, parse, ctx):
         key = field['key']
         if key in self.setters or key in self._readonly:
             raise RuntimeError(f'form {self.path}: duplicate field key {key!r}')
         field.setdefault('enabled', apply is not None)
         if apply is not None:
-            self.setters[key] = Setter(field['kind'], param, apply, parse, ctx, unlocked)
+            self.setters[key] = Setter(field['kind'], param, apply, parse, ctx)
         else:
             self._readonly.add(key)
 
-    def add(self, fields, field, apply=None, param=None, parse=None, ctx=None, unlocked=False):
+    def add(self, fields, field, apply=None, param=None, parse=None, ctx=None):
         """Append a field; apply(value) commits it (None: read only)."""
-        self._register(field, apply, param, parse, ctx, unlocked)
+        self._register(field, apply, param, parse, ctx)
         fields.append(field)
         return field
 

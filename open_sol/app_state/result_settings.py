@@ -11,7 +11,8 @@ from ..model.schema import (GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, INTE
                             SOURCE_DERIVED_OPERATIONS, SOURCE_FREE_DERIVED_OPERATIONS, Param, known_physics,
                             output_field_names, scalar_output_names)
 from .form_text import format_number
-from .mesh_texts import evaluation_mesh, several_meshes
+from .mesh_texts import several_meshes
+from .results_text import evaluation_mesh
 from .tree import DERIVED_OPERATION_LABELS
 
 DERIVED_AT = Param('at', 'float', None, label='At', optional=True, visible_if=(('operation', ('at',)),),

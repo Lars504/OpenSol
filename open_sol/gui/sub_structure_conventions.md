@@ -114,7 +114,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Parameter estimation: `ESTIMATION_NODE` exists only while the study has one (no rename / move; Delete switches it
   off, a 'study' edit). Validation reports its issues on ('study',) with messages starting 'estimation': match issues
   to nodes only through `document.issue_node_path`, which moves them to the node.
-- Element meshes (`mesh_preview.ElementMeshStore`, triangles and tetrahedra): views draw `store.drawing(mesh)` (None
+- Element meshes (`mesh_preview.ElementMeshStore`, a Qt wrapper of `app_state.mesh_store.ElementMeshStore`: rules
+  there, the wrapper only adds the QTimer and Qt signals; triangles and tetrahedra): views draw `store.drawing(mesh)` (None
   once the document's `element_mesh_key` no longer matches: never stale elements), 'Show mesh' `store.built_drawing`
   (the mesh the fields live on). The worker keeps the last element mesh per name (`meshing.remember_element_meshes`
   in `BackendWorker._serve`), so a Build after a preview of the same key reuses it. The canvas field view stays a
@@ -126,8 +127,11 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   node form greys those choices, the physics' Solver combo greys nodes set to one (`schema.unavailable_reason`), and
   Automatic labels name what 'auto' runs as here (`schema.expected_auto_choice`), never a local find_spec.
 - New node kind: the node tables of app_state/document first (app_state sub file "Node tables").
-- Canvas views: selecting Meshes / a mesh / Results switches to the mesh / field view (`_NODE_VIEWS`); when the view
-  refits: `_reset_view_if_needed` (a mode switch, a new field or another sweep value never refits).
+- Canvas views: selecting Meshes / a mesh / Results switches to the mesh / field view (`canvas_model.node_view`);
+  when the view refits: `_reset_view_if_needed` over `canvas_model.fit_state` (a mode switch, a new field or another
+  sweep value never refits). The canvas' evaluation, view rules, texts, colour scale and sweep rules are app_state's
+  (`canvas_model`, `canvas_texts`, `canvas_field`, `canvas_sweep`; the browser canvas draws the same): a canvas rule
+  changes there, the Qt modules only draw.
 - Canvas sweep sliders: the canvas shows the model at `_shown_sweep_value()`; geometry, material preview, mesh
   estimate, element meshes (store calls take `estimates=`) and the status line then come from
   `document.at_sweep_values(pairs)` (`SweepValueEstimates`). View only: validation, Compute, forms and the 3D preview

@@ -748,7 +748,10 @@
     const OS = os();
     OS.formRenderer = formRenderer;
     OS.flushEdits = flushEdits;
-    if (typeof OS.on === 'function') OS.on('state', onState);
+    if (typeof OS.on === 'function') {
+      OS.on('state', onState);
+      OS.on('mesh_store', scheduleFetch);   // Build mesh status (meshing, done, failed): no state.version change
+    }
     OS.forms = { refresh: scheduleFetch };
   }
 
