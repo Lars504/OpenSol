@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-82
-- open_sol/core/: lines 84-126
-- open_sol/coupling/: lines 128-155
-- open_sol/fem/: lines 157-232
-- open_sol/gui/: lines 234-269
-- open_sol/io/: lines 271-275
-- open_sol/materials/: lines 277-295
-- open_sol/mesh_study/: lines 297-307
-- open_sol/model/: lines 309-384
-- open_sol/physics/: lines 386-388
-- open_sol/physics/acoustics/: lines 390-408
-- open_sol/physics/em/: lines 410-535
-- open_sol/physics/em/solvers/: lines 537-561
-- open_sol/physics/em3d/: lines 563-615
-- open_sol/physics/eme/: lines 617-635
-- open_sol/physics/fluid/: lines 637-648
-- open_sol/physics/heat/: lines 650-675
-- open_sol/physics/magnetic/: lines 677-708
-- open_sol/physics/mechanics/: lines 710-806
-- open_sol/physics/membrane/: lines 808-826
-- open_sol/physics/nlfd/: lines 828-848
-- open_sol/physics/potential/: lines 850-867
-- open_sol/physics/semiconductor/: lines 869-882
-- open_sol/solvers/: lines 884-905
-- open_sol/viz/: lines 907-918
-- open_sol/web/: lines 920-942
+- open_sol/app_state/: lines 52-85
+- open_sol/core/: lines 87-129
+- open_sol/coupling/: lines 131-158
+- open_sol/fem/: lines 160-235
+- open_sol/gui/: lines 237-272
+- open_sol/io/: lines 274-278
+- open_sol/materials/: lines 280-298
+- open_sol/mesh_study/: lines 300-310
+- open_sol/model/: lines 312-387
+- open_sol/physics/: lines 389-391
+- open_sol/physics/acoustics/: lines 393-411
+- open_sol/physics/em/: lines 413-538
+- open_sol/physics/em/solvers/: lines 540-564
+- open_sol/physics/em3d/: lines 566-618
+- open_sol/physics/eme/: lines 620-638
+- open_sol/physics/fluid/: lines 640-651
+- open_sol/physics/heat/: lines 653-678
+- open_sol/physics/magnetic/: lines 680-711
+- open_sol/physics/mechanics/: lines 713-809
+- open_sol/physics/membrane/: lines 811-829
+- open_sol/physics/nlfd/: lines 831-851
+- open_sol/physics/potential/: lines 853-870
+- open_sol/physics/semiconductor/: lines 872-885
+- open_sol/solvers/: lines 887-908
+- open_sol/viz/: lines 910-921
+- open_sol/web/: lines 923-948
 
 ## open_sol/
 
@@ -58,10 +58,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `canvas_scene.py`: Model-canvas rules both GUIs share (Qt `gui.canvas` / `canvas_interaction`, browser `web.scene_api` / `results_api`): canvas colours, the tensor cell frame of a mesh estimate, the uniform display grid of a field image (native non-uniform ...
 - `canvas_sweep.py`: Sweep sliders of the model canvas, shared by both GUIs (Qt `gui.canvas_sweep`, browser `web.scene_api`): the swept parameters and their values (one slider each), the sweep value the canvas shows (a running sweep's, the shown results', else ...
 - `canvas_texts.py`: Texts of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`): titles, banner, legend lines of the geometry / mesh views, the mesh badge, the cursor readouts and the element-mesh status
-- `defaults.py`: Start-up defaults both GUIs share: the template a new window shows when no model file is given (or it fails to open).
+- `defaults.py`: Start-up defaults both GUIs share: the template a new window shows when no model file is given (or it fails to open), and the About text.
 - `document.py`: Model document shared by the Qt and browser GUIs: the edited ModelSpec with undo/redo, file state, the current tree node and node operations
 - `estimation.py`: Parameter estimation rules (StudySpec.estimation) both GUIs share: the switch-on blocker, the on / off edit, the tree label and overview, the estimation node form's Params, tips and texts, measured data parsing and the estimation edits as ...
 - `examples.py`: Examples menu catalog both GUIs share: one entry per <repo>/examples subfolder (a physics area, 2D / 3D / axisymmetric together); model files read only for title, description, domain and physics types (no load, no validation); thread safe ...
+- `file_rules.py`: File and folder rules both GUIs share (Qt gui.helpers / main_window / app, browser web.run_api / windows_api / app): the Save run folder (a new folder name in a 'Save in' folder; never silently into an existing non-empty folder: Overwrite ...
+- `flow_view.py`: Solve flow chart of a model (Solvers > Show solve flow), shared by both GUIs (Qt `gui.solve_flow_view` draws it with QPainter, the browser's `web.flow_api` as SVG): the model.solve_flow chart of the document laid out as boxes, arrows, ...
 - `form_text.py`: Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them, web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number and quantity ...
 - `markdown_html.py`: Markdown -> safe HTML for the browser GUI's model texts (the model description), as gui.forms.set_markdown reads them: the source is HTML-escaped before any tag is added (model text cannot inject HTML), single newlines are line breaks, a ...
 - `material_form.py`: Qt-free rules of the material forms both GUIs share (gui.material_form aliases them, web.forms_schema describes its material form with them): property groups and placeholders, dispersion pole and crystal data texts, and the material edits ...
@@ -77,6 +79,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `results_study.py`: Convergence (mesh refinement levels, summary 'convergence') and Estimation (summary 'estimation') result views both GUIs share (Qt gui.results_convergence / gui.estimation_results, browser web.results_api): table rows, info and Richardson ...
 - `results_tabs.py`: Data of the Probes, Spectra, Far field, DFT and Curves & tables result views both GUIs share (Qt gui.results_spectra / gui.results, browser web.results_api): which results each tab lists, their plots as xy dicts ...
 - `results_text.py`: Texts of the results views both GUIs share (Qt gui.results* / gui.helpers, browser web.results_api): display labels, durations, study and build summaries, the out-of-date banner causes, the running sweep value / mesh refinement level ...
+- `run_status.py`: Run status texts both GUIs show (Qt gui.main_window, browser web.server -> `run_status` event): the toolbar progress line and bar, the Progress tab rows (`PROGRESS_FIELDS`) and build-memory table, the memory gauge text and tooltip, and the ...
 - `signals.py`: Qt-free synchronous signals for the shared model document: `Signal(*types)` as a class attribute gives every instance its own signal with connect / disconnect / emit (the QtCore.Signal call shape the Qt GUI uses); no threads, no queue.
 - `study_form.py`: Qt-free rules of the study form both GUIs share (gui.settings_panel aliases them, web.forms_schema describes its study form with them): the sweep, stored cut plane and mesh refinement Params and texts, the sweep preview, the refinement ...
 - `tree.py`: Model tree and its context menus as data, Qt-free and shared by both GUIs: the nodes in display order (labels, mesh-size texts, plain-text tooltips, mesh colours, disabled state), issue placement on them, and per node the menu entries ...
@@ -265,7 +268,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `results_sweep.py`: Results panel Sweep tab (a ResultsPanel mixin): plots of the sweep values' results (analytic.sweep_quantities) with their analytic and reference overlays (GUI thread)
 - `settings_panel.py`: SettingsPanel: the editor form of the document's current model-tree node (GUI thread, CPU only)
 - `settings_widgets.py`: Small form builders shared by SettingsPanel and its form mixins (mesh_form, material_form, result_settings_form): slots, button rows, group boxes and the issue level colours (GUI thread).
-- `solve_flow_view.py`: Solve flow window (Solvers > Show solve flow): the model.solve_flow chart of the document drawn as boxes and arrows, and for the clicked step its solver choice, memory items and run-time items with the ops they are priced from.
+- `solve_flow_view.py`: Solve flow window (Solvers > Show solve flow): the model.solve_flow chart of the document drawn as boxes and arrows, and for the clicked step its solver choice, memory items and run-time items with the ops they are priced from
 - `worker_bridge.py`: Qt adapter of model.worker.BackendWorker: a 30 ms timer drains its events and latest-value slots (progress, live output, GPU memory) and re-emits them as GUI-thread signals; build/run jobs are tracked by their final events.
 
 ## open_sol/io/
@@ -923,6 +926,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__main__.py`: (no module docstring)
 - `app.py`: Command line of the browser GUI: start the server (one model, one GPU worker per process), print its URL and open the browser.
 - `app_settings.py`: Qt-free settings of the browser GUI (the QSettings of gui/ in a JSON file).
+- `flow_api.py`: Solve flow routes of the browser GUI (gui.solve_flow_view's window): the chart of app_state.flow_view as SVG (box texts elided here by a character-count estimate, the full texts in each box's <title>) and the details HTML of the clicked ...
 - `forms_core.py`: Core of the browser GUI's declarative settings forms (web.forms_schema registers the routes; forms_schema, forms_mesh, forms_material and forms_results hold the node builders): the Form under construction, Param fields, text parsing, and ...
 - `forms_material.py`: Material forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Materials root and the material form with its property groups, crystal data and dispersion poles (mirrors gui.material_form; texts, rules and edits from ...
 - `forms_mesh.py`: Mesh forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Meshes overview and the mesh form with its size, refinement and per-axis editors, Build mesh of element meshes and the estimate (mirrors gui.mesh_form; texts, ...
@@ -934,9 +938,11 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `plot_export.py`: Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
 - `results_api.py`: Results routes of the web server (the data side of gui.results* and MainWindow's View in browser): the result views of the current run, session / snapshot / kept sweep value / live / DFT field images as binary arrays with their colour ...
 - `results_views.py`: Server half of the browser Results panel's curve views (gui.plot_view.ResultPlotView and the tab hooks of gui.results / results_spectra / results_sweep): the session's feature results fetched once per build / study, the live probe series, ...
+- `run_api.py`: Run status and Save run of the browser GUI (gui.main_window's progress / memory texts, build issues and _save_run).
 - `scene_api.py`: Model canvas of the browser (gui.canvas.ModelCanvas without Qt): the geometry, mesh and field views of the document, every rule from app_state (canvas_model: evaluation, views, drawing data; canvas_texts: legend, banner, mesh badge, ...
 - `scene_edit.py`: Model canvas edits of the browser (gui.canvas_interaction without Qt): the canvas tools, Add object kinds, the select tool's click, the draw tools and the editable ROI of the current object
 - `scene_export.py`: Model canvas Export plot and the 3D preview of the browser (gui.plot_controls' scene export of the canvas, gui.preview_3d.Preview3DPanel), both drawn with matplotlib (Agg) on the server.
 - `server.py`: Local HTTP server of the browser GUI: one ModelDocument and one BackendWorker per process (one browser window = one server process, as one Qt window = one process); the browser is a thin view, every decision is made here.
 - `settings_api.py`: Settings routes of the browser GUI: user settings (app_settings.AppSettings, the QSettings of the Qt GUI), recent files, file-dialog start folders and the Examples menu tree
+- `windows_api.py`: Other windows and Quit of the browser GUI (gui.main_window: launch_window, New window / Open in new window / Duplicate in new window, closeEvent)
 - `worker_pump.py`: Qt-free port of gui.worker_bridge.WorkerBridge for the web server: a pump thread drains BackendWorker events and latest-value slots (progress, live output, GPU memory) every 30 ms and publishes them as SSE events
