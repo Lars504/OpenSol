@@ -11,14 +11,15 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from ..io.model_io import export_result
-from ..model.analytic import (DEGREE_FIT_OPERATIONS, FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots,
-                              feature_curve, is_curve_source, is_wavelength_xy, numeric_table_columns, relative_error,
-                              split_key, table_xy)
-from ..model.expressions import evaluate_scalar, error_message
+from ..model.analytic import (FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots, feature_curve,
+                              is_curve_source, is_wavelength_xy, numeric_table_columns, table_xy)
+from ..model.expressions import error_message
+from ..model.result_views import (curve_error_notes, derived_expression_text, derived_reference_check,
+                                  evaluate_derived_values, feature_fetcher, operation_text)
 from ..viz.result_plots import table_cell_text
 from .estimation_results import EstimationTab, estimation_curve_options, estimation_plots, estimation_report
 from .forms import derived_operation_text, fill_table, read_only_table, rich_tooltip, wrapped_label
-from .helpers import USER_ERRORS, ask_save_path, evaluation_mesh, format_duration, several_meshes, study_summary_text
+from .helpers import ask_save_path, evaluation_mesh, format_duration, several_meshes, study_summary_text
 from .plot_view import (PLOT_FILE_TYPES, POINT_OPTIONS, SERIES_COLORS, TABLE_FILE_TYPES, ResultPlotView, dashed_pen,
                         file_stem, fill_combo, write_export)
 from .results_common import _CURVE_ERRORS, _PROFILE_HINT, _REFERENCE_PEN, _error_text, _key_text
@@ -48,37 +49,18 @@ def _fetch_feature_results(session, keys):
 
 
 def _evaluate_derived_values(session, derived_specs, curves):
-    """{name: (_derived_definition, value, error text or None)} of DerivedValueSpec copies; NaN for a failing one. A
-    derived-curve source is built from `curves` (the document's DerivedCurveSpec copies, not the built spec's)."""
+    """{name: (_derived_definition, value, error text or None)} of DerivedValueSpec copies (result_views
+    .evaluate_derived_values); NaN for a failing one."""
     curves_by_name = {curve.name: curve for curve in curves}
-    fetch = _feature_fetcher(session)
-    values = {}
-    for derived in derived_specs:
-        definition = _derived_definition(derived, curves_by_name)
-        earlier = {name: entry[1] for name, entry in values.items()}   # names of the derived values listed above
-        try:
-            value = session.derived_value(derived, fetch, earlier, curves_by_name)
-            values[derived.name] = (definition, value, None)
-        except Exception as exc:   # one failing value must not hide the others; shown in the table
-            values[derived.name] = (definition, math.nan, f'{type(exc).__name__}: {exc}')
-    return values
+    values = evaluate_derived_values(session, derived_specs, curves)
+    return {derived.name: (_derived_definition(derived, curves_by_name), *values[derived.name])
+            for derived in derived_specs}
 
 
 def _evaluate_derived_curves(session, curves):
     """analytic.derived_curve_plots of DerivedCurveSpec copies over the session's feature results (each fetched once)
     and parameters."""
-    return derived_curve_plots(curves, _feature_fetcher(session), session.parameters)
-
-
-def _feature_fetcher(session):
-    """fetch('physics.feature') -> the session's feature result, each fetched once."""
-    fetched = {}
-
-    def fetch(key):
-        if key not in fetched:
-            fetched[key] = session.feature_result(*split_key(key))
-        return fetched[key]
-    return fetch
+    return derived_curve_plots(curves, feature_fetcher(session), session.parameters)
 
 
 # ---- shared helpers ----
@@ -107,20 +89,9 @@ def _curves_by_name(spec):
 
 
 def _operation_text(derived, labelled=False):
-    """Text of the operation with its at / point / fit / degree / window / wavelength; labelled: the settings
-    drop-down text of the operation (table), else its key (CSV export)."""
-    text = derived_operation_text(derived.operation) if labelled else str(derived.operation)
-    if derived.operation == 'at':   # a source abscissa, or a field's point object
-        text += f' {derived.at if derived.at is not None else derived.point}'
-    if derived.fit:
-        text += f' {derived.fit}'
-    if derived.operation in DEGREE_FIT_OPERATIONS:
-        text += f' (degree {derived.degree})'
-    if derived.window:
-        text += f" over [{', '.join(str(bound) for bound in derived.window)}]"
-    if derived.wavelength is not None:
-        text += f' at λ = {derived.wavelength}'
-    return text
+    """result_views.operation_text; labelled: the settings drop-down text of the operation (table), else its key (CSV
+    export)."""
+    return operation_text(derived, derived_operation_text if labelled else str)
 
 
 def _sector_number(values, index):
@@ -1078,21 +1049,19 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
             else:
                 value = float(stored[1])
                 value_text = f'{value:.6g}'
-            reference, error = math.nan, math.nan
+            reference, reference_problem, error, verdict = derived_reference_check(derived, value, parameters)
             reference_text, reference_tip, error_text = '', '', ''
             tolerance_text = '' if derived.tolerance is None else f'{float(derived.tolerance):.3g}'
-            if derived.reference is not None:
-                try:
-                    reference = evaluate_scalar(derived.reference, parameters)
-                except USER_ERRORS as exc:
-                    reference_text, reference_tip = 'failed', error_message(exc)
-                else:
-                    reference_text = f'{reference:.6g}'
-                    error = relative_error(value, reference)
-                    error_text = f'{error:.3g}' if math.isfinite(error) else ''
-                    if error_text and derived.tolerance is not None:   # the headless self-test gate
-                        tolerance_text += ': passes' if error <= float(derived.tolerance) else ': fails'
-            expression_text = definition[0] if derived.source is None else f'{definition[0]} of {derived.source}'
+            if reference_problem is not None:
+                reference_text, reference_tip = 'failed', reference_problem
+            elif reference is not None:
+                reference_text = f'{reference:.6g}'
+                error_text = f'{error:.3g}' if math.isfinite(error) else ''
+                if verdict is not None:   # the headless self-test gate
+                    tolerance_text += f': {verdict}'
+            if reference is None:
+                reference = math.nan
+            expression_text = derived_expression_text(derived)
             texts = (derived.name, expression_text, _operation_text(derived, labelled=True), value_text,
                      reference_text, error_text, tolerance_text)
             numbers = (derived.name, expression_text, _operation_text(derived),
@@ -1180,21 +1149,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         """Run note, then the error (max / rms of curve_error) of each curve of the plot with a reference, judged
         against its self-test tolerance from the document."""
         tolerances = {curve.name: curve.tolerance for curve in self._document.spec.derived_curves}
-        parts = []
-        for curve_name, record in ((xy or {}).get('curve_error') or {}).items():
-            if record.get('note'):
-                parts.append(f"{curve_name}: {record['note']}")
-                continue
-            if not record.get('n_points'):
-                parts.append(f'{curve_name}: no point to compare with its reference')
-                continue
-            text = f"{curve_name}: error to reference max {record['max']:.3g}, rms {record['rms']:.3g}"
-            tolerance = tolerances.get(curve_name)
-            if tolerance is not None:
-                verdict = 'passes' if record['max'] <= float(tolerance) else 'fails'
-                text += f' (tolerance {float(tolerance):.3g}: {verdict})'
-            parts.append(text)
-        return self._run_note('; '.join(parts))
+        return self._run_note('; '.join(curve_error_notes(xy, tolerances)))
 
     def _update_derived_series(self):
         """Derived values tab plot of the last run's derived_series (the source-free derived values along its time or

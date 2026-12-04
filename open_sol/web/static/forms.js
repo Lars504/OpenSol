@@ -13,10 +13,10 @@
 (function () {
   'use strict';
 
-  // node kinds forms_schema describes; ('geometry',), ('solvers',), ('meshes',) roots and result settings fall back
+  // node kinds forms_schema describes; ('solvers',), ('meshes',) roots and result settings fall back
   const DESCRIBED = new Set(['model', 'parameters', 'geometry', 'selections', 'selection', 'materials', 'material',
                              'physics', 'feature', 'coupling', 'solver', 'study', 'mesh']);
-  const ROOT_FALLBACK = new Set(['geometry', 'solver', 'mesh']);   // these kinds are described only below their root
+  const ROOT_FALLBACK = new Set(['solver', 'mesh']);   // these kinds are described only below their root
   const TEXT_KINDS = new Set(['number', 'expression', 'list', 'table', 'text', 'markdown']);
 
   const S = {                // the one mounted form
@@ -233,6 +233,8 @@
     if ('text' in payload) S.committed.set(field.key, payload.text);
     showFieldError(field.key);
     const OS = window.OS;
+    const reply = await res.json().catch(() => ({}));   // {ok, changed, note?}: a note is an edit's side effect
+    if (reply.note && OS && typeof OS.notice === 'function') OS.notice(reply.note, true);
     if (OS && typeof OS.refresh === 'function') OS.refresh();
     scheduleFetch();
     return true;

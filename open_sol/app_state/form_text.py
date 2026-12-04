@@ -1,0 +1,329 @@
+"""Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them,
+web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number
+and quantity texts, Param labels / tooltips, FormContext (evaluated parameters, a value's problem and readback) and
+the entries a selection may hold."""
+import math
+import numbers
+from dataclasses import replace
+
+from ..core.constants import FACE_LABELS, FACE_LABELS_3D, FACES, FACES_3D
+from ..model.expressions import ExpressionError, evaluate_scalar, referenced_names
+from ..model.geometry import (GEOMETRY_KINDS, boundary_entities, domain_entities, interface_entities, line_entities,
+                              point_entities)
+from ..model.schema import check_value
+
+NO_VALUE = '–'                   # text of a missing / non-finite number
+SELECTION_KIND_LABELS = (('domain', 'Domain'), ('boundary', 'Boundary'), ('point', 'Point'), ('line', 'Line'),
+                         ('interface', 'Interface'))   # selection kind -> GUI text (settings Kind, model tree)
+SI_PREFIXES = ((1e9, 'G'), (1e6, 'M'), (1e3, 'k'), (1.0, ''), (1e-3, 'm'), (1e-6, 'µ'), (1e-9, 'n'),
+               (1e-12, 'p'), (1e-15, 'f'), (1e-18, 'a'))
+PREFIXED_UNITS = frozenset({'m', 's', 'Hz', 'W', 'V', 'A'})   # editor readback with an SI prefix (K: no 'kK')
+ENTITY_LISTERS = {'domain': domain_entities, 'boundary': boundary_entities, 'point': point_entities,
+                  'line': line_entities, 'interface': interface_entities}
+ALL_ENTRY_TIP = ('The whole simulated region.\n\n'
+                 'A material on it is the background: it fills only the cells no other material covers.')
+
+
+# ---- numbers ----
+def format_number(value):
+    """Shortest round-trip editing text of a number ('2e-06' -> '2e-6', '300.0' -> '300')."""
+    if isinstance(value, numbers.Integral) and not isinstance(value, bool):
+        return str(int(value))
+    mantissa, _, exponent = repr(float(value)).partition('e')
+    if mantissa.endswith('.0'):
+        mantissa = mantissa[:-2]
+    if not exponent:
+        return mantissa
+    sign = '-' if exponent.startswith('-') else ''
+    return f"{mantissa}e{sign}{exponent.lstrip('+-').lstrip('0') or '0'}"
+
+
+def display_number(value):
+    """Compact (6 significant digits) text of an evaluated number."""
+    return f'{value:.6g}'
+
+
+def format_quantity(value, unit, digits=4):
+    """'12.5 ns'-style text: SI prefix (G to a, the smallest below that) and `digits` significant digits (editor
+    readback: 6); NO_VALUE for None, bools and non-finite values."""
+    if not isinstance(value, numbers.Real) or isinstance(value, bool) or not math.isfinite(value):
+        return NO_VALUE
+    if value == 0:
+        return f'0 {unit}'
+    magnitude = abs(value)
+    scale, prefix = next(((scale, prefix) for scale, prefix in SI_PREFIXES if magnitude >= scale), SI_PREFIXES[-1])
+    return f'{value / scale:.{digits}g} {prefix}{unit}'
+
+
+def face_cell_counts_text(cells_per_face):
+    """'left 15, right 15, bottom 15, top 15' of a {face: cell count} dict (absorbing layer wording); a dict with
+    z faces (3D) gives 'lower x 15, upper x 15, ..., upper z 15'."""
+    three_d = any(face in cells_per_face for face in FACES_3D[len(FACES):])
+    labels = FACE_LABELS_3D if three_d else FACE_LABELS
+    return ', '.join(f"{labels[face].lower().removesuffix(' edge').removesuffix(' face')} "
+                     f"{cells_per_face.get(face, 0)}" for face in (FACES_3D if three_d else FACES))
+
+
+# ---- editor texts and parsing ----
+def value_text(value):
+    """Editor text of a raw spec value: numbers formatted, expressions as written, None empty."""
+    if value is None:
+        return ''
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, numbers.Real):
+        return format_number(value)
+    return str(value)
+
+
+def parse_number_or_text(text, integer=False):
+    """Finite numeric literal -> float (int when `integer` and integral); anything else -> the stripped text."""
+    stripped = text.strip()
+    try:
+        number = float(stripped)
+    except ValueError:
+        return stripped
+    if not math.isfinite(number):
+        return stripped
+    if integer and number.is_integer():
+        return int(number)
+    return number
+
+
+def same_value(first, second):
+    """Equality of JSON scalars that keeps True distinct from 1."""
+    if isinstance(first, bool) or isinstance(second, bool):
+        return first is second
+    try:
+        return bool(first == second)
+    except (TypeError, ValueError):
+        return False
+
+
+def split_top_level(text, separator):
+    """Split on `separator` outside parentheses (so 'min(a, b), 2' keeps the call); parts stripped."""
+    parts, current, depth = [], [], 0
+    for char in text:
+        if char == '(':
+            depth += 1
+        elif char == ')':
+            depth -= 1
+        if char == separator and depth == 0:
+            parts.append(''.join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    parts.append(''.join(current).strip())
+    return parts
+
+
+def list_text(kind, value):
+    """Editor text of a float_list ('a, b, c') or points ('x, y; x, y') value."""
+    if value is None:
+        return ''
+    if not isinstance(value, (list, tuple)):
+        return value_text(value)
+    if kind == 'points':
+        return '; '.join(', '.join(value_text(coordinate) for coordinate in point)
+                         if isinstance(point, (list, tuple)) else value_text(point) for point in value)
+    return ', '.join(value_text(item) for item in value)
+
+
+def table_text(value):
+    """Editor text of a 'table' value: one row per line, entries separated by ', '."""
+    if not isinstance(value, (list, tuple)):
+        return value_text(value)
+    return '\n'.join(', '.join(value_text(item) for item in row) if isinstance(row, (list, tuple))
+                     else value_text(row) for row in value)
+
+
+def parse_table(text):
+    """Rows of table text: one per non-empty line, entries split at top-level commas or tabs (a line with neither at
+    whitespace, for pasted number columns); entries are numbers or expression text."""
+    rows = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if ',' in stripped or '\t' in stripped:
+            parts = split_top_level(stripped.replace('\t', ','), ',')
+        else:
+            parts = stripped.split()
+        rows.append([parse_number_or_text(part) for part in parts])
+    return rows
+
+
+def parse_list(kind, text):
+    """(list value, problem) of float_list / points text; items are numbers or expression text."""
+    stripped = text.strip()
+    if not stripped:
+        return [], None
+    if kind == 'float_list':
+        return [parse_number_or_text(item) for item in split_top_level(stripped, ',') if item], None
+    points = []
+    for index, pair_text in enumerate(part for part in split_top_level(stripped, ';') if part):
+        coordinates = split_top_level(pair_text, ',')
+        if len(coordinates) != 2 or not all(coordinates):
+            return None, f'point {index + 1}: expected "x, y" (points separated by ";")'
+        points.append([parse_number_or_text(coordinates[0]), parse_number_or_text(coordinates[1])])
+    return points, None
+
+
+# ---- Param texts ----
+# (2D face label, 3D face label) pairs, capitalised and lower case, that face_labels_3d swaps
+_FACE_WORDS_3D = tuple(pair for face in FACES for pair in ((FACE_LABELS[face], FACE_LABELS_3D[face]),
+                                                           (FACE_LABELS[face].lower(), FACE_LABELS_3D[face].lower())))
+
+
+def face_labels_3d(param):
+    """param with the 2D face names in its label and tip ('Left edge', 'right edge', ...) replaced by the 3D ones
+    ('Lower x face', 'upper x face', ...): settings shared by 2D and 3D models, shown in a 3D model."""
+    label, tip = param.label, param.tip
+    for old, new in _FACE_WORDS_3D:
+        label, tip = label.replace(old, new), tip.replace(old, new)
+    return param if (label, tip) == (param.label, param.tip) else replace(param, label=label, tip=tip)
+
+
+def shown_unit(unit):
+    """Unit text shown next to a value: '' for the dimensionless unit '1'."""
+    return '' if unit == '1' else unit
+
+
+def param_label(param):
+    """Form label: label (or name) plus [unit], without a unit when dimensionless ('' or '1')."""
+    text = param.label or param.name
+    unit = shown_unit(param.unit)
+    return f'{text} [{unit}]' if unit else text
+
+
+def param_tooltip(param):
+    """Tooltip text of a Param (tip, else help) plus a paragraph on what a float value may reference."""
+    paragraphs = [param.tip or param.help]
+    if param.kind == 'float' and param.state_dependent:
+        paragraphs.append("Can be an expression of position x, y, of other physics' fields, such as the "
+                          'temperature, and of time t.')
+    elif param.kind == 'float' and param.field_dependent and param.time_dependent:
+        paragraphs.append('Can be an expression of position x and y, or of time t (not both).')
+    elif param.kind == 'float' and param.field_dependent:
+        paragraphs.append('Can be an expression of position x and y.')
+    elif param.kind == 'float' and param.time_dependent:
+        paragraphs.append('Can be an expression of time t, for example a value that switches on or oscillates.')
+    return '\n\n'.join(paragraph for paragraph in paragraphs if paragraph)
+
+
+def readback_text(param, value, parameters):
+    """'= 220 nm' (SI prefix in a PREFIXED_UNITS unit) or '= value unit' of a number or parameter expression, 6
+    significant digits; 'depends on ...' for a field expression (its names beyond `parameters`); '' otherwise."""
+    unit = param.unit
+    if isinstance(value, str):
+        try:
+            depends_on = sorted(referenced_names(value).difference(parameters))
+            if depends_on:
+                return 'depends on ' + ', '.join(depends_on)
+            number = evaluate_scalar(value, parameters)
+        except ExpressionError:
+            return ''
+    elif isinstance(value, numbers.Real) and not isinstance(value, bool):
+        number = value
+    else:
+        return ''
+    if unit in PREFIXED_UNITS:
+        return f'= {format_quantity(number, unit, digits=6)}'
+    return f'= {display_number(number)} {shown_unit(unit)}'.rstrip()
+
+
+# ---- context ----
+class FormContext:
+    """Editor environment: document, evaluated parameters (+ errors of failed ones), state field names, names allowed
+    in kind-'expression' params (None = the state names), their extra call names (functions: {name: (min, max)
+    args}) and node names hidden from ref / names choices."""
+
+    def __init__(self, document, expression_names=None, exclude_names=(), functions=None):
+        self.document = document
+        self.expression_names = None if expression_names is None else frozenset(expression_names)
+        self.exclude_names = frozenset(exclude_names)
+        self.functions = dict(functions) if functions else None
+        self.parameters, self.parameter_errors, self.state_names = {}, {}, frozenset()
+        self.update_from_document()
+
+    def update_from_document(self):
+        """Re-read the evaluated parameters, their errors and the state names after the spec changed."""
+        self.parameters = self.document.parameters()
+        self.parameter_errors = self.document.evaluation_errors()
+        self.state_names = frozenset(self.document.state_names())
+
+    def failed_parameter_problem(self, raw):
+        """Message naming a failed parameter that raw (text or nested lists of texts) references, else None."""
+        failed, pending = set(), [raw]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, str):
+                try:
+                    failed.update(referenced_names(item).intersection(self.parameter_errors))
+                except ExpressionError:
+                    pass
+            elif isinstance(item, (list, tuple)):
+                pending.extend(item)
+        return f"depends on parameter '{min(failed)}', which has an error" if failed else None
+
+    def problem(self, param, raw, allowed_names=None):
+        """check_value's problem of raw (a failed referenced parameter named instead), else None; allowed_names None =
+        allowed_names(param)."""
+        problem = check_value(param, raw, self.parameters,
+                              self.allowed_names(param) if allowed_names is None else allowed_names,
+                              functions=self.functions if param.kind == 'expression' else None)
+        if problem is None:
+            return None
+        return self.failed_parameter_problem(raw) or problem
+
+    def readback(self, param, raw):
+        """readback_text of raw over the evaluated parameters."""
+        return readback_text(param, raw, self.parameters)
+
+    def allowed_names(self, param):
+        """Names beyond parameters (and x, y) that check_value accepts for `param`."""
+        if param.kind == 'expression':
+            return self.state_names if self.expression_names is None else self.expression_names
+        return self.state_names if param.state_dependent else frozenset()
+
+    def reference_names(self, ref_kind):
+        """Node names a 'ref' / 'names' param of `ref_kind` may point to (spec order, exclusions removed)."""
+        spec = self.document.spec
+        nodes = {'material': spec.materials, 'geometry': spec.geometry, 'physics': spec.physics,
+                 'parameter': spec.parameters}.get(ref_kind, ())
+        return [node.name for node in nodes if node.name not in self.exclude_names]
+
+
+# ---- selections ----
+def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, object_kinds=(), exclude=()):
+    """[(entity, label, tooltip)] a selection of `kind` may hold: eligible outer faces / 'all' / unconsumed
+    objects (filtered by object_kinds and the boundary flags), then named selections of the same kind."""
+    if kind not in ENTITY_LISTERS:
+        raise ValueError(f"unknown selection kind {kind!r}; valid: {', '.join(ENTITY_LISTERS)}")
+    geometry_kind_of = {obj.name: obj.kind for obj in spec.geometry}
+    entries = []
+    for name in ENTITY_LISTERS[kind](spec):
+        if name == 'all':
+            if not object_kinds:
+                entries.append((name, 'all  (entire domain)', ALL_ENTRY_TIP))
+        elif name in FACES_3D:   # z_lo / z_hi are listed only for 3D models
+            if allow_outer_faces:
+                entries.append((name, FACE_LABELS_3D[name], 'Outer face of the simulated region.') if spec.is_3d
+                               else (name, FACE_LABELS[name], 'Outer edge of the simulated region.'))
+        else:
+            geometry_kind = geometry_kind_of.get(name)
+            if (kind == 'boundary' and not allow_interior) or (object_kinds and geometry_kind not in object_kinds):
+                continue
+            kind_label = (GEOMETRY_KINDS[geometry_kind].label.lower() if geometry_kind in GEOMETRY_KINDS
+                          else str(geometry_kind))
+            label = (f'{name}  (perimeter of {kind_label})' if kind == 'boundary' else
+                     f'{name}  (outline of {kind_label})' if kind == 'interface' else f'{name}  ({kind_label})')
+            entries.append((name, label, ''))
+    excluded = set(exclude)
+    for selection in spec.selections:
+        if selection.kind == kind and selection.name not in excluded:
+            entries.append((selection.name, f'{selection.name}  (named selection)',
+                            ', '.join(map(str, selection.entities))))
+    return entries

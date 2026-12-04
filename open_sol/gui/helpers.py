@@ -8,22 +8,18 @@ import re
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..app_state.mesh_texts import (MESH_COLORS, MESH_KIND_LABELS, coupling_mesh_text,  # noqa: F401 (re-exported)
+                                    mesh_color, mesh_kind_problem, mesh_kind_shown, mesh_kind_text, mesh_size_text,
+                                    mesh_summary_text, physics_mesh_name, several_meshes)
 from ..core.gpu_memory import format_bytes
 from ..model.expressions import ExpressionError, error_message, referenced_names
-from ..model.schema import MESH_PARAMS, output_field_names
+from ..model.schema import output_field_names
 from ..model.study import tick_count_text
 from .forms import NO_VALUE
 
 USER_ERRORS = (ValueError, KeyError, ExpressionError)
 _LAST_DIRECTORY_KEY = 'last_directory'   # QSettings key (app.main sets the organisation / application names)
 _INVALID_NAME_CHARACTERS = '<>:"/\\|?*'   # not allowed in a Windows file name (also no path separators)
-# one fixed colour per model mesh (its index in ModelSpec.meshes): tree swatches, canvas badge, results labels
-MESH_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#9467bd', '#ff7f0e', '#17becf', '#8c564b', '#e377c2')
-_UNKNOWN_MESH_COLOR = '#808080'
-_MESH_MODE_TEXTS = {mode: label.lower() for mode, label in
-                    next(param.choice_labels for param in MESH_PARAMS if param.name == 'mode')}
-_MESH_KIND_TEXTS = {TENSOR_MESH: 'rectangular cells', TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
 
 
 def memory_estimate_text(estimate, budget, host_budget=None, backend='gpu', scope='Estimated'):
@@ -221,61 +217,8 @@ def study_summary_text(summary, duration_text) -> str:
     return f"Study {summary.get('status', 'completed')}: {tick_count_text(summary)} in {duration_text}"
 
 
-# ---- meshes (S7.2): colours and texts naming the mesh of a physics, coupling or field ----
-def several_meshes(spec) -> bool:
-    """True when the model has more than one mesh (labels then name the mesh everywhere)."""
-    return len(spec.meshes) > 1
-
-
-def mesh_color(spec, mesh_name) -> str:
-    """Fixed colour of a model mesh: MESH_COLORS by its index in spec.meshes; grey for an unknown name."""
-    names = [mesh_spec.name for mesh_spec in spec.meshes]
-    if mesh_name not in names:
-        return _UNKNOWN_MESH_COLOR
-    return MESH_COLORS[names.index(mesh_name) % len(MESH_COLORS)]
-
-
-def mesh_kind_text(mesh_spec) -> str:
-    """'rectangular cells, automatic' / 'triangles, uniform' ... of a MeshSpec (kind, mode)."""
-    kind = _MESH_KIND_TEXTS.get(mesh_spec.kind, str(mesh_spec.kind))
-    return f'{kind}, {_MESH_MODE_TEXTS.get(mesh_spec.mode, str(mesh_spec.mode))}'
-
-
-def mesh_kind_shown(spec, kind) -> bool:
-    """Whether the GUI offers mesh `kind` in this model at all: triangles only in 2D, tetrahedra only in 3D."""
-    if kind == TRIANGLE_MESH:
-        return spec.dimensions == 2
-    if kind == TETRAHEDRON_MESH:
-        return spec.dimensions == 3
-    return True
-
-
-def mesh_kind_problem(spec, kind) -> str:
-    """'' when a mesh of `kind` fits the model, else why not (the disabled Add mesh entries' tooltip)."""
-    cartesian = spec.domain.coordinates == 'cartesian'
-    if kind == TRIANGLE_MESH and not (spec.dimensions == 2 and cartesian):
-        return 'Triangle meshes work in 2D models with a rectangular (x, y) grid only.'
-    if kind == TETRAHEDRON_MESH and not (spec.dimensions == 3 and cartesian):
-        return 'Tetrahedron meshes work in 3D models with a rectangular (x, y, z) grid only.'
-    return ''
-
-
-def mesh_size_text(estimate) -> str:
-    """'412 × 210 cells' (3D: × nz) of a tensor estimate, '~18,340 elements' of a triangle / tetrahedron one (no '~'
-    with the built mesh's counts); '' for None."""
-    if estimate is None:
-        return ''
-    if estimate.kind != TENSOR_MESH:
-        return f"{'' if estimate.counts_built else '~'}{int(estimate.n_elements):,} elements"
-    z_count = f' × {estimate.nz}' if estimate.dz_cells is not None else ''
-    return f'{estimate.nx} × {estimate.ny}{z_count} cells'
-
-
-def mesh_summary_text(mesh_spec, estimate) -> str:
-    """'rectangular cells, automatic, 412 × 210 cells' (no size without an estimate)."""
-    return ', '.join(text for text in (mesh_kind_text(mesh_spec), mesh_size_text(estimate)) if text)
-
-
+# ---- meshes (S7.2): colours and texts naming the mesh of a physics, coupling or field (the Qt-free ones live in
+# app_state.mesh_texts, re-exported above) ----
 def mesh_swatch_html(color) -> str:
     """Rich-text colour swatch of a mesh (legends, labels)."""
     return f'<span style="background-color:{color}">&nbsp;&nbsp;&nbsp;</span>'
@@ -307,35 +250,9 @@ def mesh_swatch_icon(color, overlay=None, size=16) -> QtGui.QIcon:
     return QtGui.QIcon(pixmap)
 
 
-def physics_mesh_name(spec, physics) -> str:
-    """Name of the mesh a physics runs on; '' when the physics or its mesh is unknown (validation reports it)."""
-    try:
-        return spec.mesh_of(physics).name
-    except KeyError:
-        return ''
-
-
 def field_mesh_name(field_data, spec) -> str:
     """Mesh a FieldData lives on: its own `mesh` (stage P3), else its physics' mesh in spec (the built spec)."""
     return getattr(field_data, 'mesh', '') or physics_mesh_name(spec, field_data.physics)
-
-
-def coupling_mesh_text(spec, registry, coupling) -> str:
-    """Text like 'em_mesh' → 'heat_mesh' (conservative transfer) of a coupling across meshes, both on mesh 'mesh'
-    when it stays on one; '' when a physics or mesh is unknown."""
-    source, target = physics_mesh_name(spec, coupling.source), physics_mesh_name(spec, coupling.target)
-    if not source or not target:
-        return ''
-    if source == target:
-        return f"both on mesh '{source}'"
-    try:
-        coupling_type = registry.coupling_type(coupling.type)
-    except KeyError:
-        return f"'{source}' → '{target}'"
-    transfer = coupling_type.mesh_transfer
-    kind = ('interpolate transfer' if transfer == 'field' else f'{coupling_type.value_kind} transfer'
-            if transfer == 'value' else 'needs both physics on one mesh')
-    return f"'{source}' → '{target}' ({kind})"
 
 
 def evaluation_mesh(spec, registry, expression) -> str:

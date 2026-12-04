@@ -8,23 +8,19 @@ from functools import partial
 
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.estimation import (ESTIMATION_METHOD_LABELS, ESTIMATION_TIP, estimated_parameter_names,
+                                    estimation_blocker, estimation_overview_text, estimation_toggle)
+from ..app_state.estimation import count_text as _count_text, estimation_entries as _items, new_target as _new_target
 from ..model.analytic import CURVE_RESULT_KINDS, RESULT_SAMPLE_NAMES
 from ..model.estimation import ESTIMATION_METHODS, curve_source_problem
 from ..model.schema import Param
-from ..model.spec import EstimatedParameterSpec, EstimationCurveSpec, EstimationSpec, EstimationTargetSpec
+from ..model.spec import EstimatedParameterSpec, EstimationCurveSpec, EstimationTargetSpec
 from .document import ESTIMATION_NODE
 from .forms import (CommitLineEdit, CommitTextEdit, ExpressionEdit, IntSpinBox, NumberEdit, ValueComboBox,
                     display_number, format_number, growing_form, hint_label, mark_invalid, param_row_label,
                     rich_tooltip, tip_label)
 from .helpers import remember_directory, start_directory
 
-ESTIMATION_METHOD_LABELS = {'least_squares': 'Least squares (finite-difference derivatives)',
-                            'nelder_mead': 'Nelder-Mead (no derivatives, for noisy results)'}
-ESTIMATION_TIP = ('Adjusts model parameters until the results match measured values and curves (industry-standard '
-                  'parameter estimation). Each try is a full build and run of the study; the search ends with a run at '
-                  'the best parameters, whose results stay shown.\n\n'
-                  'The fitted values, their standard errors and the misfit of every run are in the Estimation tab of '
-                  'Results.')
 _INTRO = 'Fit model parameters to measured values or curves.'
 _DATA_FILE_FILTER = 'Data files (*.csv *.txt *.dat *.tsv);;All files (*)'
 _ITEM_WORDS = {'parameters': 'parameter', 'targets': 'measured value', 'curves': 'measured curve'}
@@ -87,63 +83,7 @@ _CURVE_SIGMA = Param('sigma', 'float', None, label='Uncertainty (sigma)', option
                          'Empty: the RMS of the measured y, so the misfit is relative to the size of the curve.')
 
 
-# ---- pure helpers ----
-def estimation_blocker(spec) -> str:
-    """Why a parameter estimation cannot be switched on for spec (validation's rules), '' when it can."""
-    if spec.study.sweep is not None:
-        return 'Not available together with a parameter sweep.'
-    if spec.study.adaptation is not None:
-        return 'Not available together with mesh refinement.'
-    if not spec.parameters:
-        return 'Add a parameter first: the estimation adjusts model parameters.'
-    return ''
-
-
-def estimation_toggle(enabled):
-    """apply(spec) of the study edit switching StudySpec.estimation on (a new_estimation; ValueError with the
-    estimation_blocker reason) or off: the tree menu and the estimation form share it."""
-    def apply(spec):
-        if not enabled:
-            spec.study.estimation = None
-        elif spec.study.estimation is None:
-            blocker = estimation_blocker(spec)
-            if blocker:
-                raise ValueError(blocker)
-            spec.study.estimation = new_estimation(spec)
-    return apply
-
-
-def _items(estimation, kind) -> list:
-    """The list estimation.<kind> ([] for a malformed value)."""
-    items = getattr(estimation, kind, None)
-    return items if isinstance(items, list) else []
-
-
-def estimated_parameter_names(estimation) -> list:
-    """Names of the estimated parameters (malformed entries skipped)."""
-    return [item.name for item in _items(estimation, 'parameters') if isinstance(item, EstimatedParameterSpec)]
-
-
-def _count_text(count, noun):
-    return f"{count} {noun}{'' if count == 1 else 's'}"
-
-
-def estimation_overview_text(estimation) -> str:
-    """'Estimates k, h from 1 measured value and 1 measured curve; least squares, at most 50 runs.'"""
-    names = estimated_parameter_names(estimation)
-    method = ESTIMATION_METHOD_LABELS.get(estimation.method, str(estimation.method)).split(' (')[0].lower()
-    return (f"Estimates {', '.join(names) or 'no parameter yet'} from "
-            f"{_count_text(len(_items(estimation, 'targets')), 'measured value')} and "
-            f"{_count_text(len(_items(estimation, 'curves')), 'measured curve')}; {method}, at most "
-            f"{estimation.max_evaluations} runs.")
-
-
-def estimation_tree_label(estimation) -> str:
-    """Model tree label of ESTIMATION_NODE: 'Parameter estimation (k, h)'."""
-    names = estimated_parameter_names(estimation)
-    return f"Parameter estimation ({', '.join(names)})" if names else 'Parameter estimation'
-
-
+# ---- pure helpers (blocker, switch, tree label and overview: app_state.estimation, re-exported above) ----
 def curve_source_entries(document) -> list:
     """[(source, description)] a measured curve can be compared with: the derived curves, then the samples of the
     feature results ('physics.feature:' alone for xy / table results, whose sample names come from the result)."""
@@ -156,19 +96,6 @@ def curve_source_entries(document) -> list:
             entries.extend((f'{key}:{sample}', f'{key}:{sample} versus {abscissa}')
                            for sample in sample_names if sample != abscissa)
     return entries
-
-
-def new_estimation(spec) -> EstimationSpec:
-    """EstimationSpec of a newly switched-on estimation: the first parameter, and the first derived value as a measured
-    value (its reference, else 0) when there is one."""
-    targets = [_new_target(spec)] if spec.derived_values else []
-    return EstimationSpec(parameters=[EstimatedParameterSpec(name=spec.parameters[0].name)], targets=targets)
-
-
-def _new_target(spec, taken=()):
-    """Measured value of the first derived value not in taken (else the first), value = its reference or 0."""
-    derived = next((item for item in spec.derived_values if item.name not in taken), spec.derived_values[0])
-    return EstimationTargetSpec(derived=derived.name, value=derived.reference if derived.reference is not None else 0.0)
 
 
 def new_estimation_item(spec, kind, sources=()):

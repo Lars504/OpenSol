@@ -10,7 +10,8 @@ from PySide6 import QtCore, QtWidgets
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.mesh import SEGMENT_PROFILES
 from ..core.time_estimate import format_seconds
-from ..model.expressions import ExpressionError, evaluate_scalar
+from ..app_state.node_forms import MESH_MODE_LABEL, set_mesh_mode, smallest_automatic_size as _smallest_automatic_size
+from ..model.expressions import ExpressionError, error_message, evaluate_scalar
 from ..model.schema import (FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MESH_KINDS, MESH_PARAMS, Param, fill_defaults,
                             memory_check_level, solver_backend, with_default_precision)
 from ..model.meshing import PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR, line_block_hint, mesh_values
@@ -233,16 +234,6 @@ def _axis_length(spec, axis, parameters):
     if size is None:
         raise ValueError(f'axis {axis} needs a 3D model (set the domain depth)')
     return evaluate_scalar(size, parameters)
-
-
-def _rounded_size(size):
-    """A filled-in automatic size [m] at 4 significant digits (readable in the editors)."""
-    return float(f'{size:.4g}')
-
-
-def _smallest_automatic_size(estimate):
-    """Finest size [m] an auto-mode estimate applies: its base size or its finest refinement."""
-    return min([estimate.auto_dx] + [size for _object_name, size in estimate.auto_refinements])
 
 
 def _automatic_sizes_text(estimate):
@@ -871,32 +862,18 @@ class MeshFormMixin:
                      rebuild=attribute in ('kind', 'mesher', 'sweep_axis'))
 
     def _set_mesh_mode(self, mode):
-        """Set the mesh mode: entering auto keeps the cell size (auto's smallest cell size) and drops the automatic
-        refinements; leaving auto to graded fills in its sizes (refinements marked automatic), to uniform keeps a set
-        cell size, else fills in the smallest automatic size."""
-        form_mesh = self._form_mesh(self._document.spec)
-        estimate, error = self._document.mesh_estimate(form_mesh.name)
-        auto_dx = None if estimate is None else estimate.auto_dx
-        leaving_auto = form_mesh.mode == 'auto' and mode != 'auto'
-        keeps_dx = mode == 'uniform' and form_mesh.dx is not None   # auto's smallest size = the uniform size
-        fills_in = leaving_auto and not keeps_dx
-
-        def apply(spec):
-            mesh_spec = self._form_mesh(spec)
-            own_refinements = [refinement for refinement in mesh_spec.refinements if not refinement.automatic]
-            if mode == 'auto':
-                mesh_spec.refinements = own_refinements
-            elif fills_in and auto_dx is not None:
-                if mode == 'nonuniform':   # uniform meshes ignore refinements
-                    mesh_spec.dx = _rounded_size(auto_dx)
-                    mesh_spec.refinements = [RefinementSpec(object_name, _rounded_size(size), automatic=True)
-                                             for object_name, size in estimate.auto_refinements] + own_refinements
-                else:
-                    mesh_spec.dx = _rounded_size(_smallest_automatic_size(estimate))
-            mesh_spec.mode = mode
-        changed = self._commit('mesh', apply, f"Set mesh: {_form_label_of(MESH_PARAMS, 'mode')}", rebuild=True)
-        if changed and fills_in and auto_dx is None:
-            self._report(f'Automatic sizes not filled in: {error or "no mesh estimate"}')
+        """node_forms.set_mesh_mode of the form's mesh: a refused edit is reported and the form rebuilt, a changed one
+        rebuilds, automatic sizes that could not be filled in are reported."""
+        try:
+            changed, note = set_mesh_mode(self._document, self._form_mesh(self._document.spec).name, mode, origin=self)
+        except (ValueError, KeyError, ExpressionError) as exc:
+            self._report(f'{MESH_MODE_LABEL}: {error_message(exc)}')
+            self._schedule(rebuild=True)
+            return
+        if changed:
+            self._schedule(rebuild=True)
+        if note:
+            self._report(note)
 
     def _set_refinement(self, index, object_name, attribute, value):
         def apply(spec):

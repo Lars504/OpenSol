@@ -14,6 +14,8 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
+from ..app_state.result_pages import (MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES, mode_shape_keys, page_path,
+                                      page_target)
 from ..core.gpu_memory import format_bytes
 from ..io.model_io import save_model
 from ..model.expressions import error_message
@@ -56,8 +58,6 @@ _MESSAGES_MIN_WRAP_COLUMNS = 80   # Messages lines wrap at the view width, never
 _MESSAGES_HANGING_INDENT_COLUMNS = 9   # wrapped / continuation lines start below the text after 'HH:MM:SS '
 _MESSAGES_GAP_PX = 4                   # space between two messages
 _COMPUTE_ICON_COLOR = '#2e9d44'
-# View in browser of a mode animation: above this much mode data a dialog asks which kept groups the page takes
-_MODE_PAGE_ASK_BYTES = 50e6
 _MODE_GROUP_LABELS = {'stress': 'Stress: von Mises, principal stresses, pressure, components',
                       'strain': 'Strain: components, volumetric strain, strain energy density (with stress)'}
 _STOP_ICON_COLOR = '#d32f2f'
@@ -213,12 +213,6 @@ def _ask_mode_page_fields(parent, sizes):
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]   # folder holding the open_sol package (launch_window)
 _CASCADE_OFFSET_PX = 40     # a window started by another one sits this far right and down of the saved place
-
-
-def web_page_directory():
-    """Folder of the pages Open in browser writes (temporary: the OS may clear it; one file per model and target,
-    rewritten on each open)."""
-    return os.path.join(tempfile.gettempdir(), 'open_sol_pages')
 
 
 def window_copy_directory():
@@ -845,13 +839,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if (bridge.busy or bridge.results_spec is None or bridge.last_study_summary is None
                 or build_summary is None or field is None):
             return None
-        modes = [f'{physics}.{feature}' for physics, feature, kind in build_summary.feature_results
-                 if kind == 'mode_shapes' and physics == field.physics]
-        if len(modes) == 1:   # a mode of this physics: the animation shows it in motion
-            return modes[0]
-        if field.component.startswith('dft_'):   # results_spectra._dft_field_data: a DFT intensity map, not a field
-            return self.results_panel.shown_dft_key
-        return f'{field.physics}.{field.component}'
+        # a DFT map (results_spectra._dft_field_data) is shown as a 'dft_*' field: its monitor is the page
+        return page_target(build_summary.feature_results, field.physics, field.component,
+                           self.results_panel.shown_dft_key)
 
     def _toggle_pause(self):
         if self.bridge.paused:
@@ -1279,14 +1269,11 @@ class MainWindow(QtWidgets.QMainWindow):
         bridge = self.bridge
         spec, build_summary, study_summary = bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary
         model_file = self._job_model_file
-        stem = os.path.splitext(os.path.basename(model_file or 'model.json'))[0]
-        suffix = file_stem(what)
-        path = os.path.join(web_page_directory(), f'{stem}_{suffix}.html')
+        path = page_path(model_file, what)
         log_entries = list(self._job_log)
         # fields= / max_bytes= exist only for a mode animation (export_html raises on a field or DFT page); no planes=:
         # a live 3D page gets api's default x, y and z cuts through the structure (the one shown cut often misses it)
-        mode_page = what in {f'{physics}.{feature}' for physics, feature, kind in build_summary.feature_results
-                             if kind == 'mode_shapes'}
+        mode_page = what in mode_shape_keys(build_summary.feature_results)
         size_cap = _MODE_PAGE_ASK_BYTES if mode_page and fields is None else None
 
         def export(session):

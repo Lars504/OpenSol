@@ -1,23 +1,24 @@
 """Qt editors for model values (GUI thread, CPU only): ExpressionEdit, per-Param editors, ParamForm, SelectionPicker.
-Every editor has value_committed(object), set_value(value) and refresh_check(); owners apply commits to the document."""
+Every editor has value_committed(object), set_value(value) and refresh_check(); owners apply commits to the document.
+The Qt-free text / parse rules, FormContext and selection_entries live in app_state.form_text (re-exported here)."""
 import html
 import math
-import numbers
 import re
-from dataclasses import replace
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..core.constants import FACE_LABELS, FACE_LABELS_3D, FACES, FACES_3D
+from ..app_state.form_text import (list_text, param_label, param_tooltip, parse_list, parse_number_or_text,
+                                   parse_table, selection_entries, table_text, value_text)
+from ..app_state.form_text import NO_VALUE, SELECTION_KIND_LABELS, FormContext  # noqa: F401 (re-exported)
+from ..app_state.form_text import display_number, format_number, format_quantity  # noqa: F401 (re-exported)
+from ..app_state.form_text import face_cell_counts_text, face_labels_3d  # noqa: F401 (re-exported)
+from ..app_state.form_text import same_value as _same_value, split_top_level as _split_top_level
 from ..model.analytic import split_curve_input
-from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
-from ..model.geometry import (GEOMETRY_KINDS, boundary_entities, domain_entities, interface_entities, line_entities,
-                              point_entities)
+from ..model.expressions import is_identifier
 from ..model.schema import check_value, fill_defaults, param_visible
 
 ERROR_COLOR = '#c62828'
 HINT_COLOR = '#616161'
-NO_VALUE = '–'                   # text of a missing / non-finite number
 # derived-value operation -> GUI text (settings drop-downs, model tree, Derived values table)
 DERIVED_OPERATION_LABELS = (('mean', 'Mean'), ('max', 'Maximum'), ('min', 'Minimum'), ('integral', 'Integral'),
                             ('last', 'Last sample'), ('at', 'Value at a position'),
@@ -28,13 +29,6 @@ DERIVED_OPERATION_LABELS = (('mean', 'Mean'), ('max', 'Maximum'), ('min', 'Minim
                             ('multi_lorentz_fit', 'Several Lorentzian peaks'),
                             ('pole_fit', 'Resonance poles (complex)'),
                             ('mode_volume', 'Mode volume'), ('expression', 'Expression of other values'))
-SELECTION_KIND_LABELS = (('domain', 'Domain'), ('boundary', 'Boundary'), ('point', 'Point'), ('line', 'Line'),
-                         ('interface', 'Interface'))   # selection kind -> GUI text (settings Kind, model tree)
-_SI_PREFIXES = ((1e9, 'G'), (1e6, 'M'), (1e3, 'k'), (1.0, ''), (1e-3, 'm'), (1e-6, 'µ'), (1e-9, 'n'),
-                (1e-12, 'p'), (1e-15, 'f'), (1e-18, 'a'))
-_PREFIXED_UNITS = frozenset({'m', 's', 'Hz', 'W', 'V', 'A'})   # editor readback with an SI prefix (K: no 'kK')
-_ENTITY_LISTERS = {'domain': domain_entities, 'boundary': boundary_entities, 'point': point_entities,
-                   'line': line_entities, 'interface': interface_entities}
 _EMPTY_SELECTION_HINTS = {
     'domain': 'No objects to select yet: draw one on the canvas, or right-click Geometry in the model tree.',
     'boundary': 'No edges to select yet: add a geometry object first.',
@@ -42,26 +36,11 @@ _EMPTY_SELECTION_HINTS = {
     'line': 'No line objects: add a line segment with the canvas Line tool or the model tree.',
     'interface': 'No objects whose outline could be read yet: draw one on the canvas first.',
 }
-_ALL_ENTRY_TIP = ('The whole simulated region.\n\n'
-                  'A material on it is the background: it fills only the cells no other material covers.')
 _STYLE_SELECTORS = ((QtWidgets.QAbstractButton, 'QAbstractButton'),   # combos: _mark_combo_invalid
                     (QtWidgets.QLabel, 'QLabel'), (QtWidgets.QAbstractSpinBox, 'QAbstractSpinBox'))
 
 
 # ---- text helpers ----
-def format_number(value):
-    """Shortest round-trip editing text of a number ('2e-06' -> '2e-6', '300.0' -> '300')."""
-    if isinstance(value, numbers.Integral) and not isinstance(value, bool):
-        return str(int(value))
-    mantissa, _, exponent = repr(float(value)).partition('e')
-    if mantissa.endswith('.0'):
-        mantissa = mantissa[:-2]
-    if not exponent:
-        return mantissa
-    sign = '-' if exponent.startswith('-') else ''
-    return f"{mantissa}e{sign}{exponent.lstrip('+-').lstrip('0') or '0'}"
-
-
 def display_label(text):
     """GUI text of a snapshot / field label: the ASCII 'lambda = <nm> nm' of core.wavelengths as 'λ = <nm> nm' (the
     results combos' wording); None / '' unchanged. Labels stay ASCII in the model (snapshot matching, files)."""
@@ -71,101 +50,6 @@ def display_label(text):
 def derived_operation_text(operation):
     """GUI text of a derived-value operation (DERIVED_OPERATION_LABELS; an unknown one as stored)."""
     return dict(DERIVED_OPERATION_LABELS).get(operation, str(operation))
-
-
-def display_number(value):
-    """Compact (6 significant digits) text of an evaluated number."""
-    return f'{value:.6g}'
-
-
-def format_quantity(value, unit, digits=4):
-    """'12.5 ns'-style text: SI prefix (G to a, the smallest below that) and `digits` significant digits (editor
-    readback: 6); NO_VALUE for None, bools and non-finite values."""
-    if not isinstance(value, numbers.Real) or isinstance(value, bool) or not math.isfinite(value):
-        return NO_VALUE
-    if value == 0:
-        return f'0 {unit}'
-    magnitude = abs(value)
-    scale, prefix = next(((scale, prefix) for scale, prefix in _SI_PREFIXES if magnitude >= scale),
-                         _SI_PREFIXES[-1])
-    return f'{value / scale:.{digits}g} {prefix}{unit}'
-
-
-def value_text(value):
-    """Editor text of a raw spec value: numbers formatted, expressions as written, None empty."""
-    if value is None:
-        return ''
-    if isinstance(value, str):
-        return value
-    if isinstance(value, bool):
-        return 'true' if value else 'false'
-    if isinstance(value, numbers.Real):
-        return format_number(value)
-    return str(value)
-
-
-def parse_number_or_text(text, integer=False):
-    """Finite numeric literal -> float (int when `integer` and integral); anything else -> the stripped text."""
-    stripped = text.strip()
-    try:
-        number = float(stripped)
-    except ValueError:
-        return stripped
-    if not math.isfinite(number):
-        return stripped
-    if integer and number.is_integer():
-        return int(number)
-    return number
-
-
-def face_cell_counts_text(cells_per_face):
-    """'left 15, right 15, bottom 15, top 15' of a {face: cell count} dict (absorbing layer wording); a dict with
-    z faces (3D) gives 'lower x 15, upper x 15, ..., upper z 15'."""
-    three_d = any(face in cells_per_face for face in FACES_3D[len(FACES):])
-    labels = FACE_LABELS_3D if three_d else FACE_LABELS
-    return ', '.join(f"{labels[face].lower().removesuffix(' edge').removesuffix(' face')} "
-                     f"{cells_per_face.get(face, 0)}" for face in (FACES_3D if three_d else FACES))
-
-
-# (2D face label, 3D face label) pairs, capitalised and lower case, that face_labels_3d swaps
-_FACE_WORDS_3D = tuple(pair for face in FACES for pair in ((FACE_LABELS[face], FACE_LABELS_3D[face]),
-                                                           (FACE_LABELS[face].lower(), FACE_LABELS_3D[face].lower())))
-
-
-def face_labels_3d(param):
-    """param with the 2D face names in its label and tip ('Left edge', 'right edge', ...) replaced by the 3D ones
-    ('Lower x face', 'upper x face', ...): settings shared by 2D and 3D models, shown in a 3D model."""
-    label, tip = param.label, param.tip
-    for old, new in _FACE_WORDS_3D:
-        label, tip = label.replace(old, new), tip.replace(old, new)
-    return param if (label, tip) == (param.label, param.tip) else replace(param, label=label, tip=tip)
-
-
-def _shown_unit(unit):
-    """Unit text shown next to a value: '' for the dimensionless unit '1'."""
-    return '' if unit == '1' else unit
-
-
-def param_label(param):
-    """Form label: label (or name) plus [unit], without a unit when dimensionless ('' or '1')."""
-    text = param.label or param.name
-    unit = _shown_unit(param.unit)
-    return f'{text} [{unit}]' if unit else text
-
-
-def param_tooltip(param):
-    """Tooltip text of a Param (tip, else help) plus a paragraph on what a float value may reference."""
-    paragraphs = [param.tip or param.help]
-    if param.kind == 'float' and param.state_dependent:
-        paragraphs.append("Can be an expression of position x, y, of other physics' fields, such as the "
-                          'temperature, and of time t.')
-    elif param.kind == 'float' and param.field_dependent and param.time_dependent:
-        paragraphs.append('Can be an expression of position x and y, or of time t (not both).')
-    elif param.kind == 'float' and param.field_dependent:
-        paragraphs.append('Can be an expression of position x and y.')
-    elif param.kind == 'float' and param.time_dependent:
-        paragraphs.append('Can be an expression of time t, for example a value that switches on or oscillates.')
-    return '\n\n'.join(paragraph for paragraph in paragraphs if paragraph)
 
 
 def rich_tooltip(*texts):
@@ -422,69 +306,6 @@ def error_label(text):
     return label
 
 
-def _same_value(first, second):
-    """Equality of JSON scalars that keeps True distinct from 1."""
-    if isinstance(first, bool) or isinstance(second, bool):
-        return first is second
-    try:
-        return bool(first == second)
-    except (TypeError, ValueError):
-        return False
-
-
-def _split_top_level(text, separator):
-    """Split on `separator` outside parentheses (so 'min(a, b), 2' keeps the call); parts stripped."""
-    parts, current, depth = [], [], 0
-    for char in text:
-        if char == '(':
-            depth += 1
-        elif char == ')':
-            depth -= 1
-        if char == separator and depth == 0:
-            parts.append(''.join(current).strip())
-            current = []
-        else:
-            current.append(char)
-    parts.append(''.join(current).strip())
-    return parts
-
-
-def list_text(kind, value):
-    """Editor text of a float_list ('a, b, c') or points ('x, y; x, y') value."""
-    if value is None:
-        return ''
-    if not isinstance(value, (list, tuple)):
-        return value_text(value)
-    if kind == 'points':
-        return '; '.join(', '.join(value_text(coordinate) for coordinate in point)
-                         if isinstance(point, (list, tuple)) else value_text(point) for point in value)
-    return ', '.join(value_text(item) for item in value)
-
-
-def table_text(value):
-    """Editor text of a 'table' value: one row per line, entries separated by ', '."""
-    if not isinstance(value, (list, tuple)):
-        return value_text(value)
-    return '\n'.join(', '.join(value_text(item) for item in row) if isinstance(row, (list, tuple))
-                     else value_text(row) for row in value)
-
-
-def parse_table(text):
-    """Rows of table text: one per non-empty line, entries split at top-level commas or tabs (a line with neither at
-    whitespace, for pasted number columns); entries are numbers or expression text."""
-    rows = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if ',' in stripped or '\t' in stripped:
-            parts = _split_top_level(stripped.replace('\t', ','), ',')
-        else:
-            parts = stripped.split()
-        rows.append([parse_number_or_text(part) for part in parts])
-    return rows
-
-
 def _cuts_text(value):
     """Editor text 'axis, position; ...' of a StudySpec.stored_cuts value."""
     if not isinstance(value, (list, tuple)):
@@ -493,75 +314,11 @@ def _cuts_text(value):
                      else value_text(cut) for cut in value)
 
 
-def parse_list(kind, text):
-    """(list value, problem) of float_list / points text; items are numbers or expression text."""
-    stripped = text.strip()
-    if not stripped:
-        return [], None
-    if kind == 'float_list':
-        return [parse_number_or_text(item) for item in _split_top_level(stripped, ',') if item], None
-    points = []
-    for index, pair_text in enumerate(part for part in _split_top_level(stripped, ';') if part):
-        coordinates = _split_top_level(pair_text, ',')
-        if len(coordinates) != 2 or not all(coordinates):
-            return None, f'point {index + 1}: expected "x, y" (points separated by ";")'
-        points.append([parse_number_or_text(coordinates[0]), parse_number_or_text(coordinates[1])])
-    return points, None
-
-
 def _checked_keys(checked):
     """Text keys of a stored name list, duplicates removed (malformed values give [])."""
     if not isinstance(checked, (list, tuple)):
         return []
     return list(dict.fromkeys(key for key in checked if isinstance(key, str)))
-
-
-# ---- context ----
-class FormContext:
-    """Editor environment: document, evaluated parameters (+ errors of failed ones), state field names, names allowed
-    in kind-'expression' params (None = the state names), their extra call names (functions: {name: (min, max)
-    args}) and node names hidden from ref / names choices."""
-
-    def __init__(self, document, expression_names=None, exclude_names=(), functions=None):
-        self.document = document
-        self.expression_names = None if expression_names is None else frozenset(expression_names)
-        self.exclude_names = frozenset(exclude_names)
-        self.functions = dict(functions) if functions else None
-        self.parameters, self.parameter_errors, self.state_names = {}, {}, frozenset()
-        self.update_from_document()
-
-    def update_from_document(self):
-        """Re-read the evaluated parameters, their errors and the state names after the spec changed."""
-        self.parameters = self.document.parameters()
-        self.parameter_errors = self.document.evaluation_errors()
-        self.state_names = frozenset(self.document.state_names())
-
-    def failed_parameter_problem(self, raw):
-        """Message naming a failed parameter that raw (text or nested lists of texts) references, else None."""
-        failed, pending = set(), [raw]
-        while pending:
-            item = pending.pop()
-            if isinstance(item, str):
-                try:
-                    failed.update(referenced_names(item).intersection(self.parameter_errors))
-                except ExpressionError:
-                    pass
-            elif isinstance(item, (list, tuple)):
-                pending.extend(item)
-        return f"depends on parameter '{min(failed)}', which has an error" if failed else None
-
-    def allowed_names(self, param):
-        """Names beyond parameters (and x, y) that check_value accepts for `param`."""
-        if param.kind == 'expression':
-            return self.state_names if self.expression_names is None else self.expression_names
-        return self.state_names if param.state_dependent else frozenset()
-
-    def reference_names(self, ref_kind):
-        """Node names a 'ref' / 'names' param of `ref_kind` may point to (spec order, exclusions removed)."""
-        spec = self.document.spec
-        nodes = {'material': spec.materials, 'geometry': spec.geometry, 'physics': spec.physics,
-                 'parameter': spec.parameters}.get(ref_kind, ())
-        return [node.name for node in nodes if node.name not in self.exclude_names]
 
 
 # ---- line edits ----
@@ -785,10 +542,8 @@ class TableEdit(CommitTextEdit):
         rows, problem = self._parse(self.toPlainText())
         info = ''
         if rows is not None:
-            problem = check_value(self._param, rows, self._ctx.parameters)
-            if problem is not None:
-                problem = self._ctx.failed_parameter_problem(rows) or problem
-            else:
+            problem = self._ctx.problem(self._param, rows, frozenset())
+            if problem is None:
                 info = f"{len(rows)} row{'' if len(rows) == 1 else 's'}"
         _show_problem(self, self._help, problem, info)
 
@@ -856,10 +611,7 @@ class _ParamLineEdit(CommitLineEdit):
     def _check(self, text):
         value, problem = self._parse(text)
         if problem is None:
-            problem = check_value(self._param, value, self._ctx.parameters, self._allowed_names(),
-                                  functions=self._ctx.functions if self._param.kind == 'expression' else None)
-            if problem is not None:
-                problem = self._ctx.failed_parameter_problem(value) or problem
+            problem = self._ctx.problem(self._param, value, self._allowed_names())
         if problem is not None:
             return problem, ''
         return None, self._describe(value)
@@ -912,27 +664,8 @@ class ExpressionEdit(_ParamLineEdit):
         return self._ctx.allowed_names(self._param)
 
     def _describe(self, value):
-        """'= 220 nm' (SI prefix in a _PREFIXED_UNITS unit) or '= value unit' of every number and parameter expression,
-        6 significant digits (an empty editor: of its set_empty_value); 'depends on ...' for field expressions, ''
-        otherwise."""
-        unit = self._param.unit
-        if value is None:
-            value = self._empty_value
-        if isinstance(value, str):
-            try:
-                depends_on = sorted(referenced_names(value).difference(self._ctx.parameters))
-                if depends_on:
-                    return 'depends on ' + ', '.join(depends_on)
-                number = evaluate_scalar(value, self._ctx.parameters)
-            except ExpressionError:
-                return ''
-        elif isinstance(value, numbers.Real) and not isinstance(value, bool):
-            number = value
-        else:
-            return ''
-        if unit in _PREFIXED_UNITS:
-            return f'= {format_quantity(number, unit, digits=6)}'
-        return f'= {display_number(number)} {_shown_unit(unit)}'.rstrip()
+        """form_text.readback_text of the value (an empty editor: of its set_empty_value)."""
+        return self._ctx.readback(self._param, self._empty_value if value is None else value)
 
 
 class _TextEditor(CommitLineEdit):
@@ -1387,38 +1120,6 @@ class ParamForm(QtWidgets.QWidget):
 
 
 # ---- selections ----
-def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, object_kinds=(), exclude=()):
-    """[(entity, label, tooltip)] a selection of `kind` may hold: eligible outer faces / 'all' / unconsumed
-    objects (filtered by object_kinds and the boundary flags), then named selections of the same kind."""
-    if kind not in _ENTITY_LISTERS:
-        raise ValueError(f"unknown selection kind {kind!r}; valid: {', '.join(_ENTITY_LISTERS)}")
-    geometry_kind_of = {obj.name: obj.kind for obj in spec.geometry}
-    entries = []
-    for name in _ENTITY_LISTERS[kind](spec):
-        if name == 'all':
-            if not object_kinds:
-                entries.append((name, 'all  (entire domain)', _ALL_ENTRY_TIP))
-        elif name in FACES_3D:   # z_lo / z_hi are listed only for 3D models
-            if allow_outer_faces:
-                entries.append((name, FACE_LABELS_3D[name], 'Outer face of the simulated region.') if spec.is_3d
-                               else (name, FACE_LABELS[name], 'Outer edge of the simulated region.'))
-        else:
-            geometry_kind = geometry_kind_of.get(name)
-            if (kind == 'boundary' and not allow_interior) or (object_kinds and geometry_kind not in object_kinds):
-                continue
-            kind_label = (GEOMETRY_KINDS[geometry_kind].label.lower() if geometry_kind in GEOMETRY_KINDS
-                          else str(geometry_kind))
-            label = (f'{name}  (perimeter of {kind_label})' if kind == 'boundary' else
-                     f'{name}  (outline of {kind_label})' if kind == 'interface' else f'{name}  ({kind_label})')
-            entries.append((name, label, ''))
-    excluded = set(exclude)
-    for selection in spec.selections:
-        if selection.kind == kind and selection.name not in excluded:
-            entries.append((selection.name, f'{selection.name}  (named selection)',
-                            ', '.join(map(str, selection.entities))))
-    return entries
-
-
 class SelectionPicker(QtWidgets.QWidget):
     """Checkable list of the entities a `kind` selection may hold plus named selections of that kind; outer faces
     are labelled by side. on_commit(entities) after each user toggle (max_entities=1 keeps a single entity)."""

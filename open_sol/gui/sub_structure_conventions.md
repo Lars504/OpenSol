@@ -24,7 +24,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   handler) says whether a session / finished run exists: File > Save run, View in browser and the results panel read
   it (a sweep whose last value failed leaves no session: the banner names the cause, session fetches are skipped).
 - View in browser has one handler: the canvas button and the Results Field tab's button both emit
-  `canvas.view_in_browser_requested` -> `MainWindow._view_in_browser` (target: `_web_page_target`). Compute runs
+  `canvas.view_in_browser_requested` -> `MainWindow._view_in_browser` (target: `_web_page_target` over `app_state.result_pages`). Compute runs
   `schema.with_gui_run_features` of the document spec (model sub file "GUI run features"), so the mode animation needs
   no feature in the model: the run spec (results_spec, Save run's model.json) holds it, the document and tree do not.
 - Post-processing edits (title, description, derived values, analytic and derived curves: `document.results_inputs`)
@@ -46,9 +46,9 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   data-dependent settings go to the Axes / Curves tables. Export plot is WYSIWYG: `PlotPanel.export` hands what the
   screen drew (visible items, view range, shown axis texts, SI scales, the ticks `_ArticleAxis` drew last) to
   `save_curve_figure` (pt -> px through `_px_per_pt`), never the pyqtgraph exporters (cosmetic pens stay thin).
-- Canvas display grid (`canvas._display_grid`): non-uniform cells (graded, native snapshots) keep `_NativeCells`, edges
-  from `viz.common.edges_from_centers` (never midpoints of centres: wrong on graded cells) and the `containing_cells`
-  rule of line_profile for image, detail, hover and drawn profiles.
+- Canvas display grid (`app_state.canvas_scene.display_grid`, also web's field images): non-uniform cells (graded,
+  native snapshots) keep `NativeCells`, edges from `viz.common.edges_from_centers` (never midpoints of centres: wrong
+  on graded cells) and the `containing_cells` rule of line_profile for image, detail, hover and drawn profiles.
 - Model descriptions are Markdown (`forms.MarkdownTextEdit`: QTextBrowser view / CommitTextEdit editor), always rendered
   through `forms.set_markdown` (never a bare `setMarkdown`: Qt's GitHub dialect strikes single '~' through, and
   descriptions write '~0.3 %' for "about"); a plain-text reader of one (tooltips) flattens it through
@@ -150,7 +150,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   polar: containing-cell images over the sector's box, NaN outside), so 'Export field data' refetches
   `Session.field(native=True)` while it still can (`_session_state_field`, worker idle); snapshots and live frames
   export resampled.
-- Snapshots: every session snapshot read goes through `results_common._session_snapshot_field` (worker; kept solutions: model
+- Snapshots: every session snapshot read goes through `model.session.read_snapshot_field` (worker; kept solutions: model
   sub file "Snapshot solutions"), never `session.snapshots[i].fields`. Kept sweep values (SweepSpec.keep_fields: the
   Field tab's 'Sweep value' combo, `_kept_snapshots`) are host Snapshots read on the GUI thread, never through
   `bridge.call`, and keep no solutions. With SweepSpec.reuse_build a sweep emits one Built only: views must not

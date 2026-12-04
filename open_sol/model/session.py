@@ -110,6 +110,29 @@ def stored_snapshot_field(snapshot, key, plane=None):
     return None
 
 
+def nearest_snapshot_cut(snapshot, key, plane=None):
+    """FieldData of 'physics.component' key in a snapshot: the default cut (plane None), else (3D) the cut it holds on
+    plane's axis nearest plane's position (the mid-height z cut or a stored cut, so each sweep value's own positions);
+    KeyError when none. Host snapshots too (the GUIs' kept sweep values)."""
+    if plane is None:
+        return snapshot.fields[key]
+    held = [fields[key] for fields in [snapshot.fields, *snapshot.cuts]
+            if key in fields and fields[key].plane is not None and fields[key].plane[0] == plane[0]]
+    if not held:
+        raise KeyError(f'{key} on a {plane[0]} cut (not among the stored cut planes)')
+    return min(held, key=lambda field_data: abs(float(field_data.plane[1]) - plane[1]))
+
+
+def read_snapshot_field(session, index, key, plane=None):
+    """Worker read of snapshot `index` of a session for both GUIs: Session.snapshot_field (the stored field, else
+    rendered at exactly `plane` from the snapshot's kept solution) when it has either, else nearest_snapshot_cut."""
+    physics, component = split_key(key, 'physics.component')
+    snapshot = session.snapshots[index]
+    if physics in snapshot.solutions or stored_snapshot_field(snapshot, key, plane) is not None:
+        return session.snapshot_field(index, component, physics, plane)
+    return nearest_snapshot_cut(snapshot, key, plane)
+
+
 def live_snapshot_index(snapshots):
     """Index of the last snapshot flagged live (summary live_snapshot), None = the last snapshot is the live state."""
     return next((index for index in range(len(snapshots) - 1, -1, -1) if snapshots[index].live), None)

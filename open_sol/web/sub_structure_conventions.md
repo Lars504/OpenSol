@@ -41,12 +41,13 @@ there and in `static/` together.
 - Never hold `app.doc_lock` across `worker_call`: deep-copy the document's definitions under the lock, then call.
 - Post-processing (derived values, derived curves, references) comes from the document's current definitions, never
   the built spec's (gui sub file "Post-processing edits"); references over the session parameters.
-- Field images reach the browser on uniform cells: native non-uniform cells (graded snapshots, `x_centers` /
-  `y_centers` set) are resampled server-side to the containing cell (`viz.common.edges_from_centers`, never
-  midpoints); `resampled` says so.
+- Field images reach the browser on uniform cells through the Qt canvas' rule (`app_state.canvas_scene.display_grid`):
+  native non-uniform cells (graded snapshots) are resampled server-side to the containing cell, uniform centres keep
+  their cells (extent = centres +- half a spacing, so use the reply's `extent`), float64 maps stay float64 (`dtype`);
+  `resampled` says whether it resampled.
 - `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.
-- Debt (port_plan.md section 0): local mirrors of Qt-module code (snapshot reads, sweep plots, derived rows, View in
-  browser target / folder / file stem) until they move to a shared Qt-free module; change both copies together.
+- No local mirror of Qt-module code: snapshot reads (`model.session.read_snapshot_field`), sweep plots and derived
+  texts / checks (`model.result_views`) and View in browser rules (`app_state.result_pages`) are the Qt GUI's own.
 
 ## Model canvas (`scene_api`, `static/canvas.js`)
 
@@ -106,10 +107,10 @@ there and in `static/` together.
 - forms.js refetches on a `state.version` change and touches the DOM only when the description changed (same keys /
   kinds / choices: patched in place); a focused or uncommitted input keeps its text and focus. Markdown is rendered
   from escaped text; a lone '~' is never struck through (gui sub file "Model descriptions").
-- Debt (port_plan.md section 0): copies of Qt-module code (gui.forms text / parse rules, settings_panel titles, tips,
-  coupling / feature param rewrites): change both copies together. The domain form (`_DOMAIN_PARAMS`) and the mesh
-  mode switch (`mesh_form._set_mesh_mode` fills in sizes) live only in Qt: the Geometry root falls back and mesh mode
-  is read-only here until they move to a Qt-free module.
+- Texts, parse rules, titles, tips, Param rewrites and multi-step edits come from `app_state.form_text` /
+  `node_forms` (the Qt forms import the same; app_state sub file "Settings forms"): never a local copy. A setter
+  may return `(changed, note)`; the note reaches the page as `OS.notice` (the Qt status-bar report). Web-only
+  differences: the coupling 'Transfer every' is a plain number (0 = Automatic) instead of a spin box.
 
 ## Front end (`static/`)
 

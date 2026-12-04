@@ -2,16 +2,17 @@
 data, Compare data) over a PlotPanel (its Exports tab: Export plot) and note / error lines; it draws the xy dicts its
 owner supplies."""
 import os
-import re
 from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.result_pages import file_stem  # noqa: F401 (re-exported)
 from ..io.model_io import export_curve_plots, read_curve_data
 from ..model.analytic import is_wavelength_xy
 from ..model.expressions import error_message
+from ..model.result_views import curve_xy  # noqa: F401 (re-exported)
 from ..viz.result_plots import xy_series_groups
 from .forms import ERROR_COLOR, rich_tooltip, wrapped_label
 from .helpers import ask_save_path, remember_directory, start_directory
@@ -85,27 +86,6 @@ def xy_axis(xy):
     return x, x_label, x_units
 
 
-def curve_xy(curves, x_label, x_unit, y_label='', **extra):
-    """xy dict of curves [(series name, x, y, unit)], each sorted by x: x of the first curve; a curve on other abscissae
-    keeps its own in series_x {name: x}. extra: further keys (log_x, log_y, preview, ...)."""
-    xy = {'kind': 'xy', 'x': np.empty(0), 'x_label': x_label, 'x_unit': x_unit, 'y_label': y_label, 'series': {},
-          'series_units': {}, **extra}
-    series_x = {}
-    for index, (name, x, y, unit) in enumerate(curves):
-        x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
-        order = np.argsort(x, kind='stable')
-        x, y = x[order], y[order]
-        if index == 0:
-            xy['x'] = x
-        elif not np.array_equal(x, xy['x']):
-            series_x[name] = x
-        xy['series'][name] = y
-        xy['series_units'][name] = unit
-    if series_x:
-        xy['series_x'] = series_x
-    return xy
-
-
 def exportable_xy(xy):
     """xy without series_x: a series on other abscissae goes onto the sorted union of every x, NaN off its own
     samples (exact values in one table); an x repeated within a series is repeated in the union, so no sample is lost."""
@@ -141,11 +121,6 @@ def write_export(write, path, report, written='') -> bool:
     if written:
         report(f'{written} written to {path}', False)
     return True
-
-
-def file_stem(text, default='plot'):
-    """File-name stem of a plot / result name: runs of characters other than letters, digits, '-' become '_'."""
-    return re.sub(r'[^\w\-]+', '_', str(text or '')).strip('_') or default
 
 
 def fill_combo(combo, labels, select=0):

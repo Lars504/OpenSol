@@ -1,38 +1,15 @@
 """Results panel Sweep tab (a ResultsPanel mixin): plots of the sweep values' results (analytic.sweep_quantities)
 with their analytic and reference overlays (GUI thread)."""
-import math
-
 import numpy as np
 from PySide6 import QtWidgets
 
-from ..model.analytic import (FAR_FIELD_DB_FLOOR, parameters_with, split_key, sweep_curve, sweep_derived_xy,
-                              sweep_overlay_xy, sweep_quantities, sweep_table_xy)
+from ..model.analytic import FAR_FIELD_DB_FLOOR, parameters_with, split_key, sweep_curve
 from ..model.expressions import error_message
+from ..model.result_views import sweep_plots, sweep_xy
 from ..viz.common import normalised_db
 from .forms import selectable
-from .plot_view import POINT_OPTIONS, SERIES_COLORS, curve_xy, dashed_pen
-from .results_common import _CURVE_ERRORS, _FLUX_SERIES, _REFERENCE_PEN, _sorted_xy
-
-
-def _final_value(result):
-    """Last sample of a timeseries result dict (NaN when empty or missing)."""
-    values = np.asarray(result['values'], dtype=np.float64) if isinstance(result, dict) else np.empty(0)
-    return float(values[-1]) if values.size else math.nan
-
-
-def _sweep_plot_label(quantity, parameter, axis, result_series):
-    """Sweep tab plot name of an analytic.sweep_quantities entry (axis: the derived series' x label; result_series:
-    {key: number of its 'result' entries}); the view keys its overlays by it."""
-    kind, name, series = quantity
-    if kind == 'derived':
-        return f'Derived value: {name}'
-    if kind == 'result':
-        return f'Result: {name}' + (f' [{series}]' if result_series[name] > 1 else '')
-    if kind == 'series':
-        return f'Derived value vs {axis}: {name}'
-    if kind == 'final':
-        return f'Final value vs {parameter}: {name}'
-    return f'Table column vs {parameter}: {name} {series} (sorted per value)'
+from .plot_view import POINT_OPTIONS, SERIES_COLORS, dashed_pen
+from .results_common import _CURVE_ERRORS, _FLUX_SERIES, _REFERENCE_PEN
 
 
 class SweepTabMixin:
@@ -61,14 +38,7 @@ class SweepTabMixin:
         self._sweep_plots, self._sweep_quantities, self._sweep_value_results = [], {}, {}
         errors = []
         if sweep:
-            quantities = sweep_quantities(sweep, sweep.get('results') or [])
-            result_series = {}   # key -> its number of 'result' entries (series choices)
-            for kind, name, _series in quantities:
-                if kind == 'result':
-                    result_series[name] = result_series.get(name, 0) + 1
-            axis = next((xy['x_label'].lower() for xy in sweep.get('derived_series') or [] if xy), '')
-            for quantity in quantities:
-                label = _sweep_plot_label(quantity, sweep['parameter'], axis, result_series)
+            for label, quantity in sweep_plots(sweep):
                 try:
                     xy = self._sweep_xy(sweep, label, *quantity)
                 except ValueError as exc:
@@ -85,38 +55,12 @@ class SweepTabMixin:
         self._sweep_view.request_redraw()
 
     def _sweep_xy(self, sweep, label, quantity_kind, name, series):
-        """xy of one sweep_quantities entry: scalars vs the swept parameter (derived, final), table bands
-        '<column>_<k>' (series = the column), or one curve per swept value (result key and series, derived series
-        name: analytic.sweep_overlay_xy; ValueError for a table the bands cannot be built from)."""
-        parameter, parameter_values = sweep['parameter'], np.asarray(sweep['values'], dtype=np.float64)
-        per_value_results = list(sweep.get('results') or [])[:parameter_values.size]
-        per_value_results += [None] * (parameter_values.size - len(per_value_results))
-        if quantity_kind == 'table':
-            tables = [(per_value or {}).get(name) for per_value in per_value_results]
-            tables = [table if isinstance(table, dict) and table.get('kind') == 'table' else None for table in tables]
-            bands = sweep_table_xy(parameter, parameter_values, tables, series)
-            return curve_xy([(band, bands['x'], values, bands['series_units'].get(band, ''))
-                             for band, values in bands['series'].items()], parameter, '', f'{name} {series}')
-        if quantity_kind in ('derived', 'final'):
-            if quantity_kind == 'derived':
-                scalars, curve_name, unit = sweep['derived'][name], name, ''
-            else:   # last sample of each value's timeseries (NaN where a value has none)
-                results = [(per_value or {}).get(name) for per_value in per_value_results]
-                scalars = [_final_value(result) for result in results]
-                curve_name = f'{name} (final value)'
-                unit = next((result.get('unit', '') for result in results if isinstance(result, dict)), '')
-            xy = sweep_derived_xy(parameter, parameter_values, {curve_name: scalars})
-            values = xy['series'][curve_name]
-            finite = np.isfinite(values)
-            return curve_xy([(curve_name, xy['x'][finite], values[finite], unit)], parameter, '', curve_name)
-        if quantity_kind == 'series':   # each value's derived_series xy, its series `name`
-            results, series = list(sweep.get('derived_series') or []), name
-        else:
-            results = [(per_value or {}).get(name) for per_value in per_value_results]
-        xy, value_indices = sweep_overlay_xy(parameter, parameter_values, results, series)
-        self._sweep_value_results[label] = {curve: (float(parameter_values[index]), results[index])
-                                            for curve, index in value_indices.items()}
-        return None if xy is None else _sorted_xy(xy)
+        """xy of one sweep_quantities entry (model.result_views.sweep_xy); its per-value results kept for the
+        overlays."""
+        xy, value_results = sweep_xy(sweep, quantity_kind, name, series)
+        if value_results is not None:
+            self._sweep_value_results[label] = value_results
+        return xy
 
     def _sweep_curve_options(self, name, xy, series):
         """Markers on the scalar / band plots and on one-point value curves (a pen-only one-point curve draws

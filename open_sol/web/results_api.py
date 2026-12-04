@@ -4,33 +4,25 @@ ported from the data side of gui.results* (session reads on the worker through a
 import copy
 import math
 import os
-import re
-import tempfile
 import threading
 import types
 
 import numpy as np
 
-from ..model.analytic import (derived_curve_plots, numeric_table_columns, relative_error, result_curves, split_key,
-                              sweep_derived_xy, sweep_overlay_xy, sweep_quantities, sweep_table_xy)
-from ..model.expressions import ExpressionError, error_message, evaluate_scalar
+from ..app_state.canvas_scene import display_grid
+from ..app_state.result_pages import MODE_PAGE_ASK_BYTES, mode_shape_keys, page_path, page_target
+from ..model.analytic import derived_curve_plots, numeric_table_columns, result_curves, split_key
+from ..model.result_views import (curve_error_notes, derived_expression_text, derived_reference_check,
+                                  evaluate_derived_values, feature_fetcher, operation_text, sweep_plots, sweep_xy)
 
 ROUTE_PREFIX = '/api/results'
 PAGE_PREFIX = '/page/'
 FIELD_MAX_PIXELS = 250_000          # Session.display_field default (field_access.DISPLAY_MAX_PIXELS)
-NATIVE_IMAGE_MAX_SIDE = 2048        # a resampled non-uniform snapshot image: at most this many pixels per side
-MODE_PAGE_ASK_BYTES = 50e6          # as gui.main_window._MODE_PAGE_ASK_BYTES: past it the browser picks the groups
-_USER_ERRORS = (ValueError, KeyError, ExpressionError)   # gui.helpers.USER_ERRORS (gui is not importable here)
 _CURVE_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'line_profile', 'xy', 'table')   # result_curves kinds
 _VIEW_GROUPS = {'timeseries': 'Probes', 'flux_spectrum': 'Spectra', 'far_field': 'Far field', 'xy': 'Curves',
                 'line_profile': 'Curves', 'table': 'Tables'}
 _NO_BUILD = 'No results yet: build or compute the model first.'
 _BUSY = 'A job is running: results are fetched when it has finished.'
-
-
-def web_page_directory():
-    """Folder of the View in browser pages (as gui.main_window.web_page_directory: temporary, one file per target)."""
-    return os.path.join(tempfile.gettempdir(), 'open_sol_pages')
 
 
 def register(app):
@@ -45,53 +37,19 @@ def _fetch_feature_result(session, physics, feature):
     return session.feature_result(physics, feature)
 
 
-def _snapshot_held_cut(snapshot, field_key, plane):
-    """FieldData of a snapshot: the default cut (plane None), else the cut it holds on plane's axis nearest plane's
-    position; KeyError when none (mirror of gui.results_common._snapshot_field)."""
-    if plane is None:
-        return snapshot.fields[field_key]
-    held = [fields[field_key] for fields in [snapshot.fields, *snapshot.cuts]
-            if field_key in fields and fields[field_key].plane is not None and fields[field_key].plane[0] == plane[0]]
-    if not held:
-        raise KeyError(f'{field_key} on a {plane[0]} cut (not among the stored cut planes)')
-    return min(held, key=lambda field_data: abs(float(field_data.plane[1]) - plane[1]))
-
-
-def _session_snapshot_field(session, index, physics, component, plane):
-    """Worker read of a session snapshot (mirror of gui.results_common._session_snapshot_field: keep them in step):
-    Session.snapshot_field when the snapshot stores the field or keeps the physics' solution, else the nearest held
-    cut."""
-    from ..model.session import stored_snapshot_field
-    field_key = f'{physics}.{component}'
-    snapshot = session.snapshots[index]
-    if physics in snapshot.solutions or stored_snapshot_field(snapshot, field_key, plane) is not None:
-        return session.snapshot_field(index, component, physics, plane)
-    return _snapshot_held_cut(snapshot, field_key, plane)
-
-
 def _read_field(session, physics, component, plane, snapshot, max_pixels):
     if snapshot is None:
         return session.display_field(component, physics, max_pixels=max_pixels, plane=plane)
-    return _session_snapshot_field(session, snapshot, physics, component, plane)
+    from ..model.session import read_snapshot_field
+    return read_snapshot_field(session, snapshot, f'{physics}.{component}', plane)
 
 
 def _evaluate_derived(session, derived_specs, curves):
     """(session parameters, {name: (value, error text or None)}, derived_curve_plots) of the document's derived
-    values and curves (copies); a failing value is NaN with its error (as gui.results._evaluate_derived_values)."""
-    curves_by_name = {curve.name: curve for curve in curves}
-    fetched = {}
-
-    def fetch(key):
-        if key not in fetched:
-            fetched[key] = session.feature_result(*split_key(key))
-        return fetched[key]
-    values = {}
-    for derived in derived_specs:
-        earlier = {name: entry[0] for name, entry in values.items()}
-        try:
-            values[derived.name] = (float(session.derived_value(derived, fetch, earlier, curves_by_name)), None)
-        except Exception as exc:   # one failing value must not hide the others; shown in its row
-            values[derived.name] = (math.nan, f'{type(exc).__name__}: {exc}')
+    values and curves (copies); a failing value is NaN with its error (result_views.evaluate_derived_values)."""
+    fetch = feature_fetcher(session)
+    values = {name: (float(value), error)
+              for name, (value, error) in evaluate_derived_values(session, derived_specs, curves, fetch).items()}
     parameters = {name: float(value) for name, value in session.parameters.items()}
     plots = derived_curve_plots(curves, fetch, session.parameters) if curves else []
     return parameters, values, plots
@@ -196,20 +154,20 @@ class _ResultsRoutes:
     # ---- GET /api/results/sweep?index=i ----
     def _sweep(self, app, req):
         """Plot of one sweep_quantities entry (index into the /api/results 'sweep' list) as the Sweep tab draws it
-        (gui.results_sweep._sweep_xy); host data of the study summary, no worker call."""
+        (model.result_views.sweep_xy, without the Qt overlays); host data of the study summary, no worker call."""
         study = _bridge_snapshot(app).last_study_summary
         sweep = (study or {}).get('sweep')
         if not sweep:
             return {'available': False, 'message': 'No sweep in the last study.'}
-        entries = _sweep_entries(study)
+        plots = sweep_plots(sweep)
         index = _int_query(req, 'index')
-        if index is None or not 0 <= index < len(entries):
-            raise ValueError(f'sweep index must be 0..{len(entries) - 1}, got {_query(req, "index")!r}')
-        entry = entries[index]
-        xy = _sweep_xy(sweep, entry['kind'], entry['name'], entry['series'])
+        if index is None or not 0 <= index < len(plots):
+            raise ValueError(f'sweep index must be 0..{len(plots) - 1}, got {_query(req, "index")!r}')
+        label, quantity = plots[index]
+        xy, _value_results = sweep_xy(sweep, *quantity)
         if xy is None:
-            return {'available': False, 'message': f"{entry['label']}: no value has a curve"}
-        return {'available': True, 'label': entry['label'], 'plot': _xy_json(app, entry['label'], xy)}
+            return {'available': False, 'message': f'{label}: no value has a curve'}
+        return {'available': True, 'label': label, 'plot': _xy_json(app, label, xy)}
 
     # ---- GET /api/results/field?physics=&component=&plane=&snapshot=&unfold= ----
     def _field(self, app, req):
@@ -238,13 +196,15 @@ class _ResultsRoutes:
                 field = unfold_field(field, unfold_faces(state.results_spec, field.physics))
             except ValueError as exc:   # a field of unknown parity: shown folded, said so
                 note = f'Not unfolded: {exc}'
-        values, resampled = _uniform_image(field)
+        values, extent, native = display_grid(field)
+        values, resampled = np.ascontiguousarray(values), native is not None
         info = field.info
         return {'available': True, 'physics': field.physics, 'component': field.component,
                 'array_id': app.store_array(values), 'shape': list(values.shape), 'dtype': values.dtype.name,
-                'extent': [float(value) for value in field.extent], 'axes': list(field.axes),
+                'extent': [float(value) for value in extent], 'axes': list(field.axes),
                 'unit': info.unit, 'label': info.label, 'signed': info.signed, 'cmap': info.cmap,
-                'levels': _levels(values, info.signed), 'time': float(field.time), 'time_label': field.time_label,
+                'levels': _levels(values if native is None else native.values, info.signed),   # every native cell
+                'time': float(field.time), 'time_label': field.time_label,
                 'plane': None if field.plane is None else [field.plane[0], float(field.plane[1])],
                 'mesh': field.mesh, 'native_shape': None if field.native_shape is None else list(field.native_shape),
                 'resampled': resampled, 'snapshot': snapshot, 'note': note}
@@ -263,7 +223,7 @@ class _ResultsRoutes:
         refusal = _session_refusal(state)
         if refusal:
             reply.update(refusal)
-            reply['rows'] = [_derived_row(derived, None, {}) for derived in derived_specs]
+            reply['rows'] = [_derived_row(derived, None, None) for derived in derived_specs]
             reply['curves'] = []
             return reply
         if not derived_specs and not curves:
@@ -274,7 +234,7 @@ class _ResultsRoutes:
         tolerances = {curve.name: curve.tolerance for curve in curves}
         reply['curves'] = [{'plot': name, 'xy': None if xy is None else _xy_json(app, name, xy),
                             'errors': {str(curve): str(text) for curve, text in errors.items()},
-                            'notes': _curve_error_notes(xy, tolerances)}
+                            'notes': curve_error_notes(xy, tolerances)}
                            for name, xy, errors in plots]
         return reply
 
@@ -292,18 +252,17 @@ class _ResultsRoutes:
         if spec is None or build is None or study is None:
             return {'available': False, 'message': (_lost_reason(study) or 'Nothing to view in the browser: compute '
                                                     'first, then show a field.')}
-        what = body.get('what') or _page_target(build, body.get('field'))
+        field_key = body.get('field')
+        what = body.get('what') or (page_target(build.feature_results, *split_key(field_key, 'physics.component'))
+                                    if field_key else None)
         if not what:
             raise ValueError("export_html needs what='physics.component' | 'physics.feature' or field=")
-        mode_keys = {key for key, kind in _page_targets_kinds(build) if kind == 'mode_shapes'}
+        mode_keys = set(mode_shape_keys(build.feature_results))
         fields = body.get('fields')
         size_cap = MODE_PAGE_ASK_BYTES if what in mode_keys and fields is None else None
         with app.doc_lock:
             model_file = app.document.path
-        path = body.get('path') or os.path.join(
-            web_page_directory(), f"{_file_stem(os.path.splitext(os.path.basename(model_file or 'model.json'))[0])}"
-                                  f'_{_file_stem(what)}.html')
-        path = os.path.abspath(path)
+        path = os.path.abspath(body.get('path') or page_path(model_file, what))
         # the server may keep the job log as (clock, level, message) entries; the page then shows it
         with app.doc_lock:   # server.py: app.job_log, copied under the lock
             log_entries = list(app.job_log)
@@ -439,110 +398,11 @@ def _cell(value):
     return None if value is None else str(value)
 
 
-def _sweep_plot_label(kind, name, series, parameter, axis, result_series):
-    """Sweep plot name of a sweep_quantities entry (gui.results_sweep._sweep_plot_label: keep the two in step)."""
-    if kind == 'derived':
-        return f'Derived value: {name}'
-    if kind == 'result':
-        return f'Result: {name}' + (f' [{series}]' if result_series[name] > 1 else '')
-    if kind == 'series':
-        return f'Derived value vs {axis}: {name}'
-    if kind == 'final':
-        return f'Final value vs {parameter}: {name}'
-    return f'Table column vs {parameter}: {name} {series} (sorted per value)'
-
-
 def _sweep_entries(study):
-    """[{kind, name, series, label}] of analytic.sweep_quantities of the study's sweep table ([] without one)."""
-    sweep = (study or {}).get('sweep')
-    if not sweep:
-        return []
-    quantities = sweep_quantities(sweep, sweep.get('results') or [])
-    result_series = {}
-    for kind, name, _series in quantities:
-        if kind == 'result':
-            result_series[name] = result_series.get(name, 0) + 1
-    axis = next((xy['x_label'].lower() for xy in sweep.get('derived_series') or [] if xy), '')
-    return [{'kind': kind, 'name': str(name), 'series': str(series),
-             'label': _sweep_plot_label(kind, name, series, sweep['parameter'], axis, result_series)}
-            for kind, name, series in quantities]
-
-
-def _final_value(result):
-    values = np.asarray(result['values'], dtype=np.float64) if isinstance(result, dict) else np.empty(0)
-    return float(values[-1]) if values.size else math.nan
-
-
-def _sweep_xy(sweep, kind, name, series):
-    """xy of one sweep_quantities entry (gui.results_sweep._sweep_xy without its overlays: keep them in step)."""
-    parameter, parameter_values = sweep['parameter'], np.asarray(sweep['values'], dtype=np.float64)
-    per_value = list(sweep.get('results') or [])[:parameter_values.size]
-    per_value += [None] * (parameter_values.size - len(per_value))
-    if kind == 'table':
-        tables = [(results or {}).get(name) for results in per_value]
-        tables = [table if isinstance(table, dict) and table.get('kind') == 'table' else None for table in tables]
-        bands = sweep_table_xy(parameter, parameter_values, tables, series)
-        return _sorted({**bands, 'x_label': parameter, 'x_unit': '', 'y_label': f'{name} {series}'})
-    if kind in ('derived', 'final'):
-        if kind == 'derived':
-            scalars, curve_name, unit = sweep['derived'][name], name, ''
-        else:
-            results = [(results or {}).get(name) for results in per_value]
-            scalars = [_final_value(result) for result in results]
-            curve_name = f'{name} (final value)'
-            unit = next((result.get('unit', '') for result in results if isinstance(result, dict)), '')
-        xy = sweep_derived_xy(parameter, parameter_values, {curve_name: scalars})
-        values = np.asarray(xy['series'][curve_name], dtype=np.float64)
-        finite = np.isfinite(values)
-        return {'kind': 'xy', 'x': np.asarray(xy['x'], dtype=np.float64)[finite], 'x_label': parameter, 'x_unit': '',
-                'y_label': curve_name, 'series': {curve_name: values[finite]}, 'series_units': {curve_name: unit}}
-    if kind == 'series':
-        results, series = list(sweep.get('derived_series') or []), name
-    else:
-        results = [(results or {}).get(name) for results in per_value]
-    xy, _indices = sweep_overlay_xy(parameter, parameter_values, results, series)
-    return None if xy is None else _sorted(xy)
-
-
-def _sorted(xy):
-    """xy with every series sorted by its own x (series_x set where it differs from the first)."""
-    series_x = xy.get('series_x') or {}
-    out = {**xy, 'series': {}, 'series_x': {}}
-    first_x = None
-    for name, values in xy['series'].items():
-        x = np.asarray(series_x.get(name, xy['x']), dtype=np.float64)
-        order = np.argsort(x, kind='stable')
-        x, y = x[order], np.asarray(values, dtype=np.float64)[order]
-        if first_x is None:
-            first_x = out['x'] = x
-        elif not np.array_equal(x, first_x):
-            out['series_x'][name] = x
-        out['series'][name] = y
-    if not out['series_x']:
-        del out['series_x']
-    return out
-
-
-def _uniform_image(field):
-    """(float32 C-order [u, v] values on uniform cells over field.extent, resampled?): native non-uniform cells
-    (x_centers / y_centers set: graded snapshots) are resampled to the containing cell of each pixel centre."""
-    values = np.asarray(field.values, dtype=np.float32)
-    if field.x_centers is None and field.y_centers is None:
-        return np.ascontiguousarray(values), False
-    from ..viz.common import edges_from_centers
-    indices = []
-    for axis, centres in enumerate((field.x_centers, field.y_centers)):
-        size = values.shape[axis]
-        if centres is None:
-            indices.append(np.arange(size))
-            continue
-        low, high = float(field.extent[2 * axis]), float(field.extent[2 * axis + 1])
-        edges = edges_from_centers(centres, low, high)
-        smallest = float(np.min(np.diff(edges))) if size > 1 else high - low
-        pixels = int(min(NATIVE_IMAGE_MAX_SIDE, max(size, math.ceil((high - low) / max(smallest, 1e-300)))))
-        pixel_centres = low + (np.arange(pixels) + 0.5) * ((high - low) / pixels)
-        indices.append(np.clip(np.searchsorted(edges, pixel_centres, side='right') - 1, 0, size - 1))
-    return np.ascontiguousarray(values[np.ix_(indices[0], indices[1])]), True
+    """[{kind, name, series, label}] of the Sweep tab plots (model.result_views.sweep_plots) of the study's sweep table
+    ([] without one)."""
+    return [{'kind': kind, 'name': str(name), 'series': str(series), 'label': label}
+            for label, (kind, name, series) in sweep_plots((study or {}).get('sweep'))]
 
 
 def _levels(values, signed):
@@ -558,60 +418,15 @@ def _levels(values, signed):
 
 
 def _derived_row(derived, evaluated, parameters):
-    """One Derived values row (gui.results._derived_rows numbers): value / error of this evaluation, reference over
-    the session parameters, relative error and the self-test verdict against tolerance."""
+    """One Derived values row (the numbers of gui.results._derived_rows, model.result_views rules): value / error of
+    this evaluation (None: not evaluated), reference over the session parameters (None: no session), relative error
+    and the self-test verdict against tolerance."""
     value, error = (math.nan, 'not evaluated: no session') if evaluated is None else evaluated
-    reference, reference_error = None, None
-    if derived.reference is not None and parameters:
-        try:
-            reference = evaluate_scalar(derived.reference, parameters)
-        except _USER_ERRORS as exc:
-            reference_error = error_message(exc)
-    relative = relative_error(value, reference) if reference is not None else math.nan
-    verdict = None
-    if math.isfinite(relative) and derived.tolerance is not None:
-        verdict = 'passes' if relative <= float(derived.tolerance) else 'fails'
-    expression = str(derived.expression) if derived.source is None else f'{derived.expression} of {derived.source}'
-    return {'name': derived.name, 'expression': expression, 'operation': _operation_text(derived),
+    reference, reference_error, relative, verdict = derived_reference_check(derived, value, parameters)
+    return {'name': derived.name, 'expression': derived_expression_text(derived), 'operation': operation_text(derived),
             'value': _finite(value), 'error': error, 'reference': _finite(reference),
             'reference_error': reference_error, 'relative_error': _finite(relative),
             'tolerance': None if derived.tolerance is None else float(derived.tolerance), 'verdict': verdict}
-
-
-def _operation_text(derived):
-    """Operation key with its at / point / fit / degree / window / wavelength (gui.results._operation_text, key
-    form)."""
-    from ..model.analytic import DEGREE_FIT_OPERATIONS
-    text = str(derived.operation)
-    if derived.operation == 'at':
-        text += f' {derived.at if derived.at is not None else derived.point}'
-    if derived.fit:
-        text += f' {derived.fit}'
-    if derived.operation in DEGREE_FIT_OPERATIONS:
-        text += f' (degree {derived.degree})'
-    if derived.window:
-        text += f" over [{', '.join(str(bound) for bound in derived.window)}]"
-    if derived.wavelength is not None:
-        text += f' at lambda = {derived.wavelength}'
-    return text
-
-
-def _curve_error_notes(xy, tolerances):
-    """Per-curve text of a derived curve's error to its reference (gui.results._derived_curve_note)."""
-    notes = []
-    for curve_name, record in ((xy or {}).get('curve_error') or {}).items():
-        if record.get('note'):
-            notes.append(f"{curve_name}: {record['note']}")
-            continue
-        if not record.get('n_points'):
-            notes.append(f'{curve_name}: no point to compare with its reference')
-            continue
-        text = f"{curve_name}: error to reference max {record['max']:.3g}, rms {record['rms']:.3g}"
-        tolerance = tolerances.get(curve_name)
-        if tolerance is not None:
-            text += f" (tolerance {float(tolerance):.3g}: {'passes' if record['max'] <= float(tolerance) else 'fails'})"
-        notes.append(text)
-    return notes
 
 
 def _finite(value):
@@ -632,18 +447,3 @@ def _page_targets(build):
     targets += [{'what': key, 'kind': kind, 'label': key} for key, kind in _page_targets_kinds(build)
                 if kind in ('mode_shapes', 'dft_fields')]
     return targets
-
-
-def _page_target(build, field_key):
-    """export_html what of a shown field 'physics.component' (gui.main_window._web_page_target): its physics' only
-    mode_shapes result (the animation), else the field itself; None without a field."""
-    if not field_key:
-        return None
-    physics, _component = split_key(field_key, 'physics.component')
-    modes = [key for key, kind in _page_targets_kinds(build) if kind == 'mode_shapes' and split_key(key)[0] == physics]
-    return modes[0] if len(modes) == 1 else field_key
-
-
-def _file_stem(text, default='page'):
-    """gui.plot_view.file_stem: runs of characters other than letters, digits, '-' become '_'."""
-    return re.sub(r'[^\w\-]+', '_', str(text or '')).strip('_') or default

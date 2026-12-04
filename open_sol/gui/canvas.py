@@ -11,27 +11,27 @@ from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
 from ..app_state.canvas_scene import CATEGORY_COLORS, MATERIAL_COLORS  # noqa: F401 (re-exported: preview_3d)
+from ..app_state.canvas_scene import display_grid as _display_grid
 from ..app_state.canvas_scene import (FACE_LABEL_COLOR as _FACE_LABEL_COLOR, HIGHLIGHT_COLOR, CellFrame as _CellFrame,
                                       absent_from_layer as _absent_from_layer, channel_glyph_type,
                                       enabled_features as _enabled_features, face_texts, glyph_color,
                                       glyph_geometry, glyph_symbol, highlight_request,
                                       layer_bounds as _layer_bounds, material_color as _material_color)
 from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..core.mesh import has_uniform_spacing
 from ..model.expressions import error_message
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
                               expand_entities, is_array_copy, material_preview, outline, preview_pixel_centers,
                               rasterize, rasterize_window, resolve_geometry, section_mask, vertical_section, z_extent)
 from ..model.interface_sampling import interface_objects, interface_selection, object_outline
 from ..model.schema import known_physics
-from ..viz.common import containing_cells, edges_from_centers, length_unit, tetrahedron_mesh_cut
+from ..viz.common import length_unit, tetrahedron_mesh_cut
 from ..viz.visualization import DARK_CMAPS
 from .document import COMPUTED_RESULTS_NODE, MESHES_NODE, mesh_of_node
 from .forms import face_cell_counts_text, format_quantity, rich_tooltip, wrapped_label
 from .helpers import coupling_mesh_text, field_mesh_name, mesh_badge_html, mesh_color, mesh_summary_text, several_meshes
 from .mesh_preview import AUTO_PREVIEW_MAX_ELEMENTS, AUTO_PREVIEW_MAX_TETRAHEDRA
 from .plot_controls import PlotPanel, log_tick_strings
-from .canvas_common import _DISPLAY_PIXELS_MAX, _POSITION_PARAMS, _PassiveScatter, _SIDE_VIEW_EDIT_HINT
+from .canvas_common import _POSITION_PARAMS, _PassiveScatter, _SIDE_VIEW_EDIT_HINT
 from .canvas_field_image import FieldImageMixin
 from .canvas_interaction import InteractionMixin
 from .canvas_sweep import SweepSlidersMixin
@@ -101,86 +101,6 @@ def _side_band(mask, side, width=_INTERFACE_BAND_PX):
         grown[:, :-1] |= near[:, 1:]
         near = grown
     return region & near
-
-
-def _decimate_uniform(values):
-    """values nearest-sampled down to at most _DISPLAY_PIXELS_MAX cells (same extent); unchanged when smaller."""
-    n_x, n_y = values.shape
-    shrink = math.sqrt(min(1.0, _DISPLAY_PIXELS_MAX / max(1, n_x * n_y)))
-    if shrink >= 1.0:
-        return values
-    n_x_display, n_y_display = max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
-    ix = ((np.arange(n_x_display) + 0.5) * (n_x / n_x_display)).astype(np.int64)
-    iy = ((np.arange(n_y_display) + 0.5) * (n_y / n_y_display)).astype(np.int64)
-    return values[np.ix_(ix, iy)]
-
-
-def _centred_span(centers, span):
-    """(lo, hi) of uniform cell centres: first - half spacing, last + half spacing; span with fewer than 2 centres."""
-    if centers.size < 2:
-        return tuple(span)
-    half = 0.5 * (centers[-1] - centers[0]) / (centers.size - 1)
-    return float(centers[0] - half), float(centers[-1] + half)
-
-
-@dataclass
-class _NativeCells:
-    """Native cells of a field on non-uniform centres: values (nx, ny), centres and the cell edges rebuilt from them
-    (viz.common.edges_from_centers, outer edges = the extent) [m], smallest centre spacing per axis (the extent's size
-    for a single cell)."""
-    values: np.ndarray
-    x_centers: np.ndarray
-    y_centers: np.ndarray
-    x_edges: np.ndarray
-    y_edges: np.ndarray
-    finest_x: float
-    finest_y: float
-
-    def cell_indices(self, x, y):
-        """(ix, iy) of the cells containing x, y [m] (arrays or scalars): viz.common.containing_cells, the rule of
-        line_profile and probes (an edge reads the upper cell), clamped to the cells."""
-        return containing_cells(x, self.x_edges), containing_cells(y, self.y_edges)
-
-    def resample(self, x0, x1, y0, y1, n_x, n_y):
-        """Containing-cell values on n_x x n_y uniform pixels over (x0, x1, y0, y1) [m]."""
-        x_display = x0 + (np.arange(n_x) + 0.5) * ((x1 - x0) / n_x)
-        y_display = y0 + (np.arange(n_y) + 0.5) * ((y1 - y0) / n_y)
-        return self.values[np.ix_(*self.cell_indices(x_display, y_display))]
-
-
-def _display_grid(field_data):
-    """(values on a uniform display grid of at most _DISPLAY_PIXELS_MAX cells, extent [m], _NativeCells or None):
-    float64 stays float64 (DFT maps ~1e-35 would underflow float32), others float32; non-uniform cell centres are
-    resampled nearest (and kept as _NativeCells for the zoomed detail image, hover and profiles), large uniform grids
-    nearest-decimated; uniform centres span centre +- half a spacing (downsampled DFT maps sit on their sample
-    centres, not spread over the box edges)."""
-    values = np.asarray(field_data.values)
-    values = values.astype(np.float64 if values.dtype == np.float64 else np.float32, copy=False)
-    if values.ndim != 2:
-        raise ValueError(f'field values must be 2D (nx, ny), got shape {values.shape}')
-    extent = tuple(float(value) for value in field_data.extent)
-    x_centers, y_centers = field_data.x_centers, field_data.y_centers
-    if x_centers is None or y_centers is None:
-        return _decimate_uniform(values), extent, None
-    x_centers = np.asarray(x_centers, dtype=np.float64)
-    y_centers = np.asarray(y_centers, dtype=np.float64)
-    if (x_centers.size, y_centers.size) != values.shape:
-        raise ValueError(f'field centres ({x_centers.size}, {y_centers.size}) do not match values {values.shape}')
-    x_uniform = x_centers.size < 3 or has_uniform_spacing(np.diff(x_centers))
-    y_uniform = y_centers.size < 3 or has_uniform_spacing(np.diff(y_centers))
-    if x_uniform and y_uniform:
-        return (_decimate_uniform(values), (*_centred_span(x_centers, extent[:2]), *_centred_span(y_centers, extent[2:])),
-                None)
-    x0, x1, y0, y1 = extent
-    native = _NativeCells(values, x_centers, y_centers, edges_from_centers(x_centers, x0, x1),
-                          edges_from_centers(y_centers, y0, y1),
-                          float(np.diff(x_centers).min()) if x_centers.size > 1 else x1 - x0,
-                          float(np.diff(y_centers).min()) if y_centers.size > 1 else y1 - y0)
-    n_x = max(values.shape[0], math.ceil((x1 - x0) / native.finest_x))
-    n_y = max(values.shape[1], math.ceil((y1 - y0) / native.finest_y))
-    shrink = math.sqrt(min(1.0, _DISPLAY_PIXELS_MAX / (n_x * n_y)))
-    n_x, n_y = max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
-    return native.resample(x0, x1, y0, y1, n_x, n_y), extent, native
 
 
 def _rgba(color, alpha=255):
@@ -404,7 +324,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._tool = 'select'
         self._current_field = None
         self._display = None                   # (values, extent [m]) of the current field on a uniform grid
-        self._native = None                    # _NativeCells of a non-uniform current field (detail, hover, profile)
+        self._native = None                    # canvas_scene.NativeCells of a non-uniform current field (detail, hover, profile)
         self._field_levels = (0.0, 1.0)        # colour levels of the shown field (the detail image uses them too)
         self._field_log_floor = None           # log colour scale: smallest value shown (levels are log10), else None
         self._colormap_name = None             # None -> FieldInfo.cmap

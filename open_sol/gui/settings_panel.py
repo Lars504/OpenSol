@@ -2,30 +2,37 @@
 Edits go through ModelDocument.mutate / node operations; refused edits are reported through status_message. The mesh,
 material and result settings forms are mixins (mesh_form, material_form, result_settings_form; estimation_form)."""
 import html
-from dataclasses import replace
 from functools import partial
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..app_state.node_forms import (COUPLING_EVERY_TIP as _COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS as _COUPLING_ROLE_TIPS,
+                                    DOMAIN_PARAMS as _DOMAIN_PARAMS, ENABLED_TIP as _ENABLED_TIP,
+                                    MAX_EVERY as _MAX_EVERY, NEW_MESH_ENTRY as _NEW_MESH_ENTRY, NEW_MESH_LABEL,
+                                    NEW_MESH_TIP, PHYSICS_EVERY_TIP as _PHYSICS_EVERY_TIP,
+                                    PHYSICS_MESH_TIP as _PHYSICS_MESH_TIP, SELECTION_KIND_TIP as _SELECTION_KIND_TIP,
+                                    SELECTION_SIDE_LABELS, SELECTION_SIDE_TIP as _SELECTION_SIDE_TIP,
+                                    axis_params as _axis_params, coupling_params, domain_edit, domain_values,
+                                    feature_params as _feature_params, node_title as _node_title,
+                                    shown_physics_settings)
 from ..core.backend import cupy_installed
 from ..core.constants import TENSOR_MESH
 from ..model.expressions import (CONSTANT_DESCRIPTIONS, FUNCTION_DESCRIPTIONS, ExpressionError, error_message,
                                  evaluate_parameters, evaluate_scalar)
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, Z_PARAM_NAMES, plane_axes
-from ..model.schema import (ADAPTATION_METHODS, INTERFACE_SIDES, FREE_MESH_KINDS, PRECISIONS, SELECTION_KINDS,
+from ..model.schema import (ADAPTATION_METHODS, INTERFACE_SIDES, PRECISIONS, SELECTION_KINDS,
                             SOLVER_BACKENDS, SOLVER_DEFAULT_PRECISIONS, SOLVER_ROLES, Param, coupling_type_accepts,
-                            feature_precision_note, fill_defaults, known_physics, instance_space, param_in_space,
+                            feature_precision_note, fill_defaults, known_physics, instance_space,
                             solver_backend, solver_grid, solver_misfit, expected_auto_choice, unavailable_reason,
                             with_node_precision)
-from ..model.definition_helpers import DISCRETIZATION_SETTING
 from ..model.spec import AdaptationSpec, SweepSpec
 from .forms import (ERROR_COLOR, SELECTION_KIND_LABELS, CheckList, CommitLineEdit, ExpressionEdit,
                     FormContext, IntSpinBox, MarkdownTextEdit, NameEdit, NumberEdit, ParamForm, SelectionPicker, StoredCutsEdit,
-                    ValueComboBox, display_number, error_label, face_labels_3d, growing_form, hint_label,
+                    ValueComboBox, display_number, error_label, growing_form, hint_label,
                     param_row_label, parse_number_or_text, rich_tooltip, selection_entries, tip_label, value_text,
                     wrapped_label)
 from .canvas import DRAGGABLE_KINDS
-from .document import ESTIMATION_NODE, MESHES_NODE, harmonic_channel_names, issue_node_path, solver_users
+from .document import ESTIMATION_NODE, MESHES_NODE, issue_node_path, solver_users
 from .estimation_form import EstimationFormMixin
 from .helpers import (coupling_mesh_text, mesh_color, mesh_summary_text, mesh_swatch_html, physics_mesh_name,
                       several_meshes)
@@ -34,99 +41,11 @@ from .solve_flow_view import show_solve_flow
 from .material_form import MaterialFormMixin
 from .mesh_form import MeshFormMixin
 from .result_settings_form import ResultsFormMixin
-from .settings_widgets import (_LEVEL_COLORS, _button_row, _collapsible_group, _form_label_of, _form_layout, _group,
+from .settings_widgets import (_LEVEL_COLORS, _button_row, _collapsible_group, _form_layout, _group,
                                _on_click, _remove_button, _slot)
 
-_MAX_EVERY = 1_000_000_000
-_ELEMENT_MESH_SETTINGS = frozenset({DISCRETIZATION_SETTING})   # physics settings shown only on an element mesh
 # forms built from spec lists: rebuilt on every external edit
 _LIST_BACKED_NODES = (('model',), ('parameters',), ('couplings',), MESHES_NODE, ('solvers',), ESTIMATION_NODE)
-_ROOT_TITLES = {'model': 'Model', 'parameters': 'Parameters', 'geometry': 'Geometry: domain',
-                'selections': 'Selections', 'materials': 'Materials', 'couplings': 'Couplings', 'meshes': 'Meshes',
-                'solvers': 'Solvers', 'study': 'Study', 'results': 'Result settings', 'computed_results': 'Results',
-                'derived_values': 'Derived values', 'analytic_curves': 'Analytic curves',
-                'derived_curves': 'Derived curves', 'estimation': 'Study: parameter estimation'}
-_NODE_TITLES ={'geometry': 'Geometry object', 'selection': 'Selection', 'material': 'Material',
-                'physics': 'Physics', 'feature': 'Feature', 'coupling': 'Coupling', 'mesh': 'Mesh', 'solver': 'Solver',
-                'derived': 'Derived value', 'curve': 'Analytic curve', 'derived_curve': 'Derived curve',
-                'derived_plot': 'Derived curve plot'}
-_NEW_MESH_ENTRY = '<new mesh>'   # Mesh combo entry of a physics: 'New mesh for this physics' (no identifier)
-_PHYSICS_MESH_TIP = ('Mesh this physics runs on. Physics on different meshes exchange fields and heat sources through '
-                     "their couplings automatically. 'New mesh for this physics' adds an automatic mesh sized for this "
-                     'physics alone.')
-
-_DOMAIN_PARAMS = (
-    Param('size_x', 'float', 4e-6, label='Width (x)', unit='m', min=0.0, min_exclusive=True,
-          help='Physical domain size along x (PML cells are added outside it)',
-          tip='Width of the simulated region; x runs from 0 at its left edge.\n\n'
-              'Absorbing layers, when used, are added outside this width. On a polar or spherical grid it is the '
-              "radial depth outward from 'Inner radius'."),
-    Param('size_y', 'float', 4e-6, label='Height (y)', unit='m', min=0.0, min_exclusive=True,
-          help='Physical domain size along y (PML cells are added outside it)',
-          tip='Height of the simulated region; y runs from 0 at its bottom edge.\n\n'
-              'Absorbing layers, when used, are added outside this height. On a polar or spherical grid it is the '
-              "angle the grid spans, in radians (the unit shown stays m), from 'Start angle'."),
-    Param('size_z', 'float', None, label='Depth (z, 3D only)', unit='m', min=0.0, min_exclusive=True, optional=True,
-          help='Physical domain size along z; empty = a 2D model',
-          tip='Leave empty for a 2D model.\n\n'
-              'A value makes the model 3D: every object is extruded over its own bottom / top z, the canvas shows '
-              'one layer at a time and only physics that support 3D can be used.'),
-    Param('coordinates', 'choice', 'cartesian', label='Grid', choices=('cartesian', 'polar', 'spherical'),
-          choice_labels=(('cartesian', 'Rectangular (x, y)'), ('polar', 'Polar (r, angle)'),
-                         ('spherical', 'Spherical (r, polar angle)')),
-          help='In-plane grid of a 2D model (DomainSpec.coordinates)',
-          tip='How the 2D domain is divided into cells.\n\n'
-              '- Rectangular: rows and columns along x and y.\n'
-              "- Polar: rings and spokes about the origin. 'Width' becomes the radial depth and 'Height' the angle "
-              'in radians; circles and rings about the origin are then drawn exactly.\n'
-              '- Spherical: the same cells in a half plane rotated about the vertical axis, for balls, shells and '
-              'cones; every physics must be set to axisymmetric.\n\n'
-              'Polar and spherical grids work for heat transfer and electric currents / electrostatics only.'),
-    Param('radius_min', 'float', 0.0, label='Inner radius', unit='m', min=0.0,
-          visible_if=(('coordinates', ('polar', 'spherical')),),
-          help='Polar / spherical: r of the inner face (DomainSpec.radius_min)',
-          tip='Radius of the inner edge of the grid; 0 puts the origin inside the domain.'),
-    Param('angle_min', 'float', 0.0, label='Start angle', unit='rad',
-          visible_if=(('coordinates', ('polar', 'spherical')),),
-          help='Polar: phi of the first ray from +x; spherical: angle from the vertical axis (DomainSpec.angle_min)',
-          tip='Angle of the first edge ray, in radians. Polar: measured from the +x direction toward +y. '
-              'Spherical: measured from the vertical axis, 0 to pi.'),
-    Param('angle_wrap', 'choice', 'none', label='Join edge rays', choices=('none', 'periodic', 'antiperiodic'),
-          choice_labels=(('none', 'No (two separate edges)'), ('periodic', 'Repeating'),
-                         ('antiperiodic', 'Repeating with flipped sign')),
-          visible_if=(('coordinates', ('polar',)),),
-          help='Polar: join the last ray to the first (DomainSpec.angle_wrap)',
-          tip='Whether the two straight edges of the polar grid are joined into one.\n\n'
-              '- No: both edges are boundaries with their own conditions.\n'
-              '- Repeating: what leaves through the last edge enters through the first, as in a full ring or one '
-              'slice of a pattern that repeats around the circle (the slice angle should divide a full turn).\n'
-              '- Repeating with flipped sign: the same, but the solution changes sign from slice to slice (needs an '
-              'even number of slices per turn).\n\n'
-              'Joined edges cannot carry boundary conditions.'),
-)
-# (label, tip) of prism params extruded along x / y: {u}, {v} = the model axes of the shape's x, y, {axis} the
-# extrusion axis (_axis_params; each tip then gets _AXIS_PLANE_TIP)
-_AXIS_PARAM_TEXTS = {
-    'x0': ('Corner 1, {u}', '{u} of one corner.\n\nAny two opposite corners work, in any order.'),
-    'y0': ('Corner 1, {v}', "{v} of the same corner as 'Corner 1, {u}'."),
-    'x1': ('Corner 2, {u}', '{u} of the opposite corner.'),
-    'y1': ('Corner 2, {v}', '{v} of the opposite corner.'),
-    'cx': ('Centre {u}', '{u} of the centre.'),
-    'cy': ('Centre {v}', '{v} of the centre.'),
-    'a': ('First semi-axis', "Half the length of the first axis, which lies along +{u} when 'Rotation' is 0."),
-    'angle': ('Rotation', 'Counter-clockwise rotation of the first semi-axis away from +{u} toward +{v}.'),
-    'points': ('Vertices', 'Corner points as {u}, {v} pairs separated by semicolons: at least 3, not all on one '
-                           'line.\n\nThe last point connects back to the first. Overlapping parts of a self-crossing '
-                           'polygon become holes.'),
-    'z0': ('Extrusion start ({axis})', 'Where the object starts along {axis}; it must be set.\n\nSet it beyond the '
-                                       'simulated region to run the object into the absorbing layers.'),
-    'z1': ('Extrusion end ({axis})', 'Where the object ends along {axis}; it must be set.'),
-    'sidewall_angle': ('Sidewall angle', 'Tilt of the side walls away from the {axis} axis.\n\n0 gives straight '
-                                         'walls. A positive angle makes the object narrower toward Extrusion end '
-                                         '({axis}), a negative one wider. The shape as entered sits at Extrusion '
-                                         'start ({axis}).'),
-}
-_AXIS_PLANE_TIP = 'The shape is drawn in the {u}-{v} plane and extruded along {axis}.'
 _SWEEP_RANGE_TIP = 'A number or an expression of other parameters, such as 500*nm or 1.3*a_lat.'
 _SWEEP_LOWER = Param('lower', 'float', None, label='Lower bound', help='First value of the range',
                      tip='First value of the swept parameter.\n\n' + _SWEEP_RANGE_TIP
@@ -240,27 +159,6 @@ _SOLVERS_INTRO = ('Each physics hands its equations to a solver. Without solver 
                   'choice, shown in the Solver group of its settings. Add a solver to change the method or its '
                   'precision: it is assigned at once to every physics that can use it, and each physics can pick '
                   'another one in its own settings.')
-_SELECTION_KIND_TIP = ('What the selection holds.\n\n'
-                       '- Domain: areas.\n'
-                       '- Boundary: outer edges or object outlines.\n'
-                       '- Point: point objects.\n'
-                       '- Line: line segments.\n'
-                       '- Interface: the outline of objects seen from one side, for values read just inside or just '
-                       'outside a material edge (derived values and line profiles).\n\n'
-                       'Changing the kind drops entries that do not fit.')
-_SELECTION_SIDE_TIP = ('Which side of the outline the field is read from.\n\n'
-                       '- Inside: from the cells inside the objects.\n'
-                       '- Outside: from the cells around them.\n\n'
-                       'The value is extended from cells one and two cells away right up to the edge, so it never '
-                       'mixes the two materials.')
-_PHYSICS_EVERY_TIP = ('Time-dependent studies only: this physics takes one step every so many time steps of the '
-                      'fastest physics.\n\n'
-                      "Waves need 1. Heat coupled to waves typically uses a few hundred; leave the coupling's "
-                      "'Transfer every' on Automatic.")
-_COUPLING_EVERY_TIP = ('How often the field is passed on, in time steps of the fastest physics.\n\n'
-                       'Automatic: each time the slower of the two physics takes a step.')
-_COUPLING_ROLE_TIPS = {'source': 'Physics whose field is read.', 'target': 'Physics that receives the field.'}
-_ENABLED_TIP = 'Unchecked: it stays in the model but is ignored by checks and runs.'
 _PARAMETER_COLUMN_TIPS = (
     'Name used to refer to this value in any field of the model.\n\n'
     'Letters, digits and underscores, not starting with a digit.',
@@ -318,57 +216,9 @@ def _adaptation_blocker(spec, registry) -> str:
     return ''
 
 
-def _node_title(path):
-    if not path:
-        return 'Settings'
-    if len(path) == 1:
-        return _ROOT_TITLES.get(path[0], str(path[0]))
-    return f"{_NODE_TITLES.get(path[0], str(path[0]))}: {' / '.join(map(str, path[1:]))}"
-
-
-def _axis_params(params, axis):
-    """Prism params whose labels / tips name the model axes of an extrusion along axis 'x' / 'y' (help unchanged);
-    any other axis returns params as they are."""
-    if axis not in ('x', 'y'):
-        return params
-    first, second = plane_axes(axis)
-    names = {'u': first, 'v': second, 'axis': axis}
-    plane_tip = _AXIS_PLANE_TIP.format(**names)
-    relabelled = []
-    for param in params:
-        texts = _AXIS_PARAM_TEXTS.get(param.name)
-        if texts is None:
-            relabelled.append(param)
-            continue
-        label, tip = (text.format(**names) for text in texts)
-        relabelled.append(replace(param, label=label, tip=f'{tip}\n\n{plane_tip}'))
-    return tuple(relabelled)
-
-
-def _feature_params(physics, feature_type, space=''):
-    """feature_type.params with the units of the physics' space (Param.space_units) and a text 'channel' param turned
-    into a drop-down of the physics' harmonic channels (unchanged without channels)."""
-    params = tuple(param_in_space(param, space) for param in feature_type.params)
-    channels = tuple(harmonic_channel_names(physics))
-    if not channels:
-        return params
-    return tuple(replace(param, kind='choice', choices=channels,
-                         default=param.default if param.default in channels else None)
-                 if param.kind == 'str' and param.name == 'channel' else param for param in params)
-
-
 def _count_words(count):
     """'one' to 'ten', digits above."""
     return _NUMBER_WORDS[count] if 0 <= count < len(_NUMBER_WORDS) else str(count)
-
-
-def _slot_display(slot, meaning):
-    """Short drop-down text of a source slot: its meaning up to the first ':', ';' or ' (', plus the slot name."""
-    short = meaning
-    for separator in (':', ';', ' ('):
-        short = short.split(separator, 1)[0]
-    short = short.strip().rstrip('.')
-    return f'{short}  ({slot})' if short else slot
 
 
 def _selection_hint(feature_type):
@@ -862,8 +712,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             layout.addWidget(error_label(f'Unknown selection kind {selection.kind!r}; choose one above.'))
             return
         if selection.kind == 'interface':
-            side_combo = ValueComboBox([('inside', 'Inside the objects'), ('outside', 'Outside the objects')],
-                                       selection.side, _SELECTION_SIDE_TIP)
+            side_combo = ValueComboBox(list(SELECTION_SIDE_LABELS), selection.side, _SELECTION_SIDE_TIP)
             side_combo.value_committed.connect(_slot(self._set_selection_side, name))
             form.addRow(tip_label('Side', _SELECTION_SIDE_TIP), side_combo)
         picker = SelectionPicker(spec, selection.kind, selection.entities,
@@ -898,18 +747,8 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         self._add_technical_details(layout, f'physics:{physics_type.name}', physics_type)
 
     def _shown_physics_settings(self, physics, physics_type):
-        """Settings Params of the physics form: element-mesh-only settings (FEM 'discretization') only on a triangle /
-        tetrahedron mesh, elsewhere only while stored (to clear them); in a 3D model the face names of settings shared
-        with 2D read as 3D faces (forms.face_labels_3d)."""
-        spec = self._document.spec
-        try:
-            on_elements = spec.mesh_of(physics).kind in FREE_MESH_KINDS
-        except KeyError:   # unknown mesh name: the validation names it; show everything
-            on_elements = True
-        stored = physics.settings if isinstance(physics.settings, dict) else {}
-        shown = tuple(param for param in physics_type.settings
-                      if on_elements or param.name not in _ELEMENT_MESH_SETTINGS or param.name in stored)
-        return tuple(face_labels_3d(param) for param in shown) if spec.is_3d else shown
+        """node_forms.shown_physics_settings of the current spec."""
+        return shown_physics_settings(self._document.spec, physics, physics_type)
 
     def _physics_mesh_row(self, physics_name):
         """Mesh combo of a physics (the model's meshes, then 'New mesh for this physics') beside a swatch in the
@@ -918,8 +757,8 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         entries = [(mesh.name,
                     f'{mesh.name}  ({mesh_summary_text(mesh, self._document.mesh_estimate(mesh.name)[0])})')
                    for mesh in spec.meshes]
-        entries.append((_NEW_MESH_ENTRY, 'New mesh for this physics…'))
-        tips = {_NEW_MESH_ENTRY: 'Add an automatic mesh sized for this physics alone and move the physics onto it.'}
+        entries.append((_NEW_MESH_ENTRY, NEW_MESH_LABEL))
+        tips = {_NEW_MESH_ENTRY: NEW_MESH_TIP}
         combo = ValueComboBox(entries, self._physics_mesh_value(physics_name), _PHYSICS_MESH_TIP, item_tips=tips)
         combo.value_committed.connect(_slot(self._set_physics_mesh, physics_name))
         swatch = QtWidgets.QLabel()
@@ -1143,40 +982,8 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
                               lambda spec: spec.coupling(name).params, name, what='parameter')
         self._add_technical_details(layout, f'coupling:{coupling_type.name}', coupling_type)
 
-    def _physics_type_named(self, spec, physics_name):
-        """Registered PhysicsType of the physics called physics_name, or None."""
-        try:
-            return self._registry.physics_type(spec.physics_by_name(physics_name).type)
-        except KeyError:
-            return None
-
     def _coupling_params(self, spec, coupling, coupling_type):
-        """coupling_type.params with the text params 'source_field' / 'target_slot' turned into drop-downs of the
-        source physics' state fields / the target physics' source slots (unchanged when there are none)."""
-        params = []
-        for param in coupling_type.params:
-            entries = ()   # (value, drop-down text, tip list line)
-            if param.kind == 'str' and param.name == 'source_field':
-                physics_type = self._physics_type_named(spec, coupling.source)
-                if physics_type is not None:
-                    entries = tuple((info.name, f'{info.label}  ({info.name})',
-                                     f'{info.label}  ({info.name})' + (f' [{info.unit}]' if info.unit else ''))
-                                    for info in physics_type.state_fields)
-            elif param.kind == 'str' and param.name == 'target_slot':
-                physics_type = self._physics_type_named(spec, coupling.target)
-                if physics_type is not None:
-                    entries = tuple((slot, _slot_display(slot, meaning),
-                                     _slot_display(slot, meaning) + (f' [{unit}]' if unit not in ('', '1') else ''))
-                                    for slot, (unit, meaning) in physics_type.source_slots.items())
-            if entries:
-                choices = tuple(value for value, _text, _line in entries)
-                param = replace(param, kind='choice', choices=choices,
-                                default=param.default if param.default in choices else None,
-                                choice_labels=tuple((value, text) for value, text, _line in entries),
-                                tip=(param.tip or param.help) + '\n\n'
-                                    + '\n'.join(f'- {line}' for _value, _text, line in entries))
-            params.append(param)
-        return tuple(params)
+        return coupling_params(self._registry, spec, coupling, coupling_type)
 
     def _physics_entries(self, spec, coupling_type, role):
         """(name, label) of the physics in the spec whose type the coupling type accepts in `role`."""
@@ -1484,8 +1291,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
 
     # ---- current values (read by name) ----
     def _domain_values(self):
-        domain = self._document.spec.domain
-        return {param.name: getattr(domain, param.name) for param in _DOMAIN_PARAMS}
+        return domain_values(self._document.spec)
 
     # ---- edits (each looks its node up by name inside the mutate fn) ----
     def _set_title(self, text):
@@ -1550,11 +1356,8 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
         self._commit('parameters', apply, 'Remove parameters', rebuild=True)
 
     def _set_domain_size(self, attribute, value):
-        label = f'Set domain: {_form_label_of(_DOMAIN_PARAMS, attribute)}'
-        if attribute in ('size_z', 'coordinates', 'angle_wrap'):   # changes outer faces, forms and menus everywhere
-            self._commit('all', lambda spec: setattr(spec.domain, attribute, value), label, rebuild=True)
-            return
-        self._commit('geometry', lambda spec: setattr(spec.domain, attribute, value), label)
+        section, apply, label = domain_edit(attribute, value)
+        self._commit(section, apply, label, rebuild=section == 'all')   # 'all': outer faces, forms and menus change
 
     def _add_selection(self, kind):
         self._document_op(lambda: self._document.add_selection(kind), f'Add {kind} selection')
