@@ -11,16 +11,18 @@ Routes (registered by scene_api):
                                items in drawing order, coordinates [m]: {type: 'lines', points [[x, y] | null (a
                                break)], color, width [px], dash: solid | dash | dashdot} | {type: 'marker', x, y,
                                symbol: circle | star | plus | diamond, size [px], fill, stroke, width [px]} | {type:
-                               'text', x, y, text, color, ha, va, angle [deg], size [px], background (CSS colour, optional)} | {type: 'image', png: data
-                               URL, extent [x0, x1, y0, y1]} | {type: 'rect', extent, color}; colours CSS (#rgb,
-                               #rrggbb, #rrggbbaa, rgb(), rgba()). Style: the 'canvas_plot_style' settings.
-  GET  /api/scene/preview3d    ?elev=&azim= [deg] &width=&height= [px] &stretch=1&planes=1: the 3D preview picture
+                               'text', x, y, text, color, ha, va, angle [deg], size [px], background (CSS colour,
+                               optional)} | {type: 'image', png: data URL, extent [x0, x1, y0, y1]} | {type: 'rect',
+                               extent, color}; colours CSS (#rgb, #rrggbb, #rrggbbaa, rgb(), rgba()). Style: the
+                               'canvas_plot_style' settings.
+  GET  /api/scene/preview3d    ?elev=&azim= [deg] &zoom= (> 1 magnifies: mplot3d's right-drag zoom) &width=&height= [px]
+                               &stretch=1&planes=1: the 3D preview picture
                                (model.scene_3d via viz.scene_figure; highlight: the current node's selection; planes:
                                the canvas' shown field on the x / y / z cuts, read on the worker) -> {available,
                                note, image: uint8 PNG bytes array ref, view [elev, azim]}; a 2D model: {available
                                false, note}
-  POST /api/scene/preview3d_export {path, elev, azim, width, height, stretch, planes} -> {ok, path} (png / pdf / svg,
-                               200 dpi as the Qt panel)
+  POST /api/scene/preview3d_export {path, elev, azim, zoom, width, height, stretch, planes} -> {ok, path} (png /
+                               pdf / svg, 200 dpi as the Qt panel)
 Scenes and cut planes are cached per document state / shown field; one render at a time (_RENDER_LOCK)."""
 import base64
 import io
@@ -47,6 +49,7 @@ _SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # gui.previ
 _PREVIEW_FORMATS = ('png', 'pdf', 'svg')
 _PREVIEW_EXPORT_DPI = 200
 _PREVIEW_MAX_PX = 4096
+_PREVIEW_ZOOM = (0.02, 50.0)   # zoom range of the 3D preview (mplot3d: the axis limits / zoom about their centres)
 _LINE_STYLES = {'solid': '-', 'dash': (0, (7, 4)), 'dashdot': (0, (9, 3, 2, 3))}   # canvas.js DASHES (px)
 _MARKERS = {'circle': 'o', 'star': '*', 'plus': '+', 'diamond': 'D'}
 _ITEM_TYPES = ('lines', 'marker', 'text', 'image', 'rect')
@@ -289,7 +292,7 @@ def _preview_planes(app):
 
 
 def _preview_query(values):
-    """(elev, azim, width, height, stretch, planes) of a preview request (query strings or JSON values)."""
+    """(elev, azim, zoom, width, height, stretch, planes) of a preview request (query strings or JSON values)."""
     def number(key, default):
         value = values.get(key)
         if value is None or value == '':
@@ -302,7 +305,10 @@ def _preview_query(values):
     width, height = int(number('width', 600)), int(number('height', 480))
     if not (16 <= width <= _PREVIEW_MAX_PX and 16 <= height <= _PREVIEW_MAX_PX):
         raise ValueError(f'width / height must be 16..{_PREVIEW_MAX_PX} px, got {width} x {height}')
-    return (number('elev', DEFAULT_VIEW[0]), number('azim', DEFAULT_VIEW[1]), width, height, flag('stretch'),
+    zoom = number('zoom', 1.0)
+    if not _PREVIEW_ZOOM[0] <= zoom <= _PREVIEW_ZOOM[1]:
+        raise ValueError(f'zoom must be {_PREVIEW_ZOOM[0]:g}..{_PREVIEW_ZOOM[1]:g}, got {zoom:g}')
+    return (number('elev', DEFAULT_VIEW[0]), number('azim', DEFAULT_VIEW[1]), zoom, width, height, flag('stretch'),
             flag('planes'))
 
 
@@ -318,22 +324,30 @@ def _preview_parts(app, stretch, planes_on):
     return scene, preview_note(scene.problems, planes_note if planes_on else ''), options
 
 
-def _preview_figure(scene, options, elev, azim, width, height, dpi=100):
-    """matplotlib Figure of the 3D preview at the view (elev, azim); call under _RENDER_LOCK."""
+def _preview_figure(scene, options, elev, azim, zoom, width, height, dpi=100):
+    """matplotlib Figure of the 3D preview at the view (elev, azim), the axis limits shrunk by `zoom` about their
+    centres (mplot3d's right-drag zoom); call under _RENDER_LOCK."""
     from matplotlib.figure import Figure
     figure = Figure(figsize=(width / dpi, height / dpi), dpi=dpi)
-    draw_scene_3d(scene, new_scene_axes(figure), view=(elev, azim), **options)
+    axes = new_scene_axes(figure)
+    draw_scene_3d(scene, axes, view=(elev, azim), **options)
+    if zoom != 1.0:
+        for get, set_limits in ((axes.get_xlim3d, axes.set_xlim3d), (axes.get_ylim3d, axes.set_ylim3d),
+                                (axes.get_zlim3d, axes.set_zlim3d)):
+            low, high = get()
+            centre, half = 0.5 * (low + high), 0.5 * (high - low) / zoom
+            set_limits(centre - half, centre + half)
     return figure
 
 
 def _get_preview3d(app, req):
-    elev, azim, width, height, stretch, planes_on = _preview_query(req.query or {})
+    elev, azim, zoom, width, height, stretch, planes_on = _preview_query(req.query or {})
     scene, note, options = _preview_parts(app, stretch, planes_on)
     if scene is None:
         return {'available': False, 'note': note}
     buffer = io.BytesIO()
     with _RENDER_LOCK:
-        _preview_figure(scene, options, elev, azim, width, height).savefig(buffer, format='png')
+        _preview_figure(scene, options, elev, azim, zoom, width, height).savefig(buffer, format='png')
     png = np.frombuffer(buffer.getvalue(), dtype=np.uint8)
     return {'available': True, 'note': note, 'image': scene_api._array_ref(app, png), 'view': [elev, azim]}
 
@@ -345,13 +359,13 @@ def _post_preview3d_export(app, req):
     path = _export_path(body.get('path'), body.get('format') or '')
     if path.rsplit('.', 1)[-1] not in _PREVIEW_FORMATS:
         raise ValueError(f'the 3D preview exports {", ".join(_PREVIEW_FORMATS)} files')
-    elev, azim, width, height, stretch, planes_on = _preview_query(body)
+    elev, azim, zoom, width, height, stretch, planes_on = _preview_query(body)
     scene, note, options = _preview_parts(app, stretch, planes_on)
     if scene is None:
         raise ValueError(f'Nothing to export: {note}')
     try:
         with _RENDER_LOCK:
-            _preview_figure(scene, options, elev, azim, width, height).savefig(path, dpi=_PREVIEW_EXPORT_DPI)
+            _preview_figure(scene, options, elev, azim, zoom, width, height).savefig(path, dpi=_PREVIEW_EXPORT_DPI)
     except OSError as exc:
         raise ValueError(f'cannot write {path}: {exc}') from exc
     return {'ok': True, 'path': path}

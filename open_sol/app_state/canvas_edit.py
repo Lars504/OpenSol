@@ -7,6 +7,7 @@ Coordinates: `scene` values are in scene units (metres / model.scale, the Qt can
 length of one screen pixel in scene units (Qt: `viewPixelSize()`; the browser sends metres per CSS pixel, divided by
 the scale). numpy only; `model` is a canvas_model.EvaluatedModel."""
 import math
+from functools import partial
 
 import numpy as np
 
@@ -14,6 +15,8 @@ from ..model.expressions import ExpressionError, error_message
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS
 from .canvas_scene import hit_entity, hit_object, node_feature_type
 from .canvas_texts import SIDE_VIEW_EDIT_HINT
+from .document import ESTIMATION_NODE
+from .tree import set_estimation
 
 # (tool, label) of the canvas tools in menu order (Geometry menu: all but 'profile'; the Line profile tool lives in the
 # Study menu / Results Line profile tab); TOOLBAR_TOOLS: the toolbar subset
@@ -355,6 +358,25 @@ def select_at(document, model, x, y, pixel, control=False, shift=False):
     else:
         document.select(('geometry', name))
     return ''   # drop a stale miss hint
+
+
+# ---- Edit > Delete node ----
+def delete_target(document):
+    """What Edit > Delete node removes with the model tree or the canvas focused (both GUIs): (operation, label) with
+    `operation()` the one undoable edit (the selected objects of a multi-selection, the current named node; the
+    parameter estimation node switches estimation off) and `label` the prefix of its refusal, or (None, message) when
+    nothing can be deleted (the message for the status bar)."""
+    group = list(document.geometry_group)
+    if group:
+        return partial(document.delete_geometry, group), f'Delete {", ".join(group)}'
+    path = tuple(document.current_node or ())
+    if path == ESTIMATION_NODE:
+        return partial(set_estimation, document, False), 'Parameter estimation'
+    if len(path) < 2:
+        return None, 'Select a named model node to delete'
+    if path[0] == 'derived_plot':   # not a spec item: its curves are deleted one by one
+        return None, f"Plot '{path[1]}' is deleted with its last derived curve: delete the curves"
+    return partial(document.delete_node, path), f'Delete {path[-1]}'
 
 
 # ---- line profile ----

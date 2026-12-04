@@ -17,7 +17,6 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              {name, kind, geometry [m] (canvas_edit.roi_geometry)} with roi_hint
   GET  /api/scene/hover      ?node=<JSON path> | entities=<JSON list>&fill=1: the hover highlight of a settings / tree
                              entry (same entity fields as /selection, drawn dashed)
-  GET  /api/scene/hit        ?x=&y=&px= click hit tests (px: metres per screen pixel)
   GET  /api/scene/readout    ?x=&y= hover readout (position, field value / mesh cell / material)
   POST /api/scene/toggle     {path, entity}: a selecting node's entity toggled (a canvas click)
   POST /api/scene/field      {physics, component, plane, snapshot, unfold, colormap}: the field the canvas field view
@@ -55,10 +54,9 @@ from ..app_state.canvas_model import (SCALE_BAR_TOLERANCE, VIEW_AXES, VIEW_CUT_A
                                       layer_choices, mapped_mesh_polylines, node_view, scale_bar_lengths,
                                       section_glyph, shown_axes, shows_interface, split_markers, tensor_grid_lines,
                                       tetrahedron_cut_plane)
-from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HIT_TOLERANCE_PX, HOVER_COLOR,
-                                      NEAREST_TOLERANCE_PX, channel_glyph_type, display_grid, enabled_features,
-                                      face_texts, glyph_color, glyph_geometry, glyph_symbol, highlight_request,
-                                      hit_entity, hit_object, material_color, nearest_outline, node_feature_type)
+from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
+                                      display_grid, enabled_features, face_texts, glyph_color, glyph_geometry,
+                                      glyph_symbol, highlight_request, material_color)
 from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_TIP, model_values_enabled,
                                       shown_sweep_value, slider_rows, sweep_axes, sweep_status, valid_choice,
                                       value_estimates)
@@ -83,7 +81,6 @@ def register(app):
     app.route('GET', '/api/scene', _get_scene, exact=True)
     app.route('GET', '/api/scene/selection', _get_selection, exact=True)
     app.route('GET', '/api/scene/hover', _get_hover, exact=True)
-    app.route('GET', '/api/scene/hit', _get_hit, exact=True)
     app.route('GET', '/api/scene/readout', _get_readout, exact=True)
     app.route('POST', '/api/scene/toggle', _post_toggle, exact=True)
     app.route('POST', '/api/scene/field', _post_field, exact=True)
@@ -626,8 +623,8 @@ def _mesh_json(app, shown, lines, drawing=None):
 
 # ---- selection highlight ----
 def _selection_inputs(app):
-    """Under doc_lock: (node, group, highlight entities, fill domains, wanted selection kind, the node's FeatureType
-    or None) as the Qt canvas reads them (canvas_scene.highlight_request, node_feature_type)."""
+    """Under doc_lock: (node, group, highlight entities, fill domains, wanted selection kind) as the Qt canvas reads
+    them (canvas_scene.highlight_request)."""
     with app.doc_lock:
         document = app.document
         node = tuple(document.current_node or ())
@@ -636,14 +633,14 @@ def _selection_inputs(app):
         except (KeyError, ValueError):
             wanted = None
         entities, fill = highlight_request(document)
-        return node, list(document.geometry_group), entities, fill, wanted, node_feature_type(document, node)
+        return node, list(document.geometry_group), entities, fill, wanted
 
 
 def _selection_json(app, shown):
     """Highlight of the current node (gui.canvas._draw_highlight): an interface selection's outline segments and read
     side band (2D top views), else the entities (_entities_json); the editable ROI of a geometry node (roi_target)."""
     model = shown.model
-    node, group, entities, fill, wanted, _ = _selection_inputs(app)
+    node, group, entities, fill, wanted = _selection_inputs(app)
     result = {'revision': model.revision, 'node': list(node), 'group': group, 'wanted_kind': wanted,
               'entities': entities, 'faces': [], 'objects': [], 'points': [], 'all': False, 'mask': None,
               'interface': None, 'roi': None, 'roi_hint': ''}
@@ -726,44 +723,13 @@ def _entities_json(app, shown, entities, fill):
     return result
 
 
-# ---- hit tests and readout ----
-def _objects_at(model, x, y, pixel):
-    """Every pickable object under (x, y): points / lines within the nearest tolerance, domain objects whose outline
-    passes within the hit tolerance or that contain the point; topmost (last in spec order) first."""
-    found = []
-    for name in reversed(model.objects('point') + model.objects('line')):
-        if nearest_outline(model, x, y, [name], NEAREST_TOLERANCE_PX * pixel) is not None:
-            found.append(name)
-    for name in reversed(model.objects('domain')):
-        if nearest_outline(model, x, y, [name], HIT_TOLERANCE_PX * pixel) is not None or model.contains(name, x, y):
-            found.append(name)
-    return found
-
-
+# ---- routes ----
 def _get_scene(app, req):
     return _scene_json(app, _shown(app, _view_query(req)))
 
 
 def _get_selection(app, req):
     return _selection_json(app, _shown(app, _view_query(req)))
-
-
-def _get_hit(app, req):
-    """?x=&y= [m] and px = metres per screen pixel (the tolerances are pixels, as in the Qt canvas). -> {object: what
-    a plain click selects, objects: everything under the point, entity: what a click toggles in the current node's
-    selection (wanted_kind; None: no eligible one), inside}."""
-    x, y, pixel = _float_query(req, 'x'), _float_query(req, 'y'), _float_query(req, 'px')
-    if not pixel > 0.0:
-        raise ValueError(f'px (metres per pixel) must be > 0, got {pixel:g}')
-    model = _shown(app, _view_query(req)).model
-    if model.size_x is None:
-        return {'revision': model.revision, 'object': None, 'objects': [], 'entity': None, 'wanted_kind': None,
-                'inside': False}
-    _, _, _, _, wanted, feature_type = _selection_inputs(app)
-    entity = hit_entity(model, x, y, wanted, feature_type, pixel) if wanted is not None else None
-    return {'revision': model.revision, 'object': hit_object(model, x, y, pixel),
-            'objects': _objects_at(model, x, y, pixel), 'entity': entity, 'wanted_kind': wanted,
-            'inside': model.inside_domain(x, y)}
 
 
 def _get_readout(app, req):

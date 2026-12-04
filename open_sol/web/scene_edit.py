@@ -17,16 +17,20 @@ Routes (registered by scene_api; every one takes scene_api's view query, so the 
   POST /api/scene/roi_commit   {name, kind, geometry [m] (canvas_edit.roi_geometry keys), px, py, free}: one
                                undoable edit with the read-back params (half-pixel keep, to_si rounding, line snap)
                                -> {ok} | {ok: false, error}
+  POST /api/scene/delete       {}: the canvas Del key, Edit > Delete node (canvas_edit.delete_target: the geometry
+                               group, else the estimation node off, else the current node) -> {ok} | {ok: false,
+                               error} (refused: the status-bar text, also broadcast as a notice)
 Pixels: px / py are metres per CSS pixel along u / v (equal unless 'Stretch z'); canvas_edit takes scene units
 (divided by model.scale here). The model edited is the one evaluated for the request; an edit after the document
 moved on is refused (the client reloads)."""
 import math
 
 from ..app_state.canvas_edit import (CANVAS_TOOLS, DRAG_TOOLS, DRAW_TOOLS, MIN_DRAG_PX, TOOLBAR_TOOLS,
-                                     add_drawn_object, add_object_kinds, commit_roi, drawn_shape, point_params,
-                                     polygon_params, roi_target, select_at)
+                                     add_drawn_object, add_object_kinds, commit_roi, delete_target, drawn_shape,
+                                     point_params, polygon_params, roi_target, select_at)
 from ..app_state.canvas_model import picked_layer
 from ..app_state.canvas_texts import PROFILE_NEEDS_FIELD_TEXT, SIDE_VIEW_EDIT_HINT
+from ..model.expressions import error_message
 from . import scene_api
 
 _STALE = 'The model changed while editing: try again.'
@@ -38,6 +42,7 @@ def register(app):
     app.route('GET', '/api/scene/draw_preview', _get_draw_preview, exact=True)
     app.route('POST', '/api/scene/draw', _post_draw, exact=True)
     app.route('POST', '/api/scene/roi_commit', _post_roi_commit, exact=True)
+    app.route('POST', '/api/scene/delete', _post_delete, exact=True)
 
 
 def _get_tools(app, _req):
@@ -207,3 +212,19 @@ def _post_roi_commit(app, req):
             app.broadcast('notice', {'text': str(exc)})
             return {'ok': False, 'error': str(exc)}
     return {'ok': True}
+
+
+# ---- Del ----
+def _post_delete(app, _req):
+    """Edit > Delete node from the canvas (gui.model_tree.delete_current): one undoable edit, or the refusal text."""
+    with app.doc_lock:
+        operation, label = delete_target(app.document)
+        if operation is not None:
+            try:
+                operation()
+            except (ValueError, KeyError) as exc:   # the document's user errors (gui.helpers.run_user_operation)
+                label = f'{label}: {error_message(exc)}'
+            else:
+                return {'ok': True}
+    app.broadcast('notice', {'text': label})
+    return {'ok': False, 'error': label}

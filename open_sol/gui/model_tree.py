@@ -5,12 +5,12 @@ from functools import partial
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..app_state.canvas_edit import delete_target
 from ..app_state.mesh_texts import MESH_KIND_LABELS  # noqa: F401 (re-exported: mesh_form)
 from ..app_state.tree import (RENAME_OP, issues_by_node, node_actions, run_node_action, set_estimation,
                               tooltip_paragraphs, tree_mesh_estimates, tree_nodes, worst_issue_level)
 from ..app_state.tree import (RESULT_SETTING_ADDERS, RESULT_SETTINGS_TIPS,  # noqa: F401 (re-exported)
                               coupling_candidates, solver_candidates)
-from .document import ESTIMATION_NODE
 from .forms import rich_tooltip
 from .helpers import mesh_swatch_icon, run_user_operation
 
@@ -95,22 +95,12 @@ class ModelTree(QtWidgets.QTreeWidget):
 
     # ---- public ----
     def delete_current(self):
-        """Delete the document's current node (named nodes only), or every shift-click selected object."""
-        group = self.document.geometry_group
-        if group:
-            self._run_operation(partial(self.document.delete_geometry, group), f'Delete {", ".join(group)}')
+        """Edit > Delete node (app_state.canvas_edit.delete_target: the grouped objects, else the current node)."""
+        operation, label = delete_target(self.document)
+        if operation is None:
+            self.status_message.emit(label)
             return
-        path = tuple(self.document.current_node or ())
-        if path == ESTIMATION_NODE:
-            self._set_estimation(False)
-            return
-        if len(path) < 2:
-            self.status_message.emit('Select a named model node to delete')
-            return
-        if path[0] == 'derived_plot':   # not a spec item: its curves are deleted one by one
-            self.status_message.emit(f"Plot '{path[1]}' is deleted with its last derived curve: delete the curves")
-            return
-        self._run_operation(partial(self.document.delete_node, path), f'Delete {path[-1]}')
+        self._run_operation(operation, label)
 
     def set_results_available(self, available):
         """Show / hide the 'Results' node (results of the last build / run exist)."""

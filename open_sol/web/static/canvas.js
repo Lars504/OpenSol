@@ -4,11 +4,11 @@
    wheel zooms, double click fits; 'Stretch z' unlocks the aspect of side views), draws and asks the server. Tools
    (scene_edit.py, canvas_edit rules): Select (click: /api/scene/click selects / toggles; side views: double click picks
    the Top view's layer), rectangle / circle / ellipse / line rubber bands (preview and shape from the server), polygon
-   (clicks, double click / Enter closes, Esc cancels), point; the current object's ROI handles are dragged here and
-   committed once on release (/api/scene/roi_commit). Line profile tool: a segment over the field, OS event
-   'profile_line'. A shown field comes from the Results panel (POST /api/scene/field; SSE scene_field). The scale bar
+   (clicks, double click / Enter closes, Esc cancels), point; Del deletes the selection (/api/scene/delete); the
+   current object's ROI handles are dragged here and committed once on release (/api/scene/roi_commit). Line profile
+   tool: a segment over the field, OS event 'profile_line'. A shown field comes from the Results panel (POST /api/scene/field; SSE scene_field). The scale bar
    replaces the axes by default ('Axes' shows them). Export plot redraws into a display list for scene_export.py.
-   The '3d' panel is the 3D preview (server PNG, drag to turn).
+   The '3d' panel is the 3D preview (server PNG, drag to turn, right-drag to zoom).
    OS API (added here): OS.canvasTool(name?) -> tool, OS.canvasTools(), OS.canvasAddObjectKinds(),
    OS.canvasAddObject(kind), OS.highlight(entities, fill) | OS.highlight({node: path}) | OS.highlight(null) (hover
    highlight from other panels, also the local event 'highlight' with {entities, fill} | {node} | null),
@@ -1414,6 +1414,11 @@
     } else if (event.key === 'Enter' && tool === 'polygon') {
       finishPolygon();
       event.preventDefault();
+    } else if (event.key === 'Delete' && !polygon.length && !rubber && !event.repeat) {
+      // Edit > Delete node while the canvas has focus (main_window: Del on the tree or canvas); a refusal comes back
+      // as the server's notice (the Qt status bar)
+      event.preventDefault();
+      OS.post('/api/scene/delete', {}).catch((error) => OS.showError(`Delete: ${error.message || error}`));
     }
   }
 
@@ -1745,7 +1750,8 @@
   // (small pictures while dragging, a full one on release), redraws only while the panel is visible
   const PREVIEW_DELAY_MS = 300;     // gui.preview_3d._REDRAW_DELAY_MS
   const PREVIEW_DRAG_SCALE = 0.4;   // picture size while dragging
-  const P3 = { el: null, box: null, img: null, note: null, stretch: null, planes: null, view: null, key: null,
+  const PREVIEW_ZOOM = [0.02, 50];   // scene_export._PREVIEW_ZOOM
+  const P3 = { el: null, box: null, img: null, note: null, stretch: null, planes: null, view: null, zoom: 1, key: null,
                busy: false, again: null, dirty: true, timer: 0, drag: null, url: null };
 
   function mountPreview(element) {
@@ -1762,28 +1768,36 @@
       </div>
       <div data-role="p3-note" style="color:var(--ink-2);padding:2px 4px;font-size:12px;white-space:pre-wrap"></div>
       <div data-role="p3-box" title="Drag to turn the model" style="flex:1 1 auto;min-height:200px;position:relative;overflow:hidden">
-        <img alt="" draggable="false" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;cursor:grab">
+        <img alt="" draggable="false" title="Drag to turn the model, right-drag to zoom (down: closer)" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;cursor:grab">
       </div>`;
     const q = (selector) => element.querySelector(selector);
     P3.box = q('[data-role="p3-box"]'); P3.img = P3.box.querySelector('img'); P3.note = q('[data-role="p3-note"]');
     P3.stretch = q('[data-act="p3-stretch"]'); P3.planes = q('[data-act="p3-planes"]');
     P3.stretch.addEventListener('change', () => schedulePreview(0));
     P3.planes.addEventListener('change', () => schedulePreview(0));
-    q('[data-act="p3-reset"]').addEventListener('click', () => { P3.view = null; schedulePreview(0); });
+    q('[data-act="p3-reset"]').addEventListener('click', () => { P3.view = null; P3.zoom = 1; schedulePreview(0); });
     q('[data-act="p3-export"]').addEventListener('click', exportPreview);
+    P3.img.addEventListener('contextmenu', (event) => event.preventDefault());   // the right button zooms
     P3.img.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || !P3.view) return;
-      P3.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, view: P3.view.slice() };
+      if ((event.button !== 0 && event.button !== 2) || !P3.view) return;
+      P3.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, view: P3.view.slice(), zoom: event.button === 2,
+                  lastY: event.clientY };
       P3.img.setPointerCapture(event.pointerId);
-      P3.img.style.cursor = 'grabbing';
+      P3.img.style.cursor = event.button === 2 ? 'zoom-in' : 'grabbing';
     });
     P3.img.addEventListener('pointermove', (event) => {
       const drag = P3.drag;
       if (!drag || drag.id !== event.pointerId) return;
-      // mplot3d's mouse rotation: half a turn per view size
       const box = P3.box.getBoundingClientRect();
-      P3.view = [drag.view[0] + 180 * (event.clientY - drag.y) / box.height,
-                 drag.view[1] - 180 * (event.clientX - drag.x) / box.width];
+      if (drag.zoom) {   // mplot3d's right-drag zoom: limits x h / (h - dy) per move (down: closer)
+        const step = event.clientY - drag.lastY;
+        drag.lastY = event.clientY;
+        if (!step || box.height + step <= 0) return;
+        P3.zoom = Math.min(PREVIEW_ZOOM[1], Math.max(PREVIEW_ZOOM[0], P3.zoom * (box.height + step) / box.height));
+      } else {   // mplot3d's mouse rotation: half a turn per view size
+        P3.view = [drag.view[0] + 180 * (event.clientY - drag.y) / box.height,
+                   drag.view[1] - 180 * (event.clientX - drag.x) / box.width];
+      }
       renderPreview(true);
     });
     const release = (event) => {
@@ -1825,6 +1839,7 @@
     const factor = small ? PREVIEW_DRAG_SCALE : dpr;
     const query = { width: Math.max(16, Math.round(box.width * factor)), height: Math.max(16, Math.round(box.height * factor)) };
     if (P3.view) { query.elev = P3.view[0]; query.azim = P3.view[1]; }
+    if (P3.zoom !== 1) query.zoom = P3.zoom;
     if (P3.stretch.checked) query.stretch = '1';
     if (P3.planes.checked) query.planes = '1';
     try {
@@ -1854,7 +1869,7 @@
     const box = P3.box.getBoundingClientRect();
     try {
       const reply = await OS.post('/api/scene/preview3d_export', {
-        path, elev: P3.view ? P3.view[0] : null, azim: P3.view ? P3.view[1] : null, width: Math.round(box.width),
+        path, elev: P3.view ? P3.view[0] : null, azim: P3.view ? P3.view[1] : null, zoom: P3.zoom, width: Math.round(box.width),
         height: Math.round(box.height), stretch: P3.stretch.checked, planes: P3.planes.checked });
       OS.notice(`Saved ${reply.path}`);
     } catch (error) {
