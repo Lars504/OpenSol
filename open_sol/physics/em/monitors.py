@@ -247,12 +247,14 @@ class _LineSpectra:
 
 class DFTMonitor:
     """Running DFT over the cell box (x_slice, y_slice) at each monitor frequency: Ez ('ez'), or Hz plus Ex / Ey
-    collocated to the cell centres ('hz'; periodic_x / periodic_y wrap the partner face of grid cell 0); downsample
-    s > 1 records only every s-th cell along x and y (x_samples / y_samples, dft_sample_slice); xp = the run backend's
-    array module (None = the default backend)."""
+    collocated to the cell centres ('hz'; periodic_x / periodic_y wrap the partner face of grid cell 0, times e^{+j k L}
+    on a Bloch-phased axis: wrap_angles = (kx Lx, ky Ly), BoundaryConfig.bloch_phase_angles); downsample s > 1 records
+    only every s-th cell along x and y (x_samples / y_samples, dft_sample_slice); xp = the run backend's array module
+    (None = the default backend)."""
 
     def __init__(self, x_slice: slice, y_slice: slice, frequencies, dt: float, polarization: str = 'ez',
-                 periodic_x: bool = False, periodic_y: bool = False, downsample: int = 1, xp=None):
+                 periodic_x: bool = False, periodic_y: bool = False, downsample: int = 1, xp=None,
+                 wrap_angles=(0.0, 0.0)):
         xp = array_module_or_default(xp)
         for label, cells in (('x_slice', x_slice), ('y_slice', y_slice)):
             if cells.step not in (None, 1) or cells.stop is None or not (cells.start or 0) < cells.stop:
@@ -273,6 +275,7 @@ class DFTMonitor:
         self.my = len(range(self.y_samples.start, self.y_samples.stop, self.downsample))
 
         spectrum_shape = (self.n_freqs, self.mx, self.my)
+        self._wrap_rows = []
         if polarization == 'ez':
             self.ez_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
         else:
@@ -280,9 +283,23 @@ class DFTMonitor:
             self.ex_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
             self.ey_dft = xp.zeros(spectrum_shape, dtype=np.complex64)
             self._phases_h = xp.empty(self.n_freqs, dtype=np.complex64)   # Hz sample time t - dt/2
-            # Ex (hi-y faces) is averaged along y, Ey (hi-x faces) along x.
-            self._ex_pairs = _centre_pairs(y_slice.start or 0, y_slice.stop, bool(periodic_y), self.downsample)
-            self._ey_pairs = _centre_pairs(x_slice.start or 0, x_slice.stop, bool(periodic_x), self.downsample)
+            # Ex (hi-y faces) is averaged along y, Ey (hi-x faces) along x. A Bloch-phased wrap of cell 0 accumulates
+            # its own face x ph / 2 and the wrapped last face x e^{+j k L} ph / 2 (the complex field F_re + j F_im
+            # obeys F(x - L) = F(x) e^{+j k L}): (component, face, wrapped face, box cells, e^{+j k L} / 2) rows
+            self._ex_pairs, self._ey_pairs = (), ()
+            for component, cells, periodic, angle in (('ex', y_slice, periodic_y, wrap_angles[1]),
+                                                      ('ey', x_slice, periodic_x, wrap_angles[0])):
+                pairs = _centre_pairs(cells.start or 0, cells.stop, bool(periodic), self.downsample)
+                if periodic and float(angle) != 0.0 and dft_sample_slice(cells.start or 0, cells.stop,
+                                                                          self.downsample).start == 0:
+                    face, partner, box = pairs[0]
+                    pairs = pairs[1:]
+                    self._wrap_rows.append((component, face, partner, box,
+                                            np.complex64(0.5 * np.exp(1j * float(angle)))))
+                setattr(self, f'_{component}_pairs', pairs)
+        self._xp = xp
+        self._half_phases = xp.empty(self.n_freqs, dtype=np.complex64) if self._wrap_rows else None
+        self._wrapped_phases = [xp.empty(self.n_freqs, dtype=np.complex64) for _ in self._wrap_rows]
 
         self._omega_dev = xp.asarray(2.0 * np.pi * self.frequencies)   # float64, on the run backend
         self._phases = xp.empty(self.n_freqs, dtype=np.complex64)
@@ -295,6 +312,10 @@ class DFTMonitor:
         _dft_phase(self._omega_dev, t, sample_weight, self._phases)
         if self.polarization == 'hz':   # Hz holds t - dt/2 when the monitors run (Ex, Ey hold t)
             _dft_phase(self._omega_dev, t - 0.5 * self.dt, sample_weight, self._phases_h)
+        if self._wrap_rows:   # Bloch-phased cell 0 (rewritten in place: the launch list holds these arrays)
+            self._xp.multiply(self._phases, np.complex64(0.5), out=self._half_phases)
+            for row, wrapped_phases in zip(self._wrap_rows, self._wrapped_phases):
+                self._xp.multiply(self._phases, row[4], out=wrapped_phases)
         if self._launches is None or self._launches[0] is not fields:
             self._launches = (fields, self._launch_list(fields))
         for kernel, arguments in self._launches[1]:
@@ -319,17 +340,27 @@ class DFTMonitor:
                 launches.append((accumulate_pair, (field_set.ey[faces, ys][None, :, :],
                                                    field_set.ey[partners, ys][None, :, :], phases,
                                                    self.ey_dft[:, box, :])))
+            for (component, face, partner, box, _), wrapped_phases in zip(self._wrap_rows, self._wrapped_phases):
+                field = getattr(field_set, component)
+                rows = (xs, face) if component == 'ex' else (face, ys)
+                wrapped_rows = (xs, partner) if component == 'ex' else (partner, ys)
+                target = self.ex_dft[:, :, box] if component == 'ex' else self.ey_dft[:, box, :]
+                launches.append((accumulate, (field[rows][None, :, :], self._half_phases[:, None, None], target)))
+                launches.append((accumulate, (field[wrapped_rows][None, :, :], wrapped_phases[:, None, None],
+                                              target)))
         return launches
 
 
 class FluxMonitor:
-    """Spectral Poynting flux through the hi face of a cell line (axis 'x' = line at x-cell `position` spanning y), > 0
-    toward +x / +y. Ez at the line-cell centres, H on the hi face ('ez'); E on the hi face, Hz at the centres ('hz')."""
+    """Spectral Poynting flux through the hi face of a cell line (normal 'x' = line at x-cell `position` spanning y), > 0
+    toward +x / +y. Ez at the line-cell centres, H on the hi face ('ez'); E on the hi face, Hz at the centres ('hz').
+    `normal` is the flux direction, not the line direction (the `axis` of the scripting line features)."""
 
-    def __init__(self, axis: str, position: int, span: tuple,
+    def __init__(self, normal: str, position: int, span: tuple,
                  frequencies, dt: float, cell_widths, polarization: str = 'ez', xp=None):
-        if axis not in ('x', 'y'):
-            raise ValueError(f"FluxMonitor axis must be 'x' or 'y', got {axis!r}")
+        if normal not in ('x', 'y'):
+            raise ValueError(f"FluxMonitor normal must be 'x' or 'y', got {normal!r}")
+        axis = normal   # the line cell layout below reads the normal axis
         span = (int(span[0]), int(span[1]))
         if not 0 <= span[0] < span[1]:
             raise ValueError(f"FluxMonitor span must be a half-open cell range lo < hi, got {span}")
@@ -337,7 +368,7 @@ class FluxMonitor:
         if cell_widths.ndim != 1 or cell_widths.size < span[1]:
             raise ValueError(f"FluxMonitor cell_widths (shape {cell_widths.shape}) must cover span {span}")
         self.polarization = _check_polarization(polarization, 'FluxMonitor')
-        self.axis = axis
+        self.normal = normal
         self.position = int(position)
         self.span = span
         self.frequencies = _check_frequencies(frequencies)

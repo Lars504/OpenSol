@@ -437,7 +437,7 @@ _FAR_FIELD_DESCRIPTION = (
     f'box covers {BOX_CELLS}.')
 _MODE_TABLE_TEXT = ("Result 'table' of the latest port solve (frequency_domain: the last wavelength), one row per mode "
                     'found (up to max(mode_number + 2, 4)): mode_number, n_eff, n_eff_imag (< 0 = loss), '
-                    'loss_db_per_cm, n_group (pencil derivative, no material dispersion), edge_field (|field| at the '
+                    'loss_db_per_cm, n_group (pencil derivative incl. the material dispersion of eps), edge_field (|field| at the '
                     'line end / peak), selected; extras wavelength [m], power [W], direction, mode_number, phase [deg].')
 _MODE_MONITOR_RESULT_TEXT = (
     "Result 'xy' versus vacuum wavelength: power_positive / power_negative = |a|^2 [W] toward +z / -z (discrete "

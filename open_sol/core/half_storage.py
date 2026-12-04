@@ -1,7 +1,11 @@
 """CUDA source snippets of the stepper precisions: fp16 field storage with float32 arithmetic by
 the PTX cvt instructions (no cuda_fp16.h needed by NVRTC); arrays are cupy float16, kernels see unsigned short. No
 cupy import: engines paste these into their RawKernel / ElementwiseKernel sources."""
+import math
+
 import numpy as np
+
+_FLOAT32_TINY = float(np.finfo(np.float32).tiny)
 
 # cvt.f32.f16 / cvt.rn.f16.f32 on a 16-bit register: what cuda_fp16's __half2float / __float2half_rn compile to
 HALF_CONVERSIONS = r'''
@@ -48,6 +52,10 @@ def storage_preamble(precision, type_name, load, store, scale=1.0) -> str:
         return f'typedef float {type_name};\n#define {load}(value) (value)\n#define {store}(value) (value)\n'
     if precision != 'half_storage':
         raise ValueError(f"storage precision must be one of {', '.join(STORAGE_PRECISIONS)}, got {precision!r}")
+    scale = float(scale)
+    if not (math.isfinite(scale) and scale > 0.0 and math.frexp(scale)[0] == 0.5
+            and _FLOAT32_TINY <= min(scale, 1.0 / scale)):   # 2^k with 2^k and 2^-k normal float32 literals
+        raise ValueError(f'half_storage scale must be a power of two within the float32 normal range, got {scale!r}')
     if scale == 1.0:
         return (HALF_CONVERSIONS + f'typedef unsigned short {type_name};\n'
                 f'#define {load}(value) fp16_bits_to_float(value)\n'

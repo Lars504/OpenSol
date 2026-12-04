@@ -6,7 +6,8 @@ scattered-field background pressure and complex probe / surface records per freq
 # mass = 1 / (rho c^2); q = volume source rate (point source Q delta). Velocity v = j grad p / (omega rho). Conditions
 # (fluxes n_out . grad p / rho): hard 0, motion = (j omega)^power x the inward normal amplitude (acceleration 0, velocity
 # 1, displacement 2), impedance Z: -j omega p / Z (Robin damping 1 / Z; default rho c of the adjacent fluid), soft p = 0,
-# pressure p = value. Outer faces act on their window edge only (a wall continues along a PML side as sound hard);
+# pressure p = value. Outer faces act on their window edge only (a wall continues along a PML side as sound hard), but
+# soft, which continues along the PML sides too (an odd mirror / pressure-release wall must hold through the layer);
 # conditions on object outlines add up (held values: the later feature wins); a PML face takes none.
 # Scattered field (background p_b; the unknown is p_s, total p = p_s + p_b in the window, p_s in the PML): p_b solves
 # the background medium (rho_b, c_b) exactly, so with b_K = a_b, m_b of it the total-field weak form leaves the source
@@ -753,7 +754,10 @@ class AcousticHarmonicBase(PhysicsSolver):
             if isinstance(boundary.target, str):
                 if last_on_face[boundary.target] != index:
                     continue
-                entities = self._window_face_entities(boundary.target)
+                # soft (p = 0, also the antisymmetry mirror) continues along the lateral sides of other faces' PML
+                # layers (fem.harmonic face_entities), so the layer sees the same wall; other kinds stay on the window
+                entities = (system.face_entities(boundary.target) if boundary.kind == 'soft'
+                            else self._window_face_entities(boundary.target))
             else:
                 entities = boundary.target
             if not len(entities) or boundary.kind == 'hard':

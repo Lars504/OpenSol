@@ -7,8 +7,9 @@ from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B, N_A
 
 LITRES_PER_CUBIC_METRE = 1e3
 ELECTROLYTE_MODELS = ('linear', 'nonlinear')
-# |z (V - V_bulk)| / V_T beyond which the Boltzmann factor is clipped (e^80 ~ 5.5e34: finite in float32 diagonals).
-MAX_BOLTZMANN_EXPONENT = 80.0
+# |z (V - V_bulk)| / V_T beyond which the Boltzmann factor is clipped: e^60 ~ 1.1e26 keeps the float32 rho_ion field
+# finite (e n e^60 ~ 1.1e34 C/m^3 per mol/L; e^80 overflowed it at 1 mol/L); the solver warns when the clip is reached.
+MAX_BOLTZMANN_EXPONENT = 60.0
 # Output fields c_ion_1 .. c_ion_<MAX_SPECIES_FIELDS>: species k (the k-th list entry) of every electrolyte [mol/L].
 MAX_SPECIES_FIELDS = 4
 ION_CONCENTRATION_FIELDS = tuple(f'c_ion_{index}' for index in range(1, MAX_SPECIES_FIELDS + 1))

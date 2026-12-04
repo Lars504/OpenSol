@@ -22,7 +22,7 @@ import numpy as np
 
 from ...core.constants import C0, MU0
 from .body_of_revolution import BORMaterials
-from .bor_ports import (_MODE_TABLE_COLUMNS, _MODE_TABLE_UNITS, aligned_mode, full_slice_indices, mode_table_rows,
+from .bor_ports import (_GROUP_RELATIVE_STEP, _MODE_TABLE_COLUMNS, _MODE_TABLE_UNITS, aligned_mode, full_slice_indices, mode_table_rows,
                         port_geometry, slice_amplitudes, solve_port_modes, track_mode)
 from .fdtd_bor import layout_sizes
 from .results import _DIRECTIONS
@@ -35,22 +35,31 @@ def stepped_frequency(omega, dt) -> float:
     return 2.0 / float(dt) * math.sin(0.5 * float(omega) * float(dt))
 
 
-def _line_modes(physics, geometry, row, omega, n_modes):
-    """PortModes of the port row at the stepped frequency of omega [rad/s] (materials as stepped at omega)."""
+def _line_modes(physics, geometry, row, omega, n_modes, group_dispersion=False):
+    """PortModes of the port row at the stepped frequency of omega [rad/s] (materials as stepped at omega);
+    group_dispersion: n_group with the material dispersion (two more material evaluations, for the tables)."""
     start, n_line, end_kind, n_window, truncated = geometry
     materials = physics.stepped_materials(omega)
 
     def line(values):
         return None if values is None else np.asarray(values)[:n_line, row:row + 1]
 
-    line_materials = BORMaterials(eps=line(materials.eps), mu=line(materials.mu), pec=line(materials.pec),
-                                  eps_rr=line(materials.eps_rr), eps_zz=line(materials.eps_zz))
+    def line_of(materials):
+        return BORMaterials(eps=line(materials.eps), mu=line(materials.mu), pec=line(materials.pec),
+                            eps_rr=line(materials.eps_rr), eps_zz=line(materials.eps_zz))
+
+    # n_group's material dispersion: the stepped materials at omega (1 -+ step) (omega_tilde taken to scale alike)
+    dispersion = None
+    if group_dispersion:
+        dispersion = (_GROUP_RELATIVE_STEP, *(line_of(physics.stepped_materials(omega * factor))
+                                              for factor in (1.0 - _GROUP_RELATIVE_STEP, 1.0 + _GROUP_RELATIVE_STEP)))
     widths_r, widths_z = physics.domain.cell_widths()
     strip_config = copy.copy(physics.boundary_config)
     strip_config.cpml_alpha_max = 0.0   # the stepper's r_hi layer stretches at alpha = 0 (fdtd_bor header)
     return solve_port_modes(widths_r[:n_line], float(widths_z[row]), end_kind, strip_config,
-                            physics.pml_dx, line_materials, stepped_frequency(omega, physics.engine.dt),
-                            physics.azimuthal_order, n_modes, n_window, truncated=truncated, start=start)
+                            physics.pml_dx, line_of(materials), stepped_frequency(omega, physics.engine.dt),
+                            physics.azimuthal_order, n_modes, n_window, truncated=truncated, start=start,
+                            dispersion=dispersion)
 
 
 def _check_rows(physics, rows, label):
@@ -99,7 +108,8 @@ class BORFDTDModeSource:
     def attach(self, engine):
         """Solve the modes at the carrier's stepped frequency and add the TFSF field injections (module header)."""
         omega = 2.0 * math.pi * float(self.temporal.f0)
-        port_modes = _line_modes(self.physics, self.geometry, self.row, omega, max(self.mode_number + 2, 4))
+        port_modes = _line_modes(self.physics, self.geometry, self.row, omega, max(self.mode_number + 2, 4),
+                                 group_dispersion=True)
         if len(port_modes.modes) < self.mode_number:
             raise ValueError(f'{self.label}: {len(port_modes.modes)} guided mode(s) found at the carrier lambda = '
                              f'{C0 / float(self.temporal.f0) * 1e9:.6g} nm, mode_number {self.mode_number} does not '
@@ -189,7 +199,8 @@ class BORFDTDModeMonitor:
         centre = int(order[order.size // 2])
         omegas = 2.0 * math.pi * self.frequencies
         selected = [None] * self.frequencies.size
-        port_modes = _line_modes(self.physics, self.geometry, self.row, omegas[centre], n_modes)
+        port_modes = _line_modes(self.physics, self.geometry, self.row, omegas[centre], n_modes,
+                                 group_dispersion=True)
         if len(port_modes.modes) < self.mode_number:
             raise ValueError(f'{self.label}: {len(port_modes.modes)} guided mode(s) found at lambda = '
                              f'{C0 / self.frequencies[centre] * 1e9:.6g} nm, mode_number {self.mode_number} does not '

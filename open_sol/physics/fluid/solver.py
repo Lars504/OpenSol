@@ -31,6 +31,7 @@ MIN_TAU_OFFSET = 1e-3        # tau+ - 1/2 below which a cell's relaxation degene
 TAU_OFFSET_WARNING = 0.02    # ... below which low-viscosity cells lose stability (runtime warning)
 FLOAT32_STALL_CHANGE = 1e-5  # relative velocity change per check interval that stopped decreasing below this is
                              # float32 rounding noise (~1e-7..1e-6 of the peak): steady, whatever the tolerance
+NOISE_FLOOR_GROWTH = 2.0     # ... unless it grew by more than this over two such checks (a growing instability)
 MIN_CHECK_DECAY = 0.05       # decay exponent per steady check interval below which the interval doubles (the old
                              # fixed interval: 5 % of the slowest decay), so a check resolves the decay above the noise
 STEP_GRAPHS = True           # gpu: runs of steps without a host read replay from CUDA graphs (_fixed_block)
@@ -835,6 +836,7 @@ class FluidPhysics(PhysicsSolver):
         steps, previous_change, previous_batch, converged_checks = 0, None, None, 0
         interval = self._check_interval
         remaining, peak = math.inf, 0.0
+        floor_reference = None   # the change before the first of consecutive noise-floor checks
         while steps < self._max_steps:
             batch = min(interval, self._max_steps - steps)
             self._run_steps(batch, STORE_LATTICE)   # the check below reads the macros of the last step only
@@ -843,9 +845,16 @@ class FluidPhysics(PhysicsSolver):
             decay = (None if previous_change is None or previous_change == 0.0
                      else decay_per_check(change / previous_change, batch / previous_batch))
             # a real decay shrinks the change every check; a small change that did not shrink over an interval of the
-            # same length is rounding noise
+            # same length is rounding noise, unless it keeps growing (an instability starting from round-off: an
+            # unsteady flow must not pass as steady)
             at_floor = change == 0.0 or (batch == previous_batch
                                          and previous_change <= change <= FLOAT32_STALL_CHANGE * peak)
+            if at_floor and floor_reference is not None and change > NOISE_FLOOR_GROWTH * floor_reference:
+                at_floor = False
+            if not at_floor:
+                floor_reference = None
+            elif floor_reference is None:
+                floor_reference = change if previous_change is None else previous_change
             if at_floor:
                 remaining = change
             elif decay is not None:
@@ -865,7 +874,8 @@ class FluidPhysics(PhysicsSolver):
             self.n_unconverged += 1
             self.last_warning = (f"laminar flow '{self.name}': the steady march did not converge in {steps} lattice "
                                  f'steps (estimated remaining relative change {self.last_remaining:.3g} > tolerance '
-                                 f'{self.tolerance:g}); raise max_steps or relaxation_time')
+                                 f'{self.tolerance:g}); raise max_steps or relaxation_time, or the flow is unsteady '
+                                 '(a growing change: run time_dependent)')
 
     def _publish(self):
         """SI velocity, its magnitude and pressure on the window from the lattice state, edge-extended into the PML ring."""

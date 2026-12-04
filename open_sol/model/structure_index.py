@@ -1,7 +1,10 @@
 """Generated module index (structure_index.md beside structure_conventions.md): per package folder one line per module,
 the first sentence of its docstring. Standard library only; no package module is imported."""
 import ast
+import inspect
+import io
 import re
+import tokenize
 from pathlib import Path
 
 from .import_contracts import PACKAGE_DIR, ROOT_PACKAGE
@@ -16,9 +19,26 @@ _SENTENCE_END = re.compile(r'(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\bcf)(?<!\betc)\
 _SKIPPED_FOLDERS = ('__pycache__',)
 
 
+def _module_docstring(path):
+    """ast.get_docstring of the module at path from its first tokens (the file is not parsed past the docstring
+    statement; anything unusual, e.g. a string continued by an operator, parses the whole file)."""
+    text = Path(path).read_text(encoding='utf-8')
+    significant = (token for token in tokenize.generate_tokens(io.StringIO(text).readline)
+                   if token.type not in (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING))
+    first = next(significant, None)
+    if first is None or first.type != tokenize.STRING:
+        return None
+    following = next(significant, None)
+    prefix = first.string[:len(first.string) - len(first.string.lstrip('rRbBuUfF'))].lower()
+    if (following is not None and following.type in (tokenize.NEWLINE, tokenize.ENDMARKER)
+            and 'f' not in prefix and 'b' not in prefix):
+        return inspect.cleandoc(ast.literal_eval(first.string))
+    return ast.get_docstring(ast.parse(text, filename=str(path)))
+
+
 def module_summary(path) -> str:
     """First sentence of the module docstring of path, whitespace collapsed (NO_DOCSTRING without one)."""
-    docstring = ast.get_docstring(ast.parse(Path(path).read_text(encoding='utf-8'), filename=str(path)))
+    docstring = _module_docstring(path)
     if not docstring:
         return NO_DOCSTRING
     paragraph = ' '.join(docstring.split('\n\n', 1)[0].split())

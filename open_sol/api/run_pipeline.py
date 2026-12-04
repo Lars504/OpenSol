@@ -127,14 +127,19 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     return results
 
 
+def _session_gpu_bytes(results):
+    """GPU bytes [B] a Results' session holds, None when its build summary does not say."""
+    summary = results.build_summary
+    return None if summary is None else summary.session_gpu_bytes
+
+
 def _live_results_warning():
     """Warning text when earlier api Results still hold GPU sessions (they stay allocated during this build), else
-    None."""
-    live_results = [results for results in list(_LIVE_RESULTS) if results.is_live]
+    None; sessions known to hold 0 B on the GPU (cpu runs) do not count."""
+    live_results = [results for results in list(_LIVE_RESULTS) if results.is_live and _session_gpu_bytes(results) != 0]
     if not live_results:
         return None
-    known_bytes = [results.build_summary.session_gpu_bytes for results in live_results
-                   if results.build_summary is not None and results.build_summary.session_gpu_bytes is not None]
+    known_bytes = [_session_gpu_bytes(results) for results in live_results if _session_gpu_bytes(results) is not None]
     memory_text = f', {gpu_memory.format_bytes(sum(known_bytes))} on the GPU' if known_bytes else ''
     return (f'{len(live_results)} earlier Results still hold a GPU session{memory_text}, which stays allocated '
             f'while this run builds (r = run(...) in a loop frees the old r only after the new run); close() them '

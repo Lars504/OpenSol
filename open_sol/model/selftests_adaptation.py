@@ -160,7 +160,7 @@ def _check_stop_rules(results_by_name):
     from .meshing import estimate_mesh
     from .schema import get_registry
     from .study_adaptation import (STOP_REASONS, _Setup, cells_for_error, convergence_report, level_stop,
-                                   next_level_stop, richardson)
+                                   max_delta_s, next_level_stop, richardson)
 
     checks = SubChecks()
     add = checks.add
@@ -179,6 +179,12 @@ def _check_stop_rules(results_by_name):
     add('stop_max_levels', level_stop([1.0, 1.01], 1e-3, 2, 2)[0] == 'max_levels')
     add('stop_continue', level_stop([1.0, 1.01], 1e-3, 1, 2)[0] is None and level_stop([1.0], 1e-3, 0, 2)[0] is None)
     add('stop_not_finite', level_stop([1.0, math.nan], 1e-3, 1, 2)[0] == 'not_finite')
+    ports = ('p1', 'p2')   # a NaN S matrix after a finite one must not pass as max(1e-4, nan) == 1e-4
+    finite_s = {('em', 1e14): (ports, np.zeros((2, 2), complex)), ('em', 2e14): (ports, np.zeros((2, 2), complex))}
+    nan_s = {('em', 1e14): (ports, np.full((2, 2), 1e-4 + 0j)), ('em', 2e14): (ports, np.full((2, 2), np.nan + 0j))}
+    delta = max_delta_s(finite_s, nan_s)
+    add('delta_s_nan', math.isnan(delta) and level_stop(None, 1e-3, 1, 2, [None, delta], 1e-3)[0] == 'not_finite',
+        delta)
     add('next_no_refinement', next_level_stop(100, 100, None)[0] == 'no_refinement')
     add('next_max_cells', next_level_stop(100, 200, 150)[0] == 'max_cells')
     add('next_memory', next_level_stop(100, 170, None, 'too big')[0] == 'memory')

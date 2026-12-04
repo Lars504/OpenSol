@@ -542,8 +542,12 @@ class ResultsPages:
         (snapshots None), else one per snapshot from its kept solution (GUI runs: Snapshot.solutions); None when
         not offered (2D, closed / loaded runs, polar / cylindrical domains, snapshots without kept solutions, a
         field above the volume size limit: RuntimeWarning)."""
-        if (not self.is_live or self.spec is None or self.spec.domain.size_z is None
-                or self.spec.domain.coordinates != 'cartesian'):
+        if self.spec is None or self.spec.domain.size_z is None or self.spec.domain.coordinates != 'cartesian':
+            return None
+        if not self.is_live:   # a 3D page without its volume views: say so (export inside the `with api.run` block)
+            warnings.warn(f'web page volume of {key}: not offered (Results closed or loaded: run directories hold cut '
+                          'planes only; call export_html while the Results is live); the cut planes are shown',
+                          RuntimeWarning, stacklevel=4)
             return None
         physics, _, component = key.partition('.')
         count = 1 if snapshots is None else len(snapshots)

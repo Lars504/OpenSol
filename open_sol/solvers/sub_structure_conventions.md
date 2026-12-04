@@ -103,7 +103,9 @@ Root rules: structure_conventions.md "Solver roles".
   (DiffusionSystem: core sub file); `last_residual` is relative to it.
 - 'mixed' (`_iterate_mixed`: one float32 CG with residual replacement against the float64 residual): `last_stalled`
   means it stopped at the system's round-off floor, not at the iteration limit, so a caller with a fallback
-  preconditioner must not take it for a weak preconditioner (ElasticSystem3D._guarded_solve).
+  preconditioner must not take it for a weak preconditioner (ElasticSystem3D._guarded_solve). 'single' sets it too:
+  its recurrence stop is confirmed on the true float32 residual (`_single_replacements`: restarts while that shrinks),
+  so a too tight single tolerance ends unconverged with a warning, never a silent "converged".
 - Users: the 'linear' role of the DiffusionSystem types (`DiffusionSystem(linear_solver=)`) and solid_mechanics(_3d)
   (`ElasticSystemBase(linear_solver=)`: block Jacobi, 'rhs'; `definition_common.solid_linear_solver` doubles the auto
   iteration limit). Both take the injected solver's precision and set its label and compute_residual.
@@ -288,7 +290,9 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
   transposed LU solve, no recycling and no inertia of an LU / complex factor, so only roles whose consumers all cope
   get it; the rest stay superlu (unchecked). A runtime resolved from 'auto' falls back to SuperLU for good on
   CUDSS_REFUSALS (`SparseDirectSolver.fall_back`), unless the caller's `fallback_refusal` hook gives a reason
-  (em_fdfd_3d tetrahedra: SuperLU would take minutes at that fill), which then raises with the remedy.
+  (em_fdfd_3d tetrahedra: SuperLU would take minutes at that fill), which then raises with the remedy. A caller that
+  can move a singular shift (count_below's first attempt) passes `singular_fallback=False`, so a zero pivot on an
+  exact eigenvalue raises CudssSingularError to it instead of switching the runtime to SuperLU for good.
 - Every factorisation goes through the runtime's private SparseDirectSolver (`_runtime`: factorize_host with the
   `ordering=` / per-call `back_end=` of factorization_for, factorize_pencil for the ShiftPencil's DevicePencil), which
   counts it; `work_counters` remaps its keys to the eigen_* ones (`_EIGEN_*_COUNTERS`) and adds only what the runtime
@@ -369,8 +373,9 @@ Layout, iteration, mixed phases, stall rules, the dense path and the callback co
   steps (`solve_steps.nedelec_krylov_steps`) sort the memory items by the label constants (`GMRES_BASIS_ITEM`,
   `SMOOTHER_VECTORS_ITEM`: made per solve; the rest by prepare; `COARSE_FACTOR_ITEM` kept on cuDSS / host direct):
   a new item of `memory_items` takes such a constant or lands in prepare.
-- Open: block / Gauss-Seidel smoothers, device-resident coarse solves (one host round trip per V-cycle on the gpu), a
-  Hiptmair-Xu auxiliary-space level for low-frequency / quasi-static models (not built), recycled Krylov subspaces
+- gpu: a cuDSS coarse factor solves on the device (host back ends: one round trip per V-cycle); the minimal-residual
+  steps keep their step on the device, so an iteration syncs once (Hessenberg column + norm). A new stage keeps that.
+- Open: block / Gauss-Seidel smoothers, a Hiptmair-Xu auxiliary-space level for low-frequency / quasi-static models (not built), recycled Krylov subspaces
   across columns / frequencies.
 
 ## Tried and dropped

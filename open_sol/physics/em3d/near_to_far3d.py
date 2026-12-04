@@ -105,7 +105,7 @@ class NearToFar3D:
         along = np.sum(radiation_n * directions[None], axis=2, keepdims=True)
         field = float(ETA0) * (radiation_n - along * directions[None]) - np.cross(directions[None], radiation_l)
         wavenumbers = 2.0 * np.pi * self.frequencies / C0
-        return (wavenumbers / (4.0 * np.pi * np.sqrt(float(ETA0))))[:, None, None] * field
+        return (-1j * wavenumbers / (4.0 * np.pi * np.sqrt(float(ETA0))))[:, None, None] * field   # header's -j k
 
 
 def cut_plane_directions(cut_plane, n_angles):

@@ -75,12 +75,14 @@ class HarmonicProbe:
 
 
 class HarmonicFluxMonitor:
-    """Time-averaged Poynting power [W/m] through the hi faces of a line of cells per solve (axis 'x' = line at x-cell
-    `position` spanning y; > 0 toward +x / +y), summed with the along-line cell widths [m]."""
+    """Time-averaged Poynting power [W/m] through the hi faces of a line of cells per solve (normal 'x' = line at x-cell
+    `position` spanning y; > 0 toward +x / +y), summed with the along-line cell widths [m]. `normal` is the flux
+    direction, not the line direction (the `axis` of the scripting line features)."""
 
-    def __init__(self, axis, position, span, along_widths, polarization):
-        if axis not in ('x', 'y'):
-            raise ValueError(f"HarmonicFluxMonitor axis must be 'x' or 'y', got {axis!r}")
+    def __init__(self, normal, position, span, along_widths, polarization):
+        if normal not in ('x', 'y'):
+            raise ValueError(f"HarmonicFluxMonitor normal must be 'x' or 'y', got {normal!r}")
+        axis = normal   # the line cell layout below reads the normal axis
         if polarization not in ('ez', 'hz'):
             raise ValueError(f"HarmonicFluxMonitor polarization must be 'ez' or 'hz', got {polarization!r}")
         span = (int(span[0]), int(span[1]))
@@ -89,7 +91,7 @@ class HarmonicFluxMonitor:
         along_widths = np.asarray(along_widths, dtype=np.float64)
         if along_widths.ndim != 1 or along_widths.size < span[1]:
             raise ValueError(f"HarmonicFluxMonitor along_widths (shape {along_widths.shape}) must cover span {span}")
-        self.axis = axis
+        self.normal = normal
         self.position = int(position)
         self.span = span
         self.polarization = polarization
@@ -118,7 +120,7 @@ class HarmonicFluxMonitor:
     def recorded(self):
         """(omega float64 in ascending wavelength order, power float64 [W/m]); ValueError before the first solve."""
         omegas, powers = _ascending_wavelength(
-            self._power, f"harmonic flux monitor (axis {self.axis!r}, line cell {self.position})")
+            self._power, f"harmonic flux monitor (normal {self.normal!r}, line cell {self.position})")
         return omegas, _stacked_on_host(powers).astype(np.float64)
 
 
@@ -205,12 +207,12 @@ class CentrePhasorProbe:
 
 def harmonic_flux_result(monitor, physics=None) -> dict:
     """'flux_spectrum' of a HarmonicFluxMonitor: time-averaged power per unit z length [W/m] vs ascending wavelength,
-    > 0 toward +x (axis 'x') or +y (axis 'y'); with `physics`, a line reaching a mirror face counts its image too:
+    > 0 toward +x (normal 'x') or +y (normal 'y'); with `physics`, a line reaching a mirror face counts its image too:
     x 'mirror_factor' (2 per such face)."""
     omegas, powers = monitor.recorded()
     frequency = omegas / (2.0 * math.pi)
     mirror_factor = 1.0 if physics is None else line_mirror_factor(physics.domain, physics.boundary_config,
-                                                                   monitor.axis, monitor.span)
+                                                                   monitor.normal, monitor.span)
     return {'kind': 'flux_spectrum', 'frequency': frequency, 'wavelength': C0 / frequency,
             'power': mirror_factor * powers, 'unit': 'W/m', 'mirror_factor': mirror_factor}
 

@@ -1,5 +1,6 @@
 """Simulation scripting API: a Domain with named physics solvers and couplings stepped by one MultiphysicsRunner
 (Simulation(size_x, size_y, dx) = the single 2D EM-FDTD convenience path)."""
+import cmath
 import math
 import sys
 import time as _time
@@ -9,6 +10,7 @@ from types import MappingProxyType
 import numpy as np
 
 from .core import gpu_memory
+from .core.backend import array_module_of
 from .core.domain import Domain
 from .physics.em import EMPhysics, BoundaryConfig
 from .coupling.runner import MultiphysicsRunner
@@ -157,7 +159,8 @@ class Simulation:
                                  f"never removed): paint dispersive materials after the materials they replace")
 
         written_arrays = []
-        for name, _, owned_arrays in owned_property_writes(merged, property_params, array_names):
+        for name, param, owned_arrays in owned_property_writes(merged, property_params, array_names):
+            _check_material_value(name, param, merged[name])
             for array in owned_arrays:
                 materials.assign(array, mask, merged[name])
                 written_arrays.append(array)
@@ -283,7 +286,9 @@ class Simulation:
         runner = self.runner
         if not math.isfinite(runner.dt_sync):
             raise ValueError(f"Simulation.run: nothing steps in time (every physics in {list(self._physics_by_name)} "
-                             f"is quasi-static, dt_limit inf); call physics.step() or solve_harmonic(omega) directly")
+                             f"is quasi-static, dt_limit inf); call physics.step() (FDFD, heat, potential, ...), "
+                             f"solve_harmonic(omega) or, for em_modes (whose step does nothing), solve_modes() "
+                             f"directly")
         # First run after add_physics: Courant check, port mode solves, heat n0 from the final materials.
         for name, messages in self.finalize().items():
             for message in messages:
@@ -376,6 +381,29 @@ class Simulation:
         if domain.non_uniform:
             print(f"  Max adjacent ratio: x={grid.max_cell_ratio_x:.3f}, y={grid.max_cell_ratio_y:.3f}")
         print(f"  Grid dt = {float(grid.dt):.4e} s")
+
+
+def _check_material_value(name, param, value) -> None:
+    """ValueError unless a script material value (number or full-grid array) is finite and inside its Param's bounds
+    (the ModelSpec rule); one host sync per array."""
+    if getattr(value, 'ndim', 0):
+        xp = array_module_of(value)
+        if not bool(xp.isfinite(value).all()):
+            raise ValueError(f'material property {name}: the array holds non-finite values')
+        if xp.iscomplexobj(value):
+            return
+        low, high = float(value.min()), float(value.max())
+    else:
+        if not cmath.isfinite(value):
+            raise ValueError(f'material property {name}={value!r} is not finite')
+        if isinstance(value, complex) or np.iscomplexobj(value):
+            return
+        low = high = float(value)
+    if param.min is not None and (low <= param.min if param.min_exclusive else low < param.min):
+        raise ValueError(f"material property {name}: {low:g} is {'<=' if param.min_exclusive else '<'} its minimum "
+                         f'{param.min:g}')
+    if param.max is not None and high > param.max:
+        raise ValueError(f'material property {name}: {high:g} is above its maximum {param.max:g}')
 
 
 def _pole_cells_overlap(box, cropped_mask, mask) -> bool:

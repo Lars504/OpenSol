@@ -427,9 +427,13 @@ class ModelDocument(QtCore.QObject, SpecEstimates):
         """Load a model file (io.model_io.load_model) and make it the document."""
         self.set_spec(load_model(path), path=path)
 
-    def new_from_file(self, path):
-        """Start an untitled model from a model file (Examples menu): Save asks for a name, never overwrites it."""
-        self.set_spec(load_model(path), path=None)
+    def new_from_file(self, path, source_folder=None):
+        """Start an untitled model from a model file (Examples menu): Save asks for a name, never overwrites it;
+        source_folder (None: the file's folder) is where its relative cad_solid files start (a window copy's original)."""
+        spec = load_model(path)
+        if source_folder is not None:
+            spec.source_folder = source_folder
+        self.set_spec(spec, path=None)
 
     def save(self, path=None):
         """Write the model to path (default: the current file) and mark it clean; ValueError when there is no file."""

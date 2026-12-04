@@ -194,7 +194,7 @@ _POCKELS_TENSOR_HELP = (
     'r_I2 E_y, row I = 1 xx, 2 yy, 3 zz or 6 xy (eps_xy of em_fdfd_hz: Delta eps_xy = -n0_xx^2 n0_yy^2 '
     'Delta(1/n^2)_xy; other EM types drop it, validation warns). Read only by electrostatics_em_pockels, which adds '
     '-1/2 n0_ii^3 (r_i1 E_x + r_i2 E_y) whatever its field_component, on top of r_ii E_k: set these or r / r_ii, not '
-    "both. Usually from a {'model': 'crystal'} entry: the clamped r^S in model axes (a piezoelectric strain from "
+    "both (validation refuses a material with both). Usually from a {'model': 'crystal'} entry: the clamped r^S in model axes (a piezoelectric strain from "
     'elastic_waves adds its index change via acoustics_em_acousto_optic, no double counting); YZ lithium niobate '
     '(model x = crystal Z, y = -Y): r11 = r33, r12 = 0, r21 = r13, r22 = -r22, r31 = r13, r32 = r22, r61 = 0, r62 = '
     'r51. Unset = 0; setting one allocates all eight arrays.')
@@ -606,13 +606,14 @@ def _apply_voltage(ctx, solver, feature_spec, values, selection):
         if edges is not None:
             outline = solver.add_edge_potential(edges, voltage)
         region = solver.add_held_region(FEMHeldRegion(feature_spec.name, float(voltage), tuple(selection.outer_faces),
-                                                      edges=edges, stern_capacitance=stern))
+                                                      edges=edges, stern_capacitance=stern, outline=outline))
     elif ctx.domain.grid_kind == TETRAHEDRON_MESH:   # interfaces: Dirichlet on their faces (no waveform / Stern)
         surfaces = ctx.boundary_faces(selection.objects) if selection.objects else None
         if surfaces is not None:
             outline = solver.add_surface_potential(surfaces, voltage)
         region = solver.add_held_region(FEMHeldRegion3D(feature_spec.name, float(voltage),
-                                                        tuple(selection.outer_faces), surfaces=surfaces))
+                                                        tuple(selection.outer_faces), surfaces=surfaces,
+                                                        outline=outline))
     else:
         mask_window = None
         if selection.objects:
@@ -636,10 +637,10 @@ def _apply_terminal(ctx, solver, feature_spec, values, selection):
     hold = solver.add_fixed_potential(held_mask, voltage, waveform, **held_outline(solver, selection.entities))
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         region = solver.add_held_region(FEMHeldRegion(feature_spec.name, float(voltage), (),
-                                                      elements=solver.element_mask(held_mask)))
+                                                      elements=solver.element_mask(held_mask), hold=hold))
     elif ctx.domain.grid_kind == TETRAHEDRON_MESH:
         region = solver.add_held_region(FEMHeldRegion3D(feature_spec.name, float(voltage), (),
-                                                        elements=solver.element_mask(held_mask)))
+                                                        elements=solver.element_mask(held_mask), hold=hold))
     else:
         region = solver.add_held_region(HeldRegion(feature_spec.name, float(voltage), (),
                                                    held_mask[solver.window].copy(), waveform))
@@ -718,9 +719,23 @@ def _has_anchor(vctx, physics_spec):
         for feature in physics_spec.features)
 
 
+def _double_pockels_issues(material_name, properties, parameters, path) -> list:
+    """Error when a material sets both the diagonal r / r_ii and the crystal tensor pockels_r<I><k>: the Pockels
+    transform adds them (e.g. library lithium_niobate_x_cut with a crystal entry counts r33 twice)."""
+    def nonzero(names):
+        return [name for name in names if evaluates_to(properties.get(name), parameters, lambda value: value != 0.0)]
+    diagonal, tensor = nonzero(('r', 'r_xx', 'r_yy', 'r_zz')), nonzero(POCKELS_TENSOR_ARRAYS)
+    if not (diagonal and tensor):
+        return []
+    return [Issue('error', path, f"material '{material_name}' sets both {', '.join(diagonal)} and the crystal tensor "
+                                 f"{', '.join(tensor)}: electrostatics_em_pockels adds them, counting the Pockels "
+                                 'effect twice. Keep one: clear r / r_ii (set 0) or drop the crystal entry')]
+
+
 def _material_issues(vctx, physics_spec, kind, path):
     """Material checks over the spec materials, reported once (by the first physics of the type): a non-zero xy
-    component with xy^2 >= xx*yy (both kinds); currents: no DC conductivity anywhere."""
+    component with xy^2 >= xx*yy (both kinds); electrostatics: r / r_ii beside a crystal Pockels tensor; currents: no DC
+    conductivity anywhere."""
     names = _KIND_NAMES[kind]
     if not reports_model_checks(vctx, physics_spec, names.type_name):
         return []
@@ -743,6 +758,8 @@ def _material_issues(vctx, physics_spec, kind, path):
                                                      KINDS[kind].schema[f'{prefix}_xx'])
             if indefinite is not None:
                 issues.append(indefinite)
+        if kind == 'electrostatics':
+            issues.extend(_double_pockels_issues(material.name, properties, parameters, path))
 
     # a conductor smaller than a preview cell can be missed by the raster: no error then
     if kind == 'currents' and conducting_fraction(vctx, conducting) == 0.0 and not selected_conductor:

@@ -438,6 +438,8 @@ class _TetrahedronSolid:
         self.finder = PointLocator3D(mesh)
         self.p11 = np.asarray(data['p11'], dtype=np.float64)
         self.p12 = np.asarray(data['p12'], dtype=np.float64)
+        # None (no material sets photoelastic_p44) or NaN cells: the isotropic (p11 - p12) / 2
+        self.p44 = None if data['p44'] is None else np.asarray(data['p44'], dtype=np.float64)
         self.normals = samples.edge_normals
         self.sides = []
         for sign in (-1.0, 1.0):
@@ -517,13 +519,14 @@ class _TetrahedronSolid:
         strains = np.where(inside[..., None], cylindrical_strains(cartesian, phi), 0.0)
         element = np.maximum(elements, 0).reshape(inside.shape)
         p11, p12 = (np.where(inside, values[element], 0.0) for values in (self.p11, self.p12))
+        p44 = None if self.p44 is None else np.where(inside, self.p44[element], 0.0)   # NaN cells stay NaN: isotropic
         radius, weights, field, eps = overlap.volume_samples
 
         def selected(values):
             return values.reshape((-1,) + values.shape[radius.ndim:])[rows]
 
         return photoelastic_integral(selected(radius)[:, None], selected(weights)[:, None] / RING_POINTS,
-                                     selected(field)[:, None, :], selected(eps)[:, None, :], strains, p11, p12)
+                                     selected(field)[:, None, :], selected(eps)[:, None, :], strains, p11, p12, p44)
 
 
 # ---- the g0 table ----

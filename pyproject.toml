@@ -12,7 +12,8 @@ requires-python = ">=3.11"
 # matching cupy-cudaXXx first, or use an extra below.
 # threadpoolctl (BSD, pure Python): open_sol holds the BLAS threads of host SuperLU at one (3x faster, measured) and
 # numpy's OpenBLAS back while PARDISO works; without it both silently run on the library defaults
-dependencies = ["numpy", "scipy", "matplotlib", "threadpoolctl"]
+# numpy >= 2: the code assumes NEP 50 scalar promotion and numpy 2 scalar reprs (structure_conventions "Arrays")
+dependencies = ["numpy>=2.0", "scipy", "matplotlib", "threadpoolctl"]
 
 [project.optional-dependencies]
 cuda12 = ["cupy-cuda12x"]

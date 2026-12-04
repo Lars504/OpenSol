@@ -185,7 +185,7 @@ class WorkerBridge(QtCore.QObject):
             if latest and len(self._jobs) == 1 and self._ends_current_job(event):
                 self._emit_latest(latest)
                 latest = None
-            self._dispatch(event)
+            _invoke(self._dispatch, event)   # a raising handler / slot must not drop the rest of the drained batch
             if not self._poll_timer.isActive():
                 return                        # shut down by a handler: no further signals
         if latest:

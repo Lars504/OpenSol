@@ -47,7 +47,7 @@ class AcousticAxisLayers:
         centres = 0.5 * (self.edges[:-1] + self.edges[1:])
         self._depth_e = _layer_depths(self.edges, centres, self.n_lo, self.n_hi)
         self._depth_h = _layer_depths(self.edges, self.edges[1:], self.n_lo, self.n_hi)
-        self._is_lo = centres < self.edges[n] * 0.5   # which layer's d0 a row takes
+        self._is_lo = np.arange(n) < self.n_lo   # which layer's d0 a row takes (by index: a layer may pass the midpoint)
         self.profiles = xp.empty((4, n), dtype=DTYPE)
 
     def configure(self, wave_speed, reflection, dt):

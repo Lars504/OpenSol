@@ -164,8 +164,9 @@ class FEMPotentialMixin:
 
     def _held_reaction(self, region) -> float:
         """Flux leaving the held faces / outline or interface / elements of `region` into the domain (> 0 out): outer
-        faces still holding its voltage BC (their face_flux) plus the reaction of its _held_dofs (per radian on (r,
-        z))."""
+        faces still holding its voltage BC (their face_flux, owner-filtered) plus the reaction of the _held_dofs its
+        own outline / hold conditions own (a dof shared with a face or another region counts once, where its owning
+        condition is: the currents of all regions add up, KCL); per radian on (r, z)."""
         system = self.system
         if system.n_solves == 0:
             raise RuntimeError(f"{self.spec.label} '{self.name}': the flux of '{region.name}' needs a solve first")
@@ -175,8 +176,21 @@ class FEMPotentialMixin:
                 flux += system.face_flux(face)
         dofs = self._held_dofs(region)
         if dofs:
-            flux += system.reaction(np.unique(np.concatenate(dofs)))
+            sequences = []
+            if region.outline is not None:
+                sequences.append(self._outline_conditions()[region.outline][2])
+            if region.hold is not None:
+                sequences.append(system.held[region.hold][2])
+            if not sequences:
+                raise RuntimeError(f"{self.spec.label} '{self.name}': held region '{region.name}' has outline / "
+                                   'element dofs but no outline / hold handle (set them where the region is made)')
+            dofs = np.unique(np.concatenate(dofs))
+            flux += system.reaction(dofs[np.isin(system._dof_owner[dofs], sequences)])
         return float(flux)
+
+    def _outline_conditions(self) -> list:
+        """[mesh entities, condition, sequence] of the outline conditions (2D object edges)."""
+        return self.system.edge_conditions
 
     def warm_start_fields(self) -> dict:
         return {'values': self.system.values.copy(), 'source': np.array(to_host(self.fields['source']))}
@@ -248,6 +262,8 @@ class FEMHeldRegion:
     edges: object = None          # int64 mesh edges of held object outlines, or None
     elements: object = None       # host bool per element of a terminal, or None
     stern_capacitance: float = 0.0
+    outline: object = None        # add_edge_potential handle of the outline condition, or None
+    hold: object = None           # add_fixed_potential index of the held elements, or None
 
 
 class FEMPotentialPhysics(FEMPotentialMixin, FEMDiffusionPhysicsBase):

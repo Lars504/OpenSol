@@ -431,7 +431,10 @@ def _text(output) -> str:
 
 
 def timed_out_point(command_seconds, timeout):
-    """Point of a command killed at the timeout: no run wall or memory, drawn at the timeout tick."""
+    """Point of a command killed at the timeout: no run wall or memory, drawn at the timeout tick (--timeout 0, no
+    limit, stopped partial anyway: at its own wall, so the page's log axis never gets a 0 s tick)."""
+    if not timeout > 0.0:
+        timeout = command_seconds
     return {'run_seconds': None, 'timed_out': True, 'timeout_seconds': timeout, 'command_seconds': command_seconds,
             'gpu_peak_bytes': None, 'host_peak_bytes': None, 'runs': None, 'when': time.strftime('%Y-%m-%d %H:%M:%S')}
 
@@ -668,7 +671,8 @@ def plot_points(points, path):
         repeats = labels[:len(keys)].count(label)
         keys.append(label if repeats == 0 else f'{label} ({repeats + 1})')
     timeouts = [point['timeout_seconds'] for by_series in points.values() for series in SERIES
-                for entry, point in by_series[series].items() if point.get('timed_out') and entry in entries]
+                for entry, point in by_series[series].items() if point.get('timed_out') and entry in entries
+                and (point.get('timeout_seconds') or 0.0) > 0.0]   # older 0 s points (--timeout 0): not a tick
     largest_timeout = max(timeouts, default=None)
     first_when = min((point['when'] for by_series in points.values() for point in by_series['first'].values()),
                      default='none yet')

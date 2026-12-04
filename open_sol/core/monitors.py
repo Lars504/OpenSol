@@ -186,7 +186,12 @@ class FieldProbeRows(ProbeRows):
         return kernel, grid, block, args + (np.int32(0),)
 
     def rewrite_last_row(self) -> None:
-        """Re-sample every probe into the row recorded this step (eager; after next_launch of the step)."""
+        """Re-sample every probe into the row recorded this step (eager; after next_launch of the step; nothing without
+        probes)."""
+        if not self.n_columns:
+            return
+        if self._rewind is None or self._launch is None:
+            raise RuntimeError('FieldProbeRows.rewrite_last_row before next_launch of this step (no current row launch)')
         kernel, grid, block, args = self._rewind
         kernel(grid, block, args)
 

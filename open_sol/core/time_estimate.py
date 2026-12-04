@@ -480,7 +480,8 @@ def _block_inverse_seconds(profile, prefix, block, batch) -> float:
     """Seconds of one batched inverse of `batch` (block, block) matrices: the curves '<prefix><b>' of the two measured
     block sizes nearest `block`, each at that batch, log-log interpolated in the block size (below the smallest: its
     seconds; above the largest: the last pair's slope); KeyError without such curves."""
-    sizes = sorted(int(name[len(prefix):]) for name in profile.curves if name.startswith(prefix))
+    sizes = sorted(int(name[len(prefix):]) for name in profile.curves   # 'block_inverse_' also starts '..._single_32'
+                   if name.startswith(prefix) and name[len(prefix):].isdigit())
     if not sizes:
         raise KeyError(f'{prefix}<block>')
     if block <= sizes[0] or len(sizes) == 1:

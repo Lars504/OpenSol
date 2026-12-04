@@ -277,6 +277,39 @@ def _internal_targets(base, names, modules):
     return submodules or [base]
 
 
+_RAW_IMPORTS = {}   # path -> ((mtime_ns, size), raw import records): a re-check parses only edited files
+
+
+def _raw_imports(path):
+    """((names, module or None, level (-1: `import names`), line, outermost function or '') per import statement of
+    path; only statements are walked (an import is never inside an expression), kept per (mtime, size)."""
+    status = path.stat()
+    key = (status.st_mtime_ns, status.st_size)
+    cached = _RAW_IMPORTS.get(path)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    records = []
+
+    def visit(node, function):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.expr):
+                continue
+            if isinstance(child, ast.Import):
+                records.append((tuple(alias.name for alias in child.names), None, -1, child.lineno, function))
+            elif isinstance(child, ast.ImportFrom):
+                records.append((tuple(alias.name for alias in child.names), child.module, child.level, child.lineno,
+                                function))
+            elif not function and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(child, child.name)
+            else:
+                visit(child, function)
+
+    visit(ast.parse(path.read_text(encoding='utf-8'), filename=str(path)), '')
+    records = tuple(records)
+    _RAW_IMPORTS[path] = (key, records)
+    return records
+
+
 def module_imports(parts, modules):
     """ImportEdges of one module (relative imports resolved; `from x import y` names y when y is a module)."""
     path, is_package = modules[parts]
@@ -284,39 +317,31 @@ def module_imports(parts, modules):
     package = parts if is_package else parts[:-1]
     edges = []
 
-    def add(target_parts, internal, node, function):
+    def add(target_parts, internal, line, function):
         target = _module_name(target_parts, modules) if internal else target_parts
-        edges.append(ImportEdge(importer, target, internal, function, node.lineno))
+        edges.append(ImportEdge(importer, target, internal, function, line))
 
-    def visit(node, function):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.Import):
-                for alias in child.names:
-                    top, _, rest = alias.name.partition('.')
-                    if top == ROOT_PACKAGE:
-                        add(tuple(rest.split('.')) if rest else (), True, child, function)
-                    else:
-                        add(alias.name, False, child, function)
-            elif isinstance(child, ast.ImportFrom):
-                names = [alias.name for alias in child.names]
-                module_parts = tuple(child.module.split('.')) if child.module else ()
-                if child.level:
-                    if child.level - 1 > len(package):
-                        continue   # beyond the root: Python raises at import
-                    base = package[:len(package) - (child.level - 1)] + module_parts
-                elif module_parts[:1] == (ROOT_PACKAGE,):
-                    base = module_parts[1:]
+    for names, module, level, line, function in _raw_imports(path):
+        if level < 0:   # import a.b, c
+            for name in names:
+                top, _, rest = name.partition('.')
+                if top == ROOT_PACKAGE:
+                    add(tuple(rest.split('.')) if rest else (), True, line, function)
                 else:
-                    add(child.module, False, child, function)
-                    continue
-                for target_parts in _internal_targets(base, names, modules):
-                    add(target_parts, True, child, function)
-            if not function and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                visit(child, child.name)
-            else:
-                visit(child, function or ('<lambda>' if isinstance(child, ast.Lambda) else ''))
-
-    visit(ast.parse(path.read_text(encoding='utf-8'), filename=str(path)), '')
+                    add(name, False, line, function)
+            continue
+        module_parts = tuple(module.split('.')) if module else ()
+        if level:
+            if level - 1 > len(package):
+                continue   # beyond the root: Python raises at import
+            base = package[:len(package) - (level - 1)] + module_parts
+        elif module_parts[:1] == (ROOT_PACKAGE,):
+            base = module_parts[1:]
+        else:
+            add(module, False, line, function)
+            continue
+        for target_parts in _internal_targets(base, names, modules):
+            add(target_parts, True, line, function)
     return edges
 
 

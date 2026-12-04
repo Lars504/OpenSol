@@ -286,7 +286,13 @@ class ConicalPhysics(HostFDFDBase, PhysicsSolver):
 
 
 def _real_wavenumber(k_z):
-    """float(k_z) [rad/m], ValueError unless finite."""
+    """float(k_z) [rad/m], ValueError unless real and finite."""
+    if np.iscomplexobj(k_z):
+        if np.imag(k_z) != 0:
+            raise ValueError(f'ConicalPhysics k_z must be real (the out-of-plane wave number a driven solve or the '
+                             f'resonances at fixed k_z phase-match; complex k_z, i.e. leaky or lossy guided modes, '
+                             f'are a mode solve: em_modes), got {k_z!r}')
+        k_z = np.real(k_z)
     k_z = float(k_z)
     if not math.isfinite(k_z):
         raise ValueError(f'ConicalPhysics k_z must be a finite wave number [rad/m], got {k_z!r}')

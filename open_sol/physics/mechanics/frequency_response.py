@@ -33,6 +33,8 @@ _PHASE_DEGREES = 180.0 / math.pi
 # follows the record's force unit
 REACTION_WORK = 'W'
 _WORK_UNITS = {'N': 'J', 'N/m': 'J/m'}
+SOLVE_COLUMN_BLOCK = 32          # extra right-hand sides per host block solve of solve_columns at most
+SOLVE_BLOCK_BYTES = 256 * 2 ** 20   # and their transients (rhs, reduced and full solution: ~3 x 16 B x n per column)
 
 
 @dataclass(frozen=True, eq=False)
@@ -412,9 +414,9 @@ class HarmonicSystem:
     def solve_columns(self, omega, loads, rows) -> np.ndarray:
         """Complex (m,) W[rows[s]]^H x_s of the extra right-hand sides loads (m, n) over every dof (held values 0, no
         extra_rhs), each solved on the factor of the last factorisation, which must be a direct solve at this omega
-        [rad/s] (the column map and free set as solve; one solve per column: factor.solve_host, or on a cuDSS factor
-        without column map factor.solve and a device dot with the kept free weights). RuntimeError without
-        functionals, after plan_reduced or at another omega."""
+        [rad/s] (the column map and free set as solve; host: factor.solve_host_block per column block (SOLVE_*); a
+        cuDSS factor without column map: factor.solve per column and a device dot with the kept free weights).
+        RuntimeError without functionals, after plan_reduced or at another omega."""
         if self._functionals is None:
             raise RuntimeError('solve_columns needs set_functionals first (it returns W[rows]^H x of each column)')
         if self._planned is not None:
@@ -432,23 +434,26 @@ class HarmonicSystem:
             raise ValueError(f'solve_columns: row indices outside 0..{len(self._functionals) - 1}')
         on_device = is_cudss_factor(self.factor) and self.column_map is None
         values = np.empty(rows.size, dtype=np.complex128)
+        if not on_device:   # host factors: block solves (L and U read once per block)
+            block = max(1, min(SOLVE_COLUMN_BLOCK, SOLVE_BLOCK_BYTES // (48 * n_dofs)))
+            for start in range(0, rows.size, block):
+                block_loads = np.asarray(loads[start:start + block], dtype=np.complex128).T   # (n, k)
+                rhs = block_loads if self.column_map is None else self.column_map.T @ block_loads
+                reduced = np.zeros((self._n_reduced(), rhs.shape[1]), dtype=np.complex128)
+                reduced[self.free_dofs] = self.factor.solve_host_block(np.ascontiguousarray(rhs[self.free_dofs]))
+                solution = reduced if self.column_map is None else self.column_map @ reduced
+                values[start:start + rhs.shape[1]] = np.einsum(
+                    'kn,nk->k', np.conj(self._functionals[rows[start:start + rhs.shape[1]]]), solution)
+            return values
         device_values = None
         for index, (load, row) in enumerate(zip(loads, rows)):
-            rhs = np.asarray(load, dtype=np.complex128)
-            if self.column_map is not None:
-                rhs = self.column_map.T @ rhs
-            free_rhs = rhs[self.free_dofs]
-            if on_device:   # the solution stays on the device: one dot there, one transfer of m values at the end
-                free_solution = self.factor.solve(free_rhs)
-                xp = array_module_of(free_solution)
-                if device_values is None:
-                    device_values = xp.empty(rows.size, dtype=xp.complex128)
-                device_values[index] = xp.vdot(self._free_weights(xp)[row], free_solution)
-            else:
-                reduced = np.zeros(self._n_reduced(), dtype=np.complex128)
-                reduced[self.free_dofs] = self.factor.solve_host(free_rhs)
-                solution = reduced if self.column_map is None else self.column_map @ reduced
-                values[index] = np.vdot(self._functionals[row], solution)
+            free_rhs = np.asarray(load, dtype=np.complex128)[self.free_dofs]
+            # the solution stays on the device: one dot there, one transfer of m values at the end
+            free_solution = self.factor.solve(free_rhs)
+            xp = array_module_of(free_solution)
+            if device_values is None:
+                device_values = xp.empty(rows.size, dtype=xp.complex128)
+            device_values[index] = xp.vdot(self._free_weights(xp)[row], free_solution)
         if device_values is not None:
             values = np.asarray(to_host(device_values), dtype=np.complex128)
         return values

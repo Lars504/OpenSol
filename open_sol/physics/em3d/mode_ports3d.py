@@ -15,7 +15,7 @@ one cell layer, the one-sided TFSF ModeSource3D, the ModeMonitor3D decomposition
 import cmath
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from ...core.backend import cp, to_host
@@ -36,6 +36,7 @@ MODE_TABLE_COLUMNS = ('mode_number', 'n_eff', 'n_eff_imag', 'loss_db_per_cm', 't
 MODE_TABLE_UNITS = ('1', '1', '1', 'dB/cm', '1', 'm^2', '1', '')
 _TRACKING_WARN_OVERLAP = 0.9   # monitor: a followed mode overlapping its neighbour frequency's below this warns
 _PML_WARN_FRACTION = 1e-2      # a selected mode with more of its energy in the transverse PML warns
+_PARTNER_BETA_RTOL = 1e-4      # monitor under Bloch k_t: |beta(-k_t) - beta(k_t)| / |beta| above this warns
 _NOT_SOLVED = 'mode not solved yet: finalize or step first'
 AXIS_PERMITTIVITY = ('eps_xx', 'eps_yy', 'eps_r')   # MaterialGrid array of E_x / E_y / E_z (eps_r if not allocated)
 _PAIR_THREADS = 256
@@ -226,10 +227,12 @@ def _materials_digest(materials) -> bytes:
     return digest.digest()
 
 
-def solve_port_modes(physics, normal_axis, layer, omega, n_modes, start_vector=None, warm_guard=False):
+def solve_port_modes(physics, normal_axis, layer, omega, n_modes, start_vector=None, warm_guard=False,
+                     reverse_bloch=False):
     """CrossSectionSolve of the layer at the FDTD numerical frequency of omega (materials at omega); within one
     calibration round (physics.port_mode_solves) ports whose layers hold equal materials share one solve per omega;
-    warm_guard: a random share joins start_vector (cross_section_modes.solve_prepared_modes, E5)."""
+    warm_guard: a random share joins start_vector (cross_section_modes.solve_prepared_modes, E5); reverse_bloch: the
+    modes at the opposite transverse Bloch k (the biorthogonal partners of ModeMonitor3D)."""
     engine = physics.engine
     u, v = port_axes(normal_axis)
     widths = (engine.widths[u], engine.widths[v])
@@ -239,12 +242,15 @@ def solve_port_modes(physics, normal_axis, layer, omega, n_modes, start_vector=N
     solves = getattr(physics, 'port_mode_solves', None)
     # same normal axis = same transverse widths and boundary; omega to 12 digits (a source f0 and a monitor frequency
     # from wavelengths may differ in the last bits); the start vector only seeds Arnoldi
-    key = (int(normal_axis), f'{float(omega):.12e}', int(n_modes), _materials_digest(materials))
+    key = (int(normal_axis), f'{float(omega):.12e}', int(n_modes), _materials_digest(materials), bool(reverse_bloch))
     if solves is not None and key in solves:
         return solves[key]
+    boundary = port_boundary(engine.config, normal_axis)
+    if reverse_bloch:
+        boundary = replace(boundary, bloch_kx=-boundary.bloch_kx, bloch_ky=-boundary.bloch_ky)
     # no 'eigen' role (em3d sub file): a private host SuperLU runtime, its Arnoldi on the device on the gpu backend
     eigen_solver = ArpackShiftInvertSolver(device_arnoldi=engine.xp is not np)
-    solve = solve_cross_section_modes(widths, port_boundary(engine.config, normal_axis), pml_dx, materials,
+    solve = solve_cross_section_modes(widths, boundary, pml_dx, materials,
                                       numerical_omega, n_modes, start_vector=start_vector, eigen_solver=eigen_solver,
                                       warm_guard=warm_guard)
     if solves is not None:
@@ -435,6 +441,7 @@ class ModeMonitor3D:
         self.spacing = 0.5 * float(widths[self.edge - 1] + widths[self.edge])
         self.modes = None
         self.betas = None
+        self.test_modes = None   # biorthogonal test modes (the modes, or their -k_t partners under a Bloch phase)
         self.warnings = []
 
     @property
@@ -490,7 +497,30 @@ class ModeMonitor3D:
                             f'overlap with the neighbouring wavelength below {_TRACKING_WARN_OVERLAP}); narrow the band')
         self.modes = selected
         self.betas = np.array([discrete_beta(mode, self.spacing) for mode in selected], dtype=np.complex128)
+        # the unconjugated overlaps pair a +k_t field with the -k_t mode (a periodic product; biorthogonal for
+        # reciprocal media): under a transverse Bloch phase every frequency solves its partner of equal beta
+        self.test_modes = selected
+        if port_boundary(self.physics.engine.config, self.normal_axis).has_bloch_phase:
+            self.test_modes = [self._partner_mode(omega, mode, n_modes, warnings)
+                               for omega, mode in zip(omegas, selected)]
         self.warnings = warnings
+
+    def _partner_mode(self, omega, mode, n_modes, warnings):
+        """The -k_t mode of equal beta (reciprocity) to `mode` at omega; a warning when the closest differs by more
+        than _PARTNER_BETA_RTOL."""
+        candidates = solve_port_modes(self.physics, self.normal_axis, self.edge, omega, n_modes,
+                                      reverse_bloch=True).modes
+        if not candidates:
+            raise ValueError(f'{self.label}: no mode found at the opposite Bloch k (wavelength '
+                             f'{2.0 * math.pi * C0 / omega:.4g} m)')
+        mismatches = [abs(complex(candidate.beta) - complex(mode.beta)) / abs(complex(mode.beta))
+                      for candidate in candidates]
+        best = int(np.argmin(mismatches))
+        if mismatches[best] > _PARTNER_BETA_RTOL:
+            warnings.append(f'{self.label}: the -k_t partner of mode {self.mode_number} at '
+                            f'{2.0 * math.pi * C0 / omega:.4g} m differs in beta by {mismatches[best]:.2g} (relative): '
+                            'its amplitudes are approximate (non-reciprocal media or unresolved modes)')
+        return candidates[best]
 
     def n_eff(self):
         """Complex128 (n_f,) beta_d / k0 of the followed mode; ValueError before the solve."""
@@ -505,23 +535,27 @@ class ModeMonitor3D:
 
     def amplitudes(self):
         """(a_positive, a_negative) complex128 (n_f,) in units of the solver-normalised mode (one transfer per
-        spectrum): a = (X / c +- Y) / (2 N), X = int E x H_m, Y = int E_m x H, N = int E_m x H_m (unconjugated)."""
+        spectrum): a = (X / (c N_X) +- Y / N_Y) / 2, X = int E x H_t, Y = int E_t x H, N_X = int E_m x H_t, N_Y = int
+        E_t x H_m (unconjugated; test mode t = the mode itself, or its -k_t partner under a transverse Bloch phase)."""
         if not self.solved:
             raise ValueError(_NOT_SOLVED)
         pairs = self.plane.host_pairs()
         positive = np.empty(self.frequencies.size, dtype=np.complex128)
         negative = np.empty(self.frequencies.size, dtype=np.complex128)
-        for index, (mode, beta) in enumerate(zip(self.modes, self.betas)):
-            cross_field, cross_mode, norm = 0j, 0j, 0j
+        for index, (mode, test, beta) in enumerate(zip(self.modes, self.test_modes, self.betas)):
+            cross_field, cross_mode, norm_field, norm_mode = 0j, 0j, 0j, 0j
             for pair, e_spectrum, h_spectrum in pairs:
                 mode_e, mode_h = self._mode_samples(mode, pair)
+                test_e, test_h = (mode_e, mode_h) if test is mode else self._mode_samples(test, pair)
                 weights = pair['sign'] * pair['area']
-                cross_field += np.sum(e_spectrum[index] * mode_h * weights)
-                cross_mode += np.sum(mode_e * h_spectrum[index] * weights)
-                norm += np.sum(mode_e * mode_h * weights)
+                cross_field += np.sum(e_spectrum[index] * test_h * weights)
+                cross_mode += np.sum(test_e * h_spectrum[index] * weights)
+                norm_field += np.sum(mode_e * test_h * weights)
+                norm_mode += np.sum(test_e * mode_h * weights)
             centre_to_plane = cmath.cos(0.5 * beta * self.spacing)
-            positive[index] = (cross_field / centre_to_plane + cross_mode) / (2.0 * norm)
-            negative[index] = (cross_field / centre_to_plane - cross_mode) / (2.0 * norm)
+            from_e, from_h = cross_field / (centre_to_plane * norm_field), cross_mode / norm_mode
+            positive[index] = 0.5 * (from_e + from_h)
+            negative[index] = 0.5 * (from_e - from_h)
         return positive, negative
 
     def _mode_samples(self, mode, pair):

@@ -14,7 +14,10 @@ from .mesher import MERGE_TOLERANCE, RawMesh
 GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh executable; else `gmsh` on PATH
 GMSH_TIMEOUT = 3600.0                # s
 _FACE_TAGS = frozenset(('x_lo', 'x_hi', 'y_lo', 'y_hi'))
-_VIEW_CELLS = 400                    # background-view cells along the longest side at most
+_VIEW_CELLS = 400                    # uniform background-view cells along the longest side at most (then quartered)
+_VIEW_REFINE_LEVELS = 20             # quarterings of a background-view cell at most
+_VIEW_MAX_CELLS = 4_000_000          # background-view cells at most (~1.7 GB of .pos text: RuntimeError beyond)
+_VIEW_SIZE_RATIO = 1.25              # a view cell is quartered only where max / min of its sampled sizes exceeds this
 _TRIANGLE_TYPES = {2: 3, 9: 6}       # msh element type -> nodes (3-node / 6-node triangles)
 _LINE_TYPES = {1: 2, 8: 3}
 # written into every .geo (here and fem.gmsh3d): gmsh reads user option files (~/.gmsh-options, .gmshrc), and a saved
@@ -78,8 +81,8 @@ def _frame(window) -> tuple:
 
 
 def write_size_view(path, window, size_field):
-    """Gmsh post-processing view (scalar triangles ST) of h / scale on a regular grid of the window (written by one
-    np.savetxt, %.17g: plain decimals that round-trip, never a numpy repr)."""
+    """Gmsh view (scalar triangles ST) of h / scale on a regular window grid, quartered where a size ramp is finer than
+    a cell (_refined_view_cells); one np.savetxt, %.17g: plain decimals that round-trip, never a numpy repr."""
     origin, scale = _frame(window)
     x0, y0, x1, y1 = window
     probe_x, probe_y = np.meshgrid(np.linspace(x0, x1, 129), np.linspace(y0, y1, 129), indexing='ij')
@@ -87,20 +90,56 @@ def write_size_view(path, window, size_field):
     spacing = max(smallest, scale / _VIEW_CELLS)
     n_x, n_y = (max(1, int(math.ceil((high - low) / spacing))) for low, high in ((x0, x1), (y0, y1)))
     grid_x, grid_y = np.meshgrid(np.linspace(x0, x1, n_x + 1), np.linspace(y0, y1, n_y + 1), indexing='ij')
-    sizes = (size_field(np.column_stack([grid_x.ravel(), grid_y.ravel()])) / scale).reshape(grid_x.shape)
-    unit_x, unit_y = (grid_x - origin[0]) / scale, (grid_y - origin[1]) / scale
+    sizes = size_field(np.column_stack([grid_x.ravel(), grid_y.ravel()])).reshape(grid_x.shape)
     cell_i, cell_j = (index.ravel() for index in np.meshgrid(np.arange(n_x), np.arange(n_y), indexing='ij'))
-    corners = ((cell_i, cell_j), (cell_i + 1, cell_j), (cell_i + 1, cell_j + 1), (cell_i, cell_j + 1))
+    corner_index = ((cell_i, cell_j), (cell_i + 1, cell_j), (cell_i + 1, cell_j + 1), (cell_i, cell_j + 1))
+    corners = np.stack([np.column_stack([grid_x[c], grid_y[c]]) for c in corner_index], axis=1)   # (cells, 4, 2)
+    corner_sizes = np.stack([sizes[c] for c in corner_index], axis=1)                             # (cells, 4)
+    corners, corner_sizes = _refined_view_cells(corners, corner_sizes, size_field)
+    unit = (corners - origin) / scale
+    corner_sizes = corner_sizes / scale
     triangles = []   # per cell the triangles (0, 1, 2) then (0, 2, 3): columns x0 y0 x1 y1 x2 y2 v0 v1 v2
     for triple in ((0, 1, 2), (0, 2, 3)):
-        picked = [corners[k] for k in triple]
-        columns = [array[c] for c in picked for array in (unit_x, unit_y)] + [sizes[c] for c in picked]
+        columns = [unit[:, k, axis] for k in triple for axis in (0, 1)] + [corner_sizes[:, k] for k in triple]
         triangles.append(np.column_stack(columns))
     rows = np.stack(triangles, axis=1).reshape(-1, 9)
     with open(path, 'w', encoding='ascii') as handle:
         handle.write('View "size" {\n')
         np.savetxt(handle, rows, fmt='ST(%.17g, %.17g, 0, %.17g, %.17g, 0, %.17g, %.17g, 0){%.17g, %.17g, %.17g};')
         handle.write('};\n')
+
+
+def _refined_view_cells(corners, corner_sizes, size_field) -> tuple:
+    """(corners (c, 4, 2) [m], corner sizes (c, 4) [m]) of the view cells (corners (0, 0), (1, 0), (1, 1), (0, 1)):
+    a cell is quartered while it is wider than the smallest size at its corners and centre and the size varies over
+    it by more than _VIEW_SIZE_RATIO (a uniform size needs no small cells); unrefined views are unchanged."""
+    kept_corners, kept_sizes = [], []
+    total = len(corners)
+    for level in range(_VIEW_REFINE_LEVELS + 1):
+        centre_sizes = size_field(corners.mean(axis=1))
+        local = np.minimum(corner_sizes.min(axis=1), centre_sizes)
+        varies = np.maximum(corner_sizes.max(axis=1), centre_sizes) > _VIEW_SIZE_RATIO * local
+        width = np.maximum(corners[:, 1, 0] - corners[:, 0, 0], corners[:, 3, 1] - corners[:, 0, 1])
+        split = (width > local) & varies if level < _VIEW_REFINE_LEVELS else np.zeros(len(width), dtype=bool)
+        kept_corners.append(corners[~split])
+        kept_sizes.append(corner_sizes[~split])
+        if not split.any():
+            break
+        total += 3 * int(split.sum())
+        if total > _VIEW_MAX_CELLS:
+            raise RuntimeError(f'mesher gmsh: the size field needs more than {_VIEW_MAX_CELLS} background-view cells '
+                               '(sizes far below the window size over a large area): raise h_min or refine less')
+        low, high = corners[split, 0], corners[split, 2]
+        middle = 0.5 * (low + high)
+        quarters = []
+        for (left, bottom), (right, top) in (((low, low), (middle, middle)), ((middle, low), (high, middle)),
+                                             ((middle, middle), (high, high)), ((low, middle), (middle, high))):
+            x_low, y_low, x_high, y_high = left[:, 0], bottom[:, 1], right[:, 0], top[:, 1]
+            quarters.append(np.stack([np.column_stack([x_low, y_low]), np.column_stack([x_high, y_low]),
+                                      np.column_stack([x_high, y_high]), np.column_stack([x_low, y_high])], axis=1))
+        corners = np.concatenate(quarters)
+        corner_sizes = size_field(corners.reshape(-1, 2)).reshape(-1, 4)
+    return np.concatenate(kept_corners), np.concatenate(kept_sizes)
 
 
 def write_geo(path, pslg, view_name):

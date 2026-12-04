@@ -7,7 +7,7 @@ import numpy as np
 from ...core.constants import ELEMENTARY_CHARGE, EPS0
 from ...fem.assembly import p1_edge_weights, p1_gradients, p1_lumped_weights
 from ...fem.diffusion import RING_ANGLE
-from .drift_diffusion import DriftDiffusionCore, bernoulli
+from .drift_diffusion import DriftDiffusionCore, sg_bernoulli
 
 _NEGATIVE_WEIGHT_RTOL = 1e-9   # face coefficient below -this x the largest one counts as negative (non-Delaunay)
 
@@ -199,13 +199,13 @@ class FEMDriftDiffusionSystem(DriftDiffusionCore):
         field = -np.einsum('mk,mkc->mc', psi[sites], self.gradients)
         u = state[:, 0]
         delta = (u[self.face_hi] - u[self.face_lo])[self.element_faces]               # (m, 3)
-        b_plus = bernoulli(delta)
-        b_minus = b_plus + delta
+        offset = None if self.face_log_intrinsic is None else self.face_log_intrinsic[self.element_faces]
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, offset)
         lo, hi = self.face_lo[self.element_faces], self.face_hi[self.element_faces]
         length = self.face_length[self.element_faces]
         # particle flux densities along t (lo -> hi) of the element's own SG currents; J_n = -q F_n, J_p = q F_p
-        flux_n = self.vt * self.mobility_n[:, None] * (electrons[lo] * b_minus - electrons[hi] * b_plus) / length
-        flux_p = self.vt * self.mobility_p[:, None] * (holes[lo] * b_plus - holes[hi] * b_minus) / length
+        flux_n = self.vt * self.mobility_n[:, None] * (electrons[lo] * bn_minus - electrons[hi] * bn_plus) / length
+        flux_p = self.vt * self.mobility_p[:, None] * (holes[lo] * bp_plus - holes[hi] * bp_minus) / length
         current_n = -ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_n)
         current_p = ELEMENTARY_CHARGE * np.einsum('mck,mk->mc', self._tangent_solve, flux_p)
         rate, _, _ = self._recombination(state[:, 1], state[:, 2], weight=self.semiconductor.astype(np.float64))

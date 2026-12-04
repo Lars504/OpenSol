@@ -12,8 +12,7 @@ _EIGHT_NEIGHBOURS = np.ones((3, 3), dtype=bool)
 LATTICE_PER_ELEMENT = 3          # lattice spacing = winding element size (6 V)^(1/3) / this
 LATTICE_MAX_POINTS = 1_000_000   # the spacing grows until the lattice fits (memory estimate: build extra)
 LATTICE_PADDING = 2              # lattice rows beyond the winding's transverse extent (the slice-edge rule)
-LOCATE_CHUNK = 200_000           # lattice points per point-location call
-_EDGE_RULE = np.polynomial.legendre.leggauss(3)   # Gauss-Legendre on the axial part of an edge
+LOCATE_CHUNK = 200_000           # lattice points per point-location / interpolation call
 
 
 def _nearest_distance(points, targets):
@@ -96,7 +95,7 @@ def coil_edge_drive_per_ampere(mesh, winding_elements, axis, turns, label, locat
     """(Nedelec-1 dofs (n_edges,) of T per ampere: per mesh edge the line integral (lower -> higher node) of turns / h
     s along the axis [1], axial length h [m]) of a stranded coil on a host bool element mask of a TetrahedronMesh: s
     by the slice ramp on a lattice over the winding (a lattice point in a winding element counts as winding; locate:
-    points -> (elements, reference)), trilinear between lattice points, 0 beyond the winding's axial extent h (its
+    points -> (elements, reference)), P1 between mesh nodes (_node_ramp), 0 beyond the winding's axial extent h (its
     nodes). The circulation of T around any mesh-edge loop is then turns x the current it encloses."""
     from scipy.interpolate import RegularGridInterpolator
     axis_index = _AXES.index(axis)
@@ -131,7 +130,8 @@ def coil_edge_drive_per_ampere(mesh, winding_elements, axis, turns, label, locat
         ramp[..., index] = ramps_by_slice[key]
     interpolate = RegularGridInterpolator(axes, np.moveaxis(ramp, -1, axis_index), method='linear',
                                           bounds_error=False, fill_value=0.0)
-    # edges with an axial part inside [low, high]: the clipped parameter range of each, Gauss points on it
+    node_ramp = _node_ramp(mesh, winding, axis_index, low, high, axes, interpolate)
+    # edges with an axial part inside [low, high]: the clipped parameter range of each; s linear along the edge
     start_points, end_points = mesh.points[mesh.edges[:, 0]], mesh.points[mesh.edges[:, 1]]
     rise = end_points[:, axis_index] - start_points[:, axis_index]
     safe_rise = np.where(rise != 0.0, rise, 1.0)
@@ -142,12 +142,24 @@ def coil_edge_drive_per_ampere(mesh, winding_elements, axis, turns, label, locat
     per_ampere = np.zeros(mesh.n_edges)
     if candidates.size == 0:
         return per_ampere, length
-    nodes, weights = _EDGE_RULE
     span = t_high[candidates] - t_low[candidates]
-    parameters = t_low[candidates, None] + 0.5 * span[:, None] * (nodes[None, :] + 1.0)   # (k, 3)
-    direction = end_points[candidates] - start_points[candidates]
-    samples = start_points[candidates, None, :] + parameters[..., None] * direction[:, None, :]
-    samples[..., axis_index] = np.clip(samples[..., axis_index], axes[axis_index][0], axes[axis_index][-1])
-    ramp_values = interpolate(samples.reshape(-1, 3)).reshape(samples.shape[:2])
-    per_ampere[candidates] = (turns / length) * rise[candidates] * 0.5 * span * (ramp_values @ weights)
+    ramp_start, ramp_end = node_ramp[mesh.edges[candidates, 0]], node_ramp[mesh.edges[candidates, 1]]
+    mean_ramp = ramp_start + (ramp_end - ramp_start) * 0.5 * (t_low[candidates] + t_high[candidates])
+    per_ampere[candidates] = (turns / length) * rise[candidates] * span * mean_ramp
     return per_ampere, length
+
+
+def _node_ramp(mesh, winding, axis_index, low, high, axes, interpolate) -> np.ndarray:
+    """(n_points,) P1 nodal s: the lattice ramp, rounded to 0 / 1 on the nodes of non-winding elements beside the
+    winding's axial extent (hole / outside), so curl T is 0 in every element off the winding (no current leaks into a
+    core touching it); nodes of elements beyond the extent keep the ramp (the end faces of the winding)."""
+    samples = mesh.points.copy()
+    samples[:, axis_index] = np.clip(samples[:, axis_index], axes[axis_index][0], axes[axis_index][-1])
+    node_ramp = np.zeros(mesh.n_points)
+    for start in range(0, mesh.n_points, LOCATE_CHUNK):
+        node_ramp[start:start + LOCATE_CHUNK] = interpolate(samples[start:start + LOCATE_CHUNK])
+    axial_centres = mesh.centroids()[:, axis_index]
+    beside = ~winding & (axial_centres > low[axis_index]) & (axial_centres < high[axis_index])
+    region_nodes = np.unique(mesh.tets[beside])
+    node_ramp[region_nodes] = np.rint(np.clip(node_ramp[region_nodes], 0.0, 1.0))
+    return node_ramp

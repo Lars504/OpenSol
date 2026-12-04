@@ -151,10 +151,10 @@ def _validate(vctx, physics_spec, feature_spec, values):
 
 
 def _memory_estimate(polarization):
-    """FeatureType.memory_estimate: per E component set (ez 1, hz 2) on the selection's box the E^n buffer and three
-    coefficient arrays (Kerr, TPA, chi2), with carriers four more float32 + the float64 density; build: the full-grid
-    union / coefficient temporaries (hz face averages), with d_eff the poling values. The hz pole cell mask / power
-    totals it joins: fdtd_memory_estimate."""
+    """FeatureType.memory_estimate: per E component set (ez 1, hz 2) on the selection's box the E^n buffer, the pole
+    n0^2 offset and three coefficient arrays (Kerr, TPA, chi2), with carriers four more float32 + the float64 density;
+    build: the full-grid union / coefficient temporaries (hz face averages), with d_eff the poling values. The hz pole
+    cell mask / power totals it joins: fdtd_memory_estimate."""
     n_sets = 1 if polarization == 'ez' else 2
 
     def estimate(values, n_selected_cells, mesh):
@@ -162,9 +162,9 @@ def _memory_estimate(polarization):
                        for name in ('fca_cross_section', 'fcd_coefficient'))
         chi2 = isinstance(values.get('d_eff'), (int, float)) and values['d_eff'] != 0
         n_coefficients = 3 + (4 if carriers else 0)
-        per_cell = FLOAT32_BYTES * (1 + n_coefficients) + (FLOAT64_BYTES if carriers else 0)
+        per_cell = FLOAT32_BYTES * (2 + n_coefficients) + (FLOAT64_BYTES if carriers else 0)
         n_cells = int(mesh.n_cells)
-        items = [(f'nonlinear medium ({n_sets} x (E^n + {n_coefficients} coefficients'
+        items = [(f'nonlinear medium ({n_sets} x (E^n + n0^2 offset + {n_coefficients} coefficients'
                   f'{" + carrier density" if carriers else ""}))', n_sets * per_cell * int(n_selected_cells))]
         face_temporaries = 4 if polarization == 'hz' else 0   # face_average partner, products and result
         poling_temporaries = 2 if chi2 else 0   # eval_field values + the constant-sign fallback (float32 both)

@@ -772,11 +772,16 @@ def gmres_refine(xp, product, single_solve, rhs, solution, operator_norm, stall_
             directions[column] = single_solve(basis[column])
             vector = product(directions[column])
             hessenberg[:column + 1, column], next_norm = _orthogonalized(basis[:column + 1], vector, xp)
-            filled = column + 1
             for row, (cosine, sine) in enumerate(rotations):
                 upper, lower = hessenberg[row, column], hessenberg[row + 1, column]
                 hessenberg[row, column] = cosine * upper + sine * lower
                 hessenberg[row + 1, column] = -np.conj(sine) * upper + cosine * lower
+            if hessenberg[column, column] == 0 and next_norm == 0.0:
+                # FGMRES breakdown (the direction adds nothing): drop the column; none kept = stagnation, stop
+                used += 1
+                stalled = filled == 0
+                break
+            filled = column + 1
             cosine, sine = _givens(hessenberg[column, column], next_norm)
             rotations.append((cosine, sine))
             hessenberg[column, column] = cosine * hessenberg[column, column] + sine * next_norm
@@ -796,6 +801,8 @@ def gmres_refine(xp, product, single_solve, rhs, solution, operator_norm, stall_
                     stalled = True
                     break
             xp.divide(vector, next_norm, out=basis[column + 1])   # no temporary + copy
+        if filled == 0:
+            continue
         weights = np.linalg.solve(np.triu(hessenberg[:filled, :filled]), projected[:filled])
         solution += xp.asarray(weights) @ directions[:filled]
 
@@ -2233,8 +2240,9 @@ class CudssFactorization(ProbedFactor):
         return cp.asnumpy(cp.stack(solutions, axis=1))
 
     def _checked_batched_solve(self, device, transpose):
-        """_batched_solve, the process's first one checked against a single solve of column 0; None (batching off,
-        RuntimeWarning) on a cuDSS error or a mismatch."""
+        """_batched_solve, the process's first one checked against a single solve of its largest column (an all-zero
+        block checks nothing: the next block is checked); None (batching off, RuntimeWarning) on a cuDSS error or a
+        mismatch."""
         import warnings
         import cupy as cp
         try:
@@ -2245,8 +2253,13 @@ class CudssFactorization(ProbedFactor):
             warnings.warn(f"{_block_solves['failed']}; columns are solved one by one", RuntimeWarning, stacklevel=3)
             return None
         if not _block_solves['verified']:
-            single = self.solve(device[:, 0], transpose=transpose)
-            mismatch = float(cp.linalg.norm(solution[:, 0] - single)) / max(float(cp.linalg.norm(single)), 1e-300)
+            column_norms = cp.linalg.norm(device, axis=0)
+            column = int(cp.argmax(column_norms))
+            if not float(column_norms[column]) > 0.0:   # zero rhs block: zero solutions, nothing to compare
+                return solution
+            single = self.solve(device[:, column], transpose=transpose)
+            mismatch = (float(cp.linalg.norm(solution[:, column] - single))
+                        / max(float(cp.linalg.norm(single)), 1e-300))
             if not mismatch <= BLOCK_SOLVE_RTOL:
                 _block_solves['failed'] = (f'batched cuDSS solve differs from a single solve by {mismatch:.3g} '
                                            f'(> {BLOCK_SOLVE_RTOL:g})')
@@ -2291,6 +2304,8 @@ class CudssFactorization(ProbedFactor):
         result = self._row_scale[:, None] * solution.astype(self.value_dtype, copy=False)
         if self._symmetrizer is not None and transpose:
             result = self._symmetrizer[:, None] * result
+        # the device time, as a single solve's blocking call: the caller's download syncs right after anyway
+        cp.cuda.get_current_stream().synchronize()
         self.solve_seconds += time.perf_counter() - started
         self.n_solves += count
         return result

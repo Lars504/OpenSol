@@ -132,9 +132,10 @@ FUNCTION_DESCRIPTIONS = {   # function -> one-line signature and meaning (descri
     'besselk': 'besselk(v, z): modified Bessel function of the second kind K_v of real order v and real z > 0 or '
                'complex z (CPU only)',
     'spherical_jn': 'spherical_jn(n, z[, derivative]): spherical Bessel function of the first kind j_n of whole '
-                    'order n >= 0 and real or complex z; derivative 1 gives dj_n/dz (default 0; CPU only)',
+                    'order 0 <= n <= 10000 and real or complex z; derivative 1 gives dj_n/dz (default 0; CPU only)',
     'spherical_yn': 'spherical_yn(n, z[, derivative]): spherical Bessel function of the second kind y_n of whole '
-                    'order n >= 0 and real z > 0 or complex z; derivative 1 gives dy_n/dz (default 0; CPU only)',
+                    'order 0 <= n <= 10000 and real z > 0 or complex z; derivative 1 gives dy_n/dz (default 0; CPU '
+                    'only)',
     'j0': 'j0(x): Bessel function of the first kind J_0 (real x)',
     'j1': 'j1(x): Bessel function of the first kind J_1 (real x)',
     'y0': 'y0(x): Bessel function of the second kind Y_0, for x > 0 (-inf at 0, nan below)',
@@ -188,6 +189,7 @@ _SYNTAX_HINTS = {   # disallowed AST node / operator class -> actionable message
 }
 
 MAX_EXPRESSION_LENGTH = 2000
+MAX_SPHERICAL_ORDER = 10_000   # spherical_jn / _yn order cap (Mie series of a sphere ~1600 wavelengths in radius)
 # C-level imports (e.g. cupy compiling a kernel on first use) look up __import__ in the calling frame's builtins, so an
 # empty dict raises KeyError '__import__'; the whitelist (no attributes, no free name outside the namespace) keeps it
 # unreachable from expression text.
@@ -252,9 +254,9 @@ class Expression:
         if self._powers:
             scope[_POWER] = table['pow']
         try:
-            # numpy warns on NaN / inf where cupy is silent (e.g. the unused branch of where(x > 0, sqrt(x), 0)):
-            # silent on both backends, non-finite values that are used are refused downstream
-            with np.errstate(invalid='ignore', divide='ignore'):
+            # numpy warns on NaN / inf where cupy is silent (e.g. the unused branch of where(x > 0, sqrt(x), 0) or of
+            # where(x < 700, exp(x), 0)): silent on both backends, non-finite values that are used are refused downstream
+            with np.errstate(invalid='ignore', divide='ignore', over='ignore'):
                 result = eval(self._code, _EVAL_GLOBALS, scope)
         except _EVALUATION_ERRORS as exc:
             raise ExpressionError(f'cannot evaluate {_quoted(self.text)}: {exc}') from exc
@@ -530,6 +532,8 @@ def _spherical_function(name, scipy_name):
     derivative 0 or 1 (expression numbers arrive as floats; scipy wants an integer order and a bool)."""
     def call(order, argument, derivative=0.0):
         n = _whole_number(name, 'order n', order)
+        if n > MAX_SPHERICAL_ORDER:   # scipy recurs n times per argument: a typo like 1e8 would hang the evaluation
+            raise ExpressionError(f'{name}() takes an order n <= {MAX_SPHERICAL_ORDER}, got {n}')
         flag = _whole_number(name, 'derivative', derivative)
         if flag > 1:
             raise ExpressionError(f'{name}() takes derivative 0 or 1, got {flag}')

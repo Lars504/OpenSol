@@ -57,6 +57,7 @@ def run_adaptation(spec, registry, build, emit, control, service, on_session):
     stop_reason, message, started = 'max_levels', '', False
     previous_scattering, delta_s_tolerance = None, None   # S matrices of the last level; delta_s once level 0 has S
     level_runs = []   # [(label, summary)] of every computed level (summed_runs)
+    last_kept_start = 0   # start of the last computed level's snapshots in kept_snapshots
 
     def first_estimates(built):   # level 0, before its run: after the build, which validated the spec
         nonlocal estimates
@@ -118,15 +119,31 @@ def run_adaptation(spec, registry, build, emit, control, service, on_session):
             if stop_reason is not None:
                 break
             if adaptation.keep_levels:
+                last_kept_start = len(kept_snapshots)
                 kept_snapshots += [replace(snapshot, label=f'level {level}' + (f': {snapshot.label}' if snapshot.label
                                                                                 else ''), live=False, solutions={})
                                    for snapshot in session.snapshots]   # solutions belong to that level's solvers
             level_spec, estimates = next_spec, next_estimates
+        if previous is None and stop_reason == 'failed':
+            # building the failed level closed the last computed one: run that one again so its fields stay live
+            last_level = len(levels) - 1
+            emit(LogEvent('info', f'mesh refinement: running level {last_level} again for its fields'))
+            outcome = _build_and_run(last_spec, registry, build, emit, control, service, on_session,
+                                     started=started, run_emit=stages.stage_emit(_stage_name(last_level)),
+                                     label=f'rerun of level {last_level}: ')
+            if outcome.failure is None:
+                previous, last_summary = outcome.session, outcome.summary
+                level_runs.append((f'level {last_level} again', outcome.summary))
+                del kept_snapshots[last_kept_start:]   # its own snapshots are live again
+            else:
+                if outcome.session is not None:
+                    release_session(on_session, outcome.session, emit)
+                emit(LogEvent('warning', f'mesh refinement: {outcome.failure.message}; no fields are live'))
     summary = dict(last_summary)   # level 0 ran: its failures returned (or raised) above
     report = convergence_report(adaptation, setup, levels, stop_reason, message, last_spec)
     summary['convergence'] = report
     summary.update(summed_runs(level_runs))
-    if previous is None:   # the level after the last computed one failed: its session (and snapshots) are gone
+    if previous is None:   # the failed level's rerun of the last computed one failed too: no session is live
         summary['snapshot_times'], summary['snapshot_labels'], summary['live_snapshot'] = [], [], None
         summary['snapshot_solutions'] = []
     elif kept_snapshots:
@@ -349,7 +366,8 @@ def scattering_matrices(session) -> dict:
 
 def max_delta_s(previous, current):
     """Largest |S_ij(current) - S_ij(previous)| over the (physics, frequency) keys of both levels (frequencies matched
-    to 1e-9 relative); inf when the port labels differ, None without a common key."""
+    to 1e-9 relative); inf when the port labels differ, NaN when a matched S matrix is not finite, None without a
+    common key."""
     largest = None
     for (name, frequency), (labels, s) in current.items():
         match = next((value for (other_name, other_frequency), value in previous.items()
@@ -359,6 +377,8 @@ def max_delta_s(previous, current):
         if match[0] != labels or match[1].shape != s.shape:
             return math.inf
         change = float(np.max(np.abs(s - match[1]))) if s.size else 0.0
+        if math.isnan(change):   # Python max() would drop a NaN that is not its first argument
+            return math.nan
         largest = change if largest is None else max(largest, change)
     return largest
 
@@ -387,6 +407,8 @@ def level_stop(values, tolerance, level, max_levels, delta_s_values=(), delta_s_
             texts.append(f'relative change {change:.3g} (tolerance {tolerance:.3g})')
     if delta_s_tolerance is not None:
         delta = delta_s_values[-1] if delta_s_values else None
+        if level > 0 and delta is not None and math.isnan(delta):
+            return 'not_finite', f'an S matrix is not finite at level {level} or the level before; refinement stopped'
         if level > 0 and (delta is None or not math.isfinite(delta)):
             return 'not_finite', (f'no S-matrix change at level {level} (frequencies or ports differ between levels); '
                                   'refinement stopped')

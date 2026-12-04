@@ -10,7 +10,8 @@ _HERE = Path(__file__).resolve().parent
 
 def render_page(template_file, data_marker, data):
     """The text of the page viz/<template_file> with page_common.js at COMMON_MARKER and data at data_marker (JSON,
-    '</' escaped so it cannot close its script element); each marker must stand in the template exactly once."""
+    '<' escaped so it cannot close or comment out its script element); each marker must stand in the template exactly
+    once."""
     template = (_HERE / template_file).read_text(encoding='utf-8')
     common = (_HERE / COMMON_FILE).read_text(encoding='utf-8')
     for marker in (COMMON_MARKER, data_marker):
@@ -18,7 +19,8 @@ def render_page(template_file, data_marker, data):
             raise RuntimeError(f'{template_file} holds {marker} {template.count(marker)} times, not once')
     if '</script' in common.lower() or data_marker in common:
         raise RuntimeError(f'{COMMON_FILE} holds a closing script tag or {data_marker}')
-    text = json.dumps(data, separators=(',', ':'), allow_nan=False).replace('</', '<\\/')
+    # every '<' as < (only JSON strings hold one): no '</script' and no '<!--' (script-data escape states)
+    text = json.dumps(data, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c')
     # the shared code first: the data (titles, labels) may hold any text, the marker too
     return template.replace(COMMON_MARKER, common, 1).replace(data_marker, text, 1)
 

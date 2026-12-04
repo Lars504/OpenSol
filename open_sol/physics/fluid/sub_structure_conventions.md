@@ -13,6 +13,11 @@ and docstrings; settings: their help texts.
 - The float32 steady state is biased: per-step rounding (~1e-7 of u) acts as a source the slowest decay integrates, up
   to ~eps32 x decay steps (falling_film u_surface at 10 / 20 / 40 cells: ~1.4e-5 / 4e-5 / 2.3e-4, growing ~(H/dx)^2,
   unchanged by a longer march); reference tolerances below that cannot pass.
+- Steady march: a change at the float32 noise floor ends it (two floor checks in a row); a change that grows past
+  NOISE_FLOOR_GROWTH x the first one is not floor (an unsteady flow ends unconverged with a warning, not "converged").
+- `_rescale_populations` (dt change, e.g. a T-dependent viscosity moving nu_max) keeps only the equilibrium part: the
+  viscous non-equilibrium populations restart from 0. Open: a TRT-aware rescale of the symmetric neq part by
+  (dt_new tau+_new) / (dt_old tau+_old) (half_storage-aware).
 - Transient: the published velocity lags the probe time by ~half a lattice step (`selftests_time.py` tolerances).
 - Symmetry feature = the slip face (kind 'slip' in `_FACE_FEATURE_KINDS`) as a model mirror plane; slip is the exact
   even mirror of the lattice (halfway bounce-back where the mirrored upstream cell is solid). Corner diagonals beside a

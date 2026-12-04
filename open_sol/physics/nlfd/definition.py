@@ -270,14 +270,14 @@ def _validate_chi3_medium(vctx, physics_spec, feature_spec, values):
     scales = {'THG / TFG': values['thg_scale'], 'FWM': values['fwm_scale']}
     scaled = {process: scale for process, scale in scales.items() if scale != 1.0}
     process_text = ('one chi3 for every process (THG, SPM, FWM)' if not scaled else
-                    'per-process chi3: ' + ', '.join(f'{process} x {scale:g}' for process, scale in scaled.items())
-                    + ' (power_exchange_imbalance no longer ~0)')
+                    'per-process chi3 (each with its back-action): '
+                    + ', '.join(f'{process} x {scale:g}' for process, scale in scaled.items()))
     if values['miller_scaling']:
         process_text += (f"; Miller's rule relative to SPM at {wavelength_nm:.4g} nm (chi1 per channel evaluated at "
                          'build, the run log lists the scaled factors)')
     issues = [Issue('info', path, f'{text}; {process_text}')]
     if chi_xxxx.imag != 0:
-        issues.append(Issue('info', path, 'Im chi3 < 0 (two-photon absorption): pump_depleted SPM / XPM absorb '
+        issues.append(Issue('info', path, 'Im chi3 < 0 (two-photon absorption): pump_depleted SPM / XPM / FWM / THG absorb '
                                           '(scalar nonlinear_absorption; q_abs of the channels with the picard '
                                           'iteration), and the power exchange identity is no longer 0'))
     if values['free_carriers']:
@@ -809,9 +809,9 @@ CHI3_MEDIUM_PARAMS = (
           help='Im chi_xxxx (< 0 = loss).',
           tip='Imaginary part of the third-order susceptibility: zero or negative (absorption).'),
     Param('thg_scale', 'float', 1.0, label='Third-harmonic factor', unit='1',
-          help='Factor on chi3 for THG (3 w) and TFG (w1 + w2 + w3) of this medium (real THG chi3 differs from the '
-               'Kerr one); 1 = Kerr chi3, 0 drops them. != 1 breaks full permutation symmetry '
-               '(power_exchange_imbalance no longer ~0).',
+          help='Factor on chi3 for THG (3 w) and TFG (w1 + w2 + w3) of this medium and their back-action onto the '
+               'pump (3 w - w - w -> w), so the power exchange stays balanced (real THG chi3 differs from the Kerr '
+               'one); 1 = Kerr chi3, 0 drops them.',
           tip='Multiplies the third-order susceptibility for third-harmonic generation only; 1 uses the Kerr value.'),
     Param('fwm_scale', 'float', 1.0, label='Four-wave mixing factor', unit='1',
           help='Factor on chi3 for FWM (w1 + w2 - w3 onto a channel, not SPM / XPM) of this medium; 1 = Kerr chi3, '
@@ -1597,8 +1597,9 @@ _SCALAR_OUTPUTS_HELP = (
     '(depleted pump, pump_depleted only), 0 on inputs undepleted. power_exchange_imbalance (1): |sum_k W_k| / sum_k '
     '|W_k| over the whole mixing table, ~1e-12 for real Kleinman-symmetric tensors whatever the fields: an '
     'implementation check, not convergence (larger for general / non-Kleinman d, per-process or Miller factors, Im '
-    'chi3 and carriers, where the sum is the nonlinear loss). nonlinear_absorption (W/m): -W of the applied SPM / XPM '
-    'terms of chi3 media and sigma3 sheets (TPA; 0 undepleted). free_carrier_absorption (W/m): -W of the carrier '
+    'chi3 and carriers, where the sum is the nonlinear loss). nonlinear_absorption (W/m): -sum_k W_k of every applied '
+    'mixing term of the media and sheets (TPA, incl. Im chi3 of FWM / THG; a non-symmetric tensor adds its imbalance; '
+    '0 undepleted). free_carrier_absorption (W/m): -W of the carrier '
     'polarisation over every channel (> 0 absorbs). peak_carrier_density (1/m^3): the largest steady-state N. '
     'iterations (1): sweeps or Newton steps of the last solve (1 undepleted, summed over continuation steps); '
     "residual (1): the last iterate's largest relative channel change (0 undepleted).")

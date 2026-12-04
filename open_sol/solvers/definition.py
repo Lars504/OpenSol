@@ -77,6 +77,14 @@ def _arpack_unavailable(backend) -> dict:
                                                     cudss_names, 'superlu')}
 
 
+def _nedelec_krylov_unavailable(backend) -> dict:
+    """SolverType.unavailable_choices of nedelec_krylov: coarse back ends without their package or GPU-only on the
+    cpu (the same reasons as its validate and backend misfit)."""
+    return {'coarse_back_end': _direct_choice_reasons(nedelec_krylov.COARSE_BACK_ENDS, backend,
+                                                      sparse_direct.CUDSS_BACK_ENDS, sparse_direct.CUDSS_BACK_ENDS,
+                                                      'scipy_splu')}
+
+
 _GUI_HOST_LIBRARIES = ' / '.join(_gui_library_name(name) for name in host_direct.HOST_DIRECT_DOUBLE_BACK_ENDS)
 _GUI_HOST_MIXED_LIBRARIES = ' / '.join(_gui_library_name(name) for name in host_direct.HOST_DIRECT_MIXED_BACK_ENDS)
 _HOST_DIRECT_MIXED_HELP = (
@@ -322,25 +330,28 @@ def _validate_sparse_direct(vctx, values, path):
     back_end = values.get('back_end')
     if back_end in host_direct.HOST_DIRECT_BACK_ENDS:
         if not host_direct.host_direct_available(back_end):
-            return [Issue('error', path, host_direct.missing_text(back_end))]
+            return [Issue('error', path, host_direct.missing_text(back_end),
+                          missing_package=host_direct.missing_package(back_end))]
         if not sparse_direct.scipy_available():
             return [Issue('error', path, f"back_end '{back_end}' needs scipy (sparse matrix handling), which is not "
-                                         'installed: pip install scipy')]
+                                         'installed: pip install scipy', missing_package='scipy')]
         return []
     if values.get('back_end') in sparse_direct.CUDSS_BACK_ENDS:
         from .cudss_factor import cudss_available
         if not cudss_available():
             return [Issue('error', path, f"back_end '{values['back_end']}' needs nvmath-python with cuDSS, which is not "
-                                         "installed: pip install nvmath-python[cu12] (or [cu13]), or use 'auto'")]
+                                         "installed: pip install nvmath-python[cu12] (or [cu13]), or use 'auto'",
+                          missing_package='nvmath-python')]
         return []
     if sparse_direct.scipy_available():
         return []
     if solver_backend(vctx.spec) == 'cpu' and values.get('back_end') != 'cusolver_qr':
         return [Issue('error', path, 'the CPU backend factorises with scipy (SuperLU), which is not installed: pip '
-                                     'install scipy')]
+                                     'install scipy', missing_package='scipy')]
     if values.get('back_end') == 'scipy_splu':
         return [Issue('error', path, "back_end 'scipy_splu' needs scipy, which is not installed: pip install scipy, or "
-                                     "choose 'cusolver_qr' (GPU sparse QR, up to ~1e5 unknowns) or 'auto'")]
+                                     "choose 'cusolver_qr' (GPU sparse QR, up to ~1e5 unknowns) or 'auto'",
+                      missing_package='scipy')]
     if values.get('back_end') == 'auto':
         return [Issue('info', path, "scipy is not installed, so back_end 'auto' uses 'cusolver_qr' (GPU sparse QR: one "
                                     'factorisation per solve, up to ~1e5 unknowns); pip install scipy for '
@@ -378,7 +389,7 @@ def _validate_banded(vctx, values, path):
     issues = []
     if not sparse_direct.scipy_available():
         issues.append(Issue('error', path, 'the banded solver factorises with scipy (cholesky_banded), which is not '
-                                           'installed: pip install scipy'))
+                                           'installed: pip install scipy', missing_package='scipy'))
     if vctx.spec.dimensions != 1:
         issues.append(Issue('error', path, f'the banded solver solves 1D models only (this model is '
                                            f'{vctx.spec.dimensions}D): use a pcg or sparse_direct node'))
@@ -481,10 +492,12 @@ def _validate_arpack(vctx, values, path):
     factorization = values.get('factorization')
     if (factorization in host_direct.HOST_DIRECT_FACTORIZATIONS
             and not host_direct.host_direct_available(factorization)):
-        return [Issue('error', path, host_direct.missing_text(factorization))]
+        return [Issue('error', path, host_direct.missing_text(factorization),
+                      missing_package=host_direct.missing_package(factorization))]
     if factorization in arpack_shift_invert.CUDSS_FACTORIZATIONS and not cudss_available():
         return [Issue('error', path, f"factorization '{factorization}' needs nvmath-python with cuDSS, which is not "
-                                     "installed: pip install nvmath-python[cu12] (or [cu13]), or use 'superlu'")]
+                                     "installed: pip install nvmath-python[cu12] (or [cu13]), or use 'superlu'",
+                      missing_package='nvmath-python')]
     return []
 
 ARPACK_SHIFT_INVERT = SolverType(
@@ -516,9 +529,9 @@ BLOCK_EIGEN_PARAMS = (
           tip='Extra search vectors; 0 picks a suitable number. More can converge in fewer iterations but use more '
               'memory.'),
     Param('max_iterations', 'int', 0, label='Max iterations', min=0,
-          help='Block iterations before the solve stops unconverged (a warning); 0 = the physics\' default (the '
-               "'linear' CG iteration limit of solid_mechanics_3d), else "
-               f'{block_eigen.DEFAULT_MAX_ITERATIONS}.',
+          help='Block iterations before the solve stops unconverged (a warning); 0 = '
+               f'{block_eigen.DEFAULT_MAX_ITERATIONS} (not the linear CG limit: block iterations converge in far '
+               'fewer).',
           tip='Upper limit of search iterations; 0 picks a suitable number.'),
     Param('precision', 'choice', 'mixed', label='Solver precision', choices=block_eigen.PRECISIONS,
           choice_labels=(('mixed', 'Mixed precision'), ('double', 'Double precision')),
@@ -662,15 +675,17 @@ def _validate_nedelec_krylov(vctx, values, path):
     direct one without its package: errors."""
     if not sparse_direct.scipy_available():
         return [Issue('error', path, 'nedelec_krylov needs scipy (sparse products, the coarse factor): pip install '
-                                     'scipy')]
+                                     'scipy', missing_package='scipy')]
     choice = values.get('coarse_back_end')
     if choice in sparse_direct.CUDSS_BACK_ENDS:
         from .cudss_factor import cudss_available
         if not cudss_available():
             return [Issue('error', path, f"coarse_back_end '{choice}' needs nvmath-python with cuDSS: pip install "
-                                         "nvmath-python[cu12] (or [cu13]), or use 'auto'")]
+                                         "nvmath-python[cu12] (or [cu13]), or use 'auto'",
+                          missing_package='nvmath-python')]
     if choice in host_direct.HOST_DIRECT_BACK_ENDS and not host_direct.host_direct_available(choice):
-        return [Issue('error', path, host_direct.missing_text(choice))]
+        return [Issue('error', path, host_direct.missing_text(choice),
+                      missing_package=host_direct.missing_package(choice))]
     return []
 
 
@@ -697,7 +712,7 @@ NEDELEC_KRYLOV = SolverType(
     operators=('complex_symmetric', 'general'), backends=('gpu', 'cpu'), precisions=('double',),
     grids=(TETRAHEDRON_MESH,), create=_create_nedelec_krylov, validate=_validate_nedelec_krylov,
     memory_estimate=_empty_memory_estimate, time_estimate=nedelec_krylov.time_estimate,
-    backend_misfit=_nedelec_krylov_misfit)
+    backend_misfit=_nedelec_krylov_misfit, unavailable_choices=_nedelec_krylov_unavailable)
 
 
 SOLVER_TYPES = (PCG, LINE_BLOCK, SPARSE_DIRECT, BANDED, ARPACK_SHIFT_INVERT, BLOCK_EIGEN, EXPLICIT_KERNELS,

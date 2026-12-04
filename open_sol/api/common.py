@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..core.backend import gpu_available
 from ..io.model_io import load_model, save_model
 from ..io.results_io import FieldRecord
 from ..model.describe import REFERENCE_FILE, TEMPLATES_FILE
@@ -76,9 +77,11 @@ def _as_spec(spec) -> ModelSpec:
 
 
 def _apply_backend(spec, backend):
-    """Set solver_defaults.backend unless backend is None (validation reports a value outside SOLVER_BACKENDS)."""
+    """Set solver_defaults.backend unless backend is None (validation reports a value outside SOLVER_BACKENDS); asks
+    the driver once (gpu_available, cached) so schema.solver_backend's 'auto' sees a machine with cupy but no device."""
     if backend is not None:
         spec.solver_defaults.backend = backend
+    gpu_available()
 
 
 def apply_parameters(spec, parameters):

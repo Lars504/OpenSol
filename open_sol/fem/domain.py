@@ -65,7 +65,8 @@ class TriangleDomain:
 
     def physical_extent(self):
         """(x_min, x_max, y_min, y_max) of the window (the PML ring excluded)."""
-        return 0.0, self.size_x, 0.0, self.size_y
+        x0, y0, x1, y1 = self.mesh.window
+        return float(x0), float(x1), float(y0), float(y1)
 
     def window_elements(self) -> np.ndarray:
         """Bool per element: True inside the window (not in the PML layer ring)."""

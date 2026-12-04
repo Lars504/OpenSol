@@ -27,8 +27,8 @@ import numpy as np
 
 from ...core.backend import array_module_of
 from ...core.constants import EPS0, HBAR, MU0
-from ..em.adjoint import (EpsSensitivity, adjoint_source, objective_cotangents, permittivity_gradients,
-                          sensitivity_density)
+from ..em.adjoint import (EpsSensitivity, _summed_face_currents, adjoint_source, objective_cotangents,
+                          permittivity_gradients, sensitivity_density)
 from ..em.harmonic import face_mean_at_centres
 from ..em.yee_grid import cell_row
 from .iteration import _scale_blocks, block_norms, real_gmres
@@ -197,9 +197,11 @@ def _channel_backward(nl, index, cell_part, objective_faces, received, media, gr
     adjoint = _zero_pinned(adjoint.reshape(shape), physics)
     phasor = nl._sources.get(index)
     if gradients is not None:
-        currents = phasor.face_currents(physics, physics.system) if phasor is not None and not ez else None
-        channel_gradients = permittivity_gradients(physics, adjoint, physics._wall_rows, face_currents=currents,
-                                                   face_cotangents=None if ez or received is None else received)
+        # hz: the rhs W J of every face-current source (dipoles too, as face_curls) and the W of the stored face
+        # fields, whose cotangents are face_parts (objective faces + received)
+        channel_gradients = permittivity_gradients(physics, adjoint, physics._wall_rows,
+                                                   face_currents=None if ez else _summed_face_currents(physics),
+                                                   face_cotangents=None if ez else face_parts)
         for name, values in channel_gradients.items():
             if name in gradients:
                 gradients[name] += values

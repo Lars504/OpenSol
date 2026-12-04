@@ -106,7 +106,8 @@ DENSITY_PARAM = _material_property(
               'Typical: silica 2200, silicon 2329, gold 19300.',
     tip='Mass density. Solid mechanics uses it only in eigenfrequency, optomechanics and frequency response '
         'studies.\n\nTypical: silica 2200, silicon 2329, gold 19300.')
-# 2D solid_mechanics only: read by the optomechanical_coupling overlap alone (the strain-optic couplings are diagonal).
+# solid_mechanics and solid_mechanics_3d (optional array there): read by the optomechanical_coupling overlap alone
+# (the strain-optic couplings are diagonal).
 PHOTOELASTIC_P44_PARAM = _material_property(
     'photoelastic_p44', 'Photoelastic coefficient p44', '1',
     help_text='Shear strain-optic coefficient: Delta(1/n^2)_xy = p44 x 2 strain_xy (Voigt; cubic axes along x, y, '
@@ -993,6 +994,11 @@ def _validate_thermoelastic_damping(vctx, physics_spec, feature_spec, values):
         refused.append('an azimuthal_order other than 0')
     if refused:
         issues.append(Issue('error', path, f"thermoelastic_damping does not model {', '.join(refused)}"))
+    if settings.get('geometric_nonlinearity'):   # the source reads B_L u only; the B_NL(u0) u part needs a fem source
+        issues.append(Issue('warning', path, 'thermoelastic_damping reads the small-strain mode strain: with '
+                                             'geometric_nonlinearity the strain the static deformation adds to the mode '
+                                             '(grad u0 . grad u) is left out, so Q_TED is off where the static '
+                                             'rotations reach the mode strains (a buckled or strongly deflected beam)'))
     for material, properties, _ in merged_materials(vctx):
         if properties is None or not material.selection:
             continue

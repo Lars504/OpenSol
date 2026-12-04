@@ -280,7 +280,9 @@ q_accum_je_half = twin('em2d.q_accum_je_half', cp.ElementwiseKernel(
     'q_accum_je_half'), _q_accum_je_half_host)
 
 
-# Ohmic sigma (E^{n+1})^2 dt (needs no centring), on the bounding box of the sigma_e > 0 cells (float32 sigma_e, q).
+# Ohmic sigma (E^{n+1})^2 dt on the bounding box of the sigma_e > 0 cells (float32 sigma_e, q). Not time-centred: the
+# semi-implicit update dissipates sigma ((E^n + E^{n+1}) / 2)^2 dt, so a cw cell counts 1 / cos^2(omega dt / 2), i.e.
+# + tan^2(omega dt / 2) (~1 % at omega dt 0.2) too much; centring needs an E^n copy on the box (hz q_accum_hz likewise).
 def _q_accum_ohmic_host(sigma, ez, dt, q):
     q += dt * sigma * ez * ez
 

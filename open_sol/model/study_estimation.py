@@ -64,6 +64,7 @@ class _Estimation:
         self.runs = []            # [(label, summary)] of every computed run (summed_runs)
         self.cache = {}           # z tuple -> weighted residuals of an evaluated point
         self.best = None          # {'key', 'cost', 'residuals', 'derived', 'evaluation'} of the lowest cost
+        self.points = {}          # z tuple -> such a record of every finite-cost evaluation
         self.history = {'evaluation': [], 'cost': [], 'parameters': {name: [] for name in resolved.names}}
         self.wall_start = time.perf_counter()
 
@@ -86,7 +87,8 @@ class _Estimation:
         if stop_reason != 'cancelled' and self.session_key != self.best['key']:
             self._best_point_run()
         summary = dict(self.session_summary)
-        statistics = (fit_statistics(jacobian_record[0], jacobian_record[1], resolved.scale, resolved.absolute_sigma)
+        statistics = (fit_statistics(jacobian_record[0], jacobian_record[1], resolved.scale, resolved.absolute_sigma,
+                                     at_bound=jacobian_record[2], names=resolved.names)
                       if jacobian_record is not None else
                       {'rank': None, 'reduced_chi_square': None, 'standard_errors': None, 'correlation': None,
                        'note': 'no Jacobian at the best point (nelder_mead, or the search stopped early)'})
@@ -111,7 +113,10 @@ class _Estimation:
                                    diff_step=resolved.diff_step, x_scale=1.0, ftol=resolved.tolerance,
                                    xtol=resolved.tolerance, gtol=resolved.tolerance, max_nfev=resolved.max_evaluations)
             reason = 'converged' if result.status > 0 else 'max_evaluations'
-            return reason, str(result.message), (result.jac, result.fun)
+            solution = tuple(float(value) for value in np.asarray(result.x, dtype=np.float64))
+            if solution in self.points:   # fitted = scipy's solution (its Jacobian), not a lower finite-difference probe
+                self.best = self.points[solution]
+            return reason, str(result.message), (result.jac, result.fun, np.asarray(result.active_mask) != 0)
         bounds = Bounds(lower, upper) if np.any(np.isfinite(lower)) or np.any(np.isfinite(upper)) else None
         result = minimize(self.cost, start, method='Nelder-Mead', bounds=bounds,
                           options={'maxfev': resolved.max_evaluations, 'xatol': resolved.tolerance,
@@ -172,9 +177,12 @@ class _Estimation:
         for name, value in zip(self.resolved.names, values):
             self.history['parameters'][name].append(float(value))
         self.emit(LogEvent('info', f'parameter estimation, evaluation {index}: cost {cost:.6g}'))
-        if math.isfinite(cost) and (self.best is None or cost < self.best['cost']):
-            self.best = {'key': key, 'cost': cost, 'residuals': residuals, 'evaluation': index,
-                         'derived': {name: float(value) for name, value in summary['derived'].items()}}
+        if not math.isfinite(cost):
+            return
+        self.points[key] = {'key': key, 'cost': cost, 'residuals': residuals, 'evaluation': index,
+                            'derived': {name: float(value) for name, value in summary['derived'].items()}}
+        if self.best is None or cost < self.best['cost']:
+            self.best = self.points[key]
 
     def _weighted_residuals(self, summary):
         """Residuals of the live run: targets from the summary's derived values (parity sectors: the combined ones),

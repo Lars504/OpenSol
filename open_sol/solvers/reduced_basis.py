@@ -9,7 +9,8 @@ and adds that solution to the basis. Run-backend arrays (numpy / scipy CSR or cu
 # by cond(A) times that, near a resonance of quality Q about Q times). Basis: Gram-Schmidt twice against the kept
 # columns, a solution keeping less than DEFLATION_TOLERANCE of its norm adds nothing; a full basis restarts from the new
 # solution (a sequential sweep then tracks the local band). The QR runs on the kept columns only, so a rank-deficient W
-# (a basis vector with A v ~ 0, impossible for a non-singular A) would surface as an inaccurate solve, never accepted.
+# (a basis vector with A v ~ 0, impossible for a non-singular A) would surface as an inaccurate solve or an exactly
+# singular R (`_least_squares` None), a rejected try either way, never accepted.
 # Several right-hand sides per point (the em3d tetrahedral driven solve: volume sources + every port excitation):
 # try_reduced_block shares A V and the QR among the columns and accepts the point only when every column meets the
 # tolerance (else one exact factorisation solves them all anyway); add_block keeps one point's columns together (a
@@ -66,8 +67,11 @@ class ResidualReducedBasis:
         basis = self.columns[:, :self.size]
         images = operator @ basis   # (n, k) dense
         images = xp.asarray(images, dtype=np.complex128)
-        q, r = xp.linalg.qr(images)
-        coordinates = xp.linalg.solve(r, q.conj().T @ rhs)
+        coordinates = self._least_squares(images, rhs)
+        if coordinates is None:
+            self.last_residual = math.nan
+            self.n_rejected += 1
+            return None
         residual = float(xp.linalg.norm(rhs - images @ coordinates)) / rhs_norm
         self.last_residual = residual
         if not (math.isfinite(residual) and residual <= self.tolerance):
@@ -86,13 +90,20 @@ class ResidualReducedBasis:
         if rhs.ndim != 2 or rhs.shape[0] != self.n_unknowns:
             raise ValueError(f'{self.label}: rhs block of shape {rhs.shape}, the basis has {self.n_unknowns} unknowns')
         rhs_norms = xp.linalg.norm(rhs, axis=0)
+        if rhs.shape[1] == 0 or float(rhs_norms.max()) == 0.0:   # all-zero block: X = 0, no factorisation
+            self.n_reduced += 1
+            self.last_residual = 0.0
+            return xp.zeros(rhs.shape, dtype=np.complex128)
         if self.size == 0:
             self.last_residual = math.nan
             return None
         basis = self.columns[:, :self.size]
         images = xp.asarray(operator @ basis, dtype=np.complex128)   # (n, size) dense
-        q, r = xp.linalg.qr(images)
-        coordinates = xp.linalg.solve(r, q.conj().T @ rhs)          # (size, k)
+        coordinates = self._least_squares(images, rhs)              # (size, k)
+        if coordinates is None:
+            self.last_residual = math.nan
+            self.n_rejected += 1
+            return None
         residual_norms = xp.linalg.norm(rhs - images @ coordinates, axis=0)
         relative = xp.where(rhs_norms > 0.0, residual_norms / xp.where(rhs_norms > 0.0, rhs_norms, 1.0), 0.0)
         residual = float(relative.max()) if relative.size else 0.0   # one host sync per point
@@ -103,6 +114,16 @@ class ResidualReducedBasis:
         self.n_reduced += 1
         self.worst_accepted = max(self.worst_accepted, residual)
         return basis @ coordinates
+
+    def _least_squares(self, images, rhs):
+        """Coordinates R^-1 Q^H rhs of the thin QR of W = images, None when R is exactly singular (numpy raises; cupy
+        returns non-finite values, which the residual test rejects)."""
+        xp = self._xp
+        q, r = xp.linalg.qr(images)
+        try:
+            return xp.linalg.solve(r, q.conj().T @ rhs)
+        except np.linalg.LinAlgError:
+            return None
 
     def add_block(self, solutions) -> int:
         """Add the k exact solution columns (n, k) of one point (one exact solve in the record); a basis without room

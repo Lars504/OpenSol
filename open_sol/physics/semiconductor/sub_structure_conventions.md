@@ -7,6 +7,10 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
 ## Numerics
 - Geometry enters only through `face_length` (ring face area when axisymmetric) and `cell_area` (ring volume), so a new
   term built from them needs no axisymmetric branch; triangles carry 2 pi in their P1 weights.
+- SG face terms come only from `drift_diffusion.sg_bernoulli` (B(d) and B(-d) each evaluated, never B(d) + d, which
+  cancels at large -d; a varying n_i enters as band offsets +-ln(n_i ratio) on the face, zero for a uniform n_i).
+- Newton carrier error is |dn| / (n + min(n_i, neutral density)) (`carrier_error_floor`): the minority carriers
+  converge too, at the cost of a few iterations where they are tiny.
 - Chord steps count in `newton_iterations` (and `chord_steps`): factorisations < iterations, so a self-test or time
   check counting factorisations per Newton iteration must allow for them.
 - Newton stall in strong inversion (gated stacks, no current): a near-null Jacobian mode (surface electrons tied to the

@@ -22,7 +22,7 @@ from ..em.adjoint import is_objective
 from ...core.design_density import DesignRegion, paint_regions
 from ..em.solvers.fdfd_2d import FDFDPhysics
 from ..em.yee_grid import grid_cell_widths
-from .absorption import absorbed_power_density, carrier_density, kerr_density, kerr_terms, sheet_kerr_sites, work_fields
+from .absorption import absorbed_power_density, carrier_density
 from .adjoint import cascade_sensitivity
 from .iteration import (ITERATION_METHODS, PumpDepletedSettings, solve_newton_krylov, solve_pump_depleted,
                         solve_undepleted)
@@ -30,7 +30,7 @@ from .media import bulk_medium
 from .mixing import (MILLER_REFERENCE_HARMONICS, build_mixing_table, describe_mixing, inexact_term_issues,
                      miller_scales, resolve_channels, scaled_table, solve_order)
 from .renderer import NonlinearRenderer
-from .sheets import line_sheet, sheet_site_work, surface_sheet
+from .sheets import line_sheet, surface_sheet
 from .sources import (ChannelFieldStore, FreeCarriers, KerrOperatorTerm, NewtonLinearization,
                       NonlinearPolarizationPhasor, cell_areas, delivered_power)
 
@@ -523,8 +523,9 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
 
     def scalars(self) -> dict:
         """power_exchange_<channel> = W_k [W/m] of the applied terms incl. free carriers (2D: per unit length in z),
-        power_exchange_imbalance = |sum W| / sum |W| of every table term, nonlinear_absorption = -W of the applied Kerr
-        terms (bulk media and sheets: TPA), free_carrier_absorption = -W of the carrier terms, peak_carrier_density
+        power_exchange_imbalance = |sum W| / sum |W| of every table term, nonlinear_absorption = -sum W of every applied
+        mixing term (pump_depleted; bulk media and sheets: TPA incl. Im chi3 of FWM / THG), free_carrier_absorption =
+        -W of the carrier terms, peak_carrier_density
         [1/m^3], iterations (sweeps / Newton steps) and residual of the last solve."""
         if self.cascade is None:
             return {}
@@ -542,10 +543,11 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
             exchange = [power_of(source) for source in self._diagnostic_sources.values()]
             total = sum(abs(power) for power in exchange)
             scalars['power_exchange_imbalance'] = abs(sum(exchange)) / total if total > 0.0 else 0.0
-            scalars['nonlinear_absorption'] = (-sum(self._kerr_work(target, source)
-                                                    for target, source in self._sources.items())
-                                               if self.coupling_mode == 'pump_depleted' else 0.0)
             scalars['free_carrier_absorption'] = -sum(self._carrier_work(target) for target in self._sources)
+            # pump_depleted: every term acts, so -sum_k W_k is the field power lost (absorption.py header)
+            scalars['nonlinear_absorption'] = (-sum(power_of(source) for source in self._sources.values())
+                                               - scalars['free_carrier_absorption']
+                                               if self.coupling_mode == 'pump_depleted' else 0.0)
             scalars['peak_carrier_density'] = (0.0 if self.free_carriers is None
                                                else self.free_carriers.peak_density())
             scalars['iterations'] = float(self.cascade.sweeps)
@@ -564,24 +566,6 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         """W [W/m] of a phasor on its target channel's stored field (bulk centre + sheet site work)."""
         return source.power(self.cell_area)
 
-    def _kerr_work(self, target, source):
-        """W [W/m] of the applied SPM / XPM terms (bulk centre work + sheet site work) of channel `target`'s phasor on
-        the stored fields (< 0: two-photon absorption)."""
-        field = self.store.centre_vector(target)
-        if field is None:
-            return 0.0
-        omega = self.channels[target].omega
-        work = 0.0
-        kerr = kerr_terms(source)
-        if kerr:
-            density = kerr_density(self, target, kerr, work_fields(self, target, kerr, carriers=False))
-            work += delivered_power(omega, field, density, self.cell_area)
-        sheet_part = sheet_kerr_sites(self, target, kerr_terms(source, sheet=True))
-        if sheet_part is not None:
-            sites, sheets, grids = sheet_part
-            work += sheet_site_work(sites, sheets, grids[target], omega, self.xp)
-        return work
-
     def _carrier_work(self, target):
         """W [W/m] of the free-carrier polarisation of channel `target` on the stored fields (< 0: absorption)."""
         if self.free_carriers is None:
@@ -589,7 +573,7 @@ class NonlinearHarmonicPhysics(PhysicsSolver):
         field = self.store.centre_vector(target)
         if field is None:
             return 0.0
-        density = carrier_density(self, target, work_fields(self, target, ()))
+        density = carrier_density(self, target)
         return delivered_power(self.channels[target].omega, field, density, self.cell_area)
 
     def solve_summary(self):

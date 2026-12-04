@@ -201,12 +201,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         conformal_note = self._conformal_pec_note()
         if conformal_note is not None:
             self.finalize_warnings.append(conformal_note)
-        pole_terms = {}   # id(region) -> (region, summed leap-frog pole term of its poles)
-        for pole, _, mask in self.dispersive_regions:
-            region = self.engine.region_by_mask[id(mask)]
-            previous = pole_terms.get(id(region), (region, 0.0))[1]
-            pole_terms[id(region)] = (region, previous + _pole_step_term(pole, self.engine.dt))
-        issue = self.engine.stability_issue(list(pole_terms.values()))
+        issue = self.engine.stability_issue(self._pole_terms())
         if issue is not None:
             labels = ', '.join(_pole_label(pole) for pole, _, _ in self.dispersive_regions)
             raise ValueError(issue + (f' (poles: {labels})' if labels else ''))
@@ -215,6 +210,15 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
             interval = dft_sample_interval(self.engine.dt, self.sources, [monitor.frequencies for monitor in spectral])
             for monitor in spectral:
                 monitor.sample_interval = interval
+
+    def _pole_terms(self):
+        """[(engine pole region, summed leap-frog pole term of its poles)] of the dispersive regions."""
+        pole_terms = {}   # id(region) -> (region, summed term)
+        for pole, _, mask in self.dispersive_regions:
+            region = self.engine.region_by_mask[id(mask)]
+            previous = pole_terms.get(id(region), (region, 0.0))[1]
+            pole_terms[id(region)] = (region, previous + _pole_step_term(pole, self.engine.dt))
+        return list(pole_terms.values())
 
     def _set_field_scale(self):
         """half_storage: a power of two placing the sources' largest field near HALF_STORAGE_PEAK stored units (fp16
@@ -276,9 +280,9 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         for name, error in engine.quantisation_errors.items():
             if name not in self._quantised_arrays:
                 self._quantised_arrays.add(name)
-                notes.append(f'{name} has more distinct values than the uint16 material index holds: re-quantised to '
-                             f'at most {MAX_MATERIAL_IDS - 1} levels (max deviation {error:.3g}, refreshed at every '
-                             'material change)')
+                notes.append(f'{name} has more distinct values (alone or combined with the other arrays) than the '
+                             f'uint16 material index holds ({MAX_MATERIAL_IDS - 1} combinations): re-quantised, max '
+                             f'deviation {error:.3g} (refreshed at every material change)')
         return notes
 
     def _item_warnings(self, only_new):
@@ -384,9 +388,32 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
         centres = tuple(np.asarray(axis_centres, dtype=np.float64) for axis_centres in self.domain.cell_centers())
         self.conformal_pec = build_conformal_pec_3d(
             engine.widths, centres, self.domain.physical_window(), origin, pec, conformal,
-            union_test([inside for _, _, inside in self._conformal_regions]), engine.dt)
+            union_test([inside for _, _, inside in self._conformal_regions]), engine.dt,
+            stability_cells=self._conformal_stability_cells(box))
         engine.set_conformal_faces(self.conformal_pec.face_cell, self.conformal_pec.face_axis,
                                    self.conformal_pec.face_extra)
+
+    def _conformal_stability_cells(self, box):
+        """(eps margin, mu_r) host float64 arrays of the grid box: min(eps_xx, eps_yy, eps_zz) minus the pole term on
+        the cells a pole region covers (engine.stability_issue's rule) and mu_r; scale the conformal floor's limit."""
+        engine = self.engine
+        xp = engine.xp
+        ids = engine.material_id[box]
+        table_eps = xp.minimum(xp.minimum(engine.table_eps_x, engine.table_eps_y), engine.table_eps_z)
+        eps_margin = np.asarray(to_host(table_eps[ids]), dtype=np.float64)
+        mu_cells = np.asarray(to_host(engine.table_mu[ids]), dtype=np.float64)
+        for region, pole_term in self._pole_terms():
+            overlap = tuple(slice(max(cells.start, region_cells.start), min(cells.stop, region_cells.stop))
+                            for cells, region_cells in zip(box, region.box))
+            if any(cells.stop <= cells.start for cells in overlap):
+                continue
+            in_region = tuple(slice(cells.start - region_cells.start, cells.stop - region_cells.start)
+                              for cells, region_cells in zip(overlap, region.box))
+            covered = np.asarray(to_host(sum(weight[in_region] for weight in region.weights) > 0), dtype=bool)
+            in_box = tuple(slice(cells.start - box_cells.start, cells.stop - box_cells.start)
+                           for cells, box_cells in zip(overlap, box))
+            eps_margin[in_box] -= np.where(covered, pole_term, 0.0)
+        return eps_margin, mu_cells
 
     def _conformal_pec_note(self):
         """Warning (the ConformalPEC3D summary) when the stability floor limited most cut faces or row_scale fell to 0,

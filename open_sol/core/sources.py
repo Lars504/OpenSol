@@ -56,15 +56,21 @@ class GaussianPulse:
 class ContinuousWave:
 
     def __init__(self, f0: float, ramp_periods: float = 3.0):
+        if not (f0 > 0.0 and ramp_periods > 0.0):
+            raise ValueError(f'ContinuousWave needs f0 > 0 and ramp_periods > 0, got {f0}, {ramp_periods}')
         self.f0 = f0
         self.tau_ramp = ramp_periods / f0
 
     def _carried(self, t, scalar_carrier, array_carrier):
-        """Ramp times carrier(2 pi f0 t) (math carrier for a Python number t, numpy one for arrays)."""
+        """Ramp times carrier(2 pi f0 t) (math carrier for a Python number t, numpy one for arrays); causal: 0 before
+        t = 0 (retarded TFSF times can be negative)."""
         if isinstance(t, (float, int)):
+            if t <= 0.0:
+                return 0.0
             return (1.0 - math.exp(-t / self.tau_ramp)) * scalar_carrier(2.0 * math.pi * self.f0 * t)
         times = np.asarray(t, dtype=np.float64)
-        return _float_or_array((1.0 - np.exp(-times / self.tau_ramp)) * array_carrier(2.0 * np.pi * self.f0 * times), t)
+        ramp = 1.0 - np.exp(-np.maximum(times, 0.0) / self.tau_ramp)
+        return _float_or_array(ramp * array_carrier(2.0 * np.pi * self.f0 * times), t)
 
     def __call__(self, t):
         return self._carried(t, math.sin, np.sin)

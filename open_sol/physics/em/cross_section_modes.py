@@ -56,6 +56,7 @@ _SHIFT_RELATIVE_OFFSET = 1e-6   # sigma this far above (k0 n_guess)^2: never exa
 _PML_MODE_FRACTION = 0.5        # modes with more of their |h|^2 dA energy on PML-stretched points are dropped
 _POWER_FLOOR = 1e-6             # |power| below this share of sum |E||H| dA: bilinear (evanescent) normalisation
 _RANK_DECIMALS = 12             # Re beta^2 / k0^2 equal to this many decimals ranks as a tie (then by Im)
+_SPLIT_DEGENERATE_GAP = 1e-6    # |beta_a^2 - beta_b^2| / max |beta^2| below which the n_modes cut warns (split pair)
 _THETA_FLOOR = 1e-13            # |theta| below this share of max |theta|: B-null (PEC) eigenvector, skipped
 ROUNDING_RESIDUE_RTOL = 1e-12   # assemble_cross_section: operator entries below this share of their row max dropped
 _START_VECTOR_SEED = 4          # ARPACK start vector when the caller gives none
@@ -435,12 +436,19 @@ def _point_materials(cell_widths, layout, materials, factors):
         x_centre_length=layout.x.centre_length, y_centre_length=layout.y.centre_length, layout=layout)
 
 
-def mode_point_materials(cell_widths, boundary_config, pml_dx, materials, bend=None):
+def mode_point_materials(cell_widths, boundary_config, pml_dx, materials, bend=None, omega=None):
     """ModePointMaterials the solve_cross_section_modes of these arguments assembles (same ghost fill, face means and
-    bend map): the permittivity of the E points for overlaps / perturbation integrals of its modes."""
+    bend map, the bend at the x-CPML-stretched coordinate of omega [rad/s], required with a bend): the permittivity of
+    the E points for overlaps / perturbation integrals of its modes."""
     dx_cells, dy_cells = (np.asarray(widths, dtype=np.float64) for widths in cell_widths)
     layout = cross_section_layout((dx_cells, dy_cells), boundary_config, pml_dx)
-    return _point_materials((dx_cells, dy_cells), layout, materials, _bend_factors(bend, dx_cells.size))
+    stretch = None
+    if bend is not None:
+        if omega is None:
+            raise ValueError('mode_point_materials of a bent guide needs omega: the bend factors are taken at the '
+                             'CPML-stretched x of the solve')
+        stretch = _x_cell_stretch(boundary_config, dx_cells.size, pml_dx, float(omega))
+    return _point_materials((dx_cells, dy_cells), layout, materials, _bend_factors(bend, dx_cells.size, stretch))
 
 
 def _inverse_or_zero(values, zero_mask):
@@ -854,7 +862,14 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
                         f'may be missing (set the effective index guess near the wanted mode)')
     eigen_done = time.perf_counter()
     values = np.array([candidate[0] for candidate in candidates], dtype=np.complex128)
-    order = _rank_order(values, system.k0)[:int(n_modes)]
+    ranked = _rank_order(values, system.k0)
+    order = ranked[:int(n_modes)]
+    if len(ranked) > int(n_modes):   # the cut splits a degenerate pair: the kept partner is an arbitrary combination
+        kept, cut = values[ranked[int(n_modes) - 1]], values[ranked[int(n_modes)]]
+        if abs(kept - cut) <= _SPLIT_DEGENERATE_GAP * max(abs(kept), abs(cut)):
+            warnings.append(f'mode {int(n_modes)} is degenerate with mode {int(n_modes) + 1} (n_eff '
+                            f'{np.sqrt(complex(kept)) / system.k0:.6g}): n_modes cuts the pair, so the kept mode is '
+                            f'an arbitrary mix of the two; raise n_modes by one')
     modes = [_build_mode(system, layout, candidates[index][2], candidates[index][3], candidates[index][1], omega)
              for index in order]
     finished = time.perf_counter()

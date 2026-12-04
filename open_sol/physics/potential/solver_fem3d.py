@@ -35,6 +35,8 @@ class FEMHeldRegion3D:
     surfaces: object = None       # int64 mesh faces of held object interfaces, or None
     elements: object = None       # host bool per element of a terminal, or None
     stern_capacitance: float = 0.0   # always 0 on tetrahedra (read by solver._face_held_by)
+    outline: object = None        # add_surface_potential handle of the interface condition, or None
+    hold: object = None           # add_fixed_potential index of the held elements, or None
 
 
 class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
@@ -93,6 +95,10 @@ class FEMPotentialPhysics3D(FEMPotentialMixin, FEMDiffusionPhysicsBase3D):
 
     def _set_outline_potential(self, handle, V) -> None:
         self.set_surface_condition(handle, BCSide('dirichlet', value=V))
+
+    def _outline_conditions(self) -> list:
+        """[mesh faces, condition, sequence] of the interface conditions (3D object faces)."""
+        return self.system.surface_conditions
 
     def add_surface_flux(self, faces, value) -> int:
         """Inward current density / surface charge on mesh faces (an interface: a sheet source feeding both sides);

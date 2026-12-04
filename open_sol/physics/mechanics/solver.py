@@ -659,7 +659,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         if self.guided:
             self._axial_nodes = system.xp.array(nodes[..., 2].real, dtype=system.dtype)
         self._show_harmonic(nodes[..., :DISPLACEMENT_COMPONENTS],
-                            nodes[..., DISPLACEMENT_COMPONENTS] if self.piezoelectric else None)
+                            nodes[..., DISPLACEMENT_COMPONENTS] if self.piezoelectric else None,
+                            axial=nodes[..., 2] if self.guided else None)
 
     # --- frequency_response study hooks -----------------------------------------
 
@@ -947,10 +948,11 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         return stiffness_stencil(c11, c12, c22, c66, system.dx_window, system.dy_window, np.float64, xp=np,
                                  c16=c16 if monoclinic else None, c26=c26 if monoclinic else None)
 
-    def _show_harmonic(self, displacement, potential):
+    def _show_harmonic(self, displacement, potential, axial=None):
         """Write the real parts of a complex nodal response ((nx_nodes, ny_nodes, 2) u, (nx_nodes, ny_nodes) phi or
         None) into the outputs (no thermal part: the temperature change is static), u_abs = the amplitude of the complex
-        centre displacement; reactions and static electrode values become unavailable."""
+        centre displacement (a guided Bloch mode's complex w nodes `axial`: |u_z| and its phi = 0 shear in von_mises
+        too); reactions and static electrode values become unavailable."""
         system = self.system
         xp = system.xp
         xp.copyto(system.unknown, xp.asarray(displacement.real.reshape(-1), dtype=system.dtype))
@@ -960,10 +962,33 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         self._electrode_values = {}
         self._write_outputs(thermal=False)
         centre = 0.25 * (displacement[:-1, :-1] + displacement[1:, :-1] + displacement[:-1, 1:] + displacement[1:, 1:])
-        amplitude = xp.asarray(np.sqrt(np.sum(np.abs(centre) ** 2, axis=-1)), dtype=DTYPE)
+        amplitude_squared = np.sum(np.abs(centre) ** 2, axis=-1)
+        if axial is not None:
+            amplitude_squared = amplitude_squared + self._show_axial_shear(axial, centre)
+        amplitude = xp.asarray(np.sqrt(amplitude_squared), dtype=DTYPE)
         self.fields.u_abs[system.window] = xp.where(self._solid, amplitude, 0.0)
         self._extend_into_pml()
         self.selected_resonance = None
+
+    def _show_axial_shear(self, axial, centre) -> np.ndarray:
+        """Add the phi = 0 shears of a complex guided mode (gamma_xz = Im(w,x - k u_x), gamma_yz likewise; isotropic
+        cells, tau = c66 gamma) to the shown von_mises; returns |u_z|^2 = |w|^2 at the cell centres (host)."""
+        system = self.system
+        xp = system.xp
+        axial_centre = 0.25 * (axial[:-1, :-1] + axial[1:, :-1] + axial[:-1, 1:] + axial[1:, 1:])
+        width_x = np.asarray(system.dx_window, dtype=np.float64)[:, None]
+        width_y = np.asarray(system.dy_window, dtype=np.float64)[None, :]
+        axial_dx = ((axial[1:, :-1] - axial[:-1, :-1]) + (axial[1:, 1:] - axial[:-1, 1:])) / (2.0 * width_x)
+        axial_dy = ((axial[:-1, 1:] - axial[:-1, :-1]) + (axial[1:, 1:] - axial[1:, :-1])) / (2.0 * width_y)
+        wavenumber = float(self.axial_wavenumber)
+        shear_modulus = to_host(self._stiffness['c66']).astype(np.float64)
+        stress_xz = shear_modulus * np.imag(axial_dx - wavenumber * centre[..., 0])
+        stress_yz = shear_modulus * np.imag(axial_dy - wavenumber * centre[..., 1])
+        window = system.window
+        in_plane = to_host(self.fields.von_mises[window]).astype(np.float64)
+        von_mises = np.sqrt(in_plane ** 2 + 3.0 * (stress_xz ** 2 + stress_yz ** 2))
+        self.fields.von_mises[window] = xp.where(self._solid, xp.asarray(von_mises, dtype=DTYPE), 0.0)
+        return np.abs(axial_centre) ** 2
 
     # --- base-class hooks -----------------------------------------------------
 

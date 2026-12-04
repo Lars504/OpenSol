@@ -396,7 +396,10 @@ class InteractionMixin:
             return None if object_kinds else 'all'
         if kind in ('point', 'line'):
             return self._nearest_outline(x, y, eligible(model.objects(kind)), self._tolerance(_NEAREST_TOLERANCE_PX))
-        return None
+        if kind == 'interface':   # outlines of unconsumed domain objects (geometry.interface_entities): no faces, no 'all'
+            return self._nearest_outline(x, y, eligible(model.objects('domain', include_consumed=False)),
+                                         self._tolerance(_HIT_TOLERANCE_PX))
+        raise ValueError(f'unknown selection kind {kind!r}')
 
     def _hit_object(self, x, y):
         """Geometry object under (x, y) [m]: nearest point/line, else nearest outline, else last containing object."""

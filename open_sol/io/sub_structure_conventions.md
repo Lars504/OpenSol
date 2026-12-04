@@ -2,8 +2,8 @@
 
 Sub file of the root `structure_conventions.md` (read that first). File formats and results IO. Current state, no changelog.
 
-- Every file is written through '<file>.partial' + replace (`_write_text_atomic`, `_write_npz`, `write_json`,
-  `save_model`), except inside `save_results` (`atomic=False`), which deletes the old summary.json first and writes it
+- Every file is written through '<file>.partial' + replace (`_write_atomic`: text and the .csv exports, `_write_npz`,
+  `write_json`, `save_model`), except inside `save_results` (`atomic=False`), which deletes the old summary.json first and writes it
   last: a summary.json present vouches for every file its 'files' lists, and `load_results` reads only those.
 - Writers and readers are pairs: `export_result` / `export_curve_plots` with `read_curve_data` (`_result_plots` draws
   a read result through `analytic.result_curves`, as the GUI result views do), `_results_arrays` with `_read_arrays`,
@@ -14,6 +14,7 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   feature): a new file export uses these keys, never a writer of its own in a physics module (physics never imports
   io). The text stays in the result too (results.npz), so a loaded run can rewrite it.
 - Non-finite floats: `json_safe` writes 'nan' / 'inf' / '-inf'; loading maps them back to floats only in the numeric
-  slots `load_summary` names (and result scalars / table cells, `_restore_nonfinite`), so those match live while
-  digests keep the strings. A new non-finite numeric summary slot is added to `load_summary`, else loaded runs differ
-  from live ones.
+  slots `load_summary` names (whole slots of numeric records: `_NUMERIC_SUMMARY_TREES`; and result scalars / table
+  cells, `_restore_nonfinite`), so those match live while digests keep the strings. A new non-finite numeric summary
+  slot is added to `load_summary`, else loaded runs differ from live ones. Export metadata (.npz / .csv '#' lines) is
+  Python JSON: NaN / Infinity tokens, read back by json.loads.

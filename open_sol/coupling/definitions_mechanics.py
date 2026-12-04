@@ -12,6 +12,7 @@ from ..physics.mechanics.optical_force import make_optical_force_transforms
 from ..physics.mechanics.solver import PLANE_STRESS
 from ..physics.mechanics.strain_optic import make_strain_optic_transform
 from .coupling_term import CouplingGroup, CouplingTerm
+from .definitions import tensor_mesh_issues
 from .index_terms import after_source_step, index_contributor, index_slots, target_type, writes_index_slots
 
 _FDFD_EZ_TYPE_NAME = 'em_fdfd_ez'        # source of the optical force (E_z phasor)
@@ -115,6 +116,12 @@ def _create_optical_force(ctx, coupling_spec, values, every):
                          after_source_step=after_source_step(ctx, coupling_spec, every))
 
 
+def _validate_optical_force(vctx, coupling_spec, values):
+    """Error when the EM source runs on an element mesh (the force is computed on its tensor cell faces)."""
+    return tensor_mesh_issues(vctx, coupling_spec, 'source', 'the optical force is built from the eps_r jumps across '
+                                                            'tensor cell faces')
+
+
 OPTICAL_FORCE_TYPE = CouplingType(
     OPTICAL_FORCE_COUPLING, 'Optical force (electromagnetic waves -> solid mechanics)', _FDFD_EZ_TYPE_NAME,
     SOLID_TYPE_NAME,
@@ -126,9 +133,11 @@ OPTICAL_FORCE_TYPE = CouplingType(
                 'jump) x its length, split between its solid cells (c11 > 0, else youngs_modulus > 0) per area, so a '
                 "dielectric boundary's force lands in full in the solid beside it (|E_z|^2 is continuous there). Adds "
                 'into body_force_x / _y (sums with magnetic_solid_lorentz_force, one every; no field_transfer into '
-                "those slots). em_fdfd_ez only (em_fdfd_hz's in-plane E has a discontinuous normal part). Use a "
-                'stationary study (frequency_domain does not feed harmonic solutions back).',
+                "those slots). em_fdfd_ez only (em_fdfd_hz's in-plane E has a discontinuous normal part), on a "
+                'tensor mesh (validation error on triangles; the solid may sit on another mesh). Use a stationary '
+                'study (frequency_domain does not feed harmonic solutions back).',
     create=_create_optical_force,
+    validate=_validate_optical_force,
     writes=_writes_optical_force,
     # across meshes: computed on the EM mesh (the solid's stiffness painted there too), N/m^3 moved conservatively
     mesh_transfer='value', partner_materials=True)

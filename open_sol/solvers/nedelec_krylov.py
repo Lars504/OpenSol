@@ -45,8 +45,9 @@ and coarse size rule."""
 # indefinite PML systems, and the multigrid preconditioner is not symmetric with Jacobi sweeps), classical Gram-Schmidt
 # with one re-orthogonalisation (two matrix products per iteration: GPU-friendly), Givens on the host. A column stops
 # at relative residual tolerance; max_iterations without it raises (no silent garbage). Backends: the cpu runs numpy /
-# scipy, the gpu the operator, prolongation and Krylov vectors in cupy (the coarse factor solves on its own back end
-# through solve_host: one host round trip per V-cycle, open: device-resident coarse solves).
+# scipy, the gpu the operator, prolongation and Krylov vectors in cupy (a cuDSS coarse factor solves on the device; host
+# back ends through solve_host: one host round trip per V-cycle). gpu host syncs per iteration: one transfer of the
+# Hessenberg column and norm (the minimal-residual steps keep their step on the device).
 import math
 import time
 
@@ -178,8 +179,10 @@ class KrylovSolve:
 
     def __init__(self, solver, operator, scale, prolongation, factor, potential=None, shifted=None):
         import scipy.sparse
+        from .cudss_factor import is_cudss_factor
         self.solver = solver
         self.factor = factor
+        self._device_coarse = solver.backend == 'gpu' and is_cudss_factor(factor)   # coarse solves stay on the device
         self.host_bytes = factor.host_bytes or solver.coarse.host_bytes
         self.scale = scale
         self.history = []   # per column of the last solve: GMRES relative residual estimate per iteration
@@ -240,13 +243,19 @@ class KrylovSolve:
 
     def _minimal_residual_step(self, direction, smoothed, current) -> None:
         """x += a d, r -= a A_b^ d in place with the residual-minimising complex a (x damping; module header: the
-        V-cycle works on the shifted operator)."""
+        V-cycle works on the shifted operator); on the gpu a stays a device scalar (no host sync; 0 where |A d| = 0)."""
         xp = self.xp
         image = self.smoother_operator @ direction
-        denominator = float(xp.vdot(image, image).real)
-        if not denominator > 0.0:
-            return
-        step = self.solver.damping * complex(xp.vdot(image, current)) / denominator
+        if xp is not np:
+            denominator = xp.vdot(image, image).real
+            positive = denominator > 0.0
+            step = xp.where(positive, self.solver.damping * xp.vdot(image, current)
+                            / xp.where(positive, denominator, 1.0), 0.0)
+        else:
+            denominator = float(xp.vdot(image, image).real)
+            if not denominator > 0.0:
+                return
+            step = self.solver.damping * complex(xp.vdot(image, current)) / denominator
         smoothed += step * direction
         current -= step * image
 
@@ -266,9 +275,13 @@ class KrylovSolve:
             self._minimal_residual_step(self.inverse_diagonal * current, smoothed, current)
         self._potential_step(smoothed, current)
         coarse_residual = self.restriction @ current
-        host_residual = coarse_residual.get() if xp is not np else coarse_residual
-        correction = np.asarray(self.factor.solve_host(np.ascontiguousarray(host_residual)), dtype=np.complex128)
-        self._minimal_residual_step(self.prolongation @ xp.asarray(correction), smoothed, current)
+        if self._device_coarse:   # cuDSS factor: solve on the device, no host round trip
+            correction = self.factor.solve(coarse_residual).astype(np.complex128, copy=False)
+        else:
+            host_residual = coarse_residual.get() if xp is not np else coarse_residual
+            correction = xp.asarray(np.asarray(self.factor.solve_host(np.ascontiguousarray(host_residual)),
+                                               dtype=np.complex128))
+        self._minimal_residual_step(self.prolongation @ correction, smoothed, current)
         self._potential_step(smoothed, current)
         for _ in range(self.solver.smoothing_steps):
             self._minimal_residual_step(self.inverse_diagonal * current, smoothed, current)
@@ -311,9 +324,11 @@ class KrylovSolve:
                 vector -= basis[:j + 1].T @ coefficients
                 again = basis[:j + 1].conj() @ vector
                 vector -= basis[:j + 1].T @ again
-                column_h = np.asarray(coefficients.get() if xp is not np else coefficients) + np.asarray(
-                    again.get() if xp is not np else again)
-                norm_v = float(xp.linalg.norm(vector))
+                if xp is not np:   # one transfer of the Hessenberg column and the new norm
+                    host = xp.concatenate([coefficients + again, xp.linalg.norm(vector)[None]]).get()
+                    column_h, norm_v = host[:-1], float(host[-1].real)
+                else:
+                    column_h, norm_v = coefficients + again, float(xp.linalg.norm(vector))
                 hessenberg[:j + 1, j] = column_h
                 hessenberg[j + 1, j] = norm_v
                 if norm_v > 0.0:
@@ -323,8 +338,11 @@ class KrylovSolve:
                     hessenberg[i, j] = np.conj(cosines[i]) * upper + np.conj(sines[i]) * hessenberg[i + 1, j]
                     hessenberg[i + 1, j] = -sines[i] * upper + cosines[i] * hessenberg[i + 1, j]
                 denominator = math.hypot(abs(hessenberg[j, j]), abs(hessenberg[j + 1, j]))
-                cosines[j] = hessenberg[j, j] / denominator if denominator > 0.0 else 1.0
-                sines[j] = hessenberg[j + 1, j] / denominator if denominator > 0.0 else 0.0
+                if denominator == 0.0:   # FGMRES breakdown: A z_j adds nothing (z_j = 0 or dependent); drop column j
+                    iterations += 1
+                    break
+                cosines[j] = hessenberg[j, j] / denominator
+                sines[j] = hessenberg[j + 1, j] / denominator
                 hessenberg[j, j] = denominator
                 hessenberg[j + 1, j] = 0.0
                 projected[j + 1] = -sines[j] * projected[j]
@@ -334,6 +352,8 @@ class KrylovSolve:
                 self.history[-1].append(abs(projected[j + 1]) / norm_rhs)
                 if abs(projected[j + 1]) <= target or norm_v == 0.0:
                     break
+            if used == 0:   # stagnation: the preconditioned residual direction adds nothing; the check below raises
+                break
             weights = np.linalg.solve(np.triu(hessenberg[:used, :used]), projected[:used])
             solution += directions[:used].T @ xp.asarray(weights)
         residual = rhs - self.operator @ solution

@@ -131,6 +131,10 @@ def _check_parts(_results):
     relative = fit_statistics(jacobian, np.array([1.0, 0.0, 0.0]), [1.0, 10.0], False)
     add('standard_errors_relative', relative['standard_errors'] is not None
         and np.allclose(relative['standard_errors'], expected_errors, rtol=1e-12), relative)   # chi^2 / dof = 1
+    exact = fit_statistics(jacobian, np.zeros(3), [1.0, 10.0], False, at_bound=[False, True], names=['a', 'b'])
+    add('exact_fit_correlation', exact['correlation'] is not None   # chi^2 = 0: errors 0, correlation still finite
+        and math.isclose(exact['correlation'][0][1], -1.0 / math.sqrt(10.0), rel_tol=1e-12)
+        and np.allclose(exact['standard_errors'], 0.0) and exact['note'].startswith('b at a bound'), exact)
     deficient = fit_statistics([[1.0, 2.0], [2.0, 4.0]], np.zeros(2), [1.0, 1.0], True)
     add('rank_deficient', deficient['rank'] == 1 and deficient['standard_errors'] is None, deficient)
 

@@ -21,6 +21,7 @@ _MIN_OVERSAMPLE = 3.0     # coarsest decimated rate / W when the sample cap forc
 MAX_SAMPLES = 2000        # decimated samples handed to the matrix pencil (the earliest ones when more exist)
 MIN_SAMPLES = 16
 _STOPBAND_DB = 100.0      # Kaiser anti-alias attenuation: an alias lands in the band at <= 1e-5 of its amplitude
+_UNDECIMATED_STOP = 3.0   # x the band half-width: stopband edge of the low pass when the trace is not decimated
 _SINGULAR_TOLERANCE = 1e-6    # singular values above this fraction of the largest set the model order
 _MAX_MODEL_ORDER = 200
 MATCH_TOLERANCE = 1e-2    # |s_a - s_b| / omega between the two pencil sizes above which a pole counts as noise
@@ -58,14 +59,18 @@ def decimation_interval(dt, frequency_min, frequency_max, n_available):
 
 
 def anti_alias_taps(dt, half_width, sample_interval):
-    """Kaiser-windowed sinc low pass (unit DC gain) cutting at half the decimated rate: |f| <= half_width passes,
-    |f| >= rate - half_width is attenuated by _STOPBAND_DB; [1.0] without decimation."""
+    """Kaiser-windowed sinc low pass (unit DC gain): |f| <= half_width passes, |f| >= stop is attenuated by
+    _STOPBAND_DB, stop = decimated rate - half_width (cut at half that rate); without decimation stop = 3 half_width
+    (out-of-band resonances would set the pencil's model order), [1.0] when that reaches the Nyquist frequency."""
     if sample_interval == 1:
-        return np.ones(1)
-    sample_rate = 1.0 / (sample_interval * dt)
-    transition = sample_rate - 2.0 * half_width
+        stop = _UNDECIMATED_STOP * half_width
+        if stop >= 0.5 / dt:
+            return np.ones(1)
+    else:
+        stop = 1.0 / (sample_interval * dt) - half_width
+    transition = stop - half_width
     n_taps = int(math.ceil((_STOPBAND_DB - 7.95) / (2.285 * 2.0 * math.pi * transition * dt))) + 1
-    cutoff = 0.5 * sample_rate * dt   # cycles per step
+    cutoff = 0.5 * (half_width + stop) * dt   # cycles per step
     offsets = np.arange(n_taps) - 0.5 * (n_taps - 1)
     taps = 2.0 * cutoff * np.sinc(2.0 * cutoff * offsets) * np.kaiser(n_taps, 0.1102 * (_STOPBAND_DB - 8.7))
     return taps / taps.sum()
@@ -208,6 +213,8 @@ class ResonanceMonitor:
         self.columns = resonance_columns(band)
         self.band_min = float(band_min)
         self.band_max = float(band_max)
+        if not 0.0 < self.band_min < self.band_max < math.inf:
+            raise ValueError(f'resonance band needs 0 < band_min < band_max, got {self.band_min:g}, {self.band_max:g}')
         self.start_time = None if start_time is None else float(start_time)
         self.sample_delay_steps = float(sample_delay_steps)   # the sample lags its recorded time (EM H: 0.5 step)
         self._cached = None   # (key, result)
@@ -228,12 +235,13 @@ class ResonanceMonitor:
         n_recorded = min(int(to_host(trace_times).size) for trace_times, _ in traces)
         times = np.asarray(to_host(traces[0][0]), dtype=np.float64)[:n_recorded]
         start = self.start_time if self.start_time is not None else pulse_end_time(waveforms)
-        key = (n_recorded, start, dt)
-        if self._cached is not None and self._cached[0] == key:
-            return self._cached[1]
         first = int(np.searchsorted(times, start - 0.5 * dt))
         values = np.stack([np.asarray(to_host(trace_values), dtype=np.float64)[first:n_recorded]
                            for _, trace_values in traces])
+        # the traces themselves are in the key: a probe reset re-records other values over the same sample count
+        key = (n_recorded, start, dt, unit, hash(times.tobytes()), hash(values.tobytes()))
+        if self._cached is not None and self._cached[0] == key:
+            return self._cached[1]
         analysis = harmonic_inversion(values, dt, *self.frequency_band())
         if first >= times.size:
             analysis['note'] = (f'no samples after the analysis start {start:.4g} s (the run ended at '

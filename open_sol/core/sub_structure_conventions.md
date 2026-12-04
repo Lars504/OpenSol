@@ -60,6 +60,8 @@ A new accepted sync joins this list.
   `materials_changed` of sigma_e; the power-balance terms of every driven FDFD solve (`fdfd_power_balance`, four
   scalars).
 - Run end: the conservation checks (`model.conservation`, after the study): solver balances and result tables.
+- nedelec_krylov (em_fdfd_3d driven solves): one per GMRES iteration (Hessenberg column + norm) and one per restart
+  (the true residual norm); a host-direct coarse factor adds its V-cycle round trip (cuDSS solves on the device).
 - laminar_flow: the velocity check once per lattice check interval (>= 100 steps).
 - Mechanics: per Newton iteration of a device tangent (fem.elasticity3d.TangentAssembler3D(device=True)) the
   displacement up / force down and the operator norm of `CudssFactorization.refactorize_device_values` (its scatter
@@ -120,8 +122,9 @@ A new accepted sync joins this list.
   bounds the same profile piecewise (overlapping refinements count once): change both together.
 - Rectangle edges and band snap faces are snap nodes (exact cell edges, so masks see no staircase); each segment between
   them is rounded to whole cells and rescaled to its length (never a short last cell: it would set dx_min, hence dt),
-  the correction tapered toward the snap nodes: adjacent ratios there can exceed max_ratio by ~3/n^2 for an n-cell
-  segment, and an object spanning no whole number of target cells gets dx_min up to ~0.7 / n (relative) below target,
+  the correction tapered toward the snap nodes by distance (over a quarter of the segment length, never by cell index:
+  fine cells far from a node then went negative; every factor stays >= 1/3, a non-positive width raises): adjacent
+  ratios there can exceed max_ratio by ~3/n^2 for an n-cell segment, and an object spanning no whole number of target cells gets dx_min up to ~0.7 / n (relative) below target,
   so a self-test pinning dx_min sizes its box in whole target cells (e.g. heat_3d_graded_z_robin).
 - Outer grading (`outer_dx`, `outer_ratio`; model side: model sub file, Meshing): outside `outer_core(axis)` cells grow
   from the refinement edge straight to outer_dx, so dx_base matters only inside the core, while PML cells still grade
@@ -215,7 +218,8 @@ A new accepted sync joins this list.
 
 ## 3D contracts (`grid3d`, `domain3d`, MaterialGrid)
 - `Domain3D` has the 2D Domain's accessors per axis (3-tuples), `plane_extent(axis)` for a cut, no rect_mask /
-  circle_mask (scripting is 2D). Flat index `(i * ny + j) * nz + k`: kernels get k-stride 1, j-stride nz, i-stride
+  circle_mask (scripting is 2D); `Domain3D.uniform` pads from `npml_sides`, else `boundary_config.npml_sides` (both
+  given must agree, as em3d's `solver_boundary_config_3d` demands). Flat index `(i * ny + j) * nz + k`: kernels get k-stride 1, j-stride nz, i-stride
   ny nz.
 - z cells (`meshing._z_cells`): graded meshes march z like x / y (`add_refinement_band('z', ...)` per object
   z_extent + margin; a band refines whole z layers, never the xy profiles). z PML counts come from
@@ -239,12 +243,13 @@ A new accepted sync joins this list.
   elsewhere use `phasor_series`. The FDFD HarmonicProbe (wavelength abscissa) stays separate.
 
 ## Resonance finder (`resonance`, host numpy; the shared row is `model.definition_resonance`)
-- The analysis runs only in `ResonanceMonitor.result(waveforms, unit, dt)` (cached per (samples, start, dt)): dt is
+- The analysis runs only in `ResonanceMonitor.result(waveforms, unit, dt)` (cached per (traces, start, dt, unit)): dt is
   passed then because a physics may fix its step only at finalize (elastic_waves). `sample_delay_steps` per component
   (EM H: 0.5; probes stamping their own times, AcousticProbe velocities: 0).
 - Its decimation is NOT the DFT `sample_interval`: the trace is mixed to the band centre, anti-alias filtered and
   decimated on the host (module docstring); the first n_taps samples after the start go to the filter, so low-Q modes
-  decay there.
+  decay there. Without decimation (a band wider than ~1/16 of the step rate) a low pass stopping at 3x the band
+  half-width still runs, so strong out-of-band modes do not set the pencil's model order.
 - `result` never raises for a short run (the study end computes every table result, `_feature_results`): failures go
   to the 'note' extra with empty rows.
 - Memory: `analysis_host_bytes` (host temporaries of one analysis); the growable probe traces are counted by the
@@ -312,7 +317,8 @@ A new accepted sync joins this list.
 - Post-processing (`flux_at_centres`, `dissipation_density`, `flux_jump_indicator`) reads the last assembly's cache
   and raises while `operator_dirty` (`heat_flux_magnitude` re-assembles first; potential reads right after a solve).
   A physics whose shown flux is not the system's (potential driven terminals, magnetic H with remanence, the AC
-  phasor) overrides `_indicator_flux`.
+  phasor) overrides `_indicator_flux`. With c_xy a Neumann face's flow is the total normal flux, so
+  `axis_flux_at_centres` takes the boundary cell's cross part off it (E = axis flux / c stays right at walls).
 - Two assembly paths: the first assembly and every wrap / c_xy / cut-cell case through `build_laplacian`, re-assemblies
   on the kept plain pattern through `fv_diffusion_fused` (selftest diffusion_fused_reassembly). A new operator term
   goes into both paths or makes `_fused_reassembly_applies` refuse it; `_keep_assembly` stores what both keep.
@@ -333,7 +339,9 @@ A new accepted sync joins this list.
 - In-place refreshes instead of a full assembly (each returns False when it cannot, and the caller assembles):
   `refresh_diagonal` / `refresh_capacity` (losses or C/dt), `update_face_value` (a face value of t; relies on outer
   faces carrying no c_xy flux), `refresh_held_values` (set_fixed alone on cells already held). Combine
-  update_face_value before the set_fixed calls (it refuses once the operator is dirty).
+  update_face_value before the set_fixed calls (it refuses once the operator is dirty). Each successful refresh, like
+  an assembly, bumps `operator_revision`: `restore_solution` restores the face rhs and marks only on the revision its
+  state was taken on, else dirties the operator (a new in-place mutation of A / rhs bumps it too).
 - Held cells are ideal (c -> inf): a held-free face takes the free half cell through `held=` of
   `fv_diffusion_3d.face_conductances` / `face_lower_shares`, which assembly, flux and dissipation all pass: a new
   consumer of face conductances passes it too. A k = 0 / sigma_dc = 0 held cell still anchors its neighbours.
@@ -361,7 +369,8 @@ A new accepted sync joins this list.
   anchors every c_xx > 0 cell. u = r_c (m = 1) is exact on any r widths, r_c^2 (m = 2) on uniform dr; the axis cell's
   flux_at_centres averages in the zero axis face (half the value).
 - Phi wrap (`wrap_sign`): `wrap_conductance` is a separate value beside the in-window `face_conductances`, so every
-  consumer handles it (flux, dissipation, fixed_region_outflow: an antiperiodic pair's rows sum to 2 g; the anchor
+  consumer handles it (flux, dissipation, `face_flow_energy_3d(wrap_conductance=)`, fixed_region_outflow: an
+  antiperiodic pair's rows sum to 2 g; the anchor
   check's `_join_wrapped_regions`: an antiperiodic loop anchors its region, a periodic one keeps the constant mode).
 - 3D (`domain.dimensions`): `system.metric` stays None (`metric_3d`); `dissipation_density` / `flux_jump_indicator`
   are 2D only (potential runs 3D only on tetrahedra). Face drives (a cell vector w whose physical flux is -c (grad u -
@@ -372,7 +381,9 @@ A new accepted sync joins this list.
   diffusion physics (conductivity / eps_dc, SIMP penalty): a change of the map or its chain rule reaches both, and
   `DesignMap.density_gradient`, `eta_gradient`, `fill_gradient` stay the exact transposes (self-tests
   em_fdfd_design_chain_rule, optimization_eta_gradient, diffusion_adjoint_gradient). Bounds keep the EM names
-  eps_min / eps_max inside the map; results name them by `DesignRegion.bound_names`.
+  eps_min / eps_max inside the map; results name them by `DesignRegion.bound_names`. Filter and fill fraction weigh
+  planar cell areas unless the owner passes `cell_volumes` (an (r, z) diffusion physics: its ring volumes); a
+  `CellObjective` re-reads the system's current `cell_area` (cut-cell fractions) before every evaluation.
 - `fv_adjoint.coefficient_gradients` differentiates the face conductances through `face_lower_shares` (dg/dc_l = g
   s_l / c_l): every new c-dependent operator term (a diagonal in c, a new face formula, the azimuthal diagonal, 3D
   faces) needs its partial there, or the owner refuses the adjoint for it (`_design_refusal`, `_require_design_window`).

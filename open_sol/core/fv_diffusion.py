@@ -14,8 +14,8 @@ from .backend import array_module_of, cp, host_copy, ndimage_module, sparse_modu
 from .box_values import BoxValues
 from .constants import DTYPE, FACES, FACES_3D
 from .error_indicators import compliance, face_jump_indicator
-from .fv_diffusion_3d import (FACE_AXIS_3D, FaceGeometry, anchor_link_graph, build_laplacian, edge_extension_views_3d,
-                              face_cells, face_lower_shares, flux_at_centres)
+from .fv_diffusion_3d import (FACE_AXIS_3D, FaceGeometry, anchor_link_graph, boundary_half_cell_conductance,
+                              build_laplacian, edge_extension_views_3d, face_cells, face_lower_shares, flux_at_centres)
 from .fv_diffusion_fused import (face_parameters, geometry_factors, launch_shape, positive_pattern_moved,
                                  reassemble_elimination, reassemble_entries)
 from .kernels import axis_first_reduce, twin
@@ -412,7 +412,8 @@ class DiffusionSystem:
         self.n_fused_assemblies = 0         # assemblies by the fused kernels (core.fv_diffusion_fused)
         self.n_anchor_shortcuts = 0         # anchor checks reduced to the c > 0 pattern test (coefficient-only change)
         self._assembled_held_count = None   # count of fixed_user cells at the last assembly (0-d device / int)
-        self.n_assemblies = 0               # full assemblies (_keep_assembly): which one a solution_state belongs to
+        self.n_assemblies = 0               # full assemblies (_keep_assembly)
+        self.operator_revision = 0          # assemblies + in-place refreshes: which operator a solution_state belongs to
         # owner hook (DiffusionPhysicsBase): called with new / old volume fractions (window device array) whenever the
         # insulated-wall cut cells change cell_area, so perimeter flux densities keep their totals
         self.volume_fraction_listener = None
@@ -784,6 +785,7 @@ class DiffusionSystem:
         xp.copyto(self.unknown2d, fixed_values, where=fixed)
         self.fixed_values = fixed_values
         self.n_held_refreshes += 1
+        self.operator_revision += 1
         self.operator_dirty = False
         return True
 
@@ -850,7 +852,7 @@ class DiffusionSystem:
             c_zz = xp.array(c_zz, dtype=dtype)
         else:
             c_zz = None
-        if self._fused_reassembly_applies(c_xx, c_yy, capacity_over_dt):
+        if self._fused_reassembly_applies(c_xx, c_yy, capacity_over_dt, c_zz):
             self._assemble_fused(c_xx, c_yy, c_zz, bcs, reference, capacity_over_dt, check_anchors)
             return
         if self.dimensions == 3:
@@ -949,18 +951,24 @@ class DiffusionSystem:
         self._lower_cell_shares = None
         self._assembled_held_count = self.xp.count_nonzero(self.fixed_user)   # refresh_held_values: no sync here
         self.n_assemblies += 1
+        self.operator_revision += 1
         self.operator_dirty = False
 
-    def _fused_reassembly_applies(self, c_xx, c_yy, capacity_over_dt) -> bool:
+    def _fused_reassembly_applies(self, c_xx, c_yy, capacity_over_dt, c_zz=None) -> bool:
         """True for a re-assembly the fused kernels cover: fused_reassembly, a kept plain 5 / 7-point pattern (no phi
-        wrap, c_xy term, cut-cell walls or held edges) and window-shaped coefficients and C/dt."""
+        wrap, c_xy term, cut-cell walls or held edges) and window-shaped C-contiguous coefficients and C/dt (the kernels
+        index raw pointers)."""
         pattern = self.pattern
         window_shape = tuple(self.window_shape)
+
+        def window_array(array):
+            return tuple(getattr(array, 'shape', ())) == window_shape and bool(array.flags.c_contiguous)
         return (self.fused_reassembly and pattern is not None and pattern.matches(window_shape)
                 and not self._kxy_active and not self.wrap_sign and self.held_wall is None
                 and self._insulated_wall_test is None and self.apertures is None
-                and tuple(c_xx.shape) == window_shape and tuple(c_yy.shape) == window_shape
-                and (capacity_over_dt is None or tuple(getattr(capacity_over_dt, 'shape', ())) == window_shape))
+                and window_array(c_xx) and window_array(c_yy)
+                and (self.dimensions == 2 or window_array(c_zz))
+                and (capacity_over_dt is None or window_array(capacity_over_dt)))
 
     def _fused_geometry_factors(self):
         """(packed 1D face-area / length factors, offsets) of the window (core.fv_diffusion_fused), built once per
@@ -1082,7 +1090,8 @@ class DiffusionSystem:
         rhs_offset in place, no re-assembly; False (nothing done: assemble) when stale, 3D or the conductance changes."""
         if (self.operator_dirty or self.face_terms is None or self.dimensions == 3 or face not in self.face_terms
                 or (old_bc.kind, old_bc.h, old_bc.conductance_factor)
-                != (new_bc.kind, new_bc.h, new_bc.conductance_factor)):
+                != (new_bc.kind, new_bc.h, new_bc.conductance_factor)
+                or (self.wrap_sign and face in ('y_lo', 'y_hi'))):   # joined faces: the assembly refuses any BC there
             return False
         cells, conductance, old_rhs = self.face_terms[face]
         # boundary_face_terms' rhs on the assembly's conductance (unchanged: same kind, h and factor), bit-identical
@@ -1096,6 +1105,7 @@ class DiffusionSystem:
         self.face_terms[face] = (cells, conductance, new_rhs)
         self.rhs_drive[cells] += change
         self.rhs_offset[cells] += self.free[cells] * change
+        self.operator_revision += 1
         return True
 
     def refresh_diagonal(self) -> bool:
@@ -1148,6 +1158,7 @@ class DiffusionSystem:
         xp.copyto(self.unknown2d, self.fixed_values, where=fixed)
         self.capacity_over_dt = capacity_over_dt
         self.n_diagonal_refreshes += 1
+        self.operator_revision += 1
         self.operator_dirty = False
         return True
 
@@ -1273,15 +1284,15 @@ class DiffusionSystem:
                     else {face: host_copy(rhs) for face, (_, _, rhs) in self.face_terms.items()})
         marks = (self._operator_dirty, self._diagonal_only_change, self._held_values_only_change,
                  self._coefficients_only_change, self.cross_term_dirty)
-        return {'unknown': host_copy(self.unknown), 'face_rhs': face_rhs, 'assembly': self.n_assemblies,
+        return {'unknown': host_copy(self.unknown), 'face_rhs': face_rhs, 'operator': self.operator_revision,
                 'marks': marks}
 
     def restore_solution(self, state) -> None:
-        """Write a solution_state back: the unknown in place; on the assembly it was taken on also its face rhs terms
-        and marks (rhs_drive / rhs_offset never change), else the operator is dirtied so the next read or step
+        """Write a solution_state back: the unknown in place; on the operator it was taken on (no assembly or in-place
+        refresh since) also its face rhs terms and marks, else the operator is dirtied so the next read or step
         re-assembles from the owner's restored inputs (a read's re-assembly is undone the same way)."""
         write_host_into(self.unknown, state['unknown'])
-        if state['assembly'] != self.n_assemblies:
+        if state['operator'] != self.operator_revision:
             self.operator_dirty = True
             self.cross_term_dirty = True
             self._pending_anchor_check = None   # the next (full) assembly checks anchors again
@@ -1349,15 +1360,28 @@ class DiffusionSystem:
 
     def axis_flux_at_centres(self):
         """Axis-face part (-c_xx du/dx, -c_yy du/dy) [c u / m]: face flows over face areas averaged to the centres, 0 in
-        held cells (their flux: fixed_region_outflow); 3D: (flux_x, flux_y, flux_z) [c u / m^2]."""
+        held cells (their flux: fixed_region_outflow); with c_xy a Neumann face's flow is the TOTAL normal flux, so its
+        axis part is that minus the boundary cell's cross flux (exact for linear u); 3D: (flux_x, flux_y, flux_z)
+        [c u / m^2]."""
         self._require_assembled('axis_flux_at_centres')
-        return flux_at_centres(self.unknown2d, self.face_conductances, self.face_terms, self._geometry,
-                               ~self.fixed_user, self.wrap_conductance, self.wrap_sign)
+        free = ~self.fixed_user
+        fluxes = flux_at_centres(self.unknown2d, self.face_conductances, self.face_terms, self._geometry,
+                                 free, self.wrap_conductance, self.wrap_sign)
+        cross_flux = self.cross_flux_at_centres() if self.cross is not None else None
+        if cross_flux is None:
+            return fluxes
+        xp = self.xp
+        for face, (cells, conductance, _) in self.face_terms.items():   # half of a centre is the outer face's flow
+            axis = FACE_AXIS_3D[face]
+            neumann = (conductance == 0) & free[cells]
+            fluxes[axis][cells] -= xp.where(neumann, 0.5 * cross_flux[axis][cells], 0.0)
+        return fluxes
 
     def dissipation_density(self):
         """Per-cell dissipation [c u^2 / m^2] of the last assembly: interior face g (du)^2 split by half-cell resistance
         (held-free face: all to the free cell; the phi-wrap face g (u_last - s u_first)^2 alike), an outer Dirichlet /
-        Robin face's g (u_face - u_cell)^2 to its cell, an order m != 0 also azimuthal_diagonal u^2 (twice the phi mean
+        Robin face's g (u_face - u_cell)^2 (Robin: film included) and a Neumann face's half-cell Q^2 / g_half to its free
+        cell, an order m != 0 also azimuthal_diagonal u^2 (twice the phi mean
         of the dissipation of u_m cos(m phi), so its pi-ring integral is the total), c_xy quads by area share."""
         self._require_assembled('dissipation_density')
         if self.dimensions == 3:
@@ -1398,10 +1422,18 @@ class DiffusionSystem:
                 # area shares of the quad; a held corner's share goes to the free corners (as a held-free face)
                 dissipation[corner] += quad_power * xp.where(has_free, free_share / free_divisor, share)
 
-        for cells, conductance, rhs in self.face_terms.values():
+        coefficients = (self.assembled_c_xx, self.assembled_c_yy)
+        free = ~self.fixed_user
+        for face, (cells, conductance, rhs) in self.face_terms.items():
+            # Dirichlet / Robin: flow^2 / conductance (Robin: its film too, so totals are the power at u_external);
+            # Neumann (no conductance): the inward flow rhs through the boundary half cell, rhs^2 / (2 c A / w)
             conducting = conductance > 0
-            dissipation[cells] += xp.where(
-                conducting, (conductance * unknown[cells] - rhs) ** 2 / xp.where(conducting, conductance, 1.0), 0.0)
+            half_cell = boundary_half_cell_conductance(face, coefficients, self._geometry)
+            neumann = ~conducting & (half_cell > 0)
+            face_power = xp.where(conducting, (conductance * unknown[cells] - rhs) ** 2
+                                  / xp.where(conducting, conductance, 1.0), 0.0)
+            face_power += xp.where(neumann, rhs * rhs / xp.where(neumann, half_cell, 1.0), 0.0)
+            dissipation[cells] += xp.where(free[cells], face_power, 0.0)   # held cells are ideal (no dissipation)
         return dissipation / self.geometric_cell_area   # whole-cell densities: their area integral is the total
 
     def fixed_region_outflow(self, mask_window) -> float:

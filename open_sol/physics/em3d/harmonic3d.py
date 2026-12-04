@@ -5,7 +5,7 @@ from ...core.backend import array_module_of, cp
 
 from ...core.constants import DTYPE, EPS0, MU0
 from ...core.kernels import axis_first_reduce, twin
-from ..em.harmonic_fdtd import HarmonicAccumulatorBase, shared_pulse, spectrum_normalization
+from ..em.harmonic_fdtd import HarmonicAccumulatorBase, harmonic_frequencies, shared_pulse, spectrum_normalization
 from ..em.yee_grid import lower_face_partner
 from ..em.monitors import (_IMAG_KERNELS, _REAL_KERNELS, _check_frequencies, _dft_phase, _field_sets,
                            dft_sample_interval)
@@ -42,7 +42,7 @@ class HarmonicAccumulator3D(HarmonicAccumulatorBase):
                              f'{engine.n_step}): S(omega) is summed from the first step')
         self.source_end = float(shared_pulse(physics).duration)
         self.window = physics.domain.physical_window()
-        self.frequencies = _check_frequencies(frequencies)
+        self.frequencies = _check_frequencies(harmonic_frequencies(frequencies))
         self.dt = float(engine.dt)
         self.sample_interval = dft_sample_interval(self.dt, physics.sources, [self.frequencies])
         self.xp = xp = physics.domain.xp

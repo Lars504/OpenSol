@@ -79,6 +79,10 @@ templates, describe. Current state, no changelog.
   the swept parameter changes a used mesh's dx (auto: points_per_wavelength), not MeshSpec.refinements.
 - `selftest_cache.py` (no api import; root file "Selftest reuse"; unit rules: module docstring,
   `DependencyTrace.units`). Gap: a plain class used only through attributes of an instance built outside the trace.
+  Data built at import time that a case only reads (library Materials) is no traced code: its reader's file joins
+  `_DATA_FOLDER_READERS` (every file of the folder becomes a dependency). Past the second hop names are followed only
+  through numba dispatchers (njit chains). A new optional package or external program that changes results joins
+  `environment_key` (a changed key reruns every case once).
   The case profilers call `code_units` on cProfile's code objects with a path filter and without the MODULE_UNIT
   references and the second hop (tools_profilers/time_profilers sub file "Reuse"): keep its keyword defaults the
   selftest's. run_all_profilers loads the file alone (no open_sol import): no package import at its module level. The
@@ -324,6 +328,10 @@ templates, describe. Current state, no changelog.
   loaded Results has no `field(plane=)`, only `snapshot_field(..., plane=)` (nearest `StudySpec.stored_cuts` plane).
 - `FieldInfo.requires_study` fields stay in `output_fields`: code listing readable fields filters through
   `Session.available_fields`; reading one outside its study raises ValueError (derived values: NaN + warning).
+- An error raised only because an optional package / program is missing on this machine (gmsh, nvmath-python,
+  MUMPS / PARDISO) sets `Issue.missing_package`: selftest examples_validate lists such files as not checked instead of
+  failing; the model stays valid elsewhere. `schema.solver_backend` 'auto' resolves 'gpu' on cupy alone until a
+  thread asked `gpu_available` (worker start, api `_apply_backend`), then on the driver's answer.
 - Validation never raises (a callback exception becomes an 'internal error in <owner>' Issue). A type's validate runs
   after the generic checks (unknown keys, visible param values, 'ref' / 'names' targets, selection kind / object_kinds
   / counts, `requires_uniform_mesh`): do not repeat them; ValidationContext helpers return None / [] for problems
@@ -380,12 +388,14 @@ templates, describe. Current state, no changelog.
   every finished run on the live session (`solver_hooks.ConservationSolver`) and the host result dicts (each sweep
   value). A balance residual is imbalance / gross throughput (sum of the per-cell / per-face / per-carrier
   magnitudes, never of the net totals: a flow through the model nets to roundoff); CHECKS holds every threshold (a new
-  check is a CHECKS entry, an unknown name or a non-finite residual raises); fail_above turns completed / partial
+  check is a CHECKS entry, an unknown name or a negative residual raises; a NaN / inf residual, e.g. of a non-finite S
+  matrix, is a failed check, never compared: NaN passes every `>`); fail_above turns completed / partial
   runs 'failed', so a fail threshold stays far above solver precision and is None where a legitimate configuration
   exceeds it (resonance_q_positive: PML artefacts; mode_fraction_passivity: monitors inside a resonator). A
   configuration a check cannot judge returns {check, skipped: reason}, never a guessed residual. Result checks key on
   result content (`s_matrix_*` extras, normalised xy `fraction_*` series, a `q_factor` column, the terminal current /
-  charge column), so a new result reusing those names is checked too. Solver balances cover the last build only.
+  charge column), so a new result reusing those names is checked too. Solver balances cover the last build only (a
+  sweep that builds per value: its last value; open: per-value hook records need the sweep table and api plumbing).
 - Study catalogue: `study.register` registers time_dependent, stationary, frequency_domain and mode_analysis, then the
   `study_*.py` modules in registry order; which physics types run a study is `PhysicsType.supported_studies`
   (api_reference per type), what a study does its `StudyType.description` and the module docstrings. frequency_domain
@@ -468,8 +478,9 @@ templates, describe. Current state, no changelog.
   `parity_sectors` (`_merged_summary`, `_field_sector_rule`). The GUI unfold box uses the user spec: wrong only when
   physics disagree on a face sign.
 - Mesh refinement levels (`study_adaptation.py`, next meshes `mesh_refinement.py`; loop, stop rule and mesh rules in
-  their docstrings): level 0 is the user's spec, so its failure fails the study; a later level's failure ends with
-  the previous level's summary and no live session (that session was closed before the failed build). 'adaptive'
+  their docstrings): level 0 is the user's spec, so its failure fails the study; a later level's failure runs the
+  previous level again (its session was closed before the failed build, so the GPU never holds two levels) and ends
+  with that run's summary and live session (none if the rerun fails too). 'adaptive'
   turns a tensor mesh nonuniform and adds `snap_refinements`, so object faces stay cell edges (else grading moves
   lattice-aligned interfaces off them); a mesh that must stay uniform raises, which stops the loop as 'failed'.
   Indicator window shapes come from the level's `estimate_mesh`, never the Session; level records count the built

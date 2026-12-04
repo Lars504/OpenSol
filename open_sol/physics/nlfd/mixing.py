@@ -234,9 +234,11 @@ def solve_order(channels):
 
 
 def _process_name(order, target, sources):
-    """Process label and the Kerr flag (chi(3) multiset {target, m, conj m}) of a source multiset."""
+    """Process label and the Kerr flag (chi(3) multiset {target, m, conj m}) of a source multiset. chi(3) labels the
+    four-wave interaction (sources + conj target): 3:1 signs THG / TFG, back-action 3w - w - w -> w included (one
+    process scale per interaction keeps sum_k W_k = 0), 2:2 FWM / SPM / XPM."""
     plain = sorted(index for index, conjugate in sources if not conjugate)
-    conjugated = [index for index, conjugate in sources if conjugate]
+    conjugated = sorted(index for index, conjugate in sources if conjugate)
     if order == 2:
         if conjugated:
             return 'DFG', False
@@ -247,9 +249,11 @@ def _process_name(order, target, sources):
             remaining.remove(target)
             if remaining == conjugated:
                 return ('SPM' if conjugated[0] == target else 'XPM'), True
-        if not conjugated:
-            return ('THG' if len(set(plain)) == 1 else 'TFG'), False
-        return 'FWM', False
+        if len(conjugated) == 1:   # p + q - r -> t: 2:2
+            return 'FWM', False
+        # 3 plain -> t, or the back-action a - b - c -> t of a = b + c + t: the three summed waves
+        summed = plain if not conjugated else conjugated + [target]
+        return ('THG' if len(set(summed)) == 1 else 'TFG'), False
     return f'chi{order}', False
 
 

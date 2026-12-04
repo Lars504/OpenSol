@@ -12,9 +12,9 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # (gmsh_io.gmsh_errors), and MathEval texts stay below GEO_STRING_MAX; a failed selection also prints what gmsh wrote
 # (_layout_text). Every .geo pins the output options a user gmsh option file could change
 # (gmsh_io.PINNED_OUTPUT_OPTIONS).
-# Sizes: Mesh.MeshSizeMax = h_max, Ball / Box / Cylinder background fields give each sized solid its size inside
-# (linear transition outside: over (h_max - size) / (growth - 1), else `transition`), one MathEval field per box edge /
-# cylinder rim of a solid with an edge_size (edge_size + (growth - 1) x distance, clipped by MeshSizeMax; analytic
+# Sizes: Mesh.MeshSizeMax = h_max, Ball / Box (cylinders: MathEval) background fields give each sized solid its size
+# inside (linear transition outside: over (h_max - size) / (growth - 1), else `transition`), one MathEval field per
+# box edge / cylinder rim of a solid with an edge_size (edge_size + (growth - 1) x distance, clipped by MeshSizeMax; analytic
 # distances, so no Distance-field sampling option that changed name between gmsh versions), Mesh.MeshSizeFromCurvature
 # resolves curved surfaces (2 pi / curvature_factor elements per 2 pi, default CURVATURE_ELEMENTS), gmsh's own
 # Optimize pass removes slivers (Netgen optimisation off: it doubled the gmsh time for a 1 % quantile 0.17 -> 0.20
@@ -33,7 +33,8 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # Surface sizes (D3b): a sized surface is Max(region tree with exact outside ramps (MathEval, no Box / Ball / Cylinder
 # field), inverted tree) = size + slope x |distance to the region's surface| (CSG min / max of the primitives' analytic
 # distances: exact for one primitive, a bound near inner faces of a composite); SizedRegion.surface_sizes is the twin.
-# gmsh's Cylinder field is VIn where |(X - centre) . axis| < |axis|^2: its axis vector is the half length (_size_field).
+# Sized cylinders (whole solids and region leaves) are MathEval ramps size + slope x exact outside distance, never
+# gmsh's Cylinder field: it steps from VIn to VOut at the surface (no Thickness), unlike the estimate's ramp.
 # Size points: up to SIZE_VIEW_MIN_POINTS each is a Ball field of radius 0 (size + ramp, as a sized solid); more (the
 # adaptive refinement levels: one per node of the marked elements) become ONE background view instead, since gmsh
 # evaluates a Min of N fields at every size query (O(N) per query, minutes at ~1e4 points): the size function
@@ -970,7 +971,12 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
         else:
             rows += _prism_rows(tag, solid, unit)
         rows.append(f'tools[] += {{{tag}}};')
-        if 0.0 < solid.size < h_max:
+        if 0.0 < solid.size < h_max and solid.kind == 'cylinder':   # gmsh's Cylinder field has no ramp: MathEval
+            slope = (h_max - solid.size) / transition if growth is None else float(growth) - 1.0
+            ramp_text = (f'{_short_number(solid.size / scale)} + {_short_number(slope)} * '
+                         f'{_outside_distance_text(solid, unit, scale)}')
+            fields.append(_math_eval_rows(len(fields) + 1, ramp_text))
+        elif 0.0 < solid.size < h_max:
             ramp = transition if growth is None else (h_max - solid.size) / (float(growth) - 1.0)
             fields.append(_size_field(len(fields) + 1, solid, unit, scale, h_max, ramp))
         if 0.0 < solid.edge_size < h_max:
@@ -1353,7 +1359,8 @@ def face_size_texts(face, origin, scale, slope) -> tuple:
 
 
 def _size_field(number, solid, unit, scale, h_max, transition) -> list:
-    """Gmsh field rows giving `solid` its size inside, h_max beyond the transition."""
+    """Gmsh field rows giving a sphere / box / prism `solid` its size inside, h_max beyond the transition (cylinders:
+    a MathEval ramp, never gmsh's Cylinder field, whose step has no transition)."""
     def setting(name, value):
         return f'Field[{number}].{name} = {_numbers(value)};'
 
@@ -1368,13 +1375,7 @@ def _size_field(number, solid, unit, scale, h_max, transition) -> list:
         return [f'Field[{number}] = Box;', setting('Thickness', transition / scale),
                 *(setting(f'{axis}Min', low[k]) for k, axis in enumerate('XYZ')),
                 *(setting(f'{axis}Max', high[k]) for k, axis in enumerate('XYZ')), *common]
-    c_first, c_second, start, radius, length = solid.values
-    centre = unit(model_point(solid.axis, c_first, c_second, start + 0.5 * length))
-    # gmsh's Cylinder field holds |(X - centre) . axis| < |axis|^2: the axis vector is the HALF length
-    half = model_point(solid.axis, 0.0, 0.0, 0.5 * length / scale)
-    return [f'Field[{number}] = Cylinder;', setting('Radius', radius / scale),
-            *(setting(f'{axis}Axis', half[k]) for k, axis in enumerate('XYZ')),
-            *(setting(f'{axis}Center', centre[k]) for k, axis in enumerate('XYZ')), *common]
+    raise ValueError(f'_size_field: no Ball / Box field for a {solid.kind!r} solid (cylinders take a MathEval ramp)')
 
 
 def read_msh_tetrahedra(path) -> tuple:

@@ -48,7 +48,7 @@ class DiffusionSensitivity:
 class CellObjective:
     """One adjoint_objective of a diffusion physics: weight times the volume-weighted mean (offset added: T = T0 +
     rise) or p-norm mean (|u - reference|, a smooth maximum as p grows) of the unknown over a window mask; values
-    recorded per optimization evaluation."""
+    recorded per optimization evaluation; weights follow the system's current cell volumes (cut-cell fractions)."""
 
     def __init__(self, mask_window, cell_volume, quantity, weight=1.0, exponent=8.0, offset=0.0, unit=''):
         if quantity not in OBJECTIVE_QUANTITIES:
@@ -58,17 +58,28 @@ class CellObjective:
             raise ValueError(f'objective weight must be finite, got {weight!r}')
         if quantity == 'p_norm' and not (math.isfinite(exponent) and exponent >= 1.0):
             raise ValueError(f'objective exponent must be finite and >= 1, got {exponent!r}')
-        volumes = cell_volume.astype(np.float64) * mask_window
-        total = float(volumes.sum())   # one sync at build
-        if not total > 0.0:
-            raise ValueError('objective selects no window cell of non-zero area (volume)')
-        self.weights = volumes / total   # float64 window array, sums to 1 over the mask
+        self._mask_window = mask_window
+        self._volume_source = None
+        self.weights = None   # float64 window array, sums to 1 over the mask
+        self.use_volumes(cell_volume)
         self.quantity = quantity
         self.weight = weight
         self.exponent = exponent
         self.offset = float(offset) if quantity == 'mean' else 0.0
         self.unit = str(unit)
         self.history = []   # value per recorded evaluation (solve_design)
+
+    def use_volumes(self, cell_volume) -> None:
+        """Weights from these cell volumes (window array) unless they are the ones in use (identity: the system
+        replaces cell_area when cut-cell volume fractions change); one sync when recomputed."""
+        if cell_volume is self._volume_source:
+            return
+        volumes = cell_volume.astype(np.float64) * self._mask_window
+        total = float(volumes.sum())
+        if not total > 0.0:
+            raise ValueError('objective selects no window cell of non-zero area (volume)')
+        self.weights = volumes / total
+        self._volume_source = cell_volume
 
     def evaluate(self, unknown):
         """(value [unit], dvalue/du float64 window array) of a float64 window unknown (u - reference); one sync."""
@@ -187,9 +198,11 @@ class DiffusionDesignMixin:
             raise ValueError(f'{self.system.label()}: design region bounds must be finite and > 0, got '
                              f'{value_min!r}, {value_max!r}')
         arrays = tuple(self._design_arrays())
+        system = self.system
         region = DesignRegion(self.domain, mask, arrays, value_min, value_max, initial_density, filter_radius,
                               projection_beta, projection_eta, objective_unit=self.objective_unit, penalty=penalty,
-                              bound_names=('value_min', 'value_max'), material_cost=material_cost)
+                              bound_names=('value_min', 'value_max'), material_cost=material_cost,
+                              cell_volumes=system.geometric_cell_area if system.axisymmetric else None)
         for other in self.design_regions:
             if region.overlaps(other):
                 raise ValueError(f'{self.system.label()}: design regions of one physics must not share cells')
@@ -222,11 +235,14 @@ class DiffusionDesignMixin:
         self._solve_design_state()
         unknown = self.system.unknown2d.astype(np.float64)
         for objective in self.design_objectives:
+            objective.use_volumes(self.system.cell_area)
             objective.history.append(objective.evaluate(unknown)[0])
 
     def objective_values(self):
         """[(objective, value)] of the current solution (one sync each)."""
         unknown = self.system.unknown2d.astype(np.float64)
+        for objective in self.design_objectives:
+            objective.use_volumes(self.system.cell_area)
         return [(objective, objective.evaluate(unknown)[0]) for objective in self.design_objectives]
 
     def _adjoint_solve(self, cotangent):
@@ -257,6 +273,7 @@ class DiffusionDesignMixin:
         total = 0.0
         cotangent = xp.zeros(system.window_shape, dtype=np.float64)
         for objective in objectives:
+            objective.use_volumes(system.cell_area)
             value, partial = objective.evaluate(unknown)
             total += objective.weight * value
             cotangent += objective.weight * partial

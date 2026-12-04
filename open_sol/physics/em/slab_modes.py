@@ -1,6 +1,6 @@
 """1D slab (line-cut) eigenmodes of the 2D Yee stencil for mode sources and monitors (A3): numpy and scipy (imported
-inside functions), never cupy. exp(+j omega t): a mode toward +normal varies as exp(-j k s), Re k > 0 (propagating)
-or Im k < 0 (evanescent)."""
+inside functions), never cupy. exp(+j omega t): a mode toward +normal varies as exp(-j k s), Im k < 0 (decaying;
+Re k > 0 when nearly lossless)."""
 # Operator on the active cells of a SlabLine (face k = lo face of cell k; F_0 / F_m from the end conditions):
 #   F_k = face_weight[k] face_inverse_spacing[k] / face_stretch[k] (u_k - u_{k-1})
 #   (A u)_k = cell_weight[k] / (cell_widths[k] cell_stretch[k]) (F_{k+1} - F_k) + (omega_t / C0)^2 index_term[k] u_k
@@ -12,10 +12,11 @@ or Im k < 0 (evanescent)."""
 # diag(rho)^(-1/2) is diagonalised and u = v / sqrt(rho). Bilinear product <a, b> = sum a b rho (0 between distinct
 # modes of one line; complex lines recombine (nearly) degenerate eigenvectors so that it vanishes there too, e.g. the
 # +-k pairs of a lossy periodic line: _orthogonalise_degenerate).
-# Branch of k_t = +-sqrt(lambda): Re k_t > 0 when Re lambda > 0 (propagating: the phase advances toward +normal), else
-# Im k_t < 0 (evanescent: decaying toward +normal); Im k_t then follows Im lambda. Forcing Im k_t <= 0 instead would
-# turn a guided mode whose evanescent tail reaches a PML (its eigenvalue gets a tiny Im of either sign, the end-wall
-# reflection phase-rotated by the stretch) into a backward one and sort it last.
+# Branch of k_t = +-sqrt(lambda): Im k_t < 0 (decaying toward +normal, as every passive mode carrying power that way:
+# lossy backward waves of plasmonic guides get Re k_t < 0, PML modes with Im lambda > 0 decay instead of growing), but
+# Re k_t > 0 when Re lambda > 0 and Im k_t <= _GROWING_BRANCH_RELATIVE |k_t|: a guided mode whose evanescent tail
+# reaches a PML gets a tiny Im lambda of either sign (the end-wall reflection phase-rotated by the stretch), and
+# taking Im k_t < 0 there would turn it into a backward one. A lossless backward wave (Im k_t = 0) stays Re k_t > 0.
 import cmath
 import math
 import warnings
@@ -48,6 +49,7 @@ _POWER_FLOOR = 1e-6              # |Re sum conj(g)|u|^2 w| below this fraction o
 # Phase reference: the first cell from the lo end with |u| >= (1 - _PEAK_TIE_RELATIVE) max |u|, so the mirror peaks of
 # an odd mode on a symmetric line tie deterministically (argmax would pick one by round-off).
 _PEAK_TIE_RELATIVE = 1e-6
+_GROWING_BRANCH_RELATIVE = 1e-6   # Im k_t above this x |k_t| (principal root) counts as growing: branch of the header
 # Modes are ranked by descending Re(k_t^2) (= descending Re n_eff for propagating modes, degenerate periodic pairs
 # aside), ties by descending Im(k_t^2) (least lossy first). Ranking by Re n_eff would let evanescent modes with a
 # complex eigenvalue, Re n_eff = |Im lambda| / (2 |k_t| k0) at Im n_eff of order -20 on PML lines, outrank weakly
@@ -418,10 +420,13 @@ def _rayleigh_quotient_iteration(diagonal, coupling, corner, eigenvalue, vector)
 
 
 def _transverse_wavenumber(eigenvalues):
-    """k_t = +-sqrt(eigenvalue) on the branch of the module header: Re k_t > 0 when Re(eigenvalue) > 0, else Im k_t < 0."""
+    """k_t = +-sqrt(eigenvalue) on the branch of the module header: Im k_t < 0, except Re k_t > 0 for a nearly real
+    root (Re(eigenvalue) > 0, Im k_t <= _GROWING_BRANCH_RELATIVE |k_t|)."""
     eigenvalues = np.asarray(eigenvalues, dtype=np.complex128)
     k_tilde = np.sqrt(eigenvalues)                                # principal root: Re >= 0
-    return np.where((eigenvalues.real <= 0.0) & (k_tilde.imag > 0.0), -k_tilde, k_tilde)
+    growing = (k_tilde.imag > 0.0) & ((eigenvalues.real <= 0.0)
+                                      | (k_tilde.imag > _GROWING_BRANCH_RELATIVE * np.abs(k_tilde)))
+    return np.where(growing, -k_tilde, k_tilde)
 
 
 def _propagation_constant(k_tilde, normal_spacing):

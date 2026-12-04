@@ -59,7 +59,8 @@ _SETTINGS = (
               'starts from 293.15 K by default: use one parameter for both when they should agree.'),
     Param('tolerance', 'float', 1e-8, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
           help='Newton stops when the largest potential update <= tolerance * V_T and the largest carrier update '
-               '|dn| / (n + n_i) (holes alike) <= tolerance. 1e-8 suits float64.',
+               '|dn| / (n + min(n_i, n0)) (holes alike; n0 the charge-neutral density, so a minority carrier far '
+               'below n_i converges relative to its own level) <= tolerance. 1e-8 suits float64.',
           tip='How accurately each solve is converged, as a relative change; keep 1e-8.'),
     Param('max_iterations', 'int', 50, label='Newton iteration limit', min=1,
           help='Newton iterations per continuation step (and the equilibrium start); a step that does not converge '
@@ -97,8 +98,10 @@ _MATERIAL_PROPERTIES = (
                        tip="Static relative permittivity along y; replaces 'Static relative permittivity' there."),
     _material_property('n_intrinsic', 'Intrinsic carrier density', '1/m^3', 0.0,
                        'n_i: cells with n_i > 0 are semiconductor, the rest insulators (Poisson only). Silicon 1.0e16 '
-                       'at 300 K (1e10 cm^-3), GaAs 2.1e12, germanium 2.0e19. One band structure (no heterojunction '
-                       'offsets).',
+                       'at 300 K (1e10 cm^-3), GaAs 2.1e12, germanium 2.0e19. Where n_i varies (another material, an '
+                       'expression of heat_T) the face currents see the band offsets +-V_T ln(n_i ratio), split '
+                       'equally between the bands, so equilibrium carries no current; no electron-affinity offsets. '
+                       'Values below 1.2e-38 underflow the float32 material grid (validation error).',
                        tip='Density of free electrons in the pure material; a value above zero makes the material a '
                            'semiconductor.\n\nSilicon about 1e16 per cubic metre.'),
     _material_property('mobility_n', 'Electron mobility', 'm^2/(V s)', 0.0,
@@ -226,6 +229,10 @@ def _material_issues(vctx, physics_spec, path):
             continue
         if not evaluates_to(properties.get('n_intrinsic'), vctx.parameters, lambda value: value > 0.0):
             continue
+        if evaluates_to(properties.get('n_intrinsic'), vctx.parameters, lambda value: value < _FLOAT32_SMALLEST):
+            issues.append(Issue('error', ('material', material.name),
+                                f"material '{material.name}': n_intrinsic below {_FLOAT32_SMALLEST:.3g} 1/m^3 "
+                                'underflows the float32 material grid (the cells would become insulators)'))
         any_semiconductor = any_semiconductor or bool(material.selection)
         if not any(evaluates_to(properties.get(name), vctx.parameters, lambda value: value > 0.0)
                    for name in ('mobility_n', 'mobility_p')):
@@ -530,10 +537,12 @@ EQUILIBRIUM_CHORD_STEPS_GUESS = 2
 NEWTON_ASSEMBLY_BYTES_PER_ENTRY = 126
 _POISSON_COO_ENTRIES_PER_CELL = 9   # 4 per interior face (2 faces per cell) + the cell charge term
 # numpy calls (definition_helpers.numpy_calls: host_stream latency each) of one Newton iteration, counted from
-# drift_diffusion: coupled = _coupled_system ~200 (bernoulli + 2 derivatives ~35, recombination ~27, 27 block
-# broadcasts + 1 concatenation) + the _newton update ~55 + _linear_solve ~15 (pinned-set compare, slot bincount, L1
-# equilibration, canonical CSR wrap); Poisson = _poisson_system ~35 + the equilibrium update ~25 + _linear_solve ~15
-_COUPLED_NEWTON_NUMPY_CALLS = 270
+# drift_diffusion: coupled = _coupled_system ~212 (B(delta), B(-delta) + 2 derivatives ~47, recombination ~27, 27
+# block broadcasts + 1 concatenation; one n_i: varying n_i adds two more B) + the _newton update ~58 + _linear_solve ~15
+# (pinned-set compare, slot bincount, L1 equilibration, canonical CSR wrap); Poisson = _poisson_system ~35 + the
+# equilibrium update ~25 + _linear_solve ~15
+_COUPLED_NEWTON_NUMPY_CALLS = 285
+_FLOAT32_SMALLEST = 1.1754944e-38   # smallest normal float32: a smaller n_intrinsic underflows the MaterialGrid
 _POISSON_NEWTON_NUMPY_CALLS = 75
 _SOLVE_HOST_ARRAYS = 44             # float64 window arrays of set_inputs / outputs per solve (the memory estimate's)
 # run-time item labels (_time_estimate's Newton parts prefix theirs '<part>: '; the solve method names them)

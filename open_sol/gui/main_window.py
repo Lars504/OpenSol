@@ -1007,9 +1007,10 @@ class MainWindow(QtWidgets.QMainWindow):
             'peak_bytes': summary.gpu_peak_bytes, 'budget': summary.gpu_budget, 'failed_owner': None,
             'estimate': summary.gpu_estimate})
         self.log_message('info', f'Built {summary.title!r}: {text}')
-        self._build_issues = [Issue('warning', ('model',), f'build: {warning}') for warning in summary.warnings]
-        self._build_issue_revision = self._requested_revision
-        self._schedule_validation_refresh()
+        if self.bridge.event_is_current:   # a replaced document's build: its warnings are not this model's
+            self._build_issues = [Issue('warning', ('model',), f'build: {warning}') for warning in summary.warnings]
+            self._build_issue_revision = self._requested_revision
+            self._schedule_validation_refresh()
         if self._job_kind == 'build':
             self.progress_bar.setValue(_PROGRESS_STEPS)
             self._set_progress_text('Built')
@@ -1020,7 +1021,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_progress_text('Build failed')
         self._show_build_memory(event.build_memory)
         self.log_message('error', f'Build failed: {event.message}')
-        issues = list(event.issues or [])
+        issues = list(event.issues or []) if self.bridge.event_is_current else []   # stale: node paths of another model
         if issues:
             self._build_issues = issues
             self._build_issue_revision = self._requested_revision
@@ -1197,7 +1198,8 @@ class MainWindow(QtWidgets.QMainWindow):
             os.remove(copy_path)
             self._report_file_failure('Duplicate failed', f'Could not write the model copy: {error_message(exc)}')
             return
-        if not self._start_window(['--copy', copy_path, f'--copy-name={name}'], 'Duplicate failed',
+        copy_folder = f'--copy-folder={self.document.spec.source_folder}'   # relative cad_solid files keep their folder
+        if not self._start_window(['--copy', copy_path, f'--copy-name={name}', copy_folder], 'Duplicate failed',
                                   f'Opening a copy of {name} in a new window'):
             with contextlib.suppress(OSError):
                 os.remove(copy_path)

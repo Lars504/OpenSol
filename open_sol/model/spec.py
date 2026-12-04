@@ -1115,7 +1115,7 @@ _NESTED_FIELDS = {
                      'curves': (EstimationCurveSpec, 'list')},
 }
 _LIST_OR_NONE_FIELDS = {(MaterialSpec, 'dispersion')}
-# Fields annotated str (or str | None: null while the GUI has not chosen one) take only text, bool fields (switches
+# Fields annotated str take only text, str | None also null (while the GUI has not chosen one); bool fields (switches
 # read by truthiness downstream: "false" would leave a feature on) only JSON true / false. The annotations are real
 # types (no `from __future__ import annotations` here), so every new field is covered.
 _TEXT_TYPES = (str, str | None)
@@ -1156,6 +1156,8 @@ def _from_plain(cls, data, where):
             raise ValueError(f'{location}: expected a list or null, got {type(value).__name__}')
         if known[key].type in _TEXT_TYPES and value is not None and not isinstance(value, str):
             raise ValueError(f'{location}: expected text, got {type(value).__name__}')
+        if known[key].type is str and value is None:   # str | None fields take null, plain str ones never
+            raise ValueError(f'{location}: expected text, got null')
         if known[key].type is bool and not isinstance(value, bool):
             raise ValueError(f'{location}: expected true or false, got {value!r}')
         kwargs[key] = _to_plain(value, location)

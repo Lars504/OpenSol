@@ -1,7 +1,7 @@
 """Conformal PEC of the 2D FDTD engines and the 2D FDFD assembly (host numpy, built once): E_z gets
 the exact wall distance on each H link to a PEC cell, H_z the free face lengths and cell areas (Dey-Mittra). FDTD: each
-limited per cell so the cell keeps its Gershgorin bound below the leap-frog limit (the smallest cut never sets the time
-step); FDFD: floored at CONDITIONING_FLOOR only, the free area entering as the mass (the operator stays symmetric)."""
+limited per cell so the cell keeps its Gershgorin bound below the leap-frog limit of its medium (vacuum limit x mu_r
+(eps - pole term), the Courant check's terms; the smallest cut never sets the time step); FDFD: floored at CONDITIONING_FLOOR only, the free area entering as the mass (the operator stays symmetric)."""
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -45,20 +45,36 @@ class ConformalPEC:
                 f'{float(np.min(self.area_fraction, initial=1.0)):.3g})')
 
 
-def build_conformal_pec(domain, polarization, pec, conformal, inside, dt, periodic=(False, False)) -> ConformalPEC:
+def build_conformal_pec(domain, polarization, pec, conformal, inside, dt, periodic=(False, False),
+                        stability_scale=None) -> ConformalPEC:
     """ConformalPEC of a Domain: pec = every PEC cell, conformal = the cells of the drawn region inside(x, y) (host
-    bool (nx, ny)); geometry from Domain.cell_edges, spacings from yee_grid.grid_cell_widths."""
+    bool (nx, ny)); geometry from Domain.cell_edges, spacings from yee_grid.grid_cell_widths; stability_scale = host
+    (nx, ny) factor of the vacuum leap-frog limit per cell (None = 1: vacuum)."""
     x_edges, y_edges = (np.asarray(edges, dtype=np.float64) for edges in domain.cell_edges())
     cell_dx, cell_dy = grid_cell_widths(domain.grid)
     window = domain.physical_window()
     if polarization == 'ez':
-        return ez_wall_faces(x_edges, y_edges, cell_dx, cell_dy, pec, conformal, inside, dt, window)
-    return hz_cut_cells(x_edges, y_edges, cell_dx, cell_dy, conformal, inside, dt, window, periodic)
+        return ez_wall_faces(x_edges, y_edges, cell_dx, cell_dy, pec, conformal, inside, dt, window, stability_scale)
+    return hz_cut_cells(x_edges, y_edges, cell_dx, cell_dy, conformal, inside, dt, window, periodic, stability_scale)
 
 
 def _leapfrog_limit(dt):
     """(STABILITY_FRACTION 2 / (C0 dt))^2: the largest stable Gershgorin row of the vacuum operator, times a margin."""
     return (STABILITY_FRACTION * 2.0 / (C0 * dt)) ** 2
+
+
+def cross_minimum(values):
+    """Host (nx, ny) minimum over each cell and its four edge neighbours (the grid edge repeats its cells)."""
+    padded = np.pad(np.asarray(values, dtype=np.float64), 1, mode='edge')
+    return np.minimum.reduce([padded[1:-1, 1:-1], padded[:-2, 1:-1], padded[2:, 1:-1], padded[1:-1, :-2],
+                              padded[1:-1, 2:]])
+
+
+def _cell_scale(stability_scale, i, j):
+    """stability_scale at cells (i, j) (1 when None), floored at 1e-6 (an unstable cell fails the Courant check)."""
+    if stability_scale is None:
+        return np.ones(np.shape(i))
+    return np.maximum(np.asarray(stability_scale, dtype=np.float64)[i, j], 1e-6)
 
 
 def _ez_wall_links(x_edges, y_edges, pec, conformal, inside, window):
@@ -93,10 +109,12 @@ def _ez_wall_links(x_edges, y_edges, pec, conformal, inside, window):
     return axis, li, lj, free_i, free_j, np.clip(fraction, 0.0, 1.0)
 
 
-def ez_wall_faces(x_edges, y_edges, cell_dx, cell_dy, pec, conformal, inside, dt, window) -> ConformalPEC:
+def ez_wall_faces(x_edges, y_edges, cell_dx, cell_dy, pec, conformal, inside, dt, window,
+                  stability_scale=None) -> ConformalPEC:
     """E_z: every face between a free window cell and a conformal cell puts E_z = 0 at the wall distance t d of its
     link (H curl term x 1 / t_eff); t_eff = max(t, floor) with the free cell's floor keeping its operator row
-    sum_e c_e l_e / (d_e A) <= the leap-frog limit (c_e = 2 free neighbour, 1 PEC, 1 / t_eff conformal)."""
+    sum_e c_e l_e / (d_e A) <= the leap-frog limit x stability_scale of the free cell (c_e = 2 free neighbour, 1 PEC,
+    1 / t_eff conformal)."""
     nx, ny = pec.shape
     axis, li, lj, free_i, free_j, fraction = _ez_wall_links(x_edges, y_edges, pec, conformal, inside, window)
     if axis.size == 0:
@@ -121,7 +139,8 @@ def ez_wall_faces(x_edges, y_edges, cell_dx, cell_dy, pec, conformal, inside, dt
                             0.5 * (cell_dy[lj] + cell_dy[np.minimum(lj + 1, ny - 1)]))   # both branches evaluate
     conductance = link_length / link_spacing
     fixed -= np.bincount(inverse, weights=conductance, minlength=owner.size)   # the conformal links were counted as PEC
-    budget = _leapfrog_limit(dt) * cell_dx[owner_i] * cell_dy[owner_j] - fixed
+    budget = (_leapfrog_limit(dt) * _cell_scale(stability_scale, owner_i, owner_j) * cell_dx[owner_i]
+              * cell_dy[owner_j] - fixed)
 
     def row(floor):
         return np.bincount(inverse, weights=conductance / np.maximum(fraction, floor[inverse]), minlength=owner.size)
@@ -174,10 +193,12 @@ def _hz_cut_geometry(x_edges, y_edges, conformal, inside, window, periodic):
     return keep_x, keep_y, ci, cj, fractions, area
 
 
-def hz_cut_cells(x_edges, y_edges, cell_dx, cell_dy, conformal, inside, dt, window, periodic) -> ConformalPEC:
+def hz_cut_cells(x_edges, y_edges, cell_dx, cell_dy, conformal, inside, dt, window, periodic,
+                 stability_scale=None) -> ConformalPEC:
     """H_z (Dey-Mittra): E faces are PEC only where wholly inside the region; every cut window cell takes its free
     face lengths l and area A_free, H_z curl (1 / A_eff) sum +-l E, A_eff = max(A_free, min(A, (C0 dt / 0.99)^2
-    sum l / (2 d))) so its row stays within the leap-frog limit (d = the face's dual spacing)."""
+    sum l / (2 d s))) so its row stays within the leap-frog limit x s (d = the face's dual spacing, s =
+    stability_scale of the cell)."""
     keep_x, keep_y, ci, cj, fractions, area = _hz_cut_geometry(x_edges, y_edges, conformal, inside, window, periodic)
     if ci.size == 0:
         return ConformalPEC('hz', cell=np.zeros(0, np.int32), cell_extra=np.zeros((0, 4), np.float32),
@@ -188,7 +209,7 @@ def hz_cut_cells(x_edges, y_edges, cell_dx, cell_dy, conformal, inside, dt, wind
     duals = np.stack([0.5 * (cell_dy[cj] + cell_dy[cj + 1]), 0.5 * (cell_dy[cj - 1] + cell_dy[cj]),
                       0.5 * (cell_dx[ci] + cell_dx[ci + 1]), 0.5 * (cell_dx[ci - 1] + cell_dx[ci])], axis=1)
     row_sum = np.sum(fractions * lengths / duals, axis=1)
-    stable_area = 2.0 * row_sum / _leapfrog_limit(dt)          # A_eff giving exactly the limit
+    stable_area = 2.0 * row_sum / (_leapfrog_limit(dt) * _cell_scale(stability_scale, ci, cj))   # exactly the limit
     effective_area = np.maximum(area * cell_area, np.minimum(cell_area, stable_area))
     active = (row_sum > 0.0) & (effective_area > 0.0)
     weights = (cell_area / np.where(active, effective_area, 1.0))[:, None] * fractions

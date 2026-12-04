@@ -300,10 +300,11 @@ def weighted_residuals(resolved, derived, curve_models) -> np.ndarray:
     return np.concatenate(parts)
 
 
-def fit_statistics(jacobian, residuals, scale, absolute_sigma) -> dict:
+def fit_statistics(jacobian, residuals, scale, absolute_sigma, at_bound=None, names=None) -> dict:
     """{rank, reduced_chi_square, standard_errors [per parameter], correlation [[...]], note} of the weighted residuals'
     Jacobian d r / d z (z = search vector, value = initial + (z - 1) scale): covariance (J^T J)^-1, times the reduced
-    chi-square unless absolute_sigma; standard errors None (with a note) when rank-deficient or undetermined."""
+    chi-square unless absolute_sigma; standard errors None (with a note) when rank-deficient or undetermined;
+    at_bound: per-parameter flags of an active bound (noted: their errors assume an unconstrained minimum)."""
     jacobian = np.atleast_2d(np.asarray(jacobian, dtype=np.float64))
     residuals = np.asarray(residuals, dtype=np.float64)
     n_residuals, n_parameters = jacobian.shape
@@ -322,18 +323,22 @@ def fit_statistics(jacobian, residuals, scale, absolute_sigma) -> dict:
         record['note'] = (f'the Jacobian has rank {rank} < {n_parameters} parameters: the data do not determine them '
                           'separately')
         return record
-    covariance = (right.T / singular ** 2) @ right
+    scale = np.asarray(scale, dtype=np.float64)
+    covariance = (right.T / singular ** 2) @ right * np.outer(scale, scale)
+    # correlation of the unscaled covariance: the chi-square factor cancels (an exact fit, chi-square 0, keeps it)
+    unscaled_errors = np.sqrt(np.maximum(np.diag(covariance), 0.0))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        correlation = covariance / np.outer(unscaled_errors, unscaled_errors)
     if not absolute_sigma:
         if dof <= 0:
             record['note'] = ('as many parameters as measured values and no sigma given: the residual variance (and '
                               'with it the standard errors) is unknown')
             return record
         covariance = covariance * record['reduced_chi_square']
-    scale = np.asarray(scale, dtype=np.float64)
-    covariance = covariance * np.outer(scale, scale)
-    standard_errors = np.sqrt(np.maximum(np.diag(covariance), 0.0))
-    with np.errstate(divide='ignore', invalid='ignore'):
-        correlation = covariance / np.outer(standard_errors, standard_errors)
-    record['standard_errors'] = standard_errors.tolist()
+    record['standard_errors'] = np.sqrt(np.maximum(np.diag(covariance), 0.0)).tolist()
     record['correlation'] = correlation.tolist()
+    if at_bound is not None and np.any(at_bound):
+        bound_names = [str(names[index]) if names is not None else str(index) for index in np.flatnonzero(at_bound)]
+        record['note'] = (f"{', '.join(bound_names)} at a bound: their standard errors and correlations assume an "
+                          'unconstrained minimum (the fit would move past the bound)')
     return record

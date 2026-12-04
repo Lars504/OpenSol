@@ -783,7 +783,9 @@ box_face_cb_3d = raw_twin('em3d.box_face_cb', _box_face_cb_gpu, _box_face_cb_hos
 # its two cells by their half-cell conductance, so a cell gets 0.5 sigma_cell (E_hi^2 + E_lo^2) per component (its own
 # hi face and the hi face of its lower neighbour; none below cell 0 of a non-periodic axis), half_dt = dt / 2. The
 # split sums exactly to the width-weighted face sigma of the update, except on faces next to PEC (the PEC half is 0).
-# scale = dt / 2 x e_scale^2 (stored E -> V/m).
+# scale = dt / 2 x e_scale^2 (stored E -> V/m). r_hi (nx,) = 2 x the cell's share of its hi x face's dual volume
+# (cylindrical sector: E_r at r_f[i + 1], r_hi = r_f[i + 1] / r_c, the lo face 2 - r_hi = r_f[i] / r_c; ones on a
+# Cartesian grid), so the ring metric enters the E_r split exactly.
 _OHMIC_LOSS_SOURCE = r"""
 __device__ __forceinline__ float squared(float value) { return value * value; }
 
@@ -791,6 +793,7 @@ extern "C" __global__
 void ohmic_loss_3d(
     float* __restrict__ q, const field_t* __restrict__ ex, const field_t* __restrict__ ey,
     const field_t* __restrict__ ez, const mat_t* __restrict__ mat, const float* __restrict__ t_sig,
+    const float* __restrict__ r_hi,
     int i0, int j0, int k0, int bx, int by, int bz, int nx, int ny, int nz, int px, int py, int pz, float scale)
 {
     int k = blockIdx.x * blockDim.x + threadIdx.x;
@@ -802,8 +805,11 @@ void ohmic_loss_3d(
     idx_t idx = (idx_t)gi * sx + (idx_t)gj * sy + gk;
     float sigma = t_sig[mat[idx]];
     if (sigma == 0.0f) return;
-    float e2 = squared(FLOAD(ex[idx])) + squared(FLOAD(ey[idx])) + squared(FLOAD(ez[idx]));
-    if (gi > 0 || px) { idx_t o = idx + ((gi > 0) ? -sx : (idx_t)(nx - 1) * sx); e2 += squared(FLOAD(ex[o])); }
+    float w_hi = r_hi[gi];
+    float e2 = w_hi * squared(FLOAD(ex[idx])) + squared(FLOAD(ey[idx])) + squared(FLOAD(ez[idx]));
+    if (gi > 0 || px) {
+        idx_t o = idx + ((gi > 0) ? -sx : (idx_t)(nx - 1) * sx); e2 += (2.0f - w_hi) * squared(FLOAD(ex[o]));
+    }
     if (gj > 0 || py) { idx_t o = idx + ((gj > 0) ? -sy : (idx_t)(ny - 1) * sy); e2 += squared(FLOAD(ey[o])); }
     if (gk > 0 || pz) { idx_t o = idx + ((gk > 0) ? -(idx_t)1 : (idx_t)(nz - 1)); e2 += squared(FLOAD(ez[o])); }
     q[idx] += scale * sigma * e2;
@@ -811,7 +817,7 @@ void ohmic_loss_3d(
 """
 
 
-def _ohmic_loss_host(q, ex, ey, ez, mat, t_sig, i0, j0, k0, bx, by, bz, nx, ny, nz, px, py, pz, scale):
+def _ohmic_loss_host(q, ex, ey, ez, mat, t_sig, r_hi, i0, j0, k0, bx, by, bz, nx, ny, nz, px, py, pz, scale):
     origin, extents = (int(i0), int(j0), int(k0)), (int(bx), int(by), int(bz))
     box = tuple(slice(start, start + count) for start, count in zip(origin, extents))
 
@@ -819,7 +825,9 @@ def _ohmic_loss_host(q, ex, ey, ez, mat, t_sig, i0, j0, k0, bx, by, bz, nx, ny, 
         values = field[key].astype(np.float32, copy=False)
         return values * values
     sigma = t_sig[mat[box]]
-    e2 = squared(ex, box) + squared(ey, box) + squared(ez, box)
+    w_hi = r_hi[box[0]].astype(np.float32, copy=False).reshape(_row_shape(0))
+    lower_weights = (np.float32(2.0) - w_hi, np.float32(1.0), np.float32(1.0))
+    e2 = w_hi * squared(ex, box) + squared(ey, box) + squared(ez, box)
     for axis, (field, periodic) in enumerate(((ex, px), (ey, py), (ez, pz))):   # the lower neighbour's own face
         rows = np.arange(origin[axis], origin[axis] + extents[axis]) - 1
         present = rows >= 0
@@ -830,13 +838,14 @@ def _ohmic_loss_host(q, ex, ey, ez, mat, t_sig, i0, j0, k0, bx, by, bz, nx, ny, 
             rows[~present] = 0
         key = list(box)
         key[axis] = rows
-        e2 += np.where(present.reshape(_row_shape(axis)), squared(field, tuple(key)), np.float32(0.0))
+        e2 += np.where(present.reshape(_row_shape(axis)), lower_weights[axis] * squared(field, tuple(key)),
+                       np.float32(0.0))
     q[box] += scale * sigma * e2
 
 
 def _ohmic_loss_numba(numba):
     @numba.njit(parallel=True, cache=True)
-    def kernel(q, ex, ey, ez, mat, t_sig, i0, j0, k0, bx, by, bz, nx, ny, nz, px, py, pz, scale):
+    def kernel(q, ex, ey, ez, mat, t_sig, r_hi, i0, j0, k0, bx, by, bz, nx, ny, nz, px, py, pz, scale):
         for prange_i in numba.prange(bx):
             i = np.int64(prange_i)   # the parfor gufunc types the prange index uint64: mixed with int64 -> float64
             gi = i0 + i
@@ -850,9 +859,10 @@ def _ohmic_loss_numba(numba):
                     if sigma == 0.0:
                         continue
                     lo_k = gk - 1 if gk > 0 else nz - 1
-                    e2 = ex[gi, gj, gk] ** 2 + ey[gi, gj, gk] ** 2 + ez[gi, gj, gk] ** 2
+                    w_hi = r_hi[gi]
+                    e2 = w_hi * ex[gi, gj, gk] ** 2 + ey[gi, gj, gk] ** 2 + ez[gi, gj, gk] ** 2
                     if gi > 0 or px != 0:
-                        e2 += ex[lo_i, gj, gk] ** 2
+                        e2 += (np.float32(2.0) - w_hi) * ex[lo_i, gj, gk] ** 2
                     if gj > 0 or py != 0:
                         e2 += ey[gi, lo_j, gk] ** 2
                     if gk > 0 or pz != 0:

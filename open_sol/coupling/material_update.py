@@ -69,7 +69,8 @@ class DynamicMaterialUpdate:
 
 class TimeDependentUpdate:
     """Feature value of time t: setter(value_at(t)) whenever the runner clock moved, before the target physics steps
-    (every = its stride; the clock then reads the step start time). Coupling protocol, no source fields; the feature
+    (every = its stride; the clock then reads the step start time; a strided transient target, stepped at its window's
+    end, gets it right after that step: the next window's start). Coupling protocol, no source fields; the feature
     already set the value at the clock time of construction."""
 
     def __init__(self, name: str, target: str, value_at, setter, clock, every: int = 1):

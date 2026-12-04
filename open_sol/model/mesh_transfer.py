@@ -20,9 +20,9 @@ def make_transfer(kind, source_domain, target_domain, axisymmetric=False):
 
 class TriangleTransfer:
     """GridTransfer interface (apply(array, out=None) -> target-shaped float32) when a triangle mesh is involved. A
-    triangle target is one value per element (P0: materials, source slots); a triangle source array is read by its
-    length as per-element (P0) or full-mesh P1 / P2 coefficients (a solver's field_dofs), or by the dofs given to
-    apply. One fem.transfer.FEMTransfer per source space, built on first use."""
+    triangle target is one value per element (P0: materials, source slots); a triangle source array is per element
+    (the field_dofs contract) unless apply gets its dofs (P1 / P2 coefficients); any other length raises. One
+    fem.transfer.FEMTransfer per source space, built on first use."""
 
     def __init__(self, kind, source_domain, target_domain, axisymmetric=False):
         for domain in (source_domain, target_domain):
@@ -51,14 +51,13 @@ class TriangleTransfer:
             return TENSOR_MESH, None
         if dofs is not None:
             return id(dofs), dofs
+        # no dofs: per element by the field_dofs contract (never guessed from the length: a small mesh can have
+        # n_elements == n_points)
         mesh = self.source_domain.mesh
-        sizes = {0: mesh.n_elements, 1: mesh.n_points, 2: mesh.n_points + mesh.n_edges}
-        orders = [order for order, size in sizes.items() if size == length]
-        if len(orders) != 1:
-            raise ValueError(f"transfer from triangle mesh '{self.source_domain.mesh_name}': {length} values are "
-                             f'{"ambiguous" if orders else "none"} of per element ({sizes[0]}), P1 ({sizes[1]}) or P2 '
-                             f'({sizes[2]}) coefficients; pass the dofs')
-        return orders[0], lagrange_dofs(mesh, orders[0])
+        if length != mesh.n_elements:
+            raise ValueError(f"transfer from triangle mesh '{self.source_domain.mesh_name}': {length} values are not "
+                             f'one per element ({mesh.n_elements}); pass the dofs of P1 / P2 coefficients')
+        return 0, lagrange_dofs(mesh, 0)
 
     def _build(self, source_dofs):
         from ..fem import transfer as fem_transfer
@@ -76,7 +75,7 @@ class TriangleTransfer:
 
     def apply(self, array, out=None, dofs=None):
         """Target-shaped float32 transfer of a source array (real; numpy or cupy), into out when given (returned);
-        dofs: the fem DofMap of a triangle source array (None: by its length)."""
+        dofs: the fem DofMap of a triangle source array (None: one value per element)."""
         xp = array_module_of(array)
         if xp.iscomplexobj(array):
             raise ValueError('grid transfer: complex arrays are not transferred (real fields and densities only)')

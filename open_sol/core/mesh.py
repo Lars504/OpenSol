@@ -1,5 +1,7 @@
 """Physics-neutral non-uniform meshing with geometry-aware refinement (cell spacings for any solver)."""
 
+import bisect
+
 import numpy as np
 from dataclasses import dataclass
 from typing import List
@@ -401,26 +403,36 @@ def _segment_samples(segment_edges, spacing):
     return np.concatenate([pieces[0]] + [piece[1:] for piece in pieces[1:]])
 
 
-def _profile_at(sample_pos, target_dx, position):
-    """(target cell size linearly interpolated at position, index of the sample interval holding it)."""
-    idx = max(0, min(int(np.searchsorted(sample_pos, position, side='right')) - 1, len(sample_pos) - 2))
-    frac = (position - sample_pos[idx]) / (sample_pos[idx + 1] - sample_pos[idx] + 1e-30)
-    return target_dx[idx] + frac * (target_dx[idx + 1] - target_dx[idx]), idx
-
-
 def _march_segment(sample_pos, target_dx, lo, hi, previous_cell, ratios):
     """Cells lo -> hi at the smaller interpolated target of each cell's two ends (else the ratio clamp lifts a
     refinement's first cell: selftest mesh_tensor_options anisotropic_y_fine), within the local ratio of the one before
     (previous_cell: last cell of the previous segment, or None); the end remainder is rounded to whole cells."""
+    # the samples every lookup of this segment can reach (pos + target stays below hi + the largest target there) as
+    # Python floats: one bisect per lookup instead of a numpy scalar search, same float64 values
+    n_samples = len(sample_pos)
+    first = max(int(np.searchsorted(sample_pos, lo, side='right')) - 1, 0)
+    last = min(int(np.searchsorted(sample_pos, hi, side='right')) + 1, n_samples)
+    reach = hi + float(np.max(target_dx[first:last]))
+    stop = min(int(np.searchsorted(sample_pos, reach, side='right')) + 1, n_samples)
+    positions, targets = sample_pos[first:stop].tolist(), target_dx[first:stop].tolist()
+    local_ratios = np.broadcast_to(ratios, sample_pos.shape)[first:stop].tolist()
+    end, top = float(sample_pos[-1]), n_samples - 2 - first
+
+    def profile_at(position):
+        """(target cell size linearly interpolated at position, local index of the sample interval holding it)."""
+        idx = max(0, min(bisect.bisect_right(positions, position) - 1, top))
+        frac = (position - positions[idx]) / (positions[idx + 1] - positions[idx] + 1e-30)
+        return targets[idx] + frac * (targets[idx + 1] - targets[idx]), idx
+
     cells = []
     pos = lo
     while pos < hi - 1e-15:
-        dx_local, idx = _profile_at(sample_pos, target_dx, pos)
-        dx_local = min(dx_local, _profile_at(sample_pos, target_dx, min(pos + dx_local, float(sample_pos[-1])))[0])
+        dx_local, idx = profile_at(pos)
+        dx_local = min(dx_local, profile_at(min(pos + dx_local, end))[0])
 
         last_cell = cells[-1] if cells else previous_cell
         if last_cell is not None:
-            max_ratio = float(ratios[idx])
+            max_ratio = local_ratios[idx]
             dx_local = min(dx_local, last_cell * max_ratio)
             dx_local = max(dx_local, last_cell / max_ratio)
 
@@ -436,17 +448,24 @@ def _march_segment(sample_pos, target_dx, lo, hi, previous_cell, ratios):
 
 
 def _rescale_segment(cells, length, snapped_lo, snapped_hi):
-    """Cells rescaled to sum to length; the correction tapers linearly to ~0 over a quarter of the cells toward a snapped
-    end, so cells beside a snap node keep their marched ratio (no snapped end: uniform scaling)."""
+    """Cells rescaled to sum to length; the correction tapers linearly to ~0 over a quarter of the segment length toward
+    a snapped end, so cells beside a snap node keep their marched ratio (no snapped end: uniform scaling)."""
     cells = np.asarray(cells, dtype=np.float64)
-    centre_index = np.arange(len(cells)) + 0.5
-    taper_cells = max(1.0, 0.25 * len(cells))
+    marched = float(cells.sum())
+    # Taper by distance, not cell index: the weighted mass is then >= 3/4 of the marched length and the march overshoots
+    # by < half a cell, so every factor stays >= 1/3 (an index taper let fine cells far from a snap node go negative).
+    centres = np.cumsum(cells) - 0.5 * cells
+    taper_length = 0.25 * marched
     weight = np.ones(len(cells))
     if snapped_lo:
-        weight = np.minimum(weight, centre_index / taper_cells)
+        weight = np.minimum(weight, centres / taper_length)
     if snapped_hi:
-        weight = np.minimum(weight, (len(cells) - centre_index) / taper_cells)
-    return cells * (1.0 + weight * (length - cells.sum()) / np.dot(cells, weight))
+        weight = np.minimum(weight, (marched - centres) / taper_length)
+    rescaled = cells * (1.0 + weight * (length - marched) / np.dot(cells, weight))
+    if not np.all(rescaled > 0.0):
+        raise RuntimeError(f'graded mesh: rescaling a segment of {length:g} m ({len(cells)} marched cells summing to '
+                           f'{marched:g} m) gave a non-positive cell width')
+    return rescaled
 
 
 def _pml_widths_outward(n_cells, edge_cell, pml_cell, max_ratio):
@@ -476,6 +495,10 @@ class NonUniformGrid2D:
 
         self.nx = len(self.dx_arr)
         self.ny = len(self.dy_arr)
+        for name, widths in (('dx', self.dx_arr), ('dy', self.dy_arr)):
+            if widths.size == 0 or not np.all(np.isfinite(widths) & (widths > 0)):
+                raise ValueError(f'NonUniformGrid2D needs finite {name} widths > 0 (got {widths.size} cells, '
+                                 f'min {float(np.min(widths)) if widths.size else float("nan"):g})')
 
         # Total extent including PML; cell coordinates come from Domain.cell_edges/cell_centers.
         self.size_x = float(np.sum(self.dx_arr, dtype=np.float64))

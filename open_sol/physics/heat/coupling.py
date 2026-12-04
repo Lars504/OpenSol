@@ -1,5 +1,7 @@
 """Heat coupling transforms: absorbed EM power -> heat source (em_to_heat_power) and temperature -> thermo-optic
 index shift with thermal expansion (heat_to_em_dn*, E13 'index' contributors)."""
+import math
+
 import numpy as np
 
 from ...core.backend import cp
@@ -52,9 +54,11 @@ def em_to_heat_power(q_accum, em, heat=None):
 
 
 def em_to_heat_power_final(q_accum, em, heat=None):
-    """End-of-run (flush) transfer: the partial window merged with the last full one, so the final Q does not depend
-    on where the run stops within a window."""
-    return em.take_absorbed_power(merge_previous=True)
+    """End-of-run (flush) transfer. Steady heat: the partial window merged with the last full one, so the final Q does
+    not depend on where the run stops within a window. Transient heat: the partial window alone (runner.flush steps
+    it over that window; None when empty)."""
+    transient = heat is not None and math.isfinite(heat.dt_limit())
+    return em.take_absorbed_power(merge_previous=not transient)
 
 
 def heat_to_em_dn(T, heat, em=None):

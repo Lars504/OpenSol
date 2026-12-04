@@ -45,9 +45,10 @@ def star(left, right):
         raise ValueError(f'star: {n_middle} modes on the left of the junction, {right.s11.shape[-2]} on the right')
     eye = np.eye(n_middle, dtype=np.complex128)
     toward_left = eye - right.s11 @ left.s22    # (I - B11 A22)
-    toward_right = eye - left.s22 @ right.s11   # (I - A22 B11)
     reflected, passed_left = _solve_blocks(toward_left, right.s11 @ left.s21, right.s12)
-    passed_right, returned = _solve_blocks(toward_right, left.s21, left.s22 @ right.s12)
+    # push-through (I - A22 B11)^-1 = I + A22 (I - B11 A22)^-1 B11: the right-going blocks from the same LU
+    passed_right = left.s21 + left.s22 @ reflected   # (I - A22 B11)^-1 A21
+    returned = left.s22 @ passed_left                # (I - A22 B11)^-1 A22 B12
     return SMatrix(s11=left.s11 + left.s12 @ reflected, s12=left.s12 @ passed_left,
                    s21=right.s21 @ passed_right, s22=right.s22 + right.s21 @ returned)
 
@@ -113,11 +114,12 @@ def bloch_modes(cell):
     return values[finite], vectors[:n_modes, finite], vectors[n_modes:, finite]
 
 
-def forward_bloch(multipliers, forward, backward, power, tolerance=1e-8):
+def forward_bloch(multipliers, forward, backward, cross_power, tolerance=1e-8):
     """(M,) bool: Bloch modes travelling toward +axis, decaying (|lam| < 1) or, on the unit circle, with net forward
-    power sum p (|a|^2 - |b|^2) > 0 (p = the cell modes' unit-amplitude power)."""
+    flux Re((a + b)^T Q conj(a - b)) > 0 (Q = mode_sets.cross_power_matrix of the cell's plane modes: the evanescent
+    pairs that carry a passband mode across an evanescent boundary section count)."""
     magnitude = np.abs(multipliers)
-    flux = np.sum(np.asarray(power)[:, None] * (np.abs(forward) ** 2 - np.abs(backward) ** 2), axis=0)
+    flux = np.real(np.sum((forward + backward) * (np.asarray(cross_power) @ np.conj(forward - backward)), axis=0))
     return (magnitude < 1.0 - tolerance) | ((np.abs(magnitude - 1.0) <= tolerance) & (flux > 0.0))
 
 

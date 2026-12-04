@@ -19,6 +19,7 @@ COMPONENTS = 3                   # unknowns per cell, interleaved: index 3 * cel
 _SERIES_LIMIT = 1e-4              # |x| below which B(x) and B'(x) use their Taylor series
 _MIN_STEP_FRACTION = 1.0 / 64.0   # continuation step (fraction of the first one) below which a continuation fails
 _CARRIER_FLOOR = 1e-150           # scaled n, p floor of a Newton update (n exp(dn / n) never underflows to 0 / subnormal)
+_UNIFORM_LOG_RATIO = 1e-12        # |ln(n_i,hi / n_i,lo)| below which a face counts as one n_i (round-off of node means)
 # secant predictor of a continuation step: carriers extrapolate in ln n (clipped: no overflow / underflow); Newton from
 # the prediction gets this share of the iteration limit before the step restarts from the last converged state
 _PREDICTOR_MAX_LOG_CHANGE = 200.0
@@ -61,6 +62,16 @@ def bernoulli(x):
     with np.errstate(over='ignore'):
         value = safe / np.expm1(safe)
     return np.where(small, 1.0 - 0.5 * x + x * x / 12.0, value)
+
+
+def sg_bernoulli(delta, log_intrinsic):
+    """((B(d_n), B(-d_n)), (B(d_p), B(-d_p))) of the SG face terms, d_n = delta + ln(n_i,hi / n_i,lo), d_p = delta -
+    it (log_intrinsic None: both delta); each B(-d) evaluated, never B(d) + d (cancels for d < -37)."""
+    if log_intrinsic is None:
+        pair = (bernoulli(delta), bernoulli(-delta))
+        return pair, pair
+    electron, hole = delta + log_intrinsic, delta - log_intrinsic
+    return (bernoulli(electron), bernoulli(-electron)), (bernoulli(hole), bernoulli(-hole))
 
 
 def bernoulli_derivative(x, b):
@@ -134,6 +145,17 @@ class DriftDiffusionCore:
         contact_index, gate_cells / gate_index, and the face arrays poisson_conductance, carrier_n, carrier_p."""
         self.scale = float(max(np.max(np.abs(self.doping)), np.max(self.n_intrinsic)))
         self.u_equilibrium, self.n_equilibrium, self.p_equilibrium = neutral_equilibrium(self.doping, self.n_intrinsic)
+        # Newton carrier error floor (scaled): min(n_i, the neutral density), so a minority carrier far below n_i is
+        # converged relative to its own level, not to n_i (0 off the semiconductor)
+        self.carrier_error_floor = np.stack([np.minimum(self.n_intrinsic, self.n_equilibrium),
+                                             np.minimum(self.n_intrinsic, self.p_equilibrium)], axis=1) / self.scale
+        # SG band offsets ln(n_i,hi / n_i,lo) per face where n_i varies (else None): electrons drift in u + ln n_i,
+        # holes in u - ln n_i, so equilibrium n = n_i e^u, p = n_i e^-u carries no current
+        lo_intrinsic, hi_intrinsic = self.n_intrinsic[self.face_lo], self.n_intrinsic[self.face_hi]
+        both = (lo_intrinsic > 0.0) & (hi_intrinsic > 0.0)
+        log_ratio = np.where(both, np.log(np.where(both, hi_intrinsic, 1.0) / np.where(both, lo_intrinsic, 1.0)), 0.0)
+        log_ratio[np.abs(log_ratio) < _UNIFORM_LOG_RATIO] = 0.0   # node means of one material
+        self.face_log_intrinsic = log_ratio if np.any(log_ratio) else None
         self.pinned = np.zeros((self.n_cells, COMPONENTS), dtype=bool)
         self.pinned[self.contact_cells, :] = True
         self.pinned[self.gate_cells, 0] = True
@@ -357,10 +379,11 @@ class DriftDiffusionCore:
     def _newton(self, state, targets, generation, max_iterations=None):
         """(converged, state) of Newton on the coupled system from `state`: log-damped potential updates, carrier
         updates n exp(dn / n) when negative (floored); converged when max |du| and max |dn| / (n + n_i) (p likewise)
-        over the free unknowns are <= tolerance; a non-finite system or update is not converged. Chord steps (the last
-        factor, no Jacobian) once an update is <= _CHORD_START. max_iterations: None = max_newton_iterations."""
+        over the free unknowns are <= tolerance (n_i: carrier_error_floor, below it for a minority carrier); a non-finite
+        system or update is not converged. Chord steps (the last factor, no Jacobian) once an update is <= _CHORD_START.
+        max_iterations: None = max_newton_iterations."""
         pinned = self.pinned
-        n_intrinsic = (self.n_intrinsic / self.scale)[:, None]
+        error_floor = self.carrier_error_floor
         state = state.copy()
         state[pinned] = targets[pinned]
         chord, last_error = None, math.inf   # (factor, row norms) of the last factorised Jacobian; its update size
@@ -392,8 +415,9 @@ class DriftDiffusionCore:
             delta[pinned] = 0.0
             carriers = state[:, 1:]
             relative = delta[:, 1:] / np.where(carriers > 0.0, carriers, 1.0)
+            reference = carriers + error_floor
             error = max(float(np.max(np.abs(delta[:, 0]))),
-                        float(np.max(np.abs(delta[:, 1:]) / (carriers + n_intrinsic + (carriers == 0.0)))))
+                        float(np.max(np.abs(delta[:, 1:]) / np.where(reference > 0.0, reference, 1.0))))
             if chord_step:
                 if error > last_error:   # the frozen Jacobian no longer contracts: drop the update, factorise again
                     chord = None
@@ -427,11 +451,10 @@ class DriftDiffusionCore:
         g = self.poisson_conductance * self.vt / (ELEMENTARY_CHARGE * self.scale)
         flux_u = g * (u[lo] - u[hi])
         delta = u[hi] - u[lo]
-        b_plus = bernoulli(delta)
-        b_minus = b_plus + delta
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, self.face_log_intrinsic)
         n_lo, n_hi, p_lo, p_hi = n[lo], n[hi], p[lo], p[hi]
-        flux_n = self.carrier_n * (n_lo * b_minus - n_hi * b_plus)
-        flux_p = self.carrier_p * (p_lo * b_plus - p_hi * b_minus)
+        flux_n = self.carrier_n * (n_lo * bn_minus - n_hi * bn_plus)
+        flux_p = self.carrier_p * (p_lo * bp_plus - p_hi * bp_minus)
         recombination, dr_dn, dr_dp = self._recombination(n, p)
         source = area * (recombination - generation)
 
@@ -442,12 +465,14 @@ class DriftDiffusionCore:
         if not jacobian:
             return residual, None
 
-        db_plus = bernoulli_derivative(delta, b_plus)
-        db_minus = bernoulli_derivative(-delta, b_minus)
-        dn_dnlo, dn_dnhi = self.carrier_n * b_minus, -self.carrier_n * b_plus
-        dn_duhi = -self.carrier_n * (n_lo * db_minus + n_hi * db_plus)
-        dp_dplo, dp_dphi = self.carrier_p * b_plus, -self.carrier_p * b_minus
-        dp_duhi = self.carrier_p * (p_lo * db_plus + p_hi * db_minus)
+        offset = self.face_log_intrinsic
+        delta_n, delta_p = (delta, delta) if offset is None else (delta + offset, delta - offset)
+        dn_dnlo, dn_dnhi = self.carrier_n * bn_minus, -self.carrier_n * bn_plus
+        dn_duhi = -self.carrier_n * (n_lo * bernoulli_derivative(-delta_n, bn_minus)
+                                     + n_hi * bernoulli_derivative(delta_n, bn_plus))
+        dp_dplo, dp_dphi = self.carrier_p * bp_plus, -self.carrier_p * bp_minus
+        dp_duhi = self.carrier_p * (p_lo * bernoulli_derivative(delta_p, bp_plus)
+                                    + p_hi * bernoulli_derivative(-delta_p, bp_minus))
         g_lo, g_hi = g / area[lo], g / area[hi]
         volume_dr_dn, volume_dr_dp = area * dr_dn, area * dr_dp
         blocks = (   # _COUPLED_LAYOUT order
@@ -576,11 +601,10 @@ class DriftDiffusionCore:
         state = self._require_state()
         u, n, p = state[:, 0], state[:, 1] * self.scale, state[:, 2] * self.scale
         delta = u[self.face_hi] - u[self.face_lo]
-        b_plus = bernoulli(delta)
-        b_minus = b_plus + delta
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, self.face_log_intrinsic)
         lo, hi = self.face_lo, self.face_hi
-        return (self.carrier_n * (n[lo] * b_minus - n[hi] * b_plus),
-                self.carrier_p * (p[lo] * b_plus - p[hi] * b_minus))
+        return (self.carrier_n * (n[lo] * bn_minus - n[hi] * bn_plus),
+                self.carrier_p * (p[lo] * bp_plus - p[hi] * bp_minus))
 
     def _quasi_fermi(self, psi, electrons, holes):
         """(phi_n, phi_p) [V] per site: psi -/+ V_T ln(n / n_i, p / n_i), 0 off the semiconductor."""
@@ -618,10 +642,10 @@ class DriftDiffusionCore:
         boundary = member[self.face_lo] != member[self.face_hi]
         lo, hi = self.face_lo[boundary], self.face_hi[boundary]
         delta = u[hi] - u[lo]
-        b_plus = bernoulli(delta)
-        b_minus = b_plus + delta
-        gross_n = np.abs(self.carrier_n[boundary]) * (n[lo] * b_minus + n[hi] * b_plus)
-        gross_p = np.abs(self.carrier_p[boundary]) * (p[lo] * b_plus + p[hi] * b_minus)
+        offset = None if self.face_log_intrinsic is None else self.face_log_intrinsic[boundary]
+        (bn_plus, bn_minus), (bp_plus, bp_minus) = sg_bernoulli(delta, offset)
+        gross_n = np.abs(self.carrier_n[boundary]) * (n[lo] * bn_minus + n[hi] * bn_plus)
+        gross_p = np.abs(self.carrier_p[boundary]) * (p[lo] * bp_plus + p[hi] * bp_minus)
         recombination, _, _ = self._recombination(state[:, 1], state[:, 2])
         volume = np.sum(self.cell_area[member] * (np.abs(recombination[member]) * self.scale
                                                   + np.abs(self.generation[member])))

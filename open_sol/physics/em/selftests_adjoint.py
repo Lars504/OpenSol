@@ -90,6 +90,30 @@ def _objective_value(results, objective):
     return single_value(results.result(_PHYSICS_NAME, objective)['series']['value'], f'{objective} objective')
 
 
+# em_fdfd_subpixel_adjoint_gradient: the em_fdfd_adjoint_gradient runs with subpixel smoothing on and the block moved
+# 10 nm off the 40 nm faces, x [2.33, 2.41) x y [1.05, 1.13) um (staircase cells 58..59 x 26..27, the cells and faces
+# its outline cuts averaged), at eps_r 11.08 (silicon - 1, so its outline is an interface in every run).
+_SMOOTHED_BLOCK = (2.33e-6, 1.05e-6, 2.41e-6, 1.13e-6)   # m (x0, y0, x1, y1)
+_SMOOTHED_BLOCK_EPS_R = _SILICON_EPS_R - 1.0
+
+
+def _smoothed_adjoint_specs():
+    """_adjoint_specs' runs with the off-grid block, its eps_r around _SMOOTHED_BLOCK_EPS_R, subpixel smoothing on."""
+    x0, y0, x1, y1 = _SMOOTHED_BLOCK
+    block = GeometrySpec('block', 'rectangle', {'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1})
+    specs = {}
+    for polarization in _POLARIZATIONS:
+        runs = {_gradient_run(polarization, _REFLECTION): (0.0, 1.0, 0.0),
+                _gradient_run(polarization, _TRANSMISSION): (0.0, 0.0, 1.0),
+                f'{polarization}_plus': (_BLOCK_STEP, 1.0, 1.0), f'{polarization}_minus': (-_BLOCK_STEP, 1.0, 1.0)}
+        for run, (step, reflection_weight, transmission_weight) in runs.items():
+            spec = _adjoint_spec(polarization, _SMOOTHED_BLOCK_EPS_R + step, reflection_weight, transmission_weight)
+            spec.geometry = [block if shape.name == 'block' else shape for shape in spec.geometry]
+            spec.solver_defaults.subpixel_smoothing = True
+            specs[run] = spec
+    return specs
+
+
 def _check_adjoint_gradient(results_by_name):
     """Per polarisation and objective: the block integral of eps_sensitivity vs the central difference of the
     objective; measured = error = the worst relative deviation in tolerance units."""
@@ -242,4 +266,15 @@ ADJOINT_SELFTEST_CASES = (
         specs=lambda: cpu_specs(_xy_adjoint_specs(_ADJOINT_GYRATION)),
         check=_check_xy_adjoint_gradient,
         heavy=True),
+    SelfTestCase(
+        name='em_fdfd_subpixel_adjoint_gradient',
+        label='EM FDFD adjoint sensitivity with subpixel smoothing vs finite difference',
+        description='em_fdfd_adjoint_gradient (both polarisations, both objectives, 40 nm mesh, cpu backend) with '
+                    'solver_defaults.subpixel_smoothing on and the 80 nm block moved 10 nm off the cell faces (x 2.33 '
+                    '.. 2.41, y 1.05 .. 1.13 um) at eps_r 11.08 +- 0.05: the cells (ez) and faces (hz) its outline '
+                    'cuts hold the averaged eps of the block and silicon cells, so eps_sensitivity must carry the '
+                    'derivative of the averaging formula (SubpixelSmoothing.delta_transpose) besides the plain face '
+                    'means. measured = error = max |adjoint / finite difference - 1| / 2e-3, expected 0, tolerance 1.',
+        specs=lambda: cpu_specs(_smoothed_adjoint_specs()),
+        check=_check_adjoint_gradient),
 )

@@ -17,7 +17,7 @@ from ..body_of_revolution import (BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, B
 from ..fdtd_bor import BOROrderSum, BORTimeStepper, leapfrog_susceptibility, point_index, source_spectrum
 from ..fdtd_bor_ports import (BORFDTDModeMonitor, BORFDTDModeSource, fdtd_bor_mode_monitor_result,
                               stepped_frequency)
-from ..harmonic_fdtd import HarmonicAccumulatorBase, inverse_spectrum, shared_pulse
+from ..harmonic_fdtd import HarmonicAccumulatorBase, harmonic_frequencies, inverse_spectrum, shared_pulse
 from ..materials import (DrudePole, LorentzPole, material_solution_state, register_em_arrays,
                          restore_material_solution)
 from ..placement import port_cells, window_cell
@@ -348,7 +348,7 @@ class BORFDTDPhysics(PhysicsSolver):
     def attach_harmonic(self, frequencies):
         """BORHarmonic accumulator at the study frequencies [Hz] (before the first step)."""
         self._ready()
-        self.harmonic = BORHarmonic(self, frequencies)
+        self.harmonic = BORHarmonic(self, harmonic_frequencies(frequencies))
         return self.harmonic
 
     def select_harmonic_frequency(self, index):

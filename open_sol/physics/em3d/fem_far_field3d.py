@@ -15,7 +15,8 @@ integral) and axial ratio per frequency (a DrivenMonitor3D)."""
 # mirror).
 # Powers of the analysed column: radiated P_rad = 1/2 Re int (E x H*) . n dS (unfolded), P_far = int U dOmega on the
 # (theta, phi) grid (trapezoid in theta, uniform phi: a check of the grid and the surface); the sources column: incident
-# = accepted = the delivered source power; a port excitation: incident 1 W (power waves), accepted 1 - |S_jj|^2.
+# = accepted = the delivered source power; a port excitation: incident 1 W (power waves), accepted 1 - |S_jj|^2 (NaN
+# for an evanescent wave-port mode: no power wave); both unfolded x 2 per mirror like P_rad (the images deliver alike).
 # Directivity 4 pi U / P_rad, gain 4 pi U / P_accepted, realized gain 4 pi U / P_incident (dimensionless, not dB).
 # Axial ratio 10 log10((a + b) / (a - b)) dB, a = |E_theta|^2 + |E_phi|^2, b = |E_theta^2 + E_phi^2| (capped).
 import itertools
@@ -204,6 +205,20 @@ def background_medium(fem, faces, omega) -> tuple:
     return float(omega) / C0 * math.sqrt(eps_r * mu_r), float(ETA0) * math.sqrt(mu_r / eps_r), eps_r, mu_r
 
 
+def _port_incident_power(fem, column_label, omega) -> float:
+    """Incident power [W] of the drawn port behind S column `column_label`: 1 W (power waves), NaN for an evanescent
+    wave-port mode (normalised to |N| / 2 = 1: a field amplitude, no power, so gain / efficiency are undefined)."""
+    for term in fem.boundary_terms:
+        labels = term.excitation_labels()
+        if column_label not in labels:
+            continue
+        propagating = term.result(omega).get('propagating')
+        if propagating is not None and not propagating[labels.index(column_label)]:
+            return math.nan
+        return 1.0
+    raise ValueError(f"far field: no boundary term owns the S column {column_label!r}")
+
+
 class FarField3D(DrivenMonitor3D):
     """Far field of one column of every driven solve (module header): column None = column 0 (the sources column, else
     the first excitation), else a column label ('sources' or an excitation label); the (theta, phi) grid of n_theta x
@@ -242,13 +257,16 @@ class FarField3D(DrivenMonitor3D):
         grid, cut = field[:grid_count].reshape(self._directions.shape), field[grid_count:]
         intensity = np.sum(np.abs(grid) ** 2, axis=-1) / (2.0 * impedance)
         e_theta, e_phi = spherical_components(grid, self._directions)
+        # powers of the drawn part, unfolded like radiated (x 2 per mirror: every image source / port delivers as much)
+        unfold = 2.0 ** len(mirrors)
         if label == SOURCES_COLUMN:
-            incident = accepted = float(sum(solve.source_powers.values()))
+            incident = accepted = unfold * float(sum(solve.source_powers.values()))
         else:
             labels = solve.scattering.labels
             own = labels.index(label)
-            incident = 1.0
-            accepted = 1.0 - float(abs(solve.scattering.s[own, own]) ** 2)
+            port_power = _port_incident_power(fem, label, omega)
+            incident = unfold * port_power
+            accepted = unfold * (port_power - float(abs(solve.scattering.s[own, own]) ** 2))
         far = float(np.sum(intensity * self._weights))
 
         def ratio(power):

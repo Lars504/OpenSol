@@ -115,7 +115,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - PointLocator: locate with the dof map's geometry order. On strongly graded meshes one bucket can hold ~40 % of the
   elements (seconds for ~10^4 points in the refined zone): locate few points there or read values from the dofs.
 - Transfers (`transfer.py` header and docstrings): the build uses them through `model.mesh_transfer.TriangleTransfer`
-  (float32 in / out, source space by array length). Window-side points are evaluated at `clamp_into_window`.
+  (float32 in / out; a source array is per element unless apply gets its dofs, never guessed by length). Window-side points are evaluated at `clamp_into_window`.
+  Conservative triangle <-> tensor paths sample each element with sub-triangles finer than the narrowest window cell
+  under its box (`_cell_subdivisions`, ValueError beyond MAX_SUBDIVISIONS); triangles -> triangles corrects each
+  source element to its exact integral (`_exact_total_entries`). Sampled, not clipped: a per-cell noise of
+  ~1 / subdivisions remains; exact polygon clipping is the open full fix.
+- 2D gmsh size view (`gmsh_io.write_size_view`): a grid of at most _VIEW_CELLS per side, cells quartered where the
+  size ramps below the cell width (`_refined_view_cells`, RuntimeError above _VIEW_MAX_CELLS); a refinement smaller
+  than a cell and invisible at its corners and centre is still missed.
 
 ## Scalar diffusion (`diffusion.py`; 3D: section "Scalar diffusion on tetrahedra")
 - Contract (numbering, active elements, condition sequences, anchors, factor reuse, ring extension): the
@@ -180,11 +187,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   never a loop over entities (it runs per object of every selection).
 - Location (`TetrahedronDomain.locate`, `PointLocator3D`): READ-ONLY arrays remembered per point set; callers copy
   first, renderers keep no location cache and pass the points on unchanged (`sample_plane` arrays match by identity).
-  Points missed by the k-d tree passes fall to a per-point brute force (slow on a huge mesh); a point on a face may land
-  in either element.
+  Points missed by the k-d tree passes (graded meshes: a large element's centroid lies far away) fall to a vectorised
+  grid over the element boxes (built on first miss, at most BUCKET_ENTRY_CAP entries per element); a point on a face
+  may land in either element.
 - `fem.assembly.congruence(T, A)` = T^T A T (a diagonal T scales A's pattern, explicit zeros kept): use it for
   electrode / dof maps instead of `T.T @ A @ T` (two SpGEMMs).
-- gmsh3d (header: fragmenting and clipping, size fields, composite / surface sizes, Cylinder field, caches): its
+- gmsh3d (header: fragmenting and clipping, size fields, composite / surface sizes, cylinder ramps, caches): its
   output may depend only on the .geo text (the cache key, in memory and on disk); bump `_MESH_CACHE_FORMAT` when cached
   arrays change meaning; a gmsh binary replaced at the same path needs a new process. Size fields keep numpy twins
   (`SizedRegion.sizes` / `surface_sizes`, `Solid.edge_distance`) the estimate uses: change both. Self-tests clearing
@@ -247,7 +255,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - A mesh is curved when `TetrahedronMesh.edge_midpoints` is set and some midpoint leaves its chord
   (`curved_edges` / `curved_elements`, CHORD_RTOL); `curved_mesh` snaps only edges of `surface_faces` (outer boundary
   or region / mesher-volume interface) whose three nodes lie on one analytic surface (spheres, cylinder mantles of the
-  gmsh Solids): an interior chord between surface nodes stays straight (bending it folds its elements), and returns
+  gmsh Solids) and that are not flat (a cap or clip plane whose nodes all touch the surface stays straight); an edge
+  on two surfaces goes to their intersection (alternating projections, chord kept when they do not settle); a slanted
+  flat interface plane is not detected (open). An interior chord between surface nodes stays straight (bending it
+  folds its elements), and `curved_mesh` returns
   the mesh itself when nothing moves, so straight meshes keep `edge_midpoints` None and every fast path. A copy that
   changes nodes or edges must drop or rebuild the midpoints (build_tetrahedron_mesh does not carry them; `replace`
   does: never `replace` points on a curved mesh).
@@ -255,13 +266,15 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Who honours it: `assembly3d.nedelec_blocks_3d` (split once per call, curved part point by point at the degree +
   CURVED_EXTRA_DEGREE; `curved_nedelec_blocks` is the curved path, equal to the affine one on chord midpoints),
   `sampling3d.evaluate_nedelec_3d` / `nedelec_at_reference` (affine locate, Newton to P2 coordinates),
-  `nedelec_faces3d` (curved rows: P2 face points / weights / point normals, owner traces) and the em3d far field.
-  Everything else (Lagrange assembly and sampling, `rule_values_3d`, error indicators, dissection counts, renderers'
-  point location) stays affine on a curved mesh: a new Nedelec-path consumer of element geometry must branch on
+  `nedelec_faces3d` (curved rows: P2 face points / weights / point normals, owner traces), the em3d far field and
+  `PointLocator3D` (which element's P2 image holds a point; it still returns that element's AFFINE coordinates).
+  Everything else (Lagrange assembly and sampling, `rule_values_3d`, 3D error indicators, dissection counts) stays
+  affine on a curved
+  mesh: a new Nedelec-path consumer of element geometry must branch on
   `mesh.edge_midpoints is not None` once per call (never per element) and use curved3d's maps.
 - Port faces must be flat (`port_face_mesh` refuses curved rows: the 2D mode mesh is straight, so a curved edge on a
   port plane, e.g. a coax rim, breaks the exact dof map; open). Validity: `check_curved_elements` refuses folding
-  elements at build. An element with all four nodes on one surface (two curved faces bulging into each other) cannot
+  elements at build (det J sampled on a degree-CHECK_LATTICE lattice plus rule points: a sampled bound, not a proof). An element with all four nodes on one surface (two curved faces bulging into each other) cannot
   stay valid: the plain Kuhn split of a cube mapped to a ball has them along the cube edges (selftests_curved3d
   `ball_mesh` splits per octant from the inner corner instead); gmsh meshes rarely do.
 

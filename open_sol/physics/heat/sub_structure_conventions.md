@@ -21,7 +21,11 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   step's source is the one build_rhs wrote (`rhs_source`): couplings rewrite Q after the step. Skipped after a change
   of the operator (k(T) of the solved state), for an antiperiodic angle wrap and cut-cell held walls.
 - Values of t (temperature, heat_flux, heat_source Q, point_heat_source P) are taken at the step start t_n while the
-  implicit step solves for t_n + dt: a first-order lag, the convention of every value of t.
+  implicit step solves for t_n + dt: a first-order lag, the convention of every value of t. With every > 1 in a
+  multiphysics run heat steps at its window end (coupling sub file "Trailing solvers"), so T is at the runner time.
+- Radiation: Newton linearisation where T > 0, the secant slope c Ta^3 elsewhere; T <= 0 (or NaN) on a radiating
+  cell / boundary raises (`check_radiating_temperature`) at every transient step and at steady convergence. The
+  converged steady loop leaves the operator clean (no re-linearisation), so heat_balance runs with radiation.
 - Direct back ends of the 'linear' role (`CG_DIFFUSION_LINEAR_ROLE`, shared with potential and magnetic): cuDSS pays
   for long fixed-dt transients above ~1e5 dofs and coupled k(T) re-factors; a small 2D steady solve pays the cuDSS plan
   (and nvmath's first-use start) where host SuperLU takes ms (back_end 'scipy_splu' keeps it on the host).

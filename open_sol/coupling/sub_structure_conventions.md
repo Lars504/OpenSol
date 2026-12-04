@@ -12,6 +12,12 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   a source with that every steps, else its targets lag one more interval). Creates take it from
   `index_terms.after_source_step(ctx, spec, every)`, never a stride test of their own; scripts pass it
   (`standard.thermo_optic` defaults True, right for every None).
+- Trailing solvers: a transient solver (finite `dt_limit`) with every > 1 steps at the END of its window (after the
+  pre-step couplings of that tick, so with that window's averaged Joule power, no one-window lag); its state is then
+  the runner time. Its after_source_step couplings, and a TimeDependentUpdate on it (no source fields, same every),
+  run right after its step (`_after_trailing`): the update still sees the start time of its next window.
+  `_covered_tick` tracks what each one has stepped; `flush()` steps the partial window, and a clock reset
+  (`Session.reset_run_records`) realigns it. Any trailing solver disables the hand-off.
 - Runner hand-off: with one solver at stride 1 and an empty coupling schedule (time updates and dynamic materials are
   couplings) a solver with `advance_ticks(n_ticks, t, dt_sync, stop_time) -> (ticks run, t)` takes the whole
   `advance` chunk. It must run exactly the tick loop (step(t, dt_sync) while fewer than n_ticks ran and t < stop_time,
@@ -19,8 +25,10 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   sub file).
 - `prepare`'s stride-cost `prepare_warnings` are warned only by `Simulation.run` (the model path validates strides).
   The runner never calls `solver.prepare` / `finalize` (`Simulation.finalize` does: builder, first `run`).
-- `flush()` (end of every time-dependent run, also after a cancel) flushes the after_source_step couplings after the
-  final `step(t, inf)` of the quasi-static physics: their quasi-static targets are left dirty, not re-solved.
+- `flush()` (end of every time-dependent run, also after a cancel): the other couplings, the trailing solvers' partial
+  window (em_heat_joule hands a transient target that window's power alone, a steady one the merged windows), the
+  final `step(t, inf)` of the quasi-static physics, then the after_source_step couplings: their quasi-static targets
+  are left dirty, not re-solved.
 - Coupling protocol: the attributes `add_coupling` checks (+ optional `after_source_step`, default False); a relaxed
   stationary loop-back coupling also needs `transfer_value` / `write` on it or its `terms` (model/study.py).
 - Change check (`coupling_term.state_revisions`): `apply` skips a transfer while the revisions of the physics it reads

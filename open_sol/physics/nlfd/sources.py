@@ -413,6 +413,11 @@ class NonlinearPolarizationPhasor:
             return
         rhs += face_current_rhs(system, *self.face_currents(physics, system))
 
+    def sheet_sites(self):
+        """{sheet name: (n_sites, 3) site P_s} of the current density (empty without sheet terms)."""
+        self.density()
+        return self._sheet_sites
+
     def power(self, cell_area):
         """W [W/m] delivered to the target channel's stored field: bulk centre work + the sheets' site work (0 before
         the target is captured; host sync)."""

@@ -5,6 +5,7 @@ selftest_runner); code patching one of their internals patches the submodule tha
 from ..model.describe import describe
 from ..model.study import (BuildFailed, Built, LogEvent, Progress, StudyFailed, StudyFinished, StudyStarted, SweepStep,
                            SweepValueDone)
+from ..model.templates import template_entries
 from .check_report import check, profile_machine
 from .common import API_REFERENCE_PATH, API_TEMPLATES_PATH, load, save, scene_figure, template
 from .results import Results
@@ -12,7 +13,7 @@ from .run_pipeline import ProgressPrinter, RunError, export_session_html, run, s
 from .selftest_runner import (BUILTIN_SELFTESTS, EXAMPLES_DIR, SELFTEST_REPORT_FILES,  # noqa: F401 (public, not in __all__)
                               selftest, selftest_examples)
 
-__all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'describe', 'template', 'load', 'save', 'check', 'run',
+__all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'describe', 'template', 'template_entries', 'load', 'save', 'check', 'run',
            'save_session_run', 'export_session_html', 'scene_figure', 'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError',
            'ProgressPrinter',
            # run() progress events (open_sol.model.study dataclasses)

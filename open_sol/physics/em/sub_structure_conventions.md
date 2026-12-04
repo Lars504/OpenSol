@@ -66,7 +66,9 @@ type's vocabulary and refusals are in its help texts and validation.
 - Conformal PEC (solver_defaults.conformal_boundaries; method: `conformal_pec.py` header): `pec_cells` stays the
   staircase mask (ports, poles, calibrations, FDFD read it); the engine gets the conformal data once in `finalize`.
   The stability floors bite at courant 0.99 (disk-cavity errors ~ 1 / R), courant_factor 0.7 relaxes them (selftest
-  conformal_pec_operator). Not conformal: BOR, the Courant check, calibrations.
+  conformal_pec_operator). The floors scale the vacuum leap-frog limit by the cell's mu_r (eps - pole term), the
+  Courant check's terms (`EMPhysics._conformal_stability_scale`), so high-index cells floor less and pole media stay
+  stable. Not conformal: BOR, the Courant check, calibrations.
 - Conformal poles (same option, FDTD only; `conformal_poles.py`): `definition_common.write_dispersive_materials` reads
   `BuildContext.conformal_locator_of` and passes ConformalPoleWeights to every pole's `add_dispersive(weights=)`;
   `dispersive_regions` keeps the cell mask, the Courant check reads `_pole_stability_regions`. Not conformal: FDFD /
@@ -93,8 +95,9 @@ type's vocabulary and refusals are in its help texts and validation.
   (dirty flag, applied in `EMPhysics.step` / `finalize`): before `finalize` calibrated sources inject 0 and
   `engine.advance` alone never recalibrates. Injection weights carry cb: recompute them when it changes, never freeze.
 - Courant: `EMPhysics.finalize` checks Yee + leap-frog pole stability per cell incl. PML (poles are NOT stable whenever
-  Yee is: eps_inf = 1 aluminium needs dx <= ~5 nm; selftest em_drude_courant_bound); scripts skipping `finalize` and
-  runtime slot rewrites are unchecked.
+  Yee is: eps_inf = 1 aluminium needs dx <= ~5 nm; selftest em_drude_courant_bound), then the subpixel-averaged eps at
+  every interface location with the face-mean pole weight (a Kottke mean can fall below a pole cell's eps_inf:
+  `_check_smoothed_courant`); scripts skipping `finalize` and runtime slot rewrites are unchecked.
 - J.E accounting runs only while `engine.enable_q_accum` (the model enables it for track_absorption or any reference:
   `definition_common._q_accum_referenced`); `absorbed_power` = the current window, else `last_q_accum`, else zeros;
   without em_heat_joule the window is the whole run.
@@ -108,8 +111,10 @@ type's vocabulary and refusals are in its help texts and validation.
 - Bloch k != 0 (FDTD mechanism: `fdtd_2d_base` engine init and `_FieldSet`): EME refuses it
   (`operators.check_zero_bloch`), `cross_section_modes` handles it for em_modes, conical and em_fdtd_3d ports; any
   other caller checks k itself. Probes, renderers, state() and couplings read the real set only; enable_q_accum and
-  C5 media raise. New wrap kernels take the partner fields + wrap sines of `_FieldSet`. Known gaps: FDTD hz
-  face-to-centre collocation of cell 0 lacks the Bloch phase; mode ports solve k = 0 (validation warns).
+  C5 media raise. New wrap kernels take the partner fields + wrap sines of `_FieldSet`. A face-to-centre mean of
+  cell 0 across a phased wrap takes e^{+j k L} (DFTMonitor `wrap_angles` from `bloch_phase_angles`: a new
+  constructor passes them). Known gaps: the real-set renderer's hz collocation of cell 0; mode ports solve k = 0
+  (validation warns).
 - Unfolded results (`core.mirror`): flux multiplies by `placement.line_mirror_factor` (extra
   'mirror_factor'; monitor objects stay raw; flux adjoint objectives carry it), Session 'integral' likewise; far
   fields add the image contour (`NearToFarGeometry.images`). Not unfolded: 2D mode-port powers, source 'power',
@@ -119,8 +124,8 @@ type's vocabulary and refusals are in its help texts and validation.
   `monitors.near_to_far_pattern` is the one far-field formula (FDTD re-times H spectra by e^{+j omega dt/2} first);
   far_field 'power' is FDTD |pattern|^2 / eta0 'a.u.' (no 1/2) but FDFD / (2 eta0) 'W/(m rad)': compare the two
   only with that factor.
-- Every scripting line feature takes `(axis, position, span)`, axis 'x' = line along x at y = position; only the
-  internal `FluxMonitor / HarmonicFluxMonitor.axis` is the normal. `flux()` = Yee discrete Re(E x H*) (no 1/2)
+- Every scripting line feature takes `(axis, position, span)`, axis 'x' = line along x at y = position; the flux
+  monitor objects (FDTD, FDFD, BOR, conical) store the flux direction as `.normal`, never `.axis`. `flux()` = Yee discrete Re(E x H*) (no 1/2)
   through the line cell's hi face, > 0 toward +x/+y. DFT phases use the actual sample time (hz H_z: t - dt/2). hz
   DFT / renderer E collocate to centres, hz `state()` omits staggered ex / ey; probes stay raw (H dt/2 older); ez
   renderer hx / hy stay raw face samples.
@@ -151,8 +156,9 @@ type's vocabulary and refusals are in its help texts and validation.
   a wavelength scan refreshes cuDSS on one pattern). eps_xy couplings are added after the Helmholtz sum. On the device
   never multiply by a sparse diagonal (`diags(...) @ A`: a cuSPARSE SpGEMM whose workspace grows with the rows, 5e6
   rows asked 6.5 GB); scale stored entries (`_column_scaled`, `_kept_entries`, `_entry_rows`).
-- Slab modes (`slab_modes`, A3; branch, normalisation, overlap and degenerate pairs: its header and docstrings): never
-  force Im k_t <= 0 (header); compare asymmetric lines only after `align_phase`; complex lines above
+- Slab modes (`slab_modes`, A3; branch, normalisation, overlap and degenerate pairs: its header and docstrings): nearly
+  real roots keep Re k_t > 0 (a tiny Im of either sign from a PML must not reverse a guided mode), the rest decay
+  (Im k_t < 0; `_GROWING_BRANCH_RELATIVE`, header); compare asymmetric lines only after `align_phase`; complex lines above
   `DENSE_COMPLEX_MAX_CELLS` shift-invert near max Re q and can miss modes far above it (an ARPACK failure there is a
   RuntimeWarning and a dense O(n^3) solve: slab_modes has no solver, so no runtime_warnings list).
 - Mode ports (`mode_ports`; span ends: `PortLine`): PortLine serves FDTD and FDFD ports and never reads
@@ -177,7 +183,8 @@ type's vocabulary and refusals are in its help texts and validation.
   arrays are rewritten in place only.
 - chi2 = 2 d_eff x per-cell poling sign, NOT scaled by n0; one scalar per component, no tensor / cross terms (crystal
   tensors: physics/nlfd). hz acts per in-plane component on its own faces (E_i^2, not |E|^2): exact for a field along
-  one axis only.
+  one axis only. n0^2 (Kerr, TPA, FCA / FCD scale) = the live permittivity array + Re chi of the poles at the pump
+  (`set_dispersive_regions`, called by `EMPhysics.finalize`; stepping with poles before it raises).
 - The TPA conductivity must be time-centred (`_correction_kernel`): a lagged (E^n)^2 gives a Kerr phase error that
   loss-only checks miss. A dispersion-free slab phase-matches the third harmonic, which with TPA cascades back as
   extra phase loss (analytic_nonlinear_tpa_kerr_slab).
@@ -659,10 +666,12 @@ type's vocabulary and refusals are in its help texts and validation.
 - Consumers change together, or port modes / FDTD / FDFD disagree: FDTD `correct_fdtd` in `_rebuild_e_coefficients`
   (before the PEC fold; hz also eps_x / eps_y, which the nonlinear / gain media read), FDFD `_assemble` (`add_deltas`
   after the complex face means), `PortLine._host_rows` (`line_delta` rows), em_modes `point_deltas` (section
-  "Cross-section modes"). A new kernel or consumer of face / cell eps on these types applies the same averaging (or
+  "Cross-section modes"), and its transpose in the FDFD adjoint (`delta_transpose`: design densities write the eps
+  arrays the deltas read; em_fdfd_subpixel_adjoint_gradient). A new kernel or consumer of face / cell eps on these types applies the same averaging (or
   reads eps_x / eps_y, the FDFD system, em_modes `point_materials`) and gets a check in `subpixel_smoothing_cpu_gpu`
   (model/selftests_subpixel). Not averaged beyond what the help text names: the FDTD sheet / point calibrations, the
-  E_z nonlinear n0^2, the Courant check, the q_accum split.
+  E_z nonlinear n0^2, the q_accum split; the Courant check reads the cells, then the averaged locations
+  (`SubpixelSmoothing.courant_ratios`).
 
 ## Definitions and self-tests
 - Analytic FDFD / BOR model cases run on the cpu (`selftests_fdfd.cpu_specs` docstring); the `*_cpu_gpu` parity

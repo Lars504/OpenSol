@@ -20,6 +20,7 @@ FREQUENCY_UNITS = {'Hz': 1.0, 'kHz': 1e3, 'MHz': 1e6, 'GHz': 1e9}   # file unit 
 _PAIRS_PER_LINE = 4
 _REFERENCE_IMAG_RTOL = 1e-12     # |Im Z_r| / |Z_r| below this counts as real
 _NUMBER_FORMAT = '.12e'
+_FREQUENCY_FORMAT = '.16g'       # optical sweeps: ~193 THz with sub-MHz steps need >= 10 significant digits in Hz
 
 
 def touchstone_extension(n_ports) -> str:
@@ -61,8 +62,16 @@ def s_to_z(s, references) -> np.ndarray:
 
 
 def s_to_y(s, references) -> np.ndarray:
-    """Y [S] = Z^-1 of power-wave S at reference impedances."""
-    return np.linalg.inv(s_to_z(s, references))
+    """Y [S] = F^-1 (S G + G*)^-1 (I - S) F of power-wave S at reference impedances (finite at an open, S = I)."""
+    shaped = np.asarray(s).ndim == 2
+    s = _check_s(s)
+    count = s.shape[1]
+    reference = _references(references, count)
+    scale = 1.0 / (2.0 * np.sqrt(reference.real))
+    left = s * reference[None, None, :] + np.diag(np.conj(reference))[None]    # S G + G*
+    y = np.linalg.solve(left, np.eye(count)[None] - s)                         # (S G + G*)^-1 (I - S)
+    y = y * scale[None, None, :] / scale[None, :, None]
+    return y[0] if shaped else y
 
 
 def z_to_s(z, references) -> np.ndarray:
@@ -81,8 +90,21 @@ def z_to_s(z, references) -> np.ndarray:
 
 
 def renormalize(s, references, new_references) -> np.ndarray:
-    """Power-wave S at new reference impedances (through Z)."""
-    return z_to_s(s_to_z(s, references), new_references)
+    """Power-wave S at new reference impedances, through the port voltages and currents per incident wave (finite
+    at opens and shorts, where Z or Y is not): S' = Q P^-1 with P = F' (V + G' I), Q = F' (V - G'* I)."""
+    shaped = np.asarray(s).ndim == 2
+    s = _check_s(s)
+    count = s.shape[1]
+    reference = _references(references, count)
+    new_reference = _references(new_references, count)
+    new_scale = 1.0 / (2.0 * np.sqrt(new_reference.real))
+    # a = F (V + G I), b = F (V - G* I): I = (I - S) a / sqrt(Re G) row-wise, V = a / F - G I
+    current = (np.eye(count)[None] - s) / np.sqrt(reference.real)[None, :, None]
+    voltage = np.diag(2.0 * np.sqrt(reference.real))[None] - reference[None, :, None] * current
+    incident = new_scale[None, :, None] * (voltage + new_reference[None, :, None] * current)     # P
+    reflected = new_scale[None, :, None] * (voltage - np.conj(new_reference)[None, :, None] * current)   # Q
+    s_new = np.swapaxes(np.linalg.solve(np.swapaxes(incident, 1, 2), np.swapaxes(reflected, 1, 2)), 1, 2)
+    return s_new[0] if shaped else s_new
 
 
 def _real_references(references, count) -> np.ndarray:
@@ -139,18 +161,21 @@ def touchstone_text(frequencies, s, references, version='1.0', data_format='RI',
         raise ValueError(f'Touchstone 1.0 has one reference impedance for every port, got {reference.tolist()}: use '
                          "version '2.0' or renormalise")
     lines = [f'! {line}' for comment in comments for line in str(comment).splitlines()]
-    option = f'# {frequency_unit.upper()} S {data_format} R {format(float(reference[0]), ".12g")}'
+    option = f'# {frequency_unit.upper()} S {data_format} R {format(float(reference[0]), ".16g")}'
     if version == '2.0':
         lines += ['[Version] 2.0', option, f'[Number of Ports] {count}']
         if count == 2:
             lines.append('[Two-Port Data Order] 21_12')
         lines += [f'[Number of Frequencies] {len(frequencies)}',
-                  '[Reference] ' + ' '.join(format(float(value), '.12g') for value in reference), '[Network Data]']
+                  '[Reference] ' + ' '.join(format(float(value), '.16g') for value in reference), '[Network Data]']
     else:
         lines.append(option)
     scale = FREQUENCY_UNITS[frequency_unit]
-    for frequency, matrix in zip(frequencies, s):
-        lines += _frequency_rows(format(float(frequency) / scale, '.12g'), matrix, data_format)
+    frequency_texts = [format(float(frequency) / scale, _FREQUENCY_FORMAT) for frequency in frequencies]
+    if len(set(frequency_texts)) != len(frequency_texts):
+        raise ValueError(f'Touchstone: frequencies closer than {_FREQUENCY_FORMAT} resolves in {frequency_unit}')
+    for frequency_text, matrix in zip(frequency_texts, s):
+        lines += _frequency_rows(frequency_text, matrix, data_format)
     if version == '2.0':
         lines.append('[End]')
     return '\n'.join(lines) + '\n'
@@ -190,12 +215,14 @@ def parse_touchstone(text, n_ports=None) -> TouchstoneData:
     comments, numbers, references = [], [], None
     version, unit, data_format, reference_line = '1.0', 'GHz', 'MA', 50.0
     collecting_reference = False
+    network_done = False       # past the network data: [Noise Data], [End] or 1.0 noise rows (frequency restarts)
+    expected_frequencies = None
     for raw in text.splitlines():
         line, _, comment = raw.partition('!')
         if comment.strip() or raw.lstrip().startswith('!'):
             comments.append(comment.strip())
         line = line.strip()
-        if not line:
+        if not line or network_done:
             continue
         if line.startswith('#'):
             tokens = line[1:].upper().split()
@@ -222,17 +249,30 @@ def parse_touchstone(text, n_ports=None) -> TouchstoneData:
                 collecting_reference = True
             elif keyword == 'two-port data order' and rest.strip() != '21_12':
                 raise ValueError(f'Touchstone: two-port data order {rest.strip()} is not read (21_12 only)')
+            elif keyword == 'number of frequencies':
+                expected_frequencies = int(rest.split()[0])
+            elif keyword in ('noise data', 'end'):
+                network_done = True
             continue
         if collecting_reference and n_ports is not None and len(references) < n_ports:
             references += [float(value) for value in line.split()]
             continue
-        numbers += [float(value) for value in line.split()]
+        values = [float(value) for value in line.split()]
+        if n_ports is not None and numbers:
+            block = 1 + 2 * n_ports * n_ports
+            if len(numbers) % block == 0 and values[0] <= numbers[-block]:   # 1.0 noise rows restart the frequency
+                network_done = True
+                continue
+        numbers += values
     if n_ports is None:
         raise ValueError('Touchstone: the number of ports is unknown (no [Number of Ports]; pass n_ports)')
     block = 1 + 2 * n_ports * n_ports
     if len(numbers) % block:
         raise ValueError(f'Touchstone: {len(numbers)} numbers are no whole number of {block}-number frequency blocks')
     table = np.asarray(numbers, dtype=np.float64).reshape(-1, block)
+    if expected_frequencies is not None and len(table) != expected_frequencies:
+        raise ValueError(f'Touchstone: [Number of Frequencies] {expected_frequencies}, but {len(table)} frequency '
+                         'blocks were read')
     s = np.empty((len(table), n_ports, n_ports), dtype=np.complex128)
     for row, values in enumerate(table):
         pairs = [_pair_value(values[1 + 2 * k], values[2 + 2 * k], data_format) for k in range(n_ports * n_ports)]

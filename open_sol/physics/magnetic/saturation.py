@@ -63,7 +63,11 @@ def saturation_reluctivity(flux_density, relative_permeability, saturation_polar
     # a [m/A]; 0 off the curve so the discarded branch stays finite (mu_dc < 1 would give a negative sqrt argument)
     slope = xp.where(saturating, MU0 * (relative_permeability - 1.0) / polarization, 0.0)
     linear_term = MU0 + slope * (polarization - flux_density)       # b of mu0 a H^2 + b H - B = 0
-    secant = 2.0 / (linear_term + xp.sqrt(linear_term * linear_term + 4.0 * MU0 * slope * flux_density))
+    root = xp.sqrt(linear_term * linear_term + 4.0 * MU0 * slope * flux_density)
+    # b < 0 (B > J_s + mu0 / a, deep saturation): b + root cancels, so the plain root (root - b) / (2 mu0 a B) there
+    negative = linear_term < 0.0
+    secant = xp.where(negative, (root - linear_term) / (2.0 * MU0 * xp.where(negative, slope * flux_density, 1.0)),
+                      2.0 / xp.where(negative, 1.0, linear_term + root))
     return xp.where(saturating, secant, 1.0 / (MU0 * relative_permeability))
 
 

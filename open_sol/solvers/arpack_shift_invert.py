@@ -640,11 +640,13 @@ class ArpackShiftInvertSolver:
                              f'not fit a {mass.shape[0]}-unknown {np.dtype(dtype)} pencil, symmetric {bool(symmetric)}')
         return pencil
 
-    def _factorize_shift(self, pencil, coefficients, row_scale=None, previous=None, defer_check=True):
+    def _factorize_shift(self, pencil, coefficients, row_scale=None, previous=None, defer_check=True,
+                         singular_fallback=True):
         """(factor, host operator or None) of sum_k c_k X_k of a ShiftPencil, counted: factorize_pencil on its
         DevicePencil (row_scale None = pencil.row_scale; previous refreshed on the device, its probe deferred to the
         first solve unless defer_check is False; after a B1b fall_back inside it: the runtime's SuperLU of the
-        combination, the DevicePencil dropped), else factorize_host of pencil.operator."""
+        combination, the DevicePencil dropped), else factorize_host of pencil.operator. singular_fallback False: a cuDSS
+        zero pivot raises instead of a B1b fall_back (count_below moves the shift first)."""
         start = time.perf_counter()   # eigen_factor_seconds include the combination and the row scale
         real = pencil.dtype.kind != 'c' and all(not np.iscomplexobj(coefficient) for coefficient in coefficients)
         if row_scale is None and self.factorization in LDLT_FACTORIZATIONS:
@@ -653,10 +655,11 @@ class ArpackShiftInvertSolver:
             operator = pencil.operator(coefficients)   # canonical CSR: cuDSS may skip its asymmetry check when vouched
             self._own_factor_seconds += time.perf_counter() - start
             return self.factorize_host(operator, real=real, symmetric=pencil.symmetric, row_scale=row_scale,
-                                       previous=previous, symmetric_known=pencil.symmetric_known), operator
+                                       previous=previous, symmetric_known=pencil.symmetric_known,
+                                       singular_fallback=singular_fallback), operator
         self._own_factor_seconds += time.perf_counter() - start
         factor = self._runtime.factorize_pencil(pencil.device, coefficients, row_scale=row_scale, previous=previous,
-                                                defer_check=defer_check)
+                                                defer_check=defer_check, singular_fallback=singular_fallback)
         if not is_cudss_factor(factor):   # the runtime fell back to SuperLU: the host route from now on
             pencil.drop_device()
             return factor, pencil.operator(coefficients)
@@ -664,7 +667,7 @@ class ArpackShiftInvertSolver:
         return factor, None
 
     def factorize_host(self, matrix, real=False, ordering=None, symmetric=False, row_scale=None, previous=None,
-                       symmetric_known=False):
+                       symmetric_known=False, singular_fallback=True):
         """Factorization (solve_host; float64 with real) of the shifted host scipy operator, counted on the runtime
         (SparseDirectSolver.factorize_host on the back end of factorization_for, S5c): host SuperLU with the caller's
         elimination ordering (None = minimum degree), or cuDSS on the GPU (its own ordering; symmetric: LDL^T of a
@@ -672,10 +675,10 @@ class ArpackShiftInvertSolver:
         |diag|^-1/2; previous: a cuDSS factor refactorised in place, plan reused for an unchanged pattern;
         symmetric_known: a canonical CSR vouched symmetric, no canonicalising copy or asymmetry check; SuperLU ignores
         all four), or MUMPS / PARDISO (host_arrays solves; refusals raise). A runtime resolved from 'auto' falls back
-        to SuperLU on a cuDSS refusal (SparseDirectSolver.fall_back)."""
+        to SuperLU on a cuDSS refusal (SparseDirectSolver.fall_back; a zero pivot only with singular_fallback)."""
         factor = self._runtime.factorize_host(matrix, real=real, symmetric=symmetric, row_scale=row_scale,
                                               previous=previous, symmetric_known=symmetric_known and symmetric,
-                                              ordering=ordering,
+                                              ordering=ordering, singular_fallback=singular_fallback,
                                               back_end=_back_end_of(self.factorization_for(matrix.shape[0])))
         if is_host_direct_factor(factor):
             factor.host_arrays = True
@@ -722,8 +725,9 @@ class ArpackShiftInvertSolver:
             try:
                 # probed now: a count is never solved with, so a deferred check would never judge the factor whose
                 # (perturbed) pivots it reads
+                # a zero pivot at the first shift is the eigenvalue, not cuDSS: nudge before any B1b fall_back
                 factor, operator = self._factorize_shift(pencil, pencil.coefficients(None, sigma), previous=previous,
-                                                         defer_check=False)
+                                                         defer_check=False, singular_fallback=bool(attempt))
             except RuntimeError:
                 if attempt:
                     raise

@@ -780,14 +780,17 @@ class Visualizer:
         from ..physics.em.fdfd_ports import HarmonicModeMonitor
         from ..physics.em.mode_ports import ModeMonitor
         from ..physics.em.monitors import DFTMonitor, FluxMonitor, NearToFarField
-        from ..physics.em.solvers.modes_2d import ModeDispersionMonitor, ModeTableMonitor
+        from ..physics.em.nonlinear_overlap import ShgOverlapMonitor
+        from ..physics.em.solvers.modes_2d import BendOverlapMonitor, ModeDispersionMonitor, ModeTableMonitor
+        no_geometry = (FieldProbe, HarmonicProbe, ModeTableMonitor, ModeDispersionMonitor, BendOverlapMonitor,
+                       ShgOverlapMonitor)
         kinds = set()
         for monitor in (monitor for em in em_solvers for monitor in em.monitors):
-            if isinstance(monitor, (FieldProbe, HarmonicProbe, ModeTableMonitor, ModeDispersionMonitor)):
+            if isinstance(monitor, no_geometry):
                 continue   # probes: _annotate_probes; em_modes monitors have no geometry
             if isinstance(monitor, (FluxMonitor, HarmonicFluxMonitor)):
-                # Flux axis 'x' = line at fixed x spanning y; it measures the hi face of its line cell.
-                along = 'y' if monitor.axis == 'x' else 'x'
+                # Flux normal 'x' = line at fixed x spanning y; it measures the hi face of its line cell.
+                along = 'y' if monitor.normal == 'x' else 'x'
                 xs, ys = frame.segment(along, monitor.position, monitor.span, hi_face=True)
                 ax.plot(xs, ys, color=_STYLE['flux_color'], linewidth=2.5, alpha=0.9, zorder=9)
                 kinds.add('flux')
@@ -1015,11 +1018,11 @@ class Visualizer:
         return True
 
     def _draw_flux_spectra(self, ax, monitors, title):
-        """_draw_flux_panel of FDTD / FDFD flux monitors (power toward +x / +y for axis 'x' / 'y'); returns the
+        """_draw_flux_panel of FDTD / FDFD flux monitors (power toward +x / +y for normal 'x' / 'y'); returns the
         wavelength axis scale [m per unit]."""
-        axes = {monitor.axis for monitor in monitors}
+        axes = {monitor.normal for monitor in monitors}
         return _draw_flux_panel(ax, [_flux_spectrum(monitor) for monitor in monitors], title,
-                                labels=[f'flux {index} (+{monitor.axis})' for index, monitor in enumerate(monitors)],
+                                labels=[f'flux {index} (+{monitor.normal})' for index, monitor in enumerate(monitors)],
                                 direction=f'+{axes.pop()}' if len(axes) == 1 else '+x / +y')
 
     def _dashboard_fields(self, component):
@@ -1215,7 +1218,7 @@ class Visualizer:
         return _finish(fig, filename)
 
     def plot_flux(self, flux_monitor, wavelength_range=None, label=None, filename=None):
-        """Flux spectrum vs wavelength; positive = power toward +x (axis 'x') or +y (axis 'y')."""
+        """Flux spectrum vs wavelength; positive = power toward +x (normal 'x') or +y (normal 'y')."""
         fig = _new_figure((9, 4))
         ax = fig.subplots()
         wl_scale = self._draw_flux_spectra(ax, [flux_monitor], label or 'Flux spectrum')

@@ -62,6 +62,7 @@ _PERIMETER_FEATURES = frozenset({'heat_flux', 'convection', 'radiation'})   # ac
 # where held
 _FACE_FEATURES = _BOUNDARY_FEATURES | {'radiation'}   # act on outer faces (radiation adds to the face condition)
 _SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
+_IN_PLANE_FACES = ('x_lo', 'x_hi', 'y_lo', 'y_hi')   # mirror planes of the noise cross-section (x 2 each)
 MIN_EM_STEPS_PER_SOLVE = 100     # EM steps per heat solve below which the CG solves dominate the run time
 # a heat boundary feature on an EM mirror plane (definition_helpers.mirror_face_issues; error in thermal_noise, whose
 # x 2 per mirror assumes the even, insulated mirror)
@@ -450,9 +451,11 @@ def _apply_thermorefractive_noise(ctx, solver, feature_spec, values, selection):
     axial_length = values['interaction_length'] if uniform else values['waist']
     if values['weighting'] == 'expression':
         weight = np.broadcast_to(to_host(ctx.eval_field(values['weight'], mask=run_mask)), mask.shape)[window]
+        n_mirrors = sum(face in _IN_PLANE_FACES for face in mirror_faces(ctx.spec))
         monitor = ThermalNoiseMonitor(cell_mask, values['axial_profile'], axial_length,
                                       weight=np.where(cell_mask, weight, 0.0),
-                                      axial_wavenumber=values['axial_wavenumber'], **common)
+                                      axial_wavenumber=values['axial_wavenumber'], mirror_factor=2.0 ** n_mirrors,
+                                      **common)
     else:
         monitor = ThermalNoiseMonitor(cell_mask, values['axial_profile'], axial_length,
                                       mode_pair=_mode_pair_request(values), **common)
@@ -1357,8 +1360,10 @@ _NOISE_DESCRIPTION = (
     'only; elsewhere the result stays empty): S_X(f) = 4 k_B T0^2 integral dq/2pi |g~(q - q0)|^2 Re sum conj(w) u dA, '
     '(j 2 pi f rho cp + k_zz q^2 - div k grad) u = w on the heat window. Assumes uniform T0, a z-invariant '
     'cross-section and isobaric (entropy) fluctuations only (no pressure / Brillouin part; dndT the measured '
-    'isobaric coefficient). Held cells and Dirichlet faces do not fluctuate; insulated faces act as mirrors. An em '
-    'mirror face lies on the window edge (keep the heat face there insulated) and doubles the result. Every selected '
+    'isobaric coefficient). Held cells and Dirichlet faces do not fluctuate; insulated faces act as mirrors. A mirror '
+    'plane lies on the window edge (keep the heat face there insulated) and doubles the result: mode_pair / '
+    "illumination count the mode physics' mirror faces, expression every model mirror plane (the weight mirrored "
+    'even). Every selected '
     'cell with w != 0 needs rho and cp > 0 (validation and run error). mode_pair: modes normalised to 1 W, so S is in '
     '(power fraction) / Hz and |X|^2 the scattered power per incident power; a heterodyne beat with local oscillator '
     'P_LO carries 4 P_LO P_in S. illumination: S in W/Hz, the scattered field as solved (static mean scattering '

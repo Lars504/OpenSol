@@ -19,6 +19,7 @@ MERGE_TOLERANCE = 1e-9       # relative to the window's longest side: coincident
 _BLOCK_ROWS = 256            # pairwise piece tests per block
 _CURVE_CROSSING_SAMPLES = 1024   # chords of a curve when locating its crossings with another curve
 _NEWTON_STEPS = 30
+_GOLDEN_STEPS = 60               # golden-section steps of a curve-curve touching point (bracket x 0.618 each)
 _SHELL_TOLERANCE = 0.1       # relative distance mismatch of two points on concentric shells around an acute apex
 _CURVATURE_SAMPLES = 720     # ellipse curvature-size samples per turn
 _EDGE_KEY_BASE = 1 << 31     # edge key = lower node x base + higher node: stable across rounds (nodes only appended)
@@ -334,7 +335,8 @@ def _line_curve_breaks(starts, ends, curve, curve_index, tolerance, line_breaks,
 
 def _curve_curve_points(first, second, tolerance) -> list:
     """Crossing points of two curves: circles in closed form, else chords of the first against the second refined by
-    Newton on both parameters; tangencies that do not converge are skipped."""
+    Newton on both parameters, plus the points where they only touch (_touching_points: a tangent pair needs one shared
+    vertex, else two near-coincident curve samples make Qhull drop a point)."""
     distance = math.hypot(second.cx - first.cx, second.cy - first.cy)
     if distance > max(first.a, first.b) + max(second.a, second.b) + tolerance:
         return []
@@ -354,8 +356,9 @@ def _curve_curve_points(first, second, tolerance) -> list:
     line_breaks = [[] for _ in range(_CURVE_CROSSING_SAMPLES)]
     curve_breaks = [[]]
     _line_curve_breaks(chord_points[:-1], chord_points[1:], second, 0, tolerance, line_breaks, curve_breaks)
+    touching = _touching_points(first, second, tolerance)
     if not curve_breaks[0]:
-        return []
+        return _distinct(touching, tolerance)
     guesses = np.array([xy for _, xy in curve_breaks[0]])
     t_first, t_second = first.parameters(guesses), second.parameters(guesses)
     for _ in range(_NEWTON_STEPS):
@@ -366,12 +369,49 @@ def _curve_curve_points(first, second, tolerance) -> list:
         t_first = t_first - _cross(mismatch, tangent_second) / safe
         t_second = t_second - _cross(tangent_first, mismatch) / safe
     crossings = first.points(t_first)
-    converged = np.linalg.norm(crossings - second.points(t_second), axis=1) <= tolerance
+    crossings = list(crossings[np.linalg.norm(crossings - second.points(t_second), axis=1) <= tolerance])
+    # a shallow crossing also has a small gap near it: keep only touches at least one sample spacing from every crossing
+    spacing = 2.0 * math.pi / _CURVE_CROSSING_SAMPLES * max(first.a, first.b)
+    touching = [xy for xy in touching if all(np.linalg.norm(xy - crossing) > spacing for crossing in crossings)]
+    return _distinct(crossings + touching, tolerance)
+
+
+def _distinct(points, tolerance) -> list:
+    """The points (2,) in order, each dropped when within tolerance of an earlier kept one."""
     found = []
-    for xy in crossings[converged]:
+    for xy in points:
         if all(np.linalg.norm(xy - other) > tolerance for other in found):
             found.append(xy)
     return found
+
+
+def _touching_points(first, second, tolerance) -> list:
+    """Points where two curves touch within tolerance without crossing (external / internal tangency): the local
+    minima of the distance from samples of the first to the second, refined by golden sections. The chord search
+    misses them: the inscribed chords of the first stay off a curve that only touches it."""
+    step = 2.0 * math.pi / _CURVE_CROSSING_SAMPLES
+    t = np.arange(_CURVE_CROSSING_SAMPLES) * step
+
+    def gaps(parameters):
+        points = first.points(parameters)
+        return np.linalg.norm(points - second.project(points), axis=1)
+
+    sampled = gaps(t)
+    minima = np.flatnonzero((sampled <= np.roll(sampled, 1)) & (sampled < np.roll(sampled, -1)))
+    if minima.size == 0:
+        return []
+    low, high = t[minima] - step, t[minima] + step
+    ratio = 0.5 * (math.sqrt(5.0) - 1.0)
+    for _ in range(_GOLDEN_STEPS):   # brackets shrink by 0.618 per step
+        left, right = high - ratio * (high - low), low + ratio * (high - low)
+        keep_left = gaps(left) <= gaps(right)
+        high = np.where(keep_left, right, high)
+        low = np.where(keep_left, low, left)
+    best = 0.5 * (low + high)
+    points = first.points(best)
+    others = second.project(points)
+    touching = np.linalg.norm(points - others, axis=1) <= tolerance
+    return list(0.5 * (points[touching] + others[touching]))
 
 
 def _line_pieces(start, end, breaks, tolerance) -> list:

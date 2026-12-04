@@ -177,7 +177,8 @@ def _add_residuals(eta_squared, system, tensor, u, density, elements, compliance
     curved = (curved_elements(mesh, elements) if system.geometry_order == 2
               else np.zeros(len(elements), dtype=bool))
     diameters = element_diameters(mesh)
-    for group, degree in ((~curved, RESIDUAL_DEGREE), (curved, CURVED_DEGREE)):
+    isoparametric = dofs.geometry_order == 2   # the curved group runs on the P2 map
+    for group, degree, on_p2_map in ((~curved, RESIDUAL_DEGREE, False), (curved, CURVED_DEGREE, isoparametric)):
         chosen = elements[group]
         rule = triangle_rule(degree)
         basis, reference_gradients = lagrange_basis(dofs.order, rule.points)   # the shared rule: one basis
@@ -190,7 +191,9 @@ def _add_residuals(eta_squared, system, tensor, u, density, elements, compliance
             weights = rule.weights[None, :] * geometry.determinant
             residual = (density[chunk, None] + system.loss_drive[chunk, None]
                         - system.loss_coefficient[chunk, None] * values)
-            if dofs.order == 2:
+            if dofs.order == 2 and on_p2_map:
+                residual = residual + _divergence_p2_curved(mesh, local, chunk, tensor, gradients, geometry.inverse)
+            elif dofs.order == 2:
                 residual = residual + _divergence_p2(mesh, dofs, u, chunk, tensor)[:, None]
             if system.axisymmetric:
                 radius = geometry.points[..., 0]
@@ -201,9 +204,34 @@ def _add_residuals(eta_squared, system, tensor, u, density, elements, compliance
             eta_squared[chunk] += diameters[chunk] ** 2 * compliance[chunk] * integral   # chunk indices are unique
 
 
+def _p2_reference_hessians() -> np.ndarray:
+    """(6, 2, 2) constant reference Hessians d2 N / dxi_p dxi_r of the P2 basis (corners 4 g_k g_k^T, midside k
+    4 (g_a g_b^T + g_b g_a^T), g = REFERENCE_GRADIENTS)."""
+    hessians = np.empty((6, 2, 2))
+    for k in range(3):
+        a, b = (k + 1) % 3, (k + 2) % 3
+        hessians[k] = 4.0 * np.outer(REFERENCE_GRADIENTS[k], REFERENCE_GRADIENTS[k])
+        hessians[3 + k] = 4.0 * (np.outer(REFERENCE_GRADIENTS[a], REFERENCE_GRADIENTS[b])
+                                 + np.outer(REFERENCE_GRADIENTS[b], REFERENCE_GRADIENTS[a]))
+    return hessians
+
+
+def _divergence_p2_curved(mesh, local, elements, tensor, gradients, inverse) -> np.ndarray:
+    """(k, q) div(C grad u) of a P2 field on isoparametric P2 elements at rule points (gradients (k, q, 2) and J^-1
+    (k, q, 2, 2) there): H_x = J^-T (H_xi u - sum_c du/dx_c H_xi x_c) J^-1, so linear fields give 0 exactly."""
+    hessians = _p2_reference_hessians()
+    nodes = np.concatenate([mesh.points[mesh.triangles[elements]],
+                            mesh.midside_points[mesh.element_edges[elements]]], axis=1)   # (k, 6, 2), as element_geometry
+    field_hessian = np.einsum('kn,npr->kpr', local, hessians)                              # (k, 2, 2)
+    geometry_hessian = np.einsum('knc,npr->kcpr', nodes, hessians)                         # (k, 2, 2, 2)
+    reference_hessian = field_hessian[:, None] - np.einsum('kqc,kcpr->kqpr', gradients, geometry_hessian)
+    mapped_tensor = np.einsum('kqpi,kij,kqrj->kqpr', inverse, tensor[elements], inverse)  # J^-1 C J^-T
+    return np.einsum('kqpr,kqpr->kq', mapped_tensor, reference_hessian)
+
+
 def _divergence_p2(mesh, dofs, u, elements, tensor) -> np.ndarray:
     """div(C grad u) per element of a P2 field from the constant Hessians of its basis on the affine corner map (exact
-    on straight elements, the chord map on curved ones)."""
+    on straight elements and P2 fields on affine geometry; curved P2 maps: _divergence_p2_curved)."""
     corners = mesh.points[mesh.triangles[elements]]
     jacobian = np.stack([corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]], axis=2)   # dx_c / dxi_d
     determinant = jacobian[:, 0, 0] * jacobian[:, 1, 1] - jacobian[:, 0, 1] * jacobian[:, 1, 0]

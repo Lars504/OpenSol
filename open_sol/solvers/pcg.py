@@ -63,9 +63,10 @@ SETUP_BUILT = {'multigrid': 'multigrid hierarchy', 'jacobi': 'Jacobi diagonal', 
 # Jacobi kappa <= ~3; the hierarchy would be 8 l1-Jacobi sweeps of the full operator per iteration); (b) fewer than
 # MULTIGRID_MIN_UNKNOWNS unknowns on the solver's first factorize, where one setup costs more than a Jacobi solve: no
 # setup there, the hierarchy is built at the binding's second solve (a fixed operator solved many times) or at the next
-# factorize (sweeps, nonlinear loops: then rebound, a rebind + solve is ~4x below a Jacobi solve). A Jacobi solve still
-# open after CG_ITERATIONS_PER_AXIS_CELL x sqrt(n) iterations (more than a uniform 2D mesh needs: graded cells,
-# contrasts) continues on the hierarchy, and that solver binds no Jacobi again.
+# factorize (sweeps, nonlinear loops: then rebound, a rebind + solve is ~4x below a Jacobi solve). A (b) Jacobi solve
+# still open after CG_ITERATIONS_PER_AXIS_CELL x sqrt(n) iterations (more than a uniform 2D mesh needs: graded cells,
+# contrasts) continues on the hierarchy, and that solver binds no Jacobi again; an (a) bind has no budget (its
+# smoother-only hierarchy is a polynomial in the same Jacobi: more products per iteration, never fewer in all).
 # MULTIGRID_MIN_UNKNOWNS: the Jacobi / multigrid crossover of setup + one solve (solver_profiler heat_2d, gpu, warm:
 # Jacobi 13.1 / multigrid 16.5 ms at 4096 unknowns, 21.1 / 18.0 ms at 1e4: crossover ~6.5e3), kept below it so the
 # outer-graded heated-dot selftest (~5.6e3 cells) keeps testing the hierarchy (<= 3 ms per solve lost up to 6.5e3)
@@ -556,6 +557,14 @@ def stop_threshold_squared(tolerance, rhs_squared, initial_residual_squared, ref
 
 # --- operators and preconditioners --------------------------------------------------------------------------------
 
+def _inverse_diagonal(operator, xp):
+    """Jacobi 1 / a_ii of a CSR, 0 on zero diagonal entries (as the multigrid smoother weights): an empty row stays
+    unpreconditioned instead of turning every iterate into inf * 0 = NaN."""
+    diagonal = operator.diagonal()
+    nonzero = diagonal != 0
+    return xp.where(nonzero, 1.0 / xp.where(nonzero, diagonal, 1), 0).astype(diagonal.dtype, copy=False)
+
+
 def _array_module(backend):
     from ..core.backend import array_module
     return array_module(backend)
@@ -909,7 +918,7 @@ class PCGSolver:
             if self._operator.matrix_free:
                 raise TypeError(f'{self.label()}: a matrix-free operator needs a preconditioner (its inverse diagonal '
                                 'or a precondition callback)')
-            preconditioner = 1.0 / operator.diagonal()
+            preconditioner = _inverse_diagonal(operator, _array_module(self.backend))
         if callable(preconditioner):
             self._preconditioner = _CallbackPreconditioner(preconditioner, self.backend)
         else:
@@ -992,7 +1001,7 @@ class PCGSolver:
         self._operator = _MatrixOperator(operator, self.backend)
         n_unknowns = self._operator.n_unknowns
         if inverse_diagonal is None:
-            inverse_diagonal = 1.0 / operator.diagonal()
+            inverse_diagonal = _inverse_diagonal(operator, cp)
         if inverse_diagonal.shape != (n_unknowns,):
             raise ValueError(f'{self.label()}: inverse diagonal must be a flat array of {n_unknowns} values, got '
                              f'{inverse_diagonal.shape}')
@@ -1037,7 +1046,7 @@ class PCGSolver:
                 raise ValueError(f'{self.label()}: {name} must be C-contiguous on the gpu backend')
         start = time.perf_counter()
         self._non_finite = False   # set by the loops when a residual norm is NaN / inf: they stop at once
-        self.last_stalled = False  # set by the mixed loop when it stops at its round-off floor
+        self.last_stalled = False  # set by the mixed / single loops when they stop at their round-off floor
         self._solve_setup_seconds = 0.0
         iterate = self._iterate_mixed if self.precision == 'mixed' else self._iterate_binding
         converged, iterations, reference_norm = iterate(rhs, solution, reference)
@@ -1064,7 +1073,7 @@ class PCGSolver:
             else:   # graded cells / contrasts: Jacobi needs more than a uniform mesh, so keep the hierarchy
                 self.n_jacobi_fallbacks += 1
                 self._jacobi_binds_off = True
-            self._bind_hierarchy(setup=binding != 'jacobi_no_links')
+            self._bind_hierarchy(setup=True)   # 'jacobi_small' or 'lagged' ('jacobi_no_links' has no budget)
             converged, more, _ = self._iterate(rhs, solution, reference, self.max_iterations - iterations,
                                                stop=self._last_stop)
             iterations += more
@@ -1077,9 +1086,9 @@ class PCGSolver:
 
     def _binding_budget(self, binding):
         """Iteration budget of a solve on the binding (None: max_iterations), a multiple of the check interval: a
-        Jacobi bind CG_ITERATIONS_PER_AXIS_CELL x sqrt(n), a kept hierarchy LAGGED_SETUP_ITERATION_RATIO x the fresh
-        solve's + LAGGED_SETUP_SLACK."""
-        if binding in ('jacobi_small', 'jacobi_no_links'):
+        'jacobi_small' bind CG_ITERATIONS_PER_AXIS_CELL x sqrt(n), a kept hierarchy LAGGED_SETUP_ITERATION_RATIO x the
+        fresh solve's + LAGGED_SETUP_SLACK; 'jacobi_no_links' none (module header)."""
+        if binding == 'jacobi_small':
             iterations = CG_ITERATIONS_PER_AXIS_CELL * math.sqrt(self._operator.n_unknowns)
         elif binding == 'lagged' and self._fresh_iterations is not None:
             iterations = LAGGED_SETUP_ITERATION_RATIO * self._fresh_iterations + LAGGED_SETUP_SLACK
@@ -1140,7 +1149,35 @@ class PCGSolver:
             self._non_finite = True
         elif not converged:
             converged, iterations = self._cg_loop(operator, solution, threshold_squared, max_iterations)
+            if converged and self.precision == 'single':
+                converged, iterations = self._single_replacements(rhs, solution, threshold_squared, max_iterations,
+                                                                  iterations)
         return converged, iterations, reference_norm
+
+    def _single_replacements(self, rhs, solution, threshold_squared, max_iterations, iterations):
+        """Single: the float32 recurrence met the stop; its true residual b - A x replaces it and CG restarts from it
+        while it misses the stop and each restart shrinks it by MIXED_STALL_RATIO (else last_stalled: the float32
+        floor, unconverged). Returns (converged, iterations)."""
+        cp = _array_module(self.backend)
+        vector_dot = _kernels(self.backend)['vector_dot']
+        operator, workspace = self._operator, self._workspace
+        previous_squared = math.inf
+        while True:
+            cp.subtract(rhs, operator.product(solution, workspace.product), out=workspace.residual)
+            true_squared = float(vector_dot(workspace.residual, workspace.residual))
+            if not math.isfinite(true_squared):
+                self._non_finite = True
+                return False, iterations
+            if true_squared <= threshold_squared:
+                return True, iterations
+            if iterations >= max_iterations or not true_squared < MIXED_STALL_RATIO ** 2 * previous_squared:
+                self.last_stalled = iterations < max_iterations
+                return False, iterations
+            previous_squared = true_squared
+            converged, more = self._cg_loop(operator, solution, threshold_squared, max_iterations - iterations)
+            iterations += more
+            if not converged:
+                return False, iterations
 
     def _cg_loop(self, operator, solution, threshold_squared, max_iterations):
         """PCG from the residual already in the workspace until ||r||^2 <= threshold_squared; (converged, iterations).
@@ -1243,8 +1280,10 @@ class PCGSolver:
             iterations += n_block
             pending = True
             inner_squared = float(vector_dot(inner.residual, inner.residual))
-            if not math.isfinite(inner_squared):
+            if not math.isfinite(inner_squared):   # the correction is suspect: x keeps its last folded iterate
                 self._non_finite = True
+                self._mixed.correction.fill(0)
+                pending = False
                 break
             met = inner_squared <= threshold_squared / residual_squared
             if not met and inner_squared > MIXED_REPLACEMENT_RATIO ** 2 * replaced_squared:
@@ -1255,9 +1294,12 @@ class PCGSolver:
                 self._non_finite = True
                 break
             converged = updated_squared <= threshold_squared
-            # float32 floor: the true residual no longer follows a recurrence that kept shrinking
+            # float32 floor: the true residual no longer follows a recurrence that kept shrinking (and lies above it by
+            # more than 1 / MIXED_STALL_RATIO: a replacement triggered by the stop just short of the tolerance, true and
+            # recurrence residual equal to the float32 drift, is no stall)
             stalled = (not updated_squared < MIXED_STALL_RATIO ** 2 * residual_squared
-                       and inner_squared <= MIXED_STALL_RATIO ** 2 * replaced_squared)
+                       and inner_squared <= MIXED_STALL_RATIO ** 2 * replaced_squared
+                       and MIXED_STALL_RATIO ** 2 * updated_squared > inner_squared * residual_squared)
             if converged or stalled:
                 self.last_stalled = not converged
                 break

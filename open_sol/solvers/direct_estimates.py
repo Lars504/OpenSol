@@ -85,9 +85,12 @@ def size_issue(back_end, nx, ny, periodic_x, periodic_y, unknowns_per_cell=1, re
     ('error': validation and the solver alike) or that is close to its limit ('warning'); None otherwise (always for
     the cuDSS back ends: guarded by cuDSS's own device estimate after planning). The host direct back ends (MUMPS /
     PARDISO) keep the SuperLU limits (uncalibrated: LDL^T and nested dissection usually allow more), with
-    unknowns_per_cell allowed. CPU only."""
+    unknowns_per_cell allowed; 'auto' / 'superlu' / None take the SuperLU rule (host_size_back_end). CPU only."""
+    back_end = host_size_back_end(back_end)
     if back_end in CUDSS_BACK_ENDS:
         return None
+    if back_end not in HOST_FACTOR_BACK_ENDS and back_end != 'cusolver_qr':
+        raise ValueError(f'size_issue: unknown sparse_direct back end {back_end!r}')
     n_unknowns = int(unknowns_per_cell) * int(nx) * int(ny)
     scalar = unknowns_per_cell == 1
     components = '' if scalar else f' x {unknowns_per_cell} field components'

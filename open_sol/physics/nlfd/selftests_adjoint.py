@@ -35,7 +35,15 @@ _TOLERANCE = 2e-3                   # relative, adjoint vs central difference
 _GRADIENT_VALUE = 'block_gradient'
 _CASES = {'ez': ('ez', 'ez', {'crystal_class': '3m', 'd33': _D, 'orientation': 'z_cut'}),
           'hz': ('hz', 'hz', {'crystal_class': 'general', 'd22': _D, 'orientation': 'z_cut'}),
-          'mixed': ('hz', 'ez', {'crystal_class': '-43m', 'd14': _D, 'orientation': 'euler', 'euler_alpha': 45.0})}
+          'mixed': ('hz', 'ez', {'crystal_class': '-43m', 'd14': _D, 'orientation': 'euler', 'euler_alpha': 45.0}),
+          'hz_overlap': ('hz', 'hz', {'crystal_class': 'general', 'd22': _D, 'orientation': 'z_cut'})}
+# hz_overlap: the hz case with the objective line inside the block (the W of the objectives' own face fields) and an
+# electric dipole of channel p on the E_y faces of a block cell (the rhs W J of a linear face-current source; its current
+# does not depend on eps, unlike a line source's calibration, which the adjoint holds fixed)
+_OVERLAP_CASES = ('hz_overlap',)
+_OVERLAP_OBJECTIVE_CELL = 222
+_OVERLAP_DIPOLE_CELL = (221, 1)
+_OVERLAP_DIPOLE = {'excitation': 'electric_dipole', 'dipole_moment': 3e-3, 'orientation': 90.0, 'phase': 60.0}
 _OPTIMIZATION_DESIGN = (205, 245)   # design cells inside the chi2 slab
 _OPTIMIZATION_ITERATIONS = 2
 _IMPROVEMENT = 1e-6                 # J_final / J_initial - 1 must exceed it
@@ -73,8 +81,15 @@ def _cascade_spec(case, block_eps_r, study=NONLINEAR_STUDY, design=False):
         FeatureSpec('p_flux', 'adjoint_objective', ['objective_line'], {'channel': 'p', 'quantity': 'flux',
                                                                         'weight': _PUMP_WEIGHT})]
     materials = [MaterialSpec('medium', properties={'eps_r': _EPS_R}, selection=['all'])]
-    geometry = [_cell_line('source_line', _SOURCE_CELL), _cell_line('objective_line', _OBJECTIVE_CELL),
+    overlap = case in _OVERLAP_CASES
+    geometry = [_cell_line('source_line', _SOURCE_CELL),
+                _cell_line('objective_line', _OVERLAP_OBJECTIVE_CELL if overlap else _OBJECTIVE_CELL),
                 _strip('chi2_slab', *_SLAB)]
+    if overlap:
+        column, row = _OVERLAP_DIPOLE_CELL
+        geometry.append(GeometrySpec('dipole_point', 'point', {'x': cell_centre(column, _CELL),
+                                                               'y': cell_centre(row, _CELL)}))
+        features.append(FeatureSpec('dipole', 'point_source', ['dipole_point'], {'channel': 'p', **_OVERLAP_DIPOLE}))
     derived = []
     if design:
         geometry.append(_strip('design', *_OPTIMIZATION_DESIGN))
@@ -373,14 +388,18 @@ CASCADE_ADJOINT_SELFTESTS = (
                     'um (line source 1e7 V/m in cell 100), SH channel sh = 2 p, a 65-cell chi2 slab from cell 200, '
                     'undepleted, nonlinear_frequency_domain study. Two adjoint_objective features on the line in cell '
                     '365: J = flux(sh) + 1e-9 flux(p). Per polarisation set (ez -> ez with 3m d33; hz -> hz with '
-                    "'general' d22; hz pump -> ez SH with -43m d14 rotated 45 deg) a gradient run integrates "
+                    "'general' d22; hz pump -> ez SH with -43m d14 rotated 45 deg; hz_overlap = the hz set with the "
+                    f'objective line in block cell {_OVERLAP_OBJECTIVE_CELL} and an electric dipole of p '
+                    f'({_OVERLAP_DIPOLE["dipole_moment"]:g} A, E_y faces) in block cell {_OVERLAP_DIPOLE_CELL[0]}, '
+                    'so the W of the objective face fields and the rhs W J of a linear face-current source enter) a '
+                    'gradient run integrates '
                     'eps_sensitivity over a 4-cell full-height block inside the chi2 slab (derived value, W/m per '
                     'unit eps_r) and two runs with the block at eps_r 2.25 +- 0.01 (no derived value: no adjoint) '
                     'give the central difference of J. '
                     'measured = error = max |adjoint / finite difference - 1| / 2e-3, tolerance 1. Budget: the '
                     'adjoint is the exact derivative of the discrete cascade (one transposed solve per channel in '
-                    'reverse solve order, the polynomial, C and C* transposed, hz the W of the stored face fields and '
-                    'of the nonlinear face currents), so only the O(step^2) difference error (~1e-5) and float32 '
+                    'reverse solve order, the polynomial, C and C* transposed, hz the W of the stored and objective '
+                    'face fields and of every face current), so only the O(step^2) difference error (~1e-5) and float32 '
                     'storage remain; it pins every back-propagation term of adjoint.py and the em adjoint pieces it '
                     'reuses.',
         specs=_gradient_specs,

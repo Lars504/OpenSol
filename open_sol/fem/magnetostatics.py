@@ -85,8 +85,9 @@ def quadrature_flux_density(blocks, coefficients) -> list:
 
 
 def curl_vector(blocks, vectors, n_dofs) -> np.ndarray:
-    """(n_dofs,) int Q^T v dV of point vectors v (m, q, 2) per block (the internal force of H, the load of nu B_r)."""
-    result = np.zeros(n_dofs)
+    """(n_dofs,) int Q^T v dV of point vectors v (m, q, 2) per block (the internal force of H, the load of nu B_r;
+    complex for complex phasor vectors)."""
+    result = np.zeros(n_dofs, dtype=_value_dtype(vectors))
     for block, vector in zip(blocks, vectors):
         count = len(block.elements)
         weighted = (np.asarray(vector) * block.weights[..., None]).reshape(count, 1, -1)    # (m, 1, q 2)

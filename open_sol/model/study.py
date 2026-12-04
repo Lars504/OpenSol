@@ -1857,7 +1857,8 @@ _WARM_START_PARAM = Param(
     tip='In a parameter sweep, start each value from the previous solution to save time.\n\n'
         'A geometrically nonlinear solid starts its Newton solve from the displacement predicted from the previous '
         'two values, which cuts its iterations.\n\n'
-        'Off makes every value independent and exactly reproducible.',
+        'Off makes every value independent and exactly reproducible, unless the sweep reuses one build: then each '
+        'value still starts from the previous one.',
     help="Parameter sweeps only: start each value from the previous value's solution when the mesh is unchanged "
          '(heat T and Q, potential V and its source, magnetic potentials; couplings reading only these applied '
          'first). drift_diffusion ramps contact / gate voltages and generation from the previous converged state (an '
@@ -1865,7 +1866,9 @@ _WARM_START_PARAM = Param(
          'triangles, solid_mechanics_3d on tetrahedra) starts Newton from the previous displacement, extrapolated '
          'linearly in the swept parameter (at most one step ahead), ramping load_steps from that state; a failed '
          'start falls back to the cold ramp. Results differ from a cold start within the tolerance; off, every value '
-         'starts cold (T0, V = 0, u = 0) and is reproducible alone.')
+         'starts cold (T0, V = 0, u = 0) and is reproducible alone, except with SweepSpec.reuse_build: the kept '
+         "heat, potential, magnetic, solid and drift_diffusion solvers start each value from the previous value's "
+         'converged state either way (no extrapolation; a nonlinear model may stay on the previous solution branch).')
 _PARITY_SECTORS_PARAM = Param(
     'parity_sectors', 'bool', False, label='Parity sectors',
     tip='Splits a mirror-symmetric model into its even and odd parts, solves each on the reduced domain and combines '
