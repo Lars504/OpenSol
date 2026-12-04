@@ -52,6 +52,10 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   (`pixel`; Qt: `_tolerance(1)`); results are plain floats / tuples / numpy arrays, never Qt symbols or pens (the
   front end maps style names: gui.canvas `_PG_SYMBOLS` / `_GLYPH_PEN_STYLES`). A rule change there changes both
   canvases: keep the Qt behaviour the reference.
+- Results panel rules (`results_*`: tabs, field, text, study = Convergence / Estimation, profile = Line profile):
+  `results_profile.line_curve_fetch` returns a plan dict and `read_line_curve(session, plan)` is the worker-side read
+  (both front ends run it through their worker call), so profile rules never touch a session directly;
+  `ProfileRefused.error` says whether a refusal is an error (plot error line) or an info text.
 - `canvas_model.evaluate` leaves the canvas' own state to the caller: keep `model.layer` as the edited layer unless
   `model.field_cut` (a field's z cut picks its layer), and the view 'xy' when `model.size_z is None`.
   `EvaluatedModel` caches preview masks: the server shares one cached model between request threads.

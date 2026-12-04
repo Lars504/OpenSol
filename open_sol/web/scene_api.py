@@ -46,10 +46,11 @@ import numpy as np
 from ..app_state import canvas_texts
 from ..app_state.canvas_edit import (DRAW_COLOR, PROFILE_COLOR, ROI_COLOR, default_profile_line, roi_geometry,
                                      roi_target)
+from ..app_state.results_study import adapted_mesh_estimates
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
                                       detail_window, field_readout, field_title, shown_colormap)
 from ..app_state.canvas_model import (VIEW_AXES, VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer,
-                                      adapted_cells, adapted_mesh_estimates, cut_control, cut_position,
+                                      adapted_cells, cut_control, cut_position,
                                       element_window_extent, evaluate, evaluation_inputs, fit_box, fit_state,
                                       grid_line_segments, highlighted_interface, interface_highlight, layer_choices,
                                       mapped_mesh_polylines, node_view, scale_bar_lengths, section_glyph, shown_axes,
@@ -171,7 +172,7 @@ class _AdaptedMeshes:
         with self._lock:
             if key == self._key:
                 return self._value
-        value = adapted_mesh_estimates((study or {}).get('convergence') or None, results_spec, registry)
+        value = adapted_mesh_estimates(results_spec, (study or {}).get('convergence') or None, registry)
         with self._lock:
             self._key, self._value = key, value
             self._refs = (study, results_spec)   # keep the objects alive: ids stay unique while cached
@@ -795,23 +796,10 @@ def _post_field(app, req):
     colormap = body.get('colormap') or None
     if colormap is not None:
         colormap_lut(colormap)   # ValueError (400) for an unknown name, before the worker read
-    state = results_api._bridge_snapshot(app)
-    refusal = results_api._session_refusal(state)
-    if refusal:
-        return refusal
-    plane = results_api._plane_query(body.get('plane') or None, state.last_build_summary)
-    snapshot = body.get('snapshot')
-    if snapshot is not None and not isinstance(snapshot, int):
-        raise ValueError(f'snapshot must be an integer, got {snapshot!r}')
-    field = app.worker_call(results_api._read_field, physics, component, plane, snapshot,
-                            results_api.FIELD_MAX_PIXELS)
-    note = ''
-    if body.get('unfold'):
-        from ..core.mirror import unfold_faces, unfold_field
-        try:
-            field = unfold_field(field, unfold_faces(state.results_spec, field.physics))
-        except ValueError as exc:   # a field of unknown parity: shown folded, said so (as results_api)
-            note = f'Not unfolded: {exc}'
+    try:   # the Field tab's read (session / snapshot / kept / live / DFT rules, unfold) on the worker
+        field, note = app.read_results_field(body)
+    except results_api.FieldRefused as refused:
+        return {'available': False, 'message': str(refused)}
     sweep_value = body.get('sweep_value')
     if sweep_value is not None:
         if not (isinstance(sweep_value, list) and len(sweep_value) == 2 and isinstance(sweep_value[0], str)):

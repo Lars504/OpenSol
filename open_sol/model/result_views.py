@@ -13,6 +13,20 @@ from .expressions import ExpressionError, error_message, evaluate_scalar
 _REFERENCE_ERRORS = (ValueError, KeyError, ExpressionError)   # a failing reference: shown as its error text
 
 
+# ---- texts ----
+def count_text(count, noun) -> str:
+    """'1 frame', '36 frequencies', '2 boxes': count and the English plural of noun (singular for exactly 1)."""
+    if count == 1:
+        return f'{count} {noun}'
+    if noun.endswith('y') and noun[-2:-1] not in ('', 'a', 'e', 'i', 'o', 'u'):
+        plural = noun[:-1] + 'ies'
+    elif noun.endswith(('s', 'x', 'z', 'ch', 'sh')):
+        plural = noun + 'es'
+    else:
+        plural = noun + 's'
+    return f'{count} {plural}'
+
+
 # ---- curve xy ----
 def curve_xy(curves, x_label, x_unit, y_label='', **extra):
     """xy dict of curves [(series name, x, y, unit)], each sorted by x: x of the first curve; a curve on other abscissae

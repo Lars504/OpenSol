@@ -24,7 +24,7 @@ Element counts reach the document only through the store (set_element_counts), a
 """
 import threading
 
-from ..app_state.canvas_model import adapted_mesh_estimates, convergence_last_level
+from ..app_state.results_study import adapted_mesh_estimates, last_level
 from ..app_state.document import EstimateFailure
 from ..app_state.mesh_store import AUTO_PREVIEW_DELAY_S, ElementMeshStore
 from ..app_state.mesh_texts import mesh_color
@@ -304,8 +304,8 @@ def _convergence_report(app):
 
 def _get_adapted(app, _req):
     report, results_spec, registry = _convergence_report(app)
-    level = convergence_last_level(report)
-    estimates, level_text = adapted_mesh_estimates(report, results_spec, registry)
+    level = last_level(report)
+    estimates, level_text = adapted_mesh_estimates(results_spec, report, registry)
     return {'level': level, 'level_text': level_text, 'meshes': sorted(estimates),
             'can_keep': bool(report and level > 0 and report.get('adapted_meshes'))}
 
