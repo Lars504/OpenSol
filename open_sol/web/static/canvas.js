@@ -41,6 +41,8 @@
   const MODES = [['geometry', 'Geometry'], ['mesh', 'Mesh'], ['field', 'Field']];
   const HANDLE_PX = 4.5;            // ROI / profile handle half size
   const GRIP_PX = 8;                // handle / outline grab distance
+  const DRAG_ZOOM = 1.02;           // right drag: scale per CSS px (pyqtgraph ViewBox: (1 + 0.02) ** px)
+  const WHEEL_ZOOM = 1.02;          // wheel: scale per 1/8 of a 120-unit notch (pyqtgraph wheelScaleFactor -1/8)
   const PROFILE_EMIT_MS = 50;       // 'profile_line' events while dragging, at most one per this time
   const DASH_NAMES = Object.keys(DASHES);
   const TEXT_BOX = 'rgba(255,255,255,0.67)';   // label boxes (pg.TextItem fill 255, 255, 255, 170)
@@ -78,6 +80,7 @@
   let profile = null;               // line profile {p0, p1} [m]
   let profileEmitted = 0;
   let rec = null;                   // Export plot: draw() records its items here while set
+  let generation = null;            // the server's document generation of the shown scene (a new one: documentReplaced)
 
   // ---------------------------------------------------------------- data
   async function fetchArray(ref) {
@@ -121,6 +124,13 @@
         }
       }
       if (token !== sceneToken) return;
+      if (generation !== null && data.generation !== generation) {   // a new / opened model
+        generation = data.generation;
+        documentReplaced();
+        loadScene();   // with the dropped choices (this load's finally sees a newer token)
+        return;
+      }
+      generation = data.generation;
       const dimensionsChanged = !scene || scene.dimensions !== data.dimensions;
       scene = data;
       if (dimensionsChanged) loadTools();   // Add object kinds follow the model's dimension
@@ -148,6 +158,20 @@
         if (reloadAgain) { reloadAgain = false; loadScene(); }
       }
     }
+  }
+
+  function documentReplaced() {
+    // gui.canvas._on_document_replaced (+ preview_3d's): drop the old model's field, fit, shape in progress, view
+    // choices and node view; the profile tool ends; the field view returns to the geometry view
+    field = null; detail = null; fitted = null; selection = null; hover = null;
+    cancelDrawing();
+    if (tool === 'profile') setTool('select');
+    profile = null;
+    nodeView = null;
+    if (choices.mode === 'field') choices.mode = 'geometry';
+    Object.assign(choices, { view: 'xy', lastSide: null, cuts: {}, sweep: {} });
+    P3.view = null; P3.zoom = 1;
+    schedulePreview(0);
   }
 
   function adoptChoices(data) {
@@ -193,7 +217,8 @@
         ui.low.placeholder = fmt(data.auto_low); ui.high.placeholder = fmt(data.auto_high);
       }
       updateInfo();
-      if (tool === 'profile') ensureProfile();
+      // gui.canvas.show_field: the profile line reads the new field (or the tool's first line is placed)
+      if (tool === 'profile') { if (profile) emitProfile(true); else ensureProfile(); }
       draw();
       scheduleDetail();
     } catch (error) {
@@ -612,7 +637,7 @@
       if (object.hidden) continue;
       strokeRun(object.lines, object.consumed ? consumedColor : color, object.consumed ? 1 : 1.5,
                 object.consumed ? DASHES.dash : null);
-      for (const [x, y] of markersOf(object.lines)) drawSymbol(x, y, 'plus', 5.5, null, color, 3);
+      for (const [x, y] of markersOf(object.lines)) drawSymbol(x, y, 'plus', 5.5, null, color, 1.5);
       if (object.box) {
         const [u0, v0, u1, v1] = object.box;
         drawText(object.name, 0.5 * (u0 + u1), 0.5 * (v0 + v1), isDark() ? labelColor : '#404040', 'center', 'middle');
@@ -686,7 +711,7 @@
     const objects = new Map(scene.objects.map((object) => [object.name, object]));
     for (const name of data.faces) if (faces.has(name)) strokeRun(faces.get(name).lines, color, 3, DASHES.dash);
     for (const name of data.objects) if (objects.has(name)) strokeRun(objects.get(name).lines, color, 3, DASHES.dash);
-    for (const [x, y] of data.points) drawSymbol(x, y, 'circle', 11, null, color, 2);
+    for (const [x, y] of data.points) drawSymbol(x, y, 'circle', 11, null, color, 3);
   }
 
   // ---------------------------------------------------------------- ROI, draw tools, line profile (overlays)
@@ -767,6 +792,12 @@
       const [hx, hy] = toScreen(handle.x, handle.y);
       if (Math.abs(px - hx) <= GRIP_PX && Math.abs(py - hy) <= GRIP_PX) return handle.grip;
     }
+    if (roi.kind === 'polygon') {   // pg.PolyLineROI segments: a click inserts a vertex after `edge`
+      const points = roi.geometry.points;
+      for (let edge = 0; edge < points.length; edge++) {
+        if (segmentDistancePx(px, py, points[edge], points[(edge + 1) % points.length]) <= GRIP_PX) return { edge };
+      }
+    }
     const [x, y] = toWorld(px, py);
     return roiContains(roi.kind, roi.geometry, x, y, px, py) ? { body: true } : null;
   }
@@ -774,7 +805,7 @@
   function movedRoi(kind, start, grip, dx, dy, world) {
     // handle dragging only (no rules): the server reads the geometry back (canvas_edit.roi_params) on release
     const g = JSON.parse(JSON.stringify(start));
-    if (grip.body) {
+    if (grip.body || grip.edge != null) {
       for (const key of ['x0', 'x1', 'cx', 'x']) if (key in g) g[key] += dx;
       for (const key of ['y0', 'y1', 'cy', 'y']) if (key in g) g[key] += dy;
       if (g.points) g.points = g.points.map(([x, y]) => [x + dx, y + dy]);
@@ -1011,7 +1042,9 @@
       parts.push(`<div style="color:var(--error)">${scene.banner.map(escapeHtml).join('<br>')}</div>`);
     }
     if (scene && scene.badge) {
-      parts.push(`<div style="margin:2px 0">${scene.badge.html.join('<br>')}</div>`);   // its swatch: the colour
+      // gui.canvas._update_mesh_badge: a bar in the mesh's colour beside it
+      parts.push(`<div style="margin:2px 0;border-left:4px solid ${scene.badge.color};padding:2px 4px">`
+                 + `${scene.badge.html.join('<br>')}</div>`);
     }
     if (scene) for (const line of scene.legend) if (line) parts.push(`<div>${line}</div>`);
     if (selection && selection.roi_hint && scene && scene.mode !== 'field') parts.push(`<div>${escapeHtml(selection.roi_hint)}</div>`);
@@ -1023,7 +1056,8 @@
   function syncControls() {
     for (const button of ui.modes) button.setAttribute('aria-pressed', String(button.dataset.mode === choices.mode));
     ui.fieldStyle.hidden = choices.mode !== 'field';
-    ui.browser.hidden = choices.mode !== 'field';
+    // gui.canvas._update_browser_button: the field view with a field
+    ui.browser.hidden = !(scene && scene.mode === 'field' && scene.field_name);
     ui.fieldMesh.checked = choices.fieldMesh;
     syncViewRow();
     syncSweep();
@@ -1058,8 +1092,6 @@
     ui.viewSelect.value = row.view;
     // the field view shows the field's cut: another view / cut asks the Results panel for it (field_cut_requested)
     ui.viewSelect.disabled = fieldMode && !scene.field_cuts;
-    ui.viewSelect.title = fieldMode ? "The shown field's cut plane: another view reads that cut of the results."
-      : 'Top view of a layer, or a vertical cut (Front: y = const, Side: x = const)';
     ui.stretchBox.hidden = row.view === 'xy';
     ui.stretch.checked = choices.stretch;
     const cut = row.cut;
@@ -1144,9 +1176,22 @@
     }
   }
 
+  function applyTexts() {
+    // the Qt widgets' tooltips (app_state.canvas_texts, sent with the tools)
+    if (!tools) return;
+    const t = tools.texts;
+    const titles = [[ui.viewSelect, t.view_tip], [ui.layerSelect, t.layer_tip], [ui.cutInput, t.cut_tip],
+                    [ui.stretchBox, t.stretch_tip], [ui.browser, t.view_in_browser_tip], [P3.box, t.preview_tip],
+                    [P3.img, t.preview_tip], [P3.stretchLabel, t.preview_stretch_tip],
+                    [P3.planesLabel, t.preview_planes_tip], [P3.reset, t.preview_reset_tip],
+                    [P3.export, t.preview_export_tip]];
+    for (const [element, title] of titles) if (element) element.title = title;
+  }
+
   async function loadTools() {
     try {
       tools = await OS.api('/api/scene/tools');
+      applyTexts();
       syncTools();
     } catch (error) {
       OS.showError(`Model view tools: ${error.message || error}`);
@@ -1326,12 +1371,41 @@
     return segmentDistancePx(px, py, profile.p0, profile.p1) <= GRIP_PX ? { body: true } : null;
   }
 
+  function marginAxis(px, py) {
+    // pyqtgraph AxisItem: a wheel / drag over the left axis acts on v alone, over the bottom axis on u alone
+    if (!showAxes) return null;
+    const rect = plotRect();
+    if (px < rect.x && py >= rect.y && py <= rect.y + rect.h) return 'v';
+    if (py > rect.y + rect.h && px >= rect.x && px <= rect.x + rect.w) return 'u';
+    return null;
+  }
+
+  function cancelRoiDrag() {
+    // pg.Handle: a right click during a handle drag puts it back, nothing committed
+    if (pointer && pointer.kind === 'roi' && selection && selection.roi) {
+      selection.roi.geometry = pointer.start;
+      draw();
+    }
+  }
+
   function onPointerDown(event) {
-    if (event.button !== 0 || !view) return;
+    if (!view) return;
+    closeHandleMenu();
+    if (event.button === 2) {
+      if (pointer) return;   // a chorded press (onPointerMove)
+      const [px, py] = eventPoint(event);
+      // pyqtgraph ViewBox right drag: zoom about the press point (right: u in, up: v in); a still click: the handle
+      // menu of a polygon vertex (onPointerUp)
+      pointer = { id: event.pointerId, x: px, y: py, s: view.s, t: view.t, dragged: false, kind: 'zoom',
+                  world: toWorld(px, py), axis: marginAxis(px, py), grip: roiGrip(px, py) };
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (event.button !== 0) return;
     wrap.focus({ preventScroll: true });
     const [px, py] = eventPoint(event);
     pointer = { id: event.pointerId, x: px, y: py, cx: view.cx, cy: view.cy, dragged: false, kind: 'pan',
-                world: toWorld(px, py) };
+                world: toWorld(px, py), axis: marginAxis(px, py) };
     const dragTool = tools && tools.drag_tools.includes(tool);
     let grip;
     if (nearCutLine(px, py)) {
@@ -1351,6 +1425,13 @@
     if (!view) return;
     const [px, py] = eventPoint(event);
     const world = toWorld(px, py);
+    if (pointer && pointer.id === event.pointerId && pointer.kind === 'roi' && event.button === 2) {
+      // a chorded right press arrives as a move: it cancels the handle drag (pg.Handle.mouseClickEvent)
+      cancelRoiDrag();
+      pointer.kind = 'none';
+      pointer.dragged = true;   // its release is no click either
+      return;
+    }
     if (pointer && pointer.id === event.pointerId) {
       if (!pointer.dragged && Math.hypot(px - pointer.x, py - pointer.y) >= MIN_DRAG_PX) pointer.dragged = true;
       const dx = world[0] - pointer.world[0], dy = world[1] - pointer.world[1];
@@ -1372,9 +1453,15 @@
       } else if (pointer.kind === 'rubber') {
         rubber = Object.assign(rubber || { kind: tool, start: pointer.world, points: null }, { end: world, free: event.shiftKey });
         requestRubber();
+      } else if (pointer.kind === 'zoom') {
+        if (pointer.axis !== 'v') view.s = pointer.s * Math.pow(DRAG_ZOOM, px - pointer.x);
+        if (pointer.axis !== 'u') view.t = pointer.t * Math.pow(DRAG_ZOOM, pointer.y - py);
+        keepAt(pointer.world, pointer.x, pointer.y);
+        draw();
+        scheduleDetail();
       } else {
-        view.cx = pointer.cx - (px - pointer.x) / view.s;
-        view.cy = pointer.cy + (py - pointer.y) / view.t;
+        if (pointer.axis !== 'v') view.cx = pointer.cx - (px - pointer.x) / view.s;
+        if (pointer.axis !== 'u') view.cy = pointer.cy + (py - pointer.y) / view.t;
         draw();
         scheduleDetail();
       }
@@ -1396,7 +1483,13 @@
     const world = toWorld(px, py);
     const start = pointer;
     pointer = null;
-    if (dragged && kind === 'cut') {   // gui.canvas._on_cut_line_moved: the side view's cut moves
+    if (kind === 'zoom') {
+      if (!dragged && start.grip && start.grip.vertex != null) openHandleMenu(event, start.grip.vertex);
+    } else if (!dragged && kind === 'roi' && start.grip.edge != null) {   // pg.PolyLineROI.segmentClicked
+      selection.roi.geometry.points.splice(start.grip.edge + 1, 0, world);
+      draw();
+      commitRoi(event.shiftKey);
+    } else if (dragged && kind === 'cut') {   // gui.canvas._on_cut_line_moved: the side view's cut moves
       choices.cuts[start.cut] = scene.cut_line.position;
       loadScene();
     } else if (dragged && kind === 'roi') {
@@ -1430,7 +1523,8 @@
 
   function onKeyDown(event) {
     if (event.key === 'Escape') {   // gui.canvas_interaction._on_escape
-      if (polygon.length || rubber) { cancelDrawing(); draw(); } else if (tool !== 'select') setTool('select');
+      if (handleMenu) closeHandleMenu();
+      else if (polygon.length || rubber) { cancelDrawing(); draw(); } else if (tool !== 'select') setTool('select');
       event.preventDefault();
     } else if (event.key === 'Enter' && tool === 'polygon') {
       finishPolygon();
@@ -1447,13 +1541,55 @@
     if (!view) return;
     event.preventDefault();
     const [px, py] = eventPoint(event);
-    const [x, y] = toWorld(px, py);
-    const factor = Math.pow(1.0015, -event.deltaY * (event.deltaMode === 1 ? 16 : 1));
-    view.s *= factor; view.t *= factor;
-    const [nx, ny] = toWorld(px, py);   // keep the point under the cursor
-    view.cx += x - nx; view.cy += y - ny;
+    const world = toWorld(px, py), axis = marginAxis(px, py);
+    // a 120-unit notch (3 lines, 100-120 px) zooms by 1.02 ** 15 as pyqtgraph's ViewBox
+    const units = event.deltaY * (event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 800 : 1);
+    const factor = Math.pow(WHEEL_ZOOM, -units / 8);
+    if (axis !== 'v') view.s *= factor;
+    if (axis !== 'u') view.t *= factor;
+    keepAt(world, px, py);
     draw();
     scheduleDetail();
+  }
+
+  function keepAt([x, y], px, py) {
+    // the view centre moved so that the world point (x, y) stays at the screen point (px, py)
+    const [nx, ny] = toWorld(px, py);
+    view.cx += x - nx; view.cy += y - ny;
+  }
+
+  // ---- the handle menu of a polygon vertex (pg.Handle.buildMenu: 'Remove handle', a closed polygon keeps 3)
+  let handleMenu = null;
+  function closeHandleMenu() { if (handleMenu) { handleMenu.remove(); handleMenu = null; } }
+
+  function openHandleMenu(event, vertex) {
+    const roi = activeRoi();
+    if (!roi || roi.kind !== 'polygon') return;
+    closeHandleMenu();
+    const enabled = roi.geometry.points.length > 3;
+    const button = document.createElement('button');
+    button.innerHTML = '<span class="check"></span><span class="label">Remove handle</span>';
+    if (!enabled) { button.className = 'off'; button.setAttribute('aria-disabled', 'true'); }
+    button.addEventListener('click', () => {
+      closeHandleMenu();
+      const current = activeRoi();
+      if (!enabled || current !== roi || roi.geometry.points.length <= 3) return;
+      roi.geometry.points.splice(vertex, 1);   // pg.PolyLineROI.removeHandle: stateChanged(finish=True) commits
+      draw();
+      commitRoi(false);
+    });
+    handleMenu = document.createElement('div');
+    handleMenu.className = 'menu';
+    handleMenu.append(button);
+    document.body.append(handleMenu);
+    const box = handleMenu.getBoundingClientRect();
+    handleMenu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - box.width - 4))}px`;
+    handleMenu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - box.height - 4))}px`;
+  }
+
+  function onContextMenu(event) {
+    // the right button zooms (and opens the handle menu on its release): never the browser's menu over the plot
+    event.preventDefault();
   }
 
   function clickAt(world, control, shift) {
@@ -1537,11 +1673,13 @@
     }
   }
 
-  // ---------------------------------------------------------------- Export plot, View in browser
+  // ---------------------------------------------------------------- Export plot, Build mesh
   async function exportPlot() {
     // the canvas as drawn (WYSIWYG): draw() again into a display list for scene_export.py
     if (!scene || !scene.valid || !view) { OS.notice('Nothing to export: the canvas shows no model'); return; }
-    const path = window.prompt('Export the canvas as drawn to (.png, .pdf, .svg or .eps):', 'canvas.png');
+    // the server's file browser (gui helpers.ask_save_path: start folder and remembered export folder)
+    const path = await OS.fileDialog({ mode: 'save', title: 'Export plot', kind: 'export', initialName: 'canvas.png',
+                                       filter: ['.png', '.pdf', '.svg', '.eps'] });
     if (!path) return;
     const items = [];
     rec = items;
@@ -1564,34 +1702,10 @@
     }
   }
 
-  async function viewInBrowser(fields) {
-    // field view button: the results page of the shown field (results_api /api/results/export_html)
-    if (!scene || !scene.field_name) { OS.notice('Show a field first.'); return; }
-    const tab = window.open('', '_blank');   // before the await: popup blockers allow only direct opens
-    const body = { field: scene.field_name };
-    if (fields) body.fields = fields;
-    let reply;
-    try { reply = await OS.post('/api/results/export_html', body); }
-    catch (error) { if (tab) tab.close(); OS.showError(`View in browser: ${error.message || error}`); return; }
-    if (!reply.available) { if (tab) tab.close(); OS.notice(reply.message); return; }
-    if (reply.too_large) {   // a mode animation past the size cap: choose the groups to keep
-      if (tab) tab.close();
-      const names = Object.keys(reply.sizes);
-      const text = names.map((name) => `${name}: ${(reply.sizes[name] / 1e6).toFixed(0)} MB`).join('\n');
-      const answer = window.prompt(`The mode page would be large (limit ${(reply.max_bytes / 1e6).toFixed(0)} MB):\n`
-        + `${text}\nGroups to keep (comma separated):`, names.slice(0, 1).join(', '));
-      if (answer === null) return;
-      viewInBrowser(answer.split(',').map((name) => name.trim()).filter(Boolean));
-      return;
-    }
-    if (tab) tab.location.href = reply.url; else window.open(reply.url, '_blank');
-    OS.notice(`Opened ${reply.what} in a new tab (written to ${reply.path})`);
-  }
-
   async function buildMesh() {
     // gui.canvas_sweep._build_sweep_mesh: mesh at the shown sweep values, then the mesh view
     try {
-      const reply = await OS.post('/api/scene/build_mesh', { sweep: choices.sweep });
+      const reply = await OS.post('/api/scene/build_mesh' + viewQuery(), {});   // the view's active mesh
       if (reply.refusal) { setHint(reply.refusal); return; }
       setHint('');
       if (choices.mode !== 'mesh') setMode('mesh'); else loadScene();
@@ -1638,7 +1752,7 @@
           <label title="Draw the cells of the mesh the field lives on (after mesh refinement: the last level's)"><input
             type="checkbox" data-act="field-mesh"> Show mesh</label>
         </span>
-        <button type="button" data-act="browser" hidden title="Open the shown field's results page in a browser tab">View in browser</button>
+        <button type="button" data-act="browser" hidden>View in browser</button>
         <span class="num" data-role="readout" style="color:var(--ink-2);margin-left:auto;white-space:nowrap"></span>
       </div>
       <div data-role="view-row" hidden style="display:flex;gap:6px;align-items:center;padding:2px 4px">
@@ -1646,7 +1760,7 @@
         <span data-role="layer-box">Layer <select data-act="layer"></select></span>
         <span data-role="cut-box" hidden><span data-role="cut-label"></span>
           <input type="number" data-act="cut" style="width:8em"> <span data-role="cut-unit"></span></span>
-        <label data-role="stretch-box" hidden title="Scale the height to fill the view, so thin layers become visible (not to scale then)"><input
+        <label data-role="stretch-box" hidden><input
           type="checkbox" data-act="stretch"> Stretch z</label>
       </div>
       <div data-role="area" style="flex:1 1 auto;min-height:280px;position:relative;overflow:hidden">
@@ -1730,7 +1844,10 @@
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointercancel', () => { pointer = null; });
+    canvas.addEventListener('pointercancel', () => { cancelRoiDrag(); pointer = null; });
+    document.addEventListener('pointerdown', (event) => {
+      if (handleMenu && !handleMenu.contains(event.target) && event.target !== canvas) closeHandleMenu();
+    });
     canvas.addEventListener('pointerleave', () => requestReadout(null));
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('dblclick', onDoubleClick);
@@ -1744,10 +1861,15 @@
       if (kind) OS.command('add', { what: 'geometry', kind }).catch(() => {});   // the refusal is shown already
     });
     q('[data-act="export"]').addEventListener('click', exportPlot);
-    ui.browser.addEventListener('click', () => viewInBrowser());
+    // one handler for both View in browser buttons (gui: view_in_browser_requested -> MainWindow): results.js writes
+    // the page of the Field tab's shown field, which is the canvas field; synchronous, so its window.open stays inside
+    // this click (popup blockers)
+    ui.browser.addEventListener('click', () => OS.emit('view_in_browser_requested', {}));
     ui.fieldMesh.addEventListener('change', () => { choices.fieldMesh = ui.fieldMesh.checked; loadScene(); });
     ui.stretch.addEventListener('change', () => { choices.stretch = ui.stretch.checked; loadScene(); });
+    canvas.addEventListener('contextmenu', onContextMenu);
     new ResizeObserver(placePlot).observe(area);
+    applyTexts();
     syncControls();
     loadScene();   // the first state may have arrived before the mount
   }
@@ -1780,20 +1902,21 @@
     element.style.display = 'flex'; element.style.flexDirection = 'column'; element.style.minHeight = '0';
     element.innerHTML = `
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:2px 4px">
-        <label title="Draw the height larger, so thin layers become visible. The height is then not to scale with the width."><input
-          type="checkbox" data-act="p3-stretch"> Stretch z</label>
-        <label title="Show the field shown on the canvas on three cuts through the model (the chosen cut and the middle across the other two directions); the objects are then drawn as outlines only. The planes show the current results, not the edited model."><input
-          type="checkbox" data-act="p3-planes"> Field cut planes</label>
-        <button type="button" data-act="p3-reset" title="Back to the starting viewing direction">Reset view</button>
-        <button type="button" data-act="p3-export" title="Save the picture as shown (PNG, PDF or SVG)">Export image…</button>
+        <label data-role="p3-stretch-label"><input type="checkbox" data-act="p3-stretch"> Stretch z</label>
+        <label data-role="p3-planes-label"><input type="checkbox" data-act="p3-planes"> Field cut planes</label>
+        <button type="button" data-act="p3-reset">Reset view</button>
+        <button type="button" data-act="p3-export">Export image…</button>
       </div>
       <div data-role="p3-note" style="color:var(--ink-2);padding:2px 4px;font-size:12px;white-space:pre-wrap"></div>
-      <div data-role="p3-box" title="Drag to turn the model" style="flex:1 1 auto;min-height:200px;position:relative;overflow:hidden">
-        <img alt="" draggable="false" title="Drag to turn the model, right-drag to zoom (down: closer)" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;cursor:grab">
+      <div data-role="p3-box" style="flex:1 1 auto;min-height:200px;position:relative;overflow:hidden">
+        <img alt="" draggable="false" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;cursor:grab">
       </div>`;
     const q = (selector) => element.querySelector(selector);
     P3.box = q('[data-role="p3-box"]'); P3.img = P3.box.querySelector('img'); P3.note = q('[data-role="p3-note"]');
     P3.stretch = q('[data-act="p3-stretch"]'); P3.planes = q('[data-act="p3-planes"]');
+    P3.stretchLabel = q('[data-role="p3-stretch-label"]'); P3.planesLabel = q('[data-role="p3-planes-label"]');
+    P3.reset = q('[data-act="p3-reset"]'); P3.export = q('[data-act="p3-export"]');
+    applyTexts();
     P3.stretch.addEventListener('change', () => schedulePreview(0));
     P3.planes.addEventListener('change', () => schedulePreview(0));
     q('[data-act="p3-reset"]').addEventListener('click', () => { P3.view = null; P3.zoom = 1; schedulePreview(0); });
@@ -1884,8 +2007,9 @@
   }
 
   async function exportPreview() {
-    if (P3.img.hidden || !P3.img.src) { OS.notice('Nothing to export: the 3D preview shows no model'); return; }
-    const path = window.prompt('Export the 3D preview to (.png, .pdf or .svg):', '3d_preview.png');
+    if (P3.img.hidden || !P3.img.src) { OS.notice(tools.texts.preview_nothing_text); return; }
+    const path = await OS.fileDialog({ mode: 'save', title: 'Export 3D preview', kind: 'export',
+                                       initialName: '3d_preview.png', filter: ['.png', '.pdf', '.svg'] });
     if (!path) return;
     const box = P3.box.getBoundingClientRect();
     try {
@@ -1902,13 +2026,21 @@
     if (!window.OS) throw new Error('canvas.js: window.OS is missing (app.js must load first)');
     OS.registerPanel('model', { title: 'Model', area: 'right', order: 0, mount, update });
     OS.registerPanel('preview3d', { title: '3D preview', area: 'right', order: 5, mount: mountPreview, update: updatePreview });
-    for (const type of ['scene_field', 'built', 'study_finished']) {   // the field cut planes follow the shown field
+    // the field cut planes follow the shown field and its colours (gui: ResultsPanel.field_view_changed)
+    for (const type of ['scene_field', 'scene_field_style', 'built', 'study_finished']) {
       OS.on(type, () => { if (P3.planes && P3.planes.checked) schedulePreview(0); });
     }
     OS.on('theme', draw);
     // gui.canvas.show_field: a field shown by the Results panel switches to the field view
     OS.on('scene_field', () => { if (!el) return; field = null; choices.mode = 'field'; loadScene(); });
-    OS.on('mesh_store', () => { if (el && choices.mode === 'mesh') scheduleReload(); });
+    // gui.canvas._on_mesh_store_changed: the shown mesh's drawings / preview state moved its sweep status line, and
+    // the mesh view or the field view's Show mesh
+    OS.on('mesh_store', (data) => {
+      if (el && scene && data.mesh === scene.mesh_name && (choices.mode !== 'geometry' || scene.sweep)) scheduleReload();
+    });
+    // the Results panel's colours of the shown field (gui.canvas set_colormap / set_symmetric): the image again and
+    // the scene (outlines turn light over a dark colormap)
+    OS.on('scene_field_style', () => { if (el && choices.mode === 'field' && field) { loadField(); scheduleReload(); } });
     OS.on('issues', () => { if (el) scheduleReload(); });   // element counts / budgets move the estimates
     // a running sweep's value (scene_api: sweep_step hook; cleared when the study ends)
     for (const type of ['scene_sweep', 'study_finished', 'study_failed']) OS.on(type, () => { if (el) scheduleReload(); });
@@ -1932,23 +2064,30 @@
     });
     loadTools();
     // the Results panel's shown field (results.js dispatches it): the canvas field view shows the same one
-    // (its field query + colormap: POST /api/scene/field reads it as the Field tab did); one post at a time, the latest
-    // waiting (replay frames); an evicted live frame is not worth a notice (the next one follows)
-    let fieldPosting = false, fieldNext = null;
-    const postField = (detail) => {
-      if (fieldPosting) { fieldNext = detail; return; }
-      fieldPosting = true;
-      OS.post('/api/scene/field', detail).then((reply) => {
-        if (reply.available === false) { if (detail.live == null) OS.notice(reply.message); }
+    // (its field query + colours: POST /api/scene/field reads it as the Field tab did) and follows its colours
+    // ('os:field-style': POST /api/scene/field_style, no re-read); one post at a time in dispatch order, the latest
+    // of each waiting (replay frames; a style after a waiting field joins it); an evicted live frame is not worth a
+    // notice (the next one follows)
+    let posting = false, nextField = null, nextStyle = null;
+    const pump = () => {
+      if (posting || !(nextField || nextStyle)) return;
+      const isField = !!nextField, body = isField ? nextField : nextStyle;
+      if (isField) nextField = null; else nextStyle = null;
+      posting = true;
+      OS.post(isField ? '/api/scene/field' : '/api/scene/field_style', body).then((reply) => {
+        if (!isField) return;
+        if (reply.available === false) { if (body.live == null) OS.notice(reply.message); }
         else if (reply.note) OS.notice(reply.note);
       }).catch((error) => OS.showError(`Model view field: ${error.message || error}`)).finally(() => {
-        fieldPosting = false;
-        const next = fieldNext;
-        fieldNext = null;
-        if (next) postField(next);
+        posting = false;
+        pump();
       });
     };
-    window.addEventListener('os:field-shown', (event) => postField(event.detail));
+    window.addEventListener('os:field-shown', (event) => { nextField = { ...event.detail }; nextStyle = null; pump(); });
+    window.addEventListener('os:field-style', (event) => {
+      if (nextField) Object.assign(nextField, event.detail); else nextStyle = { ...event.detail };
+      pump();
+    });
   }
 
   start();   // index.html loads app.js (window.OS) first
