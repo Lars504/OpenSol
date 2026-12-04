@@ -13,22 +13,13 @@ from ..app_state.form_text import NO_VALUE, SELECTION_KIND_LABELS, FormContext  
 from ..app_state.form_text import display_number, format_number, format_quantity  # noqa: F401 (re-exported)
 from ..app_state.form_text import face_cell_counts_text, face_labels_3d  # noqa: F401 (re-exported)
 from ..app_state.form_text import same_value as _same_value, split_top_level as _split_top_level
+from ..app_state.tree import DERIVED_OPERATION_LABELS, derived_operation_text  # noqa: F401 (re-exported)
 from ..model.analytic import split_curve_input
 from ..model.expressions import is_identifier
 from ..model.schema import check_value, fill_defaults, param_visible
 
 ERROR_COLOR = '#c62828'
 HINT_COLOR = '#616161'
-# derived-value operation -> GUI text (settings drop-downs, model tree, Derived values table)
-DERIVED_OPERATION_LABELS = (('mean', 'Mean'), ('max', 'Maximum'), ('min', 'Minimum'), ('integral', 'Integral'),
-                            ('last', 'Last sample'), ('at', 'Value at a position'),
-                            ('argmax', 'Position of the maximum'), ('fwhm', 'Width at half maximum'),
-                            ('polyfit', 'Polynomial fit'), ('exp_fit', 'Exponential fit'),
-                            ('lorentz_fit', 'Lorentzian fit'), ('two_exp_fit', 'Two-exponential fit'),
-                            ('two_wave_fit', 'Two-wave fit (complex)'), ('richardson', 'Richardson extrapolation'),
-                            ('multi_lorentz_fit', 'Several Lorentzian peaks'),
-                            ('pole_fit', 'Resonance poles (complex)'),
-                            ('mode_volume', 'Mode volume'), ('expression', 'Expression of other values'))
 _EMPTY_SELECTION_HINTS = {
     'domain': 'No objects to select yet: draw one on the canvas, or right-click Geometry in the model tree.',
     'boundary': 'No edges to select yet: add a geometry object first.',
@@ -45,11 +36,6 @@ def display_label(text):
     """GUI text of a snapshot / field label: the ASCII 'lambda = <nm> nm' of core.wavelengths as 'λ = <nm> nm' (the
     results combos' wording); None / '' unchanged. Labels stay ASCII in the model (snapshot matching, files)."""
     return text.replace('lambda = ', 'λ = ') if text else text
-
-
-def derived_operation_text(operation):
-    """GUI text of a derived-value operation (DERIVED_OPERATION_LABELS; an unknown one as stored)."""
-    return dict(DERIVED_OPERATION_LABELS).get(operation, str(operation))
 
 
 def rich_tooltip(*texts):

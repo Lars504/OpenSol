@@ -20,8 +20,7 @@ from .form_text import SELECTION_KIND_LABELS
 from .mesh_texts import (MESH_KIND_LABELS, coupling_mesh_text, mesh_color, mesh_kind_problem, mesh_kind_shown,
                          mesh_summary_text, physics_mesh_name, several_meshes)
 
-# derived-value operation -> GUI text (settings drop-downs, model tree, Derived values table); gui.forms still holds
-# the same table (fold it into this one)
+# derived-value operation -> GUI text (settings drop-downs, model tree, Derived values table; gui.forms re-exports it)
 DERIVED_OPERATION_LABELS = (('mean', 'Mean'), ('max', 'Maximum'), ('min', 'Minimum'), ('integral', 'Integral'),
                             ('last', 'Last sample'), ('at', 'Value at a position'),
                             ('argmax', 'Position of the maximum'), ('fwhm', 'Width at half maximum'),
