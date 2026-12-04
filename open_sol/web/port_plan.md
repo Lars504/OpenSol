@@ -1,211 +1,173 @@
 # Qt GUI -> HTML GUI port plan
 
-Working plan for the sprints after sprint 1 (not a changelog: update status columns, delete rows once done; delete this
-file once the Qt GUI is retired). Target layout: `web/server.py` (stdlib HTTP + SSE, one lock around every document
-call) with route modules `results_api`, `forms_schema`, `scene_api`, `mesh_api`, `plot_export`, `settings_api`;
-`web/static/` = `app.js` (core, `window.OS` plugin API), `plot.js`, `forms.js`, `canvas.js`, `mesh.js`, `results.js`;
-`app_state/` = Qt-free state + logic shared by both GUIs. Browser = thin view: every rule, text, number format and
-geometry test is computed in Python and sent as data.
+Working plan for finishing the port (not a changelog: update the status columns, delete rows once done; delete this file
+once the Qt GUI is retired). Layout: `web/server.py` (stdlib HTTP + SSE, one lock around every document call) with
+the route modules in `server.EXTENSIONS` (`model_view`, `settings_api`, `forms_schema` + `forms_core` /
+`forms_mesh` / `forms_material` / `forms_results`, `scene_api` + `scene_edit` / `scene_export`, `mesh_api`,
+`results_api` + `results_views`, `plot_export`, `flow_api`, `run_api`, `windows_api`); `web/static/` = `app.js`
+(core, menus, tree, `window.OS` plugin API), `forms.js`, `canvas.js`, `mesh.js`, `results.js`, `plot.js`, `flow.js`;
+`app_state/` = the Qt-free state and logic both GUIs import. The browser is a thin view: every rule, text, number
+format and geometry test is computed in Python and sent as data.
 
-Status legend: **done** (sprint 1, in tree) / **partial** / **not started**. Status checked against the tree at the
-end of the planning run. Present then: `app_state/{document,signals}.py`; `web/{__main__,app,app_settings,jsonify,
-model_view,server,worker_pump}.py`; `web/static/{index.html,app.css,app.js}` (app.js: toolbar, tree + stub node menu,
-generic dict/list settings form, issues, messages, progress, memory, live-frame heat map, file dialog modal, theme).
-Arriving while this was written (being written, not reviewed here): `mesh_api.py` (`/api/estimates`,
-`/api/mesh/preview`, `/api/mesh/built_counts`, `/api/mesh/memory_override`), `results_api.py` (result views, field
-arrays, View in browser page), `settings_api.py` (`/api/settings`, `/api/recent`, `/api/start_dir`, `/api/examples`).
-Since then (commits bd12a7b, 2f880fa; not reviewed here): all six `server.EXTENSIONS` modules exist
-(`forms_schema`, `scene_api`, `plot_export` too) and `static/{canvas,mesh,plot,results}.js`; no forms.js. Rows below
-for canvas*, mesh*, results*, plot*, forms / settings forms marked "not started" are now at least partial: re-check
-them at the start of sprint 2. Section 0 extraction started: `app_state/examples.py`, `app_state/defaults.py`.
+Status legend: **done (agent-verified)** = in the tree and driven in the browser by a port agent (App, Results or
+Canvas round), not yet ticked by the user / **partial** (what is missing is named) / **[ ]** or **not started**. The
+user's own check on real models is section 5.
 
-## 0. Blocking constraint: `gui_on_top` contract
+## 0. Open duplications (`gui_on_top`: nothing outside gui imports gui)
 
-`import_contracts.gui_on_top`: nothing outside gui imports gui. Many gui modules hold **Qt-free logic** the web side
-needs (0-5 Qt references: `canvas_field_image`, `examples`, `results_common`, `results_sweep`, `result_settings_form`,
-`canvas_sweep`, `mesh_preview`, `_EvaluatedModel` / `_NativeCells` / `_display_grid` in canvas, text helpers in forms
-and helpers). Rule for every sprint: **move** that logic to a Qt-free module (app_state or a new `open_sol/view/`
-package; add it to import_contracts), make the Qt module import it from there, and have the web module import the
-same function. Never copy it into web/ or JS (the sprint-1 copies of `gui.examples` and `model_tree._tree_nodes` in
-`web/model_view.py` are folded: `app_state.examples`, `app_state.tree`).
-
-Sprint-1 duplications to remove in sprint 2 (each a second copy of a rule that already lives in Python):
+Rule: Qt-free logic **moves** to app_state (or model / viz), the Qt module imports it from there and the web module
+imports the same name. Never copy it into web/ or JS. Copies still open:
 | copy | original | fix |
 |---|---|---|
-| ~~`web/app_settings.ExampleCatalog` / `examples_menu_tree`~~ | `gui/examples.py` | **done**: moved to `app_state/examples.py`; gui/examples and app_settings re-export it |
-| ~~`web/model_view.examples` (third catalog copy)~~ | `app_state/examples.py` | **done** (bd12a7b: `/api/examples` is the one list); model_view still takes `EXAMPLES_DIR` through the app_settings re-export: import it from `app_state.examples` directly |
-| `app_state.examples.markdown_plain_text` (regex) vs `gui/forms.markdown_plain_text` (Qt QTextDocument render) | - | kept apart on purpose: the gui one needs Qt; the regex one moved with the catalog (example summaries). Revisit with the server-side Markdown renderer |
-| ~~`web/model_view._flat_nodes` tree order~~ | `gui/model_tree._tree_nodes` | **done**: `app_state/tree.py` (`tree_nodes`, `issues_by_node`, `tooltip_paragraphs`; mesh texts / colours -> `app_state/mesh_texts.py`, estimation label / blocker / switch -> `app_state/estimation.py`, re-exported by gui/helpers / estimation_form); model_tree and model_view draw it |
-| `server.DEFAULT_TEMPLATE` | `app_state.defaults.DEFAULT_TEMPLATE` (gui/app imports it) | server imports it from app_state (server agent) |
-| app.js `LIST_OF` / `ROOT_OF` (node path -> spec list), node dict resolution | app_state/document node tables | server always sends `state.node`; delete the JS fallback |
-| app.js `parseValue` (number / bool / JSON guess) | `gui/forms.parse_number_or_text`, `parse_list`, `parse_table` | forms_schema: JS sends text, server parses per Param kind |
-| app.js `fmtNumber`, `fmtDuration`, progress/ETA texts | `gui/forms.format_number`, `helpers.format_duration`, main_window `_eta_text` / `_stages_text` | server sends formatted text |
-| ~~app.js `nodeActions` (Add… free-text prompt, Rename / Duplicate / Delete for every node)~~ | `model_tree` context menus | **done**: `app_state.tree.node_actions` / `run_node_action` (the QMenus are built from it); `GET /api/tree/actions`, `POST /api/tree/action` (model_view extension); app.js draws the menu |
-| ~~`app_state.tree.DERIVED_OPERATION_LABELS` / `derived_operation_text`~~ | `gui/forms` (same names) | **done**: gui.forms re-exports them from app_state.tree (result_settings_form, results import them through it) |
-| ~~`web/results_api` snapshot reads, sweep plots, derived rows / notes / evaluation, `_uniform_image`~~ | `gui/results_common`, `results_sweep`, `results`, `canvas._display_grid` | **done**: `model.session.read_snapshot_field` / `nearest_snapshot_cut`, `model/result_views.py` (curve_xy, sorted_xy, sweep_plots / sweep_xy, operation_text, derived_reference_check, curve_error_notes, evaluate_derived_values), `app_state.canvas_scene.display_grid`; gui keeps its old names as aliases |
-| ~~`web/scene_api` colours, `_Cells`, layer helpers, `_face_texts`, glyph geometry, `_cell_box`, highlight request, hit tests~~ | `gui/canvas`, `gui/canvas_interaction` | **done**: moved to `app_state/canvas_scene.py`; canvas / canvas_interaction / scene_api import it (canvas re-exports the colours for preview_3d) |
-| `web/scene_api._Scene` (face_segments, inside_domain, objects, contains, near_boundary, preview_mask) / `_evaluate` | `gui/canvas._EvaluatedModel` / `ModelCanvas._evaluate` (+ side views, sweep values) | move `_EvaluatedModel` + the evaluation to app_state.canvas_scene (needs the view / cut / sweep inputs as arguments) |
-| `web/scene_api._absorbing_json`, domain outline, `_selection_json` entity split | `gui/canvas._draw_pml` / `_draw_outer_rings` / `_draw_domain_outline` / `_draw_entities` (Qt items mixed in) | split into data + drawing; ring text: `app_state.form_text.face_cell_counts_text` (moved) |
-| ~~`web/results_api._page_target` / `web_page_directory` / `_file_stem` / `MODE_PAGE_ASK_BYTES`~~ | `gui/main_window`, `plot_view.file_stem` | **done**: `app_state/result_pages.py` (page_target, page_path, mode_shape_keys, file_stem; plot_view re-exports file_stem) |
-| ~~`web/forms_schema` text / parse copies, `_Context`, `selection_choices`~~ | `gui/forms` | **done**: `app_state/form_text.py` (value / list / table texts and parsing, format_number / quantity, param_label / tooltip, readback_text, face_cell_counts_text, face_labels_3d, FormContext with problem / readback, selection_entries); gui.forms re-exports them |
-| ~~`web/forms_schema._ROOT_TITLES` / `_NODE_TITLES`, tips, `_coupling_params`, `_slot_display`, feature rewrite~~ | `gui/settings_panel` | **done**: `app_state/node_forms.py` (+ `axis_params`, `shown_physics_settings`); settings_panel aliases the old names |
-| ~~(missing in web: Geometry root falls back)~~ | `gui/settings_panel._DOMAIN_PARAMS` | **done**: `node_forms.DOMAIN_PARAMS` / `domain_edit`; forms_schema describes the domain form |
-| ~~(missing in web: mesh mode read-only)~~ | `gui/mesh_form._set_mesh_mode` | **done**: `node_forms.set_mesh_mode(document, mesh, mode)` (one edit, returns a note); both forms call it |
+| `app_state.examples.markdown_plain_text` (regex) | `gui/forms.markdown_plain_text` (Qt QTextDocument) | kept apart on purpose (the gui one needs Qt); goes with gui |
+| `web/results_views._fetch_feature_results`, `_derived_curve_plots` | `gui/results._fetch_feature_results`, `_evaluate_derived_curves` | move both to `app_state/results_study` (or model.result_views); gui and web import them |
+| `plot.js` style groups (LABEL / AXIS / LEGEND / SCALE_BAR / EXPORT groups), `LINE_CHOICES`, `MARKER_CHOICES`, `CHOICE_LABELS`, `CURVE_DEFAULTS`, tips; `DEFAULT_STYLE` | `gui/plot_controls._*_STYLE_GROUPS`, `_LINE_CHOICES`, `_MARKER_CHOICES`, `_CHOICE_LABELS`, `_DEFAULT_CURVE_SETTINGS`, `_*_TIP`; `viz.curve_figure.PlotStyle` defaults | one app_state module with the groups / choices / tips; the server sends them (as the canvas tools texts); `PlotStyle().to_dict()` for the defaults |
+| `plot.js SERIES_COLORS` | `app_state.results_plots.SERIES_COLORS` | send it with the plot data (or with `/api/results/tabs`) |
+| `web/server.USER_ERRORS`, `web/results_api.USER_EDIT_ERRORS` | `gui/helpers.USER_ERRORS` | one tuple in app_state (the server's adds file errors: keep that as a named superset) |
+| `web/worker_pump._JOB_END_EVENTS` | `gui/worker_bridge._JOB_END_EVENTS` | kept in step until worker_bridge is deleted |
+| `web/app_settings.SETTINGS_ORGANIZATION` / `SETTINGS_APPLICATION` | `gui/main_window` (same names) | gui imports them from app_settings' new home in app_state, or they go with gui |
+| `web/scene_export` imports the private `plot_export._export_path`, `_ticks` | - | make them public in plot_export (two users) |
 
-## 1. Module inventory (open_sol/gui, 19 789 lines)
+## 1. Module inventory (open_sol/gui, 12 660 lines)
 
-| module | lines | what it does | Qt-only parts | Qt-free logic to extract first | takes it over | status | hard parts |
-|---|---|---|---|---|---|---|---|
-| `__init__` | 3 | PySide6-before-pyqtgraph import order | all | - | `web/__init__` (nothing) | n/a | - |
-| `__main__` | 7 | `python -m open_sol.gui [model]` | - | - | `web/__main__` -> `server.main` | **done** (`web/__main__`, `web/app.py`) | opening the browser, port choice |
-| `app` | 165 | QApplication, excepthook -> Messages, QSettings names, doc/bridge/window wiring, open argv model | QApplication, QSettings, QMessageBox | excepthook text | `server.py` (sys.excepthook -> SSE `message`; app_state handlers raise into it) | partial (`DEFAULT_TEMPLATE` -> `app_state/defaults.py`; `web/app.py` CLI + browser open; excepthook -> `server.report_error` / `error` SSE) | uncaught errors in request threads and pump must reach the page |
-| `document` | 8 | re-export of app_state.document | - | - | `app_state/document.py` | **done** (moved) | - |
-| `canvas_common` | 18 | `_POSITION_PARAMS`, side-view hint, pixel limit, `_PassiveScatter` | `_PassiveScatter` | `_POSITION_PARAMS`, hint, `_DISPLAY_PIXELS_MAX` | `scene_api` | not started | - |
-| `results_common` | 63 | worker snapshot reads, key/time/error texts, reference pen | reference pen | texts (`_time_text`, `_key_text`) | `results_api` | partial (snapshot reads -> model.session, `_sorted_xy` -> model.result_views) | snapshot reads must stay worker-side (`pump.call`) |
-| `settings_widgets` | 80 | slots, button rows, group boxes, issue colours | all | issue level colours -> CSS | `forms.js`, `app.css` | partial (app.css) | - |
-| `canvas_field_image` | 124 | display image, colour levels, zoomed detail resample | none (numpy) | whole module | `scene_api` (image + levels as `$array` uint8/float32) + `canvas.js` (LUT, ImageData) | not started | detail resample on every zoom/pan = request per view change (debounce) |
-| `estimation_results` | 186 | Estimation tab: fitted values, errors, measured vs model, plots, Use fitted values | widgets | table rows from `analytic.estimation_report` | `results_api` + `results.js` + `plot.js` | not started | - |
-| `canvas_sweep` | 191 | sweep sliders, shown sweep value, `at_sweep_values` estimates, status, Build mesh at value | sliders | `_sweep_axes`, `_nearest_index`, status text | `scene_api` + `canvas.js` | not started | estimates per slider move (CPU) -> debounce |
-| `results_sweep` | 203 | Sweep tab plots + overlays | ResultPlotView | overlays (references, analytic curves per value) | `results_api` + `results.js` | partial (plots + labels: `model.result_views.sweep_plots` / `sweep_xy`, shared; overlays Qt only) | - |
-| `examples` | 217 -> 7 | Examples catalog (raw JSON scan) | none | **moved**: `app_state/examples.py` (+ `examples_menu_tree`, thread lock); gui/examples re-exports | `settings_api` `/api/examples` | **done** (no web copy left) | - |
-| `results_convergence` | 230 | Convergence tab, adapted meshes on canvas, Keep adapted mesh | widgets | table rows, Richardson text | `results_api` + `results.js` | not started | adapted meshes -> `mesh_api` |
-| `preview_3d` | 235 | mplot3d picture, drag to turn, stretch z, field cut planes, Reset, Export image | FigureCanvasQTAgg, mouse drag | redraw from `viz.scene_figure` | `scene_api` `/preview3d.png?azim&elev&stretch&planes` (Agg) + `canvas.js` drag -> throttled re-render | not started | matplotlib render cost per drag step: render small while dragging, full on release |
-| `mesh_preview` | 291 | `ElementMeshStore`: built + preview element meshes, keys, auto previews | QObject signals, QTimer | key/outdated/pending logic, `_built_mesh_drawings` | `mesh_api` + `mesh.js` | not started | tetra meshes: send edges as `$array` float32, cut planes server-side |
-| `results_profile` | 318 | Line profile tab: analytic line or drawn line, session/snapshot read, export | widgets | profile fetch (worker) | `results_api` + `results.js`; profile ROI in `canvas.js` | not started | - |
-| `worker_bridge` | 330 | BackendWorker Qt adapter, 30 ms poll, job tracking, generations | QTimer, signals | job rules | `web/worker_pump.py` | **done** | keep the two in step until Qt is deleted |
-| `helpers` | 353 | user-error handling, file dialogs, last dir, Save-run folder dialog, mesh colours/texts, durations | QFileDialog, QIcon, dialogs | `memory_estimate_text`, `format_duration`, `study_summary_text`, `next_free_name`, `_folder_name_problem`, every `mesh_*` text/colour, `physics_mesh_name`, `coupling_mesh_text`, `evaluation_mesh`, `run_user_operation` | shared module; dialogs -> `settings_api` file browser + `app.js` modal | partial (`/api/files` + app.js file modal; `app_settings` directories / recent files; mesh colours / texts, `physics_mesh_name`, `coupling_mesh_text` -> `app_state.mesh_texts`) | file dialogs (see risks) |
-| `results_spectra` | 500 | Probes, Spectra, Far field (polar), DFT maps | widgets, pg polar | curve dicts already in `analytic.result_curves` | `results_api` + `results.js` + `plot.js` (polar mode, heat map) | not started | far-field polar plot in plot.js; DFT float64 maps (1e-35 underflow in float32) |
-| `canvas_interaction` | 576 | ROI of current object, clicks/hit tests, rubber band, polygon, profile ROI | pg.ROI, mouse events, QShortcut | `_polyline_distance`, `_uses_expressions`, `_snap_segment`, `_ellipse_polyline`, `_roi_params` (half-pixel keep), `_to_si`, `_on_cell_centre`, `_select_at`, `_hit_entity`, `_hit_object`, `_drawn_shape` | `scene_api` (`/hit`, `/roi_commit`, `/draw`) + `canvas.js` (handles, rubber band, polygon preview) | not started | ROI drag feels laggy if every move round-trips: JS moves handles locally, commits once on release |
-| `material_form` | 576 | material form, dispersion poles, crystal data | editors | texts | `forms_schema` + `forms.js` (table editor) | not started | - |
-| `plot_view` | 589 | ResultPlotView toolbar, Export curve data, Compare data, note/error lines | widgets, file dialog, QInputDialog | curve conversion already in model.analytic | `plot.js` + `results_api` (`/compare` upload) + `plot_export` | not started | Compare data needs a file upload or server path |
-| `estimation_form` | 614 | estimation group/node form, Load measured data | widgets, file dialog | `estimation_blocker` | `forms_schema` + `forms.js` | partial (blocker, on / off switch, tree label, overview, `new_estimation` -> `app_state.estimation`; form not started) | blocker must stay one function (validate rules) |
-| `result_settings_form` | 654 | derived values, analytic/derived curves, derived plots, Results node | few | almost all | `forms_schema` | not started | - |
-| `results_field` | 712 | Field tab: field/plane choice, live follow, symmetric, unfold, show mesh, snapshots, kept sweep values, replay (play/loop/fixed limits), export data/volume, View in browser | widgets, QTimer replay | snapshot index rules, export writers | `results_api` + `results.js` + `canvas.js` | not started | replay frame rate vs array transfer; native re-fetch for export |
-| `model_tree` | 897 | tree, issue icons, context menus, in-place rename, Add physics/coupling/solver menus | QTreeWidget, QMenu | `_tree_nodes`, menu contents and enabled/tooltip rules (`physics_type_misfit`, `solver_fits`, coupling fits) | `app_state.tree` (nodes, tooltips, `node_actions`) -> `model_view.tree` + `/api/tree/actions` + `app.js` | partial (tree nodes, tooltips, mesh swatches, menus with every Qt rule; open: geometry group selection in the tree (Ctrl / Shift click), in-place rename (a prompt), hover highlight) | JS only renders the list |
-| `mesh_form` | 1000 | Meshes overview, mesh form, sizes, refinements, axis options, bands/segments, memory override, Build mesh | widgets | texts, `_tensor_graded`, `_form_mesh` | `forms_schema` + `forms.js` | partial (mode switch: `app_state.node_forms.set_mesh_mode`; web mesh form: MESH_PARAMS fields only) | structure-changing edits rebuild (kind, mesher, sweep_axis, mode) |
-| `solve_flow_view` | 1089 | Solve flow window: boxes + arrows, details, totals, Fit/100 %/Save picture | QGraphicsScene, QPainter | `_box_lines`, `_share`, `_story_html`, `_overview_html`, `_totals_table`, layout (`_box_rect`, `_draw_flow` geometry) | new `web/flow_api.py` (server returns SVG + details HTML) + `flow.js` or a `results.js` panel | not started | eliding to box width needs font metrics: elide server-side by char count, full text in `<title>` |
-| `results` | 1246 | ResultsPanel: tabs/visibility, out-of-date banner, sweep/level labels, Curves & tables, Derived values (Evaluate, Export table), Derived curves, Parity sectors, raw result export | widgets | tab visibility, `_curve_parameters`, stale rule (`results_current`), xy-table rows | `results_api` + `results.js` | partial (derived-value texts / checks / evaluation and curve notes: `model.result_views`) | derived values evaluated on worker; generation drop on `replaced` |
-| `forms` | 1444 | editors (Expression, list, table, bool, combo, CheckList, SelectionPicker, Markdown), ParamForm, all text formatters | every editor class, QTextBrowser markdown | `format_number`, `display_label`, `format_quantity`, `value_text`, `parse_*`, `list_text`, `table_text`, `param_label`, `param_tooltip`, `markdown_plain_text`, `selection_entries`, `FormContext` | shared module + `forms_schema` (Param -> JSON field) + `forms.js` | partial (text / parse rules, FormContext, selection_entries -> `app_state.form_text`; display_label, markdown_plain_text, table_number stay; DERIVED_OPERATION_LABELS -> `app_state.tree`) | Markdown: no CDN -> render server-side (Python, single '~' not struck); expression validation server-side per keystroke-debounce |
-| `main_window` | 1489 | docks, menus, toolbar, progress/ETA, Messages/Validation/Progress, open/save/recent, windows, Save run, View in browser, examples/templates menus, About | QMainWindow, QAction, QSettings geometry | ETA/stages texts, `window_copy_directory` (View in browser rules: `app_state.result_pages`, done) | `server.py` + `app.js` + `settings_api` | partial (server ops new / open / open_example / save / build / compute / pause / resume / stop / undo / redo / set_live_field; `/api/files`; toolbar, bottom tabs, status bar; no menus, windows, Save run, View in browser) | see feature checklist |
-| `plot_controls` | 1495 | PlotPanel: Axes/Curves/Labels/Exports tabs, shared PlotStyle per key, WYSIWYG export | pg PlotWidget, `_ArticleAxis` ticks | PlotStyle (viz.curve_figure), `_scene_layers` mapping | `plot.js` (axes, ticks, legend, per-curve settings) + `plot_export` (`save_curve_figure` from what plot.js drew) + `settings_api` (PlotStyle store) | not started (`app_settings` already stores style entries) | WYSIWYG: plot.js must send its ticks, ranges and visible items; tick formatter in Python |
-| `settings_panel` | 1662 | form of current node: `_build_node` dispatch, model/parameter/geometry/selection/physics/coupling/solver/study forms, refreshers, issues | widgets | `_adaptation_blocker`, sweep / adaptation / solver-defaults Params, `_selection_hint`, form structure | `forms_schema` (`/form?path` -> JSON) + `forms.js` | partial (titles, tips, domain / coupling / feature / axis Params -> `app_state.node_forms`; forms_schema describes model, parameters, domain, geometry, selection, material, physics, feature, coupling, solver, study, mesh) | rebuild-vs-refresh rule moves to server: form JSON carries a structure hash, JS rebuilds only when it changes |
-| `canvas` | 2224 | ModelCanvas: geometry/mesh/field views, 3D layers/cuts/side views, outlines, PML, glyphs, face labels, highlight/hover, legend/banner/mesh badge, scale bar, colour bar, readouts, scene export | pyqtgraph scene, items, layout | `_EvaluatedModel` (`NativeCells`, `display_grid`, `CellFrame`: done, app_state.canvas_scene) (plane extent, faces, inside, contains, near_boundary, preview masks, layers, scene axes), readout texts, legend/badge/banner texts | `scene_api` (`/scene?view&layer&cut&sweep` -> polylines, fills, glyphs, labels, texts as data) + `canvas.js` (pan/zoom, draw, scale/colour bar) | not started (sprint-1 `#heat` live frame only) | biggest module; keep every geometry rule in Python |
+| module | lines | takes it over | status |
+|---|---|---|---|
+| `__init__`, `__main__` | 10 | `web/__main__` -> `web/app.py` | **done** |
+| `app` | 166 | `web/app.py`, `server.report_error` (excepthook -> `error` SSE) | **done**; `_LIGHT_PALETTE` has no web use (app.css themes) |
+| `document`, `examples` | 15 | re-exports of `app_state.document` / `app_state.examples` | **done** (delete with gui) |
+| `canvas_common` | 14 | `app_state.canvas_model` / `canvas_scene` | **done** |
+| `canvas_field_image` | 74 | `app_state.canvas_field` + `scene_api` | **done** |
+| `canvas_sweep` | 118 | `app_state.canvas_sweep` + `scene_api` + `canvas.js` | **done** |
+| `canvas_interaction` | 275 | `app_state.canvas_edit` / `canvas_scene` + `scene_edit` + `canvas.js` | **done** |
+| `canvas` | 1303 | `app_state.canvas_model` / `canvas_scene` / `canvas_texts` + `scene_api` + `canvas.js` | **partial**: no Figure box (the canvas PlotPanel: Labels, scale bar and Exports editing of `canvas_plot_style`, export path, dpi); the stored style is used (scale bar, export) |
+| `preview_3d` | 220 | `scene_export` (Agg PNG) + `canvas.js` | **done** |
+| `mesh_preview` | 47 | `app_state.mesh_store` + `mesh_api` + `mesh.js` | **done** |
+| `worker_bridge` | 330 | `web/worker_pump.py` | **done** (kept in step until gui is deleted) |
+| `helpers` | 160 | `app_state.mesh_texts` / `file_rules` / `estimation`, `settings_api` file browser, `app_settings` | **done** |
+| `settings_widgets` | 80 | `forms.js`, `app.css` | **done** |
+| `forms` | 1073 | `app_state.form_text` + `forms_core` + `forms.js` | **done** (`markdown_plain_text`: section 0) |
+| `settings_panel` | 1089 | `app_state.node_forms` / `study_form` + `forms_schema` | **done** |
+| `mesh_form` | 476 | `app_state.mesh_form` + `forms_mesh` | **done** |
+| `material_form` | 314 | `app_state.material_form` + `forms_material` | **done** |
+| `estimation_form` | 347 | `app_state.estimation` + `forms_schema` | **done** |
+| `result_settings_form` | 221 | `app_state.result_settings` + `forms_results` | **done** |
+| `model_tree` | 332 | `app_state.tree` + `model_view` + `app.js` | **done** (hover highlights the canvas node) |
+| `main_window` | 1249 | `server`, `run_api`, `windows_api`, `app_state.run_status` / `file_rules` / `result_pages`, `app.js` | **done** (App round 2: menus, toolbar, shortcuts, windows, Save run, Quit, layout) |
+| `solve_flow_view` | 418 | `app_state.flow_view` + `flow_api` + `flow.js` | **done** |
+| `results_common` | 25 | `model.session`, `model.result_views`, `app_state.results_text` | **done** |
+| `results` | 1034 | `app_state.results_tabs` / `results_text` + `results_api` / `results_views` + `results.js` | **done** (copies: section 0) |
+| `results_field` | 610 | `app_state.results_field` + `results_api` + `results.js` (+ the canvas) | **partial**: the Qt Field tab embeds the canvas Figure box (see `canvas`) |
+| `results_sweep` | 63 | `model.result_views` + `results_views` | **done** |
+| `results_spectra` | 319 | `results_views` + `plot.js` (polar) | **done** |
+| `results_profile` | 186 | `app_state.results_profile` + `results_api` + `canvas.js` profile line | **done** |
+| `results_convergence` | 93 | `app_state.results_study` + `results_api` | **done** |
+| `estimation_results` | 77 | `app_state.results_study` + `results_api` | **done** |
+| `plot_view` | 458 | `results.js` (toolbar, Export curve data, Compare data) + `plot.js` | **done** |
+| `plot_controls` | 1464 | `plot.js createControls` + `plot_export` + `app_settings` (PlotStyle store) | **partial**: the canvas PlotPanel (Figure box) is not ported; the style groups are JS copies (section 0) |
 
 ## 2. Feature parity checklist
 
-Target column: P = Python route module, J = JS file. Tick when reachable in the browser and checked by the user.
-
 ### Menus and toolbar (main_window)
-| feature | target | done |
-|---|---|---|
-| File > New (Ctrl+N), New from template submenu | `server` `/new`, `model_view.templates`; J app.js modal | [ ] |
-| File > Open… (Ctrl+O), Open recent (+ Clear list) | `/api/files` + app.js modal (done); recent list in `app_settings` | partial |
-| File > New window (Ctrl+Shift+N), Open in new window, Duplicate window (`window_copy_directory`) | `server` spawns a new server process on a free port, opens tab | [ ] |
-| File > Save (Ctrl+S), Save As…, dirty mark, discard prompt on new/open/close | `server`; `beforeunload` + modal | [ ] |
-| File > Save run… (`ask_run_directory`: never enters an existing folder) | `settings_api` folder picker + `next_free_name`; `keep_if_replaced` | [ ] |
-| File > Quit | `/shutdown` (stop worker, then exit) | [ ] |
-| Edit > Undo / Redo (Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z), enabled state | `/undo` `/redo`; SSE `undo_state_changed` | [ ] |
-| Edit > Delete node (Del, tree + canvas focus only) | `/delete`; app.js keymap scoped to tree / canvas | [ ] |
-| Geometry > Select / Draw rectangle / circle / ellipse / polygon / Add point / Draw line; toolbar subset | canvas.js tools + `scene_api` | [ ] |
-| Geometry > Add object submenu (`_populate_add_object_menu`) | `model_view` / `scene_api` list of GEOMETRY_KINDS | [ ] |
-| Study > Build (F7), Compute (F8, `with_gui_run_features`), Pause/Resume, Stop | `server` + `worker_pump` | partial (buttons) |
-| Study > Show geometry / mesh / results | canvas.js mode | [ ] |
-| Study > Line profile tool | canvas.js + results.js | [ ] |
-| View > dock toggles, 3D preview, toolbar toggle | app.js pane toggles | [ ] |
-| Examples menu (folders, spaces, groups; rebuilt on open; README "Naming") | `settings_api` `/api/examples` (`app_state.examples`) | partial (server side done; menu UI in app.js) |
-| Help > What's this (tooltips), About | app.js | [ ] |
-| Toolbar progress bar + ETA + stages, Progress tab fields (`_PROGRESS_FIELDS`) | SSE `progress`; texts from Python | partial |
-| Status bar: memory (device info, GPU budget tooltip), run state, file path | SSE `memory`, `device` | partial |
-| Messages tab (levels, timestamps, Clear messages context menu), uncaught exceptions | SSE `message` | partial |
-| Validation tab (issues, double-click selects node via `issue_node_path`) | `model_view.issues_json` | partial |
-| Document notices (`notice` signal) and refused edits (`_report_refused_edit`) | SSE `notice` / `message` | [ ] |
-| Commit pending edit before Build / Compute / save / discard | forms.js flushes on blur; app.js awaits the commit before the command | [ ] |
-| Window geometry / dock state persistence | `app_settings` layout key (shared by processes, inter-process lock) | partial |
-| View in browser (canvas button + Field tab button, mode-page group dialog `_MODE_PAGE_ASK_BYTES`) | `server` writes `web_page_directory` page, opens it in a new tab | [ ] |
+| feature | done |
+|---|---|
+| File > New, New from template | done (agent-verified) |
+| File > Open…, Open recent (+ Clear list) | done (agent-verified) |
+| File > New window, Open in new window, Duplicate window | done (agent-verified) |
+| File > Save, Save As…, dirty mark, discard prompt | done (agent-verified) |
+| File > Save run… | done (agent-verified) |
+| File > Quit | done (agent-verified) |
+| Edit > Undo / Redo, enabled state | done (agent-verified) |
+| Edit > Delete node (tree + canvas focus only) | done (agent-verified) |
+| Geometry > Select / Draw tools / Add object submenu; toolbar subset | done (agent-verified) |
+| Study > Build, Compute, Pause / Resume, Stop | done (agent-verified) |
+| Study > Show geometry / mesh / results (`canvas_show`) | done (agent-verified) |
+| Study > Line profile tool | done (agent-verified) |
+| View > pane toggles, 3D preview, toolbar toggle | done (agent-verified) |
+| Examples menu | done (agent-verified) |
+| Help > What's this, About | done (agent-verified) |
+| Toolbar progress bar + ETA + stages, Progress tab | done (agent-verified) |
+| Status bar: memory, run state, file path | done (agent-verified) |
+| Messages tab (Clear messages), uncaught exceptions | done (agent-verified) |
+| Validation tab (double-click selects the node) | done (agent-verified) |
+| Document notices and refused edits | done (agent-verified) |
+| Commit pending edit before Build / Compute / save / discard | done (agent-verified) |
+| Window layout persistence | done (agent-verified) |
+| View in browser (canvas + Field tab button, mode-page dialog) | done (agent-verified) |
 
-### Model tree context menus (model_tree)
-| feature | target | done |
-|---|---|---|
-| Tree with issue icons, selection, multi-object group mark (`geometry_group`) | `model_view.tree` (`app_state.tree`) | partial (no group mark / Ctrl-Shift selection in the tree) |
-| In-place Rename; Rename plot (derived_plot) | `/api/tree/action` rename_node (a prompt) | partial |
-| Delete / Delete N objects; Duplicate; Move up / down; Enabled toggle | `/api/tree/action` | [ ] |
-| Add parameter / geometry / selection / material (Blank, From library) / mesh / New mesh for this physics | `app_state.tree.node_actions` (`/api/tree/actions`) | [ ] |
-| Add physics (per `PHYSICS_GROUPS`, disabled 'Not available in this model' with reason) | `node_actions` | [ ] |
-| Add feature, Add coupling (source -> target, fits), Add solver (`solver_fits`) | same | [ ] |
-| Union / Intersection / Difference of grouped objects | same | [ ] |
-| Add / Remove parameter estimation (blocker tooltip) | same, `estimation_blocker` | [ ] |
-| Add derived value / analytic curve / derived curve (to this plot) | same | [ ] |
+### Model tree (model_tree)
+| feature | done |
+|---|---|
+| Tree, issue icons, selection, group mark, Ctrl / Shift selection | done (agent-verified) |
+| Rename; Rename plot | done (agent-verified) |
+| Delete / Duplicate / Move up / down / Enabled | done (agent-verified) |
+| Add parameter / geometry / selection / material / mesh / physics / feature / coupling / solver | done (agent-verified) |
+| Union / Intersection / Difference | done (agent-verified) |
+| Add / Remove parameter estimation; derived values / curves | done (agent-verified) |
+| Hover highlights the node on the canvas | done (agent-verified) |
 
-### Settings forms (settings_panel + mixins)
-| feature | target | done |
-|---|---|---|
-| Every Param editor (expression, number, list, table, bool, choice, ref combo, int spin, CheckList, stored cuts) with red marks and tooltips | `forms_schema` + forms.js | [ ] |
-| SelectionPicker (domain/boundary/point/line/interface; Add selection buttons) | `forms_schema.selection_entries` | [ ] |
-| Markdown description view/editor | server-side Markdown render | [ ] |
-| Parameters table (Add / Remove selected), sweep (keep fields, reuse build), adaptation (delta_s), estimation group, Load measured data | forms_schema | [ ] |
-| Solver node 'Used by', Show solve flow…, greyed unavailable choices, Automatic label | forms_schema | [ ] |
-| Mesh forms (Add mesh, sizes, Edit these sizes, refinements, axis options, bands, segments, Reset to automatic, memory override, Build mesh, estimate texts) | forms_schema + mesh_api | [ ] |
-| Material form (poles, crystal data) | forms_schema | [ ] |
-| Result settings forms (derived values, curves, plots, Results node) | forms_schema | [ ] |
-| Issues list under each form | forms_schema | [ ] |
+### Settings forms
+| feature | done |
+|---|---|
+| Every Param editor with red marks and tooltips | done (agent-verified) |
+| SelectionPicker | done (agent-verified) |
+| Markdown description view / editor (`app_state.markdown_html`) | done (agent-verified) |
+| Parameters table, sweep, adaptation, estimation group, Load measured data | done (agent-verified) |
+| Solver node 'Used by', Show solve flow…, greyed choices | done (agent-verified) |
+| Mesh forms (sizes, refinements, axis options, bands, segments, memory override, Build mesh, estimates) | done (agent-verified) |
+| Material form (poles, crystal data) | done (agent-verified) |
+| Result settings forms | done (agent-verified) |
+| Issues list under each form | done (agent-verified) |
 
-### Canvas (canvas + mixins)
-| feature | target | done |
-|---|---|---|
-| Geometry view: materials, outlines, PML, outer rings, domain outline, face labels, feature glyphs, highlight / hover from panels | `scene_api` + canvas.js | [ ] |
-| Mesh view: tensor cells, triangle / tetra edges, mesh badge, multi-mesh colours | `scene_api` + `mesh_api` + mesh.js | [ ] |
-| Field view: display grid, colour map, colour bar, symmetric, detail image on zoom, hover readout (field / mesh / material) | `scene_api` + canvas.js | [ ] |
-| 3D: View combo (Top/Front/Side), layer combo, cut spin + cut line drag, Stretch z, field plane follows `field_cut_requested` | `scene_api` | [ ] |
-| Polar / spherical domains via `domain_map` | `scene_api` only | [ ] |
-| ROI of current object (move/resize, expression lock, half-pixel keep, `_to_si`, snap to cell centre) | `scene_api` `/roi_commit` + canvas.js handles | [ ] |
-| Click select, Ctrl/Shift group select, hit tolerance in pixels | `scene_api` `/hit` (JS sends px tolerance in model units) | [ ] |
-| Draw tools: rectangle, circle, ellipse, polygon (double click / Esc), point, line (snap) | canvas.js + `scene_api` `/draw` | [ ] |
-| Line profile ROI | canvas.js + results_api | [ ] |
-| Sweep sliders, Model values, Build mesh at value, status line | `scene_api` + canvas.js | [ ] |
-| Legend / banner / mesh badge in the scroll box under the plot (plot never resizes) | texts from `scene_api` | [ ] |
-| Scale bar (default on), axes hidden with it | canvas.js | [ ] |
-| Canvas Export plot (WYSIWYG, `scene_export`) | `plot_export` | [ ] |
-| View in browser button | `server` | [ ] |
+### Canvas
+| feature | done |
+|---|---|
+| Geometry view: materials, outlines, PML, outer rings, domain outline, face labels, glyphs, highlight / hover | done (agent-verified) |
+| Mesh view: tensor cells, triangle / tetra edges, mesh badge, multi-mesh colours, one Show mesh state | done (agent-verified) |
+| Field view: display grid, colour map / symmetric / fixed limits from the Results tab, colour bar, detail image on zoom, hover readout | done (agent-verified) |
+| Field of a finished sweep: session geometry at the shown value, kept sweep values | done (agent-verified) |
+| 3D: view / layer / cut, cut line drag, Stretch z | done (agent-verified) |
+| Polar / spherical domains | done (agent-verified) |
+| ROI of the current object (move / resize, polygon vertex insert / Remove handle, expression lock, snap) | done (agent-verified) |
+| Click select, Ctrl / Shift group select | done (agent-verified) |
+| Draw tools | done (agent-verified) |
+| Line profile ROI | done (agent-verified) |
+| Sweep sliders, Model values, Build mesh at value, status line | done (agent-verified) |
+| Legend / banner / mesh badge | done (agent-verified) |
+| Mouse: pan, wheel / right-drag zoom about the pointer, axis-margin zoom | done (agent-verified) |
+| Scale bar, axes | done (agent-verified) |
+| Export plot (WYSIWYG, with and without axes) | done (agent-verified) |
+| Figure box (Labels, scale bar, Exports of `canvas_plot_style`) | partial: the stored style is drawn and exported, not editable |
+| View in browser button | done (agent-verified) |
 
-### Results tabs (results + mixins)
-| tab / feature | target | done |
-|---|---|---|
-| Out-of-date banner, sweep label, refinement level label, tab hiding without content | `results_api` | [ ] |
-| Field: field/plane combo, Follow live updates, Show, Symmetric limits, Unfold mirror planes, Show mesh | results_api + results.js | partial (live frame only) |
-| Field: snapshots, kept sweep values, replay (Play/Pause, Loop, Fixed colour limits) | results_api + results.js | [ ] |
-| Field: Export data… (native refetch), Export volume… (3D), Export figure, View in browser | results_api + plot_export | [ ] |
-| Probes | results_api + plot.js | [ ] |
-| Spectra (overlays, references) | same | [ ] |
-| Far field (polar plot) | same, plot.js polar | [ ] |
-| DFT (maps through worker call) | same, canvas.js heat map | [ ] |
-| Curves & tables (combo, raw result export) | same | [ ] |
-| Derived values (Evaluate, Export table…) | same | [ ] |
-| Derived curves | same | [ ] |
-| Sweep | same | [ ] |
-| Parity sectors | same | [ ] |
-| Convergence (table, plots, adapted meshes on canvas, Keep adapted mesh) | same + mesh_api | [ ] |
-| Estimation (fitted values, plots, Use fitted values) | same | [ ] |
-| Line profile (analytic line / drawn line, Raw profile export) | same | [ ] |
+### Results tabs
+| tab / feature | done |
+|---|---|
+| Out-of-date banner, sweep label, level label, tab hiding | done (agent-verified) |
+| Field: field / plane, Follow live, Symmetric, Unfold, Show mesh | done (agent-verified) |
+| Field: snapshots, kept sweep values, replay (Play, Loop, Fixed colour limits) | done (agent-verified) |
+| Field: Export data…, Export volume…, Export figure, View in browser | partial: Export figure has no Figure box (canvas row) |
+| Probes, Spectra, Far field (polar), DFT | done (agent-verified) |
+| Curves & tables, Derived values, Derived curves, Sweep, Parity sectors | done (agent-verified) |
+| Convergence (adapted meshes on the canvas, Keep adapted mesh) | done (agent-verified) |
+| Estimation (Use fitted values) | done (agent-verified) |
+| Line profile (Raw profile export) | done (agent-verified) |
 
 ### Plot box (plot_view + plot_controls)
-| feature | target | done |
-|---|---|---|
-| Plot / unit / series combos, note and error lines | plot.js | [ ] |
-| Axes tab (log x/y, log colour, limits, Auto, tick steps, widths, grid) | plot.js | [ ] |
-| Curves tab (show, legend text, colour, line, width, marker, size, reset) | plot.js | [ ] |
-| Labels tab, shared PlotStyle per settings key (+ Defaults) | plot.js + settings_api (store: `app_settings` style entries) | [ ] |
-| Exports tab: Export plot… (WYSIWYG via `save_curve_figure`), Choose… | plot_export | [ ] |
-| Export curve data, Compare data (file + column choice) | results_api | [ ] |
-| Mouse zoom kept across redraws; wheel over an axis zooms that axis | plot.js | [ ] |
+| feature | done |
+|---|---|
+| Plot / unit / series combos, note and error lines | done (agent-verified) |
+| Axes, Curves, Labels, Exports tabs; shared PlotStyle per key (+ Defaults) | done (agent-verified) |
+| Export plot (WYSIWYG), Export curve data, Compare data | done (agent-verified) |
+| Mouse zoom kept across redraws; wheel over an axis zooms that axis | done (agent-verified) |
 
 ### Other windows
-| feature | target | done |
-|---|---|---|
-| 3D preview (drag, Reset view, Stretch z, Field cut planes, Export image) | scene_api PNG | [ ] |
-| Solve flow window (boxes, click details, Totals, Fit, 100 %, Save picture, measured values only while results current) | flow_api SVG | [ ] |
-| Mesh preview store (auto previews, built meshes after Build/Study, failures) | mesh_api | [ ] |
+| feature | done |
+|---|---|
+| 3D preview (drag, Reset view, Stretch z, Field cut planes, Export image) | done (agent-verified) |
+| Solve flow window | done (agent-verified) |
+| Mesh preview store (auto previews, built meshes, failures) | done (agent-verified) |
 
-## 3. Risks
+## 3. Risks and rules (the mitigations are in place: keep them)
 
 | risk | why | mitigation |
 |---|---|---|
@@ -238,30 +200,61 @@ Target column: P = Python route module, J = JS file. Tick when reachable in the 
 | Number formats, `display_label` (λ), `format_quantity`, durations | forms, helpers | server sends formatted text next to raw values |
 | JS may keep only: pan/zoom math, screen<->scene transform, drawing primitives, colour LUT application, tool state machine | - | - |
 
-## 4. Proposed sprints
+## 4. Remaining work
 
-| sprint | goal | contents (in order) |
+| item | owner files | what is missing |
 |---|---|---|
-| 2 | Shared logic + model editing parity | (a) extract Qt-free logic to a shared module (texts/formatters of forms + helpers, examples catalog, `_EvaluatedModel` / `_NativeCells` / `_display_grid` / `_CellFrame`, canvas_field_image, ROI/draw/hit math, blockers, snapshot reads), Qt imports it, add import contract; fold `model_view` duplicates into it. (b) `forms_schema` + forms.js for every node form (settings_panel, mesh, material, result settings, estimation) with refresh-vs-rebuild hash. (c) tree context menus (`app_state.tree.node_actions`: done), rename / delete / duplicate / move / enable. (d) File menu: file browser, recent, save/save as/discard prompt, templates, examples. (e) Validation / notices / refused edits / Messages complete |
-| 3 | Canvas + results | (a) `scene_api` geometry/mesh/field views (2D, then 3D layers/side views, polar), canvas.js pan/zoom/scale bar/colour bar/readouts. (b) ROI, select, draw tools, profile ROI. (c) sweep sliders. (d) `mesh_api` + mesh.js previews and built meshes. (e) `results_api` + results.js: Field tab (live, snapshots, kept values, replay, exports), then Probes/Spectra/Far field/DFT/Curves & tables/Derived/Sweep/Line profile. (f) plot.js core (axes, curves, zoom) |
-| 4 | Remaining windows, export, multi-window, polish | plot_controls tabs + shared PlotStyle (`settings_api`), `plot_export` WYSIWYG (curves + canvas scene), Convergence, Estimation, Parity sectors, 3D preview PNG, solve flow (`flow_api`), Save run, View in browser, New / Open in / Duplicate window (processes), shortcuts, persistence; then the retirement checklist below |
+| Canvas Figure box | `canvas.js`, `plot.js createControls` | a canvas mode of `createControls` (Labels, scale bar and Exports groups over `canvas_plot_style`, no Curves tab), canvas.js applying the PlotStyle fields it draws (font, sizes, scale bar), export path / dpi; the Field tab shows the same box |
+| Section 0 copies | results_views, plot.js, server / results_api, scene_export | as listed there |
+| Canvas differences kept on purpose | `canvas.js` | ellipse ROI handles are four edge grips (pyqtgraph: one scale and one rotate handle); no pyqtgraph ViewBox context menu (View All, X / Y axis, Mouse mode, Export…: the toolbar has Fit and Export); double-click fits the view (web only); View in browser sits in the canvas toolbar, not the plot corner |
 
 ## 5. Before deleting open_sol/gui
 
-- Every box of section 2 ticked by the user on real models: 2D, 3D (layers, side views, cuts), polar / spherical, tensor
-  + triangle + tetra meshes, multi-mesh, sweep (keep_fields, reuse_build, failed last value), mesh refinement, parameter
-  estimation, mode animation View in browser, a long FDTD run with pause/stop/live field.
-- Nothing outside gui imports gui (`gui_on_top` already) and nothing in app_state / shared modules still mentions a Qt
-  helper; move every Qt-free helper still in gui first (grep each name in section 1 "extract" column).
+- Every row of section 2 checked by the user on real models: 2D, 3D (layers, side views, cuts), polar / spherical,
+  tensor + triangle + tetra meshes, multi-mesh, sweep (keep_fields, reuse_build, failed last value), mesh refinement,
+  parameter estimation, mode animation View in browser, a long FDTD run with pause / stop / live field.
+- Section 0 empty, except `markdown_plain_text` (goes with gui).
+- Qt-free names still defined in gui (ast scan: top-level functions / constants naming no Qt object). None is imported
+  outside gui; check each against section 0 before deleting:
+  - with a web or app_state counterpart (delete with gui): `app._install_exception_hooks` (`server.report_error`),
+    `helpers.USER_ERRORS` / `run_user_operation` (section 0), `worker_bridge._JOB_END_EVENTS` / `_invoke`
+    (worker_pump), `results._fetch_feature_results` / `_evaluate_derived_curves` (section 0),
+    `results_common._error_text` (bridge call failures: worker_pump), `plot_view.write_export` (results_api export
+    replies), `PlotPanel._best_corner` (plot.js 'best' legend), `main_window._WHATS_THIS_TIP` (app.js has its own
+    wording: move to app_state if both must agree), `main_window.SETTINGS_ORGANIZATION` / `SETTINGS_APPLICATION`
+    (`web.app_settings`), the `plot_controls` style groups, choices and tips (section 0).
+  - Qt export / drawing glue with no web use (plot_export draws from what plot.js sends): `plot_controls._shared_style`,
+    `_drawn_tick_levels`, `_keep_drawn_ticks`, `_drawn_axis_ticks`, `_single_sample`, `_data_range`,
+    `_colorbar_data`, `_pen_width_pt`; `canvas._PG_SYMBOLS`, `_plain_html`; `InteractionMixin._ellipse_origin`.
+  - widget glue and Qt style colours (go with gui): `app._LIGHT_PALETTE`; `main_window._MEMORY_WARNING_STYLE`,
+    `_LEVEL_COLORS`, `_COMPUTE_ICON_COLOR`, `_STOP_ICON_COLOR`, `_node_text`, `_issue_key`, `_add_example_submenu`;
+    `settings_widgets._LEVEL_COLORS`, `_form_label_of`, `_on_click`, `_form_layout`; `forms.ERROR_COLOR`,
+    `HINT_COLOR`, `_markdown_source_fix`, `error_label`, `_checked_keys`, `make_param_editor`;
+    `canvas_sweep._OVER_BUDGET_STYLE`; `material_form._set_property_placeholder`; `plot_view.POINT_OPTIONS`,
+    `fill_combo`; `results._DERIVED_TABLE_SECTIONS` and the `ResultsPanel` / `ConvergenceTabMixin` combo helpers
+    (`_fill_list`, `_fill_combo`, `_selected_keys`, `_current_key`, `_derived_curve_options`,
+    `_convergence_curve_options`), `estimation_results.estimation_curve_options`; `settings_panel._LIST_BACKED_NODES`;
+    `model_tree._PATH_SEPARATOR` / `decode_node_path`; `preview_3d._EXPORT_ERRORS`; `solve_flow_view._FONTS`,
+    `show_solve_flow`.
+- QSettings data (organisation and application 'open_sol', set in `gui/app.py`; native QSettings store: the registry
+  on Windows, `~/.config/open_sol/open_sol.conf` on Linux, a plist on macOS). The web store is `web.app_settings`:
+  `<config dir>/open_sol/open_sol.json`, `OPEN_SOL_WEB_SETTINGS` overrides the path.
+
+  | QSettings key | written by | web key |
+  |---|---|---|
+  | `recent_files` | main_window | `recent_files` (same rules, 10 entries) |
+  | `last_directory` | helpers | `last_directory`, plus `directories` per kind (model, run, export, import) |
+  | `main_window/geometry`, `main_window/state` | main_window | `layout` (pane sizes; Qt byte blobs: not migrated) |
+  | `curve_plot_style`, `canvas_plot_style` (PlotStyle JSON text) | plot_controls | same keys (an object of PlotStyle fields) |
+  No migration is written: either add a one-off import of the three portable keys (recent_files, last_directory, the
+  two plot styles) or accept the loss.
 - Delete: `open_sol/gui/`, `gui/sub_structure_conventions.md` (move rules still true for the web GUI into
-  `web/sub_structure_conventions.md` / app_state sub file first: thread rule, bridge state, post-processing,
-  snapshots, meshes, examples naming, solve flow), `worker_bridge` (keep worker_pump), `app_state/document`'s
-  gui re-export note, `gui/document.py`.
+  `web/sub_structure_conventions.md` / the app_state sub file first: thread rule, bridge state, post-processing,
+  snapshots, meshes, examples naming, solve flow), `app_state/document`'s gui re-export note.
 - Update import_contracts (`qt_only_in_gui`, `gui_on_top`, `PHYSICS_RUNTIME_LAYERS` 'gui.*'), `structure_index.md`
   (regenerate), root `structure_conventions.md` (folder tree, "gui by nothing", PySide6 rule), README / INSTALL
   (PySide6 / pyqtgraph no longer required; `python -m open_sol.web`), pyproject dependencies / entry points,
-  examples/README.md ("Examples menu"), CLI help, any docstrings saying "the GUI" meaning Qt.
+  examples/README.md ("Examples menu"), CLI help, docstrings saying "the GUI" meaning Qt, and the many
+  "(gui.xxx)" provenance notes in app_state / web docstrings.
 - `viz` and `api.pages` stay (View in browser pages, exported figures); check none imports gui-only names.
-- QSettings data (recent files, last directory, plot styles, window state): migrate into `app_settings` JSON or accept loss; its file
-  location documented.
 - Run selftests `import_contracts`, `examples_validate`, ruff F clean after deletion (user runs them).

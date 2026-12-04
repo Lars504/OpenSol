@@ -78,7 +78,8 @@ there and in `static/` together.
 - Field map pan / zoom is client-only (`F.viewRange`, kept while the field's extent stays); Export figure sends it
   as `view.xrange / yrange` (m). Show mesh sends built element edges (`mesh_elements`, scene_api's normalised frame:
   2D triangles, or a 3D cut's tetrahedron cross-sections through results_api's own TetrahedronCutCache under
-  doc_lock) when the field's mesh has them, else the cell lines (`mesh_lines`).
+  doc_lock) when the field's mesh has them, else the cell lines (`mesh_lines`). The Field tab's Show mesh is the ONE
+  box: it also sets the canvas field view's (`OS.canvasShowFieldMesh`; the canvas has no box of its own, as Qt).
 - No number formatting in results.js: colour bar tick texts come with the levels (`levels.ticks`,
   canvas_field.colorbar_ticks), the hover line from `GET /api/results/readout?id=<array_id>` (the canvas readout
   rule over the last `_DISPLAYS_KEPT` field replies; one request in flight), slider label and replay rate from
@@ -97,12 +98,29 @@ there and in `static/` together.
   bar space always kept); the scale bar layout (`scaleBarLayout` / `scaleBarOrigin` = viz.curve_figure
   `scale_bar_layout` / `scale_bar_origin`, style from scene `scale_bar_style`), placed in a corner of the drawn images
   only (pyqtgraph childrenBounds: overlays never count).
+- Drawing style constants (cut line, layer shade, absorbing fill, highlight alpha, grid lines, label fill, frame
+  fraction) live in `app_state.canvas_scene` / `canvas_model` and reach canvas.js as the scene's `style`; never
+  retype a gui.canvas colour in JS (only the dark theme's own colours are JS).
 - Colormaps reach the page as a 255-entry lookup table with uint8 colour indices (255 = not finite), never as JS
   colormap copies; the field view's style (colour limits, log) is a query of the field image / detail GETs.
 - The canvas field shows what the Results panel shows: results.js dispatches the DOM event `os:field-shown` with its
-  whole GET /api/results/field query (snapshot, kept, live, dft included), canvas.js posts it to `/api/scene/field`
-  (one post in flight, the latest next), read again by `app.read_results_field`; SSE `scene_field` switches every page
-  to the field view. The server keeps ONE shown field per process (`app.scene_field`, cleared on document replace).
+  whole GET /api/results/field query (snapshot, kept, live, dft included) plus its colours (colormap, symmetric, the
+  fixed replay range as color_range), canvas.js posts it to `/api/scene/field`, read again by
+  `app.read_results_field`; SSE `scene_field` switches every page to the field view. A later colour change is
+  `os:field-style` -> `/api/scene/field_style` (no re-read; SSE `scene_field_style`). Posts go one at a time in
+  dispatch order (a style after a waiting field joins it). The server keeps ONE shown field + style per process
+  (`app.scene_field`, cleared on document replace).
+- The scene carries the document `generation`: a new one (New / Open / a copy) makes canvas.js drop every view choice,
+  tool state, profile and 3D view (gui: the canvas is reset on document replace).
+- View in browser has ONE handler (results.js `viewInBrowser`): the canvas button emits the local event
+  `view_in_browser_requested` synchronously inside its click, so window.open still runs before any await.
+- Export plot / Export 3D preview ask through `OS.fileDialog` (kind 'export'), never `window.prompt`.
+- Mouse (pyqtgraph ViewBox, never aspect-locked): left drag pans, right drag zooms about the press point (1.02 per
+  px), the wheel zooms 1.02 per 1/8 notch; over the left / bottom axis margin (Axes shown) each acts on that axis
+  alone. The browser context menu is suppressed over the plot (no ViewBox menu: Fit and Export plot are buttons).
+  Polygon ROI (pg.PolyLineROI): a click on an edge inserts a vertex, a vertex's right click offers 'Remove handle'
+  (off at 3 vertices), both commit at once; a right press during a handle drag puts it back. A chorded press arrives
+  as `pointermove` with `button` 2, not as `pointerdown`.
 - Fit decisions: the server sends `fit` keys (`canvas_model.fit_state` as JSON strings) and the box; canvas.js only
   compares strings (another sweep value keeps the zoom).
 - Edits mutate `document.spec` in place: read under doc_lock into `spec.copy()`, evaluate outside it; evaluated
@@ -139,12 +157,14 @@ there and in `static/` together.
 - Export plot redraws with `rec` set: the drawing primitives (strokeRun / strokePoints / drawSymbol / drawText /
   drawImageAt / fillBox / strokeBox / drawMesh) record what they draw in metres; draw anything new through them or
   it is missing from exports. Overlays (ROI, rubber band, polygon, profile line) are left out, as in Qt. The colour
-  bar, axes ticks and scale bar are rebuilt on the server from flags / the same tick and bar choices.
+  bar, axes ticks and scale bar are rebuilt on the server from flags / the same tick and bar choices. Canvas axis
+  labels come from `OSPlot.linearLabel` (plot.js) and the export sends `step` / `minor_steps` per axis: a change of
+  `plot_export._ticks`' tick dict (scene_export imports it) must change canvas.js `tickData` too.
 - A running sweep's value is server state (`app.scene_running`, set by the `sweep_step` hook, cleared on study end /
   document replace): the hook broadcasts `scene_sweep` itself after setting it (hooks run after the broadcast that
   triggered them). A finished sweep's results value comes with the shown field (`POST /api/scene/field`
-  `sweep_value`, else from its `kept` index); the session's own field of a finished sweep shows the model values (Qt:
-  the session parameters).
+  `sweep_value`, else its `kept` index, else the session's own: `results_sweep_value` with
+  `model.analytic.built_parameters(results_spec, last_study_summary)`, the parameters the session was built at).
 - Cross-panel canvas events are local OS events (`OS.emit`): `profile_line`, `field_cut_requested`, `canvas_tool`
   out; `profile_line_set` ({p0: null, p1: null}: start the profile tool), `results_meshes`, `highlight` in (canvas.js
   header). The 3D preview panel (`preview3d`) renders on the
@@ -215,6 +235,8 @@ there and in `static/` together.
   replaces the model from outside the form (toolbar, menus) awaits it first, else the edit races the operation.
 - Hovering a 'selection' entry calls `OS.highlight([entity], field.hover_fill)` (canvas.js; domains filled, as
   SelectionPicker.entities_hovered); leaving the list, a rebuild or another node clears it (`OS.highlight(null)`).
+  A model tree row's hover is `OS.highlight({node: path})` (app.js; gui.model_tree.node_hovered), leaving the tree
+  clears it.
 - Texts, parse rules, titles, tips, Param rewrites and multi-step edits come from `app_state.form_text` /
   `node_forms` (the Qt forms import the same; app_state sub file "Settings forms"): never a local copy. A setter
   may return `(changed, note)`; the note reaches the page as `OS.notice` (the Qt status-bar report). Web-only

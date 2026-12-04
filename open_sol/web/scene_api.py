@@ -19,17 +19,25 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              entry (same entity fields as /selection, drawn dashed)
   GET  /api/scene/readout    ?x=&y= hover readout (position, field value / mesh cell / material)
   POST /api/scene/toggle     {path, entity}: a selecting node's entity toggled (a canvas click)
-  POST /api/scene/field      {results.js's GET /api/results/field query, colormap, sweep_value}: the field the canvas
-                             field view shows (the Field tab's, read by app.read_results_field) -> {available, key,
-                             note} | {available: false, message}; SSE scene_field {key}
+  POST /api/scene/field      {results.js's GET /api/results/field query, colormap, symmetric, color_range, sweep_value}:
+                             the field the canvas field view shows (the Field tab's, read by app.read_results_field)
+                             -> {available, key, note} | {available: false, message}; SSE scene_field {key}. The
+                             geometry under it: sweep_value, else a kept sweep value's, else a finished sweep's
+                             session value (its study summary's parameters), else the model's
+  POST /api/scene/field_style {colormap: name | null, symmetric: bool | null, color_range: [low, high] | null}: the
+                             Results panel's colours of the shown field changed (gui.canvas set_colormap /
+                             set_symmetric, show_field's color_range: a replay's fixed limits), no re-read -> {key};
+                             SSE scene_field_style {key}
   GET  /api/scene/field_image ?low=&high=&log=1 (the Figure colour limits): uint8 colour indices (255 = not finite) +
                              lookup table, levels, colour bar ticks, title of the shown field
   GET  /api/scene/field_detail ?u0=&u1=&v0=&v1= [m] &px=&py= [m per physical pixel] (+ the colour limits): the zoomed
                              detail image of native non-uniform cells, {window: null} when none is needed
-  POST /api/scene/build_mesh {sweep}: Build mesh at the shown sweep values (mesh_api's ElementMeshStore) -> {refusal}
+  POST /api/scene/build_mesh (view query) {}: Build mesh of the view's active mesh at its shown sweep values
+                             (mesh_api's ElementMeshStore) -> {refusal}
 Edit routes (tools, ROI commit, clicks, draw tools): scene_edit; Export plot and the 3D preview: scene_export (both
-registered from here). SSE added: scene_field {key}, scene_sweep {running: [parameter, value] | null} (a running
-sweep's value: on_event sweep_step, cleared by study_finished / study_failed and a document replace).
+registered from here). SSE added: scene_field {key}, scene_field_style {key}, scene_sweep {running: [parameter, value]
+| null} (a running sweep's value: on_event sweep_step, cleared by study_finished / study_failed and a document
+replace).
 
 Thread rule (gui sub file): request threads run only spec / schema / expressions / numpy geometry / estimates. The
 document is read under `app.doc_lock`; the evaluation runs on a private spec copy outside it and is cached per
@@ -50,14 +58,17 @@ from ..app_state.results_field import results_sweep_value
 from ..app_state.results_study import adapted_mesh_estimates
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
                                       detail_window, field_readout, field_title, shown_colormap)
-from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, SCALE_BAR_TOLERANCE, VIEW_AXES,
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION, SCALE_BAR_TOLERANCE,
+                                      VIEW_AXES,
                                       VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
                                       cut_control, cut_position, element_window_extent,
                                       evaluate, evaluation_inputs, fit_box, fit_state, grid_line_segments,
                                       highlighted_interface, interface_highlight, layer_choices, mapped_mesh_polylines,
                                       node_view, scale_bar_lengths, section_glyph, shown_axes, shows_interface,
                                       split_markers, tensor_grid_lines, tetrahedron_cut_plane)
-from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
+from ..app_state.canvas_scene import (ABSORBING_FILL_RGBA, CUT_LINE_COLOR, GRID_LINE_RGBA, HIGHLIGHT_FILL_ALPHA,
+                                      LABEL_FILL_RGBA, LAYER_SHADE_RGBA,
+                                      FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HOVER_COLOR, channel_glyph_type,
                                       display_grid, enabled_features, face_texts, glyph_color, glyph_geometry,
                                       glyph_symbol, highlight_request, material_color)
 from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_TIP, model_values_enabled,
@@ -66,6 +77,7 @@ from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_T
 from ..app_state.document import mesh_of_node
 from ..app_state.mesh_texts import field_mesh_name
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..model.analytic import built_parameters
 from ..model.expressions import error_message
 from ..model.geometry import GEOMETRY_KINDS, expand_entities, is_array_copy
 from ..model.schema import known_physics
@@ -87,6 +99,7 @@ def register(app):
     app.route('GET', '/api/scene/readout', _get_readout, exact=True)
     app.route('POST', '/api/scene/toggle', _post_toggle, exact=True)
     app.route('POST', '/api/scene/field', _post_field, exact=True)
+    app.route('POST', '/api/scene/field_style', _post_field_style, exact=True)
     app.route('GET', '/api/scene/field_image', _get_field_image, exact=True)
     app.route('GET', '/api/scene/field_detail', _get_field_detail, exact=True)
     app.route('POST', '/api/scene/build_mesh', _post_build_mesh, exact=True)
@@ -116,32 +129,64 @@ def _set_running(app, running):
 
 
 # ---- canvas state kept by the server ----
+@dataclass(frozen=True)
+class FieldStyle:
+    """The Results panel's colours of the shown field (gui.canvas _colormap_name, _symmetric, _color_range)."""
+    colormap: str | None = None           # the override, None = the field's own
+    symmetric: bool | None = None         # None = FieldInfo.signed
+    color_range: tuple | None = None      # (low, high) replacing the field's own limits (a replay's fixed limits)
+
+
+def _field_style(body) -> FieldStyle:
+    """FieldStyle of a POST body {colormap, symmetric, color_range}; ValueError (400) for bad values."""
+    colormap = body.get('colormap') or None
+    if colormap is not None:
+        colormap_lut(colormap)   # an unknown name raises before anything is read
+    symmetric = body.get('symmetric')
+    if symmetric is not None and not isinstance(symmetric, bool):
+        raise ValueError(f'symmetric must be true, false or null, got {symmetric!r}')
+    color_range = body.get('color_range')
+    if color_range is not None:
+        if not (isinstance(color_range, list) and len(color_range) == 2):
+            raise ValueError(f'color_range must be [low, high] or null, got {color_range!r}')
+        color_range = tuple(_finite(value, 'color_range') for value in color_range)
+    return FieldStyle(colormap, symmetric, color_range)
+
+
 class _FieldState:
-    """The shown field (a CPU FieldData read on the worker) and its display grid; replaced as a whole under its lock."""
+    """The shown field (a CPU FieldData read on the worker), its display grid and colours; replaced as a whole under
+    its lock."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.key = 0                  # bumped per shown field (canvas.js refetches the image on a new key)
         self.field = None
         self.display = None           # (values, extent, native) of canvas_scene.display_grid
-        self.colormap = None          # the Results panel's override, None = the field's own
+        self.style = FieldStyle()
         self.sweep_value = None       # (parameter, value) of the shown results (a finished sweep's), None = the model
 
-    def set(self, field, colormap, sweep_value=None):
+    def set(self, field, style, sweep_value=None):
         display = display_grid(field)
         with self.lock:
             self.key += 1
-            self.field, self.display, self.colormap, self.sweep_value = field, display, colormap, sweep_value
+            self.field, self.display, self.style, self.sweep_value = field, display, style, sweep_value
+            return self.key
+
+    def set_style(self, style):
+        """New colours of the shown field (same key: no re-read, no re-evaluation)."""
+        with self.lock:
+            self.style = style
             return self.key
 
     def clear(self, *args):
         with self.lock:
             self.key += 1
-            self.field, self.display, self.colormap, self.sweep_value = None, None, None, None
+            self.field, self.display, self.style, self.sweep_value = None, None, FieldStyle(), None
 
     def snapshot(self):
+        """(key, field, display, style, sweep value)."""
         with self.lock:
-            return self.key, self.field, self.display, self.colormap, self.sweep_value
+            return self.key, self.field, self.display, self.style, self.sweep_value
 
 
 class _RunningSweep:
@@ -280,12 +325,13 @@ class _Shown:
     field_drawing: object = None  # field view 'Show mesh': the worker session's elements of the field's mesh
     adapted: object = None        # the results' mesh refinement level estimate of the shown mesh (None: the model's)
     level_text: str = ''          # 'mesh refinement level k' of `adapted`
+    generation: int = 0           # app.document_generation (canvas.js drops its view choices on a new document)
 
 
 def _shown(app, view) -> _Shown:
     """Evaluate the document in the canvas view: inputs read under doc_lock (spec copied), evaluated outside it,
     cached (EvaluatedModel caches preview masks: the same cached model serves concurrent requests)."""
-    field_key, field, display, colormap, results_value = app.scene_field.snapshot()
+    field_key, field, display, style, results_value = app.scene_field.snapshot()
     running = app.scene_running.get()
     has_field = field is not None
     if view.mode != 'field':
@@ -325,6 +371,7 @@ def _shown(app, view) -> _Shown:
         parameters = dict(document.parameters())
         registry = document.registry
         study, results_spec = app.bridge_state.last_study_summary, app.bridge_state.results_spec
+        generation = app.document_generation
     adapted_meshes, level_text = app.scene_adapted.get(study, results_spec, registry)
     adapted = adapted_meshes.get(mesh_name)
     if cached is None:
@@ -334,11 +381,23 @@ def _shown(app, view) -> _Shown:
         app.scene_cache.put(key, cached)
     model, spec = cached
     return _Shown(model, view, spec, registry, node, node_view(node), field_key, has_field, field, display,
-                  colormap, axes, choice, parameters, status, drawing, element_status, running, field_drawing,
-                  adapted, level_text if adapted is not None else '')
+                  style.colormap, axes, choice, parameters, status, drawing, element_status, running, field_drawing,
+                  adapted, level_text if adapted is not None else '', generation)
 
 
 # ---- JSON ----
+def _css_rgba(rgba):
+    red, green, blue, alpha = rgba
+    return f'rgba({red},{green},{blue},{alpha / 255:.3g})'
+
+
+# the canvases' drawing style (app_state.canvas_scene / canvas_model; gui.canvas draws with the same)
+_STYLE = {'cut_line': CUT_LINE_COLOR, 'layer_shade': _css_rgba(LAYER_SHADE_RGBA),
+          'absorbing_fill': _css_rgba(ABSORBING_FILL_RGBA), 'highlight_fill_alpha': HIGHLIGHT_FILL_ALPHA,
+          'grid_line_alpha': GRID_LINE_RGBA[3] / 255, 'grid_line_rgb': list(GRID_LINE_RGBA[:3]),
+          'label_fill': _css_rgba(LABEL_FILL_RGBA), 'min_frame_fraction': MIN_FRAME_FRACTION}
+
+
 class _Polylines:
     """All polylines of one response in one float64 (N, 2) array + int32 starts (P + 1): an item refers to the
     contiguous run [first, first + count) of polyline indices."""
@@ -373,7 +432,7 @@ def _scene_json(app, shown):
     field = shown.field
     valid = model.size_x is not None
     u_axis, v_axis = shown_axes(model, mode, field)
-    base = {'revision': model.revision, 'valid': valid, 'mode': mode, 'node_view': shown.node_view,
+    base = {'generation': shown.generation, 'revision': model.revision, 'valid': valid, 'mode': mode, 'node_view': shown.node_view,
             'banner': canvas_texts.banner_lines('', model.problems), 'title': '',
             'dimensions': spec.dimensions if spec is not None else None, 'scale': model.scale, 'unit': model.unit,
             'axes': [u_axis, v_axis], 'mesh_name': model.mesh_name, 'highlight_color': HIGHLIGHT_COLOR,
@@ -383,6 +442,7 @@ def _scene_json(app, shown):
             'scale_bar_style': _scale_bar_style(app.app_settings.plot_style('canvas_plot_style')),
             'sweep': _sweep_json(shown), 'badge': None, 'legend': [], 'view': _view_json(model, mode),
             'hover_color': HOVER_COLOR, 'edit_colors': {'roi': ROI_COLOR, 'draw': DRAW_COLOR, 'profile': PROFILE_COLOR},
+            'style': _STYLE,
             'edit_hint': canvas_texts.SIDE_VIEW_EDIT_HINT, 'draw_allowed': valid and model.view == 'xy',
             'stretched': False, 'field_cuts': None,
             'field_name': None if field is None else f'{field.physics}.{field.component}'}
@@ -432,7 +492,8 @@ def _scene_json(app, shown):
         base['title'] = canvas_texts.mesh_title(spec, model)
         base['mesh'], mesh_lines = _mesh_json(app, shown, lines)
         legend.extend(html.escape(line) for line in mesh_lines)
-    elif field is not None and view.field_mesh:   # 'Show mesh' over the field: one legend line
+    elif field is not None and view.field_mesh and (u_axis, v_axis) == tuple(model.scene_axes):
+        # 'Show mesh' over the field (not over a side cut of an earlier 3D build): one legend line
         base['mesh'], mesh_lines = _field_mesh_json(app, shown, lines)
         legend.extend(html.escape(line) for line in mesh_lines[:1])
     if mode != 'field' and model.size_z is not None:
@@ -620,7 +681,7 @@ def _mesh_json(app, shown, lines, drawing=None):
     grid = tensor_grid_lines(model)
     if grid is None:
         return result, [canvas_texts.MESH_UNAVAILABLE_TEXT]
-    add_set(grid_line_segments(grid), 80)
+    add_set(grid_line_segments(grid), GRID_LINE_RGBA[3])
     result['window'] = list(grid['window'])
     return result, canvas_texts.tensor_mesh_texts(model, mesh, grid)
 
@@ -768,14 +829,12 @@ def _post_toggle(app, req):
 # ---- field view ----
 def _post_field(app, req):
     """{the GET /api/results/field query of the field results.js shows (physics, component, plane, snapshot, kept,
-    unfold, live, dft, ...), colormap: name | null, sweep_value: [parameter, value] | null (a finished sweep's results:
-    the field view's geometry at that value)}: read that field as the Field tab does (app.read_results_field: its reads
-    and refusals) and show it in the canvas field view."""
+    unfold, live, dft, ...), colormap, symmetric, color_range (FieldStyle), sweep_value: [parameter, value] | null}:
+    read that field as the Field tab does (app.read_results_field: its reads and refusals) and show it in the canvas
+    field view, its geometry at the sweep value of the results (gui ResultsPanel._show_results_sweep_value)."""
     from . import results_api   # FieldRefused; results_api never imports this module
     body = req.json if isinstance(req.json, dict) else {}
-    colormap = body.get('colormap') or None
-    if colormap is not None:
-        colormap_lut(colormap)   # ValueError (400) for an unknown name, before the worker read
+    style = _field_style(body)   # bad values refused before the worker read
     try:   # the Field tab's read (session / snapshot / kept / live / DFT rules, unfold) on the worker
         field, note = app.read_results_field(body)
     except results_api.FieldRefused as refused:
@@ -785,34 +844,51 @@ def _post_field(app, req):
         if not (isinstance(sweep_value, list) and len(sweep_value) == 2 and isinstance(sweep_value[0], str)):
             raise ValueError(f'sweep_value must be [parameter, value], got {sweep_value!r}')
         sweep_value = (sweep_value[0], float(sweep_value[1]))
-    elif body.get('kept') not in (None, ''):   # a kept sweep value's snapshots: the field view's geometry there
-        sweep_value = results_sweep_value(results_api._bridge_snapshot(app).last_study_summary, int(body['kept']), None)
-    key = app.scene_field.set(field, colormap, sweep_value)
+    else:
+        kept = body.get('kept')
+        with app.doc_lock:
+            study, results_spec = app.bridge_state.last_study_summary, app.bridge_state.results_spec
+        # a kept sweep value's snapshots: that value; the session of a finished sweep: its last value, which the study
+        # summary's parameters record (results_field.results_sweep_value; a running sweep's value wins anyway)
+        session_parameters = None if results_spec is None else built_parameters(results_spec, study)
+        sweep_value = results_sweep_value(study, None if kept in (None, '') else int(kept), session_parameters)
+    key = app.scene_field.set(field, style, sweep_value)
     app.broadcast('scene_field', {'key': key})
     return {'available': True, 'key': key, 'note': note}
 
 
-def _color_query(req, field, display):
-    """canvas_field.ColorScale of the shown field with the client's Figure colour limits (low / high / log)."""
+def _post_field_style(app, req):
+    """{colormap, symmetric, color_range}: the Results panel's colours of the shown field (no re-read)."""
+    body = req.json if isinstance(req.json, dict) else {}
+    key = app.scene_field.set_style(_field_style(body))
+    app.broadcast('scene_field_style', {'key': key})
+    return {'key': key}
+
+
+def _color_query(req, field, display, style):
+    """canvas_field.ColorScale of the shown field in its FieldStyle with the client's Figure colour limits (low / high
+    / log)."""
     values, _, native = display
-    return color_scale(field, values, native, fixed_low=_float_query(req, 'low', required=False),
+    return color_scale(field, values, native, color_range=style.color_range, symmetric=style.symmetric,
+                       fixed_low=_float_query(req, 'low', required=False),
                        fixed_high=_float_query(req, 'high', required=False),
                        color_log=(req.query or {}).get('log') in ('1', 'true'))
 
 
 def _get_field_image(app, req):
-    key, field, display, colormap, _ = app.scene_field.snapshot()
+    key, field, display, style, _ = app.scene_field.snapshot()
     if field is None:
         return {'key': key, 'available': False, 'message': canvas_texts.NO_FIELD_TEXT}
     values, extent, native = display
-    scale = _color_query(req, field, display)
+    scale = _color_query(req, field, display, style)
     indices = color_indices(values, scale)
     with app.doc_lock:
         spec = app.document.spec.copy()
-    name = shown_colormap(field, colormap)
+    name = shown_colormap(field, style.colormap)
     return {'key': key, 'available': True, 'image': _array_ref(app, indices), 'extent': [float(v) for v in extent],
             'lut': _array_ref(app, colormap_lut(name)), 'colormap': name, 'low': scale.low, 'high': scale.high,
             'log': scale.log, 'auto_low': scale.auto_low, 'auto_high': scale.auto_high,
+            'auto_texts': [f'{value:.4g}' for value in (scale.auto_low, scale.auto_high)],   # the Qt placeholders
             'limits_invalid': scale.limits_invalid, 'ticks': colorbar_ticks(scale.low, scale.high, scale.log),
             'title': field_title(field, spec), 'native': native is not None, 'axes': list(field.axes),
             'field': f'{field.physics}.{field.component}', 'plane': None if field.plane is None else list(field.plane),
@@ -820,7 +896,7 @@ def _get_field_image(app, req):
 
 
 def _get_field_detail(app, req):
-    key, field, display, _, _ = app.scene_field.snapshot()
+    key, field, display, style, _ = app.scene_field.snapshot()
     if field is None:
         return {'key': key, 'window': None}
     values, extent, native = display
@@ -832,25 +908,19 @@ def _get_field_detail(app, req):
     if window is None:
         return {'key': key, 'window': None}
     lo_x, hi_x, lo_y, hi_y, n_x, n_y = window
-    indices = color_indices(native.resample(lo_x, hi_x, lo_y, hi_y, n_x, n_y), _color_query(req, field, display))
+    indices = color_indices(native.resample(lo_x, hi_x, lo_y, hi_y, n_x, n_y), _color_query(req, field, display, style))
     return {'key': key, 'window': [lo_x, hi_x, lo_y, hi_y], 'image': _array_ref(app, indices)}
 
 
 def _post_build_mesh(app, req):
-    """{sweep: {parameter: value index}}: Build mesh at the shown sweep values (gui.canvas_sweep._build_sweep_mesh) ->
-    {refusal: '' when started}."""
-    body = req.json if isinstance(req.json, dict) else {}
-    choice = body.get('sweep') or {}
-    if not isinstance(choice, dict):
-        raise ValueError('sweep must be an object {parameter: value index}')
+    """Build mesh at the shown sweep values (gui.canvas_sweep._build_sweep_mesh) of the canvas view in the query: its
+    active mesh (the shown field's in the field view) -> {refusal: '' when started}."""
     store = getattr(app, 'mesh_store', None)
     if store is None:
         raise ValueError('no mesh store (mesh_api not registered)')
+    model = _shown(app, _view_query(req)).model
+    if model.mesh_name is None:
+        raise ValueError('the model has no mesh')
     with app.doc_lock:
-        document = app.document
-        axes = sweep_axes(document.spec)
-        estimates = value_estimates(document, shown_sweep_value(axes, valid_choice(choice, axes), 'mesh'))
-        name = mesh_of_node(document.spec, document.current_node) or document.default_mesh_name()
-        if name is None:
-            raise ValueError('the model has no mesh')
-        return {'refusal': store.request_preview(name, log=True, estimates=estimates)}
+        estimates = value_estimates(app.document, model.sweep_value)
+        return {'refusal': store.request_preview(model.mesh_name, log=True, estimates=estimates)}

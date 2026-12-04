@@ -540,8 +540,8 @@
     F.planeLabel = el('span', { text: 'Cut plane' });
     F.planeRow = el('span', { class: 'res-row' }, F.axis, F.position);
     F.followBox = el('input', { type: 'checkbox', checked: true, onchange: () => { F.pausedByView = false; } });
-    F.cmap = el('select', { title: 'Colormap', onchange: () => drawField() });
-    F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; drawField(); } });
+    F.cmap = el('select', { title: 'Colormap', onchange: () => styleChanged() });
+    F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; styleChanged(); } });
     F.unfold = el('input', { type: 'checkbox', title: T.unfold_tip, onchange: () => reshow() });
     F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => {
       // the canvas field view follows (gui: canvas.set_show_field_mesh), as does this tab's map
@@ -559,7 +559,7 @@
                           onchange: () => { rateLabel(); if (F.playing) startTimer(); } });
     F.loop = el('input', { type: 'checkbox' });
     F.fixed = el('input', { type: 'checkbox', checked: true, title: T.fixed_limits_tip,
-                            onchange: () => { if (F.shown && F.shown.kind === 'frame') drawField(); } });
+                            onchange: () => { if (F.shown && F.shown.kind === 'frame') styleChanged(); } });
     F.rate = el('span', { class: 'res-msg' });
     F.exportVolume = el('button', { text: 'Export volume…', title: T.export_volume_tip, onclick: () => exportVolume() });
     F.image = el('canvas', { class: 'img' });
@@ -690,6 +690,9 @@
     }
     if (currentPlane() !== before) { clearTimeout(F.cutTimer); F.cutTimer = setTimeout(onPlaneChosen, CUT_DELAY_MS); }
   });
+  // the canvas' View in browser button: one handler for both buttons (gui: canvas.view_in_browser_requested ->
+  // MainWindow._view_in_browser); emitted inside its click, so window.open still runs before any await
+  OS.on('view_in_browser_requested', () => viewInBrowser());
 
   function fieldQuery(extra) {
     return { ...selection(), plane: currentPlane(), unfold: F.unfold.checked, mesh: F.mesh.checked, ...extra };
@@ -747,7 +750,20 @@
       component: reply.component, plane: reply.plane ? `${reply.plane[0]}:${reply.plane[1]}` : null,
       snapshot: shown.query.snapshot ?? null, kept: shown.query.kept ?? null, live: shown.query.live ?? null,
       dft: shown.query.dft ?? null, frequency: shown.query.frequency ?? null, intensity: shown.query.intensity ?? null,
-      unfold: F.unfold.checked, colormap: F.cmap.value && F.cmap.value !== 'auto' ? F.cmap.value : null, sweep_value: reply.sweep_value } }));
+      unfold: F.unfold.checked, sweep_value: reply.sweep_value, ...fieldStyle() } }));
+  }
+
+  function fieldStyle() {   // the colours the canvas field view and 3D preview planes follow (gui canvas set_colormap /
+    // set_symmetric, show_field's color_range: the fixed replay limits); canvas.js listens to 'os:field-style' too
+    const reply = F.shown && F.shown.reply;
+    const fixed = F.shown && F.shown.kind === 'frame' && F.fixed.checked && reply && reply.fixed_levels;
+    return { colormap: F.cmap.value || null, symmetric: F.symmetricBox.checked,   // '': the field's own
+             color_range: fixed ? reply.fixed_levels.plain : null };
+  }
+
+  function styleChanged() {
+    drawField();
+    if (F.shown) window.dispatchEvent(new CustomEvent('os:field-style', { detail: fieldStyle() }));
   }
 
   function showState(quiet) {   // gui show_selected_field: the session state

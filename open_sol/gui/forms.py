@@ -7,8 +7,8 @@ import re
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..app_state.form_text import (list_text, param_label, param_tooltip, parse_list, parse_number_or_text,
-                                   parse_table, selection_entries, table_text, value_text)
+from ..app_state.form_text import (EMPTY_SELECTION_HINTS, list_text, param_label, param_tooltip, parse_list,
+                                   parse_number_or_text, parse_table, selection_entries, table_text, value_text)
 from ..app_state.form_text import NO_VALUE, SELECTION_KIND_LABELS, FormContext  # noqa: F401 (re-exported)
 from ..app_state.form_text import display_label, display_number, format_number, format_quantity  # noqa: F401 (re-exported)
 from ..app_state.form_text import face_cell_counts_text, face_labels_3d  # noqa: F401 (re-exported)
@@ -21,13 +21,6 @@ from ..model.schema import fill_defaults, param_visible
 
 ERROR_COLOR = '#c62828'
 HINT_COLOR = '#616161'
-_EMPTY_SELECTION_HINTS = {
-    'domain': 'No objects to select yet: draw one on the canvas, or right-click Geometry in the model tree.',
-    'boundary': 'No edges to select yet: add a geometry object first.',
-    'point': 'No point objects: add one with the canvas Point tool or the model tree.',
-    'line': 'No line objects: add a line segment with the canvas Line tool or the model tree.',
-    'interface': 'No objects whose outline could be read yet: draw one on the canvas first.',
-}
 _STYLE_SELECTORS = ((QtWidgets.QAbstractButton, 'QAbstractButton'),   # combos: _mark_combo_invalid
                     (QtWidgets.QLabel, 'QLabel'), (QtWidgets.QAbstractSpinBox, 'QAbstractSpinBox'))
 
@@ -1066,7 +1059,7 @@ class SelectionPicker(QtWidgets.QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._list)
         if not entries:
-            layout.addWidget(hint_label(_EMPTY_SELECTION_HINTS[kind]))
+            layout.addWidget(hint_label(EMPTY_SELECTION_HINTS[kind]))
 
     def set_selected(self, selected):
         """Show `selected` (after a change made elsewhere)."""

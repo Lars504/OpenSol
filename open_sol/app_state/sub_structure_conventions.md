@@ -39,7 +39,8 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   (`DEFAULT_TEMPLATE`), `canvas_scene` (model canvas: colours, `CellFrame`, the field `display_grid` / `NativeCells`,
   3D layer slabs, face texts, glyph geometry, `highlight_request`, hit tests), `canvas_model` (the evaluated model
   `EvaluatedModel` / `evaluate` per view, view rules, mesh-view drawing data, fit keys, scale bar lengths),
-  `canvas_texts` (legend, banner, mesh badge, titles, readouts: plain text, the Qt canvas escapes it; badge /
+  `canvas_texts` (legend, banner, mesh badge, titles, readouts, the canvas / 3D preview control tooltips: plain
+  text, the Qt canvas escapes it; badge /
   materials lines are rich text), `canvas_field` (colour scale, detail window, field title / readout, colour bar
   ticks), `canvas_sweep` (sweep slider rows, shown sweep value, status line), `canvas_edit` (canvas tools, Add object
   kinds, ROI target / handles / read-back, draw tool shapes, select click, default profile line, Edit > Delete node

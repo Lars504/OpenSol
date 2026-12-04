@@ -933,6 +933,8 @@ function renderTree() {
       if (key !== pathKey(S.state.selected) && !grouped.has(key)) select(node.path);
       openNodeMenu(e.clientX, e.clientY, node.path);
     });
+    // gui.model_tree.node_hovered: the canvas highlights the hovered node's entities (canvas.js OS.highlight)
+    row.addEventListener('pointerenter', () => { if (OS.highlight) OS.highlight({ node: node.path }); });
     if (key === selectedKey) selectedRow = row;
     const li = el('li', { class: open || !kids.length ? '' : 'collapsed' }, row);
     if (kids.length) li.append(el('ul', {}, kids.map(build)));
@@ -942,6 +944,7 @@ function renderTree() {
   if (previous) previous._leave();
   const hadFocus = $('tree').contains(document.activeElement);   // keyboard navigation goes on after the redraw
   $('tree').replaceChildren(...(S.state.tree || []).map(build));
+  $('tree').onpointerleave = () => { if (OS.highlight) OS.highlight(null); };
   if (renaming) {
     const row = $('tree').querySelector(`.row[data-path="${CSS.escape(renaming.key)}"]`);
     if (row) attachRenameInput(row);

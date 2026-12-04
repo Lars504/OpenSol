@@ -17,6 +17,34 @@ FIELD_VIEW_HINT = 'Hover for values; Results panel: colormap, snapshots, line pr
 NO_FIELD_TEXT = 'No field to show yet: build / compute, then pick a field in the Results panel.'
 SIDE_CUT_LEGEND = 'The field is a side cut of the earlier 3D model: no outlines (build / compute again).'
 
+# tooltips of the canvas controls (plain text; Qt wraps them with forms.rich_tooltip)
+VIEW_TIP = ('3D models: Top shows one layer of the stack (or every footprint) and is where shapes are drawn and '
+            'moved. Front and Side show the vertical cut through the model at the chosen y or x: select and highlight '
+            'there; z faces can be clicked. Showing a result field, it chooses the cut plane of the Results panel.')
+LAYER_TIP = ('3D models: the layer of the stack shown and edited. Objects drawn while a layer is chosen get its bottom '
+             'and top height; "All layers" shows every object\'s footprint and draws full-height objects.')
+CUT_TIP = ('Position of the cut shown (a result field in the Top view: its height z). The arrows step one mesh cell; '
+           'a vertical cut is the dashed line of the Top view, which can be dragged.')
+STRETCH_TIP = ('Scale the height to fill the view, so thin layers become visible. The z axis is then not to scale '
+               'with the horizontal axis.')
+# 3D preview
+PREVIEW_TIP = ('Perspective picture of the model: drag with the left mouse button to turn it, with the right one to '
+               'zoom.\n\nView only: objects are drawn and edited on the canvas. Dashed outlines are objects cut out of '
+               '(or intersected with) another in a combination.')
+PREVIEW_STRETCH_TIP = ('Draw the height larger, so thin layers become visible. The height is then not to scale with '
+                       'the width.')
+PREVIEW_PLANES_TIP = (
+    'Show the field chosen in Results on three cuts through the model in one colour scale: the cut plane chosen '
+    'there, and the middle of the model across the other two directions.\n\n'
+    '- The objects are then drawn as outlines only.\n'
+    '- Colours follow the colormap and symmetric-limits choice of Results.\n'
+    '- The planes show the current results (after a build or a computation), not the edited model.')
+PREVIEW_RESET_TIP = 'Back to the starting viewing direction and zoom.'
+PREVIEW_EXPORT_TIP = 'Save the picture as shown (PNG, PDF or SVG).'
+PREVIEW_NOTHING_TEXT = 'Nothing to export: the 3D preview shows no model'
+CANVAS_NOTHING_TEXT = 'Nothing to export: the canvas shows no model'   # Export plot of an invalid model
+PREVIEW_EXPORT_TYPES = (('PNG image', '.png'), ('PDF document', '.pdf'), ('SVG image', '.svg'))   # Export image
+
 
 # ---- titles ----
 def view_title(model):

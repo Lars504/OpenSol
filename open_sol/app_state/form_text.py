@@ -19,6 +19,13 @@ SELECTION_KIND_LABELS = (('domain', 'Domain'), ('boundary', 'Boundary'), ('point
 SI_PREFIXES = ((1e9, 'G'), (1e6, 'M'), (1e3, 'k'), (1.0, ''), (1e-3, 'm'), (1e-6, 'µ'), (1e-9, 'n'),
                (1e-12, 'p'), (1e-15, 'f'), (1e-18, 'a'))
 PREFIXED_UNITS = frozenset({'m', 's', 'Hz', 'W', 'V', 'A'})   # editor readback with an SI prefix (K: no 'kK')
+EMPTY_SELECTION_HINTS = {   # selection picker without entries (gui.forms.SelectionPicker, forms_core.selection_field)
+    'domain': 'No objects to select yet: draw one on the canvas, or right-click Geometry in the model tree.',
+    'boundary': 'No edges to select yet: add a geometry object first.',
+    'point': 'No point objects: add one with the canvas Point tool or the model tree.',
+    'line': 'No line objects: add a line segment with the canvas Line tool or the model tree.',
+    'interface': 'No objects whose outline could be read yet: draw one on the canvas first.',
+}
 ENTITY_LISTERS = {'domain': domain_entities, 'boundary': boundary_entities, 'point': point_entities,
                   'line': line_entities, 'interface': interface_entities}
 ALL_ENTRY_TIP = ('The whole simulated region.\n\n'

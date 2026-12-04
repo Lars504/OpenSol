@@ -383,7 +383,10 @@
       list._hover = true;
       list.addEventListener('mouseleave', () => hoverEntity(null));
     }
-    if (!field.choices.length) { list.replaceChildren(h('span', { class: 'empty', text: '(nothing to select)' })); return; }
+    if (!field.choices.length) {   // a selection's hint from Python (form_text.EMPTY_SELECTION_HINTS)
+      list.replaceChildren(h('span', { class: 'empty', text: field.empty_text || '(nothing to select)' }));
+      return;
+    }
     list.replaceChildren(...field.choices.map((choice) => {
       const box = h('input', { type: 'checkbox' });
       box.checked = checked.has(choice.value);
