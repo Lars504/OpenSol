@@ -98,21 +98,32 @@ there and in `static/` together.
 - 'Override memory warning' is `POST /api/mesh/memory_override` (one 'all' edit of `solver_defaults.memory_check`),
   offered by the same rule as the mesh form (`memory_verdict` over, or already overridden).
 
-## Forms (`forms_schema`, `static/forms.js`)
+## Forms (`forms_core`, `forms_schema`, `forms_mesh`, `forms_material`, `forms_results`, `static/forms.js`)
 
-- Every form edit is `POST /api/forms/edit` on a field `key` of the node's described form: the server rebuilds that
-  form to find the setter, so a field the form no longer shows cannot be edited. Keys are unique per form
-  (`_Form.add` raises). Text-like fields send text, parsed server-side by the Param kind (expressions stay strings);
-  a parse problem refuses (400), a `check_value` problem is stored and shown (as the Qt forms).
-- A new node kind: a builder in `_BUILDERS` and its kind in forms.js `DESCRIBED` (roots that fall back:
-  `ROOT_FALLBACK`); the rest answer `{fallback: true}` and go to `OS.genericForm`.
+- Protocol (sections, field kinds, buttons, grids, notes): the `forms_core` docstring. Every form edit is
+  `POST /api/forms/edit` on a field `key` of the node's described form: the server rebuilds that form to find the
+  setter, so a field the form no longer shows (or shows disabled: `Form.disable`, a disabled section's fields) cannot
+  be edited. Keys are unique per form (`Form._register` raises), section checks and grid cells included. Text-like
+  fields send text, parsed server-side by the Param kind or the field's `parse` (expressions stay strings); a parse
+  problem refuses (400), a `check_value` problem is stored and shown (as the Qt forms).
+- Every node kind of `tree_nodes` has a builder (`_BUILDERS` + the three modules' `BUILDERS`): a new node kind needs
+  one, else it answers `{fallback: true}` (forms.js then draws `OS.genericForm`). forms.js decides nothing about kinds.
+- A setter that waits for the worker (Build mesh) is registered `unlocked=True`: `apply(app, value)` runs after the
+  document lock is released (`worker_call` refuses under it). Build mesh calls mesh_api's route through
+  `app.find_route` (no copy of its rules) and keeps its status in `app.forms_state['mesh_builds']` per mesh name
+  (stale on another `document_generation` or element mesh key). The Mesh panel does not redraw from a form build.
 - forms.js refetches on a `state.version` change and touches the DOM only when the description changed (same keys /
-  kinds / choices: patched in place); a focused or uncommitted input keeps its text and focus. Markdown is rendered
-  from escaped text; a lone '~' is never struck through (gui sub file "Model descriptions").
+  kinds / choices / sections / buttons: patched in place, notes and read-only texts included); a focused or
+  uncommitted input keeps its text and focus. Markdown arrives as server HTML (`app_state.markdown_html`, escaped
+  first; a lone '~' is never struck through): never render model text as HTML in JS.
+- `OS.flushEdits()` (forms.js) blurs the focused editor and waits for every commit in flight: anything that reads or
+  replaces the model from outside the form (toolbar, menus) awaits it first, else the edit races the operation.
 - Texts, parse rules, titles, tips, Param rewrites and multi-step edits come from `app_state.form_text` /
   `node_forms` (the Qt forms import the same; app_state sub file "Settings forms"): never a local copy. A setter
   may return `(changed, note)`; the note reaches the page as `OS.notice` (the Qt status-bar report). Web-only
-  differences: the coupling 'Transfer every' is a plain number (0 = Automatic) instead of a spin box.
+  differences: the coupling 'Transfer every' and other spin boxes are plain numbers (`forms_core.plain_number`); the
+  Materials root adds a library material by choosing it in a drop-down; Show solve flow… is disabled until flow_api
+  exists; a Load… button opens the server file dialog (`action: 'file'`).
 
 ## Front end (`static/`)
 
