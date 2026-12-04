@@ -83,5 +83,12 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `result_settings`, `estimation`; edits return `apply` or `(section, apply, label)` as each docstring says, and the
   form texts (intros, tips, hints, status lines such as `element_build_status`) live next to them. Qt keeps only its
   rebuild flags (`*_REBUILDING`) and widget code; the web forms rebuild on every change anyway.
+- Main window (`run_status`, `file_rules`, `defaults.about_html`): `run_status.RunStatus` is the run state behind the
+  toolbar progress, Progress tab (`PROGRESS_FIELDS`), memory gauge and the build / study log lines and status texts
+  (`eta_text`, `stages_text`, `memory_gauge`, ...): MainWindow and web.run_api both feed it the worker events and only
+  show its `snapshot()` and returned lines, so a run text changes there only. `file_rules`: Save run folder rules
+  (`check_run_folder`: never enters an existing folder, `next_free_name`, `folder_name_problem`), the window-copy
+  files of Duplicate (`write_window_copy`, `copy_arguments`, `copy_path_problem`) and their texts. Times come from
+  the injected clock (`RunStatus(clock=...)`), so tests can drive ETAs.
 - `markdown_html` is the browser's Markdown renderer (the Qt one is QTextDocument's): escape first, links only for
   http(s) / mailto, a lone '~' stays a tilde.

@@ -1,6 +1,6 @@
 /* Schema-driven settings forms (server: open_sol/web/forms_schema.py, protocol in web/forms_core.py). Sets
-   OS.formRenderer(el, nodePath, state) (always true: the server answers {fallback: true} for nodes it does not
-   describe, then the generic editor draws them) and OS.flushEdits() (commits the focused editor and waits for every
+   OS.formRenderer(el, nodePath, state) (always true: the server answers {fallback: true, reason} for nodes it does
+   not describe, shown as a line saying so) and OS.flushEdits() (commits the focused editor and waits for every
    pending commit: app.js calls it before Build / Compute / Save / discarding the model).
 
    - GET /api/forms/node?path=<json> describes the form; it is refetched when the document version changes and the DOM
@@ -419,7 +419,8 @@
   }
 
   /* buttons: plain (commit `value`), 'file' (server file dialog, commits the path), 'selection' (commits the ticked
-     row ids of grid `grid`), 'show_results' (shows the Results panel; nothing is committed) */
+     row ids of grid `grid`), 'show_results' (shows the Results panel; nothing is committed), 'show_panel' (shows panel
+     `panel`, e.g. 'flow') */
   function buttonEditor(field) {
     const reason = field.reason || '';
     const button = h('button', { type: 'button', text: field.text || field.label,
@@ -437,6 +438,7 @@
   async function pressButton(field) {
     const OS = os();
     if (field.action === 'show_results') { OS.showPanel('results'); return; }
+    if (field.action === 'show_panel') { OS.showPanel(field.panel); return; }
     if (field.action === 'file') {
       const file = field.file || {};
       const path = await OS.fileDialog({ mode: 'open', title: file.title || field.text, kind: file.kind || 'import',
@@ -702,9 +704,7 @@
       hoverEntity(null);
       S.root = h('div', { class: 'fs-fallback' });
       host.replaceChildren(S.root);
-      const OS = window.OS;
-      if (OS && typeof OS.genericForm === 'function') OS.genericForm(S.root, S.path, OS.state);
-      else S.root.textContent = `No form for this node in the browser yet (${desc.reason}).`;
+      S.root.textContent = `No form for this node in the browser yet (${desc.reason}).`;
       return;
     }
     const structure = structureOf(desc);
@@ -732,7 +732,7 @@
     });
   }
 
-  /* OS.formRenderer: (el, nodePath, state) -> true (the server's fallback answer draws the generic editor) */
+  /* OS.formRenderer: (el, nodePath, state) -> true (the server's fallback answer shows its reason) */
   function formRenderer(el, nodePath, state) {
     if (!Array.isArray(nodePath) || !nodePath.length) return false;
     injectStyles();

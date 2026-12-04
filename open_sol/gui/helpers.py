@@ -1,10 +1,11 @@
 """Small GUI helpers shared by main_window, model_tree, settings_panel, canvas and results: user-error handling,
 file-dialog folders, the study-finished text and the mesh colours / texts (S7.2: which mesh a physics or field uses)."""
 import os
-import re
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..app_state.file_rules import (EXISTING_FOLDER_INFO, EXISTING_FOLDER_TITLE, check_run_folder,
+                                     folder_name_problem, next_free_name, run_folder_target_text)  # noqa: F401
 from ..app_state.mesh_texts import (MESH_COLORS, MESH_KIND_LABELS, coupling_mesh_text,  # noqa: F401 (re-exported)
                                     memory_estimate_text, mesh_badge_html, mesh_color,
                                     mesh_kind_problem, mesh_kind_shown, mesh_kind_text, mesh_size_text,
@@ -15,7 +16,6 @@ from ..model.expressions import ExpressionError, error_message
 
 USER_ERRORS = (ValueError, KeyError, ExpressionError)
 _LAST_DIRECTORY_KEY = 'last_directory'   # QSettings key (app.main sets the organisation / application names)
-_INVALID_NAME_CHARACTERS = '<>:"/\\|?*'   # not allowed in a Windows file name (also no path separators)
 
 
 def run_user_operation(operation, report, label=''):
@@ -60,34 +60,11 @@ def ask_save_path(parent, document, title, default_name, file_types):
     return path
 
 
-def next_free_name(folder, name) -> str:
-    """name, else the first of name_2, name_3, ... (a trailing _<n> counts on from n) not present in folder."""
-    match = re.fullmatch(r'(.+)_(\d+)', name)
-    base, number = (match.group(1), int(match.group(2))) if match else (name, 1)
-    candidate = name
-    while os.path.exists(os.path.join(folder, candidate)):
-        number += 1
-        candidate = f'{base}_{number}'
-    return candidate
-
-
-def _folder_name_problem(name) -> str:
-    """Why name cannot be one new folder name ('' when it can)."""
-    if not name:
-        return 'Enter a folder name.'
-    if name in ('.', '..') or any(character in _INVALID_NAME_CHARACTERS for character in name):
-        return f"'{name}' is not a folder name: no {' '.join(_INVALID_NAME_CHARACTERS)} or '.' / '..'."
-    if name != name.rstrip(' .'):
-        return f"'{name}' ends in a space or dot, which Windows drops."
-    return ''
-
-
 def _ask_existing_folder(parent, target, free_name):
     """Overwrite / next-free-name question for a non-empty existing folder: the folder to save into, or None (back)."""
-    box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Question, 'Folder exists',
+    box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Question, EXISTING_FOLDER_TITLE,
                                 f'{target} already exists and is not empty.', parent=parent)
-    box.setInformativeText('Overwrite writes the run files (summary.json, log.txt, model.json, results.npz, ...) over '
-                           'the ones in it; other files stay.')
+    box.setInformativeText(EXISTING_FOLDER_INFO)
     overwrite_button = box.addButton('Overwrite', QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
     free_button = box.addButton(f"Save as '{free_name}'", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
     box.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
@@ -104,7 +81,7 @@ def _ask_existing_folder(parent, target, free_name):
 
 def ask_run_directory(parent, document, default_name) -> str:
     """Run-folder path ('' when cancelled) from a 'Save in' folder + new folder name dialog; a non-empty existing folder
-    asks to overwrite or take the next free name (next_free_name)."""
+    asks to overwrite or take the next free name (app_state.file_rules.check_run_folder)."""
     dialog = QtWidgets.QDialog(parent)
     dialog.setWindowTitle('Save run')
     dialog.setMinimumWidth(560)
@@ -128,9 +105,7 @@ def ask_run_directory(parent, document, default_name) -> str:
     chosen = []
 
     def update_target():
-        target = os.path.join(parent_edit.text().strip(), name_edit.text().strip())
-        note = ' (exists: you will be asked before writing into it)' if os.path.isdir(target) else ''
-        target_label.setText(f'Run files go to {target}{note}')
+        target_label.setText(run_folder_target_text(parent_edit.text(), name_edit.text()))
 
     def browse():
         folder = QtWidgets.QFileDialog.getExistingDirectory(dialog, 'Save the run folder in', parent_edit.text())
@@ -138,20 +113,12 @@ def ask_run_directory(parent, document, default_name) -> str:
             parent_edit.setText(os.path.normpath(folder))
 
     def try_accept():
-        folder, name = os.path.abspath(parent_edit.text().strip() or '.'), name_edit.text().strip()
-        problem = _folder_name_problem(name) or ('' if os.path.isdir(folder) else f'{folder} is not a folder.')
-        target = os.path.join(folder, name)
-        if not problem and os.path.isfile(target):
-            problem = f'{target} is a file, not a folder.'
-        if not problem and os.path.isdir(target):
-            try:
-                occupied = bool(os.listdir(target))
-            except OSError as exc:
-                problem = f'Cannot read {target}: {exc}'
-            else:
-                target = _ask_existing_folder(dialog, target, next_free_name(folder, name)) if occupied else target
-                if target is None:   # back to the dialog
-                    return
+        checked = check_run_folder(parent_edit.text(), name_edit.text())
+        target, problem = checked.target, checked.problem
+        if not problem and checked.occupied:
+            target = _ask_existing_folder(dialog, target, checked.free_name)
+            if target is None:   # back to the dialog
+                return
         if problem:
             QtWidgets.QMessageBox.warning(dialog, 'Save run', problem)
             return

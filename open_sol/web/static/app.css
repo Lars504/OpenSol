@@ -17,7 +17,7 @@
   --info: #2f6fdf;
   --error-bg: #fdecec;
   --tree-w: 260px;
-  --settings-w: 380px;
+  --settings-w: 440px;
   --bottom-h: 180px;
   color-scheme: light;
 }
@@ -91,18 +91,24 @@ input.edited { border-color: var(--warning); }
 input.bad, textarea.bad { border-color: var(--error); }
 input[type="checkbox"] { accent-color: var(--accent); }
 
-/* ---- application grid: toolbar / panes / bottom / status ---- */
+/* ---- application grid: menu bar + toolbar / panes / bottom / status (rows and columns of hidden panes: applyLayout
+   in app.js) ---- */
 .app { display: grid; height: 100vh;
        grid-template-rows: auto auto minmax(0, 1fr) 5px var(--bottom-h) auto;
        grid-template-columns: var(--tree-w) 5px var(--settings-w) 5px minmax(0, 1fr); }
 #banner { grid-column: 1 / -1; grid-row: 2; }
-.toolbar { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 6px; padding: 6px 10px;
-           background: var(--panel); border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
+.top { grid-column: 1 / -1; grid-row: 1; background: var(--panel); border-bottom: 1px solid var(--rule); }
+.menubar { display: flex; gap: 0; padding: 2px 6px 0; }
+.menubar button { border: 0; background: none; border-radius: 5px; padding: 3px 9px; }
+.menubar button:hover, .menubar button.open { background: var(--panel-2); }
+.toolbar { display: flex; align-items: center; gap: 6px; padding: 4px 10px 6px; flex-wrap: wrap; }
 .toolbar .sep { width: 1px; height: 20px; background: var(--rule); margin: 0 4px; }
 .toolbar .grow { flex: 1; }
 .toolbar .progress { display: flex; align-items: center; gap: 8px; min-width: 220px; color: var(--ink-2);
                      font-size: 12px; }
 .toolbar progress { width: 140px; height: 8px; accent-color: var(--accent); }
+.toolbar #progText { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.danger { color: var(--error); border-color: var(--error); }
 .pane { background: var(--panel); min-height: 0; min-width: 0; display: flex; flex-direction: column;
         overflow: hidden; }
 .pane > h2 { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-3);
@@ -132,6 +138,13 @@ input[type="checkbox"] { accent-color: var(--accent); }
              white-space: nowrap; overflow: hidden; }
 .statusbar .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .statusbar .dirty { color: var(--warning); font-weight: 600; }
+.statusbar #filePath { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; }
+/* graphics card memory gauge (app_state.run_status.memory_gauge: fraction, percent text, warning) */
+.gauge { position: relative; display: inline-block; width: 90px; height: 14px; border: 1px solid var(--rule);
+         border-radius: 4px; overflow: hidden; background: var(--panel-2); }
+.gauge .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); opacity: 0.55; }
+.gauge.warn .fill { background: var(--error); opacity: 0.8; }
+.gauge .pct { position: relative; display: block; text-align: center; font-size: 10px; line-height: 12px; }
 .conn { display: inline-flex; align-items: center; gap: 5px; }
 .conn::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
 .conn.up::before { background: #30a46c; }
@@ -167,7 +180,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 
 /* ---- context menu ---- */
 .menu { position: fixed; z-index: 50; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px;
-        box-shadow: var(--shadow); padding: 4px; min-width: 150px; }
+        box-shadow: var(--shadow); padding: 4px; min-width: 150px; max-height: calc(100vh - 8px); overflow-y: auto; }
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 5px 10px; }
 .menu button:hover:not(:disabled) { background: var(--panel-2); }
 .menu button { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -176,6 +189,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .menu button .check { width: 1em; flex: none; }
 .menu button .label { flex: 1; }
 .menu button .sub { flex: none; opacity: 0.7; }
+.menu button .key { flex: none; margin-left: 18px; color: var(--ink-3); font-size: 11px; }
 .menu hr { border: 0; border-top: 1px solid var(--rule); margin: 4px 2px; }
 .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 
@@ -203,14 +217,6 @@ fieldset legend { color: var(--ink-3); font-size: 11px; font-weight: 650; text-t
 .hint { color: var(--ink-3); font-size: 12px; }
 .empty { color: var(--ink-3); padding: 16px; text-align: center; }
 
-/* ---- view (live frame heatmap) ---- */
-.view { position: relative; flex: 1; min-height: 0;
-        background: linear-gradient(180deg, var(--view-top), var(--view-bottom)); }
-canvas.heat { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.viewtitle { position: absolute; left: 12px; top: 6px; font-size: 12px; color: var(--ink-2); pointer-events: none; }
-.view .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
-.readout { position: absolute; left: 10px; bottom: 8px; font-size: 11px; color: var(--ink-2); pointer-events: none; }
-
 /* ---- bottom panel: tabs ---- */
 .tabs { display: flex; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--rule); }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 4px 10px;
@@ -230,9 +236,22 @@ canvas.heat { position: absolute; inset: 0; width: 100%; height: 100%; display: 
 .issuelist .where { color: var(--ink-3); }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; padding: 6px 10px; }
 .kv dt { color: var(--ink-3); }
-.kv dd { margin: 0; }
+.kv dd { margin: 0; display: flex; align-items: center; gap: 8px; }
+.kv .stagebar { width: 120px; height: 8px; accent-color: var(--accent); }
+.panelbar { display: flex; justify-content: flex-end; padding: 3px 8px; position: sticky; top: 0;
+            background: var(--panel); }
+/* the Progress tab's build memory table (MainWindow._build_memory_table) */
+.memtable { border-collapse: collapse; margin: 4px 10px 10px; font-size: 12px; }
+.memtable th { text-align: left; color: var(--ink-3); font-weight: 600; padding: 2px 14px 2px 0;
+               border-bottom: 1px solid var(--rule); }
+.memtable td { padding: 1px 14px 1px 0; }
+.memtable td.num { text-align: right; }
+/* Help > What's this?: the next click shows the control's description */
+body.whats-this, body.whats-this * { cursor: help !important; }
+.whatsthis { position: fixed; z-index: 60; max-width: 380px; background: var(--panel); border: 1px solid var(--accent);
+             border-radius: 8px; box-shadow: var(--shadow); padding: 8px 10px; white-space: pre-wrap; font-size: 12px; }
 
-/* ---- modal dialogs (file browser, template picker) ---- */
+/* ---- modal dialogs (file browser, questions, Save run, About, shutdown) ---- */
 .modal { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.35); display: flex;
          align-items: center; justify-content: center; }
 .dialog { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; box-shadow: var(--shadow);
@@ -254,3 +273,7 @@ canvas.heat { position: absolute; inset: 0; width: 100%; height: 100%; display: 
 .dialog footer .grow { flex: 1; }
 .dialog .err { color: var(--error); padding: 4px 14px; }
 .dialog .form .grid input { width: 100%; }
+.dialog .msg { padding: 12px 14px; overflow: auto; }
+.dialog .msg p { margin: 0 0 8px; white-space: pre-wrap; }
+.dialog .form .field.row { display: flex; gap: 6px; }
+.dialog .form .hint { margin-top: 8px; word-break: break-all; }

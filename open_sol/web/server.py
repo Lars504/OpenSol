@@ -17,13 +17,14 @@ Built-in protocol (the front end in static/ is written against it):
                          live_results {results, current}, memory {MemoryStatus fields}, device {DeviceInfo fields},
                          run_state {built, running, paused, job}, sweep_step / sweep_value_done {event fields,
                          current}, error {message, traceback}. current = False: a job of a replaced document.
-                         Extensions add: mesh_store {mesh} (mesh_api), scene_field {key} (scene_api).
+                         Extensions add: mesh_store {mesh} (mesh_api), scene_field {key} (scene_api), run_status /
+                         status (run_api), shutdown (windows_api).
   GET  /api/state        {spec, tree (model_view.tree nodes), selected, node (model_view.node_dict: null for groups), geometry_group, issues,
                          can_undo, can_redo, undo_text, redo_text, dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
-                         startup_errors}
+                         startup_errors, startup_notices}
   GET  /api/describe     model.describe.describe(as_dict=True) (?topic=<describe topic> for one topic)
   POST /api/command      {op, args} -> {ok: true, result} | {ok: false, error} (ops: COMMANDS below)
-  GET  /api/files?dir=   {dir, parent, entries: [{name, is_dir, size, mtime}]} (hidden names skipped)
+  GET  /api/files?dir=   {dir, parent, entries: [{name, is_dir, size, size_text, mtime}]} (hidden names skipped)
   GET  /array/<id>       raw little-endian C-order bytes (headers X-Array-Shape, X-Array-Dtype)
 Arrays inside any JSON payload are {'$array': id, 'shape', 'dtype'} references (jsonify.ArrayStore), never lists.
 
@@ -40,6 +41,8 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
       Never call it while holding doc_lock (RuntimeError: the pump needs the lock to deliver the result).
   app.broadcast(event_type, data_dict); app.store_array(ndarray) -> id (served at /array/<id>, LRU-bounded);
   app.bridge_state: results_spec, last_build_summary, last_study_summary (WorkerBridge's meaning and clearing rules).
+  app.build_issues: (revision, [Issue]) of the last build (run_api): /api/state lists them with the document's issues
+      while document.revision == revision (MainWindow._refresh_validation).
   app.document_generation: int bumped (under doc_lock) on every document replace (new / open; the ModelDocument
       object itself stays): read it under doc_lock before and after a worker_call to drop stale results.
   app.job_log: deque of (clock, level, message) of the log / error events since the last build / compute start;
@@ -75,15 +78,16 @@ from ..app_state.defaults import DEFAULT_TEMPLATE
 from ..app_state.document import ModelDocument
 from ..app_state.tree import select_geometry_range
 from ..model.expressions import error_message
-from ..model.schema import get_registry, with_gui_run_features
+from ..model.schema import ISSUE_LEVELS, get_registry, with_gui_run_features
 from ..model.templates import make_template
 from . import model_view
+from ..core.gpu_memory import format_bytes
 from .app_settings import AppSettings
 from .jsonify import ArrayStore, to_jsonable
 from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_export', 'settings_api',
-              'model_view')
+              'model_view', 'flow_api', 'run_api', 'windows_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag behind before it is dropped
@@ -210,6 +214,7 @@ class WebApp:
         self.hub = EventHub(self.arrays)
         self.static_scripts = []
         self.startup_errors = []
+        self.startup_notices = []         # status-bar texts of the start (web.app: an opened window copy)
         self._routes = []                 # (method, prefix, handler, exact)
         self._event_hooks = {}            # event type -> [fn(data)] (on_event)
         self._hook_queue = queue.Queue()  # (fn, event_type, data, job) for the hook thread; None stops it
@@ -219,6 +224,7 @@ class WebApp:
         # (clock 'HH:MM:SS', level, message) of the messages since the last build / compute start (MainWindow._job_log)
         self.job_log = collections.deque(maxlen=JOB_LOG_MAX_LINES)
         self.document_generation = 0      # bumped on every document replace (new / open); compare, never `is document`
+        self.build_issues = (None, [])    # (revision, [Issue]) of the last build: run_api sets it
         with self.doc_lock:
             self.document = ModelDocument(self.registry, make_template(DEFAULT_TEMPLATE, self.registry))
             if model_path:
@@ -383,13 +389,26 @@ class WebApp:
                 'selected': list(document.current_node),
                 'node': model_view.node_dict(document.spec_dict(), document.current_node),
                 'geometry_group': list(document.geometry_group),
-                'issues': model_view.issues_json(document.issues(), node_paths),
+                'issues': model_view.issues_json(self._issues(), node_paths),
                 'can_undo': document.can_undo(), 'can_redo': document.can_redo(),
                 'undo_text': document.undo_text(), 'redo_text': document.redo_text(),
                 'dirty': document.dirty, 'path': document.path or '', 'version': document.revision,
                 'run': run, 'device': pump.device, 'memory': pump.last_memory_status,
-                'startup_errors': list(self.startup_errors),
+                'startup_errors': list(self.startup_errors), 'startup_notices': list(self.startup_notices),
             }, self.arrays)
+
+    def _issues(self) -> list:
+        """The document's issues plus the last build's while the document is at its revision, errors first
+        (MainWindow._refresh_validation); under doc_lock."""
+        issues = list(self.document.issues())
+        revision, build_issues = self.build_issues
+        if revision is not None and revision == self.document.revision:
+            def key(issue):
+                return issue.level, tuple(issue.path), issue.message
+            known = {key(issue) for issue in issues}
+            issues.extend(issue for issue in build_issues if key(issue) not in known)
+        issues.sort(key=lambda issue: ISSUE_LEVELS.index(issue.level))
+        return issues
 
     def describe(self, topic=None):
         from ..model.describe import describe   # heavy module: loaded on first use
@@ -416,7 +435,7 @@ class WebApp:
                 except OSError:
                     continue                   # broken link / vanished
                 entries.append({'name': entry.name, 'is_dir': is_dir, 'size': None if is_dir else stat.st_size,
-                                'mtime': stat.st_mtime})
+                                'size_text': '' if is_dir else format_bytes(stat.st_size), 'mtime': stat.st_mtime})
         entries.sort(key=lambda item: (not item['is_dir'], item['name'].casefold()))
         parent = os.path.dirname(directory)
         return {'dir': directory, 'parent': parent if parent != directory else None, 'entries': entries}
@@ -554,11 +573,18 @@ class WebApp:
             self.document.new_model(template)
 
     def _cmd_open(self, file):
-        with self.doc_lock:
-            self.document.open(os.path.expanduser(file))
-            path = self.document.path
+        """Open a model file; a missing one leaves the recent files (gui.main_window._open_path). Returns the status
+        text."""
+        file = os.path.abspath(os.path.expanduser(file))
+        try:
+            with self.doc_lock:
+                self.document.open(file)
+                path = self.document.path
+        except FileNotFoundError:
+            self.app_settings.remove_recent_file(file)
+            raise
         self._remember_model_file(path)
-        return path
+        return f'Opened {path}'
 
     def _cmd_open_example(self, file):
         """Untitled copy of an examples/ model (`file`: an entry of GET /api/examples). Save asks for a name, never
@@ -567,13 +593,15 @@ class WebApp:
         path = model_view.example_path(file)
         with self.doc_lock:
             self.document.new_from_file(path)
+        return f'Opened example {path} as an untitled model (Save As keeps your changes)'
 
     def _cmd_save(self, file=None):
+        """Save (file: Save As); returns the status text (gui.main_window._save_to)."""
         with self.doc_lock:
             self.document.save(os.path.expanduser(file) if file else None)
             path = self.document.path
         self._remember_model_file(path)
-        return path
+        return f'Saved {path} (results are not saved with the model: File > Save run)'
 
     def _remember_model_file(self, path):
         """Recent files and the model folder after Open / Save (gui.main_window); outside doc_lock (file lock)."""
