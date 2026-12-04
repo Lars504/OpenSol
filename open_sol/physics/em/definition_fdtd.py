@@ -16,6 +16,7 @@ from .definition_common import (BOX_CELLS, CPML_BC_HELP, EM_FAMILY, EZ_CURRENT_T
                                 apply_ez_point_source, apply_far_field, apply_field_probe, apply_flux_monitor,
                                 apply_gaussian_beam, apply_hz_point_source, apply_line_source, apply_mode_monitor,
                                 apply_mode_source, apply_pec, apply_tfsf, beam_params, create_em_physics,
+                                fdtd_parked_material_arrays,
                                 dft_result_callback, em_material_params, far_field_params,
                                 flux_result_callback, hz_point_source_params, make_far_field_result_callback,
                                 make_source_shortest_wavelength, make_validate_physics, mode_end_text,
@@ -65,7 +66,8 @@ _ABSORPTION_SWITCH = ('Switched on automatically when a material expression, der
 _TRACK_ABSORPTION_HELP = {
     'ez': ('Accumulate J.E losses (output absorbed_power in W/m^3, state q_accum in J/m^3) also without '
            'em_heat_joule; ~one extra GPU pass per step over the bounding boxes of the conducting and dispersive '
-           f'cells. q_accum (and jz_total, with a Drude pole) exists only while accumulating. {_ABSORPTION_SWITCH}'),
+           'cells. q_accum exists only while accumulating (jz_total, the Drude current, with any Drude pole). '
+           f'{_ABSORPTION_SWITCH}'),
     'hz': ('Accumulate J.E losses J_x E_x + J_y E_y + sigma_e |E|^2 on the cell faces (output absorbed_power in '
            'W/m^3, state q_accum in J/m^3) also without em_heat_joule; ~one extra full-grid GPU pass per step. A '
            "face's conductivity loss goes to each of its two cells by that cell's sigma_e, a pole current's loss to "
@@ -459,6 +461,7 @@ def _fdtd_physics_type(polarization):
         shortest_wavelength=make_source_shortest_wavelength({feature.name: feature for feature in features}),
         validate=with_bloch_validation(make_validate_harmonic_fdtd(make_validate_physics(slot_arrays))),
         memory_estimate=fdtd_memory_estimate(polarization),
+        parked_material_arrays=partial(fdtd_parked_material_arrays, polarization),
         time_estimate=partial(fdtd_time_step_estimate, polarization),
         solver_roles={'stepper': STEPPER_ROLE},
         backends=('gpu', 'cpu'),   # core.kernels twins: numpy (numba when installed) on the cpu backend

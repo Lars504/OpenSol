@@ -889,7 +889,8 @@ class SolidMechanicsBase(PhysicsSolver):
         self._show_outputs()
         self._loads_dirty = False
 
-    def _record_probes(self, t, replace_same_time):
+    def _record_probes(self, t, replace_same_time) -> None:
+        """Record every probe at time t from the output fields (the 3D solid computes its outputs on read)."""
         for probe in self.probes:
             probe.record(self.fields, t, replace_same_time)
 

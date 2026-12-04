@@ -549,6 +549,25 @@ def cudss_factorization(host_operator, back_end, previous=None, real=False, symm
                               symmetric_known=symmetric_known)
 
 
+_PENCIL_AXPY_KERNELS = {}   # complex total -> ElementwiseKernel of DevicePencil.combined (built on first use)
+
+
+def _pencil_axpy_kernel(complex_total):
+    """ElementwiseKernel total += c X of one pencil term in place (one pass, no c X temporary): a complex128 total with
+    c = (c_re, c_im) and a real or complex term, else float64 total, c and term."""
+    if complex_total not in _PENCIL_AXPY_KERNELS:
+        import cupy as cp
+        if complex_total:
+            kernel = cp.ElementwiseKernel('float64 c_re, float64 c_im, T term', 'complex128 total',
+                                          'total += complex<double>(c_re, c_im) * complex<double>(term)',
+                                          'open_sol_pencil_axpy_complex')
+        else:
+            kernel = cp.ElementwiseKernel('float64 c, T term', 'float64 total', 'total += c * (double)term',
+                                          'open_sol_pencil_axpy_real')
+        _PENCIL_AXPY_KERNELS[complex_total] = kernel
+    return _PENCIL_AXPY_KERNELS[complex_total]
+
+
 class DevicePencil:
     """Terms X_k of a pencil sum_k c_k X_k on one canonical host CSR pattern (sorted, no duplicates), their values
     uploaded once to the device for SparseDirectSolver.factorize_pencil; symmetric = asked for and every term complex
@@ -616,9 +635,13 @@ class DevicePencil:
             isinstance(coefficient, complex) or np.iscomplexobj(coefficient) for coefficient in coefficients)
         total = cp.zeros(self.stored_terms[0].size if self.stored_terms else 0,
                          dtype=np.complex128 if complex_values else np.float64)
+        axpy = _pencil_axpy_kernel(complex_values)
         for coefficient, term in zip(coefficients, self.stored_terms):
-            if coefficient != 0:
-                total += coefficient * term
+            if coefficient != 0:   # in place, one pass: no c X_k temporary beside the combined values
+                if complex_values:
+                    axpy(float(np.real(coefficient)), float(np.imag(coefficient)), term, total)
+                else:
+                    axpy(float(coefficient), term, total)
         return total
 
     def slots(self, rows, columns):
@@ -1115,12 +1138,15 @@ class SparseDirectSolver:
         scale = row_scale if scale_superlu else None
         return self.counted(factorize_host(host, real=real, orderings=self.orderings, row_scale=scale), start)
 
-    def factorize_device_csr(self, operator, real=False, symmetric=False, positive_definite=False, previous=None):
+    def factorize_device_csr(self, operator, real=False, symmetric=False, positive_definite=False, previous=None,
+                             symmetric_known=False):
         """CudssFactorization of a cupyx CSR (cuDSS back ends) without a host copy of its values (H1), counted: the
-        asymmetry check (when symmetry is asked for), equilibration and lower-triangle take on the device; a previous
-        factor of the same options is refreshed (its pattern matched on the device: no index download), else a new one
-        is planned from the device values. A non-canonical operator is canonicalised in a copy first. A refusal of an
-        'auto' runtime: a host SuperLU Factorization of a host copy, the runtime on SuperLU from then on (B1b)."""
+        asymmetry check (when symmetry is asked for; symmetric_known: the caller vouches for a symmetric operator, so
+        no transpose map, no check pass and the fused refresh on a reused plan), equilibration and lower-triangle take
+        on the device; a previous factor of the same options is refreshed (its pattern matched on the device: no index
+        download), else a new one is planned from the device values. A non-canonical operator is canonicalised in a
+        copy first. A refusal of an 'auto' runtime: a host SuperLU Factorization of a host copy, the runtime on
+        SuperLU from then on (B1b)."""
         import cupy as cp
         if self.back_end not in CUDSS_BACK_ENDS:
             raise ValueError(f"{self.label()}: factorize_device_csr needs a cuDSS back end, got '{self.back_end}'")
@@ -1132,11 +1158,12 @@ class SparseDirectSolver:
                              positive_definite=positive_definite)
             if reuse is not None:
                 indptr, indices = reuse.host_pattern_of(operator)
-                reuse.refactorize_device_values(operator.data, indptr, indices, check_symmetry=True)
+                reuse.refactorize_device_values(operator.data, indptr, indices, check_symmetry=not symmetric_known)
                 return self.counted(reuse, start)
             factor = CudssFactorization.from_device_values(
                 operator.data, cp.asnumpy(operator.indptr), cp.asnumpy(operator.indices), real=real,
-                symmetric=symmetric, precision=precision, positive_definite=positive_definite, check_symmetry=True)
+                symmetric=symmetric, precision=precision, positive_definite=positive_definite,
+                check_symmetry=not symmetric_known)
             return self.counted(factor, start)
         except CUDSS_REFUSALS as error:   # an 'auto' runtime: host SuperLU of a host copy from now on (B1b)
             if not self.fall_back(error, operator.shape[0]):

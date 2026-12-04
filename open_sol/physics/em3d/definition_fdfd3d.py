@@ -11,14 +11,14 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import C0, FACE_LABELS_3D, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
-from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
-                                     INT32_BYTES, SELECT_RESONANCE_PHASE, MemoryEstimate, host_counted_lu_bytes,
-                                     host_lu_bytes, solver_item, solver_items)
+from ...core.memory_estimate import (COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES,
+                                     FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_counted_lu_bytes, host_lu_bytes,
+                                     solver_item, solver_items)
 from ...core.solve_method import HeldObject
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_subspace_size, element_order, host_direct_back_end,
-                                         linear_solver_cudss, resolved_back_end)
+                                         linear_solver_cudss, parkable_material_arrays, resolved_back_end)
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
@@ -37,22 +37,23 @@ from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM
                                     _refractive_index, all_solved_wavelengths, boundary_settings_params,
                                     make_validate_physics, object_result, physics_counter, HOST_DIRECT_NAMES,
                                     resonance_eigenpairs, shortest_solved_wavelength, single_object,
-                                    source_slot_docs)
+                                    source_slot_docs, state_arrays_read)
 from ..em.definition_fdfd import (_PHASE_PARAM, MIN_REGION_FRACTION_PARAM, resonance_region_memory_estimate,
                                   validate_resonance_table)
 from ..em.eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
-                                 resonance_table_result)
-from ..em.memory_estimates import (EIGEN_PHASE, _reduced_sweep_bytes, _study_values, cudss_factor_items,
-                                   cudss_own_factor_bytes, eigen_mixed,
-                                   host_factor_items, kept_cudss_items, later_factorisations, resonance_search_items,
+                                 resonance_table_result, single_basis_search)
+from ..em.memory_estimates import (EIGEN_PHASE, EIGEN_ROLE, _reduced_sweep_bytes, _study_values, cudss_factor_items,
+                                   eigen_mixed, host_factor_items, kept_cudss_items, later_factorisations,
+                                   own_cudss_search_items, real_cross_section_operator, resonance_search_items,
                                    resonance_search_method, resonance_search_parts)
 from ..em.mode_methods import study_wavelengths
 from ..em.solve_methods_fdfd import driven_direct_method, factorised_when
 from .boundaries3d import AXES, FACE_TYPES_3D, MIRROR_TYPES_3D
 from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_PROPERTIES, _MATERIAL_SCHEMA,
-                         _OPTIONAL_MATERIAL_SCHEMA, _PML_VISIBLE_3D, _SLOT_ARRAYS, _apply_pec, _boundary_config,
-                         _ignored_bloch_issues, _pec_memory, _validate_pec, _validate_point, _validate_z_faces,
-                         write_dispersive_regions_3d)
+                         _OPTIONAL_MATERIAL_SCHEMA, _PML_VISIBLE_3D, _SLOT_ARRAYS, _allocated_arrays, _apply_pec,
+                         _boundary_config, _ignored_bloch_issues, _pec_memory, _validate_pec, _validate_point,
+                         _validate_z_faces, write_dispersive_regions_3d)
+from .physics3d import MATERIAL_ARRAYS
 from .definition_sources3d import domain_sizes
 from .definition_fem_far_field3d import FAR_FIELD_FEATURES
 from .definition_fem_ports3d import WAVE_PORT_FEATURES
@@ -63,7 +64,6 @@ from .fem_solver3d import FEMResonancePhysics3D
 from .renderer_fdfd3d import FDFDRenderer3D
 
 TYPE_NAME = 'em_fdfd_3d'
-_SELECT_PHASE = SELECT_RESONANCE_PHASE      # run phase (MemoryEstimate.transient_items) of select_resonance's upload
 _ASSEMBLY_ITEM = 'curl-curl assembly'       # label of the eigen assembly's run-time item (the solve method names it)
 _DRIVEN_ASSEMBLY_ITEM = 'Nedelec driven assembly'   # the driven solve's assembly run-time item (its method names it)
 _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # PhysicsType / FeatureType.grids: tetrahedra = FEMResonancePhysics3D (T4b)
@@ -112,7 +112,7 @@ POLISHED_RESTARTS_GUESS = 1.5
 # orders by MMD, so its real factor is larger) of a tetrahedral Nedelec operator from which its host SuperLU factor
 # takes tens of seconds: the cpu default warns, and a gpu 'auto' runtime raises with the remedy instead of falling
 # back to SuperLU after a cuDSS refusal (em3d_fdfd_tetrahedra, 44k unknowns: gstrf 47.5 s; Mie examples 35-48 s).
-# Uncalibrated: compare the check's counted 'eigen SuperLU L + U factors' item with a measured @cpu factor time
+# Uncalibrated: compare the check's counted 'eigen solver: SuperLU L + U factors' item with a measured @cpu factor time
 NEDELEC_SUPERLU_SLOW_BYTES = 256 * 2 ** 20
 
 # ---- settings ----
@@ -199,7 +199,27 @@ def _create(ctx, physics_spec, settings_values):
     else:
         physics = FDFDPhysics3D(ctx.domain, wavelength=settings_values['wavelength'], eigen_solver=eigen_solver)
     write_dispersive_regions_3d(ctx, physics)
+    materials = ctx.domain.materials
+    materials.park([name for name in _parked_material_arrays(ctx.spec, ctx.registry, physics_spec, ctx.parameters)
+                    if name in materials.property_names()])
     return physics
+
+
+def _parked_material_arrays(spec, registry, physics_spec, parameters) -> tuple:
+    """MaterialGrid arrays em_fdfd_3d moves to the host at create (tensor grids; the assembly reads them through
+    to_host, the renderer's eps_r window and state() through device_array: em3d sub file "em_fdfd_3d"): the em3d
+    material arrays under the shared rule (definition_helpers.parkable_material_arrays), minus those whose state field
+    a material expression or field_transfer reads (em definition_common.state_arrays_read)."""
+    try:
+        if spec.mesh_of(physics_spec).kind != TENSOR_MESH:
+            return ()
+    except (KeyError, ValueError, AttributeError):   # reported by validate
+        return ()
+    arrays = parkable_material_arrays(spec, registry, physics_spec, parameters,
+                                      {param.name for param in _MATERIAL_PROPERTIES},
+                                      MATERIAL_ARRAYS)
+    read = state_arrays_read(spec, registry, physics_spec.name, arrays)
+    return tuple(array for array in arrays if array not in read)
 
 
 # ---- features ----
@@ -574,8 +594,9 @@ def _validate(vctx, physics_spec, settings_values):
 
 # ---- memory and run time ----
 def _memory_estimate(settings_values, mesh, context):
-    """Device: six complex64 resonance fields. Host (3 E unknowns per cell): 3D SuperLU (or a cuDSS factor: external,
-    its copies EIGEN_PHASE items), operators, curls, Arnoldi work, vectors, materials. Tetrahedra: _tetrahedra_..."""
+    """Device: only the eigen solve's items (the six complex64 resonance fields are host: fdfd3d header). Host (3 E
+    unknowns per cell): 3D SuperLU (or a cuDSS factor: external, its copies EIGEN_PHASE items; the EIGEN_ROLE job's),
+    operators, curls, Arnoldi work, vectors, materials, the fields. Tetrahedra: _tetrahedra_memory_estimate."""
     if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_memory_estimate(settings_values, mesh, context)
     n_cells = int(mesh.n_cells)
@@ -595,17 +616,22 @@ def _memory_estimate(settings_values, mesh, context):
     counted = _box_fill(grid_shape, unknowns / max(n_cells, 1))
     cudss_counted = _box_fill(grid_shape, unknowns / max(n_cells, 1), True)
     factor_items = () if factorization in CUDSS_FACTORIZATIONS else tuple(host_factor_items(
-        factorization, 'eigen SuperLU L + U factors (3D curl-curl, counted box nested dissection)',
+        factorization, 'SuperLU L + U factors (3D curl-curl, counted box nested dissection)',
         host_counted_lu_bytes(counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=not general,
-        eigen=True, role='eigen'))
+        eigen=True, role=EIGEN_ROLE))
     from ...solvers.direct_estimates import FactorFill
     cudss_items, external_items, external_extra = _cudss_eigen_items(factorization, unknowns, _ROW_ENTRIES * unknowns,
                                                                      general, 'the curl-curl operator',
                                                                      fill=FactorFill(cudss_counted))
-    # the Arnoldi basis (device Krylov-Schur where it runs, first pass only) and the filter's device A copy
+    # the Arnoldi basis (device Krylov-Schur where it runs, first pass only; complex128 rows: _single_basis) and the
+    # filter's device A copy (fdfd3d passes no symmetric: a full A; float64 when real); the
+    # filter's D v block only where the search is polished (its row scale = the symmetrizer, on any LDL^T back end)
+    polished = _polished_search(factorization, unknowns, not general, config)
     search_host, search_transient = resonance_search_items(solver_backend(context.spec), unknowns, n_wanted, n_basis,
                                                            own_cudss=factorization in CUDSS_FACTORIZATIONS,
-                                                           filter_entries=_ROW_ENTRIES * unknowns)
+                                                           filter_entries=_ROW_ENTRIES * unknowns,
+                                                           scaled_block=polished, single_basis=_single_basis(polished),
+                                                           real_values=_real_values(settings_values, context, config))
     assembled_items = (
         (f'operator A and its CSC copy ({_ROW_ENTRIES} entries per row)',
          2 * (_ROW_ENTRIES * COMPLEX128_CSR_ENTRY_BYTES * unknowns + row_bytes)),
@@ -616,20 +642,29 @@ def _memory_estimate(settings_values, mesh, context):
         # 3 background eps + the complex loss term + 3 complex cell eps (+ the smoothing deltas, 3 per cell)
         ('host material copies (float64 / complex128)', 12 * FLOAT64_BYTES * n_cells),
     )
+    # fdfd3d: the selected resonance's E / H stay on the host on either backend (renderer: one float32 upload);
+    # select_resonance writes them (no device upload)
+    fields_item = ('resonance fields (6 x complex64, host)', 6 * COMPLEX64_BYTES * n_cells)
     vectors_item = (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes)
-    host_items = factor_items + assembled_items + (*search_host, vectors_item)
-    # select_resonance uploads one complex64 component at a time after the eigen solve (its own phase)
-    select_item = (_SELECT_PHASE, 'field upload of select_resonance (complex64)', COMPLEX64_BYTES * n_cells)
+    host_items = factor_items + assembled_items + (*search_host, vectors_item, fields_item)
+    # parked MaterialGrid arrays (meshing books them nowhere else): on the device while the build paints them, on the
+    # host from create
+    parked = [name for name in _parked_material_arrays(context.spec, context.registry, context.physics_spec,
+                                                       context.parameters) if name in _allocated_arrays(context)]
+    parked_bytes = FLOAT32_BYTES * len(parked) * n_cells
+    if parked:
+        host_items += ((f"material arrays parked on the host ({', '.join(parked)}, float32)", parked_bytes),)
     method = _resonance_method(
         settings_values, context, unknowns, ('one number on every cell face', _ROW_ENTRIES),
         (n_resonances, n_wanted, n_basis), factorization, general, config.needs_cpml,
         resonance_search_parts(solver_backend(context.spec), unknowns, n_wanted, n_basis,
                                own_cudss=factorization in CUDSS_FACTORIZATIONS,
-                               filter_entries=_ROW_ENTRIES * unknowns),
-        assembled_items, factor_items, cudss_items, external_items, vectors_item, shown=(select_item[1],))
-    return MemoryEstimate.from_items((('resonance fields (6 x complex64)', 6 * COMPLEX64_BYTES * n_cells),),
-                                     host_items=host_items,
-                                     transient_items=(select_item,) + cudss_items + tuple(search_transient),
+                               filter_entries=_ROW_ENTRIES * unknowns, scaled_block=polished,
+                               single_basis=_single_basis(polished),
+                               real_values=_real_values(settings_values, context, config)),
+        assembled_items, factor_items, cudss_items, external_items, vectors_item, shown=(fields_item[0],))
+    return MemoryEstimate.from_items((), build_extra=parked_bytes, host_items=host_items,
+                                     transient_items=cudss_items + tuple(search_transient),
                                      external_items=external_items, external_extra=external_extra, methods=(method,))
 
 
@@ -638,7 +673,8 @@ def _resonance_method(settings_values, context, unknowns, discretisation, sizes,
     """The SolveMethod of the eigen solve (em.memory_estimates.resonance_search_method on the squared Cayley map, as
     FDFDPhysics3D / FEMResonancePhysics3D call solve_resonances) over the estimate's items: discretisation = (where
     the field's numbers sit, matrix entries per row), sizes = _arnoldi_sizes, open_model = a cpml model (the ARPACK
-    tolerance floor), cudss_items / external_items of _cudss_eigen_items."""
+    tolerance floor), cudss_items / external_items of _cudss_eigen_items (its last item: one application's B vectors,
+    the others the factor's copies)."""
     n_resonances, n_wanted, n_basis = sizes
     eigen = (context.solvers or {}).get('eigen')
     return resonance_search_method(
@@ -651,9 +687,9 @@ def _resonance_method(settings_values, context, unknowns, discretisation, sizes,
         spectral_map='squared_cayley', search=search,
         assembled=[label for label, _ in assembled_items], assembly_work=(_ASSEMBLY_ITEM,),
         # the factor itself (host, or cuDSS outside the pool) and cuDSS's operator copies; one application's vectors
-        factor=[label for label, _ in factor_items] + [label for _, label, _ in cudss_items[:1]]
+        factor=[label for label, _ in factor_items] + [label for _, label, _ in cudss_items[:-1]]
         + [label for label, _ in external_items],
-        applied=[label for _, label, _ in cudss_items[1:]], kept_vectors=vectors_item[0], shown=shown)
+        applied=[label for _, label, _ in cudss_items[-1:]], kept_vectors=vectors_item[0], shown=shown)
 
 
 def live_unknowns_estimate(mesh, config) -> int:
@@ -700,20 +736,45 @@ def _arnoldi_sizes(context, unknowns):
     return n_resonances, n_wanted, n_basis
 
 
-def _cudss_eigen_items(factorization, unknowns, entries, general, label, fill=3):
-    """(EIGEN_PHASE items, external items, external extra) of solve_resonances' own cuDSS factor (freed after the
-    solve; the 'eigen' job's): CSR copies (LDL^T lower triangle; Bloch: the whole LU matrix) and solve vectors; nothing
-    without cuDSS. fill: the 3D growth law (3) or a counted direct_estimates.FactorFill."""
+def _single_basis(polished) -> bool:
+    """eigenfrequency.single_basis_search of an fdfd3d / fem3d search (squared Cayley: complex128 basis rows)."""
+    return single_basis_search(polished, 'squared_cayley')
+
+
+def _polished_search(factorization, unknowns, ldlt, config) -> bool:
+    """Whether eigenfrequency.solve_resonances polishes an em_fdfd_3d search (its basis dtype: _single_basis): an own
+    LDL^T (ldlt: no complex Bloch phase; LDLT_FACTORIZATIONS) that is mixed (from
+    MIXED_EIGEN_MIN_UNKNOWNS on; below it a mixed request factors in double) or of a complex A whose ARPACK fdfd3d /
+    fem3d floor (any cpml face: ARPACK_TOLERANCE_FLOOR, the stretch makes A complex)."""
+    if not ldlt or factorization not in LDLT_FACTORIZATIONS:
+        return False
+    mixed = factorization in MIXED_FACTORIZATIONS and int(unknowns) >= MIXED_EIGEN_MIN_UNKNOWNS
+    return mixed or bool(config.needs_cpml)
+
+
+def _real_values(settings_values, context, config) -> bool:
+    """Whether the resonance filter's A and B have no imaginary part (device_matrices float64 storage): no cpml face, no
+    Bloch phase, no sigma_e / sigma_m and no Drude / Lorentz poles (the materials test of em_modes' cross-section)."""
+    return (not config.needs_cpml and not config.has_bloch_phase
+            and real_cross_section_operator(settings_values, context))
+
+
+def _cudss_eigen_items(factorization, unknowns, entries, general, label, fill=3, sparse_mass=False):
+    """(EIGEN_PHASE / FILTER_PHASE items, external items, external extra) of solve_resonances' own cuDSS factor (freed
+    after the solve; the EIGEN_ROLE job's): CSR copies (LDL^T lower triangle; Bloch: the whole LU matrix) in both phases,
+    solve vectors in the eigen solve; nothing without cuDSS. fill: the 3D growth law (3) or a counted
+    direct_estimates.FactorFill. sparse_mass (FEM): B is booked by resonance_search_items (sparse_mass_entries), the
+    solves add only the B v vector."""
     if factorization not in CUDSS_FACTORIZATIONS:
         return (), [], 0
     mixed = eigen_mixed(factorization, unknowns)
     vector_bytes = COMPLEX128_BYTES * unknowns
-    items = tuple(solver_items('eigen', (
-        (EIGEN_PHASE, 'cuDSS operator copies, rhs buffer, row scale and one solve\'s vectors',
-         cudss_own_factor_bytes(unknowns, entries, mixed, symmetric=not general)),
-        (EIGEN_PHASE, 'eigen B diagonal and applied vector (complex128)', 2 * vector_bytes))))
+    b_item = ((EIGEN_PHASE, 'B v vector (complex128; the sparse B: resonance search items)', vector_bytes)
+              if sparse_mass else (EIGEN_PHASE, 'B diagonal and applied vector (complex128)', 2 * vector_bytes))
+    items = tuple(own_cudss_search_items(label, unknowns, entries, mixed, symmetric=not general)
+                  + solver_items(EIGEN_ROLE, (b_item,)))
     external_items, external_extra = cudss_factor_items(label, unknowns, entries, dimensions=fill, mixed=mixed,
-                                                        general=general, role='eigen')
+                                                        general=general, role=EIGEN_ROLE)
     return items, external_items, external_extra
 
 
@@ -944,30 +1005,39 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     vector_bytes = COMPLEX128_BYTES * unknowns
     matrix_bytes = row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns + INT32_BYTES * unknowns
     factorization = eigen_factorization(context.solvers)
-    symmetric = not _boundary_config(settings_values).has_bloch_phase   # MUMPS / PARDISO: LDL^T of the pencil
+    config = _boundary_config(settings_values)
+    symmetric = not config.has_bloch_phase   # MUMPS / PARDISO: LDL^T of the pencil
     if factorization in CUDSS_FACTORIZATIONS:
         factor_items = ()
     elif counted is not None:
         factor_items = tuple(host_factor_items(
-            factorization, 'eigen SuperLU L + U factors (counted on the built mesh: nested dissection of the Nedelec '
-            'dof sites)', host_counted_lu_bytes(counted, unknowns), unknowns, row_entries * unknowns,
-            symmetric=symmetric, eigen=True, role='eigen'))
+            factorization, 'SuperLU L + U factors (counted on the built mesh: nested dissection of the Nedelec dof '
+            'sites)', host_counted_lu_bytes(counted, unknowns), unknowns, row_entries * unknowns,
+            symmetric=symmetric, eigen=True, role=EIGEN_ROLE))
     else:
         factor_items = tuple(host_factor_items(
-            factorization, 'eigen SuperLU L + U factors (3D heuristic at the Yee-equivalent unknowns)',
+            factorization, 'SuperLU L + U factors (3D heuristic at the Yee-equivalent unknowns)',
             host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3), unknowns,
-            row_entries * unknowns, symmetric=symmetric, eigen=True, role='eigen'))
+            row_entries * unknowns, symmetric=symmetric, eigen=True, role=EIGEN_ROLE))
     fill = 3
     if counted is not None:
         from ...solvers.direct_estimates import FactorFill
         fill = FactorFill(counted)
     # a Bloch phase makes A nonsymmetric: the LU keeps the whole matrix, not the LDL^T lower triangle
     cudss_items, external_items, external_extra = _cudss_eigen_items(
-        factorization, unknowns, row_entries * unknowns, not symmetric, 'the Nedelec curl-curl operator', fill)
-    # the Arnoldi basis (device Krylov-Schur where it runs, first pass only) and the filter's A, M, W copies
+        factorization, unknowns, row_entries * unknowns, not symmetric, 'the Nedelec curl-curl operator', fill,
+        sparse_mass=True)
+    # the Arnoldi basis (device Krylov-Schur where it runs, first pass only); the filter uploads A, W (and B without an
+    # own factor) one at a time: one pattern of row_entries per row each; an own factor's solves and the filter share B
+    fem_single_basis = _single_basis(_polished_search(factorization, unknowns, symmetric, config))
+    fem_real = _real_values(settings_values, context, config)
     search_host, search_transient = resonance_search_items(solver_backend(context.spec), unknowns, n_wanted, n_basis,
                                                            own_cudss=factorization in CUDSS_FACTORIZATIONS,
-                                                           filter_entries=3 * row_entries * unknowns)
+                                                           filter_entries=row_entries * unknowns,
+                                                           scaled_block=False,   # fem3d: no symmetrizer, no D v
+                                                           sparse_mass_entries=row_entries * unknowns,
+                                                           symmetric_mass=symmetric, symmetric_operator=symmetric,
+                                                           single_basis=fem_single_basis, real_values=fem_real)
     assembled_items = (
         (f'element assembly blocks ({n_local} x {n_local} per element: rows, columns, K and M)',
          n_elements * n_local * n_local * (2 * FLOAT64_BYTES + 2 * COMPLEX128_BYTES)),   # int64 indices
@@ -982,7 +1052,9 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         (n_resonances, n_wanted, n_basis), factorization, not symmetric, _boundary_config(settings_values).needs_cpml,
         resonance_search_parts(solver_backend(context.spec), unknowns, n_wanted, n_basis,
                                own_cudss=factorization in CUDSS_FACTORIZATIONS,
-                               filter_entries=3 * row_entries * unknowns),
+                               filter_entries=row_entries * unknowns, scaled_block=False,
+                               sparse_mass_entries=row_entries * unknowns, symmetric_mass=symmetric,
+                               symmetric_operator=symmetric, single_basis=fem_single_basis, real_values=fem_real),
         assembled_items, factor_items, cudss_items, external_items, vectors_item)
     return MemoryEstimate.from_items((), host_items=host_items, transient_items=cudss_items + tuple(search_transient),
                                      external_items=external_items, external_extra=external_extra, methods=(method,))
@@ -1010,11 +1082,11 @@ def _time_estimate(settings_values, mesh, context):
     factor_scale = (CURL_CURL_LU_SCALE
                     * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT)
     factorization = eigen_factorization(context.solvers)
-    # the polished path (ARPACK floor 1e-6): a mixed factor (small operators factor in double, S5c) or, with cpml (a
-    # complex A, floored), any LDL^T of D A (solve_resonances polishes a double one there too)
-    if not config.has_bloch_phase and (
-            (factorization in MIXED_FACTORIZATIONS and operator_rows >= MIXED_EIGEN_MIN_UNKNOWNS)
-            or (factorization in LDLT_FACTORIZATIONS and config.needs_cpml)):
+    # the polished path (ARPACK floor 1e-6; complex64 basis rows: _single_basis): a mixed factor (small operators
+    # factor in double, S5c) or, with cpml (a complex A, floored), any LDL^T of D A (solve_resonances polishes a double
+    # one there too); the mixed-size rule (MIXED_EIGEN_MIN_UNKNOWNS) reads operator_rows
+    polished = _polished_search(factorization, operator_rows, not config.has_bloch_phase, config)
+    if polished:
         search_count = {'restarts': POLISHED_RESTARTS_GUESS}
     else:
         search_count = {'applications_per_basis': (APPLICATIONS_PER_BASIS_PER_AXIS_CELL
@@ -1025,14 +1097,16 @@ def _time_estimate(settings_values, mesh, context):
                            counter=physics_counter(context, 'assemblies'))
     # S9: the resonance filter per eigenpair of a pass (eigenfrequency._ResonanceFilter: A, and on tetrahedra the
     # sparse M and W, applied once per column block; was the "rest of the study": 628 ms against 16 ms on the Mie example)
-    candidate_filter = resonance_filter_time_item(context.backend, unknowns,
-                                                  3.0 * nnz if mesh.kind == TETRAHEDRON_MESH else nnz, eigenpairs)
+    candidate_filter = resonance_filter_time_item(   # tetrahedra without a Bloch phase: a symmetric search
+        context.backend, unknowns, 3.0 * nnz if mesh.kind == TETRAHEDRON_MESH else nnz, eigenpairs,
+        symmetric=mesh.kind == TETRAHEDRON_MESH and not config.has_bloch_phase, single_basis=_single_basis(polished))
     return te.combine((te.TimeEstimate((assembly, candidate_filter)),
                        context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES,
                                            dimensions=3, solves=1.0, factorizations=1.0, eigenpairs=eigenpairs,
                                            rhs=2.0, default_basis=ARNOLDI_BASIS_PER_WANTED * eigenpairs,
                                            factor_scale=factor_scale, operator_rows=float(operator_rows),
-                                           device_arnoldi=factorization in CUDSS_FACTORIZATIONS, **search_count)))
+                                           device_arnoldi=factorization in CUDSS_FACTORIZATIONS,
+                                           single_basis=_single_basis(polished), **search_count)))
 
 
 def _driven_time_estimate(settings_values, mesh, context):
@@ -1078,7 +1152,8 @@ _DESCRIPTION = (
     'hy / hz _re / _im / _abs (H = j curl E / (omega mu0 mu) at the complex omega), e_abs (primary), e_intensity, '
     'h_abs (cell centres), w_e = eps0 / 4 sum eps_c |E_c|^2 and eps_r, shown as cut planes. Memory: host dominates, '
     'the 3D factor grows ~ n^(4/3), n = E unknowns (~3 per cell; a solver size rule warns above 1e6 and refuses 4e6); '
-    'device 48 B per cell of fields plus the material arrays. heat_em_thermo_optic writes eps_r (+ eps_xx / eps_yy) '
+    'the device holds the eigen solve only: the 48 B per cell of resonance fields and (GPU, uncoupled, constant '
+    'materials) the material arrays stay on the host. heat_em_thermo_optic writes eps_r (+ eps_xx / eps_yy) '
     "as a background coupling. 'tetrahedra' mesh (finite elements): Nedelec edge elements (discretization), one "
     'material value per element, cpml faces as a PML shell of pml_cells x the maximum element size meshed with the '
     'window (complex stretch tensor), the same eigen solve (sparse mass), outputs sampled at points (cut planes on a '
@@ -1121,6 +1196,7 @@ EM_FDFD_3D = PhysicsType(
     shortest_wavelength=shortest_solved_wavelength,
     validate=_validate,
     memory_estimate=_memory_estimate,
+    parked_material_arrays=_parked_material_arrays,
     time_estimate=_time_estimate,
     dimensions=(3,),
     subpixel_smoothing=True,

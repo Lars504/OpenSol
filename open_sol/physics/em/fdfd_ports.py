@@ -85,6 +85,7 @@ class ModeSourcePhasor:
         self._normal_axis = 0 if port.normal == 'x' else 1
         self._upstream_cell = upstream_cell
         self._xp = physics.domain.xp
+        self._reach = None   # one_sided_tfsf_rhs's (key, xp int64 rows the source reaches) of add_to_rhs
         self._line_incident = None       # complex128 u_inc (run backend) on the line cells (solve range) once solved
         self._upstream_incident = None   # and on the upstream cells
         self._table = None
@@ -125,8 +126,10 @@ class ModeSourcePhasor:
         if self.mode is None or self.solved_omega != omega:
             raise ValueError(f"mode not solved yet: {self.port.label} has no mode at omega = {omega:.6g} rad/s "
                              f"(FDFDPhysics solves port modes at finalize and after every reassembly)")
-        one_sided_tfsf_rhs(rhs, system.operator, self._normal_axis, self.position, self._upstream_cell,
-                           slice(*self.port.solve_range), self._line_incident, self._upstream_incident)
+        # line-sized, from the stored operator entries of the rows the two lines reach (no full-grid u_inc or products)
+        self._reach = one_sided_tfsf_rhs(rhs, system, self._normal_axis, self.position, self._upstream_cell,
+                                         slice(*self.port.solve_range), self._line_incident,
+                                         self._upstream_incident, reach=self._reach)
 
     def mode_table(self):
         """Rows [mode number, Re n_eff, Im n_eff, loss dB/cm, Re n_group, edge field, selected] of the last solve's

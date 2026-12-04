@@ -28,13 +28,19 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   triangles: a held node on the window line), the core stays drawn-half. The `symmetry` feature has no apply: every
   outer face is already insulating, the exact even mirror of the FV cells and of the box method. Covered by
   examples/semiconductor/analytic_photoconductor_gain.
-
 - Solve method (`definition._newton_method`, built by `_newton_estimate` for both mesh kinds): its steps mirror
   `DriftDiffusionCore.solve` (equilibrium Poisson Newton, voltage ramp, coupled assemble / factorise / solve with chord
   steps, outputs); the run-time labels are `_time_estimate`'s part prefixes (`_EQUILIBRIUM_NEWTON`, `_NEWTON`,
   `_NEWTON_RAMP`, `_NEWTON_RE_SOLVE`) and item constants: a renamed or new Newton part changes both. The equilibrium
   work is `also_work` (a continued sweep value skips it); triangles and cusolver_qr name no run-time items (not
   estimated).
+
+## Memory and precision
+- The Newton state, Jacobian and SG / Bernoulli terms stay float64 on the host (scaled carriers span the 1e-150
+  floor to ~1, contact currents are differences of SG terms); the device holds only the float32 output fields (read by
+  couplings and state-dependent materials) and a cuDSS factor. The kept coupled factor lives across solves (plan reuse); a cold
+  start frees it before the equilibrium Poisson LU, so the estimate's Poisson phase before the coupled one holds.
+  Parking the output fields would save ~70 B per full-grid cell beside a factor of a few kB per window cell: kept.
 
 ## Self-tests
 - Tensor-mesh physics is checked by the examples (examples/semiconductor, examples/multiphysics); cases cover only what

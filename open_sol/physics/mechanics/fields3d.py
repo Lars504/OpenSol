@@ -2,7 +2,7 @@
 module; no cupy import, so definition3d can import the names."""
 from ...core.constants import DTYPE
 from .fields import PRESSURE_FIELDS
-from .kernels3d import OUTPUT_ARRAYS_3D
+from .kernels3d import OUTPUT_ARRAYS_3D  # noqa: F401 (re-exported: solver_fem3d, renderer3d)
 
 # Piezoelectric outputs (tetrahedra only, 0 without the setting piezoelectric; a tensor mesh renders them as 0 and keeps
 # no arrays): potential [V], E = -grad phi [V/m], D = e S + eps0 eps E [C/m^2].
@@ -21,12 +21,12 @@ PRESSURE_FIELDS_3D = PRESSURE_FIELDS
 
 
 class MechanicsFields3D:
-    """(nx, ny, nz) float32 displacement [m], total / elastic tensor strain [1], stress [Pa] and von Mises [Pa] at the
-    cell centres (0 in void cells), coupled temperature rise [K], body force [N/m^3] and applied temperature change [K];
-    arrays of xp (numpy or cupy)."""
+    """(nx, ny, nz) float32 coupled temperature rise [K], body force [N/m^3] and applied temperature change [K]
+    (INPUT_ARRAYS_3D) on xp (numpy or cupy). The outputs (displacement, strains, stresses, von Mises at the cell
+    centres) are no arrays here: SolidMechanics3DPhysics.output computes one on read."""
 
     def __init__(self, nx: int, ny: int, nz: int, xp):
         self.nx, self.ny, self.nz = nx, ny, nz
         self.shape = (nx, ny, nz)
-        for name in OUTPUT_ARRAYS_3D + INPUT_ARRAYS_3D:
+        for name in INPUT_ARRAYS_3D:
             setattr(self, name, xp.zeros(self.shape, dtype=DTYPE))

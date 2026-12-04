@@ -223,6 +223,10 @@ class FeatureType:
     # n_selected_cells = full-grid cells of the selection's bounding box, 3D boxes in 3D: meshing.selection_cells);
     # set on features that allocate per-region or per-frequency arrays (meshing.estimate_memory)
     memory_estimate: Callable | None = None
+    # True: memory_estimate(values, n_selected_cells, mesh_estimate, context) also gets the physics' MemoryContext
+    # (its resolved solvers: em_fdtd_3d monitor spectra by the stepper's spectrum_precision); the physics type then
+    # needs a memory_estimate of its own (meshing builds the context there)
+    memory_estimate_context: bool = False
     # stepper precisions the feature works at (validate checks the resolved 'stepper' solver)
     precisions: tuple = tuple(PRECISIONS)
     # MESH_KINDS of the meshes the feature works on (validate refuses an enabled one on another kind)
@@ -296,6 +300,11 @@ class PhysicsType:
     # context = meshing.MemoryContext: spec, physics_spec, parameters, registry, material_regions); the solver's own
     # arrays, not the MaterialGrid arrays of material_schema (meshing.estimate_memory counts those once)
     memory_estimate: Callable | None = None
+    # parked_material_arrays(spec, registry, physics_spec, parameters) -> MaterialGrid array names the solver parks on
+    # the host at its create or finalize (MaterialGrid.park; CPU, never raises for model errors): meshing books them
+    # neither as kept device arrays nor as host, the type's memory_estimate does (its build peak, a host item); None =
+    # none
+    parked_material_arrays: Callable | None = None
     # time_estimate(settings_values, mesh_estimate, context) -> core.time_estimate.TimeEstimate (CPU, unpriced; context
     # = model.time_estimate.TimeContext): the work per step / solve / wavelength as ops and solver roles' work, never
     # seconds; None = 'not estimated'

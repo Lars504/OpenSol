@@ -94,7 +94,14 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   first array (`elasticity3d._array_module`): keep new code in them xp-generic. Device sums are atomic scatter_add
   (round-off differs from the host bincount). The memory estimate books the byte-capped device chunk (mechanics
   definition3d calls `device_tangent_chunk_elements` / `tangent_chunk_element_bytes`). The 2D TangentAssembler has
-  no device twin.
+  no device twin. The device assembler keeps only float64 J^-1 / |det J| and S0 element rows per element and expands
+  gradients, weights and per-point S0 per chunk (`_device_geometry`): a new per-point input is expanded there and
+  counted in `tangent_chunk_element_bytes`, never kept per rule point.
+- DevicePatternCsr keeps no block-pattern indices or slots on the device: per group the scalar element dofs and uint16
+  column ranks (the scatter kernel recomputes each slot by the `_block_slots` rule: a slot-rule change edits both),
+  the scalar pattern and the free take; the Newton loop reads `product` / `reduced_values` only. `full()` /
+  `reduced()` upload the host indices per call (checks, pencils): never per Newton iteration. Estimates:
+  `device_pattern_bytes` (mechanics `_device_tangent_items`, the chunk sizing).
 - Element kernels (`tangent_kernel3d`: CUDA / numba / batched numpy-cupy; `tangent_kernel2d`: numba / numpy, planar
   groups only; module headers): a formula change edits the CUDA source, the numba twin and the batched elasticity
   helpers together (fem3d_tangent_assembler[_gpu], fem3d_tangent_kernel_numba, solid_fem_tangent_kernel_numba compare
@@ -140,13 +147,19 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   docstrings; all uncalibrated): entries per row only from `lagrange_entries_per_dof` (mesh-estimate counts; P2
   triangles ~11.5, measured 11.2 on heat_fem_cpu_gpu), never a constant; time estimates take `fem_time_system` (real
   unknowns x entries per row), never inflated "equivalent cells" (LU costs grow ~n^1.5 / ~n^2). The cuDSS first plan
-  peak was measured at ~39 B per entry (heat_fem_cpu_gpu).
+  peak was measured at ~39 B per entry (heat_fem_cpu_gpu, before the symmetry vouching: re-measure).
+- `cudss_diffusion_estimate(symmetric_known=)` follows `DiffusionDirectSolver.symmetric_known` of the system it books
+  (True: DiffusionSystem, FEMDiffusionSystemCommon, the 2D ElasticSystem; False, the default: MagneticFEMSystem, so
+  `fem_diffusion_estimate(symmetric_known=False)` there): a new owner that vouches sets both in the same edit.
+- `_factorize` unbinds a pcg (`release_operator`) before the new run-backend copy, so a re-assembly never holds two
+  device operators: the refactorisation transient books no second CSR (multigrid: the setup transients only).
 - Solve method of every diffusion physics, tensor (DiffusionSystem) and element meshes alike (`diffusion_solve_method`,
   model sub file "Solve methods"): it places the estimate's items by `diffusion_item_groups` (no label is retyped:
   host arrays -> assembly, the 'linear' tag -> solver set-up, `CUDSS_SOLVE_PHASE` -> solve, other run / phase items
-  -> write-back; untagged device arrays kept from the build belong to no step), so an estimator change keeps its item
-  in the right step only while it keeps that convention: a new host temporary ends its label with '(transient)', a
-  new solver array carries `solver_item('linear', ...)`, a re-assembly copy sits in `FEM_REFACTOR_PHASE`. The study
+  -> write-back, the DiffusionSystem `REASSEMBLY_PHASE` / `CAPACITY_REFRESH_PHASE` -> assembly; untagged device arrays
+  kept from the build belong to no step), so an estimator change keeps its item in the right step only while it keeps
+  that convention: a new host temporary ends its label with '(transient)', a new solver array carries
+  `solver_item('linear', ...)`, a re-assembly copy sits in `FEM_REFACTOR_PHASE`. The study
   part (what repeats: time steps, fixed point, Newton) is the physics' `repeat`; the linear job's steps come from
   `solvers.solve_steps` (`diffusion_solver_steps`: cuDSS / PARDISO double are Cholesky as DiffusionDirectSolver
   factors them).
@@ -155,7 +168,13 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 - Method and why: module header (cut at the elements wholly above the plane, never by centroid: a centroid split tears
   swept prism columns, 1.56x cuDSS's entries on sin_square_membrane_modes_3d). The count bounds a good ordering from
   above and fits nothing: a count below cudss_lu_entries / eigen_lu_entries (summary.json) means cuDSS orders worse,
-  a lead on its ordering options.
+  a lead on its ordering options. The cut axis is the one with the fewest separator nodes (`cut_axis='smallest'`):
+  the spread axis alone counted Nedelec 2 at 1.32x cuDSS's lu_nnz on the nanobeam eighth model (smallest 1.13x, nodes
+  0.92x either way). "Wholly above" is judged from the element's vertices (`element_lowest`), never from clique
+  points inside it: Nedelec sites (edge midpoints, face centroids) split a mesh layer's elements apart and the
+  separator zigzagged through the layer (87k-element nanobeam mesh: Nedelec 2 at 1.77x cuDSS, its nodes 0.97x). A
+  new clique cover whose points are not the vertices passes `element_lowest`. Compare a change of the cut rule with
+  `tools_profilers/memory_profilers/dissection_vs_cudss.py`.
 - "Elements" may be any clique cover of an operator's pattern with a point per unknown (physics/em/memory_estimates
   `_bor_factor_entries`: curl points of the tensor BOR operator).
 - `MeshDissection` (counted on first use, equal per digest) reaches estimates as `estimate.dissection` through
@@ -287,8 +306,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 
 ## Vector elasticity on tetrahedra (`elasticity3d.py`)
 - Numbering, Voigt rows, patterns, PML stretch: module header. Point evaluations (`element_strains_3d`,
-  `element_gradients_3d`) run on the displacement's module (cupy: J^-1 and element dofs uploaded once per map); physics
-  outputs stay on the host.
+  `element_gradients_3d`) run on the displacement's module (cupy, self-tests only: J^-1 and element dofs uploaded per
+  call, never kept on the dof map); physics outputs stay on the host, so a new device caller pays the uploads per call.
 - `elements3d.lagrange_basis_3d` returns memoised READ-ONLY arrays: never write into a basis / gradient table; the
   memo lookup stays inside the function (root "Selftest reuse"). Callers that need no gradients pass
   `gradients=False` (the P2 (p, 10, 3) table cost most of a located-sample evaluation).
@@ -302,6 +321,18 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   `HarmonicSystemBase` (header: `frequency_terms`, `set_frequency_load` / `set_held_offsets`, `solution` / `factor` /
   `fixed_value`, `ensure_assembled()`); `load_vector`, `operator` and `reactions` hold pencil terms only. Subclass
   hooks (`_assemble_terms`, `_physical_values`, ...) are for subclasses (grep `class .*HarmonicSystem` under physics).
+- Real stays real: pencil terms keep their own dtype (`part`, the DevicePencil terms), so a pencil without PML,
+  complex coefficient or damping term combines real values and factors real on a DevicePencil / HostPencil
+  (`pencil.reduced(omega)` / `operator(omega)` are always complex copies, the host SuperLU route factors those: a new
+  device or factor path reads the parts). Estimators book complex terms
+  / factor only for what makes them complex (pressure_acoustics: PML; impedance adds the real damping term; membrane:
+  loss / PML terms, ports' complex DtN extra).
+- harmonic_resonances' complex / general paths hand M to `device_factor_matvec` as it is (a real M stays float64 on
+  the device, a complex symmetric pencil its lower triangle, probed). A complex64 Krylov basis (eigen tolerance >=
+  `SINGLE_BASIS_MIN_TOLERANCE`) only on a complex symmetric cuDSS LDL^T, whose candidates then take the float64
+  unconjugated Rayleigh quotient: the fp32 Arnoldi error is ~1e-7 max |theta|, beyond the tolerance for resonances
+  far from the shift; a general pencil (Bloch) has no stationary quotient and keeps complex128. The membrane estimate
+  mirrors both.
 
 ## Mixed u-p (`mixed_elasticity.py`, `mixed_elasticity3d.py`; the mechanics mixed formulation)
 - B and M_p take the elasticity rules and weights (`_operator_at` / `_azimuthal_terms`: x 2 pi r RING, x pi r at m >= 1)
@@ -323,7 +354,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
 ## Squeeze film (`squeeze_film.py`; runtimes: physics/mechanics/squeeze_film.py tets, physics/membrane/squeeze_film.py)
 - Equation, units, vents and the two routes of w: module header. A shape that is not the film's own full coefficients
   goes through the volume source on the ACTIVE dof map (never the full map: a boundary dof's support outside the film
-  would count).
+  would count). An incompressible film factors its K part alone (real conductance: a real factor), never
+  `operator(0.0)` (a complex copy).
 
 ## Reduced sweeps (`reduced_harmonic.py`, `reduced_outputs.py`)
 - Contract: module headers and `HarmonicSystemBase.plan_reduced`. Per-frequency loads / held values go in as

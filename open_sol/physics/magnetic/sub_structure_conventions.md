@@ -37,12 +37,19 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   `_anisotropic_saturation`: a new mesh-kind rule goes into both.
 - Memory: magnetostatics / magnetostatics_3d add a cuDSS 'linear' factor through
   `fem.diffusion.cudss_diffusion_estimate` (refactorises when a material saturates); a saturating tensor model adds
-  `kept_preconditioner_bytes`. The time recipe still prices one setup / factorisation per saturation iteration (an over-estimate since the kept preconditioner).
+  `kept_preconditioner_bytes` and (multigrid, 2D) the loop's fresh setups as a transient phase beside the loop state
+  (run items), which the build peak does not see. The time recipe still prices one setup / factorisation per saturation iteration (an over-estimate since the kept preconditioner).
+  MagneticPhysics keeps no window nu / mu copy: while its saturation loop runs only the mu_dc window views (float32
+  material arrays) and the compact assembled nu of the saturating cells (`_assembled_reluctivity`, exactly what the
+  operator holds: the loop state moves on after the last solve, so B / |B| never read exp(state)); every reader of
+  nu goes through `_reluctivities`. MagneticPhysics3D likewise keeps views. Compact reads of a view take
+  `unravel_index` (a ravel of a window view copies the window).
 - Solve methods (model sub file "Solve methods"): magnetostatics / magnetostatics_3d (every mesh kind) through
   `definition_magnetostatics.magnetostatics_solve_method` = `fem.diffusion.diffusion_solve_method` + a 'saturate' step
   before 'fields'; `diffusion_item_groups` places items by kind only, so the estimator names its own drive / loop /
   post-processing items (sources / loop / fields) and the method moves them; a new own item that is not assembly goes
-  into one of those. The kept preconditioner is the 'linear' job's item (`KEPT_PRECONDITIONER_ITEM`).
+  into one of those. The kept preconditioner and the saturation loop's multigrid setups are the 'linear' job's items
+  (`KEPT_PRECONDITIONER_ITEM`, `solver_item('linear', ...)`).
   magnetic_fields_ac: `definition_ac._harmonic_method` mirrors RecycledFactor (tensor: host system built in the study;
   triangles: in finalize, run time of the 'linear' job only); its run-time labels are definition_ac's `_*_ITEM`
   constants.
@@ -83,7 +90,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   wrapper owns the hierarchy), and the wrapper is no PCGSolver, so the system's anchor check is not deferred to the
   CG's first sync. A new `_assemble` caller inside a loop must `offer_state` first, else nothing is kept. Keeping the
   hierarchy across a reused sweep's loops saved 1 of 9 setups and cost 20 % more CG iterations (bh example), so each
-  loop's first assembly builds fresh.
+  loop's first assembly builds fresh. The system's `_release_assembly` unbinds only a PCGSolver, so the wrapper drops
+  its own and its PCG's binding of the previous operator itself (`release_operator`, from offer_state and factorize):
+  never keep a reference to the previous operator across `_build` (the setup is the peak).
 - Single precision: the float32 CG stalls near a 1e-6 relative residual and iron cells (c 1 / mu_r of air's) keep |B|
   errors of percents (bh example: H_cores 8 % off at K = 100), so no stop floor can be met (a rounding floor of the
   tolerance did nothing): `Float32StallWatch` ends the loop. Validation warns on 'single' with a mu_dc contrast >= 100
@@ -114,6 +123,12 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - `selftests_3d.py`: the mu_r 1000 sphere uses first-order Richardson (a staircased high-mu body has excess
   polarizability first order in h: +6 % / +3 % core field at a / 10 / a / 20). The Ampere checks telescope only on
   uniform cells across the winding.
+- Device memory: post-processing runs axis by axis (`_flux_density_component`, `_flow_totals` on the per-axis
+  fv_diffusion_3d helpers): one component's face flows at a time beside the accumulators; a new field or total keeps
+  that (a 3-tuple of window components is the old 12-array field-update peak). Coil T per ampere lives on the HOST
+  (uploaded by the drive build per assembly, the J update and `_flow_totals`). `_assemble` first drops the stale drive
+  terms and calls the kept wrapper's `release_operator` (the system's release skips it, and a non-loop assembly gets
+  no `offer_state`); face flow / B reads between an assembly and its solve raise (`_assembled_unsolved`).
 - Memory: magnet3d_*_sphere coarse (149k cells, pcg multigrid) estimated build peak ~1.5x measured (from
   `solvers.multigrid.setup_extra_bytes`), the fine one (593k) ~10 % low; both predate setup_extra_bytes taking the
   largest setup step: re-measure.
@@ -151,6 +166,11 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
 - Tensor MagneticACPhysics runs the real DiffusionSystem assembly only for the mu_dc check, held cells, ring and the
   anchor check (`_AssemblyOnlySolver`), then assembles complex K in `ac_operator`. Complex face conductances are
   series means of complex c, so K(Re nu) + j K(Im nu) is NOT used (wrong at interfaces).
+  The real system keeps no Jacobi diagonal (`ignores_preconditioner`) and drops its A_solve after the checks (nothing
+  solves it: build_rhs / solve raise); its face conductances and assembled c stay for error_indicator
+  (`flux_jump_indicator`). The estimate (`_assembly_only_system_estimate`) books it pcg=False with A_solve a build
+  transient: a new reader of the real assembly keeps A_solve and moves it back. The kept `_HostSystem.operator` has no
+  matrix (face terms only): the eliminated `matrix_free` is the copy kept beside the factor.
 - Triangles: MagneticACFEMPhysics is no MagneticFEMPhysics subclass; it keeps a `MagneticFEMSystem` for the dof map,
   curl blocks and constraints only (its real 'linear' wrapper is never factorised). Load, mass, circuit rows and the
   loss integral on one rule make the circuit row and the Poynting identity exact to round-off. A solid conductor

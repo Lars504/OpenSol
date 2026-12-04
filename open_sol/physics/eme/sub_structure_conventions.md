@@ -38,6 +38,14 @@ vocabulary, studies and refusals are in their help texts and validation, the met
   `_layer_loss`).
 - Memory estimates: adjoint_objective has no estimate of its own: the physics estimators book the one
   EpsSensitivity per physics (`EMEBase._sensitivity`) when any adjoint_objective is enabled.
+- em_eme_3d keeps the reconstructed E (`EMEPhysics3D.field_arrays`, complex64) as host numpy on either backend: only
+  the renderer (host math on the read window / plane, one float32 upload) and solution_state read it. q_abs stays on
+  the run backend (state() feeds the loss couplings). 2D em_eme keeps its float32 field arrays on the device (they
+  are state() keys); hz keeps no h_abs (= |hz|: the renderer reads it from re / im).
+- The EpsSensitivity of both is host on either backend (the cache outlives the next solve): float64 cell_gradients
+  (2D: study_optimization gathers them on the host, `DesignRegion.gather`), float32 density; the renderers upload
+  the density per read (a restored snapshot's or the zero density is already on the run backend). A new device
+  reader of any of them uploads per read, never a kept device copy.
 - Solve methods (model sub file "Solve methods"): one builder for both types, `eme_solve_methods.eme_method`, over the
   `EMEBase._solve` order (sections, mode sets, interfaces + cascade, reconstruction, adjoint); 3D's per-section
   shift-invert takes `solvers.solve_steps.shift_invert_steps`. The labels of `shared_time_estimate` /

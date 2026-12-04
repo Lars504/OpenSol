@@ -293,7 +293,8 @@ def _check_fem_cudss(results_by_name):
     reference = min(superlu_modes, key=lambda value: abs(value - exact))
     normalized, details = cudss_eigen_comparison(
         solve, lambda result: [mode.n_eff for mode in result.modes], [reference], _CUDSS_TOLERANCE, 'n_eff',
-        info_keys=('single_residual', 'operator_applications'))
+        # cudss_mixed: polished, so a complex64 device basis (fem_modes single_basis): its 'arnoldi' record
+        info_keys=('single_residual', 'operator_applications', 'arnoldi'))
     details.update(n_eff_superlu=[[value.real, value.imag] for value in superlu_modes],
                    leaky_superlu=[reference.real, reference.imag])
     return _report(normalized, details)

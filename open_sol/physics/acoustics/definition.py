@@ -7,15 +7,16 @@ from dataclasses import replace
 import numpy as np
 
 from ...core.constants import DTYPE, EPS0, FACE_LABELS, FACES
-from ...core.memory_estimate import FLOAT32_BYTES, INT32_BYTES, MemoryEstimate
+from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, INT32_BYTES, MemoryEstimate
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...core.time_estimate import explicit_step_estimate, explicit_step_label
 from ...core.mirror import MIRROR_SIGNS, mirror_faces
 from ...core.monitors import probe_result
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, HALF_STORAGE_STEPPER_ROLE,
                                          axisymmetric_issues, geometry_param, is_axisymmetric, optional_material_param,
-                                         plain_number, point_cells, reports_model_checks, resolved_stepper_precision,
-                                         selected_material_data, study_duration, validate_points_inside)
+                                         parkable_material_arrays, plain_number, point_cells, reports_model_checks,
+                                         resolved_stepper_precision, selected_material_data, study_duration,
+                                         validate_points_inside)
 from ...model.definition_resonance import ResonanceProbe, point_trace_items, resonance_monitor_feature
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import line_orientation
@@ -27,15 +28,16 @@ from .axisymmetric import KERNEL_ROWS, radial_stability_factor
 from ...solvers.explicit_kernels import stepper_precision
 from .renderer import AcousticRenderer
 from .selftests import PHOTOACOUSTIC_DESCRIPTION, PHOTOACOUSTIC_SUMMARY, photoacoustic_disc_spec
-from .solver import (ACOUSTIC_PROPERTY_ARRAYS, ACOUSTIC_SCHEMA, BOUNDARY_TYPES, ELECTRIC_FIELD_SLOTS, HEATING_SLOT,
-                     MONOCLINIC_ARRAYS, OPTIONAL_ACOUSTIC_SCHEMA, PHOTOELASTIC_TENSOR_ARRAYS, PIEZO_ARRAYS, STEP_GRAPHS,
-                     AcousticPhysics)
+from .solver import (ACOUSTIC_PROPERTY_ARRAYS, ACOUSTIC_SCHEMA, BOUNDARY_TYPES, COEFFICIENT_INPUTS,
+                     ELECTRIC_FIELD_SLOTS, HEATING_SLOT, MONOCLINIC_ARRAYS, OPTIONAL_ACOUSTIC_SCHEMA, PARKABLE_ARRAYS,
+                     PHOTOELASTIC_TENSOR_ARRAYS, PIEZO_ARRAYS, STEP_GRAPHS, AcousticPhysics)
 from .sources import PROBE_COMPONENTS, VELOCITY_COMPONENTS, HeatingPulse, make_waveform
 
 PHYSICS_TYPE_NAME = 'elastic_waves'
 PHYSICS_NAME = 'acoustics'   # = selftests.PHYSICS_NAME (selftests never import this)
 PIEZO_COUPLING_TYPE_NAME = 'electrostatics_acoustics_piezo'   # = coupling/definitions_piezo (which imports physics)
 ACOUSTO_OPTIC_COUPLING_TYPE_NAME = 'acoustics_em_acousto_optic'   # = coupling/selftests_acoustics (shear strain reader)
+PHOTOACOUSTIC_COUPLING_TYPE_NAME = 'em_acoustics_photoacoustic'   # = coupling/definitions_acoustics
 _OFF_DIAGONAL_EM_TYPE = 'em_fdfd_hz'   # the EM type with an eps_xy slot: the isotropic shear term reads the shear too
 MIN_CELLS_PER_WAVELENGTH = 10   # resolution warning (shortest wavelength at the highest significant source frequency)
 
@@ -1001,6 +1003,41 @@ def _solver_faces(values) -> dict:
     return {face: 'rigid' if values[f'bc_{face}'] == _SYMMETRIC_FACE else values[f'bc_{face}'] for face in FACES}
 
 
+# ---- parked material arrays ----
+_HEAT_PULSE_FEATURE = 'heat_pulse_source'   # its HeatPulseSource reads gruneisen every step
+# arrays only couplings out of this physics read: the acousto-optic transforms (photoelastic), the bound charge (piezo)
+_READ_BY_COUPLINGS_OUT = ('photoelastic_p11', 'photoelastic_p12', *PHOTOELASTIC_TENSOR_ARRAYS, *PIEZO_ARRAYS)
+# couplings into this physics that write source slots only (no material array, no coefficient rebuild), with the
+# arrays their slots read on the device: heating_power every step (gruneisen), the electric_field slots at each
+# transfer (piezo; two-way: also the bound charge and the stiffened dt)
+_SLOT_COUPLINGS_IN = {PHOTOACOUSTIC_COUPLING_TYPE_NAME: ('gruneisen',), PIEZO_COUPLING_TYPE_NAME: PIEZO_ARRAYS}
+
+
+def _parked_material_arrays(spec, registry, physics_spec, parameters) -> tuple:
+    """MaterialGrid arrays elastic_waves moves to the host after its first coefficient build (AcousticPhysics
+    park_arrays): solver.PARKABLE_ARRAYS without gruneisen when a heat pulse feature reads it every step, under the
+    shared rule (definition_helpers.parkable_material_arrays over the elastic_waves material properties: no coupling
+    into the physics but the slot-only photoacoustic / piezo ones, which keep gruneisen / the piezo arrays; one
+    reading it keeps the photoelastic / piezo arrays). Names of unallocated optional arrays may be listed (the solver
+    and _allocated_parked skip them)."""
+    heat_pulse = any(feature.enabled and feature.type == _HEAT_PULSE_FEATURE for feature in physics_spec.features)
+    arrays = tuple(name for name in PARKABLE_ARRAYS if not (heat_pulse and name == 'gruneisen'))
+    return parkable_material_arrays(spec, registry, physics_spec, parameters,
+                                    {param.name for param in _MATERIAL_PROPERTIES}, arrays,
+                                    read_by_couplings_out=_READ_BY_COUPLINGS_OUT, slot_couplings_in=_SLOT_COUPLINGS_IN)
+
+
+def _allocated_parked(context) -> list:
+    """The _parked_material_arrays the build allocates: ACOUSTIC_SCHEMA always, an optional group (piezo, photoelastic
+    tensor) when a material sets one of its arrays to anything but None (meshing.optional_material_arrays)."""
+    groups = (PIEZO_ARRAYS, PHOTOELASTIC_TENSOR_ARRAYS)
+    triggered = {name for group in groups if any(context.material_sets(member, default=None) for member in group)
+                 for name in group}
+    return [name for name in _parked_material_arrays(context.spec, context.registry, context.physics_spec,
+                                                     context.parameters)
+            if name in ACOUSTIC_SCHEMA or name in triggered]
+
+
 def _create(ctx, physics_spec, values):
     envelope = (HeatingPulse(values['heating_pulse_width'], values['heating_pulse_delay'])
                 if values['heating_envelope'] == 'gaussian' else None)
@@ -1008,7 +1045,8 @@ def _create(ctx, physics_spec, values):
                            pml_cells=values['pml_cells'], pml_reflection=values['pml_reflection'],
                            courant=values['courant'], heating_envelope=envelope,
                            axisymmetric=is_axisymmetric(values),
-                           precision=stepper_precision(ctx.solvers(physics_spec.name)))
+                           precision=stepper_precision(ctx.solvers(physics_spec.name)),
+                           park_arrays=_parked_material_arrays(ctx.spec, ctx.registry, physics_spec, ctx.parameters))
 
 
 _GRAPHED_TRACES = ('field_probe', 'resonance_monitor')                         # ProbeRecorder: inside the step graph
@@ -1045,14 +1083,21 @@ def _numba_stepped(item_label):
                                   'strain accumulator', 'monoclinic strain rates'))
 
 
+_STEP_TEMPORARIES = 8          # full-grid float32 temporaries of AcousticPhysics._update_time_step
+# full-grid float32 temporaries of the numpy coefficients twin (kernels._coefficients_host: the moduli, the four corner
+# shear moduli and the corner mean stay alive through the face coefficients' temporaries; bools counted as one)
+_HOST_REBUILD_TEMPORARIES = 15
+
+
 def _memory_estimate(settings_values, mesh, context):
-    """5 fields (axisymmetric 6: + stt; float16 under half_storage) + 8 coefficient arrays + the pressure buffer
-    (float32 full grid), CPML psi slabs (8 per absorbing axis pair), a rigid keep mask, the probe traces over the study
-    duration in estimated acoustic steps, piezo / monoclinic: the strain accumulator (+ monoclinic: the rate buffers;
-    two-way: P and bound-charge buffers); build
-    extra: the stable-step temporaries of finalize; run: the elastic strain pair (first acousto-optic transfer or
-    strain render), the shear strain buffers (photoelastic tensor read by an acousto-optic coupling), the piezo last
-    field / shear drive (first field transfer) and the trace growth."""
+    """5 fields (axisymmetric 6: + stt; float16 under half_storage) + 5 to 8 coefficient arrays (solver._set_storage)
+    + the pressure buffer (float32 full grid), CPML psi slabs (8 per absorbing axis pair), a bool rigid keep mask, the
+    probe traces over the study duration in estimated acoustic steps, piezo / monoclinic: the strain accumulator (+
+    monoclinic: the rate buffers; two-way: P and bound-charge buffers); build extra: the stable-step temporaries of
+    finalize, or the parked material arrays before the fields exist (_parked_material_arrays: host items then, with
+    the host coefficient rebuild); run: the elastic strain pair (first acousto-optic transfer or strain render), the
+    shear strain buffers (photoelastic tensor read by an acousto-optic coupling), the piezo last field / shear drive
+    (first field transfer) and the trace growth."""
     cells = int(mesh.n_cells)
     axisymmetric = is_axisymmetric(settings_values)
     n_fields = 6 if axisymmetric else 5
@@ -1063,14 +1108,19 @@ def _memory_estimate(settings_values, mesh, context):
     slab_y = layer * sum(settings_values[f'bc_{face}'] == 'absorbing' for face in ('y_lo', 'y_hi'))
     has_rigid = any(feature.enabled and feature.type == 'rigid_domain' for feature in context.physics_spec.features)
     psi_cells = max(slab_x, 1) * int(mesh.ny) + max(slab_y, 1) * int(mesh.nx)
+    # solver._set_storage: c11, c12, c66c, vb_x, vb_y; + c22 when a material sets c11 / c22 (else c22 is c11); + va_x,
+    # va_y when a material sets acoustic_damping (else the lossless velocity kernels)
+    n_coefficients = (5 + int(context.material_sets('c11') or context.material_sets('c22'))
+                      + 2 * int(context.material_sets('acoustic_damping')))
     items = ((f"vx, vy, sxx, syy, sxy{', stt' if axisymmetric else ''} ({n_fields} x "
               f"{'float16' if half else 'float32'})", n_fields * field_bytes * cells),
-             ('stiffness and velocity coefficients (8 x float32)', 8 * FLOAT32_BYTES * cells),
+             (f'stiffness and velocity coefficients ({n_coefficients} x float32)',
+              n_coefficients * FLOAT32_BYTES * cells),
              ('pressure buffer (float32)', FLOAT32_BYTES * cells),
              ('CPML memory variables', 4 * FLOAT32_BYTES * psi_cells),
              ('CPML profiles and slab maps', (8 * FLOAT32_BYTES + INT32_BYTES) * (int(mesh.nx) + int(mesh.ny))),
              ('radius rows (float32)', KERNEL_ROWS * FLOAT32_BYTES * int(mesh.nx) if axisymmetric else 0),
-             ('rigid keep mask (float32)', FLOAT32_BYTES * cells if has_rigid else 0))
+             ('rigid keep mask (bool)', BOOL_BYTES * cells if has_rigid else 0))
     piezo = any(context.material_sets(name) for name in PIEZO_ARRAYS)
     monoclinic = any(context.material_sets(name) for name in MONOCLINIC_ARRAYS)
     two_way = piezo and two_way_piezo(context.spec, context.physics_spec.name)
@@ -1093,7 +1143,27 @@ def _memory_estimate(settings_values, mesh, context):
     method = _time_loop_method(settings_values, mesh, context, acoustic_dt, strain=strain[0], shear=shear[0],
                                piezo_drive=piezo_drive[0],
                                traces=([label for label, _ in trace_growth], [label for label, _ in host_items]))
-    return MemoryEstimate.from_items(items + tuple(trace_items), build_extra=8 * FLOAT32_BYTES * cells,
+    # build peak: the stable-step temporaries (_update_time_step) of finalize beside every kept array; parked material
+    # arrays (meshing books them nowhere else) stay on the device from the materials stage until the first coefficient
+    # build of create (beside the storage choice's bool temporaries), and the fields, the rigid mask, the pressure
+    # buffer and the two-way piezo buffers (enable_bound_charge, coupling create) exist only after that first time
+    # step, which uploads a parked rho beside its temporaries
+    build_extra = _STEP_TEMPORARIES * FLOAT32_BYTES * cells
+    parked = _allocated_parked(context)
+    if parked:
+        parked_bytes = FLOAT32_BYTES * len(parked) * cells
+        later = (n_fields * field_bytes + FLOAT32_BYTES + (BOOL_BYTES if has_rigid else 0)
+                 + (3 * FLOAT32_BYTES if two_way else 0)) * cells
+        build_extra = max(parked_bytes + 2 * BOOL_BYTES * cells - later,
+                          build_extra + (FLOAT32_BYTES * cells if 'rho' in parked else 0))
+        host_items = tuple(host_items) + ((f"material arrays parked on the host ({', '.join(parked)}, float32)",
+                                           parked_bytes),)
+        if not set(parked).isdisjoint(COEFFICIENT_INPUTS):   # AcousticPhysics._rebuild_on_host
+            downloaded = sum(1 for name in COEFFICIENT_INPUTS if name not in parked)
+            host_items += (('host coefficient rebuild (numpy twin: outputs, temporaries, unparked inputs; '
+                            'approximate)', FLOAT32_BYTES * (n_coefficients + _HOST_REBUILD_TEMPORARIES + downloaded)
+                            * cells + (BOOL_BYTES * cells if has_rigid else 0)),)
+    return MemoryEstimate.from_items(items + tuple(trace_items), build_extra=build_extra,
                                      host_items=host_items, run_items=[strain, shear, piezo_drive] + trace_growth,
                                      methods=(method,))
 
@@ -1335,6 +1405,7 @@ ELASTIC_WAVES = PhysicsType(
     steps_in_time=lambda settings_values: True,
     validate=_validate_physics,
     memory_estimate=_memory_estimate,
+    parked_material_arrays=_parked_material_arrays,
     time_estimate=_time_estimate,
     solver_roles={'stepper': HALF_STORAGE_STEPPER_ROLE},
     backends=('gpu', 'cpu'),   # core.kernels twins (numpy) on the cpu; half_storage refused there by explicit_kernels

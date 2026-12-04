@@ -60,10 +60,11 @@ CUDSS_MIXED_FULL_SOLVES = 4.0
 CUDSS_KEPT_ORDERING_PLAN_FRACTION = 0.25
 # DevicePencil pool bytes per stored entry of the full pattern beside its term values: the factor's device index maps
 # (refactorize_device_values: rows, columns, lower take, the lower triangle's rows / indices; a lower-stored pencil's
-# refactorize_device_lower: the lower triangle's rows / indices alone) and one frequency's transients (the combined
-# values and the product of the term being added to them, DevicePencil.combined; complex128)
+# refactorize_device_lower: the lower triangle's rows / indices alone) and one frequency's transient (the combined
+# values in the stored layout, DevicePencil.combined: complex128, each term added in place by
+# sparse_direct._pencil_axpy_kernel)
 DEVICE_PENCIL_MAP_BYTES = 14
-DEVICE_PENCIL_TRANSIENT_BYTES = 32
+DEVICE_PENCIL_TRANSIENT_BYTES = 16
 LOWER_STORED_FRACTION = 0.55   # lower triangle + diagonal / all entries of a symmetric FEM pattern (rounded up)
 DEVICE_PENCIL_LOWER_MAP_BYTES = 8 * LOWER_STORED_FRACTION
 
@@ -203,11 +204,13 @@ def _to_superlu_text():
 
 def device_pencil_bytes(entries, term_value_bytes, symmetric=False) -> int:
     """Estimated pool bytes of a DevicePencil of `entries` stored entries whose terms take term_value_bytes (one value
-    size per term, e.g. (16, 8) for complex K and real M) plus its factor's maps and per-frequency transients; a
-    symmetric pencil keeps its terms on the lower triangle only (R4) and its factor the lower triangle's maps."""
-    term_bytes = sum(int(size) for size in term_value_bytes) * (LOWER_STORED_FRACTION if symmetric else 1.0)
+    size per term, e.g. (16, 8) for complex K and real M: ShiftPencil keeps real terms float64) plus its factor's maps
+    and per-frequency transient; a symmetric pencil keeps its terms on the lower triangle only (R4), its factor the
+    lower triangle's maps and combines the lower triangle's values."""
+    fraction = LOWER_STORED_FRACTION if symmetric else 1.0
+    term_bytes = sum(int(size) for size in term_value_bytes) * fraction
     map_bytes = DEVICE_PENCIL_LOWER_MAP_BYTES if symmetric else DEVICE_PENCIL_MAP_BYTES
-    return int(math.ceil(int(entries) * (term_bytes + map_bytes + DEVICE_PENCIL_TRANSIENT_BYTES)))
+    return int(math.ceil(int(entries) * (term_bytes + map_bytes + DEVICE_PENCIL_TRANSIENT_BYTES * fraction)))
 
 
 CUDSS_SOLVE_PHASE = 'cuDSS solve'   # transient phase of one solve or probe: solve_peak_bytes
@@ -218,13 +221,13 @@ CUDSS_MIXED_SOLVE_VECTORS = 2 * GMRES_RESTART + 10   # + the GMRES basis and dir
 
 def operator_copy_bytes(n_unknowns, entries, value_bytes=16, symmetric=True, mixed=False) -> int:
     """Pool bytes of the CSR copies a CudssFactorization keeps per plan (_plan: value dtype, the lower triangle +
-    diagonal when symmetric; mixed: + the half-size factor copy) of `entries` stored entries (int32 indices); the rhs
-    buffer and row scale: solve_buffer_bytes, a solve's vectors: solve_peak_bytes."""
+    diagonal when symmetric; mixed: + the half-size factor values on the same int32 index arrays) of `entries` stored
+    entries; the rhs buffer and row scale: solve_buffer_bytes, a solve's vectors: solve_peak_bytes."""
     n_unknowns, entries = int(n_unknowns), int(entries)
     stored = (entries + n_unknowns) // 2 if symmetric else entries
-    copies = ((value_bytes, value_bytes // 2) if mixed else (value_bytes,))
+    values = value_bytes + (value_bytes // 2 if mixed else 0)
     diagonal = value_bytes * n_unknowns if symmetric else 0
-    return sum((copy_bytes + 4) * stored + 4 * (n_unknowns + 1) for copy_bytes in copies) + diagonal
+    return (values + 4) * stored + 4 * (n_unknowns + 1) + diagonal
 
 
 def solve_buffer_bytes(n_unknowns, value_bytes=16, mixed=False) -> int:

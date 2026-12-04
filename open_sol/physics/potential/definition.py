@@ -10,7 +10,8 @@ from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, M
 from ...core import time_estimate as te
 from ...core.time_estimate import diffusion_time_estimate
 from ...fem.diffusion import (DiffusionWords, active_dofs, cudss_back_end, cudss_diffusion_estimate,
-                              diffusion_solve_method, fem_diffusion_estimate, fem_time_system, painted_fraction)
+                              diffusion_solve_method, fem_diffusion_estimate, fem_time_system, painted_fraction,
+                              pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE,
                                          DISCRETIZATION_PARAM,
@@ -894,10 +895,13 @@ def _make_create(kind):
 
 def _make_memory_estimate(kind):
     """memory_estimate: PotentialFields2D (float32 full grid; + q_joule with currents, + rho_ion with electrostatics)
-    plus the window DiffusionSystem (a set xy coefficient: 9-point pattern) and a cuDSS 'linear' factor
-    (fem.diffusion.cudss_diffusion_estimate); element meshes: on the active elements; driven terminals: the basis solutions
-    (DC + one per waveform), the superposition buffer and two zero sources (run items, first step); tetrahedra: the
-    3D fields (+ E_z and the z flux) per element + the FEM 3D system; a 3D tensor mesh (refused by validate) nothing."""
+    plus the window DiffusionSystem (a set xy coefficient: 9-point pattern; electrostatics: + the three eps0-scaled
+    float32 coefficient windows PotentialPhysics._coefficients holds through each assembly, on the build peak and, when
+    the run re-assembles (_operator_changes: refactorizes), its re-assembly / re-setup phases) and a
+    cuDSS 'linear' factor (fem.diffusion.cudss_diffusion_estimate); element meshes: on the active elements; driven
+    terminals: the basis solutions (DC + one per waveform; superposed in place into the fields: run items, first
+    step); tetrahedra: the 3D fields (+ E_z and the z flux) per element + the FEM 3D system; a 3D tensor mesh (refused
+    by validate) nothing."""
     spec = KINDS[kind]
     n_fields = 7 + int(spec.with_joule) + int(spec.with_ions)
 
@@ -920,24 +924,39 @@ def _make_memory_estimate(kind):
             return MemoryEstimate()
         n_waveforms = _driven_waveform_count(context.physics_spec) if spec.with_ions else 0
         window_cells = window_cell_count(mesh)
-        driven_bytes = ((n_waveforms + 2) * 5 + 2) * FLOAT32_BYTES * window_cells if n_waveforms else 0
+        driven_bytes = (n_waveforms + 1) * 5 * FLOAT32_BYTES * window_cells if n_waveforms else 0
         fields = MemoryEstimate.from_items(
             ((f'fields ({n_fields} x float32)', n_fields * FLOAT32_BYTES * int(mesh.n_cells)),),
-            run_items=((f'driven terminal bases ({n_waveforms} waveforms + DC, superposition)', driven_bytes),))
+            run_items=((f'driven terminal bases ({n_waveforms} waveforms + DC, 5 x float32 window each)',
+                        driven_bytes),))
         cross_term = context.material_sets(spec.coefficient_arrays[2])
         from ...model.schema import solver_backend   # where a multigrid setup aggregates
         system = diffusion_system_estimate(window_cells, linear_solver_precision(context), cross_term=cross_term,
                                            mixed=linear_solver_mixed(context),
                                            multigrid=linear_solver_multigrid(context),
                                            direct=linear_solver_direct(context),
+                                           pcg=pcg_linear_solver(context.solvers),
                                            azimuthal=azimuthal_order_of(settings_values) != 0,
                                            wrap=mesh.domain_map is not None and mesh.domain_map.angle_wrap != 'none',
+                                           # polar / spherical window: the kept r_c d_angle length array
+                                           polar=mesh.domain_map is not None and mesh.domain_map.kind != 'cartesian',
                                            flux=True, dissipation=spec.with_joule,   # _update_derived_fields per solve
-                                           backend=solver_backend(context.spec))
-        parts = [fields, system]
+                                           backend=solver_backend(context.spec),
+                                           conformal=bool(context.spec.solver_defaults.conformal_boundaries),
+                                           refactorizes=refactorizes)   # Newton / eps(T), sigma(T): run re-setups
+        scaled = []
+        if spec.coefficient_scale != 1.0:   # eps0 eps_dc: scaled float32 windows alive through assemble (currents: views)
+            scaled_bytes = len(spec.coefficient_arrays) * FLOAT32_BYTES * window_cells
+            system = replace(system, gpu_build_peak=system.gpu_build_peak + scaled_bytes)
+            if refactorizes:   # also beside a run re-assembly and its multigrid re-setup (the phases of `system`)
+                label = 'eps0-scaled coefficient windows (3 x float32)'
+                phases = ('re-assembly', 'refactorisation') if linear_solver_multigrid(context) else ('re-assembly',)
+                scaled.append(MemoryEstimate.from_items(
+                    transient_items=tuple((phase, label, scaled_bytes) for phase in phases)))
+        parts = [fields, system, *scaled]
         if cudss:   # DiffusionDirectSolver factorises the kept A_solve
             parts.append(cudss_diffusion_estimate(window_cells, (9 if cross_term else 5) * window_cells, 2, cudss,
-                                                  input_copy=False, refactorizes=refactorizes))
+                                                  input_copy=False, refactorizes=refactorizes, symmetric_known=True))
         return _with_potential_method(combine(parts), kind, settings_values, context, refactorizes, window_cells,
                                       'one value per cell of the window', 9 if cross_term else 5,
                                       driven_waveforms=n_waveforms)

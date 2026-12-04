@@ -6,7 +6,8 @@ from dataclasses import replace
 from ...core.backend import to_host
 from ...core.constants import FREE_MESH_KINDS, N_A, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine,
-                                     diffusion_system_estimate, host_lu_bytes, solver_item, window_cell_count)
+                                     diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
+                                     solver_item, window_cell_count)
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces
 from ...core.renderer import FieldInfo
 from ...core.solve_method import HeldObject
@@ -14,7 +15,7 @@ from ...core.time_estimate import (DIFFUSION_RHS_ITEM, HeldValues, HostStream, T
                                    combine as combine_time, diffusion_probe_count, diffusion_time_estimate)
 from ...fem.diffusion import (DiffusionWords, active_dofs, cudss_back_end, cudss_diffusion_estimate,
                               diffusion_item_groups, diffusion_solve_method, fem_diffusion_estimate,
-                              fem_solve_host_ops, fem_time_system, painted_fraction)
+                              fem_solve_host_ops, fem_time_system, painted_fraction, pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (
     AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
@@ -889,7 +890,11 @@ def _steps_in_time(settings_values):
 
 
 def _operator_follows_state(context, transient) -> bool:
-    """Whether the run re-assembles and refactorises the heat operator: k (transient: rho, cp) follows a state or t."""
+    """Whether the run re-assembles or refactorises the heat operator: k (transient: rho, cp) follows a state or t, or a
+    radiation feature re-linearises its loss (transient: per step; steady: per re-linearisation), which refreshes the
+    diagonal and sets the linear solver up again (multigrid re-setup / direct refactorisation) inside the run."""
+    if any(feature.enabled and feature.type == 'radiation' for feature in context.physics_spec.features):
+        return True
     return material_follows_state(context, ('k', 'k_xx', 'k_yy', 'k_zz', 'k_xy') + (('rho', 'cp') if transient else ()))
 
 
@@ -927,8 +932,12 @@ def _memory_estimate(settings_values, mesh, context):
     # flux: heat_flux_magnitude (renderer reads, snapshots, error_indicator) after a solve; backend: where a multigrid
     # setup aggregates
     from ...model.schema import solver_backend
+    # conformal: cut cells keep the assembly maps (an upper bound where the domain's coordinates refuse them)
     solver_options = dict(mixed=linear_solver_mixed(context), multigrid=linear_solver_multigrid(context),
-                          direct=linear_solver_direct(context), flux=True, backend=solver_backend(context.spec))
+                          direct=linear_solver_direct(context), pcg=pcg_linear_solver(context.solvers), flux=True,
+                          backend=solver_backend(context.spec),
+                          conformal=bool(context.spec.solver_defaults.conformal_boundaries),
+                          refactorizes=refactorizes)
     wrap = mesh.domain_map is not None and mesh.domain_map.angle_wrap != 'none'   # phi wrap: 2 more build slots
     cross_term = not context.spec.is_3d and context.material_sets('k_xy')
     if context.spec.is_3d:
@@ -937,15 +946,17 @@ def _memory_estimate(settings_values, mesh, context):
                                            **solver_options)
     else:
         window_cells = window_cell_count(mesh)
+        # polar / spherical window: the system keeps one window array of r_c d_angle lengths
+        polar = mesh.domain_map is not None and mesh.domain_map.kind != 'cartesian'
         system = diffusion_system_estimate(window_cells, precision, cross_term=cross_term, transient=transient,
-                                           azimuthal=azimuthal_order_of(settings_values) != 0, wrap=wrap,
+                                           azimuthal=azimuthal_order_of(settings_values) != 0, wrap=wrap, polar=polar,
                                            **solver_options)
     parts = [fields, system]
     row_entries = 7 if context.spec.is_3d else 9 if cross_term else 5
     if cudss:   # DiffusionDirectSolver factorises the kept A_solve
         parts.append(cudss_diffusion_estimate(window_cells, row_entries * window_cells,
                                               3 if context.spec.is_3d else 2, cudss, input_copy=False,
-                                              refactorizes=refactorizes))
+                                              refactorizes=refactorizes, symmetric_known=True))
     estimate = combine(parts)
     if context.spec.study.type == THERMAL_NOISE_STUDY:
         noise = _line_block_noise_estimate(mesh, context)
@@ -1240,7 +1251,8 @@ def _line_block_noise_estimate(mesh, context):
                   for params in feature_params)
     n_rhs = len(context.spec.materials) + 1   # contribution parts + 'other' at most
     precision = shifted.values['precision']
-    entries =(9 if context.material_sets('k_xy') else 5) * cells
+    entries_per_row = 9 if context.material_sets('k_xy') else 5
+    entries = entries_per_row * cells
     # LineBlockSolver.chunk_size takes min(shifts, MAX_CHUNK_SHIFTS, MEMORY_FRACTION x pool room / per shift) (room:
     # budget - pool used, at most the free device memory), so a chunk never outgrows the budget: one shift is what must
     # fit (as the FDFD wavelength batch books one)
@@ -1251,7 +1263,12 @@ def _line_block_noise_estimate(mesh, context):
         transient_items=(('thermal noise chunk',
                           solver_item('shifted', f'thermal noise line-block chunk (1 of up to {chunk} shifts, sized to '
                                                  'the free memory at run time)'),
-                          line_block_shift_bytes(n_blocks, block_size, cells, n_rhs, precision)),))
+                          line_block_shift_bytes(n_blocks, block_size, cells, n_rhs, precision)),
+                         # HarmonicHeatOperator: the system keeps no A_eff CSR, full_operator rebuilds it once
+                         ('thermal noise operator', 'rebuilt A_eff of the heat system (DiffusionSystem.full_operator)',
+                          diffusion_full_operator_bytes(cells, entries_per_row, entries_per_row,
+                                                        FLOAT64_BYTES if linear_solver_precision(context) == 'float64'
+                                                        else FLOAT32_BYTES))))
 
 
 _MODE_PAIR = (('weighting', ('mode_pair',)),)

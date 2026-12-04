@@ -5,8 +5,7 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
-                                     FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, host_lu_bytes,
-                                     solver_item)
+                                     FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, host_lu_bytes, solver_item)
 from ...core.solve_method import HeldObject
 from ...model.definition_helpers import eigen_factorization, eigen_role, eigen_subspace_size
 from ...model.expressions import referenced_names
@@ -281,8 +280,8 @@ def _create(ctx, physics_spec, settings_values):
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """3 complex64 E fields + float32 q_abs on the device, the adjoint cache (run item), per-mode-solve and field-block
-    transients, one cuDSS factor at a time outside the pool (cudss eigen node); host items mostly (comments)."""
+    """float32 q_abs on the device (the 3 complex64 E fields and the adjoint cache are host), per-mode-solve and q_abs
+    block transients, one cuDSS factor at a time outside the pool (cudss eigen node); host items mostly (comments)."""
     nx, ny = int(mesh.nx), int(mesh.ny)
     slices = mesh.window_axis_cells[2]   # z slices of the window
     points = nx * ny
@@ -301,18 +300,24 @@ def _memory_estimate(settings_values, mesh, context):
         host_lu_bytes(unknowns), unknowns, entries, symmetric=False, eigen=True, role='eigen'))
     # one mode solve at a time (cross_section_modes.solve_prepared_modes: the factor is local, freed on return), so its
     # device vectors are one transient phase. cuDSS general LU in double (the transverse-H operator is not complex
-    # symmetric): the equilibrated complex128 CSR copy, rhs / equilibration / solution / applied vectors and the
-    # uploaded diagonal B of device_factor_matvec
+    # symmetric): the equilibrated CSR copy, rhs / equilibration / solution / applied vectors and the diagonal B of
+    # device_factor_matvec, a device vector. E1: a real operator (lossless cross-section without PML) factors in float64
+    # and B is a float64 vector; its solves of the complex Krylov vectors run as two real solves (complex128 vectors)
     mode_solve = []
     external_items, external_extra = (), 0
     if on_device:
-        mode_solve = [('cuDSS operator copy (complex128 CSR)',
-                       operator_copy_bytes(unknowns, entries, COMPLEX128_BYTES, symmetric=False)),
+        from ...solvers.device_matrices import device_matrix_bytes
+        from ..em.memory_estimates import real_cross_section_operator
+        real = real_cross_section_operator(settings_values, context)
+        value_bytes, value_type = (FLOAT64_BYTES, 'float64') if real else (COMPLEX128_BYTES, 'complex128')
+        mode_solve = [(f'cuDSS operator copy ({value_type} CSR)',
+                       operator_copy_bytes(unknowns, entries, value_bytes, symmetric=False)),
                       ('cuDSS rhs buffer, row scale and one solve\'s vectors',
-                       solve_buffer_bytes(unknowns, COMPLEX128_BYTES) + solve_peak_bytes(unknowns, COMPLEX128_BYTES)),
-                      ('device mass diagonal B (complex128 CSR)', COMPLEX128_CSR_ENTRY_BYTES * unknowns
-                       + INT32_BYTES * (unknowns + 1))]
-        permanent, external_extra = factor_device_bytes(unknowns, entries, COMPLEX128_BYTES, dimensions=2,
+                       solve_buffer_bytes(unknowns, value_bytes) + solve_peak_bytes(unknowns, COMPLEX128_BYTES)),
+                      (f'device mass diagonal B ({value_type} vector) and B x (complex128)',
+                       device_matrix_bytes(unknowns, unknowns, symmetric=False, real=real, diagonal=True)
+                       + COMPLEX128_BYTES * unknowns)]
+        permanent, external_extra = factor_device_bytes(unknowns, entries, value_bytes, dimensions=2,
                                                         symmetric=False)
         external_items = ((solver_item('eigen', 'cuDSS cross-section LU factor (one section at a time)'), permanent),)
     # the device Krylov-Schur basis (gpu backend, eigs' size rule) lives for one mode solve, host ARPACK's is host
@@ -329,27 +334,29 @@ def _memory_estimate(settings_values, mesh, context):
     cache_item = ('mode-set cache (capped)', min(max(slices, 1) * mode_set_bytes, MODE_CACHE_BYTES))
     cascade_item = ('partial cascades and interfaces (8 N^2 per section)', 8 * COMPLEX128_BYTES * n_modes ** 2 * slices)
     field_items = (('field reconstruction block', 2 * 3 * COMPLEX128_BYTES * FIELD_BLOCK_SLICES * points),
-                   ('absorbed power block (|E|^2, Gauss mean, loss)', 2 * FLOAT64_BYTES * FIELD_BLOCK_SLICES * points))
+                   ('absorbed power block (|E|^2, Gauss mean, loss)', 2 * FLOAT64_BYTES * FIELD_BLOCK_SLICES * points),
+                   # solver3d: the reconstructed E stays on the host on either backend (renderer uploads one float32
+                   # read)
+                   ('EME E fields (3 x complex64, host)', 3 * COMPLEX64_BYTES * n_cells))
     host_items = factor_items + host_basis + (operators_item, cache_item, cascade_item, *field_items)
-    # _reconstruct uploads one complex64 component block and one float32 q_abs block at a time (freed after the copy)
-    block_slices = max(min(FIELD_BLOCK_SLICES, slices), 1)
     # the mode solve's arrays are all the 'eigen' job's (factor copies, its B upload, the Krylov basis)
     solve_labels = [solver_item('eigen', label) for label, _ in mode_solve]
-    upload_items = [('field reconstruction', 'field block upload (complex64)', COMPLEX64_BYTES * block_slices * points),
-                    ('field reconstruction', 'absorbed power block upload (float32)',
+    # _reconstruct uploads one float32 q_abs block at a time (freed after the copy)
+    upload_items = [('field reconstruction', 'absorbed power block upload (float32)',
                      FLOAT32_BYTES * max(min(FIELD_BLOCK_SLICES // 3, slices), 1) * points)]
     transient_items = [('section mode solve', label, size)
                        for label, (_, size) in zip(solve_labels, mode_solve)] + upload_items
     run_items, features = [], [feature for feature in context.physics_spec.features if feature.enabled]
     adjoint_labels = []
     if any(feature.type == 'adjoint_objective' for feature in features):   # one EpsSensitivity per physics
-        run_items.append(('adjoint sensitivity cache (3 x float64 + float32)',
-                          (3 * FLOAT64_BYTES + FLOAT32_BYTES) * n_cells))
-        adjoint_host = (('host adjoint gradients and density (4 x float64)', 4 * FLOAT64_BYTES * n_cells),
+        # solver3d._cascade_sensitivity: host on either backend (the renderer uploads the density per read): the
+        # float64 cell gradients and float32 density kept, the float64 density while it is summed
+        adjoint_host = (('host adjoint gradients (3 x float64), density (float64 sum, float32 kept)',
+                         (4 * FLOAT64_BYTES + FLOAT32_BYTES) * n_cells),
                         ('adjoint slice products block (complex128)',
                          3 * COMPLEX128_BYTES * FIELD_BLOCK_SLICES * points))
         host_items += adjoint_host
-        adjoint_labels = [run_items[-1][0]] + [label for label, _ in adjoint_host]
+        adjoint_labels = [label for label, _ in adjoint_host]
     sweep_items = length_sweep_host_items(features, n_modes)
     host_items += sweep_items
     eigen = (context.solvers or {}).get('eigen')
@@ -370,7 +377,7 @@ def _memory_estimate(settings_values, mesh, context):
                     'applied': solve_labels[1:3] if on_device else [],
                     'basis': device_basis[0] if device_basis else host_basis[0][0]})
     return MemoryEstimate.from_items(
-        (('EME E fields (3 x complex64) and q_abs (float32)', (3 * COMPLEX64_BYTES + FLOAT32_BYTES) * n_cells),),
+        (('EME absorbed power q_abs (float32)', FLOAT32_BYTES * n_cells),),
         host_items=host_items, run_items=run_items, transient_items=transient_items, external_items=external_items,
         external_extra=external_extra, methods=(method,))
 
@@ -395,12 +402,12 @@ def _time_estimate(settings_values, mesh, context):
     layers = points * slices
     gauss = 3.0 if lossy_materials(context) else 1.0
     # per slice its rows (a download on the gpu) and their comparison; E_x, E_y, E_z of both directions per Gauss row,
-    # |E|^2 / Gauss mean / transposes, the complex64 field and float32 q_abs uploads
+    # |E|^2 / Gauss mean / transposes, the complex64 field written into its host arrays, the float32 q_abs uploads
     solve_ops = ((slices, te.Transfer(_LAYER_ROWS * FLOAT32_BYTES * points)),
                  te.HostStream(3.0 * _LAYER_ROWS * FLOAT64_BYTES * layers),
                  te.DenseFlops(8.0 * 6.0 * gauss * n_modes * layers, host=True),
                  te.HostStream(8.0 * COMPLEX128_BYTES * gauss * layers),
-                 te.Transfer((3 * COMPLEX64_BYTES + FLOAT32_BYTES) * layers),
+                 te.HostStream(3 * COMPLEX64_BYTES * layers), te.Transfer(FLOAT32_BYTES * layers),
                  te.PythonCalls(100 + 20 * slices / FIELD_BLOCK_SLICES))
     # the layer's material arrays (a download on the gpu), the operator assembly, per mode its fields and ModeSet rows
     mode_ops = (te.Transfer(6 * FLOAT32_BYTES * points),
@@ -437,7 +444,8 @@ _DESCRIPTION = (
     'eps) times the 3-point Gauss z mean of |E|^2, on lossy sections) and the permittivity arrays, shown as cut '
     'planes (an x or y cut shows the propagation). em_heat_joule reads absorbed_power; heat_em_thermo_optic writes '
     'eps_r, eps_xx, eps_yy. Memory: host dominates (one cross-section factorisation at a time, cached mode sets, '
-    "partial cascades); GPU 28 B per cell of fields and q_abs plus the material arrays. Eigen factorization 'cudss' "
+    'partial cascades, the E fields at 24 B per cell); GPU 4 B per cell of q_abs plus the material arrays. Eigen '
+    "factorization 'cudss' "
     'factorises each cross-section on the GPU (general LU: the operator is not complex symmetric), '
     f"{' or '.join(repr(name) for name in HOST_DIRECT_DOUBLE_BACK_ENDS)} a MUMPS / PARDISO host LU under the SuperLU "
     "size limit. Studies: stationary and frequency_domain (each wavelength starts every section's shift-invert from "
@@ -472,5 +480,5 @@ EM_EME_3D = PhysicsType(
     scalar_outputs_help=SCALAR_OUTPUTS_HELP,
     dimensions=(3,),
     solver_roles={'eigen': eigen_role()},
-    backends=('gpu', 'cpu'),   # host cross-section solves / cascade, fields on the Domain's xp
+    backends=('gpu', 'cpu'),   # host cross-section solves / cascade / E fields, q_abs on the Domain's xp
 )

@@ -15,7 +15,7 @@ from ...core.solver_base import PhysicsSolver
 from ...core.step_graphs import StepGraphCache
 from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL,
                       MAGIC_LAMBDA, N_DIRECTIONS, POPULATION_DTYPES, POPULATION_SCALE, STORE_BOUNDARY, STORE_LATTICE,
-                      STORE_PUBLISHED, VELOCITY_CHECK_BLOCKS, equilibrium_populations, force_to_lattice, step_kernel,
+                      STORE_PUBLISHED, VELOCITY_CHECK_BLOCKS, equilibrium_directions, force_to_lattice, step_kernel,
                       store_populations, to_physical, velocity_check)
 from .bouzidi import wall_link_fractions
 from .renderer import FluidRenderer
@@ -158,6 +158,7 @@ class FluidPhysics(PhysicsSolver):
         self._mach_warned = False
         self._vorticity = None
         self._relaxation_dt = None     # dt the relaxation rates were built for
+        self._uniform_viscosity = None   # kinematic viscosity [m^2/s] of every fluid cell when one (_refresh_lattice)
         self._check_interval = 100     # first / transient lattice steps between host checks (set by _refresh_lattice)
         self._largest_check_interval = 100   # a steady march doubles its interval up to this
         self._max_steps = 0
@@ -209,21 +210,28 @@ class FluidPhysics(PhysicsSolver):
         self._lattice_x = xp.zeros(self.window_shape, dtype=DTYPE)
         self._lattice_y = xp.zeros(self.window_shape, dtype=DTYPE)
         self._deviation = xp.zeros(self.window_shape, dtype=DTYPE)
-        self._saved_x = xp.zeros(self.window_shape, dtype=DTYPE)
-        self._saved_y = xp.zeros(self.window_shape, dtype=DTYPE)
+        # steady march only: the velocity of the previous check; the transient health check passes the macros
+        # themselves (change 0, no 8 bytes per cell)
+        stationary = self.time_mode == 'stationary'
+        self._saved_x = xp.zeros(self.window_shape, dtype=DTYPE) if stationary else self._lattice_x
+        self._saved_y = xp.zeros(self.window_shape, dtype=DTYPE) if stationary else self._lattice_y
         # _velocity_change: uint32 bits of (max |du_x|, max |du_y|, max u^2) from one velocity_check launch
         self._check_maxima = xp.zeros(3, dtype=np.uint32)
         self._check_launch = ((min(VELOCITY_CHECK_BLOCKS, (wx * wy + BLOCK_SIZE - 1) // BLOCK_SIZE),), (BLOCK_SIZE,))
         self._fluid = xp.zeros(self.window_shape, dtype=np.bool_)
         self._mass_density = xp.zeros(self.window_shape, dtype=DTYPE)
-        self._omega_plus = xp.ones(self.window_shape, dtype=DTYPE)
-        self._omega_minus = xp.ones(self.window_shape, dtype=DTYPE)
+        # per-cell rates and lattice forces: always on the cpu (host twins: one numba signature); on the gpu only while
+        # a stride 1 needs them (_update_relaxation / _prepare_lattice allocate, _drop_cell_arrays frees: 8 bytes per
+        # cell each pair)
+        host = xp is np
+        self._omega_plus = xp.ones(self.window_shape, dtype=DTYPE) if host else None
+        self._omega_minus = xp.ones(self.window_shape, dtype=DTYPE) if host else None
         # one fluid viscosity on the gpu: the kernel reads these 1-element rates (relaxation_stride 0, _update_relaxation)
         self._uniform_omega_plus = xp.ones(1, dtype=DTYPE)
         self._uniform_omega_minus = xp.ones(1, dtype=DTYPE)
         self._relaxation_stride = np.int32(1)
-        self._force_lattice_x = xp.zeros(self.window_shape, dtype=DTYPE)
-        self._force_lattice_y = xp.zeros(self.window_shape, dtype=DTYPE)
+        self._force_lattice_x = xp.zeros(self.window_shape, dtype=DTYPE) if host else None
+        self._force_lattice_y = xp.zeros(self.window_shape, dtype=DTYPE) if host else None
         # gpu, no force or (steady) one lattice force on every fluid cell: the kernel reads these (force_stride 0)
         self._uniform_force_x = xp.zeros(1, dtype=DTYPE)
         self._uniform_force_y = xp.zeros(1, dtype=DTYPE)
@@ -236,7 +244,6 @@ class FluidPhysics(PhysicsSolver):
         self._no_wall_row = xp.full(1, -1, dtype=np.int32)        # kernel stand-ins while halfway (no wall links)
         self._no_wall_fraction = xp.zeros(N_DIRECTIONS - 1, dtype=DTYPE)
         self._wall_mask = self._wall_row = self._wall_fraction = None
-        self._kinematic_viscosity = None   # float64 window [m^2/s], 0 in solid cells
         self._grid_args = (np.int32(wx), np.int32(wy), np.int32(self.face_length))
         self._publish_grid = (np.int32(ny), np.int32(x_start), np.int32(y_start))   # full-grid row, window origin
         self._launch = ((wx * wy + BLOCK_SIZE - 1) // BLOCK_SIZE,), (BLOCK_SIZE,)
@@ -487,9 +494,8 @@ class FluidPhysics(PhysicsSolver):
         fluid to rest. Raises when no cell is fluid or a fluid cell has no density."""
         xp = self.xp
         materials = self.domain.materials
-        viscosity = materials.viscosity[self.window].astype(np.float64)
-        density = materials.rho[self.window].astype(np.float64)
-        fluid = viscosity > 0.0
+        fluid = materials.viscosity[self.window] > 0.0
+        density = materials.rho[self.window]
         n_fluid, n_without_density = (int(value) for value in
                                       to_host(xp.stack([fluid.sum(), (fluid & ~(density > 0.0)).sum()])))
         if n_fluid == 0:
@@ -498,7 +504,6 @@ class FluidPhysics(PhysicsSolver):
         if n_without_density:
             raise ValueError(f"laminar flow '{self.name}': {n_without_density} fluid cells (viscosity > 0) have no "
                              'density rho > 0; set rho on every fluid material')
-        kinematic = xp.where(fluid, viscosity / xp.where(fluid, density, 1.0), 0.0)
         keep = fluid & self._fluid   # cells fluid before and after keep their state; new fluid cells start at rest
         for array in (*self._populations, self._lattice_x, self._lattice_y, self._deviation):
             stored = half_bits(array)   # fp16 bits x keep: 0 bits = +0.0, no cupy float16 kernel
@@ -506,16 +511,20 @@ class FluidPhysics(PhysicsSolver):
         xp.copyto(self._fluid, fluid)
         if self._locator is not None:
             self._refresh_wall_links()
-        xp.copyto(self._mass_density, xp.where(fluid, density, 0.0).astype(DTYPE))
+        xp.copyto(self._mass_density, xp.where(fluid, density, DTYPE(0.0)))
         # host face rows of the mass density (> 0 exactly on fluid cells) for the face values: one transfer per refresh
         density_rows = {'x_lo': self._mass_density[0, :], 'x_hi': self._mass_density[-1, :],
                         'y_lo': self._mass_density[:, 0], 'y_hi': self._mass_density[:, -1]}
         edge_rows = np.array(to_host(xp.concatenate([density_rows[face] for face in FACES])))
         offsets = np.cumsum([0] + [density_rows[face].size for face in FACES])
         self._edge_density = {face: edge_rows[offsets[index]:offsets[index + 1]] for index, face in enumerate(FACES)}
-        self._kinematic_viscosity = kinematic
-        nu_max, nu_min = (float(value) for value in to_host(xp.stack([
-            kinematic.max(), xp.where(fluid, kinematic, np.inf).min()])))
+        kinematic = self._kinematic_viscosity()
+        nu_max = kinematic.max()   # before the solids turn inf for the minimum (in place: one float64 window)
+        xp.copyto(kinematic, np.inf, where=~fluid)
+        nu_max, nu_min = (float(value) for value in to_host(xp.stack([nu_max, kinematic.min()])))
+        del kinematic
+        # one fluid viscosity: _update_relaxation takes tau from this double (no window rebuild or sync per new dt)
+        self._uniform_viscosity = nu_max if nu_max == nu_min else None
         self.dt_lbm = (self.relaxation_time - 0.5) * self.dx ** 2 / (3.0 * nu_max)
         # check interval and auto step limit from the slowest diffusive decay (lowest lattice viscosity)
         periodic_axes = tuple(self.faces[lo].kind == FACE_PERIODIC for lo, _ in _AXIS_FACES.values())
@@ -526,6 +535,28 @@ class FluidPhysics(PhysicsSolver):
         self._lattice_dirty = False
         self._relaxation_dt = None   # relaxation rates are rebuilt by _prepare_lattice
         self._force_dirty = self._faces_dirty = True
+
+    def _kinematic_viscosity(self):
+        """float64 window kinematic viscosity viscosity / rho [m^2/s] of the materials, 0 off the fluid mask: rebuilt at
+        each use (lattice refresh; relaxation rates of a new dt unless one fluid viscosity: _uniform_viscosity), never
+        kept (8 bytes per cell); built in place (~20 bytes per cell of temporaries at most)."""
+        xp = self.xp
+        materials = self.domain.materials
+        fluid = self._fluid
+        kinematic = materials.viscosity[self.window].astype(np.float64)
+        kinematic /= xp.where(fluid, materials.rho[self.window], DTYPE(1.0)).astype(np.float64)
+        xp.copyto(kinematic, 0.0, where=~fluid)
+        return kinematic
+
+    def _drop_cell_arrays(self, *names):
+        """Free per-cell gpu arrays (rates, lattice forces) a stride 0 no longer reads: step graphs that keep one are
+        dropped with it (a stride 1 graph holds its pointer)."""
+        dropped = [getattr(self, name) for name in names if getattr(self, name) is not None]
+        if not dropped:
+            return
+        self._step_graphs.drop_kept(lambda kept: any(value is array for value in kept[1] for array in dropped))
+        for name in names:
+            setattr(self, name, None)
 
     def _refresh_wall_links(self):
         """Wall rows / fractions of the current fluid mask (host bisection on the drawn geometry; skipped while the
@@ -572,17 +603,32 @@ class FluidPhysics(PhysicsSolver):
         if self._relaxation_dt != dt:
             self._update_relaxation(dt)
         if self._force_dirty:
+            self._refresh_forces(dt)
+        if self._faces_dirty:
+            self._update_face_values(dt)
+            self._faces_dirty = False
+
+    def _refresh_forces(self, dt):
+        """Lattice forces of time step dt from the coupled and applied SI forces and their stride; on the gpu the
+        per-cell forces exist only while stride 1 reads them (no force, or a steady force uniform on the fluid: the
+        1-element forces, the per-cell pair freed)."""
+        xp = self.xp
+        if xp is not np and not self._force_present:
+            self._drop_cell_arrays('_force_lattice_x', '_force_lattice_y')
+        else:
+            if self._force_lattice_x is None:
+                self._force_lattice_x = xp.empty(self.window_shape, dtype=DTYPE)
+                self._force_lattice_y = xp.empty(self.window_shape, dtype=DTYPE)
             scale = DTYPE(dt * dt / self.dx)
             window = self.window
             fields = self.fields
             for coupled, applied, out in ((fields.body_force_x, fields.body_force_x_ext, self._force_lattice_x),
                                           (fields.body_force_y, fields.body_force_y_ext, self._force_lattice_y)):
                 force_to_lattice(coupled[window], applied[window], self._fluid, self._mass_density, scale, out)
-            self._force_stride = self._lattice_force_stride()
-            self._force_dirty = False
-        if self._faces_dirty:
-            self._update_face_values(dt)
-            self._faces_dirty = False
+        self._force_stride = self._lattice_force_stride()
+        if not self._force_stride and xp is not np:
+            self._drop_cell_arrays('_force_lattice_x', '_force_lattice_y')
+        self._force_dirty = False
 
     def _lattice_force_stride(self):
         """0 on the gpu when the lattice force is absent or (steady: one host sync per force refresh, never per
@@ -609,11 +655,21 @@ class FluidPhysics(PhysicsSolver):
 
     def _update_relaxation(self, dt):
         """TRT rates per cell: tau+ = 1/2 + 3 nu dt / dx^2, (tau+ - 1/2)(tau- - 1/2) = 3/16; one fluid viscosity on the
-        gpu: the 1-element rates too (relaxation_stride 0, 8 bytes per cell and step fewer)."""
+        gpu: the 1-element rates only (relaxation_stride 0, 8 bytes per cell and step fewer), from the host double of
+        _uniform_viscosity (no window work, no host sync per new dt: a transient run with varying runner steps)."""
         xp = self.xp
-        tau_offset = 3.0 * self._kinematic_viscosity * dt / self.dx ** 2
-        smallest, largest = (float(value) for value in to_host(xp.stack([
-            xp.where(self._fluid, tau_offset, np.inf).min(), xp.where(self._fluid, tau_offset, -np.inf).max()])))
+        gpu = xp is not np   # host twins keep the per-cell arrays (one numba signature)
+        if gpu and self._uniform_viscosity is not None:
+            # the per-cell float64 expression below on that one double: the same tau, so the same float32 rates
+            smallest = largest = 3.0 * self._uniform_viscosity * dt / self.dx ** 2
+            tau_offset = None
+        else:
+            tau_offset = self._kinematic_viscosity()   # in place: ((3 nu) dt) / dx^2 as the scalar expression above
+            tau_offset *= 3.0
+            tau_offset *= dt
+            tau_offset /= self.dx ** 2
+            smallest, largest = (float(value) for value in to_host(xp.stack([
+                xp.where(self._fluid, tau_offset, np.inf).min(), xp.where(self._fluid, tau_offset, -np.inf).max()])))
         if smallest < MIN_TAU_OFFSET:
             raise ValueError(f"laminar flow '{self.name}': time step {dt:.4g} s gives a lattice relaxation time "
                              f'tau = 0.5 + {smallest:.3g} in the least viscous fluid (needs > 0.5 + {MIN_TAU_OFFSET:g}); '
@@ -622,13 +678,24 @@ class FluidPhysics(PhysicsSolver):
         if smallest < TAU_OFFSET_WARNING:
             self.runtime_warnings.append(f'lattice relaxation time 0.5 + {smallest:.3g} in the least viscous fluid: '
                                          'close to the stability limit (raise relaxation_time)')
-        tau_offset = xp.where(self._fluid, tau_offset, 0.5)
-        xp.copyto(self._omega_plus, (1.0 / (0.5 + tau_offset)).astype(DTYPE))
-        xp.copyto(self._omega_minus, (1.0 / (0.5 + MAGIC_LAMBDA / tau_offset)).astype(DTYPE))
-        uniform = smallest == largest and xp is not np   # host twins keep the per-cell arrays (one numba signature)
+        uniform = smallest == largest and gpu
         if uniform:   # the per-cell float64 expressions on the same double: the same float32 rates
             self._uniform_omega_plus.fill(DTYPE(1.0 / (0.5 + smallest)))
             self._uniform_omega_minus.fill(DTYPE(1.0 / (0.5 + MAGIC_LAMBDA / smallest)))
+            self._drop_cell_arrays('_omega_plus', '_omega_minus')   # gpu: only the 1-element rates are read
+        else:
+            if self._omega_plus is None:
+                self._omega_plus = xp.empty(self.window_shape, dtype=DTYPE)
+                self._omega_minus = xp.empty(self.window_shape, dtype=DTYPE)
+            # in place, one float64 work window: 1 / (1/2 + tau), 1 / (1/2 + Lambda / tau) with tau = 1/2 off the fluid
+            xp.copyto(tau_offset, 0.5, where=~self._fluid)
+            rate = tau_offset + 0.5
+            xp.divide(1.0, rate, out=rate)
+            xp.copyto(self._omega_plus, rate)   # float64 -> float32 rounding as astype
+            xp.divide(MAGIC_LAMBDA, tau_offset, out=rate)
+            rate += 0.5
+            xp.divide(1.0, rate, out=rate)
+            xp.copyto(self._omega_minus, rate)
         self._relaxation_stride = np.int32(0 if uniform else 1)
         self._relaxation_dt = dt
 
@@ -678,46 +745,45 @@ class FluidPhysics(PhysicsSolver):
             self._uploaded_face_kinds = tuple(kinds)
 
     def _rescale_populations(self, old_dt, new_dt):
-        """Re-equilibrate the populations at the same SI velocity and pressure for a new lattice time step."""
+        """Re-equilibrate the populations at the same SI velocity and pressure for a new lattice time step (macros
+        scaled in place, then _store_equilibrium: a run-time dt change on the full lattice, so no (9, window) copy)."""
         ratio = new_dt / old_dt
-        deviation = self._deviation * DTYPE(ratio * ratio)
-        lattice_x, lattice_y = self._lattice_x * DTYPE(ratio), self._lattice_y * DTYPE(ratio)
-        populations = equilibrium_populations(deviation, lattice_x, lattice_y)
-        populations *= self._fluid[None, :, :]
-        self._store_populations(populations)
-        xp = self.xp
-        xp.copyto(self._lattice_x, lattice_x)
-        xp.copyto(self._lattice_y, lattice_y)
-        xp.copyto(self._deviation, deviation)
+        self._deviation *= DTYPE(ratio * ratio)
+        self._lattice_x *= DTYPE(ratio)
+        self._lattice_y *= DTYPE(ratio)
+        self._store_equilibrium()
         self._force_dirty = self._faces_dirty = True
 
-    def _store_populations(self, populations):
-        """Float32 populations g into the current buffer (half_storage: stored = g x POPULATION_SCALE as fp16 bits)."""
-        scale = POPULATION_SCALE if self.precision == 'half_storage' else 1.0   # lattice.step_kernel's unit
-        store_populations(populations, DTYPE(scale), half_bits(self._populations[0]))
+    def _store_equilibrium(self):
+        """Shifted equilibrium populations of the lattice macros (_deviation, _lattice_x, _lattice_y), 0 off the fluid
+        mask, into the current buffer (half_storage: stored = g x POPULATION_SCALE as fp16 bits), one direction at a
+        time: ~5 float32 window temporaries beside the lattice (definition._memory_estimate's refresh temporaries)."""
+        scale = DTYPE(POPULATION_SCALE if self.precision == 'half_storage' else 1.0)   # lattice.step_kernel's unit
+        stored = half_bits(self._populations[0])
+        fluid = self._fluid
+        for q, populations in equilibrium_directions(self._deviation, self._lattice_x, self._lattice_y):
+            populations *= fluid
+            store_populations(populations, scale, stored[q])
 
     def _start_from_initial_flow(self):
         """Equilibrium populations of the set_initial_flow velocity / pressure on the fluid cells, scaled for dt_lbm
-        (a later step length rescales them like any dt change); publishes the t = 0 fields and frees the inputs."""
+        (a later step length rescales them like any dt change); publishes the t = 0 fields and frees the inputs (before
+        the equilibrium temporaries)."""
         xp = self.xp
         dt = self.dt_lbm
         velocity_scale = DTYPE(dt / self.dx)   # lattice velocity per m/s
         velocity_x, velocity_y, pressure = self._initial_flow
+        self._initial_flow = None
         fluid = self._fluid
         density = self._mass_density
-        lattice_x = xp.where(fluid, velocity_x * velocity_scale, DTYPE(0.0)).astype(DTYPE)
-        lattice_y = xp.where(fluid, velocity_y * velocity_scale, DTYPE(0.0)).astype(DTYPE)
+        xp.copyto(self._lattice_x, xp.where(fluid, velocity_x * velocity_scale, DTYPE(0.0)))
+        xp.copyto(self._lattice_y, xp.where(fluid, velocity_y * velocity_scale, DTYPE(0.0)))
         # p = (rho_lat - 1) / 3 rho U^2 with U = dx / dt
-        deviation = xp.where(fluid, DTYPE(3.0) * pressure * velocity_scale * velocity_scale
-                             / xp.where(fluid, density, DTYPE(1.0)), DTYPE(0.0)).astype(DTYPE)
-        populations = equilibrium_populations(deviation, lattice_x, lattice_y)
-        populations *= fluid[None, :, :]
-        self._store_populations(populations)
-        xp.copyto(self._lattice_x, lattice_x)
-        xp.copyto(self._lattice_y, lattice_y)
-        xp.copyto(self._deviation, deviation)
+        xp.copyto(self._deviation, xp.where(fluid, DTYPE(3.0) * pressure * velocity_scale * velocity_scale
+                                            / xp.where(fluid, density, DTYPE(1.0)), DTYPE(0.0)))
+        del velocity_x, velocity_y, pressure
+        self._store_equilibrium()
         self._lattice_dt = dt
-        self._initial_flow = None
         self._publish()
 
     def _step_arguments(self, source, target, store_mode):
@@ -785,7 +851,8 @@ class FluidPhysics(PhysicsSolver):
     def _fixed_block(self, key, kept, block):
         """Run block() through the step-graph cache (core.step_graphs): eager at the first use of a key and when
         capture failed, else replayed from its CUDA graph; populations, macros, rates, forces and face tables are
-        rewritten in place, never reassigned while a graph of them lives."""
+        rewritten in place, never reassigned while a graph of them lives (freed per-cell rates / forces drop their
+        graphs first: _drop_cell_arrays)."""
         self._step_graphs.run(key, kept, block)
 
     def _graph_label(self):

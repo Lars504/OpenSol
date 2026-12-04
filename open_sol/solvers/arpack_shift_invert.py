@@ -8,6 +8,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .cudss_factor import CudssAccuracyError, canonical_csr, csr_rows, is_cudss_factor
+from .device_matrices import device_matrix
 from .direct_estimates import LOWER_STORED_FRACTION
 from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of, is_host_direct_factor,
                           quiet_openblas)
@@ -186,10 +187,11 @@ def _values_on_pattern(base, matrix):
 
 
 class ShiftPencil:
-    """Host terms (K_1, ..., K_m, M) of K - sigma M = sum_i a_i K_i - sigma M on one canonical CSR pattern, their
-    diagonals, M itself (dtype, for products) and, on a cuDSS factorization with at least device_min_entries stored
-    entries, their DevicePencil (else device None: the host route); symmetric_known: the caller vouches that every term
-    is (complex) symmetric, so no symmetry check is made (device or host route)."""
+    """Host terms (K_1, ..., K_m, M) of K - sigma M = sum_i a_i K_i - sigma M on one canonical CSR pattern (a real term
+    float64 in a complex pencil too), their diagonals, M itself (dtype, for host products) and, on a cuDSS
+    factorization with at least device_min_entries stored entries, their DevicePencil (else device None: the host
+    route); symmetric_known: the caller vouches that every term is (complex) symmetric, so no symmetry check is made
+    (device or host route)."""
 
     def __init__(self, stiffness_terms, mass, dtype, symmetric, device_runtime=None, device_min_entries=0,
                  symmetric_known=False):
@@ -199,14 +201,20 @@ class ShiftPencil:
         self.n_stiffness_terms = len(stiffness_terms)
         self.mass = mass.tocsr().astype(self.dtype, copy=False)
         self.n_rows = int(self.mass.shape[0])
-        matrices = [canonical_csr(term, self.dtype) for term in stiffness_terms] + [canonical_csr(self.mass,
-                                                                                                    self.dtype)]
+        # real terms stay float64 in a complex pencil (a real M or K: half the DevicePencil term bytes); the
+        # combination, its diagonals and the device refresh promote per shift
+        sources = list(stiffness_terms) + [mass]
+        dtypes = [self.dtype if self.dtype.kind != 'c' or np.iscomplexobj(term.data) else np.dtype(np.float64)
+                  for term in sources]
+        matrices = [canonical_csr(term, dtype) for term, dtype in zip(sources, dtypes)]
         base = matrices[0]
         term_values = [base.data] + [_values_on_pattern(base, matrix) for matrix in matrices[1:]]
         if any(values is None for values in term_values):   # an entry outside the first term's pattern: merge them all
             terms = [pattern_combination(matrices, [float(index == position) for index in range(len(matrices))])
                      for position in range(len(matrices))]   # the same COO entries: one pattern, explicit zeros kept
-            base, term_values = terms[0], [term.data for term in terms]
+            base = terms[0]
+            term_values = [term.data if dtype.kind == 'c' else np.ascontiguousarray(term.data.real, dtype=np.float64)
+                           for term, dtype in zip(terms, dtypes)]   # the merge promoted every term to one dtype
         # own index arrays: cuDSS matches a refreshed pattern by their identity (never modified in place), so a caller
         # changing its K afterwards cannot alias them; base.data is read, never modified
         self.indptr, self.indices = base.indptr.copy(), base.indices.copy()
@@ -238,12 +246,14 @@ class ShiftPencil:
         return out
 
     def device_mass(self):
-        """cupyx CSR of M on its own pattern (the host M uploaded once): a vector FEM mass stores a third of the pencil
-        pattern's entries, and mirroring the lower-stored M term to the full pencil pattern (DevicePencil.full_term)
-        costs six int64 arrays of that pattern while it is built."""
+        """M on its own pattern on the device (the host M uploaded once, device_matrices.device_matrix: a real M float64
+        also in a complex pencil, applied to complex vectors without a complex copy; on a symmetric DevicePencil its
+        strict lower triangle + diagonal; a diagonal M its vector; memory: device_matrix_bytes): a vector FEM mass
+        stores a third of the pencil pattern's entries, and mirroring the lower-stored M term to the full pencil
+        pattern (DevicePencil.full_term) costs six int64 arrays of that pattern while it is built."""
         if self._device_mass is None:
-            import cupyx.scipy.sparse
-            self._device_mass = cupyx.scipy.sparse.csr_matrix(self.mass)
+            symmetric = self.device.symmetric if self.device is not None else self.symmetric_known
+            self._device_mass = device_matrix(self.mass, symmetric=symmetric)
         return self._device_mass
 
     def mass_operator(self):
@@ -405,26 +415,31 @@ def device_arnoldi_fits(n_unknowns, basis_size, host_matvec=False) -> bool:
     return not host_matvec or float(n_unknowns) * rows >= HOST_MATVEC_DEVICE_MIN_ENTRIES
 
 
-def arnoldi_basis_bytes(n_unknowns, basis_size, backend, device_matvec=False, real=False):
+def arnoldi_basis_bytes(n_unknowns, basis_size, backend, device_matvec=False, real=False, single_basis=False):
     """(on_device, bytes) of an eigs caller's Arnoldi basis (memory estimators): the device Krylov-Schur's (basis + 1)
     complex128 rows + its product and packed-read vectors on the gpu backend when device_arnoldi_fits (device_matvec: a
-    cuDSS solve), else ARPACK's host basis (real: float64, eigs(real=True))."""
+    cuDSS solve; single_basis: complex64 rows and vectors + the complex128 operand the matvec gets), else ARPACK's host
+    basis (real: float64, eigs(real=True))."""
     on_device = backend == 'gpu' and device_arnoldi_fits(n_unknowns, basis_size, host_matvec=not device_matvec)
     rows = int(basis_size) + (3 if on_device else 0)
+    if on_device and single_basis:
+        return on_device, (8 * rows + 16) * int(n_unknowns)
     return on_device, rows * (8 if real and not on_device else 16) * int(n_unknowns)
 
 
-def device_factor_matvec(factorization, mass, **solve_options):
-    """cupy matvec x -> factorization.solve(B x, **solve_options) of a cuDSS factor (B host scipy, uploaded as complex128
-    on first use) for eigs(device_matvec=), None for any other factor (SuperLU, line-block: host solves only)."""
+def device_factor_matvec(factorization, mass, symmetric=False, **solve_options):
+    """cupy matvec x -> factorization.solve(B x, **solve_options) of a cuDSS factor for eigs(device_matvec=), None for
+    any other factor (SuperLU, line-block: host solves only). B (host scipy sparse, or a 1D diagonal) goes to the device
+    on first use as device_matrices.device_matrix: real values float64 (a complex B with zero imaginary parts too), a
+    diagonal B as its vector, symmetric (B^T = B, probed: ValueError) as its strict lower triangle + diagonal; memory:
+    device_matrix_bytes."""
     if not is_cudss_factor(factorization):
         return None
     device_mass = []
 
     def apply(vector):
         if not device_mass:
-            import cupyx.scipy.sparse
-            device_mass.append(cupyx.scipy.sparse.csr_matrix(mass.tocsr().astype(np.complex128)))
+            device_mass.append(device_matrix(mass, symmetric=symmetric))
         return factorization.solve(device_mass[0] @ vector, **solve_options)
     return apply
 
@@ -532,6 +547,8 @@ class ArpackShiftInvertSolver:
         self.device_arnoldi = bool(device_arnoldi)
         # 'ARPACK' ('ARPACK (real)'), 'dense' (basis = whole space), 'device Krylov-Schur' or 'host Krylov-Schur' (logs)
         self.last_arnoldi = ''
+        self.single_basis_polished = 0     # complex64-basis pairs re-evaluated in float64 (polished_theta)
+        self.single_basis_unpolished = 0   # far complex64-basis pairs whose quotient was refused (Ritz value kept)
 
     @property
     def factorization(self) -> str:
@@ -806,17 +823,24 @@ class ArpackShiftInvertSolver:
         return result + (shift_inertia,) if inertia else result
 
     def eigs_shifted(self, stiffness, mass, shift, n_wanted, start_vector=None, row_scale=None, previous=None,
-                     pencil=None, stiffness_coefficients=None):
+                     pencil=None, stiffness_coefficients=None, single_basis=False):
         """(lambda complex, vectors, applications, converged, factor) of the n_wanted eigenpairs K x = lambda M x nearest
         the real shift of a complex symmetric (not Hermitian) host pencil, M symmetric (real semi-definite, or complex:
         an elastic PML; a caller's general pencil, symmetric False, factors by LU):
         counted complex symmetric factor of K - sigma M (sigma, pencil and previous as eigsh_shifted; with a pencil of
         several stiffness terms K = sum a_i K_i, a_i = stiffness_coefficients, and stiffness unused; cuDSS LDL^T with
         row_scale, None = ShiftPencil.row_scale) and Arnoldi (eigs) on (K - sigma M)^-1 M; massless rows give theta = 0
-        (lambda infinite: NaN); RuntimeError when that factor is singular."""
+        (lambda infinite: NaN); RuntimeError when that factor is singular. single_basis: eigs(single_basis=True), a
+        complex64 device basis (ValueError, before any factorisation, below SINGLE_BASIS_MIN_TOLERANCE or on a general
+        pencil), its far pairs re-evaluated in float64 by polished_theta (the B-form Rayleigh quotient needs the
+        symmetric pencil)."""
+        _check_single_basis(single_basis, self.tolerance)   # eigs_shifted passes no tolerance floor
         # a caller's pencil may be general (symmetric False: a complex Bloch reduction of a complex symmetric pencil)
         pencil = self._checked_pencil(pencil, (stiffness,), mass, np.complex128,
                                       symmetric=True if pencil is None else pencil.symmetric)
+        if single_basis and not (pencil.device.symmetric if pencil.device is not None else pencil.symmetric):
+            raise ValueError('eigs_shifted: a complex64 Krylov basis (single_basis) needs a symmetric pencil (its far '
+                             'pairs are polished by the B-form Rayleigh quotient, not stationary on a general one)')
         sigma = float(shift) * (1.0 + EIGSH_SHIFT_RELATIVE_OFFSET)
         factor, _ = self._factorize_shift(pencil, pencil.coefficients(stiffness_coefficients, sigma), row_scale,
                                           previous)
@@ -838,34 +862,44 @@ class ArpackShiftInvertSolver:
                 return cp.asnumpy(device_apply(cp.asarray(vector)))
         try:
             theta, vectors, applications, converged = self.eigs(apply, n_unknowns, n_wanted, start_vector=start_vector,
-                                                                device_matvec=device_apply)
+                                                                device_matvec=device_apply, single_basis=single_basis)
         except CudssAccuracyError as exc:   # a refreshed factor's deferred check missed in its first solve
             if self._fall_back(exc, n_unknowns, pencil):   # 'auto': this shift again, on SuperLU
                 return self.eigs_shifted(None, pencil.mass, shift, n_wanted, start_vector=start_vector, pencil=pencil,
-                                         stiffness_coefficients=stiffness_coefficients)
+                                         stiffness_coefficients=stiffness_coefficients, single_basis=single_basis)
             raise _shift_factor_error(exc, sigma) from None
         theta = np.asarray(theta, dtype=np.complex128)
+        if single_basis and self.last_arnoldi == 'device Krylov-Schur':   # the complex64 basis ran: far pairs polished
+            on_device = device_apply is not None
+            theta, polished, kept = polished_theta(theta, vectors, device_apply if on_device else apply,
+                                                   device_mass.__matmul__ if on_device else pencil.mass_product,
+                                                   max(self.tolerance, SINGLE_BASIS_MIN_TOLERANCE), on_device)
+            self.single_basis_polished += polished
+            self.single_basis_unpolished += kept
         nonzero = np.abs(theta) > 0.0
         eigenvalues = np.full(theta.shape, np.nan, dtype=np.complex128)
         eigenvalues[nonzero] = sigma + 1.0 / theta[nonzero]
         return eigenvalues, vectors, applications, converged, factor
 
     def eigs(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0, max_restarts=MAX_RESTARTS,
-             default_basis=0, device_matvec=None, real=False):
+             default_basis=0, device_matvec=None, real=False, single_basis=False):
         """(theta, host vectors, operator applications, converged) of the n_wanted largest-|theta| eigenpairs of the
         linear map `matvec` (numpy complex128, n_unknowns), tolerance = max(node, tolerance_floor), at most max_restarts
         restarts, basis = the node's subspace_size, else default_basis, else scipy's; without convergence the converged
         part. The device Krylov-Schur (eigs_device) instead of host ARPACK when device_arnoldi_fits: on device_matvec
         (cupy -> cupy, e.g. device_factor_matvec), else on a device_arnoldi runtime around matvec. real (E1): a real map
         (matvec real -> real, start_vector real): host ARPACK runs the real dnaupd (one real solve per application
-        instead of two); the Krylov-Schur paths stay complex (matvec then gets complex vectors)."""
+        instead of two); the Krylov-Schur paths stay complex (matvec then gets complex vectors). single_basis: the
+        device Krylov-Schur keeps a complex64 basis (eigs_device; host ARPACK ignores it), refused (ValueError) on every
+        path when the tolerance is below SINGLE_BASIS_MIN_TOLERANCE."""
+        _check_single_basis(single_basis, max(self.tolerance, float(tolerance_floor)))
         basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
         if ((device_matvec is not None or self.device_arnoldi)
                 and device_arnoldi_fits(n_unknowns, basis_size, host_matvec=device_matvec is None)):
             theta, vectors, applications, converged, _ = self.eigs_device(
                 matvec if device_matvec is None else device_matvec, n_unknowns, n_wanted, start_vector,
                 tolerance_floor=tolerance_floor, max_restarts=max_restarts, default_basis=default_basis,
-                matvec_on_host=device_matvec is None)
+                matvec_on_host=device_matvec is None, single_basis=single_basis)
             return theta, vectors, applications, converged
         return self._host_eigs(matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts,
                                default_basis, real=real)
@@ -914,15 +948,18 @@ class ArpackShiftInvertSolver:
         return theta, vectors, applications[0], converged
 
     def eigs_device(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
-                    max_restarts=MAX_RESTARTS, default_basis=0, resume=None, matvec_on_host=False, reserve_basis=0):
+                    max_restarts=MAX_RESTARTS, default_basis=0, resume=None, matvec_on_host=False, reserve_basis=0,
+                    single_basis=False):
         """eigs on the GPU (S5b): (theta, host vectors, applications, converged, state) of the n_wanted largest-|theta|
         eigenpairs of `matvec` (cupy complex128 (n,) -> cupy array; matvec_on_host: numpy -> numpy) by Krylov-Schur with
         the basis on the device (module header "Device Krylov-Schur"); tolerance, basis and restarts as eigs; resume =
         the state of an earlier call on the same matvec (a widening: its Krylov decomposition kept, expanded to the
         larger basis, in place when its storage holds it; a state whose basis the caller moved to the host (numpy
-        rows) is uploaded into the new storage); reserve_basis: allocate rows for a later basis that large.
-        Too small for a device basis (device_arnoldi_fits without the host rule): host eigs, state None."""
+        rows) is uploaded into the new storage); reserve_basis: allocate rows for a later basis that large; single_basis:
+        a complex64 basis (tolerance >= SINGLE_BASIS_MIN_TOLERANCE, else ValueError, also on the host fallback, which
+        ignores it). Too small for a device basis (device_arnoldi_fits without the host rule): host eigs, state None."""
         import cupy as cp
+        _check_single_basis(single_basis, max(self.tolerance, float(tolerance_floor)))
         basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
         if not device_arnoldi_fits(n_unknowns, basis_size):
             host_matvec = matvec if matvec_on_host else (lambda vector: cp.asnumpy(matvec(cp.asarray(vector))))
@@ -934,7 +971,8 @@ class ArpackShiftInvertSolver:
         tolerance = max(self.tolerance, float(tolerance_floor)) or float(np.finfo(np.float64).eps)
         search = _KrylovSchur(matvec, int(n_unknowns), int(n_wanted), basis_size, tolerance, start_vector, resume,
                               matvec_on_host=matvec_on_host,
-                              capacity=min(int(reserve_basis), int(n_unknowns) // DEVICE_ARNOLDI_MIN_RATIO - 1))
+                              capacity=min(int(reserve_basis), int(n_unknowns) // DEVICE_ARNOLDI_MIN_RATIO - 1),
+                              basis_dtype=np.complex64 if single_basis else np.complex128)
         try:
             theta, vectors, converged = search.run(int(max_restarts))
         finally:
@@ -1019,6 +1057,9 @@ class ArpackShiftInvertSolver:
                     'eigen_seconds': self.total_eigen_seconds,
                     'eigen_factor_seconds': runtime['factor_seconds'] + self._own_factor_seconds,
                     'eigen_reused_orderings': runtime['reused_orderings']}
+        if self.single_basis_polished or self.single_basis_unpolished:
+            counters.update(eigen_single_basis_polished=self.single_basis_polished,
+                            eigen_single_basis_unpolished=self.single_basis_unpolished)
         if self.fallback_factorization is not None or self.n_auto_fallbacks:
             counters['eigen_auto_fallbacks'] = self.n_auto_fallbacks
         # eigen_reused_orderings above is SuperLU's; a cuDSS plan on a kept ordering (e.g. the static K_ff's) shows in
@@ -1034,21 +1075,87 @@ class ArpackShiftInvertSolver:
 
 _ONE, _ZERO, _MINUS_ONE = np.complex128(1.0), np.complex128(0.0), np.complex128(-1.0)
 _UNIT_ROW_FLOOR = 1e-300   # |w|^2 floor of the device normalisation (a breakdown is caught on the host afterwards)
-_UNIT_ROW_KERNEL = []
+_UNIT_ROW_KERNELS = {}     # basis dtype -> ElementwiseKernel
+# eigs_device(single_basis=True): a complex64 basis (rows, CGS2 by cuBLAS cgemv, restarts), the matvec fed complex128
+# and H complex128 on the host. Its Arnoldi relation holds to ~1e-7 |H| (fp32 rows and projections), so the tolerance
+# must stay above this: the polished mixed search (eigenfrequency: ARPACK to MIXED_ARPACK_TOLERANCE 1e-6, its solves
+# ~3e-8 off already, float64 Rayleigh quotients afterwards). Half the basis bytes: ~0.6 GiB of the widened pass on the
+# 690k-unknown nanobeam eighth model (byte count)
+SINGLE_BASIS_MIN_TOLERANCE = 1e-6
 
 
-def _unit_row_kernel():
-    """ElementwiseKernel row = w / sqrt(|w|^2), |w|^2 read on the device from slot `slot` of a float64 array (no sync)."""
-    if not _UNIT_ROW_KERNEL:
+def _check_single_basis(single_basis, tolerance) -> None:
+    """ValueError for a complex64 basis (single_basis) at a tolerance below SINGLE_BASIS_MIN_TOLERANCE (0 = machine
+    precision counts as below)."""
+    if single_basis and not float(tolerance) >= SINGLE_BASIS_MIN_TOLERANCE:
+        raise ValueError(f'a complex64 Krylov basis (single_basis) needs a tolerance >= {SINGLE_BASIS_MIN_TOLERANCE:g}, '
+                         f'got {float(tolerance):g} (0 = machine precision)')
+
+
+# The complex64 relation's error is ~SINGLE_BASIS_RELATION x |theta_max| (fp32 rows, cgemv projections of products as
+# large as |theta_max|), while the Ritz test asks tolerance x |theta_i|: a wanted pair far from the shift (|theta_i| <
+# SINGLE_BASIS_RELATION / tolerance x |theta_max|, 0.1 at tolerance 1e-6) passes the test on H with a theta error the
+# test cannot see (first order: lambda - sigma = 1 / theta, and the Im part of a high-Q mode beside it). Callers without
+# a float64 polish of their own re-evaluate those pairs: eigs_shifted by polished_theta (one float64 application of S
+# each, the B-form Rayleigh quotient: stationary for a symmetric pencil), fem.harmonic_resonances by v^T K v / v^T M v
+SINGLE_BASIS_RELATION = 1e-7
+SINGLE_BASIS_POLISH_MOVE = 1e-3   # a quotient further than this x |theta| from the Ritz value is not that pair's: kept
+_POLISH_DENOMINATOR_FLOOR = 1e-8  # |x^T B x| below this x |x| |B x|: the quotient is ill-defined, the Ritz value kept
+
+
+def polished_theta(theta, vectors, matvec, mass_product, tolerance, on_device) -> tuple:
+    """(theta, pairs polished, at-risk pairs kept unpolished) of a complex64-basis search (eigs single_basis) of S = F^-1 B with F and B (unconjugated)
+    symmetric: the pairs the fp32 relation cannot certify at `tolerance` (SINGLE_BASIS_RELATION comment) take the float64
+    B-form Rayleigh quotient (B x)^T S x / x^T B x of their host vector column (C = B F^-1 B symmetric, so the quotient is
+    stationary: the first-order Ritz value error drops to second order in the vector error). One matvec and one
+    mass_product per polished pair, cupy -> cupy when on_device, else numpy -> numpy (after the search: its basis is
+    freed). A quotient is taken only where x^T B x is not round-off and it moves theta by at most
+    SINGLE_BASIS_POLISH_MOVE |theta| (else the Ritz value stays: counted, the caller reports it)."""
+    theta = np.array(theta, dtype=np.complex128).reshape(-1)
+    finite = np.isfinite(theta) & (np.abs(theta) > 0.0)
+    if not np.any(finite):
+        return theta, 0, 0
+    largest = float(np.max(np.abs(theta[finite])))
+    at_risk = np.flatnonzero(finite & (float(tolerance) * np.abs(theta) < SINGLE_BASIS_RELATION * largest))
+    if on_device:
+        import cupy as xp
+    else:
+        xp = np
+    polished = 0
+    for column in at_risk:
+        vector = xp.asarray(np.ascontiguousarray(vectors[:, column], dtype=np.complex128))
+        weighted = mass_product(vector)
+        denominator = complex(xp.sum(vector * weighted))
+        scale = float(xp.linalg.norm(vector)) * float(xp.linalg.norm(weighted))
+        if not abs(denominator) > _POLISH_DENOMINATOR_FLOOR * scale:
+            continue
+        quotient = complex(xp.sum(weighted * matvec(vector))) / denominator
+        del vector, weighted
+        if (math.isfinite(quotient.real) and math.isfinite(quotient.imag)
+                and abs(quotient - theta[column]) <= SINGLE_BASIS_POLISH_MOVE * abs(theta[column])):
+            theta[column] = quotient
+            polished += 1
+    return theta, polished, int(at_risk.size) - polished
+
+
+def _unit_row_kernel(dtype=np.complex128):
+    """ElementwiseKernel row = w / sqrt(|w|^2) of a complex128 / complex64 w, |w|^2 read on the device from slot `slot`
+    of the real view of the same precision (no sync)."""
+    dtype = np.dtype(dtype)
+    if dtype not in _UNIT_ROW_KERNELS:
         import cupy as cp
-        _UNIT_ROW_KERNEL.append(cp.ElementwiseKernel(
-            'complex128 w, raw float64 squared, int64 slot', 'complex128 row',
-            f'row = w * (1.0 / sqrt(fmax(squared[slot], {_UNIT_ROW_FLOOR!r})))', 'open_sol_krylov_unit_row'))
-    return _UNIT_ROW_KERNEL[0]
+        complex_name, real_name = {np.dtype(np.complex128): ('complex128', 'float64'),
+                                   np.dtype(np.complex64): ('complex64', 'float32')}[dtype]
+        _UNIT_ROW_KERNELS[dtype] = cp.ElementwiseKernel(
+            f'{complex_name} w, raw {real_name} squared, int64 slot', f'{complex_name} row',
+            f'row = w * ({"float" if real_name == "float32" else "double"})'
+            f'(1.0 / sqrt(fmax((double)squared[slot], {_UNIT_ROW_FLOOR!r})))',
+            f'open_sol_krylov_unit_row_{complex_name}')
+    return _UNIT_ROW_KERNELS[dtype]
 
 
 def _gram_schmidt(basis, vector, coefficients, correction):
-    """CGS2 of a cupy complex128 vector (in place) against the orthonormal device rows of basis (k, n): both classical
+    """CGS2 of a cupy vector (in place; the basis dtype) against the orthonormal device rows of basis (k, n): both classical
     passes always, cuBLAS gemv on the rows as F-order (n, k) columns; coefficients (k,) = the summed projections. No
     host read (the caller packs it)."""
     from cupy import cublas
@@ -1066,28 +1173,32 @@ class _KrylovSchur:
     numpy matvec, fed from the packed read of the previous step."""
 
     def __init__(self, matvec, n_unknowns, n_wanted, basis_size, tolerance, start_vector, resume,
-                 matvec_on_host=False, capacity=0):
+                 matvec_on_host=False, capacity=0, basis_dtype=np.complex128):
         import cupy as cp
         import cupyx
         self.matvec = matvec
         self.matvec_on_host = bool(matvec_on_host)
+        # basis rows, product, projections and |w|^2 in basis_dtype (complex64: SINGLE_BASIS_MIN_TOLERANCE); the matvec
+        # gets complex128 rows, H stays complex128 on the host
+        dtype = self.basis_dtype = np.dtype(basis_dtype)
+        real_dtype = np.float32 if dtype == np.complex64 else np.float64
         # per application: the product w, the second-pass projections, one packed device buffer [coefficients (m + 1
         # slots), |w|^2 (real part of slot m + 1), host matvec: the next unit row] and its pinned host twin
-        self._product = cp.empty(n_unknowns, dtype=np.complex128)
-        self._correction = cp.empty(basis_size + 1, dtype=np.complex128)
+        self._product = cp.empty(n_unknowns, dtype=dtype)
+        self._correction = cp.empty(basis_size + 1, dtype=dtype)
         self._norm_slot = basis_size + 1
         packed_size = basis_size + 2 + (n_unknowns if self.matvec_on_host else 0)
-        self._packed = cp.zeros(packed_size, dtype=np.complex128)
-        self._packed_real = self._packed.view(np.float64)
-        self._host_packed = cupyx.empty_pinned((packed_size,), dtype=np.complex128)
+        self._packed = cp.zeros(packed_size, dtype=dtype)
+        self._packed_real = self._packed.view(real_dtype)
+        self._host_packed = cupyx.empty_pinned((packed_size,), dtype=dtype)
         self._host_row = None   # matvec_on_host: (basis row, its host copy in the pinned buffer) of the next application
         # E4, device matvec: the H columns of an expansion and their |w|^2 stay on the device (row j = column j:
         # coefficients in slots 0..j, |w|^2 in the real part of slot m + 1), one read per expansion into a pinned twin
         self._columns = self._columns_real = self._host_columns = None
         if not self.matvec_on_host:
-            self._columns = cp.zeros((basis_size, basis_size + 2), dtype=np.complex128)
-            self._columns_real = self._columns.reshape(-1).view(np.float64)
-            self._host_columns = cupyx.empty_pinned((basis_size, basis_size + 2), dtype=np.complex128)
+            self._columns = cp.zeros((basis_size, basis_size + 2), dtype=dtype)
+            self._columns_real = self._columns.reshape(-1).view(real_dtype)
+            self._host_columns = cupyx.empty_pinned((basis_size, basis_size + 2), dtype=dtype)
         self.n_unknowns = n_unknowns
         self.n_wanted = n_wanted
         self.basis_size = basis_size   # m: Arnoldi vectors before each restart (V holds m + 1 rows)
@@ -1100,18 +1211,20 @@ class _KrylovSchur:
         self._state = None
         if resume is not None and resume[1].shape[1] < basis_size:   # a widening: the earlier decomposition kept
             kept_basis, kept_hessenberg = resume
+            if kept_basis.dtype != dtype:
+                raise ValueError(f'eigs_device: resumed a {kept_basis.dtype} basis as {dtype} (one search, one dtype)')
             self.size = kept_hessenberg.shape[1]
             if isinstance(kept_basis, np.ndarray):   # moved to the host by the caller: never two device bases
-                self.basis = cp.empty((basis_size + 1, n_unknowns), dtype=np.complex128)
+                self.basis = cp.empty((basis_size + 1, n_unknowns), dtype=dtype)
                 self.basis[:self.size + 1].set(np.ascontiguousarray(kept_basis[:self.size + 1]))
             elif kept_basis.shape[0] >= basis_size + 1:   # its storage reserved the rows: expanded in place, no copy
                 self.basis = kept_basis
             else:   # a second basis next to the first while copying (the caller drops the first afterwards)
-                self.basis = cp.empty((max(basis_size, capacity) + 1, n_unknowns), dtype=np.complex128)
+                self.basis = cp.empty((max(basis_size, capacity) + 1, n_unknowns), dtype=dtype)
                 self.basis[:self.size + 1] = kept_basis[:self.size + 1]
             self.hessenberg[:self.size + 1, :self.size] = kept_hessenberg
             return
-        self.basis = cp.empty((max(basis_size, capacity) + 1, n_unknowns), dtype=np.complex128)   # V rows (+ reserve)
+        self.basis = cp.empty((max(basis_size, capacity) + 1, n_unknowns), dtype=dtype)   # V rows (+ reserve)
         if start_vector is None:
             start_vector = self._random.standard_normal(n_unknowns) + 1j * self._random.standard_normal(n_unknowns)
         vector = cp.asarray(start_vector, dtype=np.complex128)
@@ -1154,8 +1267,8 @@ class _KrylovSchur:
             return
         for column in range(self.size, self.basis_size):
             # the next row came with the previous read (else one transfer: restarts, resume)
-            product = self.matvec(self._host_vector(column))
-            self._product.set(np.ascontiguousarray(product, dtype=np.complex128))
+            product = self.matvec(np.asarray(self._host_vector(column), dtype=np.complex128))
+            self._product.set(np.ascontiguousarray(product, dtype=self.basis_dtype))
             self.applications += 1
             coefficients, norm = self._orthogonalized(column + 1)
             self.hessenberg[:column + 1, column] = coefficients
@@ -1175,15 +1288,16 @@ class _KrylovSchur:
         while self.size < self.basis_size:
             first = self.size
             for column in range(first, self.basis_size):
-                self._product[...] = self.matvec(self.basis[column])
+                self._product[...] = self.matvec(self._operand(column))   # complex64 basis: the product cast down
                 self.applications += 1
                 rows = column + 1
                 _gram_schmidt(self.basis[:rows], self._product, self._columns[column, :rows],
                               self._correction[:rows])
-                flat = self._product.view(np.float64)
-                squared_slot = 2 * (column * row_slots + self._norm_slot)   # real part, float64 view of the rows
+                flat = self._product.view(self._columns_real.dtype)
+                squared_slot = 2 * (column * row_slots + self._norm_slot)   # real part, real view of the rows
                 device_vector_dot(flat, flat, out=self._columns_real[squared_slot])
-                _unit_row_kernel()(self._product, self._columns_real, np.int64(squared_slot), self.basis[rows])
+                _unit_row_kernel(self.basis_dtype)(self._product, self._columns_real, np.int64(squared_slot),
+                                                   self.basis[rows])
             host = self._host_columns[first:self.basis_size]
             self._columns[first:self.basis_size].get(out=host)
             self.size = self.basis_size
@@ -1205,10 +1319,10 @@ class _KrylovSchur:
         from .pcg import device_vector_dot
         coefficients = self._packed[:rows]
         _gram_schmidt(self.basis[:rows], self._product, coefficients, self._correction[:rows])
-        flat = self._product.view(np.float64)
-        squared_slot = 2 * self._norm_slot   # real part of the norm slot in the float64 view
+        flat = self._product.view(self._packed_real.dtype)
+        squared_slot = 2 * self._norm_slot   # real part of the norm slot in the real view
         device_vector_dot(flat, flat, out=self._packed_real[squared_slot])
-        _unit_row_kernel()(self._product, self._packed_real, np.int64(squared_slot), self.basis[rows])
+        _unit_row_kernel(self.basis_dtype)(self._product, self._packed_real, np.int64(squared_slot), self.basis[rows])
         if self.matvec_on_host:
             self._packed[self._norm_slot + 1:] = self.basis[rows]
         size = self._packed.size if self.matvec_on_host else self._norm_slot + 1
@@ -1225,12 +1339,17 @@ class _KrylovSchur:
             return self._host_row[1]
         return cp.asnumpy(self.basis[row])
 
+    def _operand(self, row):
+        """basis[row] as the matvec takes it: complex128 (a complex64 basis row cast up)."""
+        vector = self.basis[row]
+        return vector if vector.dtype == np.complex128 else vector.astype(np.complex128)
+
     def _fresh_direction(self, rows):
         """A unit random device vector orthogonal to the first `rows` basis rows (after an invariant subspace)."""
         import cupy as cp
         vector = cp.asarray(self._random.standard_normal(self.n_unknowns)
-                            + 1j * self._random.standard_normal(self.n_unknowns))
-        scratch = cp.empty((2, rows), dtype=np.complex128)
+                            + 1j * self._random.standard_normal(self.n_unknowns), dtype=self.basis_dtype)
+        scratch = cp.empty((2, rows), dtype=self.basis_dtype)
         _gram_schmidt(self.basis[:rows], vector, scratch[0], scratch[1])
         return vector / cp.linalg.norm(vector)
 
@@ -1253,7 +1372,7 @@ class _KrylovSchur:
         """Keep the leading `keep` Schur vectors: V_keep = V_m Q[:, :keep], H = [T_keep; (b Q)_keep], p = keep."""
         import cupy as cp
         keep, size = self.keep, self.basis_size
-        coefficient_rows = cp.asarray(np.ascontiguousarray(unitary[:, :keep].T))
+        coefficient_rows = cp.asarray(np.ascontiguousarray(unitary[:, :keep].T), dtype=self.basis_dtype)
         for start, stop in _column_chunks(self.n_unknowns, size):   # in place: each chunk read before it is written
             self.basis[:keep, start:stop] = coefficient_rows @ self.basis[:size, start:stop]
         self.basis[keep] = self.basis[size]
@@ -1267,7 +1386,7 @@ class _KrylovSchur:
     def _vectors(self, coefficients):
         """Host (n, k) Ritz vectors V_m C of an (m, k) coefficient matrix (device products by column chunks)."""
         import cupy as cp
-        coefficient_rows = cp.asarray(np.ascontiguousarray(coefficients.T))
+        coefficient_rows = cp.asarray(np.ascontiguousarray(coefficients.T), dtype=self.basis_dtype)
         vectors = np.empty((self.n_unknowns, coefficient_rows.shape[0]), dtype=np.complex128)
         for start, stop in _column_chunks(self.n_unknowns, self.basis_size):
             vectors[start:stop] = cp.asnumpy(coefficient_rows @ self.basis[:self.basis_size, start:stop]).T
@@ -1379,10 +1498,11 @@ def time_estimate(values, work):
     (2D the profile's cudss curves, 3D the fitted recipe above), other dimensions not estimated. work.plan_reused
     marks a ShiftPencil caller (its set-up once, host M products, per-shift combination; work.nnz = the pencil's
     entries); the device Krylov-Schur wherever eigs runs it (gpu backend, device_arnoldi_fits; work.device_arnoldi
-    forces it: solve_resonances' own factor); cudss_mixed below MIXED_EIGEN_MIN_UNKNOWNS rows (work.operator_rows, else
-    work.unknowns) priced as cudss (S5c); the host direct factorizations on the SuperLU items x
-    direct_estimates.HOST_DIRECT_* (uncalibrated). Applications per eigen solve: work.restarts of a Krylov-Schur
-    search counted as the code runs it (krylov_schur_applications), else applications_per_basis x the basis."""
+    forces it: solve_resonances' own factor; work.single_basis: its complex64 basis, half the CGS2 bytes, single-rate
+    flops); cudss_mixed below MIXED_EIGEN_MIN_UNKNOWNS rows (work.operator_rows, else work.unknowns) priced as cudss
+    (S5c); the host direct factorizations on the SuperLU items x direct_estimates.HOST_DIRECT_* (uncalibrated).
+    Applications per eigen solve: work.restarts of a Krylov-Schur search counted as the code runs it
+    (krylov_schur_applications), else applications_per_basis x the basis."""
     from dataclasses import replace
     from ..core import time_estimate as te
     factorization = values.get('factorization')
@@ -1455,8 +1575,10 @@ def time_estimate(values, work):
         # read (E4, a device matvec: one read per expansion of m - keep steps); around a host SuperLU solve a
         # complex128 vector each way (a cuDSS solve_host curve holds its own)
         reads = 1.0 / max(basis - krylov_schur_keep(wanted, basis), 1) if device_matvec else 1.0
-        arnoldi = (te.Elementwise(3.0 * 16.0 * n_unknowns * basis, 3.0 * 16.0 * n_unknowns, launches=9),
-                   te.DenseFlops(4.0 * complex_factor * n_unknowns * basis), te.Sync(reads))
+        row_bytes = 8.0 if work.single_basis else 16.0   # a complex64 basis (eigs_device single_basis): cgemv rows
+        arnoldi = (te.Elementwise(3.0 * row_bytes * n_unknowns * basis, 3.0 * row_bytes * n_unknowns, launches=9),
+                   te.DenseFlops(4.0 * complex_factor * n_unknowns * basis, single=bool(work.single_basis)),
+                   te.Sync(reads))
         if not on_device:
             arnoldi += ((2.0, te.Transfer(16.0 * n_unknowns)),)
     else:   # host ARPACK: the n x basis vectors streamed ~twice per application (Gram-Schmidt and update; memory-bound,

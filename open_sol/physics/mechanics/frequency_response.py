@@ -63,7 +63,8 @@ class SchurScaleTerm:
 class HarmonicSystem:
     """The pencil (operator, loss, mass) of one assembly reduced once to the free dofs (G^T X G with G = column_map, None
     = identity) for the frequency solves; each solve factorises the complex symmetric operator + j loss - omega^2 mass
-    of the free dofs: on a cuDSS back end from the term values kept on the device (sparse_direct.DevicePencil,
+    of the free dofs (real symmetric without a loss, a load, a frequency term and a PML stretch: a real factor): on a
+    cuDSS back end from the term values kept on the device (sparse_direct.DevicePencil,
     factorize_pencil: LDL^T, the previous factor's plan reused), on MUMPS / PARDISO from host term values
     (sparse_direct.HostPencil, the analysis reused, no per-frequency asymmetry check), else by the runtime's
     factorize_host (host SuperLU; counted there) or, runtime None, a private host SuperLU. The summed pattern never depends on the
@@ -116,9 +117,12 @@ class HarmonicSystem:
         else:
             aligned = {name: pattern_sum([term if other == name else zeros[other] for other in terms]).data
                        for name, term in terms.items()}
-        self._fixed_values = aligned['stiffness'].astype(np.complex128)
-        if 'loss' in aligned:
-            self._fixed_values += 1j * aligned['loss']
+        # real stays real: without a loss the stiffness term keeps the real K values, so a lossless pencil without a
+        # resistive load, a frequency term (their coefficients are complex) or a PML stretch (complex K / M) combines
+        # real values per frequency and its factor is real (half the factor and pencil bytes, a quarter of the
+        # multiply-adds; the complex rhs is solved as its real and imaginary parts)
+        self._fixed_values = (aligned['stiffness'] + 1j * aligned['loss'] if 'loss' in aligned
+                              else aligned['stiffness'])
         self._mass_values = aligned['mass']
         self._load_values = aligned.get('load')
         # |diag K|, |diag M| of the free dofs: the row scale of every cuDSS factorisation (computed once)
@@ -247,12 +251,21 @@ class HarmonicSystem:
         """Factor of the free-dof operator + j loss - omega^2 mass (+ j b / omega) (+ sum_k c_k X_k) at omega [rad/s]
         (counted)."""
         import scipy.sparse
-        from ...solvers.sparse_direct import SparseDirectSolver, factorize_host
+        from ...solvers.sparse_direct import Factorization, SparseDirectSolver, factorize_host
+        if isinstance(self.factor, Factorization):
+            # a host SuperLU factor hands nothing on (no plan, no release(); the factorisations below ignore it as
+            # `previous`): dropped before the next one is made, so two never live side by side (a direct sweep on a
+            # SuperLU back end, a reduced model's training and verification; the estimators book one factor)
+            self.factor = None
         coefficients = [1.0, -omega * omega] + ([] if self._load_values is None else [1j / omega])
         if self._pencil is None:
             terms = [self._fixed_values, self._mass_values] + ([] if self._load_values is None else [self._load_values])
+            # vouched symmetric (no device symmetry check, only the lower triangles uploaded): K, L, M, the coupled
+            # piezo operator, the mixed saddle point [[., -B^T], [-B, .]], their PML-stretched (complex symmetric) forms
+            # and the diagonal electrode loads are symmetric by construction, kept by the free-dof selection and the
+            # real congruence G^T X G; the frequency terms (symmetric X_k) enter as `extra` at the stored slots
             self._pencil = isinstance(self.runtime, SparseDirectSolver) and self.runtime.pencil(
-                self._pattern.indptr, self._pattern.indices, terms, symmetric=True) or False
+                self._pattern.indptr, self._pattern.indices, terms, symmetric=True, symmetric_known=True) or False
         # the scale of diag(K) + omega^2 diag(M) never cancels near a resonance (cuDSS equilibration)
         stiffness_diagonal, mass_diagonal = self._diagonals
         # With pressure rows (scale terms: the mixed saddle point) host SuperLU factors R A R too (scale_superlu, the
@@ -274,16 +287,19 @@ class HarmonicSystem:
                                                         previous=self.factor, extra=extra, scale_superlu=saddle)
         else:
             values = self._fixed_values - (omega * omega) * self._mass_values
-            if self._load_values is not None:
-                values += (1j / omega) * self._load_values
-            for coefficient, (positions, term_values) in zip(self._term_coefficients(omega), self._term_entries):
-                values[positions] += coefficient * term_values   # unique positions within a term
+            if self._load_values is not None:   # complex: never in place on the real values of a lossless pencil
+                values = values + (1j / omega) * self._load_values
+            if self._term_entries:   # complex coefficients: the summed values of a lossless pencil turn complex first
+                values = values.astype(np.complex128, copy=False)
+                for coefficient, (positions, term_values) in zip(self._term_coefficients(omega), self._term_entries):
+                    values[positions] += coefficient * term_values   # unique positions within a term
             matrix = scipy.sparse.csr_matrix((values, self._pattern.indices, self._pattern.indptr),
                                              shape=self._pattern.shape)
+            real = not np.iscomplexobj(values)   # a lossless pencil: a real factor (solve_host splits a complex rhs)
             if self.runtime is None:   # the private SuperLU: scaled with pressure rows only
-                self.factor = factorize_host(matrix, row_scale=scale)
+                self.factor = factorize_host(matrix, real=real, row_scale=scale)
             else:
-                self.factor = self.runtime.factorize_host(matrix, symmetric=True, row_scale=scale,
+                self.factor = self.runtime.factorize_host(matrix, real=real, symmetric=True, row_scale=scale,
                                                           previous=self.factor, scale_superlu=saddle)
         self.factorizations += 1
         self._factored_omega = omega   # solve_columns reuses this factor only at this omega

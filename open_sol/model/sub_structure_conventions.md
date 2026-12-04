@@ -97,10 +97,11 @@ templates, describe. Current state, no changelog.
   through `selftest_runner._write_report_keeping_timings` (the old status / wall_time per case go to
   `<stem>_prev.json`, one run back), so run times compare across branches; a reused case keeps its old wall_time, so
   compare `--reset` runs.
-- CLI time split ('build / study / output / other'): 'other' = the check's Session reads plus per-run plumbing
-  (release_session's `gc.collect()`, validation, estimates, run directory). A large 'other' on few runs is the check's
-  reads, usually tetrahedron point location: check code sampling its own lattice per component re-pays it; read
-  through the Session or reuse one `locate` result.
+- CLI time split ('build / study / output / other'): 'other' = the whole check (its Session reads and any reference
+  solve it computes itself, e.g. em3d_conformal_pec_cavity's host ARPACK operators) plus per-run plumbing
+  (release_session's `gc.collect()`, validation, estimates, run directory). A large 'other' on few runs is the check:
+  a reference solve of its own, or its reads, usually tetrahedron point location (check code sampling its own lattice
+  per component re-pays it; read through the Session or reuse one `locate` result).
 - `SelfTestCase.backends`: without a usable GPU the check gets the cpu runs only (a cpu-vs-gpu check must cope); with
   none left the variants still judge the case (record `variants_only`, report warning). A check({}) case using cupy
   declares ('gpu',); one comparing both backends itself declares ('cpu', 'gpu') and skips its gpu half by
@@ -119,7 +120,8 @@ templates, describe. Current state, no changelog.
   Expressions, `schema._number`). The builder range-checks material properties instead (`eval_field(bounds_param=)`
   under the region, one sync); a DynamicMaterialUpdate keeps device running extremes, read at the moments of
   `builder._check_dynamic_range` and once more at the study end (`BuildContext.check_dynamic_ranges`); other
-  field-dependent params are checked only for finite values.
+  field-dependent params are checked only for finite values. The masked extremes are fused NaN-keeping reductions on
+  the gpu (`builder._masked_extremes`: no where() temporaries per evaluation); a NaN must keep failing the check.
 - Param kind 'table' as a material property writes no array: the type's `create` reads `ctx.material_regions` (2D
   `region.mask` until `release_caches`) and resolves the rows with `resolve_values` (magnetostatics `bh_curve`).
 - 3D prisms (root file "3D models"; optional z params of the 2D kinds: `geometry.Z_PARAM_NAMES`, axis /
@@ -254,7 +256,10 @@ templates, describe. Current state, no changelog.
   and `host_memory.available_bytes()`; GUI = the worker's last MemoryStatus; CLI check / show = host RAM; api.check
   only its arguments.
 - Memory estimate parts: `core.memory_estimate.MemoryEstimate` (its docstring and `device_peak` / `external_peak`);
-  estimator rules: root "Physics definitions" ("Estimates mirror the solver"). Session reads cache no pixel-sized
+  estimator rules: root "Physics definitions" ("Estimates mirror the solver"). A feature whose arrays depend on a
+  solver setting (em_fdtd_3d spectra on the stepper's spectrum_precision) sets `FeatureType.memory_estimate_context`
+  and reads the physics' MemoryContext (`context.solvers`), never a raw node setting; its physics type needs a
+  memory_estimate (`_mesh_memory` builds the context there and raises otherwise). Session reads cache no pixel-sized
   device arrays (a polar display image is gathered on the host), so they book nothing; post-solve field updates do
   (DiffusionSystem flux: `diffusion_system_estimate(flux=, dissipation=)`).
 - Build: every step runs under `builder._issue_at(path)`, so an exception becomes ModelError with one Issue at that
@@ -512,15 +517,21 @@ templates, describe. Current state, no changelog.
   (re-solves on change, counted 'bounded'). Items counted from another module's code (those helpers from fem.dofs /
   elements / assembly / harmonic, `snapshot_read_items` from fem.sampling's PointLocator) change with that code.
   `estimate_overheads` (build and output) stays outside estimate_time, so time_check and study totals never include
-  it; calibrate its guesses from the selftest time split. Counter-timed study work done at build (a factorisation in
+  it; calibrate its guesses from the selftest time split. Its build part is one generic item per owner of the memory
+  items ('build of <owner>', `meshing.memory_item_owner`: a stage per kept / host item, passes over their bytes), so a
+  host item a physics allocates only in the study is still priced as build work there (a lead when the ledger's stage
+  seconds of that step disagree). Counter-timed study work done at build (a factorisation in
   finalize) reaches time_check as `seconds_at_build` (counters at `solvers_at_study_start`); api
   `_study_work_at_build` moves it out of the build seconds, else the 'study' rest group is short by that work.
-- Build estimate of element meshes (`mesh_build_items`, `build_time_text`): its labels keep the "mesh '<name>': "
-  prefix, which `build_time_text` sums into that mesh's 'domain' stage (the "Build estimate: ..." log line) and the
-  solve flow places. Constants are UNCALIBRATED; `triangulate(log=)` logs the mesher split to calibrate them.
+- Build estimate of meshes (`mesh_build_items`, `build_time_text`): its labels keep the "mesh '<name>': " prefix,
+  which `build_time_text` sums into that mesh's 'domain' stage (the "Build estimate: ..." log line) and the solve
+  flow places; no other build item may start with it (the owner items start with 'build of '). A tensor mesh is one
+  generic stage (no arrays); the element-mesh constants are UNCALIBRATED; `triangulate(log=)` logs the mesher split
+  to calibrate them. Unswept tetrahedra have no item yet.
 - Solve flow (`solve_flow.py`; layout and placing rules in its module docstring): estimate item labels, role
   recipes' `work.counter(...)` paths and the builder's `ledger.track` owner names are its interface. A new label
-  prefix needs a rule in `_Builder._memory_step` / `_time_step`, a new or renamed owner one in `_ledger_step`, a new
+  prefix needs a rule in `_Builder._memory_step` / `_time_step` and in `meshing.memory_item_owner`, a new or renamed
+  owner one in `_ledger_step`, a new
   study type its steps in `_study_steps` with the solver job classes each runs (else a generic step with a note).
   Costs sit where they happen: a physics has one set-up box in the build (key 'physics:<name>', kind 'setup': the
   ledger stages of its solvers, itself, its features and its finalize; its and its jobs' 'kept' items; its processor
@@ -593,6 +604,12 @@ templates, describe. Current state, no changelog.
   `_numbered_snapshots` in eigenfrequency and mode analysis; select resonance: each select). An estimator naming that
   phase books only the arrays of that call; a measured phase no estimate item names shows as a solve flow note.
   Optomechanics is not wrapped (its mechanical solve also evaluates the g0 tables).
+- Memory issues (`validate.check_memory`, the sweep value check, `_host_memory_text`) name the solve flow's owners:
+  `meshing.memory_by_owner` of `estimate.peak_items()` / `host_items` (owner = `memory_item_owner`: the physics,
+  feature or model prefix, with a job's `solver_item` tag "physics '<p>': solver '<role>'"). Judge and list from that
+  one estimate; a second count of the model's memory in an issue drifts from the chart. The generic build-time items
+  of `time_estimate.estimate_overheads` are one per such owner ('build of <owner>', `BUILD_OWNER_PREFIX`); the solve
+  flow books them at the box of that owner's memory items (a job's: its physics' set-up box).
 
 ## Registry, templates, describe
 - A loop over `spec.physics` that skips unregistered types (validate reports them) takes

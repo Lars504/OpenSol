@@ -7,7 +7,7 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import BOOL_BYTES, MemoryEstimate, window_cell_count
+from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, MemoryEstimate, window_cell_count
 from ...core.renderer import FieldInfo
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (FDFD_LINEAR_ROLE, eigen_factorization, eigen_role, evaluates_to,
@@ -52,6 +52,7 @@ from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, res
 from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
 from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, FEM_FDFD_LU_FILL, fem_fdfd_size_issue, scalar_unknowns
 from .fem_modes import DISCRETIZATION_ORDERS, PERIODIC_TEXT
+from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
 from ...solvers.direct_estimates import size_issue
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, expected_back_end, scipy_available
 from .fdfd_monitors import harmonic_far_field_result, harmonic_flux_result, harmonic_probe_result
@@ -60,7 +61,9 @@ from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from .definition_effective_index import effective_index_feature
 from .definition_phase_change import phase_change_medium_feature
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_Z
-from .memory_estimates import fdfd_memory_estimate, focused_beam_memory_estimate, pec_memory_estimate
+from .memory_estimates import (FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS, fdfd_general_lu,
+                               fdfd_memory_estimate, focused_beam_memory_estimate, has_adjoint_objective,
+                               pec_memory_estimate, search_single_basis)
 from .placement import PERMITTIVITY_SLOTS
 from .renderer import FDFDRendererEz, FDFDRendererHz
 from .solve_methods_fdfd import FEM_HELMHOLTZ_ASSEMBLY_ITEM, HELMHOLTZ_ASSEMBLY_ITEM
@@ -978,7 +981,7 @@ def _fdfd_physics_type(polarization):
         shortest_wavelength=shortest_solved_wavelength,
         validate=_make_validate_physics(slot_arrays),
         memory_estimate=fdfd_memory_estimate(polarization),
-        time_estimate=_fdfd_time_estimate,
+        time_estimate=partial(_fdfd_time_estimate, polarization=polarization),
         solver_roles={'linear': FDFD_LINEAR_ROLE,
                       'eigen': eigen_role((EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY), mixed_factorization=True)},
         subpixel_smoothing=True,
@@ -1012,25 +1015,42 @@ def _driven_points(context) -> tuple:
     return solves, kind, limit
 
 
-def _fdfd_time_estimate(settings_values, mesh, context):
-    """Per solved wavelength the Helmholtz assembly (host scipy) and one factorisation of the 'linear' role with one
-    solve per enabled source; eigen-solved: one shift-invert of the 'eigen' role (2 n_resonances + 10 eigenpairs);
-    optimization: per iteration (bounded) a forward and an adjoint solve; time_dependent: a re-solve per step of its
-    stride; brillouin_scattering scans: one more solve per extra position and the drive-field reads
+def fdfd_assembly_ops(n_cells, polarization) -> tuple:
+    """Ops of one tensor-mesh Helmholtz assembly (FDFDPhysics._assemble): the host stream per stored entry, and on the
+    gpu the upload of the parked term plan / Yee entry maps (operators._ParkedInt32) and the download of the host
+    system arrays (memory_estimates FDFD_ASSEMBLY_UPLOAD_BYTES, FDFD_HOST_SYSTEM_ARRAYS)."""
+    cells = float(n_cells)
+    transfer = FDFD_ASSEMBLY_UPLOAD_BYTES + COMPLEX128_BYTES * FDFD_HOST_SYSTEM_ARRAYS[polarization]
+    return (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * 5.0 * cells), te.PythonCalls(200), te.Transfer(transfer * cells))
+
+
+def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
+    """Per solved wavelength the Helmholtz assembly (host scipy; fdfd_assembly_ops) and one factorisation of the
+    'linear' role with one solve per enabled source; eigen-solved: one shift-invert of the 'eigen' role (2 n_resonances
+    + 10 eigenpairs); optimization: per iteration (bounded) a forward and an adjoint solve (on a general cuDSS LU two
+    factorisations: memory_estimates.fdfd_general_lu); time_dependent: a re-solve
+    per step of its stride; brillouin_scattering scans: one more solve per extra position and the drive-field reads
     (definition_common.brillouin_drive_time_items); triangle meshes: _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
     unknowns = float(mesh.n_cells)
     nnz = 5.0 * unknowns
     sources = _source_count(context)
-    assembly_ops = (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(200))
+    assembly_ops = fdfd_assembly_ops(unknowns, polarization)
     if eigen_solved(context.spec, context.name):
+        from .cross_section_modes import cpml_cross_section
         eigenpairs = resonance_eigenpairs(context)
+        factorization = eigen_factorization(context.solvers)
+        bloch = bool(bloch_active_axes(settings_values))   # memory_estimates.fdfd_memory_estimate's basis rule
+        single_basis = search_single_basis(factorization, unknowns, factorization in CUDSS_FACTORIZATIONS,
+                                           not fdfd_general_lu(settings_values, context, polarization),
+                                           not bloch and cpml_cross_section(settings_values),
+                                           spectral_map='shift_invert')
         return te.combine((te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                                         assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs))),
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
-                                               factorizations=1.0, eigenpairs=eigenpairs)))
+                                               factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis)))
     per_step, rhs = context.time_dependent, float(max(sources, 1))
     if context.study.type == OPTIMIZATION_STUDY:
         (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve
@@ -1041,6 +1061,12 @@ def _fdfd_time_estimate(settings_values, mesh, context):
     # the line_block block holds the runtime's block axis (the periodic one, else the cheaper)
     block_axis = fdfd_block_axis(int(mesh.nx), int(mesh.ny), settings_values['bc_x_lo'] == 'periodic',
                                  settings_values['bc_y_lo'] == 'periodic', refuse=False)
+    factorizations = points
+    if (context.study.type == OPTIMIZATION_STUDY and resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
+            and fdfd_general_lu(settings_values, context, polarization) and has_adjoint_objective(context)):
+        # fdfd_2d._transposed_solve: cuDSS has no LU^T solve, so each evaluation's adjoint refactorises the transpose
+        # (the one LU refactorised in place, or a second LU with eps_xy) beside the forward factorisation
+        factorizations = 2.0 * points
     # brillouin_scattering scan positions: one more solve each on the kept factor (solve_moved_beam), once after the
     # background stage (never per step or per point)
     scan_solves = 0.0 if per_step else float(brillouin_scan_solves(context.spec, context.name))
@@ -1050,10 +1076,10 @@ def _fdfd_time_estimate(settings_values, mesh, context):
                            ('reduced wavelength sweep: priced as one factorisation per wavelength (an upper bound); '
                             'the reduced tries, O(cells x basis^2) each, are not priced',) if reduced else ())),
                        brillouin_drive_time_items(context, unknowns, nnz, window_cell_count(mesh),
-                                                  1 if context.physics_spec.type == 'em_fdfd_ez' else 2),
+                                                  1 if polarization == 'ez' else 2),
                        context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=16,
                                            solves=points * rhs + scan_solves, solves_kind=kind,
-                                           factorizations=points, factorizations_kind=kind,
+                                           factorizations=factorizations, factorizations_kind=kind,
                                            per_step=per_step, device_values=points > 1.0,   # cuDSS: device refreshes
                                            block_size=int(mesh.nx) if block_axis == 0 else int(mesh.ny))))
 
@@ -1079,10 +1105,14 @@ def _triangle_time_estimate(settings_values, mesh, context):
         return te.combine((te.TimeEstimate((te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                                         assembly_ops),
                                             resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz,
-                                                                       eigenpairs))),   # A, M and W
+                                                                       eigenpairs, symmetric=True))),   # A, M and W
                            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                factorizations=1.0, eigenpairs=eigenpairs,
-                                               factor_scale=FEM_FDFD_LU_FILL[order], **host)))
+                                               factor_scale=FEM_FDFD_LU_FILL[order],
+                                               single_basis=search_single_basis(   # a polished mixed LDL^T
+                                                   eigen_factorization(context.solvers), unknowns, not host, True,
+                                                   spectral_map='shift_invert'),
+                                               **host)))
     per_step = context.time_dependent
     points, kind, limit = _driven_points(context)
     assembly = te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,

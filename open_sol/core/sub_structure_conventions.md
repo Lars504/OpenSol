@@ -40,6 +40,14 @@ coordinate rules stay in the root file.
   heuristics uncalibrated: refit from summary.json host_direct_lu_entries / host_direct_peak_bytes); a cuDSS 'linear'
   back end is the caller's `fem.diffusion.cudss_diffusion_estimate(input_copy=False)` (core may not import
   solvers.cudss_factor).
+- `MaterialGrid.park(names)` (em3d / acoustics sub files "Parked material arrays"): parked arrays are host numpy;
+  `assign` / `assign_window` write them there and `device_array(name, index)` uploads (a view when not parked). Code
+  reading a MaterialGrid array as a device array (`getattr(materials, name)` into a kernel or xp expression) breaks on
+  a parked one: a parking solver's rule excludes the meshes where such readers run. A reader in ANOTHER physics that
+  never registers the array escapes that rule: it checks `materials.parked` itself (heat's finalize re-records n0
+  from eps after em finalize parked it: `record_reference_index` skips parked eps, `reference_index` refuses them;
+  cupy reports a numpy value written into a device array as 'non-scalar numpy.ndarray cannot be used for fill').
+  The rule is shared: `model.definition_helpers.parkable_material_arrays` (a new parking type calls it, never a copy).
 - `release_all`'s full `gc.collect` walks every tracked object (~25 ms): a study loop of several builds
   (`study._collect_baseline`: sweeps, parity sectors, refinement levels, estimation) freezes the gc after its first
   release (`freeze_collect_baseline` / `thaw_collect_baseline`), never undoing a freeze of its caller (selftest_cache
@@ -57,12 +65,23 @@ A new accepted sync joins this list.
 - EM: the FDFD solve (scipy_splu: one rhs / solution transfer each); one HarmonicModeMonitor transfer per solve; one
   grid-row transfer per FDFD port mode re-solve (per reassembly) and per FDTD mode-port recalibration after the first
   step (material drift check, re-solve above `mode_ports._RESOLVE_DRIFT`); the E_z ohmic-box refresh per
-  `materials_changed` of sigma_e; the power-balance terms of every driven FDFD solve (`fdfd_power_balance`, four
-  scalars).
+  `materials_changed` of sigma_e; the 2D FDTD coefficient layout checks (sigma_e == 0 at the first E rebuild after a
+  sigma_e change, mu_r / sigma_m uniform per H rebuild, none once per cell; parked arrays: their x-row block uploads
+  per rebuild); em_fdtd_3d: the chunk uploads of parked material arrays per index rebuild, one face kind's geometry
+  upload per subpixel refresh; elastic_waves with parked materials: the host coefficient rebuild (downloads, uploads)
+  per rebuild (build, a new runner dt); the power-balance terms of every driven FDFD solve
+  (`fdfd_power_balance`, four scalars).
 - Run end: the conservation checks (`model.conservation`, after the study): solver balances and result tables.
 - nedelec_krylov (em_fdfd_3d driven solves): one per GMRES iteration (Hessenberg column + norm) and one per restart
   (the true residual norm); a host-direct coarse factor adds its V-cycle round trip (cuDSS solves on the device).
 - laminar_flow: the velocity check once per lattice check interval (>= 100 steps).
+- em_fdtd_3d spectrum_precision mixed (`em3d.monitors3d.SpectrumStore`): per fold (every SPECTRUM_BLOCK_SAMPLES
+  samples of a store) one event wait on the async block copy queued a fold earlier (complete unless the host ran a
+  whole block of samples ahead: it throttles the host, the device keeps its queue); per result read one event wait
+  and one block transfer.
+- Probe tables: `monitors.park_probe_rows` right after the time loops' per-chunk sync (study `_run_time_dependent`,
+  `_run_harmonic_pulse`; `Simulation.run` per chunk), one transfer per table holding >= PROBE_PARK_ROWS rows; a HarmonicProbeRecord's stacked
+  transfer every HARMONIC_PARK_VALUES device values (between frequency solves).
 - Mechanics: per Newton iteration of a device tangent (fem.elasticity3d.TangentAssembler3D(device=True)) the
   displacement up / force down and the operator norm of `CudssFactorization.refactorize_device_values` (its scatter
   sums are cupyx.scatter_add, never cupy.bincount, which syncs on max(x) per call); per assembly with the
@@ -241,6 +260,17 @@ A new accepted sync joins this list.
 - Frequency-domain FEM solvers record point phasors through `HarmonicProbeRecord` / `harmonic_probe_result` (series
   `<c>_re/_im/_abs/_phase` vs Frequency [Hz]), so `two_wave_fit` / `pole_fit` read them all alike; series built
   elsewhere use `phasor_series`. The FDFD HarmonicProbe (wavelength abscissa) stays separate.
+- Device 0-d values go to the host (complex128 numbers) every HARMONIC_PARK_VALUES: a recorder may pass cupy 0-d
+  values without a sync, but never relies on them staying device arrays in `_rows`.
+
+## Probe tables (`monitors`)
+- gpu `ProbeRows` (FieldProbeRows, acoustics ProbeRecorder) park their device rows on a host table at study chunk
+  boundaries (`park_probe_rows`, a weak registry of live tables): `n_rows` counts every row, the device counter and
+  `device_rows` only those since the last park, the same device table and launch stay (step graphs keep their
+  pointers). Code reading samples goes through `column_values`, never `_samples` rows by absolute index; a park
+  between a record and its `stamp` / `rewrite_last_row` would lose that row (never inside a step). Scripts park in
+  `Simulation.run` (chunks of at most PROBE_PARK_ROWS ticks; a script stepping solvers itself does not). Per-probe FieldProbe buffers (cpu
+  engines, probes no table took over) never park. Estimate: `definition_resonance.point_trace_items`.
 
 ## Resonance finder (`resonance`, host numpy; the shared row is `model.definition_resonance`)
 - The analysis runs only in `ResonanceMonitor.result(waveforms, unit, dt)` (cached per (traces, start, dt, unit)): dt is
@@ -297,7 +327,8 @@ A new accepted sync joins this list.
   clear at max_entries and the failed-capture rule (warn once, `enabled` False for good: engines expose it as
   `use_step_graphs`, `n_captured` as `n_step_graphs`). Its warning stacklevel 5 assumes one engine method between
   the caller and `run`; a label that can change after the cache is built is reassigned (laminar_flow: at finalize,
-  the runner names solvers after create).
+  the runner names solvers after create). An engine freeing an array a graph may hold drops those entries first
+  (`drop_kept(predicate on kept)`: laminar_flow `_drop_cell_arrays`); a graph replayed on a freed pointer is silent.
 
 ## Damped iteration (`damped_iteration`)
 - The one loop driver of nonlinear DiffusionSystem physics (potential electrolyte Newton, magnetic B-H Picard /
@@ -321,14 +352,54 @@ A new accepted sync joins this list.
   `axis_flux_at_centres` takes the boundary cell's cross part off it (E = axis flux / c stays right at walls).
 - Two assembly paths: the first assembly and every wrap / c_xy / cut-cell case through `build_laplacian`, re-assemblies
   on the kept plain pattern through `fv_diffusion_fused` (selftest diffusion_fused_reassembly). A new operator term
-  goes into both paths or makes `_fused_reassembly_applies` refuse it; `_keep_assembly` stores what both keep.
+  goes into both paths or makes `_fused_pattern` refuse it; `_keep_assembly` stores what both keep.
+- One assembly at a time: every full assembly starts with `_release_assembly` (operators, assembly vectors, the
+  binding of any linear solver with `release_operator`: duck-typed, so a wrapper unbinds its own), keeping only what
+  the anchor shortcut compares (assembled c, C/dt: dropped right after the anchor check, `_release_compared_terms`,
+  so the solver setup never holds two coefficient sets) and the anchor code. A new kept assembly array joins both
+  `_release_assembly` and `_keep_assembly`; nothing may read the previous assembly inside assemble except those. The
+  `LaplacianPattern` assembly maps: where `_fused_pattern` holds, one at a time (slot_positions through the gather,
+  turned in place into entry_rows by `take_entry_rows`, released after the elimination, rebuilt transiently on
+  access: full_operator); systems re-assembling through build_laplacian keep both (kept again, `keep_assembly_maps`,
+  once a fused pattern stops being one: no rebuild sync per step; estimate: `conformal=`, cross_term, wrap). A run
+  that re-assembles or refreshes (k(T), radiation) books its re-assembly temporaries and multigrid re-setup as run
+  phases (`diffusion_system_estimate(refactorizes=)`).
+- One CSR value array per assembly: build_laplacian's A_eff values are eliminated IN PLACE into A_solve's (A_eff u_fix
+  is read first), so nothing in assemble may read A_eff after the elimination, and A_eff is never kept (`assembled`
+  marks a kept assembly). Its readers take the kept face terms: `_off_diagonal_product` (A_eff u_fix on free rows:
+  refresh_diagonal / refresh_held_values), `fv_diffusion_3d.crossing_outflow` (fixed_region_outflow) and the
+  transient `full_operator()` (thermal noise, parity checks; a dense slot array + slot_positions pass, so never per
+  step). A new off-diagonal operator term goes into `fv_diffusion_3d._off_diagonal_slots`, `off_diagonal_product` and
+  `crossing_outflow` too, else those three silently drop it (selftest diffusion_fused_reassembly checks them against
+  A_solve / rhs_offset). A direct or banded linear solver (`ignores_preconditioner`) gets no Jacobi diagonal
+  (`_keeps_inverse_diagonal`).
+- Memory of an assembly follows `memory_estimate._assembly_stage_bytes` (what each stage of assemble holds, in the
+  order it allocates): assemble deletes every window temporary at its last read and nothing but `fixed` reaches
+  `_factorize_solver`, so a new array in assemble (or one living longer) changes that stage list in the same edit.
+  The first assembly runs before the solver holds anything: the estimate compares its largest stage (the anchor
+  check) with the kept total instead of adding it, and books a multigrid setup above that total. Arrays a caller
+  holds through `system.assemble` (magnetic c = nu / r) live through the solver setup too: `caller_arrays=`. The
+  in-place refreshes rewrite the Jacobi diagonal in place and hand over the new C/dt before they factorize, so a
+  re-setup there holds no more than the build's.
+- Precision (why the system dtype, not float32 storage, follows the linear solver): A_solve, the CG vectors and the
+  conduction diagonal must share the solve precision, since rounding a Laplacian's diagonal and off-diagonals apart
+  breaks its exact zero row sums: a spurious sink of ~eps a_ii per row, amplified by kappa in the low modes (the
+  'single' failures: float32 CG floor ~1e-6, iron |B| errors of percents in magnetostatics). Rounding coefficients
+  consistently (g to float32, then the diagonal as their float64 sum) perturbs only the physics by ~eps32 (the
+  material arrays are float32 already), with no kappa factor: float32 operator storage beside a float64 CG, built as
+  pcg 'mixed2' and dropped (correct, but no gain: solvers sub file "Tried and dropped"). pcg 'mixed' is no memory
+  saving here (the float64 A_solve stays for the residual, plus its float32 copy: its kept arrays exceed the first
+  assembly's peak, which is the same at every precision) and its CSR path is Jacobi only, so the gpu Automatic stays
+  double multigrid (its hierarchy is float32).
 - c_xy cross term (2D Cartesian only): never drop its diagonal part (row sums would act as a spurious exchange with
   u = 0 at window / region corners). Definite on graded cells only for c_xy^2 < c_xx c_yy x 4 r / (1 + r)^2 per axis
   (r = neighbour width ratio), stricter than the continuum bound. Whether c_xy is nonzero is decided (one sync) only
   when `cross_term_dirty` is set (heat / potential `materials_changed` of the xy array): a script writing the xy array
   in place must call `materials_changed` too.
 - CG solves for u - u_fix, so b holds only [c u] drives: never put held values [u] into b (against eps0-scaled rows the
-  tolerance then stops CG after a few iterations). Script constructors keep max_iter = 5000; the model's 0 = auto
+  tolerance then stops CG after a few iterations). It iterates in place on `unknown` (no solution vector): during
+  `linear_solver.solve` the unknown holds w = u - u_fix, so a solver wrapper or callback never reads the system's
+  unknown (or fields derived from it) inside the solve. Script constructors keep max_iter = 5000; the model's 0 = auto
   (`pcg.resolve_max_iterations`, Jacobi needs ~10 iterations per cell of the longest window axis; 'multigrid' needs
   nothing from the system).
 - Anchors: `assemble(check_anchors=False)` only for a caller that changed coefficient values but not which c are > 0,
