@@ -21,8 +21,8 @@ from ..model.definition_helpers import DISCRETIZATION_SETTING
 from ..model.expressions import ExpressionError, error_message, evaluate_scalar, referenced_names
 from ..model.geometry import (GEOMETRY_KINDS, PRISM_KINDS, Z_PARAM_NAMES, boundary_entities, domain_entities,
                               interface_entities, line_entities, point_entities)
-from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_KINDS, MESH_PARAMS, SELECTION_KINDS, SOLVER_ROLES, Param,
-                            check_value, coupling_type_accepts, feature_precision_note, fill_defaults, instance_space,
+from ..model.schema import (FREE_MESH_KINDS, INTERFACE_SIDES, MESH_KINDS, MESH_PARAMS, SELECTION_KINDS, SOLVER_ROLES,
+                            Param, check_value, coupling_type_accepts, feature_precision_note, fill_defaults, instance_space,
                             param_in_space, param_visible, solver_backend)
 from .model_view import set_value
 

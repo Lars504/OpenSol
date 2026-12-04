@@ -40,10 +40,12 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
   app.broadcast(event_type, data_dict); app.store_array(ndarray) -> id (served at /array/<id>, LRU-bounded);
   app.bridge_state: results_spec, last_build_summary, last_study_summary (WorkerBridge's meaning and clearing rules).
   app.static_scripts: list of extra static JS file names (index.html loads them).
-  app.on_event(event_type, fn): fn(data) after every broadcast of that type (pump events such as built /
-      build_failed / study_finished included, whether or not a browser is connected), run in order on one
-      background thread: neither the pump thread nor under doc_lock (fn takes the lock itself and may worker_call);
-      an exception goes to report_error.
+  app.on_event(event_type, fn): fn(data, job) after every broadcast of that type (pump events such as built /
+      build_failed / study_finished / study_failed included, whether or not a browser is connected); job = the
+      pump's current job kind at the broadcast ('build' | 'run' | None: a run job's Built comes while its study
+      still runs). Run in order on one daemon thread (never delays exit): neither the pump thread nor under doc_lock
+      (fn takes the lock itself and may worker_call, which waits while the worker runs a study); an exception goes
+      to report_error.
 """
 import importlib
 import inspect
@@ -55,7 +57,6 @@ import socket
 import sys
 import threading
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -199,7 +200,8 @@ class WebApp:
         self.startup_errors = []
         self._routes = []                 # (method, prefix, handler, exact)
         self._event_hooks = {}            # event type -> [fn(data)] (on_event)
-        self._hook_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='open_sol-web-hooks')
+        self._hook_queue = queue.Queue()  # (fn, event_type, data, job) for the hook thread; None stops it
+        threading.Thread(target=self._hook_loop, name='open_sol-web-hooks', daemon=True).start()
         self._describe_cache = {}
         self._describe_lock = threading.Lock()
         with self.doc_lock:
@@ -229,18 +231,27 @@ class WebApp:
 
     def broadcast(self, event_type, data):
         self.hub.publish(event_type, data)
-        for fn in self._event_hooks.get(event_type, ()):
-            self._hook_executor.submit(self._run_hook, fn, event_type, data)
+        hooks = self._event_hooks.get(event_type)
+        if hooks:
+            with self.doc_lock:   # re-entrant: the pump publishes under it
+                job = self.pump.run_state()['job']
+            for fn in hooks:
+                self._hook_queue.put((fn, event_type, data, job))
 
     def on_event(self, event_type, fn):
         self._event_hooks.setdefault(event_type, []).append(fn)
 
-    def _run_hook(self, fn, event_type, data):
-        try:
-            fn(data)
-        except Exception as exc:
-            self.report_error(f'{event_type} hook {getattr(fn, "__qualname__", fn)!r} failed: {exc}',
-                              traceback.format_exc())
+    def _hook_loop(self):
+        while True:
+            entry = self._hook_queue.get()
+            if entry is None:
+                return
+            fn, event_type, data, job = entry
+            try:
+                fn(data, job)
+            except Exception as exc:
+                self.report_error(f'{event_type} hook {getattr(fn, "__qualname__", fn)!r} failed: {exc}',
+                                  traceback.format_exc())
 
     def store_array(self, array) -> str:
         return self.arrays.put(array)['$array']
@@ -280,7 +291,7 @@ class WebApp:
 
     def shutdown(self):
         self.hub.close()
-        self._hook_executor.shutdown(wait=False, cancel_futures=True)
+        self._hook_queue.put(None)
         self.pump.shutdown()
 
     # ---- document signals -> SSE ----

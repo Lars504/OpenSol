@@ -16,8 +16,9 @@ Routes (register):
                                (needs no session; the worker keeps the mesh, so a later Build reuses it) and their
                                counts go to document.set_element_counts exactly as gui.mesh_preview; an 'issues' event
                                follows.
-Built counts (no route): on built / build_failed / study_finished (app.on_event, current jobs only) the counts of
-the element meshes the worker keeps (a build, a failed build that meshed, a preview) go to set_element_counts
+Built counts (no route): on built (not during a run job: its study still runs and would hold the worker call; its
+study_finished / study_failed follows) / build_failed / study_finished / study_failed (app.on_event, current jobs
+only) the counts of the element meshes the worker keeps (a build, a failed build that meshed, a preview) go to set_element_counts
 (mesh_preview._on_built / _on_build_failed), whether or not a browser is connected.
   POST /api/mesh/memory_override {on: bool} -> {on}: solver_defaults.memory_check 'warning' (on) / 'error', one
                                undoable 'all' edit (the mesh form's 'Override memory warning' tick box).
@@ -43,14 +44,14 @@ _PLANE_AXES = {'z': ('x', 'y'), 'y': ('x', 'z'), 'x': ('y', 'z')}   # cut axis -
 _EDGES_OF_AXIS = {'x': 'x_edges', 'y': 'y_edges', 'z': 'z_edges'}
 _LARGEST_OWNERS = 12          # memory owners listed per device / host table
 _LARGEST_TIME_ITEMS = 5
-_BUILT_EVENTS = ('built', 'build_failed', 'study_finished')   # pump events after which the worker kept meshes
+_BUILT_EVENTS = ('built', 'build_failed', 'study_finished', 'study_failed')   # the worker may keep new meshes
 
 
 def register(app):
     app.route('GET', '/api/estimates', _get_estimates)
     app.route('POST', '/api/mesh/preview', _post_preview)
     for event_type in _BUILT_EVENTS:
-        app.on_event(event_type, partial(_apply_kept_counts, app))
+        app.on_event(event_type, partial(_apply_kept_counts, app, event_type))
     app.route('POST', '/api/mesh/memory_override', _post_memory_override)
     if 'mesh.js' not in app.static_scripts:   # index.html also lists it statically
         app.static_scripts.append('mesh.js')
@@ -336,11 +337,14 @@ def _tensor_preview(app, name, estimate, axis) -> dict:
 
 
 # ---- built meshes / override ----
-def _apply_kept_counts(app, data):
+def _apply_kept_counts(app, event_type, data, job):
     """app.on_event hook (hook thread, no lock held): counts of the worker's kept element meshes ->
     set_element_counts (gui.mesh_preview._on_built / _on_build_failed: the document's estimate and memory issue then
-    are those of the built meshes); events of a replaced document's job (current False) are skipped."""
+    are those of the built meshes); events of a replaced document's job (current False) are skipped, and so is a run
+    job's built (the worker call would wait for its study; its study_finished / study_failed applies them)."""
     if isinstance(data, dict) and data.get('current') is False:
+        return
+    if event_type == 'built' and job == 'run':
         return
     with app.doc_lock:
         document = app.document

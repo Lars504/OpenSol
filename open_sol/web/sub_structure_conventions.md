@@ -54,8 +54,9 @@ there and in `static/` together.
   under doc_lock before meshing (copy spec + parameters, release, `worker_call(needs_session=False)`, lock again);
   skip when `app.document` was replaced. Counts of an older key are kept but apply only while it is current.
 - Built / failed-build / study-end counts are server-side (`app.on_event` hook on built, build_failed,
-  study_finished; `current` False skipped), never a browser call: no tab or several tabs must not change them. The
-  hook runs on the single hook thread and its `worker_call` waits for the worker (a running study delays later hooks).
+  study_finished, study_failed; `current` False skipped), never a browser call: no tab or several tabs must not
+  change them. Hooks share one daemon thread and a `worker_call` there waits while the worker runs a study, so a hook
+  never worker_calls on a run job's `built` (job 'run': skip; its study_finished / study_failed applies the counts).
 - Mesh kinds reach JS as `element` (bool), never a kind string. Preview arrays are float32 `(2k, 2)` segment end
   points (element meshes; tetrahedra as a plane cut) or grid-line coordinates (tensor); triangles above
   `MESH_LINES_MAX_EDGES` arrive thinned.
