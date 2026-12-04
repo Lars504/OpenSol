@@ -201,7 +201,11 @@ def scale_bar_layout(line_width, x_bar, x_text_size, y_bar=0.0, y_text_size=(0.0
         # the horizontal bar starts half a line early so the two bars meet in a square corner
         bars = [(corner_x - half_line, corner_y, corner_x + x_bar, corner_y),
                 (corner_x, corner_y, corner_x, corner_y + y_bar)]
-        centres = [(corner_x + 0.5 * x_bar, 0.5 * x_text_height), (0.5 * y_text_height, corner_y + 0.5 * y_bar)]
+        # each text centred on its bar, but a text longer than its bar starts past the other bar (it would run
+        # into the other text at the corner: a short bar of a stretched axis)
+        clear = half_line + SCALE_BAR_GAP
+        centres = [(max(corner_x + 0.5 * x_bar, corner_x + clear + 0.5 * x_text_width), 0.5 * x_text_height),
+                   (0.5 * y_text_height, max(corner_y + 0.5 * y_bar, corner_y + clear + 0.5 * y_text_width))]
         left = min(0.0, centres[0][0] - 0.5 * x_text_width)
         right = max(corner_x + x_bar, centres[0][0] + 0.5 * x_text_width)
         bottom = min(0.0, centres[1][1] - 0.5 * y_text_width)

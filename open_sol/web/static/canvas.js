@@ -1082,7 +1082,9 @@
     } else {
       const cornerX = yText[1] + gap + half, cornerY = xText[1] + gap + half;
       bars = [[cornerX - half, cornerY, cornerX + xBar, cornerY], [cornerX, cornerY, cornerX, cornerY + yBar]];
-      centres = [[cornerX + 0.5 * xBar, 0.5 * xText[1]], [0.5 * yText[1], cornerY + 0.5 * yBar]];
+      const clear = half + gap;   // a text longer than its bar starts past the other bar
+      centres = [[Math.max(cornerX + 0.5 * xBar, cornerX + clear + 0.5 * xText[0]), 0.5 * xText[1]],
+                 [0.5 * yText[1], Math.max(cornerY + 0.5 * yBar, cornerY + clear + 0.5 * yText[0])]];
       left = Math.min(0, centres[0][0] - 0.5 * xText[0]); right = Math.max(cornerX + xBar, centres[0][0] + 0.5 * xText[0]);
       bottom = Math.min(0, centres[1][1] - 0.5 * yText[0]); top = Math.max(cornerY + yBar, centres[1][1] + 0.5 * yText[0]);
     }
