@@ -50,7 +50,8 @@ def load_model(path):
 
 def export_field(field_data, path):
     """Write a FieldData: .npz (values, extent, x/y centres and edges = the first / second axis, metadata JSON) or
-    .csv (u, v, value rows, u-major); the metadata flags a display resampling ('resampled', 'native_shape'), names a 3D cut
+    .csv (u, v, value rows, u-major); the metadata flags a display resampling ('resampled', 'native_shape', and
+    'reduction' {mode, per_pixel, unit, exact} when pixels reduce several cells), names a 3D cut
     ('plane') and the value axes ('axes', e.g. ['x', 'z'] for a y cut; ['r', 'phi' | 'theta'] on native polar /
     spherical cells, which add the drawing-plane centres: .npz 'x_mapped' / 'y_mapped' (nu, nv), .csv x / y columns),
     the model mesh ('mesh', S7.2); a triangle-mesh field's .npz adds its display triangulation 'nodes' (n, 2),
@@ -73,8 +74,11 @@ def export_field(field_data, path):
                 'extent': list(extent), 'resampled': field_data.native_shape is not None,
                 'plane': None if plane is None else list(plane), 'axes': axes,   # 3D: [normal axis, position m]
                 'mesh': str(getattr(field_data, 'mesh', '') or '')}
-    if field_data.native_shape is not None:   # nearest-cell display data: not for overlaps / integrals
+    if field_data.native_shape is not None:   # display data (reduced per pixel): not for overlaps / integrals
         metadata['native_shape'] = [int(count) for count in field_data.native_shape]
+    reduction = getattr(field_data, 'reduction', None)
+    if reduction is not None:   # model.display_reduce: mode and native cells / nodes per pixel
+        metadata['reduction'] = reduction.record()
     mapped = getattr(field_data, 'mapped_centres', None)   # native polar / spherical cells
     mapped = None if mapped is None else [np.asarray(centres, dtype=np.float64) for centres in mapped]
     if mapped is not None and any(centres.shape != values.shape for centres in mapped):

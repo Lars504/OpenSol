@@ -1,7 +1,7 @@
 """Field image of the model canvas, shared by both GUIs (Qt `gui.canvas_field_image`, browser `web.scene_api`): the
 colour scale of a shown FieldData (symmetric limits, a replay's fixed range, the user's colour limits, log scale), its
-image values, the zoomed detail image of native non-uniform cells, the title, the hover readout and the colour bar
-tick texts. numpy only; the display grid itself is `canvas_scene.display_grid`."""
+image values, the zoomed detail image of the native cells, the title (with the display reduction), the hover readout
+and the colour bar tick texts. numpy only; the display grid itself is `canvas_scene.display_grid`."""
 import math
 from dataclasses import dataclass
 
@@ -9,7 +9,7 @@ import numpy as np
 
 from ..viz.common import color_limits, time_unit
 from ..viz.visualization import DARK_CMAPS
-from .canvas_scene import DISPLAY_PIXELS_MAX
+from .canvas_scene import DISPLAY_PIXELS_MAX, display_reduction
 from .form_text import display_label
 from .mesh_texts import field_mesh_name, several_meshes
 
@@ -126,9 +126,9 @@ def dark_field(field_data, colormap=None):
 
 
 def detail_window(values, extent, native, view_range, screen_pixel):
-    """Non-uniform field (native: NativeCells; values / extent: its display grid): (lo_x, hi_x, lo_y, hi_y, n_x, n_y)
-    of the native cells resampled onto the visible range (view_range (u_lo, u_hi, v_lo, v_hi) [m], padded by
-    DETAIL_MARGIN) at the coarser of half the finest visible cell and a screen pixel (screen_pixel (x, y) [m] per
+    """Field shown with NativeCells (native; values / extent: its display grid): (lo_x, hi_x, lo_y, hi_y, n_x, n_y)
+    of the native cells reduced (NativeCells.resample) onto the visible range (view_range (u_lo, u_hi, v_lo, v_hi)
+    [m], padded by DETAIL_MARGIN) at the coarser of half the finest visible cell and a screen pixel (screen_pixel (x, y) [m] per
     physical pixel), at most DISPLAY_PIXELS_MAX; None (no detail image) where the whole-window image already resolves
     the visible cells or nothing of the field is visible."""
     if native is None:
@@ -178,9 +178,25 @@ def field_moment(field_data):
     return moment_text(label, field_data.time) if label else label
 
 
+def reduction_text(reduction):
+    """'1 px ≈ 3×3 cells (peak)' of a model.display_reduce DisplayReduction ('≤' when per_pixel is a bound: graded
+    cells, element-mesh nodes); '' for None."""
+    if reduction is None:
+        return ''
+    counts = '×'.join(_count_text(count) for count in reduction.per_pixel)
+    return f"1 px {'≈' if reduction.exact else '≤'} {counts} {reduction.unit} ({reduction.mode})"
+
+
+def _count_text(count):
+    """'3' / '2.5': whole counts (within 5 %) and counts from 10 up without decimals."""
+    return f'{count:.0f}' if count >= 10.0 or abs(count - round(count)) < 0.05 else f'{count:.1f}'
+
+
 def field_title(field_data, spec, level_text=''):
-    """'physics: label (unit)  |  time  |  mesh  |  level' title of a shown field (plain text); spec: the document's
-    (names the mesh when it has several); level_text: the results' mesh refinement level ('' without)."""
+    """'physics: label (unit)  |  time  |  mesh  |  level  |  reduction' title of a shown field (plain text); spec:
+    the document's (names the mesh when it has several); level_text: the results' mesh refinement level ('' without);
+    reduction: the reduction_text of the shown image (canvas_scene.display_reduction) when a pixel shows several
+    cells."""
     info = field_data.info
     unit = f' ({info.unit})' if info.unit and info.unit != '1' else ''
     moment = field_moment(field_data)
@@ -190,7 +206,9 @@ def field_title(field_data, spec, level_text=''):
     # mesh refinement: the session's state and last-level snapshots (kept earlier levels are labelled 'level k: ')
     level = (f'  |  {level_text}' if level_text and not str(field_data.time_label or '').startswith('level ')
              else '')
-    return f'{field_data.physics}: {info.label}{unit}{moment}{mesh_text}{level}'
+    reduced = reduction_text(display_reduction(field_data))
+    reduced = f'  |  {reduced}' if reduced else ''
+    return f'{field_data.physics}: {info.label}{unit}{moment}{mesh_text}{level}{reduced}'
 
 
 def field_readout(field_data, values, extent, native, x, y):

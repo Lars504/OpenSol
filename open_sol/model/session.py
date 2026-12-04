@@ -408,16 +408,21 @@ class Session:
                 if info.available_in(study_type)]
 
     # ---- fields ----
-    def display_field(self, component, physics=None, max_pixels=DISPLAY_MAX_PIXELS, plane=None) -> FieldData:
-        """Field on a uniform display grid over physical_extent(); nearest-cell GPU resampling (native_shape set) when
-        the mesh is non-uniform or the window has more than max_pixels cells. physics=None -> unique owner; plane as
-        in field(). The physics' own mesh; a triangle mesh: a raster of max_pixels over the window (+ triangulation)."""
+    def display_field(self, component, physics=None, max_pixels=DISPLAY_MAX_PIXELS, plane=None,
+                      reduction=None) -> FieldData:
+        """Field on a uniform display grid over physical_extent(): when the mesh is non-uniform or the window has more
+        than max_pixels cells, the cells reduced per pixel on the run backend before the host copy (native_shape and
+        FieldData.reduction set; reduction: a model.display_reduce mode 'peak' | 'mean' | 'nearest', None = the
+        field's default_reduction). physics=None -> unique owner; plane as in field(). The physics' own mesh; a
+        triangle mesh: a raster of max_pixels over the window (FE values at the pixel centres combined with the
+        display nodes inside each pixel by the same mode, + triangulation); a polar / spherical window: the
+        containing-cell image."""
         self._require_open()
         physics = self._owner(component, physics)
         view = self._physics_view(physics)
         if view is not self:
-            return view.display_field(component, physics, max_pixels, plane)
-        return self.access.display_field(physics, component, max_pixels, plane)
+            return view.display_field(component, physics, max_pixels, plane, reduction)
+        return self.access.display_field(physics, component, max_pixels, plane, reduction)
 
     def canvas_field(self, component, physics=None, plane=None, max_cells=CANVAS_NATIVE_CELLS) -> FieldData:
         """Field for the GUI canvas: on a graded Cartesian tensor mesh the native window cells with their centres
