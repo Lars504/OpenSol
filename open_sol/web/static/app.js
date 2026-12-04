@@ -100,6 +100,8 @@ const S = {
   run: null,              // last run_status payload (app_state.run_status texts, web/run_api.py)
   layout: {},             // app_settings 'layout': pane sizes, hidden panes, moved panels
   quitting: false,        // Quit asked: no reconnects, no unload question
+  instance: null,         // /api/state instance of the server process this page shows (another one: reload)
+  reloading: false,       // reloading for another server process: no unload question
   started: false,
 };
 const AREAS = ['middle', 'right', 'bottom'];
@@ -109,6 +111,10 @@ const panels = new Map();          // id -> {id, title, area, order, mount, upda
 function showError(title, message, traceback) {
   const banner = $('banner');
   console.error(title, message || '', traceback || '');
+  if (S.quitting) {   // the server is going or gone: failed requests of the panels are expected, Messages only
+    logLine('warning', `${title}${message ? ': ' + message : ''}`);
+    return;
+  }
   if (!banner) return;
   const item = el('div', { class: 'item' });
   const close = el('button', { text: 'Dismiss', onclick: () => { item.remove(); if (!banner.children.length) banner.hidden = true; } });
@@ -205,7 +211,10 @@ async function refresh() {
   try {
     do {
       fetchAgain = false;
-      S.state = await getJSON('/api/state');
+      const state = await getJSON('/api/state');
+      if (S.instance && state.instance !== S.instance) { serverReplaced(); return; }
+      S.instance = state.instance;
+      S.state = state;
       S.undo = { can_undo: !!S.state.can_undo, can_redo: !!S.state.can_redo,
                  undo_text: S.state.undo_text || '', redo_text: S.state.redo_text || '' };
       S.dirty = { dirty: !!S.state.dirty, path: S.state.path || '' };
@@ -225,6 +234,26 @@ async function refresh() {
   } finally {
     fetching = false;
   }
+}
+
+/* The page reconnected to another server process (restarted on the same port): every panel's data (views, array
+   ids, caches) belongs to the old one, so the page reloads; the old Messages lines are carried over (sessionStorage). */
+const RESTART_LOG_KEY = 'open_sol.previous_server_log';
+function serverReplaced() {
+  if (S.reloading) return;
+  S.reloading = true;
+  const lines = [...logEl.children].slice(-LOG_MAX).map((line) => [line.className, line.textContent]);
+  try { sessionStorage.setItem(RESTART_LOG_KEY, JSON.stringify(lines)); }
+  catch (e) { console.error('previous server log not kept', e); }
+  location.reload();
+}
+function restorePreviousLog() {
+  const text = sessionStorage.getItem(RESTART_LOG_KEY);
+  if (text === null) return;
+  sessionStorage.removeItem(RESTART_LOG_KEY);
+  for (const [level, line] of JSON.parse(text)) logEl.append(el('div', { class: level, text: line }));
+  logLine('warning', 'The server was restarted: this page was reloaded (the lines above are the previous server\'s; '
+                     + 'its unsaved changes and results are gone)');
 }
 
 function render() {
@@ -1700,7 +1729,7 @@ async function start() {
     if (menuEl && !menuEl.contains(e.target) && !$('menubar').contains(e.target)) closeMenu();
   });
   // a tab / window closed with unsaved changes asks first (the browser's own question: Qt's closeEvent)
-  window.addEventListener('beforeunload', (e) => { if (S.dirty.dirty && !S.quitting) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', (e) => { if (S.dirty.dirty && !S.quitting && !S.reloading) { e.preventDefault(); e.returnValue = ''; } });
   $('btnTheme').onclick = () => {
     const now = localStorage.getItem('open_sol.theme') || 'auto';
     applyTheme(THEMES[(THEMES.indexOf(now) + 1) % THEMES.length]);
@@ -1708,5 +1737,6 @@ async function start() {
   darkQuery.addEventListener('change', () => emit('theme', resolvedTheme()));
   applyTheme(localStorage.getItem('open_sol.theme') || 'auto');
   renderProgressPanel();
+  restorePreviousLog();
   connect();          // onopen refetches the state and the run status
 }

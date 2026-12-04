@@ -21,7 +21,8 @@ Built-in protocol (the front end in static/ is written against it):
                          status / alert (run_api), shutdown (windows_api).
   GET  /api/state        {spec, tree (model_view.tree nodes), selected, geometry_group, issues,
                          can_undo, can_redo, undo_text, redo_text, dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
-                         startup_errors, startup_notices}
+                         startup_errors, startup_notices, instance (random per server process: a page that
+                         reconnects to another process, e.g. a restarted server on the same port, reloads itself)}
   POST /api/command      {op, args} -> {ok: true, result} | {ok: false, error} (ops: COMMANDS below)
   GET  /api/files?dir=   {dir, parent, entries: [{name, is_dir, size, size_text, mtime}]} (hidden names skipped)
   GET  /array/<id>       raw little-endian C-order bytes (headers X-Array-Shape, X-Array-Dtype)
@@ -228,6 +229,7 @@ class WebApp:
         # bumped on every document replace (new / open); compare, never `is document`. Starts at a random value: a
         # page reconnecting to a restarted server sees a new generation (its view choices belong to the old model)
         self.document_generation = secrets.randbelow(2 ** 31)
+        self.instance = secrets.token_hex(8)   # /api/state `instance`: a page reconnecting to another process reloads
         self.build_issues = (None, [])    # (revision, [Issue]) of the last build: run_api sets it
         with self.doc_lock:
             self.document = ModelDocument(self.registry, make_template(DEFAULT_TEMPLATE, self.registry))
@@ -397,6 +399,7 @@ class WebApp:
                 'dirty': document.dirty, 'path': document.path or '', 'version': document.revision,
                 'run': run, 'device': pump.device, 'memory': pump.last_memory_status,
                 'startup_errors': list(self.startup_errors), 'startup_notices': list(self.startup_notices),
+                'instance': self.instance,
             }, self.arrays)
 
     def _issues(self) -> list:
