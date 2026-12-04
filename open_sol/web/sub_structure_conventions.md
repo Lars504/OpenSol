@@ -153,9 +153,10 @@ there and in `static/` together.
 - Build mesh (element mesh forms) uses `app.mesh_store` (mesh_api's one ElementMeshStore, as `POST /api/mesh/build`
   / `GET /api/mesh/status`): the button starts `request_preview(log=True)` (a refusal: 400), the status note is
   `form_status`. Setters run under doc_lock: never `worker_call` from one, start worker jobs through the store / pump.
-- forms.js refetches on a `state.version` change (and on the `mesh_store` event) and touches the DOM only when the description changed (same keys /
-  kinds / choices / sections / buttons: patched in place, notes and read-only texts included); a focused or
-  uncommitted input keeps its text and focus. Markdown arrives as server HTML (`app_state.markdown_html`, escaped
+- forms.js refetches on a `state.version` change (and, for the open mesh form's mesh, on the `mesh_store` event,
+  through `OS.refresh()`: that event can precede the state of a replaced document) and touches the DOM only when
+  the description changed (same keys / kinds / choices / sections / buttons: patched in place, notes and read-only
+  texts included); a focused or uncommitted input keeps its text and focus. Markdown arrives as server HTML (`app_state.markdown_html`, escaped
   first; a lone '~' is never struck through): never render model text as HTML in JS.
 - `OS.flushEdits()` (forms.js) blurs the focused editor and waits for every commit in flight: anything that reads or
   replaces the model from outside the form (toolbar, menus) awaits it first, else the edit races the operation.

@@ -28,6 +28,7 @@
     collapsed: new Map(),    // section key -> collapsed (the user's choice, per page session)
     fetching: null, refetch: false, host: null, swapping: false, detailsOpen: false,
     hovered: null,           // JSON [entity, fill] of the selection entry highlighted in the model view
+    meshChanged: false,      // the open mesh form's ElementMeshStore state changed: refetch on the next 'state'
   };
 
   const pathKey = (path) => JSON.stringify(path ?? null);
@@ -740,7 +741,7 @@
     if (key !== S.key || el !== S.host) {
       S.key = key; S.path = nodePath.slice(); S.host = el; S.version = version;
       S.desc = null; S.descText = ''; S.structure = ''; S.errors.clear(); S.committed.clear(); S.live.clear();
-      S.root = null;
+      S.root = null; S.meshChanged = false;
       hoverEntity(null);
       el.replaceChildren(h('div', { class: 'fs-fallback', text: 'Loading…' }));
       scheduleFetch();
@@ -753,7 +754,15 @@
 
   function onState(state) {
     if (!S.root || !S.root.isConnected || !state) return;
-    if (state.version !== S.version) { S.version = state.version; scheduleFetch(); }
+    if (state.version !== S.version || S.meshChanged) { S.version = state.version; S.meshChanged = false; scheduleFetch(); }
+  }
+
+  /* 'mesh_store' {mesh}: Build mesh status of the open mesh form. It can arrive before the state of a replaced
+     document (whose selection is another node): refetch after a state refresh, which brings the current selection. */
+  function onMeshStore(data) {
+    if (!S.root || !S.root.isConnected || !S.path || S.path[0] !== 'mesh' || !data || data.mesh !== S.path[1]) return;
+    S.meshChanged = true;
+    os().refresh();
   }
 
   /* OS.flushEdits(): commit the focused editor's text (as its blur would) and wait for every commit in flight */
@@ -771,7 +780,7 @@
     OS.flushEdits = flushEdits;
     if (typeof OS.on === 'function') {
       OS.on('state', onState);
-      OS.on('mesh_store', scheduleFetch);   // Build mesh status (meshing, done, failed): no state.version change
+      OS.on('mesh_store', onMeshStore);   // Build mesh status (meshing, done, failed): no state.version change
     }
     OS.forms = { refresh: scheduleFetch };
   }
