@@ -6,8 +6,8 @@ import math
 
 import numpy as np
 
-from .analytic import (DEGREE_FIT_OPERATIONS, relative_error, split_key, sweep_derived_xy, sweep_overlay_xy,
-                       sweep_quantities, sweep_table_xy)
+from .analytic import (DEGREE_FIT_OPERATIONS, derived_curve_plots, relative_error, split_key, sweep_derived_xy,
+                       sweep_overlay_xy, sweep_quantities, sweep_table_xy)
 from .expressions import ExpressionError, error_message, evaluate_scalar
 
 _REFERENCE_ERRORS = (ValueError, KeyError, ExpressionError)   # a failing reference: shown as its error text
@@ -201,6 +201,24 @@ def feature_fetcher(session):
             fetched[key] = session.feature_result(*split_key(key))
         return fetched[key]
     return fetch
+
+
+def fetch_feature_results(session, keys):
+    """{(physics, feature): 1D result dict (dft_fields: metadata only) or error text} of the given features (worker
+    thread); one failing feature does not hide the others (its 'Type: message' text is listed by the panel)."""
+    results = {}
+    for physics, feature in keys:
+        try:
+            results[(physics, feature)] = session.feature_result(physics, feature)
+        except Exception as exc:   # noqa: BLE001 - any failure of one feature is its listed error text
+            results[(physics, feature)] = f'{type(exc).__name__}: {exc}'
+    return results
+
+
+def evaluate_derived_curves(session, curves):
+    """analytic.derived_curve_plots of DerivedCurveSpec copies over the session's feature results (each fetched once)
+    and parameters (worker thread)."""
+    return derived_curve_plots(curves, feature_fetcher(session), session.parameters)
 
 
 def evaluate_derived_values(session, derived_specs, curves, fetch=None):
