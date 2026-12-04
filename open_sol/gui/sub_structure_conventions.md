@@ -49,8 +49,11 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   screen drew (visible items, view range, shown axis texts, SI scales, the ticks `_ArticleAxis` drew last) to
   `save_curve_figure` (pt -> px through `_px_per_pt`), never the pyqtgraph exporters (cosmetic pens stay thin).
 - Canvas display grid (`app_state.canvas_scene.display_grid`, also web's field images): non-uniform cells (graded,
-  native snapshots) keep `NativeCells`, edges from `viz.common.edges_from_centers` (never midpoints of centres: wrong
-  on graded cells) and the `containing_cells` rule of line_profile for image, detail, hover and drawn profiles.
+  native snapshots) and uniform fields above DISPLAY_PIXELS_MAX keep `NativeCells` (edges from
+  `viz.common.edges_from_centers`, never midpoints of centres: wrong on graded cells); the image and the detail image
+  are `model.display_reduce` reductions of them (peak by default), hover, colour limits and drawn profiles read the
+  native cells (`containing_cells`, the rule of line_profile). The title names any reduction
+  (`canvas_field.field_title` via `canvas_scene.display_reduction`).
 - Model descriptions are Markdown (`forms.MarkdownTextEdit`: QTextBrowser view / CommitTextEdit editor), always rendered
   through `forms.set_markdown` (never a bare `setMarkdown`: Qt's GitHub dialect strikes single '~' through, and
   descriptions write '~0.3 %' for "about"); a plain-text reader of one (tooltips) flattens it through
@@ -155,8 +158,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `select`) is the one record; form and ROI stay the current node's, the tree stays SingleSelection
   (`_sync_current_item` marks the group). Hover highlight flows one way, panels -> canvas (`hover_entities`,
   `set_hover_node`), never from canvas hover.
-- Canvas fields are display grids: `Session.display_field` resamples (nearest cell, `FieldData.native_shape` set;
-  polar: containing-cell images over the sector's box, NaN outside), so 'Export field data' refetches
+- Canvas fields are display grids: `Session.display_field` reduces per pixel (model.display_reduce, peak by default;
+  `FieldData.native_shape` and `reduction` set; polar: containing-cell images over the sector's box, NaN outside), so 'Export field data' refetches
   `Session.field(native=True)` while it still can (`_session_state_field`, worker idle); snapshots and live frames
   export resampled.
 - Snapshots: every session snapshot read goes through `model.session.read_snapshot_field` (worker; kept solutions: model

@@ -36,8 +36,8 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `examples` (Examples menu catalog, raw JSON only; `examples_menu_tree` = the menu as JSON, the same tree
   `MainWindow._populate_examples_menu` builds: change both with examples/README.md "Naming"; `ExampleModel.summary`
   uses the regex `markdown_plain_text`, the Qt tooltip passes gui.forms' Qt-rendered one), `defaults`
-  (`DEFAULT_TEMPLATE`), `canvas_scene` (model canvas: colours, `CellFrame`, the field `display_grid` / `NativeCells`,
-  3D layer slabs, face texts, glyph geometry, `highlight_request`, hit tests), `canvas_model` (the evaluated model
+  (`DEFAULT_TEMPLATE`), `canvas_scene` (model canvas: colours, `CellFrame`, the field `display_grid` / `NativeCells` /
+  `display_reduction`, reductions only through model.display_reduce, 3D layer slabs, face texts, glyph geometry, `highlight_request`, hit tests), `canvas_model` (the evaluated model
   `EvaluatedModel` / `evaluate` per view, view rules, mesh-view drawing data, fit keys, scale bar lengths),
   `canvas_texts` (legend, banner, mesh badge, titles, readouts, the canvas / 3D preview control tooltips: plain
   text, the Qt canvas escapes it; badge /

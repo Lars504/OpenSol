@@ -320,6 +320,17 @@ templates, describe. Current state, no changelog.
   within ~2 %, rectangles exact; the raw staircase is +27 % on circles).
 - Session reads: Session checks arguments, picks the mesh view and delegates to `session.access` (root "Meshes per
   physics"); a cross-mesh read asks the SOURCE view's access (`values_on_window(target, ...)`, `values_at(points)`).
+- Display reduction (`display_reduce`): `display_field` (live frames, stored snapshots above _SNAPSHOT_PIXELS, the
+  canvas) reduces the window plane on the run backend before the host copy (TensorAccess caches the AxisPlans per
+  (max_pixels, axes); their device index arrays are made once per array module). The pixel count is
+  `display_shape` (per axis one pixel per finest cell, never fewer than the cells, both axes shrunk by one factor),
+  the mode `default_reduction(FieldInfo)` (SIGNED_REDUCTION / UNSIGNED_REDUCTION: change the default there, never
+  per caller). Only fmax / fmin / take / add go to cupy (cupy's ufunc.reduceat is add-only: no `np.maximum.reduceat`
+  on device arrays). Peak values are display data: profiles, readouts and derived values of a reduced FieldData are
+  envelopes, so analysis reads take `field()` (native); a stored snapshot above _SNAPSHOT_PIXELS keeps only its
+  reduction. Triangle rasters: the centre sample plus the display nodes binned per pixel (host); tetrahedra: the
+  sample lattice (no max_pixels); polar / spherical: still the containing cell of each pixel centre ('nearest',
+  recorded as a bound when pixels exceed the finest cell).
 - Ring angle of a derived value (`Session._ring_angle`; mean / integral / mode_volume, `RING_WEIGHTED_OPERATIONS`): the
   ring_angle of the axisymmetric physics whose fields the expression reads (no field read: every one on the mesh).
   Orders differ only for an `ORDER_SPLIT_READERS` pair (`azimuthal_order_issues`: an info, both read one physics
