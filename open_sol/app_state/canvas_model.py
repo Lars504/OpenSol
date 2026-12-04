@@ -1,0 +1,657 @@
+"""Evaluated model of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`):
+the CPU evaluation of the document (or of its sweep-value estimates) for one view (3D: Top layer, Front / Side cut, a
+field's cut plane), the view rules (cut positions and steps, layer choices, node views) and the drawing data of the
+geometry and mesh views (absorbing rings, tensor grid lines, polar mesh lines, element mesh cut planes, fit boxes) as
+plain numbers / numpy arrays; texts: `canvas_texts`. Qt-free: the front ends only draw what these return."""
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..model.expressions import error_message
+from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
+                              is_array_copy, material_preview, outline, preview_pixel_centers, rasterize,
+                              rasterize_window, resolve_geometry, section_mask, vertical_section, z_extent)
+from ..viz.common import length_unit, tetrahedron_mesh_cut
+from .canvas_scene import CellFrame, absent_from_layer, layer_bounds
+from .document import COMPUTED_RESULTS_NODE, MESHES_NODE
+from .mesh_texts import several_meshes
+
+# tree node (first path element) -> the view selecting it shows; ('mesh',) matches every ('mesh', name) node
+NODE_VIEWS = {MESHES_NODE: 'mesh', ('mesh',): 'mesh', COMPUTED_RESULTS_NODE: 'field'}
+MODES = ('geometry', 'mesh', 'field')
+
+# 3D views: Top = the xy layers, Front / Side = vertical cuts at y = const / x = const (scene axes (u, v))
+VIEWS = (('xy', 'Top (xy)'), ('xz', 'Front (xz at y)'), ('yz', 'Side (yz at x)'))
+VIEW_AXES = {'xy': ('x', 'y'), 'xz': ('x', 'z'), 'yz': ('y', 'z')}
+VIEW_CUT_AXIS = {'xz': 'y', 'yz': 'x'}            # side view -> axis its cut plane is normal to
+VIEW_NAMES = {'xz': 'Front', 'yz': 'Side'}
+VIEW_FACES = {'xy': FACES, 'xz': ('x_lo', 'x_hi', 'z_lo', 'z_hi'),   # outer faces on the (lo u, hi u, lo v, hi v)
+              'yz': ('y_lo', 'y_hi', 'z_lo', 'z_hi')}                 # edges of the view
+MATERIAL_PREVIEW_CELLS = 400
+INTERFACE_OUTLINE_SAMPLES = 2000   # interface selection outlines: sample spacing = plane size / this
+INTERFACE_BAND_PX = 6              # width of the shaded read side of an interface selection [preview pixels]
+GRID_LINES_MAX = 300               # mesh grid lines drawn per axis
+SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y scale differs from x by more than this
+
+
+def node_view(node_path):
+    """'mesh' | 'field' for the tree nodes that switch the canvas view (NODE_VIEWS), else None."""
+    return NODE_VIEWS.get(tuple(node_path[:1])) if node_path else None
+
+
+def field_view(field_data):
+    """Canvas view of a FieldData's cut: 'xz' for a y cut, 'yz' for an x cut, else 'xy' (z cuts, 2D, no field)."""
+    plane = getattr(field_data, 'plane', None)
+    axis = None if plane is None else plane[0]
+    return next((view for view, cut_axis in VIEW_CUT_AXIS.items() if cut_axis == axis), 'xy')
+
+
+def face_segments(size_u, size_v, faces=FACES):
+    """{outer face: (2, 2) end points [m]} of a size_u x size_v view; faces = names of its (lo u, hi u, lo v, hi v)
+    edges (VIEW_FACES)."""
+    lo_u, hi_u, lo_v, hi_v = faces
+    return {lo_u: np.array([[0.0, 0.0], [0.0, size_v]]), hi_u: np.array([[size_u, 0.0], [size_u, size_v]]),
+            lo_v: np.array([[0.0, 0.0], [size_u, 0.0]]), hi_v: np.array([[0.0, size_v], [size_u, size_v]])}
+
+
+def split_markers(polylines):
+    """(polylines of >= 2 vertices, [vertex (2,)] of the one-vertex ones: points, line crossings of a side view)."""
+    curves = [polyline for polyline in polylines if len(polyline) > 1]
+    return curves, [polyline[0] for polyline in polylines if len(polyline) == 1]
+
+
+def side_band(mask, side, width=INTERFACE_BAND_PX):
+    """Pixels on `side` ('inside' | 'outside') of a bool preview mask within `width` 4-neighbour steps of its edge."""
+    region = mask if side == 'inside' else ~mask
+    near = ~region
+    for _ in range(width):
+        grown = near.copy()
+        grown[1:, :] |= near[:-1, :]
+        grown[:-1, :] |= near[1:, :]
+        grown[:, 1:] |= near[:, :-1]
+        grown[:, :-1] |= near[:, 1:]
+        near = grown
+    return region & near
+
+
+# ---- evaluated model ----
+@dataclass(eq=False)
+class EvaluatedModel:
+    """CPU evaluation of the document at one revision (SI units); size_x is None when the domain size failed."""
+    revision: int
+    sweep_value: tuple | None = None                 # ((parameter, value), ...) it was evaluated at (canvas sliders)
+    size_x: float | None = None
+    size_y: float | None = None
+    scale: float = 1e-6                 # metres per scene unit
+    unit: str = 'µm'
+    shapes: dict = field(default_factory=dict)       # name -> ResolvedShape, spec order
+    consumed: set = field(default_factory=set)
+    outlines: dict = field(default_factory=dict)     # name -> list of (N, 2) polylines [m]
+    problems: list = field(default_factory=list)
+    mesh_name: str | None = None                     # the active mesh (the canvas' active mesh name)
+    mesh: object | None = None                       # its MeshEstimate / TriangleMeshEstimate
+    cells: CellFrame | None = None
+    preview: tuple | None = None                     # material_preview(...) result
+    size_z: float | None = None                      # 3D models: evaluated size_z [m]; None in 2D
+    layers: list = field(default_factory=list)       # 3D: [(z_lo, z_hi)] layer slabs between object z breakpoints
+    layer: tuple | None = None                       # 3D: the shown layer (one of layers), None = all (footprints)
+    hidden: set = field(default_factory=set)         # 3D: objects absent from the shown layer / cut (no outline, no hits)
+    view: str = 'xy'                                 # 3D: 'xy' (layers), 'xz' (cut y = cut), 'yz' (cut x = cut)
+    cut: float | None = None                         # side views: cut-plane position [m] along cut_axis; field top
+                                                     # view: the shown field's z cut
+    field_cut: bool = False                          # the layer is the shown field's (the edited one is kept)
+    _preview_masks: dict = field(default_factory=dict)
+    _preview_centres: tuple | None = None             # 1D (u, v) pixel centres of the preview
+    domain_map: object = None                         # 2D polar / spherical domains: geometry.DomainMap, else None
+
+    def plane_extent(self):
+        """(u0, u1, v0, v1) [m] of the shown plane: (0, width, 0, height), a polar / spherical sector's box."""
+        if self.domain_map is not None:
+            return tuple(float(value) for value in self.domain_map.extent())
+        size_u, size_v = self.plane_size()
+        return 0.0, size_u, 0.0, size_v
+
+    def face_segments(self):
+        """{outer face: (N, 2) polyline [m]} of the shown plane's faces (arcs / rays on a polar sector; rays joined by
+        an angle_wrap are no faces: not drawn, picked or highlighted)."""
+        if self.domain_map is not None:
+            polylines = dict(self.domain_map.face_polylines())
+            for face in self.domain_map.wrapped_faces():
+                polylines.pop(face, None)
+            return {face: np.asarray(polyline, dtype=np.float64) for face, polyline in polylines.items()}
+        return face_segments(*self.plane_size(), self.plane_faces)
+
+    def domain_outline(self):
+        """Polylines [m] of the shown plane's domain outline (a polar sector with joined rays: its arcs only)."""
+        if self.domain_map is not None and self.domain_map.wrapped_faces():
+            return list(self.face_segments().values())
+        if self.domain_map is not None:
+            return [np.asarray(self.domain_map.outline(), dtype=np.float64)]
+        size_u, size_v = self.plane_size()
+        return [np.array([[0.0, 0.0], [size_u, 0.0], [size_u, size_v], [0.0, size_v], [0.0, 0.0]])]
+
+    def inside_domain(self, u, v):
+        """True when the scene point (u, v) [m] lies in the shown plane's domain."""
+        if self.domain_map is not None:
+            return bool(self.domain_map.contains(u, v))
+        size_u, size_v = self.plane_size()
+        return 0.0 <= u <= size_u and 0.0 <= v <= size_v
+
+    @property
+    def layer_z(self):
+        """Mid-height [m] of the shown layer, None when no layer is selected (2D or all layers)."""
+        return None if self.layer is None else 0.5 * (self.layer[0] + self.layer[1])
+
+    @property
+    def scene_axes(self):
+        """Model axes ('x', 'y', 'z') along the scene's (u, v): ('x', 'y') in the top view."""
+        return VIEW_AXES[self.view]
+
+    @property
+    def cut_axis(self):
+        """Side views: the axis the cut plane is normal to ('y' for xz, 'x' for yz); None in the top view."""
+        return VIEW_CUT_AXIS.get(self.view)
+
+    @property
+    def plane_faces(self):
+        """Outer faces on the view's (lo u, hi u, lo v, hi v) edges."""
+        return VIEW_FACES[self.view]
+
+    def plane_size(self):
+        """(width, height) [m] of the shown plane: (size_x, size_y), (size_x, size_z) or (size_y, size_z)."""
+        sizes = {'x': self.size_x, 'y': self.size_y, 'z': self.size_z}
+        return tuple(sizes[axis] for axis in self.scene_axes)
+
+    def axis_size(self, axis):
+        return {'x': self.size_x, 'y': self.size_y, 'z': self.size_z}[axis]
+
+    def scene_point(self, u, v):
+        """(x, y, z) [m] of the scene point (u, v) [m]; z is the shown layer's mid-height (or None) in the top view."""
+        if self.view == 'xy':
+            return u, v, self.layer_z
+        return (u, self.cut, v) if self.view == 'xz' else (self.cut, u, v)
+
+    def plane_box(self, name):
+        """(u0, v0, u1, v1) [m] of a domain object in the shown plane (side views: z clamped to the domain)."""
+        x0, y0, x1, y1 = bounding_box(name, self.shapes)
+        if self.view == 'xy':
+            return x0, y0, x1, y1
+        z_lo, z_hi = z_extent(name, self.shapes)
+        z_lo, z_hi = max(z_lo, 0.0), min(z_hi, self.size_z)
+        return (x0, z_lo, x1, z_hi) if self.view == 'xz' else (y0, z_lo, y1, z_hi)
+
+    def entity_kind(self, name):
+        return GEOMETRY_KINDS[self.shapes[name].kind].entity_kind
+
+    def objects(self, entity_kind, include_consumed=True):
+        """Pickable objects of an entity kind (array copies never: no spec object, their array is picked)."""
+        return [name for name in self.shapes if self.entity_kind(name) == entity_kind
+                and (include_consumed or name not in self.consumed) and name not in self.hidden
+                and not is_array_copy(name)]
+
+    def contains(self, name, u, v):
+        """True when scene point (u, v) [m] is inside the domain object (top view: its cross-section at the shown layer,
+        its xy footprint on all layers)."""
+        if self.view == 'xy' and self.layer_z is None:
+            return bool(rasterize(name, self.shapes, np.array([[u]]), np.array([[v]]), np)[0, 0])
+        x, y, z = self.scene_point(u, v)
+        _, cropped = rasterize_window(name, self.shapes, np.array([x]), np.array([y]), np, z)
+        return bool(cropped.any())
+
+    def near_boundary(self, name, u, v, tolerance):
+        """True when the object's inside/outside changes within `tolerance` of (u, v) (composites have no outline)."""
+        if self.view != 'xy' or self.layer_z is not None:
+            inside = np.array([self.contains(name, probe_u, probe_v) for probe_u, probe_v in
+                               ((u, v), (u - tolerance, v), (u + tolerance, v), (u, v - tolerance), (u, v + tolerance))])
+            return bool(inside.any() and not inside.all())
+        probes_x = np.array([[u, u - tolerance, u + tolerance, u, u]])
+        probes_y = np.array([[v, v, v, v - tolerance, v + tolerance]])
+        inside = rasterize(name, self.shapes, probes_x, probes_y, np)[0]
+        return bool(inside.any() and not inside.all())
+
+    def preview_centres(self):
+        """1D (u, v) pixel centres [m] of the material preview (None without one)."""
+        if self.preview is None:
+            return None
+        if self._preview_centres is None:
+            index_image, _, extent = self.preview
+            self._preview_centres = preview_pixel_centers(extent, index_image.shape)
+        return self._preview_centres
+
+    def preview_mask(self, name):
+        """Bool mask of a domain object on the material-preview grid (None without a preview)."""
+        if self.preview is None:
+            return None
+        if name not in self._preview_masks:
+            index_image = self.preview[0]
+            centres = self.preview_centres()
+            try:
+                if self.view != 'xy':
+                    self._preview_masks[name] = section_mask(name, self.shapes, (self.cut_axis, self.cut), *centres)
+                    return self._preview_masks[name]
+                window, cropped = rasterize_window(name, self.shapes, *centres, np, self.layer_z)
+                mask = np.zeros(index_image.shape, dtype=bool)
+                mask[window] = cropped
+                self._preview_masks[name] = mask
+            except (ValueError, KeyError):
+                self._preview_masks[name] = None
+        return self._preview_masks[name]
+
+    def domain_pixels(self):
+        """Bool mask of the preview pixels inside the domain (a polar sector's pixels; all on a Cartesian plane)."""
+        if self.preview is None:
+            return None
+        if self.domain_map is None:
+            return np.ones(self.preview[0].shape, dtype=bool)
+        pixel_u, pixel_v = self.preview_centres()
+        return np.asarray(self.domain_map.contains(pixel_u[:, None], pixel_v[None, :]), dtype=bool)
+
+
+# ---- evaluation ----
+@dataclass(eq=False)
+class EvaluationInputs:
+    """What the evaluation reads from the document (or its sweep-value estimates): read on the document's thread (the
+    server: under its lock, spec copied), then evaluated anywhere."""
+    revision: int
+    spec: object
+    registry: object
+    parameters: dict
+    evaluation_errors: dict
+    mesh_name: str | None
+    mesh_result: tuple                   # (estimate or None, problem text)
+    sweep_value: tuple | None = None     # ((parameter, value), ...) shown, None = the document's parameters
+    sweep_problem: str = ''              # the sweep value cannot be set (the model values are shown)
+
+
+def evaluation_inputs(document, mesh_name, sweep_value=None, estimates=None, copy_spec=False):
+    """EvaluationInputs of the document, or of `estimates` (document.SweepValueEstimates of `sweep_value`; None while
+    the values cannot be set: the model values with a problem line). copy_spec: a private spec copy (the server
+    evaluates outside its lock; the document's spec is mutated in place by edits)."""
+    source = document if estimates is None else estimates
+    spec = source.spec
+    return EvaluationInputs(
+        revision=document.revision, spec=spec.copy() if copy_spec else spec, registry=document.registry,
+        parameters=source.parameters(), evaluation_errors=source.evaluation_errors(), mesh_name=mesh_name,
+        mesh_result=source.mesh_estimate(mesh_name) if mesh_name is not None else (None, None),
+        sweep_value=sweep_value,
+        sweep_problem=('The sweep value cannot be set in this model: the model values are shown.'
+                       if sweep_value is not None and estimates is None else ''))
+
+
+def evaluate(inputs, mode='geometry', view='xy', layer=None, cuts=None, field_data=None, display_extent=None):
+    """EvaluatedModel of the inputs in one view: mode 'field' takes the view and cut of field_data's plane (its z cut
+    picks the layer holding it); else `view` ('xy' | 'xz' | 'yz', 3D), `layer` ((z_lo, z_hi) of the top view, kept
+    while it still exists; None = all layers) and `cuts` ({'x' | 'y': position [m]} of the side views; missing or
+    outside: mid-domain). display_extent: the shown field's extent, scaling the view when the domain fails. Problems
+    go to model.problems (the banner). The caller keeps model.layer as its layer unless model.field_cut, and 'xy' as
+    its view when model.size_z is None."""
+    model = EvaluatedModel(revision=inputs.revision, sweep_value=inputs.sweep_value, mesh_name=inputs.mesh_name)
+    if inputs.sweep_problem:
+        model.problems.append(inputs.sweep_problem)
+    spec, parameters = inputs.spec, inputs.parameters
+    model.problems.extend(f'Parameter {name!r}: {message}' for name, message in inputs.evaluation_errors.items())
+    try:
+        window_map = domain_map(spec, parameters)
+    except ValueError as exc:            # ExpressionError included
+        model.problems.append(f'Domain: {exc}')
+        if display_extent is not None:
+            x0, x1, y0, y1 = display_extent
+            model.scale, model.unit = length_unit(max(x1 - x0, y1 - y0))
+        return model
+    if window_map.mapped:   # the canvas draws the sector in the drawing plane: sizes of its box [m]
+        model.domain_map = window_map
+        x0, x1, y0, y1 = window_map.extent()
+        size_x, size_y = float(x1 - x0), float(y1 - y0)
+    else:
+        size_x, size_y = float(window_map.size_x), float(window_map.size_y)
+    model.size_x, model.size_y = size_x, size_y
+    model.scale, model.unit = length_unit(max(size_x, size_y))
+    geometry_errors = {}
+    model.shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
+    model.problems.extend(f'Geometry {name!r}: {message}' for name, message in geometry_errors.items())
+    model.consumed = consumed_objects(spec) | {name for name in model.shapes if is_array_copy(name)}
+    mesh, mesh_error = inputs.mesh_result
+    if mesh_error:
+        model.problems.append(f"Mesh '{model.mesh_name}': {mesh_error}" if several_meshes(spec)
+                              else f'Mesh: {mesh_error}')
+    if mesh is not None:
+        model.mesh = mesh
+        # a polar / spherical mesh has logical (r, angle) cells, a triangle mesh none: no rectilinear cell frame
+        # (snapping, readout)
+        model.cells = (CellFrame.from_estimate(mesh) if mesh.kind == TENSOR_MESH and mesh.domain_map is None
+                       else None)
+    _evaluate_layers(model, spec, parameters, mode, view, layer, field_data)
+    cut = None
+    if model.view == 'xy':
+        for name in model.shapes:
+            if name in model.hidden:
+                model.outlines[name] = []
+            elif name not in model.outlines:   # absent_from_layer drew the layer's primitives already
+                model.outlines[name] = outline(name, model.shapes, z=model.layer_z)
+    else:
+        model.cut = (float(field_data.plane[1]) if mode == 'field'
+                     else cut_position(model, model.cut_axis, cuts or {}))
+        _evaluate_section(model)
+        cut = (model.cut_axis, model.cut)
+    try:
+        model.preview = material_preview(spec, parameters, max_cells=MATERIAL_PREVIEW_CELLS, shapes=model.shapes,
+                                         z=model.layer_z if cut is None else None, cut=cut)
+    except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+        model.problems.append(f'Material preview: {error_message(exc)}')
+    return model
+
+
+def _evaluate_layers(model, spec, parameters, mode, view, layer, field_data):
+    """3D: size_z, the layer slabs, the shown layer (kept while it still exists; a field's z cut: the layer holding
+    it), the view and, in the top view, the objects absent from the layer."""
+    try:
+        model.size_z = domain_size_z(spec, parameters)
+    except ValueError as exc:
+        model.problems.append(f'Domain size_z: {exc}')
+    if model.size_z is None:
+        return
+    model.layers = layer_bounds(model.shapes, model.size_z)
+    model.layer = tuple(layer) if layer is not None and tuple(layer) in model.layers else None
+    model.view = field_view(field_data) if mode == 'field' else view
+    plane = getattr(field_data, 'plane', None)
+    if mode == 'field' and model.view == 'xy' and plane is not None:
+        model.field_cut = True
+        model.cut = float(plane[1])
+        model.layer = next((bounds for bounds in model.layers if bounds[0] <= model.cut <= bounds[1]), None)
+    if model.layer is not None and model.view == 'xy':
+        model.hidden = {name for name in model.shapes
+                        if absent_from_layer(name, model.shapes, model.layer, model.size_z, model.outlines)}
+
+
+def _evaluate_section(model):
+    """Side views: every object's section outline at model.cut and the objects the cut misses (composites have no
+    outline and always show)."""
+    tolerance = cut_tolerance(model)
+    for name, shape in model.shapes.items():
+        model.outlines[name] = vertical_section(name, model.shapes, (model.cut_axis, model.cut), model.size_z,
+                                                tolerance)
+        if not model.outlines[name] and not GEOMETRY_KINDS[shape.kind].composite:
+            model.hidden.add(name)
+
+
+# ---- view rules ----
+def cut_position(model, axis, cuts):
+    """Cut position [m] along axis 'x' / 'y': the chosen one (cuts[axis]) while inside the domain, else mid-domain."""
+    size_axis = model.size_x if axis == 'x' else model.size_y
+    chosen = cuts.get(axis)
+    return chosen if chosen is not None and 0.0 <= chosen <= size_axis else 0.5 * size_axis
+
+
+def cut_tolerance(model, axis=None):
+    """Half the width [m] of the mesh cell holding the cut along axis (default the side view's; points / lines in it
+    show in the side view), else half a preview pixel."""
+    axis = axis or model.cut_axis
+    if model.cells is not None and model.cells.edges(axis) is not None:
+        edges = model.cells.edges(axis)
+        index = model.cells.cell(axis, model.cut)
+        return 0.5 * float(edges[index + 1] - edges[index])
+    return 0.5 * model.axis_size(axis) / MATERIAL_PREVIEW_CELLS
+
+
+def spin_axis(model, mode):
+    """Axis of the cut-position box: the side view's cut axis, 'z' for a field's cut in the top view, else None."""
+    if model.view != 'xy':
+        return model.cut_axis
+    return 'z' if mode == 'field' and model.cut is not None else None
+
+
+def cut_control(model, mode):
+    """3D view row's cut box: {axis, position, low, high, step} [m] (step: one mesh cell), None without one."""
+    axis = spin_axis(model, mode)
+    if axis is None or model.size_z is None:
+        return None
+    return {'axis': axis, 'position': float(model.cut), 'low': 0.0, 'high': float(model.axis_size(axis)),
+            'step': 2.0 * cut_tolerance(model, axis)}
+
+
+def layer_choices(model):
+    """[(label, (z_lo, z_hi) or None)] of the Layer selector: 'All layers' + one per layer slab."""
+    scale, unit = length_unit(model.size_z) if model.size_z is not None else (1.0, 'm')
+    return ([('All layers (footprints, full-height drawing)', None)]
+            + [(f'z {lo / scale:.4g} to {hi / scale:.4g} {unit}', (lo, hi)) for lo, hi in model.layers])
+
+
+def picked_layer(model, z):
+    """Side views: the layer slab holding height z [m] (a double click makes it the Top view's layer), None when z is
+    in none or that layer is shown already."""
+    layer = next((bounds for bounds in model.layers if bounds[0] <= z < bounds[1]), None)
+    return None if layer is None or layer == model.layer else layer
+
+
+def shown_axes(model, mode, field_data):
+    """Scene (u, v) axis names: the shown field's axes in the field view (a 3D side cut left on screen after the model
+    became 2D keeps its own), else the evaluated view's."""
+    if mode == 'field' and field_data is not None:
+        return tuple(field_data.axes)
+    return model.scene_axes
+
+
+def view_is_stale(model, mode, view, active_mesh, sweep_value, field_data):
+    """True when the model was evaluated for another mesh than the active one or another sweep value, or (3D) for
+    another view than the mode shows (the field view: the view and cut of the shown field's plane)."""
+    if model.mesh_name != active_mesh or model.sweep_value != sweep_value:
+        return True
+    if model.size_z is None:
+        return False
+    if mode != 'field':   # a field top view's model holds the field's layer, not the edited one
+        return model.view != view or (model.view == 'xy' and model.cut is not None)
+    plane = getattr(field_data, 'plane', None)
+    return model.view != field_view(field_data) or (plane is not None and model.cut != float(plane[1]))
+
+
+# ---- drawing data (geometry / mesh views) ----
+def outer_rings(inner, outer):
+    """Rectangles (u0, u1, v0, v1) [m] of the outer box beyond the inner one (u strips full height, v strips the inner
+    width): an absorbing ring / shell."""
+    inner_u0, inner_u1, inner_v0, inner_v1 = inner
+    outer_u0, outer_u1, outer_v0, outer_v1 = outer
+    return [ring for ring, present in (((outer_u0, inner_u0, outer_v0, outer_v1), outer_u0 < inner_u0),
+                                       ((inner_u1, outer_u1, outer_v0, outer_v1), outer_u1 > inner_u1),
+                                       ((inner_u0, inner_u1, outer_v0, inner_v0), outer_v0 < inner_v0),
+                                       ((inner_u0, inner_u1, inner_v1, outer_v1), outer_v1 > inner_v1)) if present]
+
+
+def tetrahedra_plane_extent(model):
+    """(u0, u1, v0, v1) [m] of a tetrahedron mesh estimate's box (window + PML shell) in the shown plane."""
+    extent = model.mesh.extent   # (x0, x1, y0, y1, z0, z1)
+    u_index, v_index = ('xyz'.index(axis) for axis in model.scene_axes)
+    return extent[2 * u_index], extent[2 * u_index + 1], extent[2 * v_index], extent[2 * v_index + 1]
+
+
+def absorbing_layer(model):
+    """(rings: [(u0, u1, v0, v1)] [m], kind 'cells' | 'triangles' | 'tetrahedra' | None) of the grey absorbing ring of
+    the shown plane from the mesh estimate (gui: _draw_pml); ([], None) without one."""
+    mesh = model.mesh
+    if mesh is not None and mesh.kind == TRIANGLE_MESH:
+        rings = outer_rings((0.0, model.size_x, 0.0, model.size_y), tuple(float(value) for value in mesh.extent))
+        return rings, 'triangles' if rings else None
+    if mesh is not None and mesh.kind == TETRAHEDRON_MESH:
+        size_u, size_v = model.plane_size()
+        rings = outer_rings((0.0, size_u, 0.0, size_v), tetrahedra_plane_extent(model))
+        return rings, 'tetrahedra' if rings else None
+    cells = model.cells
+    if cells is None or (model.view != 'xy' and cells.z_edges is None):
+        return [], None
+    u_edges, v_edges = (cells.edges(axis) for axis in model.scene_axes)
+    rings = outer_rings(cells.window_extent(model.scene_axes), (u_edges[0], u_edges[-1], v_edges[0], v_edges[-1]))
+    return rings, 'cells'
+
+
+def tensor_grid_lines(model, cells=None, mesh=None):
+    """Grid lines of the shown plane over the full grid (PML included; side views: the graded z cells), thinned to
+    GRID_LINES_MAX per axis: {u_lines, v_lines: 1D [m], u_full, v_full: (lo, hi) [m] each line spans, u_step,
+    v_step, window: (u0, u1, v0, v1)}; None when the view has no cells (cells / mesh: another level's, default the
+    model's)."""
+    cells = model.cells if cells is None else cells
+    if cells is None or (model.view != 'xy' and cells.z_edges is None):
+        return None
+    u_axis, v_axis = model.scene_axes
+    u_edges, v_edges = cells.edges(u_axis), cells.edges(v_axis)
+    u_step = max(1, math.ceil(u_edges.size / GRID_LINES_MAX))
+    v_step = max(1, math.ceil(v_edges.size / GRID_LINES_MAX))
+    return {'u_lines': np.unique(np.append(u_edges[::u_step], u_edges[-1])),
+            'v_lines': np.unique(np.append(v_edges[::v_step], v_edges[-1])),
+            'u_full': (float(u_edges[0]), float(u_edges[-1])), 'v_full': (float(v_edges[0]), float(v_edges[-1])),
+            'u_step': u_step, 'v_step': v_step,
+            'window': tuple(float(value) for value in cells.window_extent(model.scene_axes))}
+
+
+def grid_line_segments(grid):
+    """(2k, 2) end points [m] of tensor_grid_lines' lines (rows 2i, 2i + 1 = one line)."""
+    u_lines, v_lines = grid['u_lines'], grid['v_lines']
+    line_u = np.concatenate([np.repeat(u_lines, 2), np.tile(grid['u_full'], v_lines.size)])
+    line_v = np.concatenate([np.tile(grid['v_full'], u_lines.size), np.repeat(v_lines, 2)])
+    return np.column_stack([line_u, line_v])
+
+
+def mapped_mesh_polylines(model):
+    """Polar / spherical mesh: (polylines [m] of the arcs (r edges) and rays (angle edges) of the logical grid, r_step,
+    angle_step)."""
+    mesh, window_map = model.mesh, model.domain_map
+    r_step = max(1, math.ceil(mesh.x_edges.size / GRID_LINES_MAX))
+    angle_step = max(1, math.ceil(mesh.y_edges.size / GRID_LINES_MAX))
+    r_lines = np.unique(np.append(mesh.x_edges[::r_step], mesh.x_edges[-1]))
+    angle_lines = np.unique(np.append(mesh.y_edges[::angle_step], mesh.y_edges[-1]))
+    arc_angles = np.linspace(0.0, window_map.size_y, 2 + int(64 * window_map.size_y / math.pi))
+    polylines = [np.column_stack(window_map.to_physical(np.full_like(arc_angles, radius), arc_angles))
+                 for radius in r_lines]
+    polylines += [np.column_stack(window_map.to_physical(np.array([0.0, window_map.size_x]), np.full(2, angle)))
+                  for angle in angle_lines]
+    return polylines, r_step, angle_step
+
+
+def tetrahedron_cut_plane(model, mode, field_data):
+    """(normal axis, position [m]) of the plane tetrahedra are cut by: the shown field's cut in the field view, else
+    the shown layer's mid-height (all layers: the domain's) or the side view's cut."""
+    if mode == 'field' and field_data is not None and field_data.plane is not None:
+        return field_data.plane[0], float(field_data.plane[1])
+    if model.view == 'xy':
+        return 'z', float(model.layer_z if model.layer_z is not None else 0.5 * model.size_z)
+    return model.cut_axis, float(model.cut)
+
+
+class TetrahedronCutCache:
+    """The last tetrahedron_mesh_cut (a drawing is cut again only when its data, plane or scene axes change)."""
+
+    def __init__(self):
+        self._entry = None
+
+    def cut(self, data, axis, position, scene_axes):
+        """(segments, shell_segments) (2k, 2) [m] of the tetrahedra's cross-sections with the plane."""
+        key = (id(data), axis, position, tuple(scene_axes))
+        if self._entry is None or self._entry[0] != key or self._entry[1] is not data:
+            self._entry = (key, data, tetrahedron_mesh_cut(data, axis, position, scene_axes))
+        return self._entry[2]
+
+
+def element_window_extent(drawing, scene_axes):
+    """(u0, u1, v0, v1) [m] of a MeshDrawing's physical window in the shown plane."""
+    data = drawing.lines
+    if drawing.kind == TETRAHEDRON_MESH:
+        u_index, v_index = ('xyz'.index(name) for name in scene_axes)
+        return data.window[u_index], data.window[3 + u_index], data.window[v_index], data.window[3 + v_index]
+    x0, y0, x1, y1 = data.window
+    return x0, x1, y0, y1
+
+
+def fit_state(model, mode, field_extent, stretch_z):
+    """(plane_key, mode_detail, boxes) of a fit decision (gui: _reset_view_if_needed): plane_key changes (view plane,
+    domain size, scale, stretch) refit; mode_detail (None in the field view: (PML cell counts, element ring extent))
+    refits when it changes on the fitted plane; boxes = [(u0, u1, v0, v1)] [m] to fit (plane, ring, full grid outside
+    the field view, the field)."""
+    field_mode = mode == 'field'
+    plane_extent = model.plane_extent() if model.size_x is not None else None
+    stretched = model.view != 'xy' and bool(stretch_z)
+    ring_extent = None   # element meshes: the absorbing ring's / shell's outer edge
+    if not field_mode and model.mesh is not None and model.mesh.kind == TRIANGLE_MESH:
+        ring_extent = tuple(float(value) for value in model.mesh.extent)
+    elif not field_mode and model.mesh is not None and model.mesh.kind == TETRAHEDRON_MESH:
+        ring_extent = tuple(float(value) for value in tetrahedra_plane_extent(model))
+    plane_key = (model.view, plane_extent, model.scale, stretched)
+    pml_cells = tuple(sorted(model.mesh.npml_sides.items())) if model.mesh is not None else None
+    mode_detail = None if field_mode else (pml_cells, ring_extent)
+    boxes = []
+    if plane_extent is not None:
+        boxes.append(plane_extent)
+    if ring_extent is not None:
+        boxes.append(ring_extent)
+    cells = model.cells
+    if not field_mode and cells is not None and (model.view == 'xy' or cells.z_edges is not None):
+        u_edges, v_edges = (cells.edges(axis) for axis in model.scene_axes)
+        boxes.append((float(u_edges[0]), float(u_edges[-1]), float(v_edges[0]), float(v_edges[-1])))
+    if field_extent is not None:
+        boxes.append(tuple(float(value) for value in field_extent))
+    return plane_key, mode_detail, boxes
+
+
+def fit_box(boxes):
+    """(u0, u1, v0, v1) [m] spanning every box, None without one."""
+    if not boxes:
+        return None
+    return (min(box[0] for box in boxes), max(box[1] for box in boxes), min(box[2] for box in boxes),
+            max(box[3] for box in boxes))
+
+
+# ---- scale bar ----
+def round_length(longest):
+    """Longest length of the form 1, 2 or 5 x 10^k that is at most `longest` (> 0)."""
+    longest = float(longest)
+    decade = 10.0 ** math.floor(math.log10(longest))
+    return next((factor for factor in (5.0, 2.0, 1.0) if factor * decade <= longest), 1.0) * decade
+
+
+def length_text(length_m):
+    """'2 µm' of a length [m], in the unit viz.common.length_unit picks for it."""
+    scale, unit = length_unit(length_m * (1.0 + 1e-9))   # a rounded-down 1 µm stays '1 µm', not '1000 nm'
+    return f'{length_m / scale:.6g} {unit}'
+
+
+def scale_bar_lengths(scale, low=1e-12, high=1e3):
+    """[(length in scene units, text)] of every round_length between low and high [m], ascending: the browser picks
+    the longest within its view fraction (a table, so the rounding and texts stay here)."""
+    lengths = []
+    for exponent in range(math.floor(math.log10(low)), math.ceil(math.log10(high)) + 1):
+        for factor in (1.0, 2.0, 5.0):
+            length = round_length(factor * 10.0 ** exponent * (1.0 + 1e-12))
+            lengths.append((length / scale, length_text(length)))
+    return lengths
+
+
+# ---- readouts ----
+def mesh_cell_at(model, u, v):
+    """(i, j, width, height [m], region 'window' | 'absorbing layer') of the tensor cell under scene point (u, v) [m],
+    None outside the grid or without cells."""
+    cells = model.cells
+    if cells is None:
+        return None
+    u_axis, v_axis = model.scene_axes
+    if v_axis == 'z' and cells.z_edges is None:
+        return None
+    u_edges, v_edges = cells.edges(u_axis), cells.edges(v_axis)
+    i = int(np.searchsorted(u_edges, u, side='right')) - 1
+    j = int(np.searchsorted(v_edges, v, side='right')) - 1
+    if not (0 <= i < u_edges.size - 1 and 0 <= j < v_edges.size - 1):
+        return None
+    (u_first, u_last), (v_first, v_last) = cells.window(u_axis), cells.window(v_axis)
+    region = 'window' if u_first <= i <= u_last and v_first <= j <= v_last else 'absorbing layer'
+    return i, j, float(u_edges[i + 1] - u_edges[i]), float(v_edges[j + 1] - v_edges[j]), region
+
+
+def material_at(model, u, v):
+    """Material name under scene point (u, v) [m] on the material preview, '' for none (no material), None outside
+    the preview or without one."""
+    if model.preview is None:
+        return None
+    index_image, names, (u0, u1, v0, v1) = model.preview
+    if not (u0 <= u < u1 and v0 <= v < v1):
+        return None
+    n_u, n_v = index_image.shape
+    index = int(index_image[int((u - u0) / (u1 - u0) * n_u), int((v - v0) / (v1 - v0) * n_v)])
+    return names[index - 1] if index > 0 else ''

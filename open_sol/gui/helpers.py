@@ -1,6 +1,5 @@
 """Small GUI helpers shared by main_window, model_tree, settings_panel, canvas and results: user-error handling,
 file-dialog folders, the study-finished text and the mesh colours / texts (S7.2: which mesh a physics or field uses)."""
-import html
 import math
 import numbers
 import os
@@ -9,9 +8,9 @@ import re
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..app_state.mesh_texts import (MESH_COLORS, MESH_KIND_LABELS, coupling_mesh_text,  # noqa: F401 (re-exported)
-                                    mesh_color, mesh_kind_problem, mesh_kind_shown, mesh_kind_text, mesh_size_text,
-                                    mesh_summary_text, physics_mesh_name, several_meshes)
-from ..core.gpu_memory import format_bytes
+                                    field_mesh_name, memory_estimate_text, mesh_badge_html, mesh_color,
+                                    mesh_kind_problem, mesh_kind_shown, mesh_kind_text, mesh_size_text,
+                                    mesh_summary_text, mesh_swatch_html, physics_mesh_name, several_meshes)
 from ..model.expressions import ExpressionError, error_message, referenced_names
 from ..model.schema import output_field_names
 from ..model.study import tick_count_text
@@ -22,27 +21,6 @@ _LAST_DIRECTORY_KEY = 'last_directory'   # QSettings key (app.main sets the orga
 _INVALID_NAME_CHARACTERS = '<>:"/\\|?*'   # not allowed in a Windows file name (also no path separators)
 
 
-def memory_estimate_text(estimate, budget, host_budget=None, backend='gpu', scope='Estimated'):
-    """Line of the estimated graphics card (and processor) memory, with the share of each budget if known; backend
-    'cpu': one processor total (the device arrays live in host memory too); scope starts the line."""
-    if estimate is None:
-        return f"{scope.rstrip(':')} memory: not available (see the Validation tab)"
-    if backend == 'cpu':
-        total = estimate.gpu_peak + estimate.host
-        text = f'{scope} processor memory {format_bytes(total)} at the peak (the model runs on the processor)'
-        if host_budget:
-            text += f' ({100.0 * total / host_budget:.0f}% of the {format_bytes(host_budget)} available)'
-        return text
-    text = f'{scope} graphics card memory {format_bytes(estimate.device_peak)} at the peak'
-    if budget:
-        text += f' ({100.0 * estimate.device_peak / budget:.0f}% of the {format_bytes(budget)} limit)'
-    if estimate.external_peak:
-        text += f', of which {format_bytes(estimate.external_peak)} for the direct solver'
-    if estimate.host:
-        text += f', processor memory {format_bytes(estimate.host)}'
-        if host_budget:
-            text += f' ({100.0 * estimate.host / host_budget:.0f}% of the {format_bytes(host_budget)} available)'
-    return text
 
 
 def run_user_operation(operation, report, label=''):
@@ -219,17 +197,8 @@ def study_summary_text(summary, duration_text) -> str:
 
 # ---- meshes (S7.2): colours and texts naming the mesh of a physics, coupling or field (the Qt-free ones live in
 # app_state.mesh_texts, re-exported above) ----
-def mesh_swatch_html(color) -> str:
-    """Rich-text colour swatch of a mesh (legends, labels)."""
-    return f'<span style="background-color:{color}">&nbsp;&nbsp;&nbsp;</span>'
 
 
-def mesh_badge_html(spec, mesh_name, detail='') -> str:
-    """Rich-text badge: swatch + "Mesh 'name'" in the mesh colour, then the escaped detail text."""
-    color = mesh_color(spec, mesh_name)
-    tail = f' – {html.escape(detail)}' if detail else ''
-    return (f'{mesh_swatch_html(color)} <b style="color:{color}">Mesh &#39;{html.escape(str(mesh_name))}&#39;</b>'
-            f'{tail}')
 
 
 def mesh_swatch_icon(color, overlay=None, size=16) -> QtGui.QIcon:
@@ -250,9 +219,6 @@ def mesh_swatch_icon(color, overlay=None, size=16) -> QtGui.QIcon:
     return QtGui.QIcon(pixmap)
 
 
-def field_mesh_name(field_data, spec) -> str:
-    """Mesh a FieldData lives on: its own `mesh` (stage P3), else its physics' mesh in spec (the built spec)."""
-    return getattr(field_data, 'mesh', '') or physics_mesh_name(spec, field_data.physics)
 
 
 def evaluation_mesh(spec, registry, expression) -> str:

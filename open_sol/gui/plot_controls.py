@@ -14,7 +14,9 @@ import pyqtgraph as pg
 from pyqtgraph.graphicsItems.LegendItem import ItemSample
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..viz.common import length_unit
+from ..app_state.canvas_field import log_tick_strings
+from ..app_state.canvas_model import SCALE_BAR_TOLERANCE as _SCALE_TOLERANCE
+from ..app_state.canvas_model import length_text as _length_text, round_length as _round_length
 from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
                                 ColorbarData, CurveData, ImageLayer, PlotStyle, ScaleBarData, SceneData, TextLabel,
                                 save_curve_figure, scale_bar_layout, scale_bar_origin)
@@ -52,7 +54,6 @@ _CHOICES = {'tick_direction': TICK_DIRECTIONS, 'legend_location': LEGEND_LOCATIO
             'scale_bar_location': SCALE_BAR_LOCATIONS}
 # x / y pixel scales closer than this count as equal: one bar for both directions (the canvas frame rounds to whole
 # pixels and a hand-zoomed view is a few percent off; the export then sets exactly equal scales)
-_SCALE_TOLERANCE = 0.05
 _SCALE_BAR_Z = 1000.0        # above the view's contents (a sibling of the view box's child group)
 _MAX_FIXED_TICKS = 50   # a fixed tick step giving more major ticks than this falls back to automatic
 _STEP_TIP = ('Distance between major ticks of this plot in the unit shown on the axis (with its prefix, e.g. 0.5 for '
@@ -493,9 +494,6 @@ class _ColorButton(QtWidgets.QPushButton):
             self.color_changed.emit(self._color)
 
 
-_SUPERSCRIPT_DIGITS = str.maketrans('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹')
-
-
 class _ArticleAxis(pg.AxisItem):
     """AxisItem whose minor tick levels can be switched off (show_minor_ticks); log labels always read 10ⁿ; keeps the
     ticks of its last paint (drawn_ticks) for the export."""
@@ -622,22 +620,6 @@ def _keep_drawn_ticks(axis):
     axis.generateDrawSpecs = kept_draw_specs
     axis.picture = None   # a cached paint recorded nothing
     axis.update()
-
-
-def log_tick_strings(values, scale):
-    """Log-axis labels (values = log10 view coordinates) always as 10ⁿ or m·10ⁿ; pyqtgraph's own mixes 0.01 with
-    10⁻⁶."""
-    labels, shift = [], math.log10(scale)
-    for exponent in values:   # split in log space: 10 ** exponent over/underflows past 1e308 / 1e-324
-        total = float(exponent) + shift
-        power = math.floor(total)
-        mantissa = round(10.0 ** (total - power))
-        if mantissa >= 10:
-            mantissa, power = 1, power + 1
-        superscript = str(abs(power)).translate(_SUPERSCRIPT_DIGITS)
-        decade = '10' + ('⁻' if power < 0 else '') + superscript
-        labels.append(decade if mantissa == 1 else f'{mantissa}·{decade}')
-    return labels
 
 
 class _PanelSample(ItemSample):
@@ -1328,19 +1310,6 @@ def _font(style, size_pt):
     font = QtGui.QFont(style.font_family) if style.font_family else QtGui.QFont()
     font.setPointSizeF(size_pt)
     return font
-
-
-def _round_length(longest):
-    """Longest length of the form 1, 2 or 5 x 10^k that is at most `longest` (> 0)."""
-    longest = float(longest)
-    decade = 10.0 ** math.floor(math.log10(longest))
-    return next((factor for factor in (5.0, 2.0, 1.0) if factor * decade <= longest), 1.0) * decade
-
-
-def _length_text(length_m):
-    """'2 µm' of a length [m], in the unit viz.common.length_unit picks for it."""
-    scale, unit = length_unit(length_m * (1.0 + 1e-9))   # a rounded-down 1 µm stays '1 µm', not '1000 nm'
-    return f'{length_m / scale:.6g} {unit}'
 
 
 def _data_range(view_range, log):

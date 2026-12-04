@@ -1,6 +1,10 @@
 """Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be
-clear): Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh form, canvas, results)."""
+clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree,
+mesh form, canvas, results). The *_html texts are rich text both GUIs show as HTML (names escaped)."""
+import html
+
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..core.gpu_memory import format_bytes
 from ..model.schema import MESH_PARAMS
 
 # one fixed colour per model mesh (its index in ModelSpec.meshes): tree swatches, canvas badge, results labels
@@ -96,3 +100,44 @@ def coupling_mesh_text(spec, registry, coupling) -> str:
     kind = ('interpolate transfer' if transfer == 'field' else f'{coupling_type.value_kind} transfer'
             if transfer == 'value' else 'needs both physics on one mesh')
     return f"'{source}' → '{target}' ({kind})"
+
+
+def memory_estimate_text(estimate, budget, host_budget=None, backend='gpu', scope='Estimated'):
+    """Line of the estimated graphics card (and processor) memory, with the share of each budget if known; backend
+    'cpu': one processor total (the device arrays live in host memory too); scope starts the line."""
+    if estimate is None:
+        return f"{scope.rstrip(':')} memory: not available (see the Validation tab)"
+    if backend == 'cpu':
+        total = estimate.gpu_peak + estimate.host
+        text = f'{scope} processor memory {format_bytes(total)} at the peak (the model runs on the processor)'
+        if host_budget:
+            text += f' ({100.0 * total / host_budget:.0f}% of the {format_bytes(host_budget)} available)'
+        return text
+    text = f'{scope} graphics card memory {format_bytes(estimate.device_peak)} at the peak'
+    if budget:
+        text += f' ({100.0 * estimate.device_peak / budget:.0f}% of the {format_bytes(budget)} limit)'
+    if estimate.external_peak:
+        text += f', of which {format_bytes(estimate.external_peak)} for the direct solver'
+    if estimate.host:
+        text += f', processor memory {format_bytes(estimate.host)}'
+        if host_budget:
+            text += f' ({100.0 * estimate.host / host_budget:.0f}% of the {format_bytes(host_budget)} available)'
+    return text
+
+
+def mesh_swatch_html(color) -> str:
+    """Rich-text colour swatch of a mesh (legends, labels)."""
+    return f'<span style="background-color:{color}">&nbsp;&nbsp;&nbsp;</span>'
+
+
+def mesh_badge_html(spec, mesh_name, detail='') -> str:
+    """Rich-text badge: swatch + "Mesh 'name'" in the mesh colour, then the escaped detail text."""
+    color = mesh_color(spec, mesh_name)
+    tail = f' – {html.escape(detail)}' if detail else ''
+    return (f'{mesh_swatch_html(color)} <b style="color:{color}">Mesh &#39;{html.escape(str(mesh_name))}&#39;</b>'
+            f'{tail}')
+
+
+def field_mesh_name(field_data, spec) -> str:
+    """Mesh a FieldData lives on: its own `mesh` (stage P3), else its physics' mesh in spec (the built spec)."""
+    return getattr(field_data, 'mesh', '') or physics_mesh_name(spec, field_data.physics)

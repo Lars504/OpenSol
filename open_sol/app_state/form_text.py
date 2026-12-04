@@ -38,6 +38,12 @@ def format_number(value):
     return f"{mantissa}e{sign}{exponent.lstrip('+-').lstrip('0') or '0'}"
 
 
+def display_label(text):
+    """GUI text of a snapshot / field label: the ASCII 'lambda = <nm> nm' of core.wavelengths as 'λ = <nm> nm' (the
+    results combos' wording); None / '' unchanged. Labels stay ASCII in the model (snapshot matching, files)."""
+    return text.replace('lambda = ', 'λ = ') if text else text
+
+
 def display_number(value):
     """Compact (6 significant digits) text of an evaluated number."""
     return f'{value:.6g}'
