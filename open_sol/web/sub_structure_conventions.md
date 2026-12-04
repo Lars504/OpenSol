@@ -126,7 +126,10 @@ there and in `static/` together.
   mesh lines stay dark over a dark field (only object outlines turn light, as gui.canvas); the dark theme draws them
   light.
 - Del on the focused canvas posts `/api/scene/delete` (`canvas_edit.delete_target`, the Qt Edit > Delete node rule
-  that gui.model_tree uses too); a refusal is the server's notice. app.js's tree Del still deletes the tree node.
+  that gui.model_tree uses too); a refusal is the server's notice. Edit > Delete node and Del in the model tree post
+  the same route (app.js `deleteNode`): there is no other delete path.
+- Study > Show geometry / mesh / results emit the local event `canvas_show` ({mode: 'geometry' | 'mesh' | 'field'});
+  canvas.js switches its view on it (app.js has no other way to ask the canvas for a view).
 - Export plot redraws with `rec` set: the drawing primitives (strokeRun / strokePoints / drawSymbol / drawText /
   drawImageAt / fillBox / strokeBox / drawMesh) record what they draw in metres; draw anything new through them or
   it is missing from exports. Overlays (ROI, rubber band, polygon, profile line) are left out, as in Qt. The colour
@@ -183,7 +186,8 @@ there and in `static/` together.
   fields send text, parsed server-side by the Param kind or the field's `parse` (expressions stay strings); a parse
   problem refuses (400), a `check_value` problem is stored and shown (as the Qt forms).
 - Every node kind of `tree_nodes` has a builder (`_BUILDERS` + the three modules' `BUILDERS`): a new node kind needs
-  one, else it answers `{fallback: true}` (forms.js then draws `OS.genericForm`). forms.js decides nothing about kinds.
+  one, else it answers `{fallback: true, reason}` (forms.js shows the reason; there is no generic editor). forms.js
+  decides nothing about kinds.
 - Build mesh (element mesh forms) uses `app.mesh_store` (mesh_api's one ElementMeshStore, as `POST /api/mesh/build`
   / `GET /api/mesh/status`): the button starts `request_preview(log=True)` (a refusal: 400), the status note is
   `form_status`. Setters run under doc_lock: never `worker_call` from one, start worker jobs through the store / pump.
@@ -213,6 +217,26 @@ there and in `static/` together.
 - Save picture: `.svg` is the server's `picture.svg`; `.png` is that SVG rendered by the page at twice its size and
   written by the server (it checks the PNG signature).
 
+## Run status, Save run, windows, Quit (`run_api`, `windows_api`)
+
+- Every text of the toolbar progress, Progress tab, memory gauge, build / study log lines and status messages is
+  `app_state.run_status.RunStatus` (the Qt MainWindow uses the same object): `run_api.RunFollower` feeds it from the
+  on_event hooks and publishes `run_status` (the whole snapshot), `log` and `status` ({text, tab}) events. Never word
+  or format a run text in JS; `GET /api/run/status` is the snapshot for a page that (re)connects.
+- Build issues (`build_failed` with issues) are merged into the state's issues by revision (`app.build_issues`), as
+  the Qt Validation tab shows them.
+- Save run folder rules (never enter an existing folder, free name, invalid names) are `app_state.file_rules`
+  (`check_run_folder`, `next_free_name`, `folder_name_problem`), shared with gui.helpers.ask_run_directory. The save
+  is a pump job; its end arrives as `log` + `status` events.
+- One window = one server process (its own GPU session and memory budget, as one Qt window = one process):
+  New window / Open in new window / Duplicate start `python -m open_sol.web --port 0 --no-browser` (Duplicate writes
+  the model to `file_rules.window_copy_directory()` and passes `--copy`, as gui.app). Every process registers
+  {url, port, model, started} under its pid in app_settings `web_windows` (dead pids pruned on read); the page opens
+  the new tab before the request (a later `window.open` is a blocked popup).
+- `POST /api/shutdown` = Quit: stops the job, waits for the worker (`shutdown` events {state: 'waiting' |
+  'stopped'}, Force quit = `{force: true}`), withdraws the registry entry, then stops the HTTP server. The page asks
+  the discard question first; the browser's own beforeunload question covers closing the tab while modified.
+
 ## Front end (`static/`)
 
 - Every asset path is absolute (`/static/...`).
@@ -223,3 +247,16 @@ there and in `static/` together.
 - Every POST is JSON (the server's origin guard refuses anything else).
 - A custom `formRenderer` keeps the focused input itself (a refetch must not steal focus or the typed text).
 - The theme variables are copied from `viz/field_viewer.html`: change both together.
+- Menus (app.js `MENUS`) are built when opened from server lists (templates, `/api/recent`, `/api/examples`,
+  `/api/windows`, canvas tools): never cache a list across openings. Menu entries are the node menus' shape plus
+  `run` (a page function) and `key` (shortcut text).
+- Shortcuts follow the Qt actions except keys the browser keeps: New Alt+N, New window Alt+Shift+N, Duplicate
+  Alt+Shift+D, Quit Alt+Q (Ctrl+N / Ctrl+Shift+N / Ctrl+Q / Ctrl+W cannot be intercepted). Matched on `e.code`
+  (keyboard-layout independent for Alt combinations). Undo / redo stay the browser's inside a text field.
+- Layout: pane sizes, hidden panes and moved tabs are app_settings `layout` (`tree_width`, `settings_width`,
+  `bottom_height`, `<pane>_hidden`, `area_<panel>` = index into AREAS; a null entry removes the key: the default).
+  `PANEL_AREAS` puts Results in the middle column beside the right column's model canvas (Qt's Results dock beside
+  the central canvas: a profile line drawn on the canvas shows in the profile plot at once). The front tab per area
+  is localStorage (per browser, not a setting).
+- An EventSource connection failure dispatches a plain `error` Event on the source: listenSSE ignores non-
+  MessageEvents, or every disconnect would show as a server `error` event.
