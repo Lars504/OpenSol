@@ -72,6 +72,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..app_state.defaults import DEFAULT_TEMPLATE
 from ..app_state.document import ModelDocument
+from ..app_state.tree import select_geometry_range
 from ..model.expressions import error_message
 from ..model.schema import get_registry, with_gui_run_features
 from ..model.templates import make_template
@@ -494,6 +495,11 @@ class WebApp:
         with self.doc_lock:
             self.document.toggle_geometry_group(name)
 
+    def _cmd_select_geometry_range(self, name, anchor=None, add=False):
+        """Tree Shift+click (app_state.tree.select_geometry_range); returns the anchor of the next range."""
+        with self.doc_lock:
+            return select_geometry_range(self.document, str(name), anchor, bool(add))
+
     def _cmd_set(self, path, key, value):
         with self.doc_lock:
             return model_view.set_value(self.document, path, key, value)
@@ -618,7 +624,8 @@ class WebApp:
 
 COMMANDS = {
     'select': WebApp._cmd_select, 'select_geometry': WebApp._cmd_select_geometry,
-    'toggle_geometry_group': WebApp._cmd_toggle_geometry_group, 'set': WebApp._cmd_set, 'add': WebApp._cmd_add,
+    'toggle_geometry_group': WebApp._cmd_toggle_geometry_group,
+    'select_geometry_range': WebApp._cmd_select_geometry_range, 'set': WebApp._cmd_set, 'add': WebApp._cmd_add,
     'delete': WebApp._cmd_delete, 'rename': WebApp._cmd_rename, 'duplicate': WebApp._cmd_duplicate,
     'move': WebApp._cmd_move, 'enable': WebApp._cmd_enable, 'undo': WebApp._cmd_undo, 'redo': WebApp._cmd_redo,
     'new': WebApp._cmd_new, 'open': WebApp._cmd_open, 'open_example': WebApp._cmd_open_example,
