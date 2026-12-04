@@ -43,7 +43,7 @@ from ..viz.curve_figure import (AxesData, AxisTicks, ColorbarData, CurveData, Im
                                 TextLabel, save_curve_figure)
 from ..viz.scene_figure import DEFAULT_VIEW, PLANE_CELLS, draw_scene_3d, new_scene_axes
 from . import scene_api
-from .plot_export import CSS_PX_PER_INCH, PX_PER_PT, _export_path, _ticks
+from .plot_export import CSS_PX_PER_INCH, PX_PER_PT, drawn_axis_ticks, export_path
 
 _RENDER_LOCK = threading.Lock()   # matplotlib figures rendered one at a time
 _PREVIEW_FORMATS = tuple(suffix[1:] for _, suffix in PREVIEW_EXPORT_TYPES)
@@ -174,7 +174,7 @@ def _post_export(app, req):
     body = req.json if isinstance(req.json, dict) else None
     if body is None:
         raise ValueError('expected a JSON object body')
-    path = _export_path(body.get('path'), body.get('format') or '')
+    path = export_path(body.get('path'), body.get('format') or '')
     size = body.get('size') or {}
     width, height = _number(size.get('width'), 'size.width'), _number(size.get('height'), 'size.height')
     if not (width > 0 and height > 0):
@@ -205,8 +205,8 @@ def _post_export(app, req):
         style = replace(style, title=str(labels['title']))
     axes = AxesData(x_label=str(labels.get('x', '')), y_label=str(labels.get('y', '')), x_range=x_range,
                     y_range=y_range, x_scale=1.0 / scale, y_scale=1.0 / scale,
-                    x_ticks=_ticks(ticks.get('x'), 'x', 1.0 / scale, False),
-                    y_ticks=_ticks(ticks.get('y'), 'y', 1.0 / scale, False))
+                    x_ticks=drawn_axis_ticks(ticks.get('x'), 'x', 1.0 / scale, False),
+                    y_ticks=drawn_axis_ticks(ticks.get('y'), 'y', 1.0 / scale, False))
     try:
         with _RENDER_LOCK:
             save_curve_figure(path, curves, axes, style, (width / CSS_PX_PER_INCH, height / CSS_PX_PER_INCH),
@@ -357,7 +357,7 @@ def _post_preview3d_export(app, req):
     body = req.json if isinstance(req.json, dict) else None
     if body is None:
         raise ValueError('expected a JSON object body')
-    path = _export_path(body.get('path'), body.get('format') or '')
+    path = export_path(body.get('path'), body.get('format') or '')
     if path.rsplit('.', 1)[-1] not in _PREVIEW_FORMATS:
         raise ValueError(f'the 3D preview exports {", ".join(_PREVIEW_FORMATS)} files')
     elev, azim, zoom, width, height, stretch, planes_on = _preview_query(body)
