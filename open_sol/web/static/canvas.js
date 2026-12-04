@@ -93,11 +93,31 @@
   let generation = null;            // the server's document generation of the shown scene (a new one: documentReplaced)
 
   // ---------------------------------------------------------------- data
+  // an array id the server's ArrayStore evicted before it was read (404): readReply asks for the reply again (new
+  // ids), never an error banner (results.js' rule)
+  class ArrayEvicted extends Error {}
+  const READ_ATTEMPTS = 3;          // reply + arrays reads before an eviction is reported
+
+  async function fetchBytes(id) {
+    const res = await fetch('/array/' + encodeURIComponent(id), { cache: 'no-store' });
+    if (res.status === 404) throw new ArrayEvicted(`array ${id} is no longer stored`);
+    if (!res.ok) throw new Error(`array ${id}: HTTP ${res.status} ${res.statusText}: ${await res.text()}`);
+    return res.arrayBuffer();
+  }
+
   async function fetchArray(ref) {
-    // bytes at /array/<id> (little-endian C order); an evicted id 404s: the caller refetches the scene
+    // bytes at /array/<id> (little-endian C order); an evicted id throws ArrayEvicted (readReply reads again)
     const Type = DTYPES[ref.dtype];
     if (!Type) throw new Error(`unsupported array dtype ${ref.dtype}`);
-    return new Type(await OS.apiBinary('/array/' + encodeURIComponent(ref.$array)));
+    return new Type(await fetchBytes(ref.$array));
+  }
+
+  async function readReply(read) {
+    // read(): one request and the arrays of its reply; read again while an array was evicted before it was fetched
+    for (let attempt = 1; ; attempt++) {
+      try { return await read(); }
+      catch (error) { if (!(error instanceof ArrayEvicted) || attempt >= READ_ATTEMPTS) throw error; }
+    }
   }
 
   function viewQuery(extra) {
@@ -124,15 +144,18 @@
     const token = ++sceneToken;
     sceneLoading = true;
     try {
-      const data = await OS.api('/api/scene' + viewQuery());
-      if (data.valid) {
-        data.points = await fetchArray(data.lines.points);
-        data.starts = await fetchArray(data.lines.starts);
-        data.materialIndex = data.preview ? await fetchArray(data.preview.index) : null;
-        if (data.mesh) {
-          for (const set of data.mesh.sets) set.values = await fetchArray(set.segments);
+      const data = await readReply(async () => {
+        const reply = await OS.api('/api/scene' + viewQuery());
+        if (reply.valid) {
+          reply.points = await fetchArray(reply.lines.points);
+          reply.starts = await fetchArray(reply.lines.starts);
+          reply.materialIndex = reply.preview ? await fetchArray(reply.preview.index) : null;
+          if (reply.mesh) {
+            for (const set of reply.mesh.sets) set.values = await fetchArray(set.segments);
+          }
         }
-      }
+        return reply;
+      });
       if (token !== sceneToken) return;
       if (generation !== null && data.generation !== generation) {   // a new / opened model
         generation = data.generation;
@@ -157,6 +180,7 @@
       if (hoverRequest) loadHover();
       await loadSelection();
     } catch (error) {
+      if (error instanceof ArrayEvicted && reloadAgain) return;   // the reload waiting for this load follows
       if (token === sceneToken) OS.showError(`Model view: ${error.message || error}`);
     } finally {
       if (token === sceneToken) {
@@ -193,9 +217,11 @@
   async function loadSelection() {
     const token = ++selectionToken;
     try {
-      const data = await OS.api('/api/scene/selection' + viewQuery());
-      const mask = data.mask ? await fetchArray(data.mask) : null;
-      const segments = data.interface ? await fetchArray(data.interface.segments) : null;
+      const [data, mask, segments] = await readReply(async () => {
+        const reply = await OS.api('/api/scene/selection' + viewQuery());
+        return [reply, reply.mask ? await fetchArray(reply.mask) : null,
+                reply.interface ? await fetchArray(reply.interface.segments) : null];
+      });
       if (token !== selectionToken) return;
       if (pointer && pointer.kind === 'roi' && selection) data.roi = selection.roi;   // the drag in progress wins
       selection = data;
@@ -204,6 +230,7 @@
       updateInfo();
       draw();
     } catch (error) {
+      if (error instanceof ArrayEvicted && reloadAgain) return;   // the scene reload waiting follows (loadSelection)
       if (token === selectionToken) OS.showError(`Model view selection: ${error.message || error}`);
     }
   }
@@ -230,11 +257,14 @@
   async function fetchField() {
     const token = fieldToken;
     try {
-      const data = await OS.api('/api/scene/field_image?' + new URLSearchParams(colorQuery()));
+      // the server's latest frame: a live frame evicted meanwhile is read again as the newer one
+      const [data, indices, lut] = await readReply(async () => {
+        const reply = await OS.api('/api/scene/field_image?' + new URLSearchParams(colorQuery()));
+        if (token !== fieldToken || !reply.available) return [reply, null, null];
+        return [reply, ...await Promise.all([fetchArray(reply.image), fetchArray(reply.lut)])];
+      });
       if (token !== fieldToken) return;
       if (!data.available) { dropField(); draw(); return; }
-      const [indices, lut] = await Promise.all([fetchArray(data.image), fetchArray(data.lut)]);
-      if (token !== fieldToken) return;
       field = { key: data.key, data, lut, image: lutImage(indices, data.image.shape, lut) };
       detail = null;
       ++detailToken;   // a detail reply in flight has the old colours (same field key)
@@ -248,6 +278,7 @@
       draw();
       scheduleDetail();
     } catch (error) {
+      if (error instanceof ArrayEvicted && fieldAgain) return;   // a newer frame's load follows (replay, live run)
       if (token === fieldToken) OS.showError(`Model view field: ${error.message || error}`);
     }
   }
@@ -266,11 +297,13 @@
     const query = new URLSearchParams({ u0, u1, v0, v1, px: 1 / (view.s * dpr), py: 1 / (view.t * dpr),
                                         ...colorQuery() });
     try {
-      const data = await OS.api('/api/scene/field_detail?' + query);
+      const [data, indices] = await readReply(async () => {
+        const reply = await OS.api('/api/scene/field_detail?' + query);
+        if (token !== detailToken || !field || reply.key !== field.key || !reply.window) return [reply, null];
+        return [reply, await fetchArray(reply.image)];
+      });
       if (token !== detailToken || !field || data.key !== field.key) return;
       if (!data.window) { detail = null; draw(); return; }
-      const indices = await fetchArray(data.image);
-      if (token !== detailToken || !field) return;
       detail = { window: data.window, image: lutImage(indices, data.image.shape, field.lut) };
       draw();
     } catch (error) {
@@ -1447,8 +1480,10 @@
     const query = hoverRequest.node ? { node: JSON.stringify(hoverRequest.node) }
       : { entities: JSON.stringify(hoverRequest.entities), fill: hoverRequest.fill ? '1' : '0' };
     try {
-      const data = await OS.api('/api/scene/hover' + viewQuery(query));
-      const mask = data.mask ? await fetchArray(data.mask) : null;
+      const [data, mask] = await readReply(async () => {
+        const reply = await OS.api('/api/scene/hover' + viewQuery(query));
+        return [reply, reply.mask ? await fetchArray(reply.mask) : null];
+      });
       if (token !== hoverToken || !scene) return;
       hover = { data, mask: mask ? maskCanvas(mask, data.mask.shape, scene.hover_color) : null };
       draw();
@@ -2153,10 +2188,12 @@
     if (P3.stretch.checked) query.stretch = '1';
     if (P3.planes.checked) query.planes = '1';
     try {
-      const reply = await OS.api('/api/scene/preview3d?' + new URLSearchParams(query));
+      const [reply, bytes] = await readReply(async () => {
+        const answer = await OS.api('/api/scene/preview3d?' + new URLSearchParams(query));
+        return [answer, answer.available ? await fetchBytes(answer.image.$array) : null];
+      });
       P3.note.textContent = reply.note || '';
       if (!reply.available) { P3.img.hidden = true; return; }
-      const bytes = await OS.apiBinary('/array/' + encodeURIComponent(reply.image.$array));
       const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
       if (P3.url) URL.revokeObjectURL(P3.url);
       P3.url = url;

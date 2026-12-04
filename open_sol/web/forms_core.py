@@ -235,9 +235,11 @@ class Form:
         return self.add(fields, field, apply, param, ctx=ctx)
 
     def param_fields(self, fields, params, values, ctx, key_prefix, apply_of, disabled_choices=None,
-                     unknown_remover=None):
+                     unknown_remover=None, declared=None):
         """One field per visible Param over the raw values dict (defaults filled); apply_of(name) -> apply;
-        stored keys no Param declares are listed read only (unknown_remover(key) -> apply: with a Remove button)."""
+        stored keys no Param declares (declared: the names the type declares, default those of params, e.g. a 2D
+        object's unset z that is not shown) are listed read only (unknown_remover(key) -> apply: with a Remove
+        button)."""
         ctx = ctx or self.ctx
         values = values if isinstance(values, dict) else {}
         filled = fill_defaults(params, values)
@@ -247,7 +249,7 @@ class Form:
             self.add(fields, param_field(param, filled.get(param.name), ctx, key_prefix + param.name,
                                          (disabled_choices or {}).get(param.name)),
                      apply_of(param.name), param, ctx=ctx)
-        known = {param.name for param in params}
+        known = {param.name for param in params} if declared is None else set(declared)
         for key in [key for key in values if key not in known]:
             self.readonly(fields, key_prefix + key, str(key), value_text(values[key]),
                           issue='not a setting of this type: remove it (the validation names it)')

@@ -137,15 +137,24 @@ def _channel_snapshots(session, solved, recorder, live):
     shown = {name: solver.selected_channel for name, solver in solvers.items()}
     entries = [(name, solver.channels[solver.channel_index(channel_name)]) for name, solver in solvers.items()
                for channel_name in solver.cascade.order]
+    stored = {}   # (physics, channel name) -> its Snapshot (the recorder skips them once full)
     for position, (name, channel) in enumerate(entries):
         _select(session, name, solvers[name], _select_channel, channel.name)
         text = _channel_text(channel) + ('' if solvers[name].cascade.converged else ' (not converged)')
+        n_stored = len(session.snapshots)
         recorder.record(final=position == len(entries) - 1, label=text if len(solvers) == 1 else f'{name} {text}',
                         blank_physics={other for other in solvers if other != name},
                         selections={name: (_select_channel, channel.name)})
+        if len(session.snapshots) > n_stored:
+            stored[name, channel.name] = session.snapshots[-1]
         live.update()
     for name, solver in solvers.items():
         _select(session, name, solver, _select_channel, shown[name])
+    # the session keeps the first input channel, not the last snapshot's (live_snapshot_index: the Results slider
+    # starts there and the field titles name it); several physics: no one snapshot holds every shown channel
+    snapshot = stored.get(next(iter(shown.items()))) if len(solvers) == 1 else None
+    if snapshot is not None and snapshot is not session.snapshots[-1]:
+        snapshot.live = True
     return len(entries)
 
 

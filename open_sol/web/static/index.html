@@ -12,7 +12,14 @@
 
   <!-- menu bar (main_window menus: entries built when opened, app.js MENUS) and toolbar (main_window toolbar) -->
   <header class="top">
-    <nav class="menubar" id="menubar" aria-label="Menu bar"></nav>
+    <!-- the run status sits beside the menus: the toolbar keeps its buttons on one row whatever the text (the browser has
+         no QToolBar overflow menu); texts: app_state.run_status via web/run_api.py -->
+    <div class="topline">
+      <nav class="menubar" id="menubar" aria-label="Menu bar"></nav>
+      <span class="progress"><progress id="progBar" max="1" value="0"></progress>
+        <span id="progPct" class="num"></span><span id="progText" class="num"></span></span>
+      <button id="btnTheme" title="Theme: system / light / dark (all windows)">Theme</button>
+    </div>
     <div class="toolbar" id="toolbar">
       <button id="btnNew" title="Start a blank model (Alt+N)">New</button>
       <button id="btnOpen" title="Open a model file (Ctrl+O)">Open</button>
@@ -28,11 +35,6 @@
       <button id="btnCompute" class="primary" title="Validate, build and run the study (F8)">Compute</button>
       <button id="btnPause" title="Pause or resume the running study" disabled>Pause</button>
       <button id="btnStop" title="Stop the running study" disabled>Stop</button>
-      <span class="grow"></span>
-      <!-- run status texts: app_state.run_status via web/run_api.py -->
-      <span class="progress"><progress id="progBar" max="1" value="0"></progress>
-        <span id="progPct" class="num"></span><span id="progText" class="num"></span></span>
-      <button id="btnTheme" title="Theme: auto / light / dark">Theme</button>
     </div>
   </header>
 

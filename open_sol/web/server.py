@@ -17,6 +17,9 @@ Built-in protocol (the front end in static/ is written against it):
                          live_results {results, current}, memory {MemoryStatus fields}, device {DeviceInfo fields},
                          run_state {built, running, paused, job}, sweep_step / sweep_value_done {event fields,
                          current}, error {message, traceback}. current = False: a job of a replaced document.
+                         First on every connection: job_log {lines: [[clock, level, message]]}, the last
+                         JOB_LOG_REPLAY_LINES of app.job_log (a reloaded page shows the running job's messages), never
+                         again in a later log event of that connection.
                          Extensions add: mesh_store {mesh} (mesh_api), scene_field {key} (scene_api), run_status /
                          status / alert (run_api), shutdown (windows_api).
   GET  /api/state        {spec, tree (model_view.tree nodes), selected, geometry_group, issues,
@@ -39,7 +42,8 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
   app.worker_call(fn, *args, timeout=None): runs fn(session, *args) on the worker like WorkerBridge.call, blocks,
       returns its result or raises WorkerCallError (message + worker traceback); TimeoutError after timeout s.
       Never call it while holding doc_lock (RuntimeError: the pump needs the lock to deliver the result).
-  app.broadcast(event_type, data_dict); app.store_array(ndarray) -> id (served at /array/<id>, LRU-bounded);
+  app.broadcast(event_type, data_dict); app.store_array(ndarray) -> id (served at /array/<id>, LRU-bounded); a `log`
+      broadcast outside the hook thread is published from it (in order with the lines hooks log for earlier events).
   app.bridge_state: results_spec, last_build_summary, last_study_summary (WorkerBridge's meaning and clearing rules):
       the raw worker state, also a replaced model's session. Views read app.results_bridge() instead (results_api's
       _bridge_snapshot: {results_spec, last_build_summary, last_study_summary, busy}, None-s while the session is a
@@ -101,7 +105,11 @@ SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this
 IDLE_CONNECTION_SECONDS = 300.0             # keep-alive connections without a request for this long are closed
 CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag behind before it is dropped
 JOB_LOG_MAX_LINES = 100_000                 # as gui.main_window._JOB_LOG_MAX_LINES (View in browser / run log)
+JOB_LOG_REPLAY_LINES = 5000                 # job_log lines sent to a connecting page (its Messages view keeps 5000)
 _JOB_LOG_EVENTS = {'log': 'level', 'error': None}   # broadcast types recorded in app.job_log (None: level 'error')
+# broadcast types published from the hook thread when broadcast elsewhere: a hook's own log lines (RunFollower's sweep /
+# build / study lines) then stay in worker event order with the worker's log events, as the Qt Messages view shows them
+_HOOK_ORDERED_EVENTS = frozenset({'log'})
 MAX_BODY_BYTES = 64 * 1024 ** 2
 # user errors of a request: a message for the user, no traceback (app_state.defaults.USER_ERRORS + the file errors of
 # the file routes)
@@ -185,9 +193,12 @@ class EventHub:
         with self._lock:
             self._clients.discard(client)
 
-    def publish(self, event_type, payload):
+    def encode(self, event_type, payload) -> bytes:
         data = json.dumps(to_jsonable(payload, self._arrays), allow_nan=False, separators=(',', ':'))
-        message = f'event: {event_type}\ndata: {data}\n\n'.encode()
+        return f'event: {event_type}\ndata: {data}\n\n'.encode()
+
+    def publish(self, event_type, payload):
+        message = self.encode(event_type, payload)
         with self._lock:
             clients = list(self._clients)
         for client in clients:
@@ -226,8 +237,9 @@ class WebApp:
         self.startup_notices = []         # status-bar texts of the start (web.app: an opened window copy)
         self._routes = []                 # (method, prefix, handler, exact)
         self._event_hooks = {}            # event type -> [fn(data)] (on_event)
-        self._hook_queue = queue.Queue()  # (fn, event_type, data, job) for the hook thread; None stops it
-        threading.Thread(target=self._hook_loop, name='open_sol-web-hooks', daemon=True).start()
+        self._hook_queue = queue.Queue()  # (fn | None: publish, event_type, data, job) for the hook thread; None stops it
+        self._hook_thread = threading.Thread(target=self._hook_loop, name='open_sol-web-hooks', daemon=True)
+        self._hook_thread.start()
         # (clock 'HH:MM:SS', level, message) of the messages since the last build / compute start (MainWindow._job_log)
         self.job_log = collections.deque(maxlen=JOB_LOG_MAX_LINES)
         # bumped on every document replace (new / open); compare, never `is document`. Starts at a random value: a
@@ -261,12 +273,22 @@ class WebApp:
         self._routes.append((method.upper(), path_prefix, handler, exact))
 
     def broadcast(self, event_type, data):
+        if event_type in _HOOK_ORDERED_EVENTS and threading.current_thread() is not self._hook_thread:
+            self._hook_queue.put((None, event_type, data, None))   # after the hooks of the events before it
+            return
+        self._publish(event_type, data)
+
+    def _publish(self, event_type, data):
         if event_type in _JOB_LOG_EVENTS:
             level_key = _JOB_LOG_EVENTS[event_type]
             level = str(data.get(level_key, 'info')) if level_key else 'error'
-            with self.doc_lock:   # readers copy it under the lock (a deque copied while appended to raises)
+            # readers copy it under the lock (a deque copied while appended to raises); published under it too, so a
+            # connecting page's job_log copy (_serve_events) and its later log events never hold a line twice
+            with self.doc_lock:
                 self.job_log.append((time.strftime('%H:%M:%S'), level, str(data.get('message', '')).rstrip()))
-        self.hub.publish(event_type, data)
+                self.hub.publish(event_type, data)
+        else:
+            self.hub.publish(event_type, data)
         hooks = self._event_hooks.get(event_type)
         if hooks:
             with self.doc_lock:   # re-entrant: the pump publishes under it
@@ -284,7 +306,10 @@ class WebApp:
                 return
             fn, event_type, data, job = entry
             try:
-                fn(data, job)
+                if fn is None:
+                    self._publish(event_type, data)
+                else:
+                    fn(data, job)
             except Exception as exc:
                 self.report_error(f'{event_type} hook {getattr(fn, "__qualname__", fn)!r} failed: {exc}',
                                   traceback.format_exc())
@@ -472,7 +497,10 @@ class WebApp:
                  'Cache-Control': 'no-store'})
 
     def _serve_events(self, handler):
-        client = self.hub.subscribe()
+        with self.doc_lock:   # job_log lines are appended and published under it (_publish)
+            client = self.hub.subscribe()
+            lines = list(self.job_log)[-JOB_LOG_REPLAY_LINES:]
+            client.queue.put_nowait(self.hub.encode('job_log', {'lines': [list(line) for line in lines]}))
         # a client that stops reading (suspended laptop, dead tunnel) must not pin this thread in a blocked write
         handler.connection.settimeout(SSE_WRITE_TIMEOUT_SECONDS)
         try:

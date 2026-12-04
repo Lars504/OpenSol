@@ -145,6 +145,8 @@ there and in `static/` together.
   extent, not per field key: live / replay frames of one plane reuse it. canvas.js never cancels a scene load or
   field image in flight on a new frame (coalesced: frames faster than a round trip otherwise show none), keeps the
   last frame drawn until the next lands, and draws the image reply's own `title` (title and image are one frame).
+  An array id evicted before it is fetched (404, `ArrayEvicted`) re-reads the whole reply (`readReply`, 3 tries; a
+  load a waiting one supersedes drops it quietly); only a store too small for one reply shows an error.
 - The scene carries the document `generation`: a new one (New / Open / a copy) makes canvas.js drop every view choice,
   tool state, profile and 3D view (gui: the canvas is reset on document replace).
 - View in browser has ONE handler (results.js `viewInBrowser`): the canvas button emits the local event
@@ -297,10 +299,14 @@ there and in `static/` together.
 
 ## Run status, Save run, windows, Quit (`run_api`, `windows_api`)
 
-- Every text of the toolbar progress, Progress tab, memory gauge, build / study log lines and status messages is
+- Every text of the run status line (beside the menus), Progress tab, memory gauge, build / study log lines and status messages is
   `app_state.run_status.RunStatus` (the Qt MainWindow uses the same object): `run_api.RunFollower` feeds it from the
   on_event hooks and publishes `run_status` (the whole snapshot), `log` and `status` ({text, tab}) events. Never word
   or format a run text in JS; `GET /api/run/status` is the snapshot for a page that (re)connects.
+- `log` events (`server._HOOK_ORDERED_EVENTS`) are published from the hook thread, so a hook's own line (e.g. a
+  sweep's 'sweep 3/3') stays before the worker lines that follow it; each is kept in `app.job_log`, and `/events`
+  sends the last `JOB_LOG_REPLAY_LINES` as one `job_log` event first (a reloaded page keeps the running job's
+  Messages). Broadcast a log line from any other thread and it is queued behind the pending hooks.
 - Build issues (`build_failed` with issues) are merged into the state's issues by revision (`app.build_issues`), as
   the Qt Validation tab shows them.
 - Save run folder rules (never enter an existing folder, free name, invalid names) are `app_state.file_rules`
@@ -329,7 +335,12 @@ there and in `static/` together.
 - Events with `current: false` (a job of a replaced document) never reach `OS.on` handlers.
 - Every POST is JSON (the server's origin guard refuses anything else).
 - A custom `formRenderer` keeps the focused input itself (a refetch must not steal focus or the typed text).
-- The theme variables are copied from `viz/field_viewer.html`: change both together.
+- The theme variables are copied from `viz/field_viewer.html`: change both together. The chosen theme is app_settings
+  `theme` (every window is its own origin, so localStorage would not reach the other windows; it only keeps the
+  theme for the first paint).
+- One popup menu implementation (app.js `openMenu`; plugins call `OS.menu(entries, x, y, owner)` and
+  `OS.menuShownBy(owner)` for a toggling button): keyboard navigation (F10, arrows, Escape returning the focus to
+  its opener) lives there, never a private dropdown in a plugin.
 - Menus (app.js `MENUS`) are built when opened from server lists (templates, `/api/recent`, `/api/examples`,
   `/api/windows`, canvas tools): never cache a list across openings. Menu entries are the node menus' shape plus
   `run` (a page function) and `key` (shortcut text).
