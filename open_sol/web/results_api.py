@@ -34,6 +34,7 @@ from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colorm
                                        field_cell_edges, field_color_levels, field_export_text, frames_range,
                                        kept_snapshot_list, kept_snapshots, kept_sweep_values, plane_centres,
                                        plane_choices, raw_result_problem, replay_frames_text, replay_rate_text,
+                                       results_sweep_value,
                                        snapshot_label, snapshot_plane, snapshot_start, stored_snapshot_problem,
                                        unstored_cut_message, volume_export_text, PLANE_AXIS_LABELS)
 from ..app_state.results_plots import EXPORT_ERRORS, compared_file_choices, curve_data_export
@@ -68,6 +69,7 @@ def register(app):
     app.route('GET', ROUTE_PREFIX, routes.get)
     app.route('POST', ROUTE_PREFIX, routes.post)
     app.route('GET', PAGE_PREFIX, routes.page)
+    app.results_shown_field = routes.shown_field   # the canvas field view's read (scene_api POST /api/scene/field)
 
 
 # ---- worker-side reads (run inside app.worker_call; CPU data only) ----
@@ -248,6 +250,24 @@ class _ResultsRoutes:
                 return None, f'This snapshot of the sweep value holds no {key}: {error_message(exc)}'
         _refuse_session(bridge, self._state)
         return app.worker_call(_read_snapshot, query.snapshot, key, plane), ''
+
+    def shown_field(self, app, values):
+        """(FieldData, note, sweep value) of the field results.js shows, read as GET /field reads it (unfolded when
+        asked) for the canvas field view (scene_api POST /api/scene/field; gui: the canvas is the Field tab's display),
+        or (None, why not, None). values: the GET /field query as a dict; sweep value: (parameter, value) the shown
+        results belong to (results_field.results_sweep_value), None without a sweep."""
+        query = _field_body(values)
+        bridge = _bridge_snapshot(app)
+        try:
+            field, problem = self._read_field(app, bridge, query)
+        except _Refused as refused:
+            return None, str(refused), None
+        if problem:
+            return None, problem, None
+        field, note = self._unfolded(bridge, field, query)
+        with self._state.lock:
+            parameters = self._state.parameters
+        return field, note, results_sweep_value(bridge.last_study_summary, query.kept, parameters)
 
     def _unfolded(self, bridge, field, query):
         """(field unfolded over the mirror faces when asked, note: why not)."""

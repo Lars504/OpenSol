@@ -19,8 +19,9 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              entry (same entity fields as /selection, drawn dashed)
   GET  /api/scene/readout    ?x=&y= hover readout (position, field value / mesh cell / material)
   POST /api/scene/toggle     {path, entity}: a selecting node's entity toggled (a canvas click)
-  POST /api/scene/field      {physics, component, plane, snapshot, unfold, colormap}: the field the canvas field view
-                             shows (the Results panel's; read on the worker) -> {key}; SSE scene_field {key}
+  POST /api/scene/field      {query (results.js's GET /api/results/field query), colormap}: the field the canvas field
+                             view shows (the Results panel's, read by results_api.shown_field) -> {available, key,
+                             note} | {available: false, message}; SSE scene_field {key}
   GET  /api/scene/field_image ?low=&high=&log=1 (the Figure colour limits): uint8 colour indices (255 = not finite) +
                              lookup table, levels, colour bar ticks, title of the shown field
   GET  /api/scene/field_detail ?u0=&u1=&v0=&v1= [m] &px=&py= [m per physical pixel] (+ the colour limits): the zoomed
@@ -763,39 +764,19 @@ def _post_toggle(app, req):
 
 # ---- field view ----
 def _post_field(app, req):
-    """{physics, component, plane: 'axis:position' | null, snapshot: int | null, unfold: bool, colormap: name | null,
-    sweep_value: [parameter, value] | null (a finished sweep's results: the field view's geometry at that value)}:
-    read the field the Results panel shows (results_api's reads and refusals) and show it in the canvas field view."""
-    from . import results_api   # its worker read and session rules (no copy); results_api never imports this module
+    """{query: the GET /api/results/field query of the field results.js shows, colormap: name | null}: read that field
+    as the Results panel does (results_api's reads and refusals: app.results_shown_field) and show it in the canvas
+    field view, at the sweep value of the shown results (a finished sweep's: the field view's geometry there)."""
     body = req.json if isinstance(req.json, dict) else {}
-    physics, component = body.get('physics'), body.get('component')
-    if not isinstance(physics, str) or not physics or not isinstance(component, str) or not component:
-        raise ValueError('POST /api/scene/field needs physics and component')
+    query = body.get('query')
+    if not isinstance(query, dict):
+        raise ValueError('POST /api/scene/field needs query (the GET /api/results/field query of the shown field)')
     colormap = body.get('colormap') or None
     if colormap is not None:
         colormap_lut(colormap)   # ValueError (400) for an unknown name, before the worker read
-    state = results_api._bridge_snapshot(app)
-    refusal = results_api._session_refusal(state)
-    if refusal:
-        return refusal
-    plane = results_api._plane_query(body.get('plane') or None, state.last_build_summary)
-    snapshot = body.get('snapshot')
-    if snapshot is not None and not isinstance(snapshot, int):
-        raise ValueError(f'snapshot must be an integer, got {snapshot!r}')
-    field = app.worker_call(results_api._read_field, physics, component, plane, snapshot,
-                            results_api.FIELD_MAX_PIXELS)
-    note = ''
-    if body.get('unfold'):
-        from ..core.mirror import unfold_faces, unfold_field
-        try:
-            field = unfold_field(field, unfold_faces(state.results_spec, field.physics))
-        except ValueError as exc:   # a field of unknown parity: shown folded, said so (as results_api)
-            note = f'Not unfolded: {exc}'
-    sweep_value = body.get('sweep_value')
-    if sweep_value is not None:
-        if not (isinstance(sweep_value, list) and len(sweep_value) == 2 and isinstance(sweep_value[0], str)):
-            raise ValueError(f'sweep_value must be [parameter, value], got {sweep_value!r}')
-        sweep_value = (sweep_value[0], float(sweep_value[1]))
+    field, note, sweep_value = app.results_shown_field(app, query)
+    if field is None:
+        return {'available': False, 'message': note}
     key = app.scene_field.set(field, colormap, sweep_value)
     app.broadcast('scene_field', {'key': key})
     return {'available': True, 'key': key, 'note': note}

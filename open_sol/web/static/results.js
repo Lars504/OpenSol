@@ -661,9 +661,8 @@
     if (F.symmetric === null) F.symmetricBox.checked = shown.reply.levels.default_symmetric;
     drawField();
     // the canvas field view shows the same field (canvas.js posts it to /api/scene/field)
-    window.dispatchEvent(new CustomEvent('os:field-shown', { detail: { physics: reply.physics,
-      component: reply.component, plane: reply.plane ? `${reply.plane[0]}:${reply.plane[1]}` : null,
-      snapshot: reply.snapshot, unfold: F.unfold.checked, colormap: F.cmap.value === 'auto' ? null : F.cmap.value } }));
+    window.dispatchEvent(new CustomEvent('os:field-shown', { detail: { query: shown.query,
+      colormap: F.cmap.value === 'auto' ? null : F.cmap.value } }));
   }
 
   function showState(quiet) {   // gui show_selected_field: the session state
