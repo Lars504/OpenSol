@@ -11,6 +11,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from ..app_state.canvas_model import preview_cut_planes
+from ..app_state.canvas_texts import CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT
 from ..io.model_io import export_result
 from ..model.analytic import (FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots, feature_curve,
                               is_curve_source, is_wavelength_xy, numeric_table_columns, table_xy)
@@ -281,9 +282,9 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         axis, the middle window cell on the others) -> on_result([FieldData]); '' when sent, else why not."""
         selection, chosen = self._selected_field(), self._selected_plane()
         if self._summary is None or self._bridge.results_spec is None or selection is None or chosen is None:
-            return 'Field cut planes: build (and run) the 3D model, then choose the field in Results.'
+            return CUT_PLANES_NO_FIELD_TEXT
         if self._bridge.busy:
-            return 'Field cut planes: drawn again when the running job has finished.'
+            return CUT_PLANES_BUSY_TEXT
         physics, component = selection
         planes = preview_cut_planes(chosen, self._plane_centres)
         self._call(lambda session, physics=physics, component=component, planes=planes:

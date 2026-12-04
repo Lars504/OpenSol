@@ -772,3 +772,15 @@ def preview_cut_planes(chosen, centres):
     return [chosen if axis == chosen[0] else (axis, centres_axis[len(centres_axis) // 2])
             for axis in 'xyz' for centres_axis in (list(centres.get(axis) or []),)
             if centres_axis or axis == chosen[0]]
+
+
+STRETCH_HEIGHT_FRACTION = 0.5   # 3D preview 'Stretch z': the box height becomes at least this fraction of its width
+
+
+def preview_z_stretch(size, stretched):
+    """Height scale of the 3D preview's box: 1, or with 'Stretch z' enough to make it STRETCH_HEIGHT_FRACTION of its
+    width (size: (x, y, z) [m])."""
+    if not stretched:
+        return 1.0
+    size_x, size_y, size_z = size
+    return max(1.0, STRETCH_HEIGHT_FRACTION * max(size_x, size_y) / size_z)
