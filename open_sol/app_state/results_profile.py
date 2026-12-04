@@ -179,10 +179,11 @@ def segment_profile(curve, segment, parameters, mid_run=False, moment=None):
     return profile
 
 
-def drawn_line_profile(field_data, start, end, mid_run=False, mesh=''):
+def drawn_line_profile(field_data, start, end, mid_run=False, mesh='', display=None):
     """Profile dict along a line drawn over field_data (start / end [m] in its (u, v) axes): the field's own cells
-    (never a decimated display grid; viz.common.line_profile over the display extent, as the canvas shows it)."""
-    _values, extent, native = display_grid(field_data)
+    (never a decimated display grid; viz.common.line_profile over the display extent, as the canvas shows it).
+    display: its display_grid (values, extent, native) when the caller holds it (the Qt canvas, per drag move)."""
+    _values, extent, native = display_grid(field_data) if display is None else display
     values, centres = ((native.values, (native.x_centers, native.y_centers)) if native is not None
                        else (field_data.values, (None, None)))
     distance, samples = line_profile(values, extent, start, end, *centres, max_samples=NATIVE_PROFILE_SAMPLES)[:2]

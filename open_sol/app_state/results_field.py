@@ -7,7 +7,7 @@ import math
 import numpy as np
 
 from ..model.result_views import count_text
-from .canvas_model import GRID_LINES_MAX   # 'Show mesh': cell lines per axis (thinned above, as the mesh view)
+from .canvas_model import ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, GRID_LINES_MAX   # 'Show mesh' as the mesh view
 from .results_tabs import time_text
 from .results_text import display_label, evaluation_mesh
 
@@ -353,7 +353,6 @@ def field_color_levels(values, signed, color_range=None):
             'symmetric': [float(limit) for limit in color_limits(source, True)], 'default_symmetric': bool(signed)}
 
 
-ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # 'Show mesh' element edges (0..255): absorbing ring, window
 
 
 def field_element_edges(field_data, spec, built_drawing):

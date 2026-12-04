@@ -15,7 +15,8 @@
    OS.canvasShowFieldMesh(flag), OS.canvasProfileLine() -> {p0, p1} | null.
    OS events emitted: 'profile_line' {p0, p1 [m], field, plane, axes, z?, final}, 'field_cut_requested' {axis,
    position [m] | null} (field view View / cut boxes: the Results panel reads that cut), 'canvas_tool' {tool};
-   received: 'profile_line_set' {p0, p1}, 'scene_sweep' (a running sweep's value), 'highlight'. */
+   received: 'profile_line_set' {p0, p1} | {p0: null, p1: null} (start the profile tool), 'results_meshes' (redraw
+   the field view's Show mesh), 'scene_sweep' (a running sweep's value), 'highlight'. */
 (function () {
   'use strict';
 
@@ -1190,9 +1191,18 @@
   }
 
   function setProfileLine(data) {
-    // OS event 'profile_line_set' {p0, p1} [m]: move the line (the profile tool and its field view)
+    // OS event 'profile_line_set' {p0, p1} [m]: move the line (the profile tool and its field view); {p0: null, p1:
+    // null}: Results 'Draw profile line' (gui: canvas.set_tool('profile'), the line kept or the default one), the
+    // Model panel brought to the front to draw it
+    if (data && data.p0 === null && data.p1 === null) {
+      if (OS.showPanel) OS.showPanel('model');
+      setTool('profile');
+      return;
+    }
     const valid = (point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
-    if (!data || !valid(data.p0) || !valid(data.p1)) throw new Error("profile_line_set needs {p0: [x, y], p1: [x, y]}");
+    if (!data || !valid(data.p0) || !valid(data.p1)) {
+      throw new Error('profile_line_set needs {p0: [x, y], p1: [x, y]} or {p0: null, p1: null}');
+    }
     profile = { p0: data.p0.slice(), p1: data.p1.slice() };
     if (tool !== 'profile') setTool('profile');
     draw();
@@ -1894,6 +1904,9 @@
     // a running sweep's value (scene_api: sweep_step hook; cleared when the study ends)
     for (const type of ['scene_sweep', 'study_finished', 'study_failed']) OS.on(type, () => { if (el) scheduleReload(); });
     OS.on('profile_line_set', setProfileLine);
+    // the Convergence tab's level changed: the field view's 'Show mesh' draws that level's meshes (the server reads
+    // them from the study summary: scene_api, results_study.adapted_mesh_estimates; gui canvas.set_results_meshes)
+    OS.on('results_meshes', () => { if (el && choices.mode === 'field') scheduleReload(); });
     OS.on('highlight', (data) => highlight(data == null ? null : data));
     Object.assign(OS, {
       canvasTool: (name) => (name === undefined ? tool : setTool(name)),

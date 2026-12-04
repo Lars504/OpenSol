@@ -50,8 +50,9 @@ from ..app_state.results_field import results_sweep_value
 from ..app_state.results_study import adapted_mesh_estimates
 from ..app_state.canvas_field import (color_indices, color_scale, colorbar_ticks, colormap_lut, dark_field,
                                       detail_window, field_readout, field_title, shown_colormap)
-from ..app_state.canvas_model import (SCALE_BAR_TOLERANCE, VIEW_AXES, VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache,
-                                      absorbing_layer, adapted_cells, cut_control, cut_position, element_window_extent,
+from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, SCALE_BAR_TOLERANCE, VIEW_AXES,
+                                      VIEW_CUT_AXIS, VIEWS, TetrahedronCutCache, absorbing_layer, adapted_cells,
+                                      cut_control, cut_position, element_window_extent,
                                       evaluate, evaluation_inputs, fit_box, fit_state, grid_line_segments,
                                       highlighted_interface, interface_highlight, layer_choices, mapped_mesh_polylines,
                                       node_view, scale_bar_lengths, section_glyph, shown_axes, shows_interface,
@@ -159,7 +160,7 @@ class _RunningSweep:
 
 
 class _AdaptedMeshes:
-    """({mesh name: estimate}, level text) of the last study's mesh refinement level (canvas_model
+    """({mesh name: estimate}, level text) of the last study's mesh refinement level (results_study
     .adapted_mesh_estimates), computed once per (study summary, results spec) objects."""
 
     def __init__(self):
@@ -603,12 +604,12 @@ def _mesh_json(app, shown, lines, drawing=None):
         if drawing.kind == TETRAHEDRON_MESH:
             axis, position = tetrahedron_cut_plane(model, shown.view.mode, shown.field)
             segments, shell = app.tetrahedron_cuts.cut(drawing.lines, axis, position, model.scene_axes)
-            add_set(shell, 45)
-            add_set(segments, 90)
+            add_set(shell, ELEMENT_RING_ALPHA)
+            add_set(segments, ELEMENT_EDGE_ALPHA)
             texts = canvas_texts.tetrahedron_cut_texts(drawing, axis, position)
         else:
-            add_set(drawing.lines.ring_segments, 45)
-            add_set(drawing.lines.segments, 90)
+            add_set(drawing.lines.ring_segments, ELEMENT_RING_ALPHA)
+            add_set(drawing.lines.segments, ELEMENT_EDGE_ALPHA)
             texts = canvas_texts.triangle_drawing_texts(drawing)
         result['window'] = [float(value) for value in element_window_extent(drawing, model.scene_axes)]
         return result, texts

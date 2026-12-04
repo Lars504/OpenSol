@@ -34,6 +34,7 @@ MATERIAL_PREVIEW_CELLS = 400
 INTERFACE_OUTLINE_SAMPLES = 2000   # interface selection outlines: sample spacing = plane size / this
 INTERFACE_BAND_PX = 6              # width of the shaded read side of an interface selection [preview pixels]
 GRID_LINES_MAX = 300               # mesh grid lines drawn per axis
+ELEMENT_RING_ALPHA, ELEMENT_EDGE_ALPHA = 45, 90   # element edges (0..255): absorbing ring / tetra shell, the rest
 SCALE_BAR_TOLERANCE = 0.05         # scale bar: a vertical bar too where the y scale differs from x by more than this
 
 
