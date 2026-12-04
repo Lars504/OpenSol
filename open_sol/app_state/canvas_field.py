@@ -152,12 +152,24 @@ def detail_window(values, extent, native, view_range, screen_pixel):
     return lo_x, hi_x, lo_y, hi_y, max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
 
 
+def field_moment(field_data):
+    """GUI text of a field's time label: a timed one ('t = ...', each renderer in its own format, e.g. heat's
+    't = 2e-06 s') as the Results snapshot line writes it ('t = 2 µs', results_tabs.time_text of FieldData.time);
+    others (wavelength, solve count) by display_label; '' / None without."""
+    label = field_data.time_label
+    if label and label.startswith('t = ') and math.isfinite(field_data.time):
+        from .results_tabs import time_text   # results_tabs imports this module (via results_text)
+        return f't = {time_text(field_data.time)}'
+    return display_label(label)
+
+
 def field_title(field_data, spec, level_text=''):
     """'physics: label (unit)  |  time  |  mesh  |  level' title of a shown field (plain text); spec: the document's
     (names the mesh when it has several); level_text: the results' mesh refinement level ('' without)."""
     info = field_data.info
     unit = f' ({info.unit})' if info.unit and info.unit != '1' else ''
-    time_text = f'  |  {display_label(field_data.time_label)}' if field_data.time_label else ''
+    moment = field_moment(field_data)
+    time_text = f'  |  {moment}' if moment else ''
     mesh_name = field_mesh_name(field_data, spec) if several_meshes(spec) else ''
     mesh_text = f"  |  mesh '{mesh_name}'" if mesh_name else ''
     # mesh refinement: the session's state and last-level snapshots (kept earlier levels are labelled 'level k: ')

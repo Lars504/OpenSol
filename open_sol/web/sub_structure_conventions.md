@@ -106,7 +106,9 @@ there and in `static/` together.
   tight to the fitted box aspect, each side at least MIN_FRAME_FRACTION of its largest, the text box below, the colour
   bar space always kept); the scale bar layout (`scaleBarLayout` / `scaleBarOrigin` = viz.curve_figure
   `scale_bar_layout` / `scale_bar_origin`, style from `GET /api/scene/figure_style`), placed in a corner of the drawn
-  images only (pyqtgraph childrenBounds: overlays never count).
+  images only (pyqtgraph childrenBounds: overlays never count); a bar text longer than its bar starts past the
+  other bar (stretched z: no text over the corner). Draw at the backing store's ratio (`pixelRatio`), never
+  `window.devicePixelRatio` directly: it changes on a move to another screen before the store is resized.
 - The Figure box (canvas.js `figureBox`, also shown in the Results Field tab through `OS.canvasFigureBox`) is
   `OSPlot.createControls` mode 'scene' over the `canvas_plot_style` store; every box shares the store and one export
   file. The toolbar Axes box is the style's `scale_bar` (unchecked = scale bar), not a view choice. canvas.js draws
@@ -123,7 +125,10 @@ there and in `static/` together.
   `app.read_results_field`; SSE `scene_field` switches every page to the field view. A later colour change is
   `os:field-style` -> `/api/scene/field_style` (no re-read; SSE `scene_field_style`). Posts go one at a time in
   dispatch order (a style after a waiting field joins it). The server keeps ONE shown field + style per process
-  (`app.scene_field`, cleared on document replace).
+  (`app.scene_field`, cleared on document replace). The evaluated model is cached per shown field plane and display
+  extent, not per field key: live / replay frames of one plane reuse it. canvas.js never cancels a scene load or
+  field image in flight on a new frame (coalesced: frames faster than a round trip otherwise show none), keeps the
+  last frame drawn until the next lands, and draws the image reply's own `title` (title and image are one frame).
 - The scene carries the document `generation`: a new one (New / Open / a copy) makes canvas.js drop every view choice,
   tool state, profile and 3D view (gui: the canvas is reset on document replace).
 - View in browser has ONE handler (results.js `viewInBrowser`): the canvas button emits the local event
