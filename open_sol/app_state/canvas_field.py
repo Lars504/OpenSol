@@ -1,7 +1,8 @@
 """Field image of the model canvas, shared by both GUIs (Qt `gui.canvas_field_image`, browser `web.scene_api`): the
 colour scale of a shown FieldData (symmetric limits, a replay's fixed range, the user's colour limits, log scale), its
-image values, the zoomed detail image of the native cells, the title (with the display reduction), the hover readout
-and the colour bar tick texts. numpy only; the display grid itself is `canvas_scene.display_grid`."""
+image values, the view image (`view_window`: the visible window at the view's pixel size, the one rule of both canvases'
+base image and zoom), the title (with the display reduction), the hover readout
+and the colour bar tick texts. numpy only; the field's cells are `canvas_scene.field_cells`."""
 import math
 from dataclasses import dataclass
 
@@ -9,12 +10,13 @@ import numpy as np
 
 from ..viz.common import color_limits, time_unit
 from ..viz.visualization import DARK_CMAPS
+from ..model.display_reduce import plans_reduction, reduce_to_pixels
 from .canvas_scene import DISPLAY_PIXELS_MAX, display_reduction
 from .form_text import display_label
 from .mesh_texts import field_mesh_name, several_meshes
 
-DETAIL_MARGIN = 0.25           # detail image: the visible range padded by this fraction of the view per side
-DETAIL_DELAY_MS = 60           # zoom / pan settle time before the detail image is resampled (front ends wait this)
+VIEW_MARGIN = 0.125            # view images: the visible range padded by this fraction of the view per side
+VIEW_DELAY_MS = 60             # zoom / pan settle time before a view image is made again (front ends wait this)
 COLORBAR_TICKS = 6             # about this many colour bar ticks (browser; Qt's axis picks its own)
 _SUPERSCRIPT_DIGITS = str.maketrans('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹')
 
@@ -125,31 +127,69 @@ def dark_field(field_data, colormap=None):
     return field_data is not None and shown_colormap(field_data, colormap) in DARK_CMAPS
 
 
-def detail_window(values, extent, native, view_range, screen_pixel):
-    """Field shown with NativeCells (native; values / extent: its display grid): (lo_x, hi_x, lo_y, hi_y, n_x, n_y)
-    of the native cells reduced (NativeCells.resample) onto the visible range (view_range (u_lo, u_hi, v_lo, v_hi)
-    [m], padded by DETAIL_MARGIN) at the coarser of half the finest visible cell and a screen pixel (screen_pixel (x, y) [m] per
-    physical pixel), at most DISPLAY_PIXELS_MAX; None (no detail image) where the whole-window image already resolves
-    the visible cells or nothing of the field is visible."""
-    if native is None:
+@dataclass(frozen=True)
+class FieldWindow:
+    """A canvas view image of a field: extent (x0, x1, y0, y1) [m] and shape (n_x, n_y) of its uniform pixels."""
+    extent: tuple
+    shape: tuple
+
+
+def view_window(cells, view_range, view_pixels):
+    """FieldWindow of the canvas image of a field's NativeCells (canvas_scene.field_cells) in a view: the visible range
+    (view_range (u_lo, u_hi, v_lo, v_hi) [m]) padded by VIEW_MARGIN of the view per side and clipped to the cells, at
+    the view's pixel size (view_pixels (n_u, n_v): the view's backing-store pixels over view_range), never finer than
+    the cells: along a uniform axis whose cells are wider than a pixel the window snaps to its cells (one image pixel
+    per cell), along a graded one a pixel stays at least half the finest visible cell; at most DISPLAY_PIXELS_MAX
+    pixels. None when nothing of the field is visible. The ONE size rule of both canvases (base image and zoom)."""
+    u_lo, u_hi, v_lo, v_hi = (float(value) for value in view_range)
+    n_u, n_v = view_pixels
+    if not (n_u >= 1 and n_v >= 1):
+        raise ValueError(f'view pixels {view_pixels} must be >= 1 per axis')
+    if not (u_hi > u_lo and v_hi > v_lo):   # zoomed in past float resolution
         return None
-    x0, x1, y0, y1 = extent
-    u_lo, u_hi, v_lo, v_hi = view_range
-    lo_x, hi_x, lo_y, hi_y = max(x0, u_lo), min(x1, u_hi), max(y0, v_lo), min(y1, v_hi)
-    if lo_x >= hi_x or lo_y >= hi_y:
-        return None
-    screen_x, screen_y = screen_pixel
-    base_x, base_y = (x1 - x0) / values.shape[0], (y1 - y0) / values.shape[1]
-    pixel_x = min(base_x, max(0.5 * finest_cell(native.x_centers, lo_x, hi_x), screen_x))
-    pixel_y = min(base_y, max(0.5 * finest_cell(native.y_centers, lo_y, hi_y), screen_y))
-    if pixel_x >= base_x and pixel_y >= base_y:   # the whole-window image resolves this range already
-        return None
-    margin_x, margin_y = DETAIL_MARGIN * (u_hi - u_lo), DETAIL_MARGIN * (v_hi - v_lo)
-    lo_x, hi_x = max(x0, lo_x - margin_x), min(x1, hi_x + margin_x)
-    lo_y, hi_y = max(y0, lo_y - margin_y), min(y1, hi_y + margin_y)
-    n_x, n_y = max(1, math.ceil((hi_x - lo_x) / pixel_x)), max(1, math.ceil((hi_y - lo_y) / pixel_y))
-    shrink = math.sqrt(min(1.0, DISPLAY_PIXELS_MAX / (n_x * n_y)))
-    return lo_x, hi_x, lo_y, hi_y, max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
+    x0, x1, y0, y1 = cells.extent
+    axes = []
+    for edges, centers, uniform, lo, hi, low, high, pixels in (
+            (cells.x_edges, cells.x_centers, cells.x_uniform, u_lo, u_hi, x0, x1, n_u),
+            (cells.y_edges, cells.y_centers, cells.y_uniform, v_lo, v_hi, y0, y1, n_v)):
+        screen = (hi - lo) / pixels
+        margin = VIEW_MARGIN * (hi - lo)
+        lo, hi = max(low, lo - margin), min(high, hi + margin)
+        if not lo < hi:
+            return None
+        axes.append(_axis_window(edges, centers, uniform, lo, hi, screen))
+    (lo_x, hi_x, n_x), (lo_y, hi_y, n_y) = axes
+    if n_x * n_y > DISPLAY_PIXELS_MAX:
+        shrink = math.sqrt(DISPLAY_PIXELS_MAX / (n_x * n_y))
+        n_x, n_y = max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
+    return FieldWindow((lo_x, hi_x, lo_y, hi_y), (n_x, n_y))
+
+
+def _axis_window(edges, centers, uniform, lo, hi, screen):
+    """(lo, hi, pixels) of one axis of view_window over [lo, hi] [m] at screen [m] per view pixel."""
+    if uniform:
+        cell = float(edges[-1] - edges[0]) / (edges.size - 1)
+        if screen < cell:   # one pixel per cell, the window on cell edges
+            last_cell = edges.size - 2
+            first = min(last_cell, max(0, int(np.searchsorted(edges, lo, side='right')) - 1))
+            last = min(last_cell, max(first, int(np.searchsorted(edges, hi, side='left')) - 1))
+            return float(edges[first]), float(edges[last + 1]), last - first + 1
+        pixel = screen
+    else:
+        pixel = max(screen, 0.5 * finest_cell(centers, lo, hi))
+    return lo, hi, max(1, math.ceil((hi - lo) / pixel * (1.0 - 1e-9)))
+
+
+def view_image(field_data, cells, window):
+    """(values (n_x, n_y), DisplayReduction or None) of a FieldWindow: the cells reduced per pixel by
+    model.display_reduce (the cells' mode; a pixel inside one cell: that cell); the reduction is the field's own
+    (FieldData.reduction, e.g. the worker's) followed by this image's (field_title shows it)."""
+    x0, x1, y0, y1 = window.extent
+    u_plan, v_plan = cells.plans(x0, x1, y0, y1, *window.shape)
+    values = reduce_to_pixels(cells.values, u_plan, v_plan, cells.mode, cells.signed)
+    own = getattr(field_data, 'reduction', None)
+    reduction = plans_reduction(u_plan, v_plan, cells.mode)
+    return values, (reduction if own is None else own.then(reduction))
 
 
 def time_text(seconds):
@@ -192,11 +232,14 @@ def _count_text(count):
     return f'{count:.0f}' if count >= 10.0 or abs(count - round(count)) < 0.05 else f'{count:.1f}'
 
 
-def field_title(field_data, spec, level_text=''):
+_DISPLAY_GRID = object()   # field_title's default reduction: the one of canvas_scene.display_grid's image
+
+
+def field_title(field_data, spec, level_text='', reduction=_DISPLAY_GRID):
     """'physics: label (unit)  |  time  |  mesh  |  level  |  reduction' title of a shown field (plain text); spec:
     the document's (names the mesh when it has several); level_text: the results' mesh refinement level ('' without);
-    reduction: the reduction_text of the shown image (canvas_scene.display_reduction) when a pixel shows several
-    cells."""
+    reduction: the DisplayReduction of the shown image (a canvas view image's: view_image; default: the display grid's,
+    canvas_scene.display_reduction), its reduction_text shown when a pixel shows several cells."""
     info = field_data.info
     unit = f' ({info.unit})' if info.unit and info.unit != '1' else ''
     moment = field_moment(field_data)
@@ -206,7 +249,7 @@ def field_title(field_data, spec, level_text=''):
     # mesh refinement: the session's state and last-level snapshots (kept earlier levels are labelled 'level k: ')
     level = (f'  |  {level_text}' if level_text and not str(field_data.time_label or '').startswith('level ')
              else '')
-    reduced = reduction_text(display_reduction(field_data))
+    reduced = reduction_text(display_reduction(field_data) if reduction is _DISPLAY_GRID else reduction)
     reduced = f'  |  {reduced}' if reduced else ''
     return f'{field_data.physics}: {info.label}{unit}{moment}{mesh_text}{level}{reduced}'
 

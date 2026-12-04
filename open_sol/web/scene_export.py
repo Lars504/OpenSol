@@ -157,10 +157,10 @@ def _scene_items(items):
 
 def _colorbar(app, req):
     """ColorbarData of the shown field with the client's colour limits (the field_image query), linear values."""
-    _, field, display, style, _ = app.scene_field.snapshot()
+    _, field, cells, style, _ = app.scene_field.snapshot()
     if field is None:
         raise ValueError('colorbar: no field is shown')
-    scale = scene_api._color_query(req, field, display, style)
+    scale = scene_api._color_query(req, field, cells, style)
     lut = colormap_lut(shown_colormap(field, style.colormap)).astype(np.float64) / 255.0
     lut = np.column_stack((lut, np.ones(len(lut))))
     ticks = colorbar_ticks(scale.low, scale.high, scale.log)

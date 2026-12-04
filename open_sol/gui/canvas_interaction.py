@@ -246,10 +246,10 @@ class InteractionMixin:
 
     # ---- line profile ----
     def _ensure_profile_roi(self):
-        if self._profile_roi is not None or self._display is None:
+        if self._profile_roi is not None or self._cells is None:
             return
         scale = self._model.scale
-        roi = pg.LineSegmentROI([(x / scale, y / scale) for x, y in default_profile_line(self._display[1])],
+        roi = pg.LineSegmentROI([(x / scale, y / scale) for x, y in default_profile_line(self._cells.extent)],
                                 pen=pg.mkPen(_PROFILE_COLOR, width=2))
         roi.setZValue(25)
         roi.sigRegionChanged.connect(self._emit_profile)
@@ -265,11 +265,12 @@ class InteractionMixin:
 
     def _emit_profile(self, *args):
         """profile_changed({'distance' [m], 'values', 'info', 'start', 'end'}) along the profile line."""
-        if self._profile_roi is None or self._display is None:
+        if self._profile_roi is None or self._cells is None:
             return
         start, end = (self._profile_roi.mapToParent(handle.pos()) for handle in self._profile_roi.getHandles()[:2])
         scale = self._model.scale
         start, end = (start.x() * scale, start.y() * scale), (end.x() * scale, end.y() * scale)
-        # the field's own cells (never the decimated display grid): the browser's rule too (results_profile)
+        # the field's own cells (never a reduced view image): the browser's rule too (results_profile)
+        cells = self._cells
         self.profile_changed.emit(drawn_line_profile(self._current_field, start, end,
-                                                     display=(self._display[0], self._display[1], self._native)))
+                                                     display=(cells.values, cells.extent, cells)))
