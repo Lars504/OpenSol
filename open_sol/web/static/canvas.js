@@ -394,7 +394,7 @@
     return value || fallback;
   }
 
-  function highlightColor() { return (scene && scene.highlight_color) || '#ffa000'; }
+  function highlightColor() { return scene.highlight_color; }   // app_state.canvas_scene.HIGHLIGHT_COLOR
   function fieldShown() { return !!(scene && scene.mode === 'field' && field); }
   function isDark() { return OS.theme() === 'dark'; }
   function fmt(value) { return Number.isFinite(value) ? String(Number(value.toPrecision(4))) : ''; }

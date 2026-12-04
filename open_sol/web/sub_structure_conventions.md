@@ -217,6 +217,8 @@ there and in `static/` together.
   replaces the model from outside the form (toolbar, menus) awaits it first, else the edit races the operation.
 - Hovering a 'selection' entry calls `OS.highlight([entity], field.hover_fill)` (canvas.js; domains filled, as
   SelectionPicker.entities_hovered); leaving the list, a rebuild or another node clears it (`OS.highlight(null)`).
+  A model tree row's hover is `OS.highlight({node: path})` (app.js; gui.model_tree.node_hovered), leaving the tree
+  clears it.
 - Texts, parse rules, titles, tips, Param rewrites and multi-step edits come from `app_state.form_text` /
   `node_forms` (the Qt forms import the same; app_state sub file "Settings forms"): never a local copy. A setter
   may return `(changed, note)`; the note reaches the page as `OS.notice` (the Qt status-bar report). Web-only
