@@ -141,8 +141,13 @@ def labelled_field(field_data, summary, index, kept=None):
     """field_data as the Field tab shows it: its time_label the moment of its snapshot (snapshot_moment), so the
     canvas and Results titles name what the snapshot slider names. index: the snapshot (None: the session state, the
     snapshot holding the live state, snapshot_start); kept: a kept sweep value's Snapshots (None: the session's). The
-    field itself without snapshots (a Build, a live frame) or when its label already says it. Its exports carry the
-    shown label too."""
+    field itself without snapshots (a Build, a live frame), when its label already says it, or when its own label is
+    not a time label (a frequency-domain field's 'λ = 1000 nm' / 'f = 5e+06 Hz, solve 7', a mode's own λ: the titles
+    name it as before the snapshot rule, even when the snapshot is unlabelled or labels it another way). Its exports
+    carry the shown label too."""
+    own = field_data.time_label
+    if own and not str(own).startswith('t = '):
+        return field_data
     if kept is not None:
         times, labels, live = kept_snapshot_list(kept)
     else:
