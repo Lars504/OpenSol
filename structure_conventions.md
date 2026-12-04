@@ -52,7 +52,10 @@ open_sol/
 ├── io/              # model JSON and exports (model_io), run directories (results_io)
 ├── viz/             # Qt-free matplotlib figures, HTML field / mode players
 ├── mesh_study/      # the CLI mesh-study (runs, records, gate report)
-└── gui/             # PySide6 + pyqtgraph application
+├── app_state/       # Qt-free state both GUIs share: ModelDocument (undo / redo, file state, node paths, cached
+│                    # estimates) and its plain synchronous signals; gui/document re-exports it
+├── gui/             # PySide6 + pyqtgraph application
+└── web/             # browser GUI: stdlib HTTP server + SSE, static/ front end; WIP
 ```
 
 Import rules live as data in `open_sol/model/import_contracts.py` (`CONTRACTS`, each with its rule text; the built-in
@@ -61,8 +64,9 @@ exception is an edit there, not here. The ones that shape everyday code:
 - Optional packages: cupy / cupyx at module level only in `core.backend` (others: `from <..>core.backend import cp` /
   `cupyx_sparse as cpsp` / `cupyx_ndimage as cpndi`; a real `import cupy` only inside a GPU-only function), so
   open_sol imports without cupy. scipy only inside functions (use it on the host where cupyx falls short: no `eigs`,
-  no shift-invert, `spsolve` refactorises per call). PySide6 / pyqtgraph only in gui; nvmath only inside functions;
-  python-mumps / pydiso only inside functions of `solvers.host_direct`.
+  no shift-invert, `spsolve` refactorises per call). PySide6 / pyqtgraph only in gui (state both GUIs share goes to
+  app_state, Qt-free); nvmath only inside functions; python-mumps / pydiso only inside functions of
+  `solvers.host_direct`.
 - Layers: core imports nothing outside core but its listed exceptions; fem never imports model, physics or coupling;
   solvers runtimes import only solvers and core. `physics/<pkg>` never imports the model runtime (meshing, builder,
   study, session, validate, ...): shared study rules go to core or `model.definition_helpers`; `open_sol.materials`
@@ -557,6 +561,8 @@ first bring the background physics (those without the study's hook) to a station
   studies, physics drives, snapshot solutions, solution feedback, parity sectors, mesh refinement levels, parameter
   estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
+- `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
+  spec and caches, signal order, node paths, node tables.
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,

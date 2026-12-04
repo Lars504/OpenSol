@@ -12,7 +12,8 @@ SCOPES = ('module', 'registration', 'any')
 REGISTER_FUNCTION = 'register'   # definition modules' register(registry), run by get_registry
 # Module names below the package (relative, dotted, packages as '<package>.__init__'); fnmatch patterns ('*' crosses
 # dots). External targets are absolute module names ('scipy.sparse'); an external pattern also covers its submodules.
-PHYSICS_RUNTIME_LAYERS = ('gui.*', 'api', 'api.*', 'io.*', 'viz.*', 'simulation', 'mesh_study.*', 'model.meshing',
+PHYSICS_RUNTIME_LAYERS = ('gui.*', 'app_state.*', 'web.*', 'api', 'api.*', 'io.*', 'viz.*', 'simulation',
+                          'mesh_study.*', 'model.meshing',
                           'model.builder', 'model.build_masks', 'model.study', 'model.study_*', 'model.session',
                           'model.field_access*',
                           'model.validate', 'model.estimates', 'model.worker', 'model.templates', 'model.describe')
@@ -153,7 +154,8 @@ CONTRACTS = (
     Contract('nvmath_inside_functions', 'nvmath-python (optional, cuDSS) is imported inside functions only, so open_sol '
              'imports without it', importers=('*',), scope='module', external_never=('nvmath',)),
     Contract('fem_below_model', 'fem never imports model, physics, coupling or the front ends', importers=tree('fem'),
-             never=tree('model', 'physics', 'coupling', 'gui', 'io', 'viz', 'mesh_study', 'api') + ('simulation',),
+             never=tree('model', 'physics', 'coupling', 'gui', 'app_state', 'web', 'io', 'viz', 'mesh_study', 'api')
+             + ('simulation',),
              skip=SELFTEST_MODULES),
     Contract('fem_init_no_core', 'fem/__init__ never imports core', importers=('fem.__init__',), never=tree('core')),
     Contract('fem_squeeze_film_light', 'fem.squeeze_film imports only fem.mesh at module level (fem.harmonic inside '
@@ -205,9 +207,11 @@ CONTRACTS = (
     Contract('fluid_acoustics_lazy', 'physics.fluid imports physics.acoustics inside functions only',
              importers=tree('physics.fluid'), scope='module', never=tree('physics.acoustics')),
     Contract('viz_below_model', 'viz never imports model (viz.scene_figure duck-types Scene3D) or the front ends',
-             importers=tree('viz'), never=tree('model', 'gui', 'api')),
+             importers=tree('viz'), never=tree('model', 'gui', 'app_state', 'web', 'api')),
     Contract('viz_physics_lazy', 'viz imports physics inside functions only', importers=tree('viz'), scope='module',
              never=tree('physics')),
+    Contract('app_state_headless', 'app_state (the model document both GUIs share) never imports gui, web or api',
+             importers=tree('app_state'), never=tree('gui', 'web', 'api')),
     Contract('gui_on_top', 'gui is imported by nothing outside gui', importers=('*',), never=tree('gui'),
              skip=tree('gui')),
     Contract('api_importers', 'the api package is imported only by the package root, __main__ and mesh_study (gui, '

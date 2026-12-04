@@ -1,0 +1,33 @@
+# open_sol/app_state — conventions & gotchas
+
+Sub file of the root `structure_conventions.md`. The model document both GUIs share (Qt: gui, browser: web).
+
+- Headless: no PySide6, no gui / web / api import (contracts `qt_only_in_gui`, `app_state_headless`). A front-end
+  need (a timer, a dialog, QSettings) becomes a hook the front end sets or a call it makes, never a Qt import here.
+  gui/document is a re-export only: new code goes here.
+- Signals (`signals.Signal`) are synchronous: handlers run inside the document call that emits, in connection order,
+  on the caller's thread. A raising handler goes to sys.excepthook and the rest still run (as Qt did), so a front end
+  must install a hook that shows it. Handlers are strong references and are never dropped automatically: an owner that
+  can go away before the document disconnects (`disconnect` of an unknown handler raises). `emit` checks only the
+  argument count.
+- One thread: the document has no lock. The Qt GUI calls it on the GUI thread only (worker results arrive through
+  WorkerBridge's GUI-thread poll); a threaded server holds one lock around every document call, its handlers included
+  (they run under it, so they must not block on that lock or on the client).
+- Not re-entrant: an edit (`mutate`, undo / redo, `set_spec`, node operations) from a signal handler raises
+  RuntimeError; defer it to after the emitting call returns (Qt: `QTimer.singleShot(0)`; server: after the handler).
+- Never cache `spec` (replaced on undo / redo / set_spec and after a failed mutate) or change it outside `mutate`;
+  never modify `spec_dict()` (shared, serialised once per edit). A new cached estimate goes into `SpecEstimates`
+  (shared with `SweepValueEstimates`) and must depend only on `results_inputs` (an edit leaving them unchanged carries
+  the cache over); `set_element_counts` / `set_memory_budget` change estimates without an edit and emit
+  `issues_invalidated`.
+- Signal order: `replaced` only on new / open (`set_spec`), just before `changed('all')` (undo / redo emit only
+  `changed('all')`): run data of the old model is dropped there. After an edit: `changed`, then `node_selected` (node
+  moved), `geometry_group_changed`, `undo_state_changed`. `notice` reports same-edit side effects of `add_physics`,
+  `add_feature`, `duplicate_node`, `add_mesh`, `add_solver`, `keep_adapted_meshes` (their docstrings).
+- Node paths are tuples: `('model',)`, section roots, `(kind, name)` items, `('feature', physics, name)` features.
+  Group nodes (`RESULT_GROUP_NODES`, ('derived_plot', plot), `COMPUTED_RESULTS_NODE` = the tree's 'Results',
+  `MESHES_NODE`, `ESTIMATION_NODE`) are not spec items: no rename / delete / move (renaming a derived_plot sets the
+  plot of its curves). Issues are placed on nodes only through `issue_node_path`; mutate fns look nodes up by name.
+- Node tables: a new node kind is an entry in every table at the top of document.py (SECTIONS, _ROOT_NODES,
+  _NAMED_NODES, _TREE_NODE_KINDS, _PARENT_NODES, _SECTION_OF_KIND, _REFERENCED_KINDS) and in `spec_renames` /
+  `delete_node`, then in each front end's tree.

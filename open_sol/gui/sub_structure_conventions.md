@@ -72,17 +72,13 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   only on a node change, section 'all' or the cases of `_on_document_changed`, else refreshes in place: an edit outside
   'all' that changes a form's structure must select another node, and every editor a non-'all' edit can change needs a
   refresher.
-- ModelDocument: never cache `spec` (replaced on undo / redo / set_spec and after a failed mutate) or change it outside
-  `mutate` (from a document signal handler it raises: defer); never modify `spec_dict()`. A new cached estimate goes
-  into `SpecEstimates` (shared with `SweepValueEstimates`) and must depend only on `results_inputs` (an edit leaving
-  them unchanged carries the cache over); canvas and 3D preview likewise skip re-evaluating on 'model' / 'results'
-  edits. `replaced` fires only on new / open, just before `changed('all')` (undo / redo emit only `changed('all')`):
-  views drop run data there (canvas, ResultsPanel, mesh previews), and ResultsPanel advances the bridge generation.
-- Node paths: the node constants, `parent_node`, `sibling_names`, `mesh_of_node` and `issue_node_path` live in
-  gui/document (tree, forms and issue placement share them). Group nodes (`RESULT_GROUP_NODES`, ('derived_plot', plot),
-  `COMPUTED_RESULTS_NODE` = the tree's 'Results', `MESHES_NODE`, `ESTIMATION_NODE`) are not spec items: no rename /
-  delete / move (renaming a derived_plot sets the plot of its curves). Same-edit side effects of `add_physics`,
-  `add_feature`, `duplicate_node`, `add_mesh`: their docstrings; the document's `notice` signal reports them.
+- ModelDocument is `app_state.document` (gui/document only re-exports it; its rules: app_state sub file). Canvas and
+  3D preview skip re-evaluating on 'model' / 'results' edits. On `replaced` views drop run data (canvas, ResultsPanel,
+  mesh previews), and ResultsPanel advances the bridge generation. Its signals are plain `app_state.signals.Signal`s:
+  a view or window that can be deleted before the document must disconnect its handlers (Qt no longer does it); a
+  handler that edits the document defers with `QTimer.singleShot(0)`.
+- Node paths: tree, forms and issue placement use the node constants and helpers of app_state/document (app_state
+  sub file), never a local copy.
 - Add physics menu (`ModelTree._add_physics_menu`, rebuilt on every context menu): one submenu per
   `schema.PHYSICS_GROUPS` entry; misfits (`physics_type_misfit`, also a missing `solver_backend`) disabled under 'Not
   available in this model' with the reason as tooltip. Only the physics present restrict it: `add_physics` switches
@@ -127,8 +123,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   Machine availability (a package not installed, GPU-only on the cpu) is the SolverType's `unavailable_choices`: the
   node form greys those choices, the physics' Solver combo greys nodes set to one (`schema.unavailable_reason`), and
   Automatic labels name what 'auto' runs as here (`schema.expected_auto_choice`), never a local find_spec.
-- New node kind: an entry in every node table at the top of gui/document.py (SECTIONS, _ROOT_NODES, _NAMED_NODES,
-  _TREE_NODE_KINDS, _PARENT_NODES, _SECTION_OF_KIND, _REFERENCED_KINDS) and in `spec_renames` / `delete_node`.
+- New node kind: the node tables of app_state/document first (app_state sub file "Node tables").
 - Canvas views: selecting Meshes / a mesh / Results switches to the mesh / field view (`_NODE_VIEWS`); when the view
   refits: `_reset_view_if_needed` (a mode switch, a new field or another sweep value never refits).
 - Canvas sweep sliders: the canvas shows the model at `_shown_sweep_value()`; geometry, material preview, mesh
