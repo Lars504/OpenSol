@@ -3,7 +3,8 @@ tool's click, the draw tools and the editable ROI of the current object. Every r
 canvas.js keeps the tool state machine, drags ROI handles / rubber bands locally and commits once on release.
 
 Routes (registered by scene_api; every one takes scene_api's view query, so the edit uses the shown layer / view):
-  GET  /api/scene/tools        {tools: [{name, label}], toolbar, drag_tools, draw_tools, min_drag_px, add_object:
+  GET  /api/scene/tools        {tools: [{name, label}], toolbar, drag_tools, draw_tools, min_drag_px,
+                               profile_needs_field (the hint of a refused Line profile tool), add_object:
                                [{kind, label, summary, composite}] (Geometry > Add object for the model's dimension)}
   POST /api/scene/click        {x, y [m], px, py [m per CSS pixel], control, shift, double}: a select-tool click
                                (canvas_edit.select_at; side-view double click: {layer} the Top view shows next,
@@ -25,7 +26,7 @@ from ..app_state.canvas_edit import (CANVAS_TOOLS, DRAG_TOOLS, DRAW_TOOLS, MIN_D
                                      add_drawn_object, add_object_kinds, commit_roi, drawn_shape, point_params,
                                      polygon_params, roi_target, select_at)
 from ..app_state.canvas_model import picked_layer
-from ..app_state.canvas_texts import SIDE_VIEW_EDIT_HINT
+from ..app_state.canvas_texts import PROFILE_NEEDS_FIELD_TEXT, SIDE_VIEW_EDIT_HINT
 from . import scene_api
 
 _STALE = 'The model changed while editing: try again.'
@@ -44,6 +45,7 @@ def _get_tools(app, _req):
         kinds = add_object_kinds(app.document.spec)
     return {'tools': [{'name': name, 'label': label} for name, label in CANVAS_TOOLS], 'toolbar': list(TOOLBAR_TOOLS),
             'drag_tools': sorted(DRAG_TOOLS), 'draw_tools': sorted(DRAW_TOOLS), 'min_drag_px': MIN_DRAG_PX,
+            'profile_needs_field': PROFILE_NEEDS_FIELD_TEXT,
             'add_object': [{'kind': kind.name, 'label': kind.label, 'summary': kind.summary or '',
                             'composite': bool(kind.composite)} for kind in kinds]}
 

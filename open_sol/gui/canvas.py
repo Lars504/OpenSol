@@ -363,7 +363,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         requested = tool
         self._cancel_drawing()
         if tool == 'profile' and self._current_field is None:
-            self._set_edit_message('The line profile needs a field: show a result first.')
+            self._set_edit_message(canvas_texts.PROFILE_NEEDS_FIELD_TEXT)
             tool = 'select'
         if tool != 'profile':
             self._remove_profile_roi()

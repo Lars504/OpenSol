@@ -275,6 +275,8 @@ def element_kind_noun(kind):
     return 'tetrahedra' if kind == TETRAHEDRON_MESH else 'triangles' if kind == TRIANGLE_MESH else 'cells'
 
 
+PROFILE_NEEDS_FIELD_TEXT = 'The line profile needs a field: show a result first.'
+
 # ---- 3D preview ----
 PREVIEW_2D_TEXT = "The 3D preview shows 3D models: set 'Depth (z, 3D only)' in the domain settings."
 PREVIEW_PROBLEMS_SHOWN = 3
