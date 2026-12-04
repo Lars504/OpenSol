@@ -119,7 +119,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         self._tool = 'select'
         self._current_field = None
         self._display = None                   # (values, extent [m]) of the current field on a uniform grid
-        self._native = None                    # canvas_scene.NativeCells of a non-uniform current field (detail, hover, profile)
+        self._native = None                    # NativeCells unless the cells are shown as is: detail, hover, profile
         self._field_levels = (0.0, 1.0)        # colour levels of the shown field (the detail image uses them too)
         self._field_log_floor = None           # log colour scale: smallest value shown (levels are log10), else None
         self._colormap_name = None             # None -> FieldInfo.cmap
