@@ -1,7 +1,9 @@
 """Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be
 clear): Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh form, canvas, results)."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..model.schema import MESH_PARAMS
+from ..core.gpu_memory import format_bytes
+from ..model.expressions import ExpressionError, referenced_names
+from ..model.schema import MESH_PARAMS, output_field_names
 
 # one fixed colour per model mesh (its index in ModelSpec.meshes): tree swatches, canvas badge, results labels
 MESH_COLORS = ('#1f77b4', '#d62728', '#2ca02c', '#9467bd', '#ff7f0e', '#17becf', '#8c564b', '#e377c2')
@@ -96,3 +98,41 @@ def coupling_mesh_text(spec, registry, coupling) -> str:
     kind = ('interpolate transfer' if transfer == 'field' else f'{coupling_type.value_kind} transfer'
             if transfer == 'value' else 'needs both physics on one mesh')
     return f"'{source}' → '{target}' ({kind})"
+
+
+def memory_estimate_text(estimate, budget, host_budget=None, backend='gpu', scope='Estimated'):
+    """Line of the estimated graphics card (and processor) memory, with the share of each budget if known; backend
+    'cpu': one processor total (the device arrays live in host memory too); scope starts the line."""
+    if estimate is None:
+        return f"{scope.rstrip(':')} memory: not available (see the Validation tab)"
+    if backend == 'cpu':
+        total = estimate.gpu_peak + estimate.host
+        text = f'{scope} processor memory {format_bytes(total)} at the peak (the model runs on the processor)'
+        if host_budget:
+            text += f' ({100.0 * total / host_budget:.0f}% of the {format_bytes(host_budget)} available)'
+        return text
+    text = f'{scope} graphics card memory {format_bytes(estimate.device_peak)} at the peak'
+    if budget:
+        text += f' ({100.0 * estimate.device_peak / budget:.0f}% of the {format_bytes(budget)} limit)'
+    if estimate.external_peak:
+        text += f', of which {format_bytes(estimate.external_peak)} for the direct solver'
+    if estimate.host:
+        text += f', processor memory {format_bytes(estimate.host)}'
+        if host_budget:
+            text += f' ({100.0 * estimate.host / host_budget:.0f}% of the {format_bytes(host_budget)} available)'
+    return text
+
+
+def evaluation_mesh(spec, registry, expression) -> str:
+    """Mesh a derived-value expression is evaluated on (S7.2 D3): that of the first physics in model order whose
+    output fields it names; the default mesh when it names none; '' when unknown."""
+    try:
+        names = referenced_names(expression) if isinstance(expression, str) else set()
+    except ExpressionError:
+        names = set()
+    field_physics = output_field_names(spec, registry)
+    named = {field_physics[name][0] for name in names if name in field_physics}
+    first = next((physics.name for physics in spec.physics if physics.name in named), None)
+    if first is None:
+        return spec.meshes[0].name if spec.meshes else ''
+    return physics_mesh_name(spec, first)

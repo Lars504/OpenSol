@@ -9,40 +9,16 @@ import re
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..app_state.mesh_texts import (MESH_COLORS, MESH_KIND_LABELS, coupling_mesh_text,  # noqa: F401 (re-exported)
-                                    mesh_color, mesh_kind_problem, mesh_kind_shown, mesh_kind_text, mesh_size_text,
-                                    mesh_summary_text, physics_mesh_name, several_meshes)
-from ..core.gpu_memory import format_bytes
-from ..model.expressions import ExpressionError, error_message, referenced_names
-from ..model.schema import output_field_names
+                                    evaluation_mesh, memory_estimate_text, mesh_color, mesh_kind_problem,
+                                    mesh_kind_shown, mesh_kind_text, mesh_size_text, mesh_summary_text,
+                                    physics_mesh_name, several_meshes)
+from ..model.expressions import ExpressionError, error_message
 from ..model.study import tick_count_text
 from .forms import NO_VALUE
 
 USER_ERRORS = (ValueError, KeyError, ExpressionError)
 _LAST_DIRECTORY_KEY = 'last_directory'   # QSettings key (app.main sets the organisation / application names)
 _INVALID_NAME_CHARACTERS = '<>:"/\\|?*'   # not allowed in a Windows file name (also no path separators)
-
-
-def memory_estimate_text(estimate, budget, host_budget=None, backend='gpu', scope='Estimated'):
-    """Line of the estimated graphics card (and processor) memory, with the share of each budget if known; backend
-    'cpu': one processor total (the device arrays live in host memory too); scope starts the line."""
-    if estimate is None:
-        return f"{scope.rstrip(':')} memory: not available (see the Validation tab)"
-    if backend == 'cpu':
-        total = estimate.gpu_peak + estimate.host
-        text = f'{scope} processor memory {format_bytes(total)} at the peak (the model runs on the processor)'
-        if host_budget:
-            text += f' ({100.0 * total / host_budget:.0f}% of the {format_bytes(host_budget)} available)'
-        return text
-    text = f'{scope} graphics card memory {format_bytes(estimate.device_peak)} at the peak'
-    if budget:
-        text += f' ({100.0 * estimate.device_peak / budget:.0f}% of the {format_bytes(budget)} limit)'
-    if estimate.external_peak:
-        text += f', of which {format_bytes(estimate.external_peak)} for the direct solver'
-    if estimate.host:
-        text += f', processor memory {format_bytes(estimate.host)}'
-        if host_budget:
-            text += f' ({100.0 * estimate.host / host_budget:.0f}% of the {format_bytes(host_budget)} available)'
-    return text
 
 
 def run_user_operation(operation, report, label=''):
@@ -253,18 +229,3 @@ def mesh_swatch_icon(color, overlay=None, size=16) -> QtGui.QIcon:
 def field_mesh_name(field_data, spec) -> str:
     """Mesh a FieldData lives on: its own `mesh` (stage P3), else its physics' mesh in spec (the built spec)."""
     return getattr(field_data, 'mesh', '') or physics_mesh_name(spec, field_data.physics)
-
-
-def evaluation_mesh(spec, registry, expression) -> str:
-    """Mesh a derived-value expression is evaluated on (S7.2 D3): that of the first physics in model order whose
-    output fields it names; the default mesh when it names none; '' when unknown."""
-    try:
-        names = referenced_names(expression) if isinstance(expression, str) else set()
-    except ExpressionError:
-        names = set()
-    field_physics = output_field_names(spec, registry)
-    named = {field_physics[name][0] for name in names if name in field_physics}
-    first = next((physics.name for physics in spec.physics if physics.name in named), None)
-    if first is None:
-        return spec.meshes[0].name if spec.meshes else ''
-    return physics_mesh_name(spec, first)
