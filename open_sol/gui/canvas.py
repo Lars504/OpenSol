@@ -20,8 +20,8 @@ from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.mesh import has_uniform_spacing
 from ..model.expressions import error_message
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
-                              expand_entities, is_array_copy, material_preview, outline, preview_pixel_centers, rasterize, rasterize_window, resolve_geometry, section_mask,
-                              vertical_section, z_extent)
+                              expand_entities, is_array_copy, material_preview, outline, preview_pixel_centers,
+                              rasterize, rasterize_window, resolve_geometry, section_mask, vertical_section, z_extent)
 from ..model.interface_sampling import interface_objects, interface_selection, object_outline
 from ..model.schema import known_physics
 from ..viz.common import containing_cells, edges_from_centers, length_unit, tetrahedron_mesh_cut
