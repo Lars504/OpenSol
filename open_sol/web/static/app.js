@@ -18,9 +18,10 @@
                              'geometry' | 'mesh' | 'field'}: Study > Show geometry / mesh / results asks the model
                              canvas for that view)
      OS.state                latest /api/state;  OS.selected: the selected node path
-     OS.registerPanel(id, {title, area: 'middle' | 'right' | 'bottom', mount(el), update(state), order})
+     OS.registerPanel(id, {title, area: 'middle' | 'right' | 'bottom', mount(el), update(state), shown(el), order})
                              panels of one area show as tabs (lower order first); mount(el) runs once (at OS.start, or
-                             at once when registered later), update(state) after every state refetch. The area is the
+                             at once when registered later), update(state) after every state refetch, shown(el) each
+                             time the panel comes to the front of its area. The area is the
                              panel's default: the layout puts some elsewhere (PANEL_AREAS: Results beside the canvas,
                              as the Qt Results dock) and the user moves a tab with its right-click menu (remembered).
                              Built-in panels: 'settings' (middle), 'log' / 'issues' / 'progress' (bottom).
@@ -35,6 +36,9 @@
      OS.refresh()            coalesced GET /api/state refetch + redraw (then the 'state' event)
      OS.nodeMenu(x, y, path) the context menu of node `path` at client (x, y) (the tree's right-click menu: entries
                              and rules from GET /api/tree/actions)
+     OS.menu(entries, x, y, owner)  the app's popup menu at client (x, y) (entries: {label, run, enabled, children,
+                             separator}; keyboard navigation included); OS.menuShownBy(owner) -> true while the menu
+                             opened for `owner` (e.g. a dropdown button, to close it on a second click) is open
      OS.fileDialog({mode: 'open' | 'open_many' | 'save' | 'folder', title, kind, initialName, filter, startDir})
                              -> Promise<path | null>: the server-side file browser (paths on the server machine; null
                              = cancelled); start folder and remembered folder per kind ('model' | 'run' | 'export' |
