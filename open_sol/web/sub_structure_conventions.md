@@ -48,6 +48,22 @@ there and in `static/` together.
 - Debt (port_plan.md section 0): local mirrors of Qt-module code (snapshot reads, sweep plots, derived rows, View in
   browser target / folder / file stem) until they move to a shared Qt-free module; change both copies together.
 
+## Model canvas (`scene_api`, `static/canvas.js`)
+
+- Every geometry rule is Python: colours, cell frame, layers, face texts, glyph geometry, highlight request and hit
+  tests from `app_state.canvas_scene` (the Qt canvas imports the same); canvas.js only draws and pans / zooms.
+  Still mirrored from gui.canvas (change both): `_Scene` methods vs `_EvaluatedModel`, `_evaluate` (top view only),
+  the absorbing ring, domain outline and the `_draw_entities` highlight split.
+- Edits mutate `document.spec` in place: read under doc_lock into `spec.copy()`, evaluate outside it; scenes cache
+  per (document, revision, active mesh, z).
+- Arrays are stored again per response (ArrayStore keeps views): never cache JSON holding array ids.
+- Geometry in metres; all polylines of a response are one `lines` table (points + starts), items refer to runs
+  `[first, count]`, a one-vertex run is a marker.
+- Hit tests take the client's metres per pixel (`px`); the server never guesses the zoom.
+- Material colour = position in `material_preview`'s names, not spec order. The highlight fill is a mask on the
+  preview grid (composites have no outline).
+- Entity toggles of a selecting node go through `POST /api/scene/toggle` (no `/api/command` op).
+
 ## Plots (`static/plot.js`, `plot_export`)
 
 - `OSPlot` (API: plot.js header) is the browser's ResultPlotView; Export plot is WYSIWYG only if the owner gives

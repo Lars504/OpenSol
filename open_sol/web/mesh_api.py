@@ -221,6 +221,7 @@ def _post_preview(app, req):
     position = body.get('position')
     with app.doc_lock:
         document = app.document
+        generation = app.document_generation   # new / open replaces the model, not the ModelDocument object
         name = body.get('mesh') or document.default_mesh_name()
         if name is None:
             raise ValueError('the model has no mesh')
@@ -244,7 +245,7 @@ def _post_preview(app, req):
         raise ValueError(f"Mesh '{name}' failed: {first}") from exc
     counts = result.pop('counts')
     with app.doc_lock:
-        applied = app.document is document   # a replaced document's mesh is not this one's
+        applied = app.document_generation == generation   # a replaced model's mesh is not this one's
         if applied:
             document.set_element_counts(name, key, counts)   # before 'issues': views read the new estimate
             applied = document.element_mesh_key(name)[0] == key
@@ -348,9 +349,10 @@ def _apply_kept_counts(app, event_type, data, job):
         return
     with app.doc_lock:
         document = app.document
+        generation = app.document_generation
     kept = app.worker_call(kept_element_mesh_counts, needs_session=False)
     with app.doc_lock:
-        if app.document is not document:
+        if app.document_generation != generation:
             return
         for name, (key, counts) in kept.items():
             document.set_element_counts(name, key, counts)   # emits issues_invalidated -> 'issues' when it applies

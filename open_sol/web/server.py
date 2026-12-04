@@ -39,6 +39,10 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
       Never call it while holding doc_lock (RuntimeError: the pump needs the lock to deliver the result).
   app.broadcast(event_type, data_dict); app.store_array(ndarray) -> id (served at /array/<id>, LRU-bounded);
   app.bridge_state: results_spec, last_build_summary, last_study_summary (WorkerBridge's meaning and clearing rules).
+  app.document_generation: int bumped (under doc_lock) on every document replace (new / open; the ModelDocument
+      object itself stays): read it under doc_lock before and after a worker_call to drop stale results.
+  app.job_log: deque of (clock, level, message) of the log / error events since the last build / compute start;
+      copy it under doc_lock.
   app.static_scripts: list of the extensions' static JS file names, informational only: index.html lists every
       script statically (nothing loads this list, so a script is never loaded twice); a new script goes there.
   app.on_event(event_type, fn): fn(data, job) after every broadcast of that type (pump events such as built /
@@ -48,6 +52,7 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
       (fn takes the lock itself and may worker_call, which waits while the worker runs a study); an exception goes
       to report_error.
 """
+import collections
 import importlib
 import inspect
 import json
@@ -57,6 +62,7 @@ import queue
 import socket
 import sys
 import threading
+import time
 import traceback
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -78,6 +84,8 @@ EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_expo
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag behind before it is dropped
+JOB_LOG_MAX_LINES = 100_000                 # as gui.main_window._JOB_LOG_MAX_LINES (View in browser / run log)
+_JOB_LOG_EVENTS = {'log': 'level', 'error': None}   # broadcast types recorded in app.job_log (None: level 'error')
 MAX_BODY_BYTES = 64 * 1024 ** 2
 # user errors: a message for the user, no traceback (gui.helpers.USER_ERRORS + the file errors of open / save)
 USER_ERRORS = (ValueError, KeyError, FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError,
@@ -205,6 +213,9 @@ class WebApp:
         threading.Thread(target=self._hook_loop, name='open_sol-web-hooks', daemon=True).start()
         self._describe_cache = {}
         self._describe_lock = threading.Lock()
+        # (clock 'HH:MM:SS', level, message) of the messages since the last build / compute start (MainWindow._job_log)
+        self.job_log = collections.deque(maxlen=JOB_LOG_MAX_LINES)
+        self.document_generation = 0      # bumped on every document replace (new / open); compare, never `is document`
         with self.doc_lock:
             self.document = ModelDocument(self.registry, make_template(DEFAULT_TEMPLATE, self.registry))
             if model_path:
@@ -231,6 +242,11 @@ class WebApp:
         self._routes.append((method.upper(), path_prefix, handler, exact))
 
     def broadcast(self, event_type, data):
+        if event_type in _JOB_LOG_EVENTS:
+            level_key = _JOB_LOG_EVENTS[event_type]
+            level = str(data.get(level_key, 'info')) if level_key else 'error'
+            with self.doc_lock:   # readers copy it under the lock (a deque copied while appended to raises)
+                self.job_log.append((time.strftime('%H:%M:%S'), level, str(data.get('message', '')).rstrip()))
         self.hub.publish(event_type, data)
         hooks = self._event_hooks.get(event_type)
         if hooks:
@@ -286,7 +302,7 @@ class WebApp:
         """Unexpected failure: stderr and an `error` event (never swallowed)."""
         sys.stderr.write(f'open_sol.web error: {message}\n{details}\n')
         try:
-            self.hub.publish('error', {'message': str(message), 'traceback': str(details)})
+            self.broadcast('error', {'message': str(message), 'traceback': str(details)})
         except Exception:
             traceback.print_exc()
 
@@ -301,12 +317,18 @@ class WebApp:
         document.changed.connect(lambda section, origin: self._publish_document(section))
         document.node_selected.connect(lambda path: self._publish_document('selection'))
         document.geometry_group_changed.connect(lambda names: self._publish_document('selection'))
-        document.replaced.connect(self.pump.advance_generation)
+        document.replaced.connect(self._on_replaced)
         document.dirty_changed.connect(lambda flag: self._publish_dirty())
         document.path_changed.connect(lambda path: self._publish_dirty())
         document.undo_state_changed.connect(self._publish_undo_state)
         document.notice.connect(lambda text: self.broadcast('notice', {'text': text}))
         document.issues_invalidated.connect(lambda: self.broadcast('issues', {}))
+
+    def _on_replaced(self):
+        """New / open (under doc_lock): jobs of the old model go out with current = False, extensions see a new
+        document_generation."""
+        self.document_generation += 1
+        self.pump.advance_generation()
 
     def _publish_document(self, section):
         self.broadcast('document', {'section': section, 'version': self.document.revision,
@@ -552,6 +574,7 @@ class WebApp:
 
     def _cmd_build(self):
         with self.doc_lock:
+            self.job_log.clear()          # MainWindow._start_job: the log of this job only
             self.pump.build(self.document.spec)
 
     def _cmd_compute(self):
@@ -561,6 +584,7 @@ class WebApp:
             if errors:
                 raise ValueError(f'{len(errors)} validation error{"s" if len(errors) != 1 else ""}: fix them before '
                                  'computing')
+            self.job_log.clear()
             self.pump.run(with_gui_run_features(self.document.spec, self.registry))
 
     def _cmd_stop(self):

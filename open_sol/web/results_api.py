@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import threading
+import types
 
 import numpy as np
 
@@ -131,7 +132,7 @@ class _ResultsRoutes:
     def _views(self, app, req):
         """Every result view of the current run: fields (+ cut planes, snapshots), feature curves and tables by
         group, sweep plots, derived values / curves, page targets; available False + message without a session."""
-        state = app.bridge_state
+        state = _bridge_snapshot(app)
         build, study, spec = state.last_build_summary, state.last_study_summary, state.results_spec
         with app.doc_lock:
             document = app.document
@@ -177,7 +178,7 @@ class _ResultsRoutes:
         if key is None:
             raise ValueError("GET /api/results/curves needs key='physics.feature'")
         physics, feature = split_key(key)
-        refusal = _session_refusal(app)
+        refusal = _session_refusal(_bridge_snapshot(app))
         if refusal:
             return refusal
         result = app.worker_call(_fetch_feature_result, physics, feature)
@@ -196,10 +197,11 @@ class _ResultsRoutes:
     def _sweep(self, app, req):
         """Plot of one sweep_quantities entry (index into the /api/results 'sweep' list) as the Sweep tab draws it
         (gui.results_sweep._sweep_xy); host data of the study summary, no worker call."""
-        sweep = (app.bridge_state.last_study_summary or {}).get('sweep')
+        study = _bridge_snapshot(app).last_study_summary
+        sweep = (study or {}).get('sweep')
         if not sweep:
             return {'available': False, 'message': 'No sweep in the last study.'}
-        entries = _sweep_entries(app.bridge_state.last_study_summary)
+        entries = _sweep_entries(study)
         index = _int_query(req, 'index')
         if index is None or not 0 <= index < len(entries):
             raise ValueError(f'sweep index must be 0..{len(entries) - 1}, got {_query(req, "index")!r}')
@@ -217,10 +219,10 @@ class _ResultsRoutes:
         physics, component = _query(req, 'physics'), _query(req, 'component')
         if not physics or not component:
             raise ValueError('GET /api/results/field needs physics= and component=')
-        refusal = _session_refusal(app)
+        state = _bridge_snapshot(app)
+        refusal = _session_refusal(state)
         if refusal:
             return refusal
-        state = app.bridge_state
         plane = _plane_query(_query(req, 'plane'), state.last_build_summary)
         snapshot = _int_query(req, 'snapshot')
         if snapshot is not None:
@@ -251,14 +253,14 @@ class _ResultsRoutes:
     def _derived(self, app, req):
         """The document's derived values (evaluated now on the worker from its current definitions, references over
         the session parameters) and derived curves, plus the last run's derived_series plot."""
-        state = app.bridge_state
+        state = _bridge_snapshot(app)
         with app.doc_lock:
             derived_specs = copy.deepcopy(app.document.spec.derived_values)
             curves = copy.deepcopy(app.document.spec.derived_curves)
         series = (state.last_study_summary or {}).get('derived_series')
         reply = {'available': True, 'series_plot': None if not series else _xy_json(
             app, 'Derived values along the study', series)}
-        refusal = _session_refusal(app)
+        refusal = _session_refusal(state)
         if refusal:
             reply.update(refusal)
             reply['rows'] = [_derived_row(derived, None, {}) for derived in derived_specs]
@@ -282,7 +284,7 @@ class _ResultsRoutes:
         serve it at /page/<id>; a mode page past MODE_PAGE_ASK_BYTES comes back unwritten with its group sizes
         (too_large) unless `fields` names the groups to keep."""
         body = req.json or {}
-        state = app.bridge_state
+        state = _bridge_snapshot(app)
         if state.busy:
             return {'available': False, 'message': 'Nothing to view in the browser while a job runs: wait until it '
                                                    'finishes.'}
@@ -303,7 +305,8 @@ class _ResultsRoutes:
                                   f'_{_file_stem(what)}.html')
         path = os.path.abspath(path)
         # the server may keep the job log as (clock, level, message) entries; the page then shows it
-        log_entries = list(getattr(app, 'job_log', ()))
+        with app.doc_lock:   # server.py: app.job_log, copied under the lock
+            log_entries = list(app.job_log)
         physics = body.get('physics')
 
         def export(session):
@@ -329,9 +332,18 @@ class _ResultsRoutes:
 
 
 # ---- helpers ----
-def _session_refusal(app):
-    """{available False, message} when no session can be read (none, lost, or a job running), else None."""
-    state = app.bridge_state
+def _bridge_snapshot(app):
+    """results_spec, last_build_summary, last_study_summary and busy of app.bridge_state read together under doc_lock
+    (the pump changes them under it): one consistent view of the last job's results."""
+    with app.doc_lock:
+        state = app.bridge_state
+        return types.SimpleNamespace(results_spec=state.results_spec, last_build_summary=state.last_build_summary,
+                                     last_study_summary=state.last_study_summary, busy=bool(state.busy))
+
+
+def _session_refusal(state):
+    """{available False, message} when no session can be read (none, lost, or a job running), else None; state: a
+    _bridge_snapshot."""
     if state.results_spec is None or state.last_build_summary is None:
         return {'available': False, 'message': _lost_reason(state.last_study_summary) or _NO_BUILD}
     if state.busy:

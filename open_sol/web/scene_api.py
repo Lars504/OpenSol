@@ -1,7 +1,8 @@
 """Model scene of the browser canvas (the geometry view of gui.canvas.ModelCanvas without Qt): GET /api/scene (the
 evaluated top view: outlines, material preview, absorbing ring, faces, feature glyphs, what each selection / material /
-feature uses), GET /api/scene/selection (highlight of the current node), GET /api/scene/hit (the canvas_interaction
-hit tests) and POST /api/scene/toggle (a selecting node's entity, as a canvas click).
+feature uses), GET /api/scene/selection (highlight of the current node), GET /api/scene/hit (the click hit tests) and
+POST /api/scene/toggle (a selecting node's entity, as a canvas click). Colours, cell frame, layers, face texts, glyph
+geometry, highlight request and hit tests come from `app_state.canvas_scene`, which the Qt canvas imports too.
 
 Thread rule (gui sub file): request threads run only spec / schema / expressions / numpy geometry / estimates. The
 document is read under `app.doc_lock`; the evaluation runs on a private copy of the spec outside it and is cached per
@@ -13,67 +14,25 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..app_state.document import harmonic_channel_polarizations, mesh_of_node
+from ..app_state.canvas_scene import (FACE_LABEL_COLOR, HIGHLIGHT_COLOR, HIT_TOLERANCE_PX, NEAREST_TOLERANCE_PX,
+                                      CellFrame, absent_from_layer, channel_glyph_type, face_texts, glyph_color,
+                                      glyph_geometry, glyph_symbol, highlight_request, hit_entity, hit_object,
+                                      layer_bounds, material_color, nearest_outline, node_feature_type)
+from ..app_state.document import mesh_of_node
 from ..core.constants import FACES, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ..core.domain import containing_cell
 from ..model.expressions import error_message
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, consumed_objects, domain_map, domain_size_z,
-                              expand_entities, is_array_copy, line_orientation, material_preview, outline, point_z,
-                              preview_pixel_centers, rasterize, rasterize_window, resolve_geometry, z_extent)
-from ..model.schema import fill_defaults, known_physics
-from ..model.spec import ModelSpec, outer_faces
+                              expand_entities, is_array_copy, material_preview, outline, preview_pixel_centers,
+                              rasterize, rasterize_window, resolve_geometry)
+from ..model.schema import known_physics
+from ..model.spec import ModelSpec
 from ..viz.common import length_unit
 
-# Copies of gui.canvas (web may not import gui, which imports Qt): change both together
-MATERIAL_COLORS = ('#8dd3c7', '#ffffb3', '#bebada', '#fb8072', '#80b1d3', '#fdb462', '#b3de69', '#fccde5',
-                   '#bc80bd', '#ccebc5', '#ffed6f', '#d9d9d9')
-CATEGORY_COLORS = {'source': '#d62728', 'probe': '#2ca02c', 'monitor': '#ff7f0e',
-                   'boundary_condition': '#1f77b4', 'domain_condition': '#9467bd'}
-CATEGORY_SYMBOLS = {'source': 'star', 'probe': 'circle'}     # else a diamond
-GLYPH_DEFAULT_COLOR = '#555555'
-HIGHLIGHT_COLOR = '#ffa000'
-FACE_LABEL_COLOR = '#204a87'
-_MATERIAL_PREVIEW_CELLS = 400
-# Copies of gui.canvas_interaction: hit tolerances in screen pixels
-_HIT_TOLERANCE_PX = 6          # face / outline (boundary selections, outline picking)
-_NEAREST_TOLERANCE_PX = 12     # point / line objects
+_MATERIAL_PREVIEW_CELLS = 400    # as gui.canvas._MATERIAL_PREVIEW_CELLS
 _CACHED_SCENES = 8
 
 
 # ---- evaluated scene ----
-@dataclass(eq=False)
-class _Cells:
-    """Full-grid cell edges / centres [m] and window cell ranges of a tensor MeshEstimate (gui.canvas._CellFrame)."""
-    x_edges: np.ndarray
-    y_edges: np.ndarray
-    x_window: tuple
-    y_window: tuple
-
-    @classmethod
-    def from_estimate(cls, mesh):
-        x_edges = np.asarray(mesh.x_edges, dtype=np.float64)
-        y_edges = np.asarray(mesh.y_edges, dtype=np.float64)
-        sides = mesh.npml_sides
-        return cls(x_edges, y_edges, (sides['x_lo'], x_edges.size - sides['x_hi'] - 2),
-                   (sides['y_lo'], y_edges.size - sides['y_hi'] - 2))
-
-    def cell_x(self, x):
-        return containing_cell(x, self.x_edges, *self.x_window)
-
-    def cell_y(self, y):
-        return containing_cell(y, self.y_edges, *self.y_window)
-
-    def center_x(self, i):
-        return 0.5 * float(self.x_edges[i] + self.x_edges[i + 1])
-
-    def center_y(self, j):
-        return 0.5 * float(self.y_edges[j] + self.y_edges[j + 1])
-
-    def window_extent(self):
-        return (float(self.x_edges[self.x_window[0]]), float(self.x_edges[self.x_window[1] + 1]),
-                float(self.y_edges[self.y_window[0]]), float(self.y_edges[self.y_window[1] + 1]))
-
-
 @dataclass(eq=False)
 class _Scene:
     """CPU evaluation of one document revision in the top (xy) view; 3D models at one layer slab (gui.canvas
@@ -95,7 +54,7 @@ class _Scene:
     layer: tuple | None = None                       # 3D: the shown layer
     problems: list = field(default_factory=list)
     mesh: object = None
-    cells: _Cells | None = None
+    cells: CellFrame | None = None
     preview: tuple | None = None                     # material_preview result
     domain_map: object = None                        # mapped (polar / spherical / 1D) domains only
     _masks: dict = field(default_factory=dict)
@@ -173,34 +132,6 @@ class _Scene:
             return self._masks[name]
 
 
-def _layer_bounds(shapes, size_z):
-    """gui.canvas._layer_bounds: [(z_lo, z_hi)] slabs between the objects' z breakpoints inside [0, size_z]."""
-    breakpoints = {0.0, float(size_z)}
-    for name, shape in shapes.items():
-        kind = GEOMETRY_KINDS[shape.kind]
-        if kind.entity_kind == 'domain' and not kind.composite:
-            breakpoints.update(float(z) for z in z_extent(name, shapes) if math.isfinite(z) and 0.0 < z < size_z)
-    edges = sorted(breakpoints)
-    return [(lo, hi) for lo, hi in zip(edges[:-1], edges[1:]) if hi - lo > 1e-9 * size_z]
-
-
-def _absent_from_layer(name, shapes, layer, size_z, outlines):
-    """gui.canvas._absent_from_layer: True when the object has nothing in the layer slab; fills outlines."""
-    shape = shapes[name]
-    kind = GEOMETRY_KINDS[shape.kind]
-    if kind.composite:
-        return False
-    if kind.entity_kind in ('point', 'line'):
-        height = point_z(shape.values, size_z)
-        return not (layer[0] <= height < layer[1] or (height == layer[1] == size_z))
-    if kind.entity_kind == 'sheet' and shape.values['normal'] == 'z':
-        height = shape.values['position']
-        outlines[name] = outline(name, shapes)
-        return not (layer[0] <= height < layer[1] or (height == layer[1] == size_z))
-    drawn = outlines[name] = outline(name, shapes, z=0.5 * (layer[0] + layer[1]))
-    return not drawn
-
-
 def _evaluate(revision, spec, registry, parameters, evaluation_errors, mesh_name, mesh_result, z):
     """_Scene of a private spec copy (gui.canvas.ModelCanvas._evaluate in the top view); z: the 3D layer holding it
     (None: the layer at mid-height)."""
@@ -227,18 +158,18 @@ def _evaluate(revision, spec, registry, parameters, evaluation_errors, mesh_name
         scene.problems.append(f"Mesh '{mesh_name}': {mesh_error}" if len(spec.meshes) > 1 else f'Mesh: {mesh_error}')
     if mesh is not None:
         scene.mesh = mesh
-        scene.cells = (_Cells.from_estimate(mesh) if mesh.kind == TENSOR_MESH and mesh.domain_map is None else None)
+        scene.cells = (CellFrame.from_estimate(mesh) if mesh.kind == TENSOR_MESH and mesh.domain_map is None else None)
     try:
         scene.size_z = domain_size_z(spec, parameters)
     except ValueError as exc:
         scene.problems.append(f'Domain size_z: {exc}')
     if scene.size_z is not None:
-        scene.layers = _layer_bounds(scene.shapes, scene.size_z)
+        scene.layers = layer_bounds(scene.shapes, scene.size_z)
         height = 0.5 * scene.size_z if z is None else float(z)
         scene.layer = next((bounds for bounds in scene.layers if bounds[0] <= height <= bounds[1]), None)
         if scene.layer is not None:
             scene.hidden = {name for name in scene.shapes
-                            if _absent_from_layer(name, scene.shapes, scene.layer, scene.size_z, scene.outlines)}
+                            if absent_from_layer(name, scene.shapes, scene.layer, scene.size_z, scene.outlines)}
     for name in scene.shapes:
         if name in scene.hidden:
             scene.outlines[name] = []
@@ -370,39 +301,10 @@ def _objects_json(scene, lines):
     return objects
 
 
-def _face_texts(spec, registry):
-    """gui.canvas.ModelCanvas._face_texts: {face: ['physics: condition', ...]}."""
-    faces = outer_faces(spec)
-    texts = {face: [] for face in faces}
-    for physics, physics_type in known_physics(spec, registry):
-        settings = fill_defaults(physics_type.settings, physics.settings if isinstance(physics.settings, dict) else {})
-        settings_by_name = {param.name: param for param in physics_type.settings}
-        claimed = set()
-        for face in faces:
-            bc_param = settings_by_name.get(f'bc_{face}')
-            if bc_param is not None:
-                value = settings.get(f'bc_{face}')
-                label = dict(bc_param.choice_labels).get(value, value) if isinstance(value, str) else value
-                texts[face].append(f'{physics.name}: {label}')
-                claimed.add(face)
-        for feature, feature_type, entities in _enabled_features(spec, physics, physics_type):
-            if feature_type.selection_kind != 'boundary':
-                continue
-            for face in faces:
-                if face in entities:
-                    texts[face].append(f'{physics.name}: {feature.name} ({feature_type.label})')
-                    claimed.add(face)
-        if any(feature_type.selection_kind == 'boundary' for feature_type in physics_type.features):
-            for face in faces:
-                if face not in claimed:
-                    texts[face].append(f'{physics.name}: default')
-    return texts
-
-
 def _faces_json(scene, lines):
     """Outer faces of the top view: polyline, texts and the side they label (0..3 = lo x, hi x, lo y, hi y on a
     Cartesian plane; None on a mapped domain: centred, unrotated)."""
-    texts = _face_texts(scene.spec, scene.registry)
+    texts = face_texts(scene.spec, scene.registry)
     result = []
     for face, segment in scene.face_segments().items():
         anchor = segment.mean(axis=0) if len(segment) == 2 else segment[len(segment) // 2]
@@ -412,84 +314,12 @@ def _faces_json(scene, lines):
     return result
 
 
-def _enabled_features(spec, physics, physics_type):
-    for feature in physics.features:
-        if not feature.enabled:
-            continue
-        try:
-            feature_type = physics_type.feature_type(feature.type)
-            entities = expand_entities(spec, feature.selection)
-        except (KeyError, ValueError, TypeError):
-            continue
-        yield feature, feature_type, entities
-
-
-def _channel_glyph_type(registry, physics, feature, feature_type):
-    params = feature.params if isinstance(feature.params, dict) else {}
-    polarization = harmonic_channel_polarizations(physics).get(params.get('channel'))
-    if polarization is None:
-        return feature_type
-    try:
-        return registry.physics_type(f'em_fdfd_{polarization}').feature_type(feature_type.name)
-    except KeyError:
-        return feature_type
-
-
-def _line_glyph(scene, values, on_hi_face):
-    """gui.canvas.ModelCanvas._line_glyph: the line's cell span through its cell centre or hi face."""
-    cells = scene.cells
-    raw = np.array([[values['x0'], values['y0']], [values['x1'], values['y1']]], dtype=np.float64)
-    orientation = line_orientation(values, scene.size_x, scene.size_y)
-    if cells is None or orientation is None:
-        return raw
-    if orientation == 'horizontal':
-        lo, hi = sorted((values['x0'], values['x1']))
-        j = cells.cell_y(0.5 * (values['y0'] + values['y1']))
-        y = cells.y_edges[j + 1] if on_hi_face else cells.center_y(j)
-        return np.array([[cells.x_edges[cells.cell_x(lo)], y], [cells.x_edges[cells.cell_x(hi) + 1], y]])
-    lo, hi = sorted((values['y0'], values['y1']))
-    i = cells.cell_x(0.5 * (values['x0'] + values['x1']))
-    x = cells.x_edges[i + 1] if on_hi_face else cells.center_x(i)
-    return np.array([[x, cells.y_edges[cells.cell_y(lo)]], [x, cells.y_edges[cells.cell_y(hi) + 1]]])
-
-
-def _cell_box(scene, values):
-    x0, y0, x1, y1 = values['x0'], values['y0'], values['x1'], values['y1']
-    cells = scene.cells
-    if cells is not None:
-        x0, x1 = cells.x_edges[cells.cell_x(x0)], cells.x_edges[cells.cell_x(x1) + 1]
-        y0, y1 = cells.y_edges[cells.cell_y(y0)], cells.y_edges[cells.cell_y(y1) + 1]
-    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]], dtype=np.float64)
-
-
 def _glyph(scene, feature_type, shape, lines):
-    """gui.canvas.ModelCanvas._draw_glyph: {lines, points, style, symbol, anchor} on the cells the solver uses."""
-    values = shape.values
-    entity_kind = GEOMETRY_KINDS[shape.kind].entity_kind
-    glyph = {'object': shape.name, 'lines': lines.empty_run(), 'points': [], 'style': 'dash',
-             'symbol': CATEGORY_SYMBOLS.get(feature_type.category, 'diamond')}
-    if entity_kind == 'point':
-        x, y = float(values['x']), float(values['y'])
-        if scene.cells is not None:
-            x, y = scene.cells.center_x(scene.cells.cell_x(x)), scene.cells.center_y(scene.cells.cell_y(y))
-        glyph['points'] = [[x, y]]
-        glyph['anchor'] = [x, y]
-    elif entity_kind == 'line':
-        is_monitor = feature_type.category == 'monitor'
-        segment = _line_glyph(scene, values, is_monitor or feature_type.acts_on_hi_face)
-        glyph['lines'] = lines.add([segment])
-        glyph['style'] = 'solid' if is_monitor else 'dash'
-        glyph['line_width'] = 3
-        glyph['anchor'] = [float(segment[0, 0]), float(segment[0, 1])]
-    else:
-        if shape.kind == 'rectangle' and feature_type.category in ('source', 'monitor'):
-            glyph['lines'] = lines.add([_cell_box(scene, values)])
-            glyph['style'] = 'dashdot'
-        else:
-            glyph['lines'] = lines.add(scene.outlines.get(shape.name, []))
-        x0, _, _, y1 = bounding_box(shape.name, scene.shapes)
-        glyph['anchor'] = [float(x0), float(y1)]
-    return glyph
+    """canvas_scene.glyph_geometry as JSON: {object, lines (run), points, style, line_width, symbol, anchor}."""
+    glyph = glyph_geometry(scene, feature_type, shape)
+    return {'object': shape.name, 'lines': lines.add(glyph['polylines']), 'points': [list(p) for p in glyph['points']],
+            'style': glyph['style'], 'line_width': glyph['width'], 'symbol': glyph_symbol(feature_type),
+            'anchor': list(glyph['anchor'])}
 
 
 def _features_json(scene, lines, problems):
@@ -511,9 +341,9 @@ def _features_json(scene, lines, problems):
                      'type': feature.type, 'label': feature_type.label, 'category': feature_type.category,
                      'selection_kind': feature_type.selection_kind, 'enabled': bool(feature.enabled),
                      'entities': entities, 'mesh': mesh_name,
-                     'color': CATEGORY_COLORS.get(feature_type.category, GLYPH_DEFAULT_COLOR), 'glyphs': []}
+                     'color': glyph_color(feature_type), 'glyphs': []}
             if feature.enabled:
-                glyph_type = _channel_glyph_type(scene.registry, physics, feature, feature_type)
+                glyph_type = channel_glyph_type(scene.registry, physics, feature, feature_type)
                 for entity in entities:
                     shape = scene.shapes.get(entity)
                     if shape is None or entity in scene.hidden:
@@ -530,7 +360,7 @@ def _materials_json(app, scene):
     """([{name, color, entities, shown}], preview {index, extent, colors} or None): colour by position among the
     preview's material names (gui.canvas._draw_materials), image value 0 = no material."""
     names = [] if scene.preview is None else list(scene.preview[1])
-    colors = {name: MATERIAL_COLORS[index % len(MATERIAL_COLORS)] for index, name in enumerate(names)}
+    colors = {name: material_color(index) for index, name in enumerate(names)}
     materials = [{'name': material.name, 'color': colors.get(material.name), 'shown': material.name in colors,
                   'entities': _expanded(scene.spec, material.selection)} for material in scene.spec.materials]
     if scene.preview is None:
@@ -556,7 +386,7 @@ def _absorbing_json(scene):
         text = 'Absorbing shell (grey ring)'
     elif scene.cells is not None:
         cells = scene.cells
-        inner = cells.window_extent()
+        inner = tuple(float(value) for value in cells.window_extent())
         outer = (float(cells.x_edges[0]), float(cells.x_edges[-1]), float(cells.y_edges[0]),
                  float(cells.y_edges[-1]))
         sides = {face: count for face, count in mesh.npml_sides.items() if count}
@@ -570,43 +400,18 @@ def _absorbing_json(scene):
 
 
 # ---- selection highlight ----
-def _feature_type_of(document, node):
-    if not node or node[0] != 'feature' or len(node) != 3:
-        return None
-    try:
-        physics = document.spec.physics_by_name(node[1])
-        return document.registry.physics_type(physics.type).feature_type(physics.feature(node[2]).type)
-    except KeyError:
-        return None
-
-
 def _selection_inputs(app):
-    """Under doc_lock: (node, group, highlight entities, fill domains, wanted selection kind, hit rules of the
-    node's feature type) as gui.canvas._highlight_request / canvas_interaction._select_at read them."""
+    """Under doc_lock: (node, group, highlight entities, fill domains, wanted selection kind, the node's FeatureType
+    or None) as the Qt canvas reads them (canvas_scene.highlight_request, node_feature_type)."""
     with app.doc_lock:
         document = app.document
         node = tuple(document.current_node or ())
-        group = list(document.geometry_group)
         try:
             wanted = document.selection_kind(node) if node else None
         except (KeyError, ValueError):
             wanted = None
-        if group:
-            entities, fill = group, True
-        elif not node:
-            entities, fill = [], False
-        elif node[0] == 'geometry' and len(node) == 2:
-            entities, fill = [node[1]], True
-        elif wanted is None:
-            entities, fill = [], False
-        else:
-            entities, fill = list(document.selection_of(node)), wanted == 'domain'
-        feature_type = _feature_type_of(document, node)
-        rules = None if feature_type is None else {
-            'object_kinds': tuple(feature_type.object_kinds or ()),
-            'allow_outer_faces': bool(feature_type.allow_outer_faces),
-            'allow_interior': bool(feature_type.allow_interior)}
-    return node, group, entities, fill, wanted, rules
+        entities, fill = highlight_request(document)
+        return node, list(document.geometry_group), entities, fill, wanted, node_feature_type(document, node)
 
 
 def _selection_json(app, scene):
@@ -651,88 +456,16 @@ def _selection_json(app, scene):
     return result
 
 
-# ---- hit tests (gui.canvas_interaction) ----
-def _polyline_distance(x, y, polyline):
-    if len(polyline) == 1:
-        return math.hypot(x - polyline[0, 0], y - polyline[0, 1])
-    starts, ends = polyline[:-1], polyline[1:]
-    segment = ends - starts
-    offset = np.array([x, y]) - starts
-    length_squared = np.maximum(np.einsum('ij,ij->i', segment, segment), 1e-300)
-    fraction = np.clip(np.einsum('ij,ij->i', offset, segment) / length_squared, 0.0, 1.0)
-    closest = starts + fraction[:, None] * segment
-    return float(np.min(np.hypot(closest[:, 0] - x, closest[:, 1] - y)))
-
-
-def _nearest_outline(scene, x, y, names, tolerance):
-    best_name, best_distance = None, tolerance
-    for name in names:
-        polylines = scene.outlines.get(name, [])
-        if polylines:
-            distance = min(_polyline_distance(x, y, np.asarray(polyline)) for polyline in polylines)
-        elif GEOMETRY_KINDS[scene.shapes[name].kind].composite and scene.near_boundary(name, x, y, tolerance):
-            distance = tolerance
-        else:
-            continue
-        if distance <= best_distance:
-            best_name, best_distance = name, distance
-    return best_name
-
-
-def _hit_entity(scene, x, y, kind, rules, pixel):
-    """canvas_interaction._hit_entity: entity of selection kind `kind` under (x, y) [m] the node's feature type
-    accepts (rules None: any), else None."""
-    object_kinds = rules['object_kinds'] if rules is not None else ()
-
-    def eligible(names):
-        return [name for name in names if not object_kinds or scene.shapes[name].kind in object_kinds]
-
-    if kind == 'boundary':
-        tolerance = _HIT_TOLERANCE_PX * pixel
-        if rules is None or rules['allow_outer_faces']:
-            distances = {face: _polyline_distance(x, y, segment) for face, segment in scene.face_segments().items()}
-            if distances:
-                face = min(distances, key=distances.get)
-                if distances[face] <= tolerance:
-                    return face
-        if rules is not None and not rules['allow_interior']:
-            return None
-        return _nearest_outline(scene, x, y, eligible(scene.objects('domain', include_consumed=False)), tolerance)
-    if kind == 'domain':
-        if not scene.inside_domain(x, y):
-            return None
-        for name in reversed(eligible(scene.objects('domain', include_consumed=False))):
-            if scene.contains(name, x, y):
-                return name
-        return None if object_kinds else 'all'
-    if kind in ('point', 'line'):
-        return _nearest_outline(scene, x, y, eligible(scene.objects(kind)), _NEAREST_TOLERANCE_PX * pixel)
-    if kind == 'interface':
-        return _nearest_outline(scene, x, y, eligible(scene.objects('domain', include_consumed=False)),
-                                _HIT_TOLERANCE_PX * pixel)
-    raise ValueError(f'unknown selection kind {kind!r}')
-
-
-def _hit_object(scene, x, y, pixel):
-    """canvas_interaction._hit_object: nearest point / line, else nearest outline, else last containing object."""
-    name = _nearest_outline(scene, x, y, scene.objects('point') + scene.objects('line'), _NEAREST_TOLERANCE_PX * pixel)
-    if name is None:
-        name = _nearest_outline(scene, x, y, scene.objects('domain'), _HIT_TOLERANCE_PX * pixel)
-    if name is None:
-        name = next((candidate for candidate in reversed(scene.objects('domain'))
-                     if scene.contains(candidate, x, y)), None)
-    return name
-
-
+# ---- hit tests (app_state.canvas_scene) ----
 def _objects_at(scene, x, y, pixel):
     """Every pickable object under (x, y): points / lines within the nearest tolerance, domain objects whose outline
     passes within the hit tolerance or that contain the point; topmost (last in spec order) first."""
     found = []
     for name in reversed(scene.objects('point') + scene.objects('line')):
-        if _nearest_outline(scene, x, y, [name], _NEAREST_TOLERANCE_PX * pixel) is not None:
+        if nearest_outline(scene, x, y, [name], NEAREST_TOLERANCE_PX * pixel) is not None:
             found.append(name)
     for name in reversed(scene.objects('domain')):
-        if (_nearest_outline(scene, x, y, [name], _HIT_TOLERANCE_PX * pixel) is not None
+        if (nearest_outline(scene, x, y, [name], HIT_TOLERANCE_PX * pixel) is not None
                 or scene.contains(name, x, y)):
             found.append(name)
     return found
@@ -770,9 +503,9 @@ def _get_hit(app, req):
     if scene.size_x is None:
         return {'revision': scene.revision, 'object': None, 'objects': [], 'entity': None, 'wanted_kind': None,
                 'inside': False}
-    _, _, _, _, wanted, rules = _selection_inputs(app)
-    entity = _hit_entity(scene, x, y, wanted, rules, pixel) if wanted is not None else None
-    return {'revision': scene.revision, 'object': _hit_object(scene, x, y, pixel),
+    _, _, _, _, wanted, feature_type = _selection_inputs(app)
+    entity = hit_entity(scene, x, y, wanted, feature_type, pixel) if wanted is not None else None
+    return {'revision': scene.revision, 'object': hit_object(scene, x, y, pixel),
             'objects': _objects_at(scene, x, y, pixel), 'entity': entity, 'wanted_kind': wanted,
             'inside': scene.inside_domain(x, y)}
 

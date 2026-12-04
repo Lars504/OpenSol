@@ -35,5 +35,10 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   re-exports it (gui is imported by nothing outside gui); web imports it from here, never a copy. So far:
   `examples` (Examples menu catalog, raw JSON only; `examples_menu_tree` = the menu as JSON, the same tree
   `MainWindow._populate_examples_menu` builds: change both with examples/README.md "Naming"; `ExampleModel.summary`
-  uses the regex `markdown_plain_text`, the Qt tooltip passes gui.forms' Qt-rendered one) and `defaults`
-  (`DEFAULT_TEMPLATE`).
+  uses the regex `markdown_plain_text`, the Qt tooltip passes gui.forms' Qt-rendered one), `defaults`
+  (`DEFAULT_TEMPLATE`) and `canvas_scene` (model canvas: colours, `CellFrame`, 3D layer slabs, face texts, glyph
+  geometry, `highlight_request`, hit tests). canvas_scene functions take a duck-typed `model` (the attributes each
+  docstring names: gui.canvas `_EvaluatedModel`, web.scene_api `_Scene`) and hit tolerances as metres per screen pixel
+  (`pixel`; Qt: `_tolerance(1)`); results are plain floats / tuples / numpy arrays, never Qt symbols or pens (the
+  front end maps style names: gui.canvas `_PG_SYMBOLS` / `_GLYPH_PEN_STYLES`). A rule change there changes both
+  canvases: keep the Qt behaviour the reference.

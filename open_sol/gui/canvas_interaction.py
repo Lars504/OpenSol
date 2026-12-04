@@ -6,6 +6,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 import pyqtgraph as pg
 
+from ..app_state.canvas_scene import hit_entity, hit_object, node_feature_type
 from ..model.expressions import ExpressionError, error_message
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS
 from ..viz.common import line_profile
@@ -14,25 +15,10 @@ from .canvas_common import _POSITION_PARAMS, _PassiveScatter, _SIDE_VIEW_EDIT_HI
 _ROI_COLOR = '#e6550d'
 _DRAW_COLOR = '#0050c8'
 _PROFILE_COLOR = '#c000c0'
-_HIT_TOLERANCE_PX = 6          # click distance to a face / outline (boundary selections, outline picking)
-_NEAREST_TOLERANCE_PX = 12     # click distance to a point / line object
 _MIN_DRAG_PX = 3               # shorter rubber-band drags are ignored
 _SNAP_TAN = math.tan(math.radians(10.0))   # lines within 10 deg of an axis snap to it (Shift = free)
 _SCENE_DECIMALS = 3            # edited / drawn coordinates round to 1e-3 scene units, finer when a pixel is smaller
 _NATIVE_PROFILE_SAMPLES = 20_000   # drawn line profiles (exact field cells): at most this many samples
-
-
-def _polyline_distance(x, y, polyline):
-    """Shortest distance from (x, y) to an (N, 2) polyline (a single vertex is a point)."""
-    if len(polyline) == 1:
-        return math.hypot(x - polyline[0, 0], y - polyline[0, 1])
-    starts, ends = polyline[:-1], polyline[1:]
-    segment = ends - starts
-    offset = np.array([x, y]) - starts
-    length_squared = np.maximum(np.einsum('ij,ij->i', segment, segment), 1e-300)
-    fraction = np.clip(np.einsum('ij,ij->i', offset, segment) / length_squared, 0.0, 1.0)
-    closest = starts + fraction[:, None] * segment
-    return float(np.min(np.hypot(closest[:, 0] - x, closest[:, 1] - y)))
 
 
 def _uses_expressions(params, kind):
@@ -342,76 +328,17 @@ class InteractionMixin:
         pixel_width, pixel_height = self._view_box.viewPixelSize()
         return pixels * max(pixel_width, pixel_height) * self._model.scale
 
-    def _nearest_outline(self, x, y, names, tolerance):
-        """Object whose outline passes within tolerance of (x, y), nearest (later on ties); composites by probing."""
-        model = self._model
-        best_name, best_distance = None, tolerance
-        for name in names:
-            polylines = model.outlines.get(name, [])
-            if polylines:
-                distance = min(_polyline_distance(x, y, polyline) for polyline in polylines)
-            elif GEOMETRY_KINDS[model.shapes[name].kind].composite and model.near_boundary(name, x, y, tolerance):
-                distance = tolerance
-            else:
-                continue
-            if distance <= best_distance:
-                best_name, best_distance = name, distance
-        return best_name
-
     def _feature_type_of(self, node):
-        """FeatureType of a ('feature', physics, name) node, else None (its object kinds / face rules limit hits)."""
-        if not node or node[0] != 'feature' or len(node) != 3:
-            return None
-        try:
-            physics = self._document.spec.physics_by_name(node[1])
-            return self._registry.physics_type(physics.type).feature_type(physics.feature(node[2]).type)
-        except KeyError:
-            return None
+        """FeatureType of a ('feature', physics, name) node, else None (canvas_scene.node_feature_type)."""
+        return node_feature_type(self._document, node)
 
     def _hit_entity(self, x, y, kind, feature_type=None):
-        """Entity of selection kind `kind` under (x, y) [m] that feature_type accepts (None: any), or None."""
-        model = self._model
-        object_kinds = feature_type.object_kinds if feature_type is not None else ()
-
-        def eligible(names):
-            return [name for name in names if not object_kinds or model.shapes[name].kind in object_kinds]
-
-        if kind == 'boundary':
-            tolerance = self._tolerance(_HIT_TOLERANCE_PX)
-            if feature_type is None or feature_type.allow_outer_faces:
-                distances = {face: _polyline_distance(x, y, segment)
-                             for face, segment in model.face_segments().items()}
-                face = min(distances, key=distances.get)
-                if distances[face] <= tolerance:
-                    return face
-            if feature_type is not None and not feature_type.allow_interior:
-                return None
-            return self._nearest_outline(x, y, eligible(model.objects('domain', include_consumed=False)), tolerance)
-        if kind == 'domain':
-            if not model.inside_domain(x, y):
-                return None
-            for name in reversed(eligible(model.objects('domain', include_consumed=False))):
-                if model.contains(name, x, y):
-                    return name
-            return None if object_kinds else 'all'
-        if kind in ('point', 'line'):
-            return self._nearest_outline(x, y, eligible(model.objects(kind)), self._tolerance(_NEAREST_TOLERANCE_PX))
-        if kind == 'interface':   # outlines of unconsumed domain objects (geometry.interface_entities): no faces, no 'all'
-            return self._nearest_outline(x, y, eligible(model.objects('domain', include_consumed=False)),
-                                         self._tolerance(_HIT_TOLERANCE_PX))
-        raise ValueError(f'unknown selection kind {kind!r}')
+        """Entity of selection kind `kind` under (x, y) [m] that feature_type accepts (canvas_scene.hit_entity)."""
+        return hit_entity(self._model, x, y, kind, feature_type, self._tolerance(1))
 
     def _hit_object(self, x, y):
-        """Geometry object under (x, y) [m]: nearest point/line, else nearest outline, else last containing object."""
-        model = self._model
-        name = self._nearest_outline(x, y, model.objects('point') + model.objects('line'),
-                                     self._tolerance(_NEAREST_TOLERANCE_PX))
-        if name is None:
-            name = self._nearest_outline(x, y, model.objects('domain'), self._tolerance(_HIT_TOLERANCE_PX))
-        if name is None:
-            name = next((candidate for candidate in reversed(model.objects('domain'))
-                         if model.contains(candidate, x, y)), None)
-        return name
+        """Geometry object under (x, y) [m] (canvas_scene.hit_object)."""
+        return hit_object(self._model, x, y, self._tolerance(1))
 
     def _handle_drag(self, start, current, is_start, is_finish, modifiers):
         """Rubber band of the rectangle / circle / ellipse / line tools; adds the object when the drag ends."""

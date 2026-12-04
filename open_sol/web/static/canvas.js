@@ -524,8 +524,9 @@
       }
       if (hit.object == null) return;
       setHint('');
-      if (shift && !hit.wanted_kind) await OS.command('toggle_geometry_group', { name: hit.object });
-      else await OS.command('select', { path: ['geometry', hit.object] });
+      // OS.command shows its own refusal: catch without showing it again
+      if (shift && !hit.wanted_kind) await OS.command('toggle_geometry_group', { name: hit.object }).catch(() => {});
+      else await OS.command('select', { path: ['geometry', hit.object] }).catch(() => {});
     } catch (error) {
       OS.showError(`Model view: ${error.message || error}`);
     }
