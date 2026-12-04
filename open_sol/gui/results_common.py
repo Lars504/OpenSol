@@ -10,7 +10,6 @@ from ..app_state.results_plots import REFERENCE_COLOR
 from ..app_state.results_profile import PROFILE_HINT as _PROFILE_HINT  # noqa: F401 (re-exported)
 from ..app_state.results_tabs import FLUX_SERIES as _FLUX_SERIES  # noqa: F401 (re-exported)
 from ..app_state.results_tabs import key_text as _key_text  # noqa: F401 (re-exported)
-from ..app_state.results_tabs import time_text as _time_text  # noqa: F401 (re-exported)
 from ..model.result_views import series_x as _series_x  # noqa: F401 (re-exported)
 from ..model.result_views import sorted_xy as _sorted_xy  # noqa: F401 (re-exported)
 from ..model.session import nearest_snapshot_cut as _snapshot_field  # noqa: F401 (re-exported)

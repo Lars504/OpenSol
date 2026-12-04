@@ -9,11 +9,9 @@ from ..model.interface_sampling import interface_line_profile, line_curve_field_
 from ..model.result_views import curve_xy
 from ..viz.common import length_unit, line_profile
 from .canvas_scene import display_grid
-from .form_text import display_label
 from .result_pages import file_stem
-from .results_field import snapshot_solution
+from .results_field import snapshot_moment, snapshot_solution
 from .results_plots import CURVE_ERRORS
-from .results_tabs import time_text
 
 PROFILE_HINT = 'Draw a line over the field view to plot a profile, or choose the line of an analytic curve.'
 DRAWN_PROFILE = '(drawn line)'   # profile choice of the canvas profile tool
@@ -50,7 +48,7 @@ def _snapshot_moment(study, curve):
     labels = list((study or {}).get('snapshot_labels') or [])
     labels = (labels + [None] * (len(times) - len(labels)))[:len(times)]
     index = snapshot_index(curve.snapshot, labels)
-    return index, display_label(labels[index]) or f't = {time_text(times[index])}'
+    return index, snapshot_moment(times, labels, index)
 
 
 def line_curve_fetch(curve, spec, parameters, study, default_plane):

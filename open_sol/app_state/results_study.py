@@ -59,6 +59,12 @@ def last_level(report) -> int:
     return int(levels[-1].get('level') or 0) if levels else 0
 
 
+def results_level_text(report) -> str:
+    """'mesh refinement level k' of results computed on a refined level's meshes (field titles, the canvas badge);
+    '' when they are the model's meshes (no level > 0)."""
+    return f'mesh refinement level {last_level(report)}' if can_keep_adapted_meshes(report) else ''
+
+
 def can_keep_adapted_meshes(report) -> bool:
     """'Keep adapted mesh' enabled: a refined last level whose meshes the report holds."""
     return bool(report and last_level(report) > 0 and report.get('adapted_meshes'))
@@ -179,7 +185,7 @@ def adapted_mesh_estimates(spec, report, registry):
         estimates = {name: estimate_mesh(level_spec, parameters, registry, name) for name in names}
     except MESH_ESTIMATE_ERRORS:
         return {}, ''
-    return estimates, f'mesh refinement level {last_level(report)}'
+    return estimates, results_level_text(report)
 
 
 def convergence_plots(report, spec) -> list:

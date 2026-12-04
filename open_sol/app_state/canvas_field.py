@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..viz.common import color_limits
+from ..viz.common import color_limits, time_unit
 from ..viz.visualization import DARK_CMAPS
 from .canvas_scene import DISPLAY_PIXELS_MAX
 from .form_text import display_label
@@ -146,18 +146,36 @@ def detail_window(values, extent, native, view_range, screen_pixel):
     return lo_x, hi_x, lo_y, hi_y, max(1, int(n_x * shrink)), max(1, int(n_y * shrink))
 
 
+def time_text(seconds):
+    """'1.5 ns' of a time [s] (4 significant digits in the unit of viz.common.time_unit; zero is '0 s'): the ONE time
+    text of the GUIs' field moments (canvas / Results titles, snapshot labels, replay rates)."""
+    seconds = float(seconds)
+    if seconds == 0.0:
+        return '0 s'
+    scale, unit = time_unit(abs(seconds))
+    return f'{seconds / scale:.4g} {unit}'
+
+
+def moment_text(label, time):
+    """GUI text of a field's or snapshot's moment: its label (display_label) unless it is a time label (starts with
+    't = ': each physics writes its own number format) or missing, then 't = <time_text(time)>'."""
+    if label and not str(label).startswith('t = '):
+        return display_label(label)
+    return f't = {time_text(time)}'
+
+
 def field_title(field_data, spec, level_text=''):
     """'physics: label (unit)  |  time  |  mesh  |  level' title of a shown field (plain text); spec: the document's
     (names the mesh when it has several); level_text: the results' mesh refinement level ('' without)."""
     info = field_data.info
     unit = f' ({info.unit})' if info.unit and info.unit != '1' else ''
-    time_text = f'  |  {display_label(field_data.time_label)}' if field_data.time_label else ''
+    moment = f'  |  {moment_text(field_data.time_label, field_data.time)}' if field_data.time_label else ''
     mesh_name = field_mesh_name(field_data, spec) if several_meshes(spec) else ''
     mesh_text = f"  |  mesh '{mesh_name}'" if mesh_name else ''
     # mesh refinement: the session's state and last-level snapshots (kept earlier levels are labelled 'level k: ')
     level = (f'  |  {level_text}' if level_text and not str(field_data.time_label or '').startswith('level ')
              else '')
-    return f'{field_data.physics}: {info.label}{unit}{time_text}{mesh_text}{level}'
+    return f'{field_data.physics}: {info.label}{unit}{moment}{mesh_text}{level}'
 
 
 def field_readout(field_data, values, extent, native, x, y):

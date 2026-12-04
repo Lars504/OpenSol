@@ -2,14 +2,15 @@
 cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate,
 export messages, and the Derived values table (a stored value shown only while its definition is unchanged; the
 export table). numpy only."""
+import dataclasses
 import math
 
 import numpy as np
 
 from ..model.result_views import count_text
 from .canvas_model import ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, GRID_LINES_MAX   # 'Show mesh' as the mesh view
-from .results_tabs import time_text
-from .results_text import display_label, evaluation_mesh
+from .canvas_field import moment_text, time_text
+from .results_text import evaluation_mesh
 
 COLORMAPS = ('viridis', 'inferno', 'magma', 'plasma', 'cividis', 'turbo', 'RdBu_r', 'coolwarm', 'seismic', 'gray',
              'YlOrBr')   # Field tab colormap choices besides the field's own
@@ -127,9 +128,36 @@ def snapshot_label(times, labels, index, summary, physics, component, plane, kep
             note = ' (field not stored)'
         elif plane is not None and snapshot_plane(summary, plane, physics, index, kept_value) is None:
             note = ' (this vertical cut is not stored: add it to the stored cut planes)'
-    label = labels[index] if index < len(labels) else None
-    moment = display_label(label) or f't = {time_text(times[index])}'
-    return f'{index + 1}/{len(times)}: {moment}{note}'
+    return f'{index + 1}/{len(times)}: {snapshot_moment(times, labels, index)}{note}'
+
+
+def snapshot_moment(times, labels, index):
+    """'t = 1.2 ns' or the snapshot's own label (display text) of snapshot `index`: what its slider label and the
+    title of its field name (canvas_field.moment_text)."""
+    return moment_text(labels[index] if index < len(labels) else None, times[index])
+
+
+def labelled_field(field_data, summary, index, kept=None):
+    """field_data as the Field tab shows it: its time_label the moment of its snapshot (snapshot_moment), so the
+    canvas and Results titles name what the snapshot slider names. index: the snapshot (None: the session state, the
+    snapshot holding the live state, snapshot_start); kept: a kept sweep value's Snapshots (None: the session's). The
+    field itself without snapshots (a Build, a live frame) or when its label already says it. Its exports carry the
+    shown label too."""
+    if kept is not None:
+        times, labels, live = kept_snapshot_list(kept)
+    else:
+        times = (summary or {}).get('snapshot_times') or []
+        labels, live = (summary or {}).get('snapshot_labels') or [], (summary or {}).get('live_snapshot')
+    if index is None:
+        if not times:
+            return field_data
+        index = snapshot_start(times, live)
+    if not 0 <= index < len(times):
+        return field_data
+    moment = snapshot_moment(times, labels, index)
+    if moment_text(field_data.time_label, field_data.time) == moment:
+        return field_data
+    return dataclasses.replace(field_data, time_label=moment)
 
 
 def snapshot_start(times, live):

@@ -13,7 +13,7 @@ from ..app_state.canvas_model import preview_cut_planes
 from ..app_state.canvas_texts import CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT
 from ..app_state.results_field import DERIVED_HEADERS, EXPORT_TABLE_TIP, curves_by_name as _curves_by_name
 from ..app_state.results_field import derived_definition as _derived_definition
-from ..app_state.results_field import (derived_export_table, derived_rows, raw_result_problem,
+from ..app_state.results_field import (derived_export_table, derived_rows, labelled_field, raw_result_problem,
                                        evaluate_derived_with_definitions as _evaluate_derived_values)
 from ..app_state.results_plots import feature_curve_lines
 from ..app_state.results_tabs import (TABLE_X_TIP, XY_SERIES_TIP, curve_result_keys, keys_by_kind, table_headers,
@@ -240,7 +240,8 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
             physics, component, plane = field_data.physics, field_data.component, getattr(field_data, 'plane', None)
             self._call(lambda session, physics=physics, component=component, plane=plane:
                        session.field(component, physics, plane=plane, native=True),
-                       lambda native_field, path=path: self._write_field_export(native_field, path),
+                       lambda native_field, path=path: self._write_field_export(
+                           labelled_field(native_field, self._study_summary, None), path),
                        on_error=lambda error: self._show_message(f'Export failed: {_error_text(error)}'))
             return
         self._write_field_export(field_data, path)

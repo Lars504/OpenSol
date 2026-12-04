@@ -6,7 +6,8 @@ from PySide6 import QtCore, QtWidgets
 from ..app_state.results_field import (COLORMAPS as _COLORMAPS, EXPORT_VOLUME_TIP, FIXED_LIMITS_TIP,
                                        PLANE_AXIS_LABELS as _PLANE_AXIS_LABELS, PLANE_AXIS_TIP, PLANE_POSITION_TIP,
                                        PLAY_TIP, SHOW_MESH_TIP, SWEEP_VALUE_TIP, UNFOLD_TIP, field_export_text,
-                                       kept_snapshot_list, kept_snapshots, kept_sweep_values, nearest_index,
+                                       kept_snapshot_list, kept_snapshots, kept_sweep_values, labelled_field,
+                                       nearest_index,
                                        plane_choices, replay_frames_text, replay_rate_text, results_sweep_value,
                                        snapshot_label, snapshot_plane, snapshot_solution, snapshot_start,
                                        stored_snapshot_problem, unstored_cut_message, volume_export_text)
@@ -356,7 +357,9 @@ class FieldTabMixin:
             self._show_field(self._shown_field, snapshot=self._snapshot_shown)
 
     def _show_session_field(self, field_data):
-        """_show_field of the current session state (session.field), remembered so export can refetch native cells."""
+        """_show_field of the current session state (session.field), titled with the snapshot holding it
+        (labelled_field), remembered so export can refetch native cells."""
+        field_data = labelled_field(field_data, self._study_summary, None)
         self._session_state_field = field_data
         self._show_field(field_data)
         self.field_view_changed.emit(True)
@@ -454,13 +457,17 @@ class FieldTabMixin:
         kept = self._kept_snapshots()
         if kept is not None:   # host data of a kept sweep value: no worker call
             try:
-                self._show_field(_snapshot_field(kept[index], key, plane), snapshot=True)
+                field_data = _snapshot_field(kept[index], key, plane)
             except (KeyError, IndexError) as exc:
                 self._show_message(f'This snapshot of the sweep value holds no {key}: {error_message(exc)}')
+                return
+            self._show_field(labelled_field(field_data, self._study_summary, index, kept), snapshot=True)
             return
+        summary = self._study_summary
         self._call(lambda session, index=index, key=key, plane=plane:
                    _session_snapshot_field(session, index, key, plane),
-                   lambda field_data: self._show_field(field_data, snapshot=True))
+                   lambda field_data, index=index: self._show_field(labelled_field(field_data, summary, index),
+                                                                    snapshot=True))
 
     # ---- kept sweep snapshots (SweepSpec.keep_fields) ----
     def _update_sweep_value_choices(self):
@@ -560,12 +567,16 @@ class FieldTabMixin:
             except (KeyError, IndexError) as exc:
                 self._on_replay_error(error_message(exc))
                 return
-            self._on_replay_frames(frames, (key, plane), token)
+            self._on_replay_frames([labelled_field(frame, self._study_summary, index, kept)
+                                    for index, frame in enumerate(frames)], (key, plane), token)
             return
         self._show_message('Loading replay frames…', error=False)
+        summary = self._study_summary
         self._call(lambda session, key=key, plane=plane: [_session_snapshot_field(session, index, key, plane)
                                                           for index in range(len(session.snapshots))],
-                   lambda frames, key=key, plane=plane, token=token: self._on_replay_frames(frames, (key, plane), token),
+                   lambda frames, key=key, plane=plane, token=token: self._on_replay_frames(
+                       [labelled_field(frame, summary, index) for index, frame in enumerate(frames)], (key, plane),
+                       token),
                    on_error=self._on_replay_error)
 
     def _on_replay_frames(self, frames, replay_key, token):

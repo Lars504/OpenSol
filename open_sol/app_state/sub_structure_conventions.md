@@ -60,6 +60,11 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   `results_plots.axis_tick_strings` is the one curve-axis tick text rule (pyqtgraph's, which the Qt axes use; web
   plot.js mirrors it and plot_export refuses a differing label). `results_field.field_element_edges` takes the
   tetrahedron cut as a callable so each front end keeps its own `canvas_model.TetrahedronCutCache`.
+- Field moments: ONE time text (`canvas_field.time_text`; `moment_text` rewrites a solver's own 't = ...' label with
+  it) for titles, snapshot labels and replay rates. A session state / snapshot / replay frame the Field tab shows
+  goes through `results_field.labelled_field` (its time_label = the snapshot slider's moment; the state: the
+  snapshot holding the live state), so the canvas and Results titles say what the slider says; the title's mesh
+  refinement level is `results_study.results_level_text`.
 - `canvas_model.evaluate` leaves the canvas' own state to the caller: keep `model.layer` as the edited layer unless
   `model.field_cut` (a field's z cut picks its layer), and the view 'xy' when `model.size_z is None`.
   `EvaluatedModel` caches preview masks: the server shares one cached model between request threads.

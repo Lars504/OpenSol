@@ -10,7 +10,8 @@ from ..model.analytic import (FAR_FIELD_DB_FLOOR, is_iteration_series, numeric_t
                               sweep_curve, table_xy)
 from ..model.expressions import error_message
 from ..model.result_views import curve_xy, sorted_xy, sweep_plots, sweep_xy
-from ..viz.common import normalised_db, probe_spectrum, safe_ratio, time_unit
+from ..viz.common import normalised_db, probe_spectrum, safe_ratio
+from .canvas_field import time_text
 from .results_plots import CURVE_ERRORS, REFERENCE_COLOR, SERIES_COLORS, feature_curve_lines
 from .results_text import display_label
 
@@ -45,12 +46,6 @@ XY_SERIES_TIP = ('Plot every series of the chosen unit, or one of them alone.\n\
 def key_text(key):
     """'physics.feature' of a (physics, feature) key."""
     return f'{key[0]}.{key[1]}'
-
-
-def time_text(seconds):
-    """'1.5 ns' of a time [s] (4 significant digits, the time unit of viz.common.time_unit)."""
-    time_scale, time_unit_text = time_unit(abs(float(seconds)) or 1e-15)
-    return f'{float(seconds) / time_scale:.4g} {time_unit_text}'
 
 
 # ---- which result goes to which tab ----

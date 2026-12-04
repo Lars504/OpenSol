@@ -41,6 +41,7 @@ from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colorm
                                        derived_export_table, derived_rows, evaluate_derived_with_definitions,
                                        field_cell_edges, field_color_levels, field_element_edges, field_export_text,
                                        frames_range, kept_snapshot_list, kept_snapshots, kept_sweep_values,
+                                       labelled_field,
                                        plane_centres,
                                        plane_choices, raw_result_problem, replay_frames_text, replay_rate_text,
                                        results_sweep_value,
@@ -53,7 +54,8 @@ from ..app_state.results_study import (adapted_level_spec, can_keep_adapted_mesh
                                        convergence_report, convergence_table, estimation_data_rows,
                                        estimation_parameter_rows, estimation_report, estimation_state_text,
                                        estimation_statistics_text, keep_adapted_mesh_text, last_level,
-                                       level_label_text, richardson_text, use_fitted_values)
+                                       level_label_text, results_level_text, richardson_text,
+                                       use_fitted_values)
 from ..app_state.results_tabs import dft_field_data, dft_intensity_choices, key_text, wavelength_labels
 from ..app_state.results_text import (SECTORS_TIP, built_text, field_choice_text, field_list_tip, field_title,
                                       out_of_date_text, physics_text, sectors_table, study_finished_text,
@@ -266,10 +268,11 @@ class _ResultsRoutes:
             _refuse_session(bridge, self._state)
             physics, feature = split_key(query.dft)
             return app.worker_call(dft_field_data, physics, feature, query.frequency, query.intensity), ''
-        if query.snapshot is None:
-            _refuse_session(bridge, self._state)
-            return app.worker_call(_state_field, query.physics, query.component, query.plane, native_export), ''
         study = bridge.last_study_summary
+        if query.snapshot is None:   # titled with the snapshot holding the live state (labelled_field)
+            _refuse_session(bridge, self._state)
+            field = app.worker_call(_state_field, query.physics, query.component, query.plane, native_export)
+            return labelled_field(field, study, None), ''
         kept = kept_snapshots(study, query.kept)
         times = (study or {}).get('snapshot_times') or [] if kept is None else kept
         if not 0 <= query.snapshot < len(times):
@@ -284,11 +287,13 @@ class _ResultsRoutes:
         if kept is not None:   # host data of a kept sweep value: no worker call
             from ..model.session import nearest_snapshot_cut
             try:
-                return nearest_snapshot_cut(kept[query.snapshot], key, plane), ''
+                field = nearest_snapshot_cut(kept[query.snapshot], key, plane)
             except (KeyError, IndexError) as exc:
                 return None, f'This snapshot of the sweep value holds no {key}: {error_message(exc)}'
+            return labelled_field(field, study, query.snapshot, kept), ''
         _refuse_session(bridge, self._state)
-        return app.worker_call(_read_snapshot, query.snapshot, key, plane), ''
+        field = app.worker_call(_read_snapshot, query.snapshot, key, plane)
+        return labelled_field(field, study, query.snapshot), ''
 
     def read_shown_field(self, body):
         """app.read_results_field: (FieldData unfolded as asked, note) of a Field tab query body {physics, component,
@@ -333,7 +338,8 @@ class _ResultsRoutes:
         reply = {'available': True, 'physics': field.physics, 'component': field.component,
                  'array_id': array_id, 'shape': list(values.shape), 'dtype': values.dtype.name,
                  'extent': [float(value) for value in extent], 'axes': list(field.axes), 'unit': field.info.unit,
-                 'label': field.info.label, 'cmap': field.info.cmap, 'title': field_title(field, spec),
+                 'label': field.info.label, 'cmap': field.info.cmap,
+                 'title': field_title(field, spec, _level_text(bridge)),
                  'levels': field_color_levels(values if native is None else native.values, field.info.signed),
                  'fixed_levels': None if color_range is None else field_color_levels(None, field.info.signed,
                                                                                      color_range),
@@ -403,6 +409,7 @@ class _ResultsRoutes:
         else:
             _refuse_session(bridge, self._state)
             frames = app.worker_call(_snapshot_frames, key, plane)
+        frames = [labelled_field(frame, study, index, kept) for index, frame in enumerate(frames)]
         color_range = frames_range(frames)
         replies = [self._field_json(app, bridge, frame, query, color_range) for frame in frames]
         return {'available': True, 'frames': replies, 'message': replay_frames_text(len(frames), key)}
@@ -646,7 +653,8 @@ class _ResultsRoutes:
         levels = body.get('levels')
         if not (isinstance(levels, list) and len(levels) == 2):
             raise ValueError('export_figure needs levels=[low, high] (the shown colour limits)')
-        save_field_figure(app, path, field, field_title(field, spec), cmap, [float(value) for value in levels],
+        save_field_figure(app, path, field, field_title(field, spec, _level_text(bridge)), cmap,
+                          [float(value) for value in levels],
                           body.get('view') or {})
         return {'available': True, 'message': f'Figure written to {path}', 'path': path}
 
@@ -756,7 +764,7 @@ def _study_views(study, spec):
             'convergence': {'info': convergence_text, 'color': convergence_color, 'headers': headers, 'rows': rows,
                             'richardson': richardson_text(report), 'can_keep': can_keep_adapted_meshes(report)},
             'results_meshes': {'level': last_level(report) if adapted else 0, 'meshes': adapted,
-                               'text': f'mesh refinement level {last_level(report)}' if adapted else ''},
+                               'text': results_level_text(report) if adapted else ''},
             'estimation': {'info': estimation_text, 'color': estimation_color,
                            'statistics': estimation_statistics_text(estimation),
                            'parameters': estimation_parameter_rows(estimation),
@@ -781,6 +789,11 @@ def _bridge_snapshot(app):
             study = closed[1]   # its session closed: the bridge dropped the summary, the views keep it (gui)
         return types.SimpleNamespace(results_spec=state.results_spec, last_build_summary=state.last_build_summary,
                                      last_study_summary=study, busy=bool(state.busy))
+
+
+def _level_text(bridge):
+    """'mesh refinement level k' of results on a refined level's meshes, '' otherwise (the canvas title's level)."""
+    return results_level_text(convergence_report(bridge.last_study_summary))
 
 
 def _session_refusal(bridge, state):
