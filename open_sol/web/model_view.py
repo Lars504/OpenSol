@@ -1,7 +1,5 @@
 """Qt-free views of the document for the browser: the model tree (gui.model_tree._tree_nodes order, plainer labels),
-issues mapped to tree nodes, template and example lists, and the generic parameter setter of the `set` command."""
-import json
-import os
+issues mapped to tree nodes, the template list, example file paths and the generic parameter setter of `set`."""
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 
@@ -10,9 +8,8 @@ from ..app_state.document import (ANALYTIC_CURVES_NODE, COMPUTED_RESULTS_NODE, D
                                   issue_node_path, parent_node)
 from ..model.geometry import GEOMETRY_KINDS, consumed_objects
 from ..model.templates import template_entries
+from .app_settings import EXAMPLES_DIR
 
-EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # as gui.examples.EXAMPLES_DIR
-_RUN_DIR_SUFFIX = '_out'          # CLI run directories (hold a model.json copy): not listed
 _SELECTION_KIND_TEXTS = {'domain': 'domain', 'boundary': 'boundary', 'point': 'point', 'line': 'line',
                          'interface': 'interface'}
 # node kind -> ModelSpec lookup method of its named items (features live in their physics)
@@ -234,65 +231,16 @@ def _index(items, part):
     return index
 
 
-# ---- templates and examples ----
+# ---- templates; example files (the examples list: settings_api GET /api/examples) ----
 def templates(registry) -> list:
     return [{'key': entry.key, 'label': entry.label, 'summary': entry.summary or entry.description,
              'builtin': entry.builtin} for entry in template_entries(registry)]
 
 
-def examples(registry) -> list:
-    """[{file (POSIX path below examples/), folder, title, summary, physics (type labels), dimensions}] from the raw
-    JSON (never load_model / validate: on a CPU-only machine validation probes cuDSS / gmsh per file); unreadable
-    files are listed with an error instead."""
-    if not EXAMPLES_DIR.is_dir():
-        return []
-    listed = []
-    for folder, subfolders, names in os.walk(EXAMPLES_DIR):
-        subfolders[:] = sorted(name for name in subfolders
-                               if not (name.endswith(_RUN_DIR_SUFFIX) or name.startswith('.')))
-        for name in sorted(names):
-            if name.endswith('.json'):
-                listed.append(_example_entry(Path(folder) / name, registry))
-    return listed
-
-
 def example_path(relative) -> Path:
-    """Absolute path of an examples/ model file; ValueError for a path leaving the examples folder."""
+    """Absolute path of an examples/ model file (`relative`: an entry's `file` of GET /api/examples, POSIX below
+    EXAMPLES_DIR); ValueError for a path leaving the examples folder."""
     path = (EXAMPLES_DIR / str(relative)).resolve()
     if not path.is_relative_to(EXAMPLES_DIR.resolve()) or path.suffix != '.json':
         raise ValueError(f'{relative!r} is not a model file of the examples folder')
     return path
-
-
-def _example_entry(path, registry) -> dict:
-    relative = path.relative_to(EXAMPLES_DIR).as_posix()
-    entry = {'file': relative, 'folder': relative.split('/')[0], 'title': path.stem, 'summary': '', 'physics': [],
-             'dimensions': None, 'error': ''}
-    try:
-        model = json.loads(path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError) as exc:
-        entry['error'] = str(exc)
-        return entry
-    if not isinstance(model, dict):
-        entry['error'] = 'not a model file (the JSON top level is not an object)'
-        return entry
-    entry['title'] = str(model.get('title') or '').strip() or path.stem
-    description = str(model.get('description') or '').strip()
-    entry['summary'] = description.split('\n\n', 1)[0].strip()
-    types = sorted({str(physics.get('type')) for physics in model.get('physics') or []
-                    if isinstance(physics, dict) and physics.get('type')})
-    entry['physics'] = [_registered_label(registry, name) for name in types]
-    domain = model.get('domain')
-    if domain is None:
-        entry['dimensions'] = 2
-    elif isinstance(domain, dict):
-        entry['dimensions'] = (1 if 'size_y' in domain and domain['size_y'] is None
-                               else 3 if domain.get('size_z') is not None else 2)
-    return entry
-
-
-def _registered_label(registry, type_name):
-    try:
-        return registry.physics_type(type_name).label
-    except (KeyError, ValueError):
-        return type_name

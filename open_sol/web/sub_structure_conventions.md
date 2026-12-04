@@ -22,3 +22,14 @@ there and in `static/` together.
   other web pages driving the server (it can open, save and run files). Remote use: SSH tunnel.
 - `model_view.tree` repeats `gui.model_tree._tree_nodes`'s node order with plainer labels (that one needs Qt helpers):
   a new tree node goes into both.
+- Settings (`app_settings.AppSettings`, one per process: `app.app_settings`, made before the extensions register and
+  reused by `settings_api`): one JSON file shared by every server process; each write is read-modify-write of its own
+  key under an inter-process file lock (atomic replace), so never cache and write back the whole object. Open / Save
+  record the recent file and the model folder outside doc_lock; Open example does not (as the Qt GUI: a recent entry
+  would open the example titled, and Save would overwrite it). `start_directory` falls back to the home folder.
+- Plot styles: ONE PlotStyle per key (`PLOT_STYLE_KEYS`), shared by every plot of that kind (as the Qt GUI's
+  `_SharedPlotStyle`), not one per plot.
+- Examples: the only list is `GET /api/examples` (`app_settings.examples_menu_tree`; the `list_examples` op calls
+  that route); `open_example` takes its `file`.
+  `app_settings.ExampleCatalog` is a copy of `gui/examples.py` (gui imports Qt): change both together with
+  examples/README.md "Naming".

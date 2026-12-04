@@ -10,8 +10,9 @@
      OS.post(path, obj)      -> Promise<json>         POST of a JSON body; rejects on HTTP errors
      OS.command(op, args)    -> Promise<result>       POST /api/command; resolves reply.result, rejects with the
                                                       refusal message after showing it (status bar + log)
-     OS.on(type, fn)         every SSE event type (fn(data)), plus 'state' (fn(state) after each /api/state refetch)
-                             and 'select' (fn(path) when the selected node changes)
+     OS.on(type, fn)         every SSE event type (fn(data); events with current === false, of a job of a replaced
+                             document, are dropped before the bus), plus 'state' (fn(state) after each /api/state
+                             refetch), 'select' (fn(path) when the selected node changes) and 'theme' (fn(theme))
      OS.state                latest /api/state;  OS.selected: the selected node path
      OS.registerPanel(id, {title, area: 'middle' | 'right' | 'bottom', mount(el), update(state), order})
                              panels of one area show as tabs (lower order first); mount(el) runs once (at OS.start, or
@@ -96,7 +97,8 @@ const S = {
   fieldErrors: {},        // key -> refusal message of the selected node's last failed set
   formSig: '',            // signature of the generic settings form (skip identical rebuilds: keeps focus)
   rebuilding: false,      // true while the form is rebuilt (blur of removed inputs must not commit)
-  undo: { can_undo: false, can_redo: false },
+  undo: { can_undo: false, can_redo: false, undo_text: '', redo_text: '' },
+  startupShown: false,    // state.startup_errors go to the banner once
   dirty: { dirty: false, path: '' },
   progress: null,         // last progress payload
   memory: null,           // last memory payload
@@ -191,8 +193,17 @@ async function refresh() {
     do {
       fetchAgain = false;
       S.state = await getJSON('/api/state');
-      S.undo = { can_undo: !!S.state.can_undo, can_redo: !!S.state.can_redo };
+      S.undo = { can_undo: !!S.state.can_undo, can_redo: !!S.state.can_redo,
+                 undo_text: S.state.undo_text || '', redo_text: S.state.redo_text || '' };
       S.dirty = { dirty: !!S.state.dirty, path: S.state.path || '' };
+      if (S.state.memory) showMemory(S.state.memory);
+      if (S.state.device) showDevice(S.state.device);
+      if (!S.startupShown && S.started) {
+        S.startupShown = true;
+        for (const e of S.state.startup_errors || []) {
+          showError('Start-up error', typeof e === 'string' ? e : e.message || JSON.stringify(e), e && e.traceback);
+        }
+      }
       render();
     } while (fetchAgain);
   } catch (e) {
@@ -270,6 +281,8 @@ function renderToolbar() {
   const r = (S.state && S.state.run) || {};
   $('btnUndo').disabled = !S.undo.can_undo;
   $('btnRedo').disabled = !S.undo.can_redo;
+  $('btnUndo').title = `Undo${S.undo.undo_text ? ' ' + S.undo.undo_text : ''} (Ctrl+Z)`;
+  $('btnRedo').title = `Redo${S.undo.redo_text ? ' ' + S.undo.redo_text : ''} (Ctrl+Shift+Z / Ctrl+Y)`;
   $('btnBuild').disabled = !!r.running;
   $('btnCompute').disabled = !!r.running;
   $('btnPause').disabled = !r.running;
@@ -294,7 +307,7 @@ function wireToolbar() {
   $('btnRedo').onclick = () => run('redo');
   $('btnBuild').onclick = () => run('build');
   $('btnCompute').onclick = () => run('compute');
-  $('btnPause').onclick = () => run('pause');
+  $('btnPause').onclick = () => run(S.state && S.state.run && S.state.run.paused ? 'resume' : 'pause');
   $('btnStop').onclick = () => run('stop');
   document.addEventListener('keydown', (e) => {
     if (!$('modal').hidden) { if (e.key === 'Escape') closeModal(); return; }
@@ -699,9 +712,14 @@ function showProgress(p) {
   const bar = $('progBar');
   bar.hidden = typeof fraction !== 'number';
   if (typeof fraction === 'number') bar.value = Math.max(0, Math.min(1, fraction));
-  const parts = [p.text ?? p.message ?? p.stage ?? ''];
+  const stage = Array.isArray(p.stages) && p.stages.length > 1 ? p.stages[p.stage_index ?? 0] : '';
+  const parts = [stage, p.text ?? p.message ?? ''];
   if (typeof fraction === 'number') parts.push(`${(fraction * 100).toFixed(0)}%`);
-  if (p.eta !== undefined && p.eta !== null) parts.push(`ETA ${typeof p.eta === 'number' ? fmtDuration(p.eta) : p.eta}`);
+  let eta = p.eta;
+  if (eta === undefined && typeof fraction === 'number' && fraction > 0.01 && typeof p.wall_elapsed === 'number') {
+    eta = p.wall_elapsed * (1 - fraction) / fraction;
+  }
+  if (eta !== undefined && eta !== null) parts.push(`ETA ${typeof eta === 'number' ? fmtDuration(eta) : eta}`);
   $('progText').textContent = parts.filter(Boolean).join('  ');
   renderProgressInfo();
 }
@@ -717,26 +735,50 @@ function renderProgressInfo() {
 function showMemory(m) {
   S.memory = m;
   let text = m.text || '';
-  if (!text && m.used !== undefined) text = `${fmtBytes(m.used)}${m.total !== undefined ? ' / ' + fmtBytes(m.total) : ''}`;
+  if (!text && typeof m.device_total === 'number' && typeof m.device_free === 'number') {
+    text = `${m.kind === 'cpu' ? 'RAM' : 'GPU'} ${fmtBytes(m.device_total - m.device_free)} / ${fmtBytes(m.device_total)}`;
+    if (m.pool_used) text += ` (pool ${fmtBytes(m.pool_used)})`;
+  }
   $('memory').textContent = text;
   renderProgressInfo();
+}
+function showDevice(d) {
+  $('device').textContent = d.name ? `${d.kind === 'cpu' ? 'CPU' : 'GPU'}: ${d.name}` : '';
 }
 
 /* ================================================================================================ server events */
 /* built-in reactions; every event is then emitted to OS.on listeners */
 const EVENT_HANDLERS = {
-  document: (d) => { if (!S.state || d.version !== S.state.version) refresh(); },
+  // a selection change comes as section 'selection' (carrying selected) without a new version
+  document: (d) => { if (!S.state || d.section === 'selection' || d.version !== S.state.version) refresh(); },
   notice: (d) => { notice(d.text); logLine('info', d.text); },
   issues: () => refresh(),
-  undo_state: (d) => { S.undo = { can_undo: !!d.can_undo, can_redo: !!d.can_redo }; renderToolbar(); },
+  undo_state: (d) => {
+    S.undo = { can_undo: !!d.can_undo, can_redo: !!d.can_redo, undo_text: d.undo_text || '', redo_text: d.redo_text || '' };
+    renderToolbar();
+  },
+  run_state: (d) => {
+    if (S.state) { S.state.run = { ...(S.state.run || {}), ...d }; renderToolbar(); renderStatus(); }
+  },
+  device: (d) => showDevice(d || {}),
+  live_results: () => {},           // results.js draws them (OS.on('live_results'))
+  sweep_step: () => {},
+  sweep_value_done: (d) => logLine('info', `Sweep value done${d.value !== undefined ? ': ' + JSON.stringify(d.value) : ''}.`),
   dirty: (d) => { S.dirty = { dirty: !!d.dirty, path: d.path || '' }; renderStatus(); },
   built: () => { logLine('info', 'Build finished.'); refresh(); },
-  build_failed: (d) => { showError('Build failed', d.error, d.traceback); refresh(); },
+  build_failed: (d) => {
+    showError(d.out_of_memory ? 'Build failed: out of memory' : 'Build failed', d.error, d.traceback);
+    refresh();
+  },
   progress: (d) => showProgress(d || {}),
   log: (d) => logLine(d.level, d.message),
   study_started: () => { logLine('info', 'Study started.'); refresh(); },
   study_finished: () => { logLine('info', 'Study finished.'); $('progBar').hidden = true; refresh(); },
-  study_failed: (d) => { showError('Study failed', d.error, d.traceback); $('progBar').hidden = true; refresh(); },
+  study_failed: (d) => {
+    showError(d.out_of_memory ? 'Study failed: out of memory' : 'Study failed', d.error, d.traceback);
+    $('progBar').hidden = true;
+    refresh();
+  },
   live_frame: (d) => liveFrame(d),
   memory: (d) => showMemory(d || {}),
   error: (d) => showError('Server error', d.message, d.traceback),
@@ -755,6 +797,7 @@ function listenSSE(src, type) {
     let data;
     try { data = e.data ? JSON.parse(e.data) : {}; }
     catch (err) { showError(`Bad '${type}' event`, `${err.message}: ${String(e.data).slice(0, 300)}`); return; }
+    if (isPlainObject(data) && data.current === false) return;   // a job of a replaced document: never shown
     if (EVENT_HANDLERS[type]) {
       try { EVENT_HANDLERS[type](data); } catch (err) { showError(`Handling '${type}' event failed`, err.message, err.stack); }
     }

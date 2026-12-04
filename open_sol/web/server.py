@@ -62,6 +62,7 @@ from ..model.expressions import error_message
 from ..model.schema import get_registry, with_gui_run_features
 from ..model.templates import make_template
 from . import model_view
+from .app_settings import AppSettings
 from .jsonify import ArrayStore, to_jsonable
 from .worker_pump import WorkerPump
 
@@ -208,6 +209,7 @@ class WebApp:
                                    report=self.report_error)
             self._connect_document()
         self.bridge_state = self.pump
+        self.app_settings = AppSettings()    # before the extensions: settings_api reuses it
         self._register_builtin_routes()
         for name in extensions:
             importlib.import_module(f'{__package__}.{name}').register(self)
@@ -491,10 +493,14 @@ class WebApp:
     def _cmd_open(self, file):
         with self.doc_lock:
             self.document.open(os.path.expanduser(file))
-            return self.document.path
+            path = self.document.path
+        self._remember_model_file(path)
+        return path
 
     def _cmd_open_example(self, file):
-        """Untitled copy of an examples/ model (Save asks for a name, never overwrites the example)."""
+        """Untitled copy of an examples/ model (`file`: an entry of GET /api/examples). Save asks for a name, never
+        overwrites the example; as gui.main_window._open_example it is not a recent file (a recent entry opens it
+        titled, so Save would overwrite the example)."""
         path = model_view.example_path(file)
         with self.doc_lock:
             self.document.new_from_file(path)
@@ -502,7 +508,14 @@ class WebApp:
     def _cmd_save(self, file=None):
         with self.doc_lock:
             self.document.save(os.path.expanduser(file) if file else None)
-            return self.document.path
+            path = self.document.path
+        self._remember_model_file(path)
+        return path
+
+    def _remember_model_file(self, path):
+        """Recent files and the model folder after Open / Save (gui.main_window); outside doc_lock (file lock)."""
+        self.app_settings.add_recent_file(path)
+        self.app_settings.remember_directory(path, 'model')
 
     def _cmd_build(self):
         with self.doc_lock:
@@ -536,8 +549,13 @@ class WebApp:
     def _cmd_list_templates(self):
         return model_view.templates(self.registry)
 
-    def _cmd_list_examples(self):
-        return model_view.examples(self.registry)
+    def _cmd_list_examples(self, folder=None):
+        """The GET /api/examples tree (settings_api's route, its one ExampleCatalog), for the front end's op."""
+        handler = self.find_route('GET', '/api/examples')
+        if handler is None:
+            raise RuntimeError('no GET /api/examples route: the settings_api extension is not registered')
+        return handler(self, Request('GET', '/api/examples', {} if folder is None else {'folder': str(folder)},
+                                     None, None))
 
 
 COMMANDS = {
