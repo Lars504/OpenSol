@@ -10,6 +10,7 @@ import numpy as np
 
 from ..core.domain import containing_cell
 from ..core.mesh import has_uniform_spacing
+from ..model.field_data import display_data
 from ..model.geometry import (GEOMETRY_KINDS, bounding_box, expand_entities, line_orientation, outline, point_z,
                               z_extent)
 from ..model.schema import fill_defaults, known_physics
@@ -172,7 +173,9 @@ def display_grid(field_data):
     FieldData: float64 stays float64 (DFT maps ~1e-35 would underflow float32), others float32; the field's own cells
     when uniform and within DISPLAY_PIXELS_MAX (NativeCells None), else the display_reduce reduction of its cells
     (graded cells without resampling; the field's default_reduction: a one-cell peak survives) with the cells kept as
-    NativeCells for a zoomed detail image, hover, colour limits and profiles."""
+    NativeCells for a zoomed detail image, hover, colour limits and profiles. A FieldData of cell samples shows its
+    display image (model.field_data.display_data)."""
+    field_data = display_data(field_data)
     values = np.asarray(field_data.values)
     values = values.astype(np.float64 if values.dtype == np.float64 else np.float32, copy=False)
     if values.ndim != 2:
@@ -192,6 +195,7 @@ def display_grid(field_data):
 def display_reduction(field_data):
     """DisplayReduction of the image display_grid shows of field_data: the field's own (FieldData.reduction, e.g. the
     worker's) followed by display_grid's; None when no pixel shows more than one cell."""
+    field_data = display_data(field_data)
     own = getattr(field_data, 'reduction', None)
     shape = np.shape(field_data.values)
     if len(shape) != 2:
