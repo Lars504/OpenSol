@@ -157,7 +157,9 @@ there and in `static/` together.
 - Export plot redraws with `rec` set: the drawing primitives (strokeRun / strokePoints / drawSymbol / drawText /
   drawImageAt / fillBox / strokeBox / drawMesh) record what they draw in metres; draw anything new through them or
   it is missing from exports. Overlays (ROI, rubber band, polygon, profile line) are left out, as in Qt. The colour
-  bar, axes ticks and scale bar are rebuilt on the server from flags / the same tick and bar choices.
+  bar, axes ticks and scale bar are rebuilt on the server from flags / the same tick and bar choices. Canvas axis
+  labels come from `OSPlot.linearLabel` (plot.js) and the export sends `step` / `minor_steps` per axis: a change of
+  `plot_export._ticks`' tick dict (scene_export imports it) must change canvas.js `tickData` too.
 - A running sweep's value is server state (`app.scene_running`, set by the `sweep_step` hook, cleared on study end /
   document replace): the hook broadcasts `scene_sweep` itself after setting it (hooks run after the broadcast that
   triggered them). A finished sweep's results value comes with the shown field (`POST /api/scene/field`
