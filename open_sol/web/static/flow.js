@@ -17,7 +17,7 @@
   const F = {
     host: null, chart: null, details: null, style: null, svg: null,
     selected: null, dirty: true, timer: 0, loading: false, again: false, version: null,
-    scale: 1, tx: 0, ty: 0, opened: false, detailsToken: 0,
+    scale: 1, tx: 0, ty: 0, opened: false, detailsToken: 0, chartWidth: 0,
   };
 
   function h(tag, attrs, ...children) {
@@ -66,6 +66,16 @@
     F.intro = intro.querySelector('.text');
     wireChart();
     new ResizeObserver(() => { if (visible() && F.dirty) refresh(); }).observe(host);
+    new ResizeObserver(keepCentre).observe(F.chart);
+  }
+
+  function keepCentre() {
+    // the chart's centre stays put when the window (or the split) is resized, as the Qt view keeps the chart in
+    // view; widths of 0 (panel hidden) are skipped so a resize while hidden is made up when shown again
+    const width = F.chart.clientWidth;
+    if (!width) return;
+    if (F.chartWidth && F.svg) { F.tx += (width - F.chartWidth) / 2; applyTransform(); }
+    F.chartWidth = width;
   }
 
   const visible = () => !!(F.host && F.host.offsetWidth && F.host.offsetHeight);
