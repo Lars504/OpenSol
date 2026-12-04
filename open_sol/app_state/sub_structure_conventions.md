@@ -63,7 +63,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
 - Field moments: ONE time text (`canvas_field.time_text`; `moment_text` rewrites a solver's own 't = ...' label with
   it) for titles, snapshot labels and replay rates. A session state / snapshot / replay frame the Field tab shows
   goes through `results_field.labelled_field` (its time_label = the snapshot slider's moment; the state: the
-  snapshot holding the live state), so the canvas and Results titles say what the slider says; the title's mesh
+  snapshot holding the live state), so the canvas and Results titles say what the slider says, except a field
+  whose own label is not a time label ('λ = 1000 nm', 'f = 5e+06 Hz, solve 7', a mode's λ): it keeps it, as
+  before the rule (a frequency run's unlabelled snapshot would otherwise title it 't = 0 s'); the title's mesh
   refinement level is `results_study.results_level_text`.
 - `canvas_model.evaluate` leaves the canvas' own state to the caller: keep `model.layer` as the edited layer unless
   `model.field_cut` (a field's z cut picks its layer), and the view 'xy' when `model.size_z is None`.
