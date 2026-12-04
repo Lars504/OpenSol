@@ -206,7 +206,8 @@ def _post_export(app, req):
         style = replace(style, title=str(labels['title']))
     axes = AxesData(x_label=str(labels.get('x', '')), y_label=str(labels.get('y', '')), x_range=x_range,
                     y_range=y_range, x_scale=1.0 / scale, y_scale=1.0 / scale,
-                    x_ticks=_ticks(ticks.get('x'), 'x'), y_ticks=_ticks(ticks.get('y'), 'y'))
+                    x_ticks=_ticks(ticks.get('x'), 'x', 1.0 / scale, False),
+                    y_ticks=_ticks(ticks.get('y'), 'y', 1.0 / scale, False))
     try:
         with _RENDER_LOCK:
             save_curve_figure(path, curves, axes, style, (width / CSS_PX_PER_INCH, height / CSS_PX_PER_INCH),

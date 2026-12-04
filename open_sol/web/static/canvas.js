@@ -879,8 +879,9 @@
   }
 
   function tickText(value, step) {
-    const decimals = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
-    return (Math.abs(value) < 0.5 * step ? 0 : value).toFixed(Math.min(decimals, 12));
+    // app_state.results_plots.axis_tick_strings (the Qt axes' rule) through plot.js' mirror; scene_export refuses an
+    // export whose labels differ from the Python texts
+    return OSPlot.linearLabel(value, step);
   }
 
   function axisTicks() {
@@ -1686,8 +1687,9 @@
     draw();
     const rect = plotRect();
     const [u0, v0] = toWorld(rect.x, rect.y + rect.h), [u1, v1] = toWorld(rect.x + rect.w, rect.y);
-    const tickData = (ticks) => ({ major: ticks.values.map((t) => t * scene.scale),
-                                   major_labels: ticks.values.map((t) => tickText(t, ticks.step)), minor: [], minor_labels: [] });
+    const tickData = (ticks) => ({ major: ticks.values.map((t) => t * scene.scale), step: ticks.step * scene.scale,
+                                   major_labels: ticks.values.map((t) => tickText(t, ticks.step)), minor: [],
+                                   minor_labels: [], minor_steps: [] });
     const ticks = showAxes ? axisTicks() : null;
     const body = { path, size: { width: size.w, height: size.h }, range: { x: [u0, u1], y: [v0, v1] }, scale: scene.scale,
                    labels: { ...axisLabels(), title: scene.title || '' },
