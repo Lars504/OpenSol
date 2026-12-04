@@ -34,16 +34,17 @@ from ..app_state.canvas_edit import (CANVAS_TOOLS, DRAG_TOOLS, DRAW_TOOLS, MIN_D
 from ..app_state.canvas_model import picked_layer
 from ..app_state import canvas_texts
 from ..app_state.canvas_texts import PROFILE_NEEDS_FIELD_TEXT, SIDE_VIEW_EDIT_HINT
+from ..app_state.result_pages import VIEW_IN_BROWSER_TIP
 from ..app_state.results_plots import PLOT_FILE_TYPES
 from ..model.expressions import error_message
 from . import scene_api
 
 _STALE = 'The model changed while editing: try again.'
 # tooltips and fixed texts of the canvas and 3D preview controls (the Qt widgets'; canvas.js shows them as given)
-_TEXTS = {name.lower(): getattr(canvas_texts, name) for name in (
-    'VIEW_TIP', 'LAYER_TIP', 'CUT_TIP', 'STRETCH_TIP', 'VIEW_IN_BROWSER_TIP', 'PREVIEW_TIP', 'PREVIEW_STRETCH_TIP',
+_TEXTS = {'view_in_browser_tip': VIEW_IN_BROWSER_TIP, **{name.lower(): getattr(canvas_texts, name) for name in (
+    'VIEW_TIP', 'LAYER_TIP', 'CUT_TIP', 'STRETCH_TIP', 'PREVIEW_TIP', 'PREVIEW_STRETCH_TIP',
     'PREVIEW_PLANES_TIP', 'PREVIEW_RESET_TIP', 'PREVIEW_EXPORT_TIP', 'PREVIEW_NOTHING_TEXT', 'CANVAS_NOTHING_TEXT',
-    'NO_FIELD_TEXT')}
+    'NO_FIELD_TEXT')}}
 
 
 def register(app):

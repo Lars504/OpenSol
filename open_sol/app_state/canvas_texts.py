@@ -27,12 +27,6 @@ CUT_TIP = ('Position of the cut shown (a result field in the Top view: its heigh
            'a vertical cut is the dashed line of the Top view, which can be dragged.')
 STRETCH_TIP = ('Scale the height to fill the view, so thin layers become visible. The z axis is then not to scale '
                'with the horizontal axis.')
-VIEW_IN_BROWSER_TIP = (   # also the Results Field tab's View in browser
-    'Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut planes in place; '
-    'stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab opens its intensity at '
-    'every monitored frequency; a field of a physics that computes mode shapes opens the mode animation beside the '
-    'band diagram. The page is self-contained; it is written to a temporary folder, so save a copy from the browser '
-    'to keep it. Needs a finished run.')
 # 3D preview
 PREVIEW_TIP = ('Perspective picture of the model: drag with the left mouse button to turn it, with the right one to '
                'zoom.\n\nView only: objects are drawn and edited on the canvas. Dashed outlines are objects cut out of '

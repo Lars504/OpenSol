@@ -1057,7 +1057,6 @@
     ui.fieldStyle.hidden = choices.mode !== 'field';
     // gui.canvas._update_browser_button: the field view with a field
     ui.browser.hidden = !(scene && scene.mode === 'field' && scene.field_name);
-    ui.fieldMesh.checked = choices.fieldMesh;
     syncViewRow();
     syncSweep();
     syncTools();
@@ -1748,8 +1747,6 @@
           <label title="Logarithmic colour scale"><input type="checkbox" data-act="log"> Log</label>
           <input data-act="low" size="7" title="Lowest colour value (empty: the field's)">
           <input data-act="high" size="7" title="Highest colour value (empty: the field's)">
-          <label title="Draw the cells of the mesh the field lives on (after mesh refinement: the last level's)"><input
-            type="checkbox" data-act="field-mesh"> Show mesh</label>
         </span>
         <button type="button" data-act="browser" hidden>View in browser</button>
         <span class="num" data-role="readout" style="color:var(--ink-2);margin-left:auto;white-space:nowrap"></span>
@@ -1794,7 +1791,7 @@
            fieldStyle: q('[data-role="field-style"]'), log: q('[data-act="log"]'), low: q('[data-act="low"]'),
            high: q('[data-act="high"]'), modes: [],
            tool: q('[data-act="tool"]'), addObject: q('[data-act="add-object"]'), browser: q('[data-act="browser"]'),
-           fieldMesh: q('[data-act="field-mesh"]'), stretchBox: q('[data-role="stretch-box"]'),
+           stretchBox: q('[data-role="stretch-box"]'),
            stretch: q('[data-act="stretch"]') };
     for (const [mode, label] of MODES) {
       const button = document.createElement('button');
@@ -1864,7 +1861,6 @@
     // the page of the Field tab's shown field, which is the canvas field; synchronous, so its window.open stays inside
     // this click (popup blockers)
     ui.browser.addEventListener('click', () => OS.emit('view_in_browser_requested', {}));
-    ui.fieldMesh.addEventListener('change', () => { choices.fieldMesh = ui.fieldMesh.checked; loadScene(); });
     ui.stretch.addEventListener('change', () => { choices.stretch = ui.stretch.checked; loadScene(); });
     canvas.addEventListener('contextmenu', onContextMenu);
     new ResizeObserver(placePlot).observe(area);
@@ -2060,9 +2056,9 @@
       canvasAddObjectKinds: () => (tools ? tools.add_object.slice() : []),
       canvasAddObject: (kind) => OS.command('add', { what: 'geometry', kind }),
       highlight,
+      // the Results Field tab's Show mesh is the one box (gui.results_field: set_show_field_mesh); the canvas has none
       canvasShowFieldMesh: (flag) => {
         choices.fieldMesh = !!flag;
-        if (ui.fieldMesh) ui.fieldMesh.checked = choices.fieldMesh;
         if (el) loadScene();
       },
       canvasProfileLine: () => (profile ? { p0: profile.p0.slice(), p1: profile.p1.slice() } : null),

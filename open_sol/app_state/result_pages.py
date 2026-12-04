@@ -1,11 +1,17 @@
 """View in browser rules both GUIs share (Qt gui.main_window, browser web.results_api): the page target of a shown
 field, the temporary page folder and file name, the mode-page size above which the user picks the kept groups, and the
-file-name stem of a plot / result name."""
+file-name stem of a plot / result name, the View in browser tooltip."""
 import os
 import re
 import tempfile
 
 MODE_PAGE_ASK_BYTES = 50e6   # View in browser of a mode animation: above this much mode data the user picks groups
+VIEW_IN_BROWSER_TIP = ('Open the shown field in the web browser, to turn, zoom and colour it: a 2D map or the 3D cut planes '
+                       'in place; stored snapshots become frames (time snapshots play). A DFT map shown from the DFT tab '
+                       'opens its intensity at every monitored frequency; a field of a physics that computes mode '
+                       'shapes opens the mode animation beside the band diagram. The page is self-contained; it is '
+                       'written to a temporary folder, so save a copy from the browser to keep it. Needs a finished '
+                       'run.')   # the canvas button and the Results Field tab's
 
 
 def file_stem(text, default='plot'):

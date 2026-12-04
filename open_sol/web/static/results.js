@@ -36,12 +36,6 @@
   }
   const qs = (params) => Object.entries(params).filter(([, v]) => v !== null && v !== undefined && v !== '' && v !== false)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v === true ? '1' : v)}`).join('&');
-  function fmt(v) {   // readout numbers only
-    if (v === null || v === undefined || !Number.isFinite(v)) return v === null || v === undefined ? '' : String(v);
-    const a = Math.abs(v);
-    if (a !== 0 && (a < 1e-3 || a >= 1e4)) return v.toExponential(3);
-    return String(Number(v.toPrecision(5)));
-  }
   const DTYPES = { float32: Float32Array, float64: Float64Array, uint8: Uint8Array };
   async function fetchArray(id, dtype = 'float64') {
     const Kind = DTYPES[dtype];
@@ -154,6 +148,7 @@
     .res-tabs button[aria-selected="true"] { border-bottom: 2px solid var(--accent); font-weight: 600; }
     .res-msg { font-size: 12px; opacity: 0.9; user-select: text; white-space: pre-wrap; }
     .res-msg.bad, .res-error { color: var(--error, #c62828); opacity: 1; }
+    .res > .res-msg.ok { color: var(--ok, #205020); opacity: 1; }
     .res-error { font-size: 12px; user-select: text; white-space: pre-wrap; }
     .res-banner { background: #fff3cd; color: #664d03; padding: 3px 6px; font-size: 12px; }
     .res-progress { background: #e7f0fb; color: #1a3a66; padding: 3px 6px; font-size: 12px; }
@@ -202,6 +197,7 @@
     if (!R.msg) return;
     R.msg.textContent = text || '';
     R.msg.classList.toggle('bad', !!bad);
+    R.msg.classList.toggle('ok', !bad && !!text);   // the Qt message line: red errors, green reports
   }
 
   /* ============================================================================================== PlotView */
@@ -513,7 +509,8 @@
     R.progress.hidden = !v.progress;
     R.level.textContent = v.level_label;
     R.level.hidden = !v.level_label;
-    if (first || newResults) setMessage(v.message);   // an edit reload keeps the last export / error message
+    // an edit reload keeps the last export / error message; failed results replace the report, in red
+    if (first || newResults) setMessage(v.message, v.message_error);
     for (const [id] of TABS) R.tabs[id].hidden = !ALWAYS_SHOWN.has(id) && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);
     if (R.tabs[R.tab].hidden) R.tab = 'field';
     fillField(newResults);
@@ -542,7 +539,11 @@
     F.cmap = el('select', { title: 'Colormap', onchange: () => styleChanged() });
     F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; styleChanged(); } });
     F.unfold = el('input', { type: 'checkbox', title: T.unfold_tip, onchange: () => reshow() });
-    F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => reshow() });
+    F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => {
+      // the canvas field view follows (gui: canvas.set_show_field_mesh), as does this tab's map
+      if (typeof OS.canvasShowFieldMesh === 'function') OS.canvasShowFieldMesh(F.mesh.checked);
+      reshow();
+    } });
     F.keptSel = el('select', { title: T.sweep_value_tip, onchange: () => onKeptValue() });
     F.keptLabel = el('span', { text: 'Sweep value' });
     F.slider = el('input', { type: 'range', min: '0', max: '0', value: '0', step: '1', disabled: true,
@@ -564,7 +565,7 @@
     F.image.title = 'Wheel: zoom about the pointer; drag: pan; double-click: the whole field';
     F.image.style.cursor = 'grab';
     F.image.addEventListener('mousemove', hover);
-    F.image.addEventListener('mouseleave', () => { F.readout.textContent = ''; });
+    F.image.addEventListener('mouseleave', () => { readoutNext = null; F.readout.textContent = ''; });
     F.image.addEventListener('wheel', zoomField, { passive: false });
     F.image.addEventListener('pointerdown', startPan);
     F.image.addEventListener('dblclick', () => { F.viewRange = null; drawField(); });
@@ -585,8 +586,7 @@
       el('div', { class: 'res-row' },
         el('button', { text: 'Export data…', title: 'Save the shown field (.npz / .csv)', onclick: () => exportField() }),
         F.exportVolume,
-        el('button', { text: 'View in browser', title: 'Write the interactive page of this field (a mode animation '
-          + 'when its physics has one, the DFT monitor of a DFT map) and open it in a new tab', onclick: () => viewInBrowser() }),
+        el('button', { text: 'View in browser', title: T.view_in_browser_tip, onclick: () => viewInBrowser() }),
         el('button', { text: 'Export figure…', title: 'Write the field map as shown (PDF, SVG, EPS or PNG)',
                        onclick: () => exportFigure() })),
       F.title, el('div', { class: 'res-map' }, F.image, F.bar), F.readout);
@@ -668,7 +668,9 @@
     else showState();
   }
 
-  // a cut chosen elsewhere (another view): pick the nearest cell centre on that axis (gui _on_canvas_cut_requested)
+  // a cut chosen elsewhere (another view): pick the nearest cell centre on that axis (gui _on_canvas_cut_requested);
+  // the field is read once the cuts settle (a dragged cut line sends a burst)
+  const CUT_DELAY_MS = 120;
   OS.on('field_cut_requested', ({ axis, position }) => {
     const planes = planeChoices();
     if (!planes || !planes.positions[axis] || !planes.positions[axis].length) return;
@@ -682,7 +684,7 @@
       values.forEach((value, i) => { if (Math.abs(value - position) < Math.abs(values[best] - position)) best = i; });
       F.position.selectedIndex = best;
     }
-    if (currentPlane() !== before) onPlaneChosen();
+    if (currentPlane() !== before) { clearTimeout(F.cutTimer); F.cutTimer = setTimeout(onPlaneChosen, CUT_DELAY_MS); }
   });
   // the canvas' View in browser button: one handler for both buttons (gui: canvas.view_in_browser_requested ->
   // MainWindow._view_in_browser); emitted inside its click, so window.open still runs before any await
@@ -739,8 +741,12 @@
     if (F.symmetric === null) F.symmetricBox.checked = shown.reply.levels.default_symmetric;
     drawField();
     // the canvas field view shows the same field (canvas.js posts it to /api/scene/field)
-    // (the whole GET /api/results/field query: snapshot, kept sweep value, live frame and DFT map included)
-    window.dispatchEvent(new CustomEvent('os:field-shown', { detail: { ...shown.query, ...fieldStyle() } }));
+    const reply = shown.reply;
+    window.dispatchEvent(new CustomEvent('os:field-shown', { detail: { physics: reply.physics,
+      component: reply.component, plane: reply.plane ? `${reply.plane[0]}:${reply.plane[1]}` : null,
+      snapshot: shown.query.snapshot ?? null, kept: shown.query.kept ?? null, live: shown.query.live ?? null,
+      dft: shown.query.dft ?? null, frequency: shown.query.frequency ?? null, intensity: shown.query.intensity ?? null,
+      unfold: F.unfold.checked, sweep_value: reply.sweep_value, ...fieldStyle() } }));
   }
 
   function fieldStyle() {   // the colours the canvas field view and 3D preview planes follow (gui canvas set_colormap /
@@ -805,24 +811,26 @@
     F.slider.value = String(info ? info.start : 0);
     F.slider.disabled = !count;
     snapshotLabel();
-    rateLabel();
   }
 
-  let labelToken = 0;
+  // the slider's label and the replay rate text (server texts): one request in flight, the latest state next (a
+  // dragged slider or a fast replay asks once per answer, not per frame)
+  let labelToken = 0, labelBusy = false, labelAgain = false;
   async function snapshotLabel() {
     const info = snapshotInfo(), s = selection();
-    if (!info || !info.count || !s) { F.snapshotText.textContent = R.texts.no_snapshots || ''; return; }
     const token = ++labelToken;
+    if (!info || !info.count || !s) { F.snapshotText.textContent = R.texts.no_snapshots || ''; F.rate.textContent = ''; return; }
+    if (labelBusy) { labelAgain = true; return; }
+    labelBusy = true;
     try {
-      const reply = await OS.api(`/api/results/snapshot_label?${qs({ ...s, plane: currentPlane(), kept: keptIndex(), index: F.slider.value })}`);
-      if (token === labelToken) F.snapshotText.textContent = reply.text;
+      const reply = await OS.api(`/api/results/snapshot_label?${qs({ ...s, plane: currentPlane(), kept: keptIndex(),
+                                                                       index: F.slider.value, fps: F.fps.value })}`);
+      if (token === labelToken && !labelAgain) { F.snapshotText.textContent = reply.text; F.rate.textContent = reply.rate; }
     } catch (e) { failed('Results: snapshot label', e); }
+    finally { labelBusy = false; }
+    if (labelAgain) { labelAgain = false; snapshotLabel(); }
   }
-
-  function rateLabel() {
-    const info = snapshotInfo();
-    F.rate.textContent = info && info.rates ? info.rates[String(Math.max(1, Math.min(60, Number(F.fps.value) || 10)))] || '' : '';
-  }
+  const rateLabel = () => snapshotLabel();
 
   function onKeptValue() {   // the chosen sweep value's kept snapshots (or the session's), then show the slider's one
     setupSlider();
@@ -919,7 +927,7 @@
     try { table = await OS.colormap(F.cmap.value || reply.cmap); }
     catch (e) { failed('Results: colormap not fetched', e); return; }
     if (token !== lutToken || shown !== F.shown) return;
-    const [low, high] = shownLevels(reply);
+    const [low, high] = shownLevels(reply).limits;
     F.title.textContent = reply.title;
     const tileKey = `${low}|${high}|${F.cmap.value || reply.cmap}`;
     if (F.tileOf !== shown || F.tileKey !== tileKey) {   // the coloured image: once per field / limits / colormap
@@ -963,15 +971,20 @@
       bctx.fillRect(2 * dpr, y, gw, 1);
     }
     bctx.fillStyle = ink;
+    bctx.strokeStyle = ink;
     bctx.font = `${10 * dpr}px sans-serif`;
     bctx.textBaseline = 'middle';
-    for (const [f, value] of [[0, high], [0.5, (low + high) / 2], [1, low]]) bctx.fillText(fmt(value), gw + 5 * dpr, top + f * (bottom - top));
+    for (const [value, text] of shownLevels(reply).ticks) {   // server tick texts (canvas_field.colorbar_ticks)
+      const y = bottom - ((value - low) / ((high - low) || 1)) * (bottom - top);
+      bctx.fillRect(2 * dpr + gw, Math.round(y), 3 * dpr, Math.max(1, dpr));
+      bctx.fillText(text, gw + 7 * dpr, y);
+    }
   }
 
-  function shownLevels(reply) {   // the fixed replay limits when ticked, symmetric or plain by the box
+  function shownLevels(reply) {   // {limits, ticks}: the fixed replay limits when ticked, symmetric or plain by the box
     const symmetric = F.symmetricBox.checked ? 'symmetric' : 'plain';
     const levels = F.shown && F.shown.kind === 'frame' && F.fixed.checked && reply.fixed_levels ? reply.fixed_levels : reply.levels;
-    return levels[symmetric];
+    return { limits: levels[symmetric], ticks: levels.ticks[symmetric] };
   }
 
   function fieldTile(shown, table, low, high) {   // the field image (one pixel per display cell, v up)
@@ -1051,16 +1064,27 @@
     F.image.addEventListener('pointercancel', end, { once: true });
   }
 
+  // hover readout: the server's line (canvas readout rule) of the shown reply; one request in flight, latest next
+  let readoutBusy = false, readoutNext = null;
   function hover(event) {
     const shown = F.shown;
     if (!shown) return;
-    const reply = shown.reply, point = fieldPoint(event);
-    const [nu, nv] = reply.shape, [u0, u1, v0, v1] = reply.extent;
-    const iu = Math.floor(((point.u - u0) / (u1 - u0)) * nu), iv = Math.floor(((point.v - v0) / (v1 - v0)) * nv);
-    if (!point.inside || iu < 0 || iv < 0 || iu >= nu || iv >= nv) { F.readout.textContent = ''; return; }
-    const u = u0 + ((iu + 0.5) / nu) * (u1 - u0), v = v0 + ((iv + 0.5) / nv) * (v1 - v0);
-    F.readout.textContent = `${reply.axes[0]} = ${fmt(u)} m, ${reply.axes[1]} = ${fmt(v)} m: `
-      + `${fmt(shown.values[iu * nv + iv])}${reply.unit && reply.unit !== '1' ? ' ' + reply.unit : ''}`;
+    const point = fieldPoint(event);
+    if (!point.inside) { readoutNext = null; F.readout.textContent = ''; return; }
+    readoutNext = { id: shown.reply.array_id, u: point.u, v: point.v };
+    if (!readoutBusy) nextReadout();
+  }
+  async function nextReadout() {
+    const query = readoutNext;
+    readoutNext = null;
+    if (!query) return;
+    readoutBusy = true;
+    try {
+      const reply = await OS.api(`/api/results/readout?${qs(query)}`);
+      if (!readoutNext && F.shown && F.shown.reply.array_id === query.id) F.readout.textContent = reply.text;
+    } catch (e) { failed('Results: readout', e); }
+    finally { readoutBusy = false; }
+    nextReadout();
   }
 
   /* ---- exports / View in browser ---- */
@@ -1091,7 +1115,7 @@
     if (!path) return;
     const body = shownBody(path);
     body.cmap = F.cmap.value || F.shown.reply.cmap;
-    body.levels = shownLevels(F.shown.reply);
+    body.levels = shownLevels(F.shown.reply).limits;
     body.view = { width: F.image.clientWidth + F.bar.clientWidth, height: F.image.clientHeight };
     if (F.viewRange) {   // the zoomed view range (WYSIWYG)
       const view = fieldView(F.shown.reply);
@@ -1201,7 +1225,7 @@
     D.key = el('select', { onchange: () => fillDft() });
     D.wavelength = el('select');
     D.quantity = el('select');
-    D.show = el('button', { text: 'Show in the Field tab', onclick: () => showDft() });
+    D.show = el('button', { text: 'Show on canvas', onclick: () => showDft() });
     page.append(el('div', { class: 'res-form' }, 'Monitor', D.key, 'Wavelength', D.wavelength, 'Quantity', D.quantity,
       el('span'), D.show), el('div', { class: 'res-note', text: R.texts.dft_note, title: R.texts.dft_tip }));
   }
@@ -1218,7 +1242,7 @@
     const dft = D.key.value;
     const shown = await readField({ dft, frequency: D.wavelength.value, intensity: D.quantity.value,
                                     unfold: F.unfold.checked, mesh: F.mesh.checked }, 'dft');
-    if (shown) { F.dft = dft; selectTab('field'); }
+    if (shown) F.dft = dft;   // the canvas shows it (os:field-shown), as does the Field tab's map
   }
 
   /* ================================================================================= Curves & tables (xy) */

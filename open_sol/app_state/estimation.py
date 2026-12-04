@@ -7,6 +7,7 @@ import os
 import re
 
 from ..model.analytic import CURVE_RESULT_KINDS, RESULT_SAMPLE_NAMES
+from ..model.result_views import count_text
 from ..model.schema import Param
 from ..model.spec import EstimatedParameterSpec, EstimationCurveSpec, EstimationSpec, EstimationTargetSpec
 from .form_text import display_number, format_number
@@ -55,11 +56,6 @@ def estimated_parameter_names(estimation) -> list:
     """Names of the estimated parameters (malformed entries skipped)."""
     return [item.name for item in estimation_entries(estimation, 'parameters')
             if isinstance(item, EstimatedParameterSpec)]
-
-
-def count_text(count, noun):
-    """'1 measured value' / '3 measured values'."""
-    return f"{count} {noun}{'' if count == 1 else 's'}"
 
 
 def estimation_overview_text(estimation) -> str:

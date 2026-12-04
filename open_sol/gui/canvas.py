@@ -13,6 +13,7 @@ from ..app_state import canvas_texts
 from ..app_state.canvas_edit import DRAG_TOOLS as _DRAG_TOOLS, TOOLS
 from ..app_state.canvas_edit import DRAGGABLE_KINDS  # noqa: F401 (re-exported: settings_panel)
 from ..app_state.canvas_sweep import BUILD_MESH_TIP, MODEL_VALUES_TIP
+from ..app_state.result_pages import VIEW_IN_BROWSER_TIP
 from ..app_state.canvas_field import (DETAIL_DELAY_MS, dark_field, field_readout,
                                       uniform_tick_strings as _uniform_tick_strings)
 from ..app_state.canvas_model import (ELEMENT_EDGE_ALPHA, ELEMENT_RING_ALPHA, MIN_FRAME_FRACTION,
@@ -297,7 +298,7 @@ class ModelCanvas(SweepSlidersMixin, FieldImageMixin, InteractionMixin, QtWidget
         # over the plot's top-right corner (title row), field view only (_update_browser_button)
         self._browser_button = QtWidgets.QToolButton(self._plot_area)
         self._browser_button.setText('View in browser')
-        self.browser_button_tooltip = rich_tooltip(canvas_texts.VIEW_IN_BROWSER_TIP)   # also the Field tab's
+        self.browser_button_tooltip = rich_tooltip(VIEW_IN_BROWSER_TIP)   # also the Results Field tab's
         self._browser_button.setToolTip(self.browser_button_tooltip)
         self._browser_button.clicked.connect(lambda checked=False: self.view_in_browser_requested.emit())
         self._browser_button.hide()
