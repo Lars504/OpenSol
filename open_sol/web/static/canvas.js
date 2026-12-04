@@ -67,6 +67,7 @@
   let pointer = null;               // drag state
   let readoutPoint = null, readoutBusy = false;
   let detailTimer = 0, sweepTimer = 0, reloadTimer = 0;
+  let sceneLoading = false, reloadAgain = false;   // a scene load in flight; an event reload waits for it
   let tools = null;                 // /api/scene/tools
   let tool = 'select';
   let rubber = null;                // rubber band {kind, start, end, free, points, busy, sent}
@@ -108,6 +109,7 @@
 
   async function loadScene() {
     const token = ++sceneToken;
+    sceneLoading = true;
     try {
       const data = await OS.api('/api/scene' + viewQuery());
       if (data.valid) {
@@ -140,6 +142,11 @@
       await loadSelection();
     } catch (error) {
       if (token === sceneToken) OS.showError(`Model view: ${error.message || error}`);
+    } finally {
+      if (token === sceneToken) {
+        sceneLoading = false;
+        if (reloadAgain) { reloadAgain = false; loadScene(); }
+      }
     }
   }
 
@@ -221,8 +228,10 @@
   }
 
   function scheduleReload() {
+    // server events (a running sweep's steps, mesh store, issues): coalesced, and never cancelling a load in flight
+    // (a newer load supersedes the older one: steps faster than a load would never show)
     clearTimeout(reloadTimer);
-    reloadTimer = setTimeout(loadScene, RELOAD_DELAY_MS);
+    reloadTimer = setTimeout(() => { if (sceneLoading) reloadAgain = true; else loadScene(); }, RELOAD_DELAY_MS);
   }
 
   // ---------------------------------------------------------------- images
