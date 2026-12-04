@@ -17,7 +17,8 @@ Routes:
                                     an untitled copy, through file_rules.write_window_copy); refused (400,
                                     WindowStartError) when it does not start, with the end of its output, or when the
                                     copy cannot be written (the page shows Qt's '<title> failed' dialog)
-  GET  /api/about                   {title, html}: Help > About (app_state.defaults.about_html)
+  GET  /api/about                   {title, html, whats_this_tip}: Help > About (app_state.defaults.about_html)
+                                    and the What's this tip
   POST /api/shutdown {force}        Quit: stop the job, wait for the worker (SSE `shutdown` {state: 'waiting' |
                                     'stopped', text}), then stop the server (web.app exits); force: end the process
                                     at once (unsaved changes are lost), as Qt's Force quit.
@@ -32,7 +33,7 @@ import time
 from pathlib import Path
 
 from .. import __version__
-from ..app_state.defaults import ABOUT_TITLE, about_html
+from ..app_state.defaults import ABOUT_TITLE, WHATS_THIS_TIP, about_html
 from ..app_state.file_rules import WINDOW_TIP, copy_arguments, write_window_copy
 from ..app_state.run_status import QUIT_WAIT_TEXT
 from ..model.expressions import error_message
@@ -210,8 +211,8 @@ def register(app):
             threading.Thread(target=_close, args=(app,), name='open_sol-web-quit', daemon=True).start()
         return {'state': 'closing'}
 
-    app.route('GET', '/api/about', lambda _app, _req: {'title': ABOUT_TITLE, 'html': about_html(__version__)},
-              exact=True)
+    app.route('GET', '/api/about', lambda _app, _req: {'title': ABOUT_TITLE, 'html': about_html(__version__),
+                                                       'whats_this_tip': WHATS_THIS_TIP}, exact=True)
     app.route('GET', '/api/windows', windows, exact=True)
     app.route('POST', '/api/windows/new', new_window, exact=True)
     app.route('POST', '/api/shutdown', shutdown, exact=True)

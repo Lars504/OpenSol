@@ -58,9 +58,10 @@ from ..app_state.results_tabs import dft_field_data, dft_intensity_choices, key_
 from ..app_state.results_text import (SECTORS_TIP, built_text, field_choice_text, field_list_tip, field_title,
                                       out_of_date_text, physics_text, sectors_table, study_finished_text,
                                       study_lost_reason)
+from ..app_state.defaults import USER_ERRORS as USER_EDIT_ERRORS   # a refused document edit
 from ..app_state.tree import derived_operation_text
 from ..model.analytic import split_key
-from ..model.expressions import ExpressionError, error_message
+from ..model.expressions import error_message
 from .jsonify import ARRAY_KEY
 from .results_views import (ComparedFiles, ResultsState, build_context, build_view, line_profile, tab_keys,
                             view_payload)
@@ -69,7 +70,6 @@ ROUTE_PREFIX = '/api/results'
 PAGE_PREFIX = '/page/'
 FPS_RANGE = (1, 60)   # replay frame rates offered (the Qt spin box range)
 _NO_BUILD = 'No results yet: build or compute the model first.'
-USER_EDIT_ERRORS = (ValueError, KeyError, ExpressionError)   # a refused document edit (gui.helpers.USER_ERRORS)
 _BUSY = 'A job is running: results are fetched when it has finished.'
 _TABLE_SUFFIXES = ('.npz', '.csv')
 _DISPLAYS_KEPT = 64   # field replies whose hover readout is served (a replay holds one per frame)

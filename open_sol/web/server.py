@@ -73,7 +73,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from ..app_state.defaults import DEFAULT_TEMPLATE
+from ..app_state.defaults import DEFAULT_TEMPLATE, USER_ERRORS as EDIT_ERRORS
 from ..app_state.document import ModelDocument
 from ..app_state.tree import select_geometry_range
 from ..model.expressions import error_message
@@ -93,9 +93,9 @@ CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag
 JOB_LOG_MAX_LINES = 100_000                 # as gui.main_window._JOB_LOG_MAX_LINES (View in browser / run log)
 _JOB_LOG_EVENTS = {'log': 'level', 'error': None}   # broadcast types recorded in app.job_log (None: level 'error')
 MAX_BODY_BYTES = 64 * 1024 ** 2
-# user errors: a message for the user, no traceback (gui.helpers.USER_ERRORS + the file errors of open / save)
-USER_ERRORS = (ValueError, KeyError, FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError,
-               FileExistsError)
+# user errors of a request: a message for the user, no traceback (app_state.defaults.USER_ERRORS + the file errors of
+# the file routes)
+USER_ERRORS = EDIT_ERRORS + (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError, FileExistsError)
 _LOOPBACK_NAMES = frozenset({'127.0.0.1', 'localhost', '::1', '[::1]'})
 _CONTENT_TYPES = {'.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
                   '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8',

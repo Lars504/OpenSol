@@ -23,9 +23,6 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | `web/results_views._fetch_feature_results`, `_derived_curve_plots` | `gui/results._fetch_feature_results`, `_evaluate_derived_curves` | move both to `app_state/results_study` (or model.result_views); gui and web import them |
 | `plot.js` style groups (LABEL / AXIS / LEGEND / SCALE_BAR / EXPORT groups), `LINE_CHOICES`, `MARKER_CHOICES`, `CHOICE_LABELS`, `CURVE_DEFAULTS`, tips; `DEFAULT_STYLE` | `gui/plot_controls._*_STYLE_GROUPS`, `_LINE_CHOICES`, `_MARKER_CHOICES`, `_CHOICE_LABELS`, `_DEFAULT_CURVE_SETTINGS`, `_*_TIP`; `viz.curve_figure.PlotStyle` defaults | one app_state module with the groups / choices / tips; the server sends them (as the canvas tools texts); `PlotStyle().to_dict()` for the defaults |
 | `plot.js SERIES_COLORS` | `app_state.results_plots.SERIES_COLORS` | send it with the plot data (or with `/api/results/tabs`) |
-| `web/server.USER_ERRORS`, `web/results_api.USER_EDIT_ERRORS` | `gui/helpers.USER_ERRORS` | one tuple in app_state (the server's adds file errors: keep that as a named superset) |
-| `web/worker_pump._JOB_END_EVENTS` | `gui/worker_bridge._JOB_END_EVENTS` | kept in step until worker_bridge is deleted |
-| `web/app_settings.SETTINGS_ORGANIZATION` / `SETTINGS_APPLICATION` | `gui/main_window` (same names) | gui imports them from app_settings' new home in app_state, or they go with gui |
 | `web/scene_export` imports the private `plot_export._export_path`, `_ticks` | - | make them public in plot_export (two users) |
 
 ## 1. Module inventory (open_sol/gui, 12 660 lines)
@@ -42,7 +39,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | `canvas` | 1303 | `app_state.canvas_model` / `canvas_scene` / `canvas_texts` + `scene_api` + `canvas.js` | **partial**: no Figure box (the canvas PlotPanel: Labels, scale bar and Exports editing of `canvas_plot_style`, export path, dpi); the stored style is used (scale bar, export) |
 | `preview_3d` | 220 | `scene_export` (Agg PNG) + `canvas.js` | **done** |
 | `mesh_preview` | 47 | `app_state.mesh_store` + `mesh_api` + `mesh.js` | **done** |
-| `worker_bridge` | 330 | `web/worker_pump.py` | **done** (kept in step until gui is deleted) |
+| `worker_bridge` | 120 | `web/worker_pump.py`; both mix in `app_state.worker_jobs.WorkerJobs` (every job rule) | **done** |
 | `helpers` | 160 | `app_state.mesh_texts` / `file_rules` / `estimation`, `settings_api` file browser, `app_settings` | **done** |
 | `settings_widgets` | 80 | `forms.js`, `app.css` | **done** |
 | `forms` | 1073 | `app_state.form_text` + `forms_core` + `forms.js` | **done** (`markdown_plain_text`: section 0) |
@@ -87,8 +84,10 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | Help > What's this, About | done (agent-verified) |
 | Toolbar progress bar + ETA + stages, Progress tab | done (agent-verified) |
 | Status bar: memory, run state, file path | done (agent-verified) |
-| Messages tab (Clear messages), uncaught exceptions | done (agent-verified) |
-| Validation tab (double-click selects the node) | done (agent-verified) |
+| Messages tab (Copy / Select all / Clear messages), uncaught exceptions | done (agent-verified) |
+| Validation tab (Level / Node / Message, tab title counts, double-click selects the node) | done (agent-verified) |
+| File failures: log line + message box (open / save / example / new window / Save run / Save picture) | done (agent-verified) |
+| Compute refused for validation errors (Validation tab, status text) | done (agent-verified) |
 | Document notices and refused edits | done (agent-verified) |
 | Commit pending edit before Build / Compute / save / discard | done (agent-verified) |
 | Window layout persistence | done (agent-verified) |
@@ -104,13 +103,15 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | Union / Intersection / Difference | done (agent-verified) |
 | Add / Remove parameter estimation; derived values / curves | done (agent-verified) |
 | Hover highlights the node on the canvas | done (agent-verified) |
+| Keys (Up / Down / Home / End, Left / Right collapse / expand / parent / child, F2 rename), empty-area menu, a click raises Settings (Results node: the results), a study start selects Results | done (agent-verified) |
 
 ### Settings forms
 | feature | done |
 |---|---|
 | Every Param editor with red marks and tooltips | done (agent-verified) |
 | SelectionPicker | done (agent-verified) |
-| Markdown description view / editor (`app_state.markdown_html`) | done (agent-verified) |
+| Markdown description view / editor (`app_state.markdown_html`; double-click, Enter, F2) | done (agent-verified) |
+| What's this on a setting label: the Param's full help | done (agent-verified) |
 | Parameters table, sweep, adaptation, estimation group, Load measured data | done (agent-verified) |
 | Solver node 'Used by', Show solve flow…, greyed choices | done (agent-verified) |
 | Mesh forms (sizes, refinements, axis options, bands, segments, memory override, Build mesh, estimates) | done (agent-verified) |
@@ -157,7 +158,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 |---|---|
 | Plot / unit / series combos, note and error lines | done (agent-verified) |
 | Axes, Curves, Labels, Exports tabs; shared PlotStyle per key (+ Defaults) | done (agent-verified) |
-| Export plot (WYSIWYG), Export curve data, Compare data | done (agent-verified) |
+| Export plot (WYSIWYG), Export curve data, Compare data (several files: `OS.fileDialog` open_many) | done (agent-verified) |
 | Mouse zoom kept across redraws; wheel over an axis zooms that axis | done (agent-verified) |
 
 ### Other windows
@@ -205,7 +206,7 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 | item | owner files | what is missing |
 |---|---|---|
 | Canvas Figure box | `canvas.js`, `plot.js createControls` | a canvas mode of `createControls` (Labels, scale bar and Exports groups over `canvas_plot_style`, no Curves tab), canvas.js applying the PlotStyle fields it draws (font, sizes, scale bar), export path / dpi; the Field tab shows the same box |
-| Section 0 copies | results_views, plot.js, server / results_api, scene_export | as listed there |
+| Section 0 copies | results_views, plot.js, scene_export | as listed there |
 | Canvas differences kept on purpose | `canvas.js` | ellipse ROI handles are four edge grips (pyqtgraph: one scale and one rotate handle); no pyqtgraph ViewBox context menu (View All, X / Y axis, Mouse mode, Export…: the toolbar has Fit and Export); double-click fits the view (web only); View in browser sits in the canvas toolbar, not the plot corner |
 
 ## 5. Before deleting open_sol/gui
@@ -217,12 +218,10 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
 - Qt-free names still defined in gui (ast scan: top-level functions / constants naming no Qt object). None is imported
   outside gui; check each against section 0 before deleting:
   - with a web or app_state counterpart (delete with gui): `app._install_exception_hooks` (`server.report_error`),
-    `helpers.USER_ERRORS` / `run_user_operation` (section 0), `worker_bridge._JOB_END_EVENTS` / `_invoke`
-    (worker_pump), `results._fetch_feature_results` / `_evaluate_derived_curves` (section 0),
+    `helpers.run_user_operation` (the server's USER_ERRORS refusals), `results._fetch_feature_results` / `_evaluate_derived_curves` (section 0),
     `results_common._error_text` (bridge call failures: worker_pump), `plot_view.write_export` (results_api export
-    replies), `PlotPanel._best_corner` (plot.js 'best' legend), `main_window._WHATS_THIS_TIP` (app.js has its own
-    wording: move to app_state if both must agree), `main_window.SETTINGS_ORGANIZATION` / `SETTINGS_APPLICATION`
-    (`web.app_settings`), the `plot_controls` style groups, choices and tips (section 0).
+    replies), `PlotPanel._best_corner` (plot.js 'best' legend), the `plot_controls` style groups, choices and tips
+    (section 0).
   - Qt export / drawing glue with no web use (plot_export draws from what plot.js sends): `plot_controls._shared_style`,
     `_drawn_tick_levels`, `_keep_drawn_ticks`, `_drawn_axis_ticks`, `_single_sample`, `_data_range`,
     `_colorbar_data`, `_pen_width_pt`; `canvas._PG_SYMBOLS`, `_plain_html`; `InteractionMixin._ellipse_origin`.
@@ -246,8 +245,10 @@ imports the same name. Never copy it into web/ or JS. Copies still open:
   | `last_directory` | helpers | `last_directory`, plus `directories` per kind (model, run, export, import) |
   | `main_window/geometry`, `main_window/state` | main_window | `layout` (pane sizes; Qt byte blobs: not migrated) |
   | `curve_plot_style`, `canvas_plot_style` (PlotStyle JSON text) | plot_controls | same keys (an object of PlotStyle fields) |
-  No migration is written: either add a one-off import of the three portable keys (recent_files, last_directory, the
-  two plot styles) or accept the loss.
+  `web.qt_settings.import_qt_settings` (web.app start) imports recent_files, last_directory and the two plot styles
+  once per settings file from the Linux INI (Qt-free reader; checked against QSettings(IniFormat)); keys the JSON
+  holds win; the window layout is not imported. Windows (registry) and macOS (plist) are not imported (INSTALL.md
+  says so).
 - Delete: `open_sol/gui/`, `gui/sub_structure_conventions.md` (move rules still true for the web GUI into
   `web/sub_structure_conventions.md` / the app_state sub file first: thread rule, bridge state, post-processing,
   snapshots, meshes, examples naming, solve flow), `app_state/document`'s gui re-export note.

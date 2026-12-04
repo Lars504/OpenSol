@@ -14,7 +14,7 @@ from .. import __version__
 from ..app_state.canvas_edit import CANVAS_TOOLS as _CANVAS_TOOLS, TOOLBAR_TOOLS as _TOOLBAR_TOOLS, add_object_kinds
 from ..app_state.run_status import (BUILD_MEMORY_HEADERS, BUILD_MEMORY_TIP, MEMORY_LEGEND, MEMORY_STARTING,
                                      PROGRESS_BAR_TIP, PROGRESS_FIELDS, PROGRESS_STEPS, QUIT_WAIT_TEXT, RunStatus)
-from ..app_state.defaults import ABOUT_TITLE, about_html
+from ..app_state.defaults import ABOUT_TITLE, SETTINGS_APPLICATION, SETTINGS_ORGANIZATION, WHATS_THIS_TIP, about_html
 from ..app_state.file_rules import (NO_RUN_TO_SAVE, WINDOW_TIP, copy_arguments, default_run_name, run_saved_text,
                                      write_window_copy)
 from ..app_state.result_pages import (MODE_DEFAULT_GROUPS, MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES,
@@ -35,8 +35,6 @@ from .preview_3d import Preview3DPanel
 from .results import ResultsPanel
 from .settings_panel import SettingsPanel
 
-SETTINGS_ORGANIZATION = 'open_sol'
-SETTINGS_APPLICATION = 'open_sol'
 _MAX_RECENT_FILES = 10
 _WORKER_POLL_MS = 250
 _STATUS_TIMEOUT_MS = 6000
@@ -48,7 +46,6 @@ _MESSAGES_HANGING_INDENT_COLUMNS = 9   # wrapped / continuation lines start belo
 _MESSAGES_GAP_PX = 4                   # space between two messages
 _COMPUTE_ICON_COLOR = '#2e9d44'
 _STOP_ICON_COLOR = '#d32f2f'
-_WHATS_THIS_TIP = "Click a setting's label to read its full technical description (Shift+F1)."
 
 
 class _MessagesView(QtWidgets.QTextEdit):
@@ -422,8 +419,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                                      tip='Show the last result field on the canvas')
         self.about_action = self._make_action('&About open_sol', self._show_about)
         self.whats_this_action = QtWidgets.QWhatsThis.createAction(self)
-        self.whats_this_action.setStatusTip(_WHATS_THIS_TIP)
-        self.whats_this_action.setToolTip(_WHATS_THIS_TIP)
+        self.whats_this_action.setStatusTip(WHATS_THIS_TIP)
+        self.whats_this_action.setToolTip(WHATS_THIS_TIP)
 
     def _create_toolbar(self):
         toolbar = self.addToolBar('Main toolbar')

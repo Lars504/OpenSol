@@ -772,8 +772,9 @@ async function examplesMenu() {
   return convert(tree.children);
 }
 
-function helpMenu() {
-  return [item("What's this?", startWhatsThis, { key: 'Shift+F1', tip: WHATS_THIS_TIP }), SEP,
+async function helpMenu() {
+  const about = await aboutTexts();
+  return [item("What's this?", startWhatsThis, { key: 'Shift+F1', tip: about.whats_this_tip }), SEP,
           item('About open_sol', showAbout)];
 }
 
@@ -808,12 +809,20 @@ async function openMenubarMenu(index) {
 }
 
 /* ================================================================================== what's this / about */
-const WHATS_THIS_TIP = 'Click a control or a setting\'s label to read its description (Shift+F1; Esc cancels).';
+/* GET /api/about once: the About title / text and the What's this tip (app_state.defaults, Qt's wording) */
+let aboutReply = null;
+function aboutTexts() {
+  if (!aboutReply) {
+    aboutReply = getJSON('/api/about');
+    aboutReply.catch(() => { aboutReply = null; });   // retried next time
+  }
+  return aboutReply;
+}
 let whatsThis = false, whatsThisPopup = null;
-function startWhatsThis() {
+async function startWhatsThis() {
   whatsThis = true;
   document.body.classList.add('whats-this');
-  notice(WHATS_THIS_TIP);
+  try { notice((await aboutTexts()).whats_this_tip); } catch (e) { showError("What's this text unavailable", e.message, e.traceback); }
 }
 function endWhatsThis() { whatsThis = false; document.body.classList.remove('whats-this'); }
 function whatsThisClick(e) {
@@ -833,7 +842,7 @@ function whatsThisClick(e) {
 
 async function showAbout() {
   let about;
-  try { about = await getJSON('/api/about'); } catch (e) { showError('About failed', e.message, e.traceback); return; }
+  try { about = await aboutTexts(); } catch (e) { showError('About failed', e.message, e.traceback); return; }
   const text = el('div', { class: 'msg' });
   text.innerHTML = about.html;   // app_state.defaults.about_html: fixed rich text of the server
   openModal([el('header', {}, el('span', { text: about.title })), text,
@@ -925,8 +934,6 @@ function renderTree() {
       if (key === RESULTS_KEY) showResults();
       else if (panels.has('settings')) showPanel('settings');
     });
-    // gui.model_tree node_hovered -> the canvas hover highlight of the node's entities
-    row.addEventListener('pointerenter', () => hoverNode(node.path));
     row.addEventListener('dblclick', () => { if (kids.length) toggle(key); });
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -955,13 +962,6 @@ function renderTree() {
 }
 
 const RESULTS_KEY = pathKey(['computed_results']);   // app_state COMPUTED_RESULTS_NODE
-let hoveredKey = null;
-function hoverNode(path) {
-  const key = path ? pathKey(path) : null;
-  if (key === hoveredKey) return;
-  hoveredKey = key;
-  if (typeof OS.highlight === 'function') OS.highlight(path ? { node: path } : null);
-}
 
 /* tree keys (QTreeWidget): Up / Down / Home / End move the selection over the shown rows, Left collapses or goes to
    the parent, Right expands or goes to the first child, F2 renames (the node menu's Rename entry) */
@@ -1691,7 +1691,6 @@ async function start() {
   wireToolbar();
   on('canvas_tool', renderToolButtons);
   $('tree').addEventListener('keydown', treeKey);
-  $('tree').addEventListener('pointerleave', () => hoverNode(null));
   $('treePane').querySelector('.body').addEventListener('contextmenu', treeBackgroundMenu);
   wireSplitters();
   document.addEventListener('keydown', onKeyDown);
