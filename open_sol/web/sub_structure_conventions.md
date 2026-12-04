@@ -63,3 +63,14 @@ there and in `static/` together.
   metre coordinates x a large scale lose precision); line width `1 / scale` keeps one CSS pixel.
 - 'Override memory warning' is `POST /api/mesh/memory_override` (one 'all' edit of `solver_defaults.memory_check`),
   offered by the same rule as the mesh form (`memory_verdict` over, or already overridden).
+
+## Front end (`static/`)
+
+- Every asset path is absolute (`/static/...`).
+- Plugins use only `window.OS`; a plugin's `mount` runs once, its `update` after every state refetch.
+- `OS.command` rejects after it has already shown the refusal: callers must `.catch` (and not show it again).
+- `set` keys are dotted paths (`domain.size_x`, `settings.wavelength`); names change only through `rename`.
+- Events with `current: false` (a job of a replaced document) never reach `OS.on` handlers.
+- Every POST is JSON (the server's origin guard refuses anything else).
+- A custom `formRenderer` keeps the focused input itself (a refetch must not steal focus or the typed text).
+- The theme variables are copied from `viz/field_viewer.html`: change both together.

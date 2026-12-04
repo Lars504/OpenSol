@@ -17,8 +17,8 @@ Built-in protocol (the front end in static/ is written against it):
                          live_results {results, current}, memory {MemoryStatus fields}, device {DeviceInfo fields},
                          run_state {built, running, paused, job}, sweep_step / sweep_value_done {event fields,
                          current}, error {message, traceback}. current = False: a job of a replaced document.
-  GET  /api/state        {spec, tree, selected, geometry_group, issues, can_undo, can_redo, undo_text, redo_text,
-                         dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
+  GET  /api/state        {spec, tree, selected, node (model_view.node_dict: null for groups), geometry_group, issues,
+                         can_undo, can_redo, undo_text, redo_text, dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
                          startup_errors}
   GET  /api/describe     model.describe.describe(as_dict=True) (?topic=<describe topic> for one topic)
   POST /api/command      {op, args} -> {ok: true, result} | {ok: false, error} (ops: COMMANDS below)
