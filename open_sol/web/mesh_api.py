@@ -4,7 +4,9 @@ app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 Routes (register):
   GET  /api/estimates          estimates_json(document): every mesh's estimate (and its colour), the memory estimate
                                against the budgets (bars, per mesh / physics / owner), the memory verdict and the
-                               'Override memory warning' state, the run-time estimates. Plain JSON (no arrays).
+                               'Override memory warning' state, the run-time estimates. Plain JSON (no arrays);
+                               every number shown comes as text (mesh `texts`, `*_text`: format_quantity /
+                               format_bytes), mesh.js formats nothing.
   POST /api/mesh/build         {mesh: name ('' / missing = the default mesh)}: the mesh form's Build mesh (a preview
                                on the worker, logged) -> {refusal: '' when started}
   GET  /api/mesh/status        ?mesh=: the mesh form's Build mesh status line -> {mesh, element, pending, text}
@@ -26,6 +28,7 @@ import threading
 
 from ..app_state.results_study import adapted_mesh_estimates, last_level
 from ..app_state.document import EstimateFailure
+from ..app_state.form_text import format_quantity
 from ..app_state.mesh_store import AUTO_PREVIEW_DELAY_S, ELEMENT_NAMES, ElementMeshStore
 from ..app_state.mesh_texts import mesh_color
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -183,7 +186,8 @@ def _mesh_json(document, index, mesh_spec, used) -> dict:
     estimate, error = document.mesh_estimate(name)
     entry = {'name': name, 'index': index, 'color': mesh_color(document.spec, name), 'used': used,
              'error': error or None, 'kind': None, 'kind_text': '',
-             'element': False, 'size_text': '', 'counts_built': False, 'awaits_built': False}
+             'element': False, 'size_text': '', 'counts_built': False, 'awaits_built': False,
+             'texts': {'nodes': '', 'smallest': '', 'largest': '', 'time_step': ''}}
     if estimate is None:
         return entry
     kind = estimate.kind
@@ -205,6 +209,12 @@ def _mesh_json(document, index, mesh_spec, used) -> dict:
                      n_elements=int(estimate.n_cells), n_cells=int(estimate.n_cells), uniform=bool(estimate.uniform),
                      npml_sides={face: int(count) for face, count in estimate.npml_sides.items()},
                      size_text=f"{estimate.nx} × {estimate.ny}{f' × {estimate.nz}' if three_d else ''} cells")
+    # the Meshes table's cells (mesh.js shows them as given)
+    free = entry['element']
+    entry['texts'] = {'nodes': f"{entry['n_nodes']:,}" if free else '',
+                      'smallest': format_quantity(entry['h_min'] if free else entry['dx_min'], 'm', 3),
+                      'largest': format_quantity(entry['h_max'] if free else entry['dx_max'], 'm', 3),
+                      'time_step': '' if entry['dt'] is None else format_quantity(entry['dt'], 's', 3)}
     return entry
 
 
@@ -222,6 +232,7 @@ def _memory_json(spec, memory, gpu_budget, host_budget, backend) -> dict:
         'host': int(held.host),
         'gpu_steady': int(memory.gpu_steady), 'gpu_build_peak': int(memory.gpu_build_peak),
         'gpu_run': int(memory.gpu_run), 'external_peak': int(memory.external_peak),
+        'external_peak_text': format_bytes(memory.external_peak),
         'peak_in_build': bool(memory.peak_in_build) if backend != 'cpu' else False,
         'run_peak_phase': memory.run_peak_phase if backend != 'cpu' else '',
         'bars': bars,
@@ -240,7 +251,8 @@ def _bar(label, size, budget) -> dict:
 
 def _owners_json(items) -> list:
     return [{'owner': memory_owner_text(owner), 'bytes': int(size), 'text': format_bytes(size),
-             'items': [{'label': label, 'bytes': int(item_size)} for label, item_size in held[:8]]}
+             'items': [{'label': label, 'bytes': int(item_size), 'text': format_bytes(item_size)}
+                       for label, item_size in held[:8]]}
             for owner, size, held in memory_by_owner(items)[:_LARGEST_OWNERS]]
 
 

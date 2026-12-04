@@ -30,24 +30,6 @@
     return node;
   }
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
-  const SI = [[1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'], [1e-15, 'f']];
-  function fmtSI(value, unit) {
-    if (value === null || value === undefined) return '';
-    if (!Number.isFinite(value)) return String(value);
-    if (value === 0) return `0 ${unit}`;
-    const a = Math.abs(value);
-    const [scale, prefix] = SI.find(([s]) => a >= s * 0.9995) || SI[SI.length - 1];
-    return `${Number((value / scale).toPrecision(3))} ${prefix}${unit}`;
-  }
-  const fmtInt = (n) => (n === null || n === undefined ? '' : Number(n).toLocaleString('en-US'));
-  function fmtBytes(n) {   // as core.gpu_memory.format_bytes
-    if (n === null || n === undefined) return 'n/a';
-    const a = Math.abs(n);
-    if (a < 1024) return `${n} B`;
-    if (a < 1024 ** 2) return `${(n / 1024).toFixed(1)} KiB`;
-    if (a < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MiB`;
-    return `${(n / 1024 ** 3).toFixed(2)} GiB`;
-  }
   function table(columns, rows) {
     return h('table', { class: 'mesh-table' },
       h('thead', {}, h('tr', {}, columns.map((c) => h('th', { text: c })))),
@@ -123,7 +105,7 @@
       for (const bar of est.memory.bars) parts.push(memoryBar(bar));
       if (est.backend !== 'cpu' && est.memory.external_peak) {
         parts.push(h('div', { class: 'mesh-dim', text:
-          `of which ${fmtBytes(est.memory.external_peak)} for the direct solver (outside the memory pool)` }));
+          `of which ${est.memory.external_peak_text} for the direct solver (outside the memory pool)` }));
       }
       if (est.backend !== 'cpu') {
         parts.push(h('div', { class: 'mesh-dim', text: est.memory.peak_in_build ? 'Peak reached while building.'
@@ -167,9 +149,7 @@
         const name = h('td', {}, swatch(m.color), m.name, m.used ? '' : h('span', { class: 'mesh-dim', text: ' (unused)' }));
         if (m.error) return [name, h('td', { class: 'mesh-bad', colspan: 7, text: m.error })];
         const free = m.element;
-        return [name, m.kind_text, m.size_text, free ? fmtInt(m.n_nodes) : '',
-          fmtSI(free ? m.h_min : m.dx_min, 'm'), fmtSI(free ? m.h_max : m.dx_max, 'm'),
-          m.dt === null ? '' : fmtSI(m.dt, 's'),
+        return [name, m.kind_text, m.size_text, m.texts.nodes, m.texts.smallest, m.texts.largest, m.texts.time_step,
           free ? h('td', { class: m.counts_built ? '' : 'mesh-warn',
             text: m.counts_built ? 'built mesh' : 'from the sizes' }) : (m.uniform ? 'uniform' : 'graded')];
       })));
@@ -190,7 +170,7 @@
         if (!owners.length) return;
         parts.push(h('h3', { text: title }));
         parts.push(table(['Held by', 'Memory', 'Largest items'], owners.map((o) => [o.owner, o.text,
-          h('td', { class: 'mesh-dim', text: o.items.slice(0, 3).map((i) => `${i.label} ${fmtBytes(i.bytes)}`).join('; ') })])));
+          h('td', { class: 'mesh-dim', text: o.items.slice(0, 3).map((i) => `${i.label} ${i.text}`).join('; ') })])));
       };
       ownerTable('Graphics card memory at the peak', est.memory.device_owners);
       ownerTable('Processor memory', est.memory.host_owners);

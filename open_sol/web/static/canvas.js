@@ -2044,6 +2044,12 @@
     // a running sweep's value (scene_api: sweep_step hook; cleared when the study ends)
     for (const type of ['scene_sweep', 'study_finished', 'study_failed']) OS.on(type, () => { if (el) scheduleReload(); });
     OS.on('profile_line_set', setProfileLine);
+    // Study > Show geometry / mesh / results (app.js; gui.canvas show_geometry / show_mesh / show_field): the field
+    // view without a field shows its banner, as Qt
+    OS.on('canvas_show', ({ mode }) => {
+      if (!MODES.some(([name]) => name === mode)) throw new Error(`canvas_show: unknown mode ${JSON.stringify(mode)}`);
+      if (el) setMode(mode); else choices.mode = mode;   // not mounted yet: the mount loads that view
+    });
     // the Convergence tab's level changed: the field view's 'Show mesh' draws that level's meshes (the server reads
     // them from the study summary: scene_api, results_study.adapted_mesh_estimates; gui canvas.set_results_meshes)
     OS.on('results_meshes', () => { if (el && choices.mode === 'field') scheduleReload(); });
