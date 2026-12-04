@@ -7,7 +7,8 @@ import numbers
 from dataclasses import replace
 
 from ..core.constants import FACE_LABELS, FACE_LABELS_3D, FACES, FACES_3D
-from ..model.expressions import ExpressionError, evaluate_scalar, referenced_names
+from ..model.analytic import split_curve_input
+from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
 from ..model.geometry import (GEOMETRY_KINDS, boundary_entities, domain_entities, interface_entities, line_entities,
                               point_entities)
 from ..model.schema import check_value
@@ -333,3 +334,63 @@ def selection_entries(spec, kind, allow_outer_faces=True, allow_interior=True, o
             entries.append((selection.name, f'{selection.name}  (named selection)',
                             ', '.join(map(str, selection.entities))))
     return entries
+
+
+# ---- stored cut planes and derived-curve inputs (gui.forms StoredCutsEdit / CurveInputsEdit, web forms) ----
+def stored_cuts_text(value):
+    """Editor text 'axis, position; ...' of a StudySpec.stored_cuts value."""
+    if not isinstance(value, (list, tuple)):
+        return value_text(value)
+    return '; '.join(', '.join(value_text(item) for item in cut) if isinstance(cut, (list, tuple))
+                     else value_text(cut) for cut in value)
+
+
+def parse_stored_cuts(text):
+    """([[axis, position], ...], None) of 'axis, position; ...' text, or (None, problem)."""
+    cuts = []
+    for index, cut_text in enumerate(part for part in split_top_level(text.strip(), ';') if part):
+        parts = split_top_level(cut_text, ',')
+        if len(parts) != 2 or parts[0].lower() not in ('x', 'y', 'z') or not parts[1]:
+            return None, f'cut {index + 1}: expected "axis, position" with axis x, y or z (cuts separated by ";")'
+        cuts.append([parts[0].lower(), parse_number_or_text(parts[1])])
+    return cuts, None
+
+
+def stored_cuts_check(param, text, ctx):
+    """(problem, info) of stored-cuts text: the parse problem, else the first position check_value refuses (a failed
+    referenced parameter named first), else (None, 'N cut planes')."""
+    cuts, problem = parse_stored_cuts(text)
+    for axis, position in cuts or ():
+        if problem is None:
+            problem = check_value(param, position, ctx.parameters, frozenset())
+            if problem is not None:
+                problem = f'cut {axis}: ' + (ctx.failed_parameter_problem(position) or problem)
+    if problem is not None:
+        return problem, ''
+    return None, f"{len(cuts)} cut plane{'' if len(cuts) == 1 else 's'}"
+
+
+def curve_inputs_text(inputs):
+    """Editor text of a derived curve's inputs dict: one 'alias = reference' line each."""
+    if not isinstance(inputs, dict):
+        return value_text(inputs)
+    return '\n'.join(f'{alias} = {value_text(reference)}' for alias, reference in inputs.items())
+
+
+def parse_curve_inputs(text):
+    """({alias: 'physics.feature:sample'}, None) of one 'alias = reference' line each, or (None, problem)."""
+    inputs = {}
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        alias, separator, reference = (part.strip() for part in line.partition('='))
+        if not separator or not is_identifier(alias):
+            return None, f"line {number}: expected 'alias = physics.feature:sample'"
+        if alias in inputs:
+            return None, f'line {number}: alias {alias!r} is used twice'
+        try:
+            split_curve_input(reference)
+        except ValueError as exc:
+            return None, f'line {number}: {exc}'
+        inputs[alias] = reference
+    return inputs, None

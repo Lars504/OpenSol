@@ -1,359 +1,220 @@
 """Declarative settings forms of the browser GUI (Qt-free mirror of gui.settings_panel's `_build_node` forms):
-GET /api/forms/node?path=<json> describes the form of one tree node from the schema Params and the current spec,
-POST /api/forms/edit {path, edit, args} applies one edit of it through the document's mutate functions.
+GET /api/forms/node?path=<json> describes the form of one tree node, POST /api/forms/edit {path, edit, args} applies
+one field edit of it through the document's mutate functions, POST /api/forms/check {path, key, text} checks
+uncommitted text (protocol: web.forms_core). This module holds the routes and the model, parameter, geometry,
+selection, physics, feature, coupling, solver, study and estimation builders; forms_mesh, forms_material and
+forms_results the others. Texts, rules and edits come from app_state (node_forms, study_form, estimation, mesh_form,
+material_form, result_settings), shared with the Qt forms."""
+from functools import partial
 
-Description: {path, title, summary, details, issues: [{severity, message}], sections: [{title, note, fields}]} or
-{path, title, fallback: true, reason} for nodes this module does not describe (the generic editor shows them).
-Field: {key, label, kind, value, text, choices: [{value, label, tip, disabled}], unit, tip, min, max, enabled, issue,
-readback, placeholder, single}; kind 'number' | 'expression' | 'list' | 'table' | 'text' | 'markdown' | 'choice' |
-'bool' | 'names' | 'selection' | 'readonly'. Number-like, list, table and text fields are committed as text
-(args {key, text}) and parsed here by their Param kind (as gui.forms' editors parse them); the others as JSON values
-(args {key, value}). A check_value problem never blocks the commit (as in the Qt forms: the value is stored and
-shown in red); a parse problem does (ValueError -> 400). An edit reply may carry a `note` (an edit side effect the
-Qt GUI reports in its status bar). Texts, parse rules and Param rewrites come from app_state.form_text / node_forms
-(shared with the Qt forms)."""
-import json
-from dataclasses import replace
-
-from ..app_state.document import issue_node_path, solver_users
-from ..app_state.form_text import (SELECTION_KIND_LABELS, FormContext, list_text, param_tooltip, parse_list,
-                                   parse_number_or_text, parse_table, same_value, selection_entries, shown_unit,
-                                   table_text, value_text)
-from ..app_state.node_forms import (COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS, DOMAIN_PARAMS, ENABLED_TIP, MAX_EVERY,
-                                    NEW_MESH_ENTRY, NEW_MESH_LABEL, NEW_MESH_TIP, PHYSICS_EVERY_TIP, PHYSICS_MESH_TIP,
-                                    SELECTION_KIND_TIP, SELECTION_SIDE_LABELS, SELECTION_SIDE_TIP, axis_params,
-                                    coupling_params, domain_edit, domain_values, feature_params, node_title,
-                                    set_mesh_mode, shown_physics_settings)
+from ..app_state.document import ESTIMATION_NODE
+from ..app_state.estimation import (CURVE_SIGMA, CURVES_TIP, DATA_FILE_SUFFIXES, DATA_TIP, EDIT_ESTIMATION_TIP,
+                                    ESTIMATION_FORM_INTRO, ESTIMATION_INTRO, ESTIMATION_METHOD_LABELS, ESTIMATION_TIP,
+                                    INITIAL, LOAD_DATA_TIP, LOWER, MAX_ESTIMATION_RUNS, NO_CURVE_SOURCE_HINT,
+                                    NO_DERIVED_VALUE_HINT, PARAMETER_NAME_TIP, PARAMETERS_TIP, REMOVE_ESTIMATION_TIP,
+                                    SETTING_ROWS, SOURCE_TIP, TARGET_NAME_TIP, TARGET_SIGMA, TARGET_VALUE,
+                                    TARGETS_TIP, UPPER, add_estimation_item_edit, curve_data_edit, curve_sigma_state,
+                                    curve_source_entries, estimation_blocker, estimation_entries, estimation_overview_text, estimation_setting_edit, estimation_setting_rows,
+                                    estimation_toggle, estimation_value_edit, initial_placeholder, measured_data_info,
+                                    measured_data_text, parse_measured_data, read_measured_data,
+                                    remove_estimation_item_edit, study_estimation)
+from ..app_state.form_text import (SELECTION_KIND_LABELS, parse_stored_cuts, stored_cuts_check, stored_cuts_text,
+                                   value_text)
+from ..app_state.markdown_html import markdown_html
+from ..app_state.mesh_texts import mesh_color
+from ..app_state.node_forms import (COUPLING_EVERY_TIP, COUPLING_ROLE_TIPS, COUPLINGS_INTRO, DOMAIN_PARAMS,
+                                    ENABLED_TIP, MAX_EVERY, MODEL_DESCRIPTION_PLACEHOLDER, MODEL_DESCRIPTION_TIP,
+                                    MODEL_TITLE_TIP, NEW_MESH_ENTRY, NEW_MESH_TIP, NO_SOLVER_TO_CHOOSE,
+                                    PARAMETER_COLUMN_TIPS, PARAMETER_COLUMNS, PARAMETERS_HINT, PHYSICS_EVERY_TIP,
+                                    PHYSICS_MESH_TIP, SELECTION_KIND_TIP, SELECTION_SIDE_LABELS, SELECTION_SIDE_TIP,
+                                    SELECTIONS_INTRO, SOLVE_FLOW_TIP, SOLVER_COMBO_TIP, SOLVER_DEFAULT_PARAMS,
+                                    SOLVER_ROLE_TIP, SOLVER_USED_BY_TIP, SOLVERS_INTRO, assigned_solver,
+                                    axis_params, coupling_params, couplings_empty_hint, domain_edit, domain_values,
+                                    expression_help_text, feature_params, model_counts_text, parameter_edit,
+                                    parameter_value_text, physics_mesh_entries, physics_mesh_value,
+                                    physics_studies_text, remove_parameters_edit, selection_hint,
+                                    selection_kind_edit, shown_physics_settings, solver_default_edit,
+                                    solver_default_values, solver_entries, solver_in_use_text, solver_roles_in_study,
+                                    solver_used_by_text)
+from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LABELS, ADAPTATION_OFF_HINT,
+                                    ADAPTATION_ROWS, ADAPTATION_TIP, DEFAULT_DELTA_S, MAX_SPIN_INT, STORED_CUTS,
+                                    STORED_CUTS_PLACEHOLDER,
+                                    STORED_FIELDS_HINT, STUDY_TYPE_TIP, SWEEP_FORM_PARAMS, SWEEP_KEEP_FIELDS_LABEL,
+                                    SWEEP_KEEP_FIELDS_TIP, SWEEP_REUSE_BUILD_LABEL, SWEEP_REUSE_BUILD_TIP,
+                                    adaptation_attribute_edit, adaptation_blocker, adaptation_meshes_shown,
+                                    adaptation_target_entries, adaptation_toggle, stored_cuts_hint,
+                                    stored_cuts_shown, stored_field_entries, study_type_edit, sweep_attribute_edit,
+                                    sweep_form_values, sweep_off_hint, sweep_preview, sweep_row_enabled,
+                                    sweep_toggle)
+from ..app_state.tree import coupling_candidates, solver_candidates
 from ..core.constants import TENSOR_MESH
+from ..model.estimation import ESTIMATION_METHODS, curve_source_problem
 from ..model.expressions import error_message
 from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, Z_PARAM_NAMES
-from ..model.schema import (INTERFACE_SIDES, MESH_KINDS, MESH_PARAMS, SELECTION_KINDS, SOLVER_ROLES, Param,
-                            coupling_type_accepts, feature_precision_note, fill_defaults, instance_space,
-                            param_visible, solver_backend)
-from .model_view import set_value
+from ..model.schema import (ADAPTATION_METHODS, SELECTION_KINDS, SOLVER_ROLES, Param, coupling_type_accepts,
+                            feature_precision_note, fill_defaults, instance_space, solver_backend, solver_grid)
+from . import forms_material, forms_mesh, forms_results
+from .forms_core import (Form, check_text, choice_field, edit_value, names_field, param_field, path_of, plain_number,
+                         reply_of, selection_field)
 
-_TEXT_KINDS = frozenset({'number', 'expression', 'list', 'table', 'text', 'markdown'})   # committed as text
 _SELECTION_KIND_TEXTS = dict(SELECTION_KIND_LABELS)
 # form-only Params (the Qt forms use spin boxes / line edits with these ranges)
-_NAME = Param('name', 'str', '', label='Name',
-              tip='Name used to refer to this node elsewhere in the model; renaming updates every reference.')
 _PHYSICS_EVERY = Param('every', 'int', 1, label='Step every', unit='1', min=1, max=MAX_EVERY, tip=PHYSICS_EVERY_TIP)
-# the Qt spin box shows 0 as 'Automatic'; here the number itself is edited
-_COUPLING_EVERY = Param('every', 'int', 0, label='Transfer every', unit='1', min=0, max=MAX_EVERY,
-                        tip=COUPLING_EVERY_TIP.replace('\n\nAutomatic:', '\n\n0 = Automatic:'))
-_PARAMETER_EXPRESSION = Param('expression', 'float', None,
-                              tip='A number or an expression of other parameters, constants and functions, such as '
-                                  '550*nm.')
-_PARAMETER_DESCRIPTION = Param('description', 'str', '', optional=True,
-                               tip='Free text, such as the meaning and the unit.')
-_MATERIAL_UNKNOWN = Param('value', 'float', None, optional=True, field_dependent=True, state_dependent=True,
-                          tip='Not a property of any physics this program knows, for example from an older file.\n\n'
-                              'Clear the field to remove it.')
+_SOLVE_FLOW_NOT_PORTED = 'The solve flow window is not in the browser GUI yet (port_plan: flow_api).'
+_COUPLING_EVERY_PLACEHOLDER = 'Automatic'   # the Qt spin box's special text at 0
+_PARAMETER_EXPRESSION = Param('expression', 'float', None, tip=PARAMETER_COLUMN_TIPS[1])
+_PARAMETER_NAME = Param('name', 'str', '', tip=PARAMETER_COLUMN_TIPS[0])
+_PARAMETER_DESCRIPTION = Param('description', 'str', '', optional=True, tip=PARAMETER_COLUMN_TIPS[3])
 
 
 def register(app):
-    app.route('GET', '/api/forms/node', lambda app, req: node_form(app, _path_of(req.query.get('path'))),
+    app.route('GET', '/api/forms/node', lambda app, req: node_form(app, path_of(req.query.get('path'))),
               exact=True)
     app.route('POST', '/api/forms/edit', lambda app, req: edit(app, req.json or {}), exact=True)
+    app.route('POST', '/api/forms/check', lambda app, req: check(app, req.json or {}), exact=True)
     if 'forms.js' not in app.static_scripts:
         app.static_scripts.append('forms.js')
 
 
-def _path_of(raw):
-    if isinstance(raw, (list, tuple)):
-        parts = raw
-    else:
-        try:
-            parts = json.loads(raw or 'null')
-        except ValueError:
-            raise ValueError(f'path must be a JSON list of strings, got {raw!r}') from None
-    if not isinstance(parts, list) or not parts:
-        raise ValueError(f'path must be a non-empty JSON list of strings, got {raw!r}')
-    return tuple(str(part) for part in parts)
-
-
 def node_form(app, path) -> dict:
     with app.doc_lock:
-        return _build(app.document, path).description()
+        return _build(app, path).description()
+
+
+def check(app, body) -> dict:
+    path = path_of(body.get('path'))
+    with app.doc_lock:
+        return check_text(_build(app, path), str(body.get('key')), str(body.get('text', '')))
 
 
 def edit(app, body) -> dict:
     """{path, edit, args}: edit 'field' (args {key, value} or {key, text}) of the node's described form."""
-    path = _path_of(body.get('path'))
+    path = path_of(body.get('path'))
     kind = body.get('edit', 'field')
     args = body.get('args') or {}
     if kind != 'field':
         raise ValueError(f"unknown form edit {kind!r}; valid: field")
     key = args.get('key')
     with app.doc_lock:
-        form = _build(app.document, path)
+        form = _build(app, path)
         if form.fallback:
             raise KeyError(f'node {list(path)} has no described form ({form.reason})')
-        entry = form.setters.get(key)
-        if entry is None:
-            raise KeyError(f'form of {list(path)} has no field {key!r}; fields: {", ".join(form.setters)}')
-        field_kind, param, apply = entry
-        if 'text' in args:
-            if field_kind not in _TEXT_KINDS:
-                raise ValueError(f'field {key!r} takes a value, not text')
-            value = _parse_text(param, field_kind, str(args['text']))
-        elif 'value' in args:
-            value = args['value']
-        else:
-            raise ValueError("args need 'value' or 'text'")
-        changed = apply(value)
-        note = None
-        if isinstance(changed, tuple):   # (changed, note) of an edit with a side-effect note
-            changed, note = changed
-        reply = {'ok': True, 'changed': bool(changed) if changed is not None else True}
-        if note:
-            reply['note'] = note
-        return reply
+        setter = form.setters.get(key)
+        if setter is None:
+            raise KeyError(f'form of {list(path)} has no editable field {key!r}; fields: {", ".join(form.setters)}')
+        return reply_of(setter.apply(edit_value(form, setter, key, args)))
 
 
-def _parse_text(param, field_kind, text):
-    """Committed value of editor text (ValueError = the parse problem that blocks the commit)."""
-    stripped = text.strip()
-    optional = param is None or param.optional
-    if field_kind in ('number', 'expression'):
-        if not stripped:
-            if optional:
-                return None
-            raise ValueError('a value is required')
-        return parse_number_or_text(stripped, integer=param is not None and param.kind == 'int')
-    if field_kind in ('text', 'markdown'):
-        return None if (not stripped and param is not None and param.optional and param.kind == 'str') else text
-    if field_kind == 'table':   # gui.forms.TableEdit
-        rows = parse_table(text)
-        return None if param is not None and param.optional and not rows else rows
-    if field_kind == 'list':
-        value, problem = parse_list(param.kind, text)
-        if problem is not None:
-            raise ValueError(problem)
-        return value
-    raise ValueError(f'field kind {field_kind!r} takes no text')
-
-
-# ---- form under construction ----
-class _Form:
-    def __init__(self, document, path):
-        self.document = document
-        self.registry = document.registry
-        self.spec = document.spec
-        self.path = path
-        self.title = node_title(path)
-        self.summary = ''
-        self.details = ''
-        self.sections = []
-        self.setters = {}          # key -> (field kind, Param or None, apply(value) -> changed)
-        self.fallback = False
-        self.reason = ''
-
-    def description(self) -> dict:
-        if self.fallback:
-            return {'path': list(self.path), 'title': self.title, 'fallback': True, 'reason': self.reason}
-        issues = [{'severity': issue.level, 'message': issue.message} for issue in self.document.issues()
-                  if issue_node_path(issue) == self.path]
-        return {'path': list(self.path), 'title': self.title, 'summary': self.summary, 'details': self.details,
-                'issues': issues, 'sections': self.sections}
-
-    def give_up(self, reason):
-        self.fallback, self.reason = True, reason
-
-    def section(self, title='', note=''):
-        section = {'title': title, 'note': note, 'fields': []}
-        self.sections.append(section)
-        return section['fields']
-
-    def add(self, fields, field, apply, param=None):
-        """Append a field; apply(value) commits it (None: read only)."""
-        if field['key'] in self.setters or any(f['key'] == field['key'] for f in fields):
-            raise RuntimeError(f"form {self.path}: duplicate field key {field['key']!r}")
-        field.setdefault('enabled', apply is not None)
-        fields.append(field)
-        if apply is not None:
-            self.setters[field['key']] = (field['kind'], param, apply)
-
-    def readonly(self, fields, key, label, text, tip=''):
-        self.add(fields, {'key': key, 'label': label, 'kind': 'readonly', 'value': text, 'text': text, 'tip': tip},
-                 None)
-
-    def mutate(self, section, fn, label):
-        return self.document.mutate(section, fn, label=label)
-
-    def set_key(self, key):
-        """apply(value) of a dotted spec key of this node (model_view.set_value, the 'set' command's function)."""
-        return lambda value: set_value(self.document, self.path, key, value)
-
-    def name_field(self, fields):
-        self.add(fields, {'key': 'name', 'label': 'Name', 'kind': 'text', 'value': self.path[-1],
-                          'text': self.path[-1], 'tip': _NAME.tip},
-                 lambda value: self.document.rename_node(self.path, str(value).strip()) or True, _NAME)
-
-    def param_fields(self, fields, params, values, ctx, key_prefix, apply_of, disabled_choices=None):
-        """One field per visible Param over the raw values dict (defaults filled); apply_of(name) -> apply."""
-        values = values if isinstance(values, dict) else {}
-        filled = fill_defaults(params, values)
-        for param in params:
-            if not param_visible(param, filled):
-                continue
-            self.add(fields, param_field(param, filled.get(param.name), ctx, key_prefix + param.name,
-                                         (disabled_choices or {}).get(param.name)),
-                     apply_of(param.name), param)
-        unknown = [key for key in values if key not in {param.name for param in params}]
-        for key in unknown:
-            self.add(fields, {'key': key_prefix + key, 'label': str(key), 'kind': 'readonly',
-                              'value': value_text(values[key]), 'text': value_text(values[key]),
-                              'issue': 'not a setting of this type: remove it (the validation names it)'}, None)
-
-    def summary_of(self, type_info):
-        self.summary = type_info.summary or type_info.description or ''
-        self.details = type_info.description if type_info.summary else ''
-
-
-def param_field(param, raw, ctx, key, disabled=None) -> dict:
-    """Field description of one Param over its raw stored value (default filled in)."""
-    field = {'key': key, 'label': param.label or param.name, 'unit': shown_unit(param.unit), 'tip': param_tooltip(param),
-             'value': raw, 'min': param.min, 'max': param.max, 'issue': None}
-    kind = param.kind
-    if kind in ('float', 'int', 'expression'):
-        field.update(kind='expression' if kind == 'expression' or param.field_dependent or param.state_dependent
-                     or param.time_dependent else 'number',
-                     text=value_text(raw), readback=ctx.readback(param, raw), integer=kind == 'int')
-        if param.optional:
-            field['placeholder'] = 'optional' if param.default is None else value_text(param.default)
-        field['issue'] = (None if raw is None and param.optional else ctx.problem(param, raw))
-    elif kind == 'bool':
-        field.update(kind='bool', issue=None if isinstance(raw, bool) else f'expected true or false, got {raw!r}')
-    elif kind in ('choice', 'ref'):
-        if kind == 'choice':
-            texts = dict(param.choice_labels)
-            entries = [(choice, texts.get(choice, str(choice))) for choice in param.choices]
-            none_text = '(default)'
-        else:
-            entries = [(name, name) for name in ctx.reference_names(param.ref_kind)]
-            raw = None if raw == '' else raw
-            none_text = '(none)'
-        if param.optional:
-            entries.insert(0, (None, none_text))
-        choices = [{'value': value, 'label': label, 'disabled': (disabled or {}).get(value)}
-                   for value, label in entries]
-        if not any(same_value(value, raw) for value, _ in entries):
-            choices.insert(0, {'value': raw, 'label': f"{value_text(raw) or '(none)'}  (not available)",
-                               'disabled': None, 'missing': True})
-            field['issue'] = f"{value_text(raw) or '(none)'} is not available"
-        else:
-            field['issue'] = next((c['disabled'] for c in choices if c['disabled'] and same_value(c['value'], raw)), None)
-        field.update(kind='choice', choices=choices, value=raw)
-    elif kind == 'str':
-        field.update(kind='text', text=value_text(raw), issue=ctx.problem(param, raw))
-    elif kind in ('float_list', 'points'):
-        field.update(kind='list', text=list_text(kind, raw), issue=ctx.problem(param, raw),
-                     placeholder='x, y; x, y; ...' if kind == 'points' else 'a, b, c')
-    elif kind == 'table':
-        field.update(kind='table', text=table_text(raw), issue=ctx.problem(param, raw),
-                     columns=[{'name': name, 'unit': shown_unit(unit)} for name, unit in param.columns])
-    elif kind == 'names':
-        names = (ctx.reference_names(param.ref_kind) if param.ref_kind
-                 else [key for key in (raw or []) if isinstance(key, str)])
-        checked = [key for key in (raw or []) if isinstance(key, str)] if isinstance(raw, (list, tuple)) else []
-        choices = [{'value': name, 'label': name} for name in names]
-        choices += [{'value': name, 'label': f'{name}  (not available here)', 'missing': True}
-                    for name in checked if name not in names]
-        field.update(kind='names', choices=choices, value=checked, issue=ctx.problem(param, raw))
-    else:
-        raise ValueError(f"Param '{param.name}': no form field for kind {kind!r}")
-    return field
-
-
-def selection_choices(spec, kind, allow_outer_faces=True, allow_interior=True, object_kinds=(), exclude=()):
-    """[{value, label, tip}] of form_text.selection_entries."""
-    return [{'value': value, 'label': label, 'tip': tip}
-            for value, label, tip in selection_entries(spec, kind, allow_outer_faces, allow_interior, object_kinds,
-                                                       exclude)]
-
-
-def _selection_field(key, label, choices, selected, single=False, tip=''):
-    checked = [entity for entity in (selected or []) if isinstance(entity, str)]
-    listed = {choice['value'] for choice in choices}
-    missing = [entity for entity in checked if entity not in listed]
-    choices = choices + [{'value': entity, 'label': f'{entity}  (not available here)', 'missing': True}
-                         for entity in missing]
-    return {'key': key, 'label': label, 'kind': 'selection', 'value': checked, 'choices': choices, 'single': single,
-            'tip': tip, 'issue': f"not available here: {', '.join(missing)}" if missing else None}
-
-
-# ---- builders ----
-def _build(document, path) -> _Form:
-    form = _Form(document, path)
+def _build(app, path) -> Form:
+    document = app.document
+    form = Form(document, path)
+    form.app = app
     builder = _BUILDERS.get(path[0])
     if builder is None:
-        form.give_up(f'no described form for {path[0]!r} nodes yet')
+        form.give_up(f'no described form for {path[0]!r} nodes')
         return form
     if not document.node_exists(path):
         raise KeyError(f'no node {list(path)}')
     builder(form)
+    form.finish()
     return form
 
 
+def _remover(form, section, mapping_of, what):
+    """unknown_remover of Form.param_fields: apply removing a stored key nobody declares."""
+    return lambda key: lambda _value: form.mutate(section, lambda spec: mapping_of(spec).pop(key, None),
+                                                  f'Remove {what} {key}')
+
+
+def _op(form, operation, label):
+    """apply of a button running a document operation (refused: ValueError / KeyError -> 400 with the label)."""
+    def apply(_value):
+        try:
+            operation()
+        except (ValueError, KeyError) as exc:
+            raise type(exc)(f'{label}: {error_message(exc)}') from None
+        return True
+    return apply
+
+
+def _type_adders(form, fields, rows):
+    """One row per type to add: (key, title, type info, operation) -> its title, summary and Add button."""
+    for key, title, type_info, operation in rows:
+        form.note(fields, f'{key}.title', title, level='title')
+        summary = type_info.summary or type_info.description
+        if summary:
+            form.note(fields, f'{key}.summary', summary)
+        form.button(fields, key, 'Add', _op(form, operation, f'Add {type_info.label}'))
+
+
+# ---- model, parameters, geometry, selections ----
 def _build_model(form):
     spec = form.spec
     fields = form.section()
     form.add(fields, {'key': 'title', 'label': 'Title', 'kind': 'text', 'value': spec.title,
-                      'text': str(spec.title or ''),
-                      'tip': 'Free-text name of the model. It does not affect the simulation.'},
+                      'text': str(spec.title or ''), 'tip': MODEL_TITLE_TIP},
              form.set_key('title'))
     form.add(fields, {'key': 'description', 'label': 'Description', 'kind': 'markdown',
                       'value': spec.description or '', 'text': spec.description or '',
-                      'placeholder': 'What the model shows and how to read its results',
-                      'tip': 'Free text saved with the model, shown formatted as Markdown (headings, **bold**, lists, '
-                             'tables). Double-click to edit. It does not affect the simulation.'},
+                      'html': markdown_html(spec.description or ''), 'placeholder': MODEL_DESCRIPTION_PLACEHOLDER,
+                      'tip': MODEL_DESCRIPTION_TIP},
              form.set_key('description'))
-    counts = ((len(spec.parameters), 'parameter'), (len(spec.geometry), 'geometry object'),
-              (len(spec.selections), 'selection'), (len(spec.materials), 'material'),
-              (len(spec.physics), 'physics'), (len(spec.couplings), 'coupling'),
-              (len(spec.derived_values), 'derived value'))
-    form.summary = ', '.join(f"{count} {noun}{'' if count == 1 or noun == 'physics' else 's'}"
-                             for count, noun in counts)
+    form.summary = model_counts_text(spec)
 
 
 def _build_parameters(form):
-    ctx = FormContext(form.document)
-    fields = form.section('', 'A value can be a number or an expression of other parameters, units such as nm or '
-                              'fs, physical constants and functions such as sine or square root.')
-    for parameter in form.spec.parameters:
+    spec = form.spec
+    values, errors = form.document.parameters(), form.document.evaluation_errors()
+    ctx = form.ctx
+    rows = []
+    for parameter in spec.parameters:
         name = parameter.name
-        param = replace(_PARAMETER_EXPRESSION, label=name)
-        field = param_field(param, parameter.expression, ctx, f'{name}.expression')
-        field['kind'] = 'expression'
-        if name in ctx.parameter_errors:
-            field['issue'] = str(ctx.parameter_errors[name])
-        elif name in ctx.parameters:
-            field['readback'] = f'= {ctx.parameters[name]:.6g}'
-        if parameter.description:
-            field['tip'] = f'{parameter.description}\n\n{param.tip}'
+        value_shown, problem = parameter_value_text(name, values, errors)
 
-        def apply_expression(value, name=name):
-            if value is None:
-                raise ValueError(f"parameter '{name}': an expression is required")
-            return form.mutate('parameters', lambda spec: setattr(spec.parameter(name), 'expression', value),
-                               f'Set parameter {name}')
+        def cell_apply(column, name=name):
+            def apply(text):   # parameter_edit parses the cell text itself
+                edit_args = parameter_edit(form.registry, name, column, text)
+                return False if edit_args is None else form.mutate(*edit_args)
+            return apply
+        name_cell = {'key': f'param.{name}.name', 'label': 'Name', 'kind': 'text', 'value': name, 'text': name,
+                     'tip': PARAMETER_COLUMN_TIPS[0]}
+        expression_cell = param_field(_PARAMETER_EXPRESSION, parameter.expression, ctx, f'param.{name}.expression')
+        expression_cell.update(kind='expression', label='Expression', readback='')
+        if name in errors:
+            expression_cell['issue'] = str(errors[name])
+        value_cell = {'key': f'param.{name}.value', 'label': 'Value', 'kind': 'readonly', 'value': value_shown,
+                      'text': value_shown, 'issue': problem, 'tip': problem or PARAMETER_COLUMN_TIPS[2]}
+        description_cell = {'key': f'param.{name}.description', 'label': 'Description', 'kind': 'text',
+                            'value': parameter.description, 'text': str(parameter.description or ''),
+                            'tip': PARAMETER_COLUMN_TIPS[3]}
+        cells = []
+        for cell, column, param in ((name_cell, 'name', _PARAMETER_NAME),
+                                    (expression_cell, 'expression', _PARAMETER_EXPRESSION),
+                                    (value_cell, None, None), (description_cell, 'description', _PARAMETER_DESCRIPTION)):
+            form._register(cell, cell_apply(column) if column else None, param, (lambda text: text) if column else None,
+                           ctx)
+            cells.append(cell)
+        rows.append({'id': name, 'cells': cells})
+    fields = form.section()
+    form.add(fields, {'key': 'table', 'label': '', 'kind': 'grid', 'selectable': True, 'rows': rows,
+                      'columns': [{'label': label, 'tip': tip} for label, tip in zip(PARAMETER_COLUMNS,
+                                                                                    PARAMETER_COLUMN_TIPS)]})
+    form.button(fields, 'add', 'Add parameter', _op(form, form.document.add_parameter, 'Add parameter'))
 
-        def apply_description(value, name=name):
-            return form.mutate('parameters', lambda spec: setattr(spec.parameter(name), 'description',
-                                                                  value or ''), f'Describe parameter {name}')
-        form.add(fields, field, apply_expression, param)
-        form.add(fields, {'key': f'{name}.description', 'label': f'{name}: description', 'kind': 'text',
-                          'value': parameter.description, 'text': str(parameter.description or ''),
-                          'tip': _PARAMETER_DESCRIPTION.tip, 'secondary': True},
-                 apply_description, _PARAMETER_DESCRIPTION)
+    def remove(names):
+        if not isinstance(names, list):
+            raise ValueError('Remove parameters: expected a list of parameter names')
+        return form.mutate('parameters', remove_parameters_edit(names), 'Remove parameters')
+    form.button(fields, 'remove', 'Remove selected', remove, tip='Remove the parameters whose rows are ticked',
+                action='selection', grid='table', value=[])
+    form.note(fields, 'hint', PARAMETERS_HINT, tip=expression_help_text())
 
 
 def _build_geometry(form):
     if len(form.path) == 1:
         form.param_fields(form.section('Domain size', 'Add geometry objects by drawing them on the canvas, or '
                                                       'right-click Geometry in the model tree.'),
-                          DOMAIN_PARAMS, domain_values(form.spec), FormContext(form.document), 'domain.',
+                          DOMAIN_PARAMS, domain_values(form.spec), form.ctx, 'domain.',
                           lambda key: lambda value: form.mutate(*domain_edit(key, value)))
         return
     spec = form.spec
@@ -363,8 +224,8 @@ def _build_geometry(form):
     form.name_field(fields)
     kind = GEOMETRY_KINDS.get(geometry_object.kind)
     if kind is None:
-        form.readonly(fields, 'kind', 'Kind', str(geometry_object.kind))
-        fields[-1]['issue'] = f"unknown geometry kind; valid: {', '.join(GEOMETRY_KINDS)}"
+        form.readonly(fields, 'kind', 'Kind', str(geometry_object.kind),
+                      issue=f"unknown geometry kind; valid: {', '.join(GEOMETRY_KINDS)}")
         return
     form.readonly(fields, 'kind', 'Kind', kind.label)
     non_domain = {other.name for other in spec.geometry
@@ -373,47 +234,51 @@ def _build_geometry(form):
     shown = tuple(param for param in kind.params
                   if spec.is_3d or param.name not in Z_PARAM_NAMES or values.get(param.name) is not None)
     axis = values.get('axis') if spec.is_3d and geometry_object.kind in PRISM_KINDS else None
-    ctx = FormContext(form.document, exclude_names={name} | non_domain)
+    ctx = form.context(exclude_names={name} | non_domain)
     form.param_fields(form.section('Parameters'), axis_params(shown, axis), values, ctx, 'params.',
-                      lambda key: form.set_key(f'params.{key}'))
+                      lambda key: form.set_key(f'params.{key}'),
+                      unknown_remover=_remover(form, 'geometry', lambda spec: spec.geometry_object(name).params,
+                                               'parameter'))
 
 
 def _build_selection(form):
     if len(form.path) == 1:
-        form.summary = ('A selection is a named group of areas, edges, points or lines. Sources, materials and '
-                        'results can all use the same selection, so a change in one place updates them all.')
-        form.section()
+        form.summary = SELECTIONS_INTRO
+        fields = form.section()
+        for kind in SELECTION_KINDS:
+            form.button(fields, f'add.{kind}', f'Add {kind} selection',
+                        _op(form, partial(form.document.add_selection, kind), f'Add {kind} selection'))
         return
     spec = form.spec
     name = form.path[1]
     selection = spec.selection(name)
     fields = form.section()
     form.name_field(fields)
-    kind_param = Param('kind', 'choice', SELECTION_KINDS[0], label='Kind', choices=SELECTION_KINDS,
-                       choice_labels=tuple((k, _SELECTION_KIND_TEXTS.get(k, k)) for k in SELECTION_KINDS),
-                       tip=SELECTION_KIND_TIP)
-
-    def apply_kind(kind):
-        def apply(spec):
-            current = spec.selection(name)
-            eligible = {entry['value'] for entry in selection_choices(spec, kind, exclude=(name,))}
-            current.kind = kind
-            current.entities = [entity for entity in current.entities if entity in eligible]
-            current.side = (current.side or INTERFACE_SIDES[0]) if kind == 'interface' else ''
-        return form.mutate('selections', apply, f'Set {name} kind')
-    form.add(fields, param_field(kind_param, selection.kind, FormContext(form.document), 'kind'), apply_kind, kind_param)
+    form.add(fields, choice_field('kind', 'Kind', [(kind, _SELECTION_KIND_TEXTS.get(kind, kind))
+                                                   for kind in SELECTION_KINDS], selection.kind, SELECTION_KIND_TIP),
+             lambda kind: form.mutate('selections', selection_kind_edit(name, kind), f'Set {name} kind'))
     if selection.kind not in SELECTION_KINDS:
+        form.note(fields, 'kind_error', f'Unknown selection kind {selection.kind!r}; choose one above.', level='error')
         return
     if selection.kind == 'interface':
-        side_param = Param('side', 'choice', INTERFACE_SIDES[0], label='Side', choices=INTERFACE_SIDES,
-                           choice_labels=SELECTION_SIDE_LABELS,
-                           tip=SELECTION_SIDE_TIP)
-        form.add(fields, param_field(side_param, selection.side, FormContext(form.document), 'side'),
-                 form.set_key('side'), side_param)
+        form.add(fields, choice_field('side', 'Side', list(SELECTION_SIDE_LABELS), selection.side, SELECTION_SIDE_TIP),
+                 lambda side: form.mutate('selections', lambda spec: setattr(spec.selection(name), 'side', side),
+                                          f'Set {name} side'))
     form.add(form.section('Entities'),
-             _selection_field('entities', 'Entities', selection_choices(spec, selection.kind, exclude=(name,)),
-                              selection.entities),
-             form.set_key('entities'))
+             selection_field(spec, 'entities', 'Entities', selection.kind, selection.entities, exclude=(name,)),
+             lambda entities: form.mutate('selections',
+                                          lambda spec: setattr(spec.selection(name), 'entities', entities),
+                                          f'Select entities of {name}'))
+
+
+# ---- physics, features, couplings, solvers ----
+def _type_or_error(form, fields, lookup, type_name):
+    """Registered type, else None after a read-only Type row naming the error."""
+    try:
+        return lookup(type_name)
+    except KeyError as exc:
+        form.readonly(fields, 'type', 'Type', str(type_name), issue=error_message(exc))
+        return None
 
 
 def _build_physics(form):
@@ -422,54 +287,46 @@ def _build_physics(form):
     physics = spec.physics_by_name(name)
     fields = form.section()
     form.name_field(fields)
-    try:
-        physics_type = form.registry.physics_type(physics.type)
-    except KeyError as exc:
-        form.readonly(fields, 'type', 'Type', str(physics.type))
-        fields[-1]['issue'] = error_message(exc)
+    physics_type = _type_or_error(form, fields, form.registry.physics_type, physics.type)
+    if physics_type is None:
         return
     form.readonly(fields, 'type', 'Type', physics_type.label)
-    mesh_value = physics.mesh
-    try:
-        mesh_value = spec.mesh_of(physics).name
-    except KeyError:
-        pass
-    mesh_choices = [{'value': mesh.name, 'label': f'{mesh.name}  ({mesh.kind})'} for mesh in spec.meshes]
-    mesh_choices.append({'value': NEW_MESH_ENTRY, 'label': NEW_MESH_LABEL, 'tip': NEW_MESH_TIP})
-    mesh_field = {'key': 'mesh', 'label': 'Mesh', 'kind': 'choice', 'value': mesh_value, 'choices': mesh_choices,
-                  'tip': PHYSICS_MESH_TIP}
-    if not any(choice['value'] == mesh_value for choice in mesh_choices):
-        mesh_field['choices'] = [{'value': mesh_value, 'label': f'{mesh_value}  (not available)', 'missing': True}] \
-            + mesh_choices
-        mesh_field['issue'] = f'{mesh_value} is not available'
+    mesh_value = physics_mesh_value(spec, name)
+    mesh_field = choice_field('mesh', 'Mesh', physics_mesh_entries(form.document), mesh_value, PHYSICS_MESH_TIP,
+                              item_tips={NEW_MESH_ENTRY: NEW_MESH_TIP})
+    mesh_field['swatch'] = mesh_color(spec, mesh_value)
 
     def apply_mesh(value):
         if value == NEW_MESH_ENTRY:
             form.document.add_mesh(TENSOR_MESH, name)
-            return True
-        form.document.set_physics_mesh(name, value)
+        else:
+            form.document.set_physics_mesh(name, value)
         return True
     form.add(fields, mesh_field, apply_mesh)
-    ctx = FormContext(form.document)
-    form.add(fields, param_field(_PHYSICS_EVERY, physics.every, ctx, 'every'), form.set_key('every'), _PHYSICS_EVERY)
+    form.param(fields, _PHYSICS_EVERY, physics.every, 'every', form.set_key('every'), label='Step every [time steps]',
+               unit='')
+    form.setters['every'].parse = plain_number(integer=True, minimum=1, maximum=MAX_EVERY)
     form.summary_of(physics_type)
-    study_labels = []
-    for study_name in physics_type.supported_studies:
-        try:
-            study_labels.append(form.registry.study_type(study_name).label)
-        except KeyError:
-            study_labels.append(str(study_name))
     stored = physics.settings if isinstance(physics.settings, dict) else {}
-    shown = shown_physics_settings(spec, physics, physics_type)
-    form.param_fields(form.section('Settings', 'Works with the study types: ' + (', '.join(study_labels) or 'none')
-                                   + '.'),
-                      shown, stored, ctx, 'settings.', lambda key: form.set_key(f'settings.{key}'))
+    form.param_fields(form.section('Settings', physics_studies_text(form.registry, physics_type)),
+                      shown_physics_settings(spec, physics, physics_type), stored, form.ctx, 'settings.',
+                      lambda key: form.set_key(f'settings.{key}'),
+                      unknown_remover=_remover(form, 'physics', lambda spec: spec.physics_by_name(name).settings,
+                                               'setting'))
     if physics_type.solver_roles:
-        solver_fields = form.section('Solver', 'Pick another solver node in the desktop GUI; shown here read only.')
-        assigned = physics.solvers if isinstance(physics.solvers, dict) else {}
-        for role in physics_type.solver_roles:
-            form.readonly(solver_fields, f'solver.{role}', SOLVER_ROLES.get(role, role),
-                          assigned.get(role) or 'Automatic')
+        solver_fields = form.section('Solver')
+        roles = solver_roles_in_study(spec, physics_type)
+        for role, solver_role in roles:
+            entries, tips, disabled = solver_entries(form.registry, spec, physics_type, role, solver_role,
+                                                     solver_grid(spec, physics))
+            field = choice_field(f'solver.{role}', SOLVER_ROLES[role], entries, assigned_solver(spec, name, role),
+                                 SOLVER_COMBO_TIP.format(role=SOLVER_ROLES[role].lower()) + '\n\n'
+                                 + SOLVER_ROLE_TIP.format(role=SOLVER_ROLES[role].lower()),
+                                 item_tips=tips, disabled=disabled)
+            form.add(solver_fields, field,
+                     lambda solver, role=role: form.document.set_physics_solver(name, role, solver) or True)
+        if not roles:
+            form.note(solver_fields, 'solver.none', NO_SOLVER_TO_CHOOSE)
 
 
 def _build_feature(form):
@@ -483,8 +340,7 @@ def _build_feature(form):
         physics_type = form.registry.physics_type(physics.type)
         feature_type = physics_type.feature_type(feature.type)
     except KeyError as exc:
-        form.readonly(fields, 'type', 'Type', str(feature.type))
-        fields[-1]['issue'] = error_message(exc)
+        form.readonly(fields, 'type', 'Type', str(feature.type), issue=error_message(exc))
         return
     space = instance_space(physics_type, fill_defaults(physics_type.settings, physics.settings), spec.is_3d)
     form.readonly(fields, 'type', 'Type', f"{feature_type.label}  ({feature_type.category.replace('_', ' ')})")
@@ -493,85 +349,111 @@ def _build_feature(form):
              lambda value: form.document.set_enabled(form.path, bool(value)) or True)
     form.summary_of(feature_type)
     form.param_fields(form.section('Parameters', feature_precision_note(feature_type)),
-                      feature_params(physics, feature_type, space), feature.params,
-                      FormContext(form.document), 'params.', lambda key: form.set_key(f'params.{key}'))
+                      feature_params(physics, feature_type, space), feature.params, form.ctx, 'params.',
+                      lambda key: form.set_key(f'params.{key}'),
+                      unknown_remover=_remover(form, 'physics', lambda spec: spec.physics_by_name(physics_name)
+                                               .feature(feature_name).params, 'parameter'))
     if feature_type.selection_kind is not None:
-        choices = selection_choices(spec, feature_type.selection_kind, feature_type.allow_outer_faces,
-                                    feature_type.allow_interior, feature_type.object_kinds)
-        form.add(form.section('Selection'),
-                 _selection_field('selection', 'Selection', choices, feature.selection,
-                                  single=feature_type.max_entities == 1),
+        form.add(form.section('Selection', selection_hint(feature_type)),
+                 selection_field(spec, 'selection', 'Selection', feature_type.selection_kind, feature.selection,
+                                 single=feature_type.max_entities == 1,
+                                 allow_outer_faces=feature_type.allow_outer_faces,
+                                 allow_interior=feature_type.allow_interior, object_kinds=feature_type.object_kinds),
                  form.set_key('selection'))
 
 
 def _build_coupling(form):
     spec = form.spec
+    if len(form.path) == 1:
+        form.summary = COUPLINGS_INTRO
+        fields = form.section()
+        candidates = coupling_candidates(spec, form.registry)
+        _type_adders(form, fields, [
+            (f'add.{coupling_type.name}.{source}.{target}', f'{coupling_type.label}  ({source} → {target})',
+             coupling_type, partial(form.document.add_coupling, coupling_type.name, source, target))
+            for coupling_type, pairs in candidates for source, target in pairs])
+        if not candidates:
+            form.note(fields, 'empty', couplings_empty_hint(spec))
+        return
     name = form.path[1]
     coupling = spec.coupling(name)
     fields = form.section()
     form.name_field(fields)
-    try:
-        coupling_type = form.registry.coupling_type(coupling.type)
-    except KeyError as exc:
-        form.readonly(fields, 'type', 'Type', str(coupling.type))
-        fields[-1]['issue'] = error_message(exc)
+    coupling_type = _type_or_error(form, fields, form.registry.coupling_type, coupling.type)
+    if coupling_type is None:
         return
     form.readonly(fields, 'type', 'Type', coupling_type.label)
-    ctx = FormContext(form.document)
     for role, label in (('source', 'Source'), ('target', 'Target')):
-        choices = []
+        entries = []
         for physics in spec.physics:
             if coupling_type_accepts(coupling_type, role, physics.type):
                 try:
                     type_label = form.registry.physics_type(physics.type).label
                 except KeyError:
                     type_label = str(physics.type)
-                choices.append({'value': physics.name, 'label': f'{physics.name}  ({type_label})'})
-        current = getattr(coupling, role)
-        role_field = {'key': role, 'label': label, 'kind': 'choice', 'value': current, 'choices': choices,
-                      'tip': COUPLING_ROLE_TIPS[role]}
-        if not any(choice['value'] == current for choice in choices):
-            choices.insert(0, {'value': current, 'label': f"{current or '(none)'}  (not available)", 'missing': True})
-            role_field['issue'] = f"{current or '(none)'} is not available"
-        form.add(fields, role_field, form.set_key(role))
-    form.add(fields, param_field(_COUPLING_EVERY, coupling.every, ctx, 'every'), form.set_key('every'),
-             _COUPLING_EVERY)
+                entries.append((physics.name, f'{physics.name}  ({type_label})'))
+        form.add(fields, choice_field(role, label, entries, getattr(coupling, role), COUPLING_ROLE_TIPS[role]),
+                 form.set_key(role))
+    every = Param('every', 'int', 0, label='Transfer every [time steps]', unit='1', min=0, max=MAX_EVERY,
+                  optional=True, tip=COUPLING_EVERY_TIP)
+    field = form.param(fields, every, coupling.every or None, 'every',
+                       lambda value: form.mutate('couplings', lambda spec: setattr(spec.coupling(name), 'every',
+                                                                                   value or 0), f'Set {name} every'),
+                       placeholder=_COUPLING_EVERY_PLACEHOLDER)
+    form.setters['every'].parse = plain_number(optional=True, integer=True, minimum=0, maximum=MAX_EVERY,
+                                               none_text=_COUPLING_EVERY_PLACEHOLDER)
+    field['issue'] = None if isinstance(coupling.every, int) and 0 <= coupling.every <= MAX_EVERY else field['issue']
     form.add(fields, {'key': 'enabled', 'label': 'Enabled', 'kind': 'bool', 'value': coupling.enabled is True,
                       'tip': ENABLED_TIP},
              lambda value: form.document.set_enabled(form.path, bool(value)) or True)
     form.summary_of(coupling_type)
-    form.param_fields(form.section('Parameters'), coupling_params(form.registry, spec, coupling, coupling_type), coupling.params,
-                      FormContext(form.document, expression_names=('value',)), 'params.',
-                      lambda key: form.set_key(f'params.{key}'))
+    form.param_fields(form.section('Parameters'), coupling_params(form.registry, spec, coupling, coupling_type),
+                      coupling.params, form.context(expression_names=('value',)), 'params.',
+                      lambda key: form.set_key(f'params.{key}'),
+                      unknown_remover=_remover(form, 'couplings', lambda spec: spec.coupling(name).params,
+                                               'parameter'))
 
 
 def _build_solver(form):
-    if len(form.path) == 1:
-        form.give_up('the solver defaults form (backend, precision) has no Qt-free Params yet')
-        return
     spec = form.spec
+    if len(form.path) == 1:
+        form.summary = SOLVERS_INTRO
+        form.param_fields(form.section('Defaults'), SOLVER_DEFAULT_PARAMS, solver_default_values(spec), form.ctx, '',
+                          lambda key: lambda value: form.mutate(*solver_default_edit(key, value)))
+        in_use = form.section('In use')
+        form.note(in_use, 'in_use', solver_in_use_text(form.registry, spec))
+        form.button(in_use, 'solve_flow', 'Show solve flow…', None, tip=SOLVE_FLOW_TIP,
+                    reason=_SOLVE_FLOW_NOT_PORTED)
+        add_fields = form.section('Add a solver')
+        fitting = [(role, solver_type) for role, solver_type, reason in solver_candidates(spec, form.registry)
+                   if not reason]
+        _type_adders(form, add_fields, [
+            (f'add.{solver_type.name}.{role}', f'{solver_type.label}  ({SOLVER_ROLES[role].lower()})', solver_type,
+             partial(form.document.add_solver, solver_type.name)) for role, solver_type in fitting])
+        if not fitting:
+            form.note(add_fields, 'add.none', 'No solver type fits the physics of this model in the current study.')
+        return
     name = form.path[1]
     solver = spec.solver(name)
     fields = form.section()
     form.name_field(fields)
-    try:
-        solver_type = form.registry.solver_type(solver.type)
-    except KeyError as exc:
-        form.readonly(fields, 'type', 'Type', str(solver.type))
-        fields[-1]['issue'] = error_message(exc)
+    solver_type = _type_or_error(form, fields, form.registry.solver_type, solver.type)
+    if solver_type is None:
         return
     form.readonly(fields, 'type', 'Type', solver_type.label)
-    users = solver_users(spec, name)
-    form.readonly(fields, 'used_by', 'Used by',
-                  ', '.join(f'{physics} ({SOLVER_ROLES.get(role, role).lower()})' for physics, role in users)
-                  or 'nothing yet: pick it in the Solver group of a physics',
-                  "Physics roles this solver fills. Assign it in the Solver group of a physics' settings.")
+    form.readonly(fields, 'used_by', 'Used by', solver_used_by_text(spec, name), SOLVER_USED_BY_TIP)
     form.summary_of(solver_type)
     backend = solver_backend(spec)
     unavailable = (solver_type.unavailable_choices(backend)
                    if solver_type.unavailable_choices is not None and backend in ('gpu', 'cpu') else None)
-    form.param_fields(form.section('Settings'), solver_type.params, solver.settings, FormContext(form.document),
-                      'settings.', lambda key: form.set_key(f'settings.{key}'), disabled_choices=unavailable)
+    form.param_fields(form.section('Settings'), solver_type.params, solver.settings, form.ctx, 'settings.',
+                      lambda key: form.set_key(f'settings.{key}'), disabled_choices=unavailable,
+                      unknown_remover=_remover(form, 'solvers', lambda spec: spec.solver(name).settings, 'setting'))
+
+
+# ---- study: settings, stored fields, cut planes, sweep, mesh refinement, estimation ----
+def _study_commit(form, apply, label):
+    return form.mutate('study', apply, label)
 
 
 def _build_study(form):
@@ -579,127 +461,300 @@ def _build_study(form):
     study = spec.study
     fields = form.section()
     study_types = form.registry.study_types()
-    choices = [{'value': study_type.name, 'label': study_type.label,
-                'tip': study_type.summary or study_type.description} for study_type in study_types]
-    type_field = {'key': 'type', 'label': 'Study type', 'kind': 'choice', 'value': study.type, 'choices': choices,
-                  'tip': 'Settings that the new study type does not use are dropped'}
-
-    def apply_type(type_name):
-        known = {param.name for param in form.registry.study_type(type_name).params}
-
-        def apply(spec):
-            spec.study.type = type_name
-            spec.study.settings = {key: value for key, value in spec.study.settings.items() if key in known}
-        return form.mutate('study', apply, 'Set study type')
-    form.add(fields, type_field, apply_type)
+    type_field = choice_field('type', 'Study type', [(study_type.name, study_type.label) for study_type in study_types],
+                              study.type, STUDY_TYPE_TIP,
+                              item_tips={study_type.name: study_type.summary or study_type.description
+                                         for study_type in study_types})
+    form.add(fields, type_field,
+             lambda type_name: _study_commit(form, study_type_edit(form.registry, type_name), 'Set study type'))
     try:
         study_type = form.registry.study_type(study.type)
     except KeyError as exc:
-        type_field['issue'] = error_message(exc)
+        form.note(fields, 'type_error', error_message(exc), level='error')
+        study_type = None
+    else:
+        form.summary_of(study_type)
+        form.param_fields(form.section('Settings'), study_type.params, study.settings, form.ctx, 'settings.',
+                          lambda key: form.set_key(f'settings.{key}'),
+                          unknown_remover=_remover(form, 'study', lambda spec: spec.study.settings, 'setting'))
+    stored = form.section('Stored fields', STORED_FIELDS_HINT)
+    form.add(stored, names_field('stored_fields', 'Stored fields', stored_field_entries(spec, form.registry),
+                                 study.stored_fields),
+             lambda keys: _study_commit(form, lambda spec: setattr(spec.study, 'stored_fields', keys),
+                                        'Set stored fields'))
+    if stored_cuts_shown(spec):   # 2D: shown only while set, to clear them
+        cuts = form.section('Stored cut planes', stored_cuts_hint(spec))
+        _stored_cuts_field(form, cuts)
+    _sweep_section(form, spec)
+    _adaptation_section(form, spec)
+    _estimation_group(form, spec)
+
+
+def _stored_cuts_field(form, fields):
+    """'axis, position; ...' text of StudySpec.stored_cuts (gui.forms.StoredCutsEdit)."""
+    cuts = form.spec.study.stored_cuts
+    text = stored_cuts_text(cuts)
+    problem, info = stored_cuts_check(STORED_CUTS, text, form.ctx)
+    field = {'key': 'stored_cuts', 'label': STORED_CUTS.label, 'kind': 'list', 'value': cuts, 'text': text,
+             'unit': 'm', 'tip': STORED_CUTS.tip, 'placeholder': STORED_CUTS_PLACEHOLDER, 'issue': problem,
+             'readback': info}
+    form.add(fields, field,
+             lambda value: _study_commit(form, lambda spec: setattr(spec.study, 'stored_cuts', value),
+                                         'Set stored cut planes'),
+             parse=lambda text: _strict(parse_stored_cuts(text)))
+
+
+def _strict(parsed):
+    """value of a (value, problem) parse; ValueError with the problem."""
+    value, problem = parsed
+    if problem is not None:
+        raise ValueError(problem)
+    return value
+
+
+def _sweep_section(form, spec):
+    sweep = spec.study.sweep
+    hint, enabled = sweep_off_hint(spec) if sweep is None else ('', True)
+    fields = form.section('Parameter sweep', hint, key='sweep',
+                          check=({'key': 'sweep.on', 'label': 'Parameter sweep', 'value': sweep is not None,
+                                  'enabled': enabled or sweep is not None},
+                                 (lambda checked: _study_commit(form, sweep_toggle(bool(checked)), 'Parameter sweep'))
+                                 if enabled or sweep is not None else None),
+                          disabled='' if enabled else hint)
+    if sweep is None:
         return
-    form.summary_of(study_type)
-    form.param_fields(form.section('Settings', 'Stored fields, cut planes, sweep, mesh refinement and parameter '
-                                               'estimation: edit them in the desktop GUI for now.'),
-                      study_type.params, study.settings, FormContext(form.document), 'settings.',
-                      lambda key: form.set_key(f'settings.{key}'))
+
+    def set_attribute(attribute):
+        return lambda value: _study_commit(form, sweep_attribute_edit(attribute, value), f'Set sweep {attribute}')
+    form.add(fields, choice_field('sweep.parameter', 'Parameter', [(parameter.name, parameter.name)
+                                                                    for parameter in spec.parameters],
+                                  sweep.parameter), set_attribute('parameter'))
+    values = sweep_form_values(sweep)
+    for param in SWEEP_FORM_PARAMS:
+        field = param_field(param, values[param.name], form.ctx, f'sweep.{param.name}')
+        if param.name != 'spacing' and not sweep_row_enabled(sweep, param.name):
+            field.update(enabled=False, issue=None)   # unused by this spacing (Qt greys the row out)
+        form.add(fields, field, set_attribute(param.name) if field.get('enabled', True) else None, param,
+                 ctx=form.ctx)
+    form.note(fields, 'sweep.preview', sweep_preview(sweep, form.ctx.parameters))
+    form.add(fields, {'key': 'sweep.keep_fields', 'label': SWEEP_KEEP_FIELDS_LABEL, 'kind': 'bool',
+                      'value': bool(sweep.keep_fields), 'tip': SWEEP_KEEP_FIELDS_TIP}, set_attribute('keep_fields'))
+    form.add(fields, {'key': 'sweep.reuse_build', 'label': SWEEP_REUSE_BUILD_LABEL, 'kind': 'bool',
+                      'value': bool(sweep.reuse_build), 'tip': SWEEP_REUSE_BUILD_TIP}, set_attribute('reuse_build'))
 
 
-def _build_mesh(form):
-    if len(form.path) == 1:
-        form.give_up('the meshes overview is not described yet')
+def _adaptation_section(form, spec):
+    adaptation = spec.study.adaptation
+    blocker = adaptation_blocker(spec, form.registry) if adaptation is None else ''
+    toggle = (lambda checked: _study_commit(form, adaptation_toggle(form.registry, bool(checked)), 'Mesh refinement'))
+    fields = form.section('Mesh refinement', (ADAPTATION_OFF_HINT + (f' {blocker}' if blocker else ''))
+                          if adaptation is None else '', key='adaptation',
+                          check=({'key': 'adaptation.on', 'label': 'Mesh refinement', 'value': adaptation is not None,
+                                  'tip': ADAPTATION_TIP, 'enabled': not blocker}, None if blocker else toggle),
+                          disabled=blocker)
+    if adaptation is None:
         return
-    spec = form.spec
-    name = form.path[1]
-    mesh = spec.mesh_by_name(name)
-    fields = form.section()
-    form.name_field(fields)
-    on_mesh = [physics.name for physics in spec.physics_on(mesh.name)]
-    default = spec.meshes[0].name == mesh.name
-    form.readonly(fields, 'used_by', 'Used by', ('default mesh; ' if default else '')
-                  + (', '.join(on_mesh) if on_mesh else 'unused: not built'))
-    values = {param.name: getattr(mesh, param.name) for param in MESH_PARAMS}
-    mesh_fields = form.section('Mesh', 'Refinements, axes and the memory override: desktop GUI.')
-    form.param_fields(mesh_fields, MESH_PARAMS, values, FormContext(form.document), '',
-                      lambda key: (lambda mode: set_mesh_mode(form.document, name, mode)) if key == 'mode'
-                      else form.set_key(key))
-    for field in mesh_fields:
-        if field['key'] == 'kind' and mesh.kind not in MESH_KINDS:
-            field['issue'] = f'unknown mesh kind {mesh.kind!r}'
 
-
-def _build_material(form):
-    if len(form.path) == 1:
-        form.summary = ('Materials give properties to areas of the model. Where areas overlap, the material lower '
-                        "in the list wins.\n\nA material on 'all' is the background: it fills every cell no other "
-                        'material covers.\n\nA library material fills in measured values; you can override any of '
-                        'them.')
-        form.section()
-        return
-    from .. import materials as material_library
-    spec = form.spec
-    name = form.path[1]
-    material = spec.material(name)
-    fields = form.section()
-    form.name_field(fields)
-    library_choices = [{'value': None, 'label': '(none)'}] + [
-        {'value': key, 'label': key, 'tip': entry.summary} for key, entry in sorted(material_library.REGISTRY.items())]
-    library_field = {'key': 'library', 'label': 'Library', 'kind': 'choice', 'value': material.library,
-                     'choices': library_choices, 'tip': 'Library values are used for every property left empty'}
-    if material.library is not None and material.library not in material_library.REGISTRY:
-        library_field['choices'].insert(0, {'value': material.library, 'label': f'{material.library}  '
-                                            '(not available)', 'missing': True})
-        library_field['issue'] = f'{material.library} is not available'
-    form.add(fields, library_field, form.set_key('library'))
-    form.add(form.section('Selection'),
-             _selection_field('selection', 'Domains', selection_choices(spec, 'domain'), material.selection),
-             form.set_key('selection'))
-    properties = material.properties if isinstance(material.properties, dict) else {}
-    ctx = FormContext(form.document)
-
-    def apply_of(key):
+    def set_attribute(attribute):
         def apply(value):
-            def change(spec):
-                stored = spec.material(name).properties
-                if value is None:
-                    stored.pop(key, None)
-                else:
-                    stored[key] = value
-            return form.mutate('materials', change, f'Set {name}.{key}')
+            fn, label = adaptation_attribute_edit(attribute, value)
+            return _study_commit(form, fn, label)
         return apply
-    present = list(dict.fromkeys(physics.type for physics in spec.physics))
-    shown = set()
-    for type_name in present:
+
+    def row(attribute):
+        return ADAPTATION_ROWS[attribute]
+    form.add(fields, choice_field('adaptation.method', row('method')[0],
+                                  [(method, ADAPTATION_METHOD_LABELS.get(method, method))
+                                   for method in ADAPTATION_METHODS], adaptation.method, row('method')[1]),
+             set_attribute('method'))
+    form.add(fields, choice_field('adaptation.target', row('target')[0], adaptation_target_entries(spec, adaptation),
+                                  adaptation.target, row('target')[1]), set_attribute('target'))
+    for attribute, value, parse in (
+            ('tolerance', adaptation.tolerance, plain_number()),
+            ('max_levels', adaptation.max_levels, plain_number(integer=True, minimum=1, maximum=ADAPTATION_MAX_LEVELS)),
+            ('growth', adaptation.growth, plain_number())):
+        form.add(fields, {'key': f'adaptation.{attribute}', 'label': row(attribute)[0], 'kind': 'number',
+                          'value': value, 'text': value_text(value), 'tip': row(attribute)[1]},
+                 set_attribute(attribute), parse=parse)
+    meshes = adaptation_meshes_shown(spec, adaptation)
+    if meshes is not None:   # one mesh: shown only while set, to clear it
+        form.add(fields, names_field('adaptation.meshes', row('meshes')[0], [(name, name, '') for name in meshes],
+                                     adaptation.meshes, row('meshes')[1]), set_attribute('meshes'))
+    form.add(fields, {'key': 'adaptation.max_cells', 'label': row('max_cells')[0], 'kind': 'number',
+                      'value': adaptation.max_cells, 'text': value_text(adaptation.max_cells) if adaptation.max_cells
+                      else '', 'placeholder': 'No limit', 'tip': row('max_cells')[1]},
+             lambda value: set_attribute('max_cells')(value or 0),
+             parse=plain_number(optional=True, integer=True, minimum=0, maximum=MAX_SPIN_INT, none_text='No limit'))
+    form.add(fields, {'key': 'adaptation.delta_on', 'label': row('delta_s')[0], 'kind': 'bool',
+                      'value': adaptation.delta_s is not None, 'tip': row('delta_s')[1]},
+             lambda checked: set_attribute('delta_s')(DEFAULT_DELTA_S if checked else None))
+    delta = DEFAULT_DELTA_S if adaptation.delta_s is None else adaptation.delta_s
+    form.add(fields, {'key': 'adaptation.delta_s', 'label': 'Largest change', 'kind': 'number', 'value': delta,
+                      'text': value_text(delta), 'tip': row('delta_s')[1], 'enabled': adaptation.delta_s is not None},
+             set_attribute('delta_s') if adaptation.delta_s is not None else None, parse=plain_number())
+    for attribute in ('anisotropic', 'keep_levels'):
+        if attribute == 'anisotropic' and adaptation.method != 'adaptive':   # uniform ignores it
+            continue
+        form.add(fields, {'key': f'adaptation.{attribute}', 'label': row(attribute)[0], 'kind': 'bool',
+                          'value': getattr(adaptation, attribute) is True, 'tip': row(attribute)[1]},
+                 set_attribute(attribute))
+
+
+def _estimation_group(form, spec):
+    """Study form group: checkable like Parameter sweep; on, an overview and a button to the estimation node."""
+    estimation = spec.study.estimation
+    blocker = estimation_blocker(spec) if estimation is None else ''
+
+    def toggle(checked):
+        changed = _study_commit(form, estimation_toggle(bool(checked)), 'Parameter estimation')
+        if checked:
+            form.document.select(ESTIMATION_NODE)
+        return changed
+    fields = form.section('Parameter estimation', (ESTIMATION_INTRO + (f' {blocker}' if blocker else ''))
+                          if estimation is None else '', key='estimation',
+                          check=({'key': 'estimation.on', 'label': 'Parameter estimation',
+                                  'value': estimation is not None, 'tip': ESTIMATION_TIP, 'enabled': not blocker},
+                                 None if blocker else toggle),
+                          disabled=blocker)
+    if estimation is None:
+        return
+    form.note(fields, 'estimation.overview', estimation_overview_text(estimation))
+    form.button(fields, 'estimation.edit', 'Edit parameter estimation',
+                lambda _value: form.document.select(ESTIMATION_NODE) or True, tip=EDIT_ESTIMATION_TIP)
+
+
+def _build_estimation(form):
+    """Form of ESTIMATION_NODE: estimated parameters, measured values, measured curves, search settings."""
+    spec = form.spec
+    estimation = study_estimation(spec)
+    form.summary = ESTIMATION_FORM_INTRO
+    ctx = form.ctx
+
+    def value_setter(kind, index, attribute):
+        return lambda value: form.mutate('study', *estimation_value_edit(kind, index, attribute, value))
+
+    def remover(kind, index):
+        return lambda _value: form.mutate('study', *remove_estimation_item_edit(kind, index))
+
+    def adder(kind):
+        return lambda _value: form.mutate('study', *add_estimation_item_edit(form.document, kind))
+    names = [parameter.name for parameter in spec.parameters]
+    fields = form.section('Estimated parameters', PARAMETERS_TIP, key='estimation.parameters')
+    for index, item in enumerate(estimation_entries(estimation, 'parameters')):
+        sub = form.section(f'Parameter {index + 1}', key=f'estimation.parameters.{index}', level=1)
+        form.add(sub, choice_field(f'parameters.{index}.name', 'Parameter', [(name, name) for name in names],
+                                   item.name, PARAMETER_NAME_TIP), value_setter('parameters', index, 'name'))
+        for param in (INITIAL, LOWER, UPPER):
+            form.param(sub, param, getattr(item, param.name), f'parameters.{index}.{param.name}',
+                       value_setter('parameters', index, param.name),
+                       placeholder=initial_placeholder(ctx.parameters, item.name) if param is INITIAL
+                       else 'no bound')
+        form.button(sub, f'parameters.{index}.remove', 'Remove', remover('parameters', index),
+                    tip='Stop estimating this parameter')
+    fields = form.section('', key='estimation.parameters.add')
+    form.button(fields, 'parameters.add', 'Add parameter', adder('parameters'),
+                tip='Estimate one more model parameter',
+                reason='' if len(estimation_entries(estimation, 'parameters')) < len(names)
+                else 'every model parameter is estimated already')
+    entries = [(derived.name, derived.name) for derived in spec.derived_values]
+    form.section('Measured values', TARGETS_TIP, key='estimation.targets')
+    for index, item in enumerate(estimation_entries(estimation, 'targets')):
+        sub = form.section(f'Derived value {index + 1}', key=f'estimation.targets.{index}', level=1)
+        form.add(sub, choice_field(f'targets.{index}.derived', 'Derived value', entries, item.derived,
+                                   TARGET_NAME_TIP), value_setter('targets', index, 'derived'))
+        for param in (TARGET_VALUE, TARGET_SIGMA):
+            form.param(sub, param, getattr(item, param.name), f'targets.{index}.{param.name}',
+                       value_setter('targets', index, param.name),
+                       **({'placeholder': '|measured value| (relative misfit)'} if param is TARGET_SIGMA else {}))
+        form.button(sub, f'targets.{index}.remove', 'Remove', remover('targets', index),
+                    tip='Remove this measured value')
+    fields = form.section('', key='estimation.targets.add')
+    if not entries:
+        form.note(fields, 'targets.none', NO_DERIVED_VALUE_HINT)
+    form.button(fields, 'targets.add', 'Add measured value', adder('targets'),
+                tip='Compare one more derived value with a measured value',
+                reason='' if entries else NO_DERIVED_VALUE_HINT)
+    sources = curve_source_entries(form.document)
+    form.section('Measured curves', CURVES_TIP, key='estimation.curves')
+    for index, item in enumerate(estimation_entries(estimation, 'curves')):
+        sub = form.section(f'Model curve {index + 1}', key=f'estimation.curves.{index}', level=1)
+        source = item.source if isinstance(item.source, str) else ''
+        form.add(sub, {'key': f'curves.{index}.source', 'label': 'Model curve', 'kind': 'text', 'value': source,
+                       'text': source, 'tip': SOURCE_TIP, 'placeholder': 'derived curve or physics.feature:sample',
+                       'suggestions': [{'value': value, 'label': label} for value, label in sources],
+                       'issue': curve_source_problem(spec, source) or None if source else 'a source is required'},
+                 value_setter('curves', index, 'source'), parse=partial(_curve_source, spec))
+        data = (item.x, item.y, item.sigma)
+        parsed, problem = parse_measured_data(measured_data_text(*data))
+        form.add(sub, {'key': f'curves.{index}.data', 'label': 'Measured data', 'kind': 'table', 'value': None,
+                       'text': measured_data_text(*data), 'tip': DATA_TIP,
+                       'placeholder': 'x, y  or  x, y, sigma  (one sample per line)',
+                       'readback': measured_data_info(parsed) if parsed is not None else '', 'issue': problem},
+                 lambda value, index=index: form.mutate('study', *curve_data_edit(index, value)),
+                 parse=lambda text: _strict(parse_measured_data(text)))
+        form.button(sub, f'curves.{index}.load', 'Load…', _load_data(form, index), tip=LOAD_DATA_TIP, action='file',
+                    file={'kind': 'import', 'title': 'Load measured data', 'filter': list(DATA_FILE_SUFFIXES)})
+        value, enabled, placeholder = curve_sigma_state(item)
+        form.param(sub, CURVE_SIGMA, value, f'curves.{index}.sigma',
+                   value_setter('curves', index, 'sigma') if enabled else None, placeholder=placeholder,
+                   enabled=enabled)
+        form.button(sub, f'curves.{index}.remove', 'Remove', remover('curves', index),
+                    tip='Remove this measured curve')
+    fields = form.section('', key='estimation.curves.add')
+    if not sources:
+        form.note(fields, 'curves.none', NO_CURVE_SOURCE_HINT)
+    form.button(fields, 'curves.add', 'Add measured curve', adder('curves'),
+                tip='Compare one more result or derived curve with measured samples')
+    search = form.section('Search', key='estimation.search')
+
+    def set_setting(attribute):
+        def apply(value):
+            fn, label = estimation_setting_edit(attribute, value)
+            return form.mutate('study', fn, label)
+        return apply
+    for attribute in estimation_setting_rows(estimation):
+        label, tip = SETTING_ROWS[attribute]
+        value = getattr(estimation, attribute)
+        if attribute == 'method':
+            form.add(search, choice_field('method', label, [(method, ESTIMATION_METHOD_LABELS.get(method, method))
+                                                            for method in ESTIMATION_METHODS], value, tip),
+                     set_setting(attribute))
+            continue
+        parse = (plain_number(integer=True, minimum=1, maximum=MAX_ESTIMATION_RUNS) if attribute == 'max_evaluations'
+                 else plain_number())
+        form.add(search, {'key': attribute, 'label': label, 'kind': 'number', 'value': value,
+                          'text': value_text(value), 'tip': tip}, set_setting(attribute), parse=parse)
+    end = form.section('', key='estimation.remove')
+
+    def remove(_value):
+        return form.mutate('study', estimation_toggle(False), 'Parameter estimation')
+    form.button(end, 'remove', 'Remove parameter estimation', remove, tip=REMOVE_ESTIMATION_TIP)
+
+
+def _curve_source(spec, text):
+    stripped = text.strip()
+    if not stripped:
+        raise ValueError('a source is required')
+    return stripped   # an unknown source is stored and shown in red (validation names it)
+
+
+def _load_data(form, index):
+    """apply of Load…: read the measured samples of the picked file (path from the browser's file dialog)."""
+    def apply(path):
+        if not isinstance(path, str) or not path:
+            raise ValueError('Load measured data: no file chosen')
         try:
-            physics_type = form.registry.physics_type(type_name)
-        except KeyError:
-            continue
-        params = tuple(replace(param, optional=True) for param in physics_type.material_properties
-                       if param.name not in shown)
-        if not params:
-            continue
-        shown.update(param.name for param in params)
-        section = form.section(physics_type.label, 'An empty field uses the library value, or else the default.')
-        for param in params:
-            form.add(section, param_field(param, properties.get(param.name), ctx, f'properties.{param.name}'),
-                     apply_of(param.name), param)
-    other = [key for key in properties if key not in shown]
-    if other:
-        section = form.section('Other properties', 'Properties of physics not in the model, or unknown ones.')
-        known = {param.name: param for physics_type in form.registry.physics_types()
-                 for param in physics_type.material_properties}
-        for key in other:
-            param = replace(known.get(key, replace(_MATERIAL_UNKNOWN, label=str(key))), optional=True)
-            form.add(section, param_field(param, properties[key], ctx, f'properties.{key}'), apply_of(key), param)
-    if material.dispersion:
-        form.section('Frequency dependence', 'This material has dispersion poles or crystal data: edit them in the '
-                                             'desktop GUI.')
+            value = read_measured_data(path)
+        except OSError as exc:
+            raise ValueError(f'Load measured data: {exc}') from None
+        return form.mutate('study', *curve_data_edit(index, value))
+    return apply
 
 
 _BUILDERS = {'model': _build_model, 'parameters': _build_parameters, 'geometry': _build_geometry,
              'selections': _build_selection, 'selection': _build_selection,
-             'materials': _build_material, 'material': _build_material,
-             'physics': _build_physics, 'feature': _build_feature, 'coupling': _build_coupling,
-             'solver': _build_solver, 'study': _build_study, 'mesh': _build_mesh}
-# not described (fallback): the 'couplings', 'meshes' and 'solvers' roots, 'estimation', 'results',
-# 'derived_values', 'derived', 'analytic_curves', 'curve', 'derived_curves', 'derived_curve', 'derived_plot',
-# 'computed_results' (gui result_settings_form / estimation_form / mesh_form overview)
+             'physics': _build_physics, 'feature': _build_feature,
+             'couplings': _build_coupling, 'coupling': _build_coupling,
+             'solvers': _build_solver, 'solver': _build_solver, 'study': _build_study,
+             'estimation': _build_estimation,
+             **forms_mesh.BUILDERS, **forms_material.BUILDERS, **forms_results.BUILDERS}

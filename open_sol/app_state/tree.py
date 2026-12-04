@@ -288,6 +288,23 @@ def tree_nodes(spec, registry, results_available=False, mesh_estimates=None) -> 
     return nodes
 
 
+def select_geometry_range(document, name, anchor, add=False):
+    """Tree Shift+click on object `name`: select the objects between the range anchor (the last plain / Ctrl-clicked
+    object while it is selected, else the last selected object) and `name` in tree order, `name` current; add=True
+    (Ctrl+Shift) keeps the objects already selected. Without a usable anchor `name` is selected alone. Returns the
+    anchor of the next range."""
+    selected = document.selected_geometry()
+    anchor = anchor if anchor in selected else (selected[-1] if selected else None)
+    order = [obj.name for obj in document.spec.geometry]
+    if anchor not in order:
+        document.select(('geometry', name))
+        return name
+    start, end = sorted((order.index(anchor), order.index(name)))
+    names = [*selected, *order[start:end + 1]] if add else order[start:end + 1]
+    document.select_geometry(names, name)
+    return anchor
+
+
 # ---- Add menus: candidates (also the Couplings / Solvers settings panels) ----
 def coupling_candidates(spec, registry) -> list:
     """[(CouplingType, [(source, target), ...])] of the registered coupling types that fit two distinct physics of

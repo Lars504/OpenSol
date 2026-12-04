@@ -153,7 +153,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
              white-space: nowrap; border-radius: 5px; margin: 0 4px; }
 .tree .row:hover { background: var(--panel-2); }
 .tree .row.selected { background: var(--accent); color: var(--accent-ink); }
-.tree .row.disabled > span:last-child { opacity: 0.5; text-decoration: line-through; }
+.tree .row.disabled > span.label { opacity: 0.5; text-decoration: line-through; }
+.tree .row input.rename { font: inherit; min-width: 8em; padding: 0 3px; }
 .tree .twist { width: 14px; text-align: center; color: var(--ink-3); flex: none; font-size: 10px; }
 .tree .row.selected .twist { color: inherit; }
 .tree .kind { color: var(--ink-3); font-size: 11px; }

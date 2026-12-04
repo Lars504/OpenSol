@@ -74,3 +74,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   their old private names). The Qt editors are the reference: web.forms_schema turns the same Params, texts and
   rewrites into JSON fields. An edit with a rule beyond setting one value (`set_mesh_mode` fills in automatic sizes,
   `domain_edit` picks section 'all' for faces-changing fields) is a function here, never a front-end mutate fn.
+  Per form family: `study_form` (sweep, mesh refinement, stored fields / cuts), `mesh_form`, `material_form`,
+  `result_settings`, `estimation`; edits return `apply` or `(section, apply, label)` as each docstring says, and the
+  form texts (intros, tips, hints, status lines such as `element_build_status`) live next to them. Qt keeps only its
+  rebuild flags (`*_REBUILDING`) and widget code; the web forms rebuild on every change anyway.
+- `markdown_html` is the browser's Markdown renderer (the Qt one is QTextDocument's): escape first, links only for
+  http(s) / mailto, a lone '~' stays a tilde.

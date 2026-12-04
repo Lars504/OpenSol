@@ -12,11 +12,12 @@ from ..app_state.form_text import (list_text, param_label, param_tooltip, parse_
 from ..app_state.form_text import NO_VALUE, SELECTION_KIND_LABELS, FormContext  # noqa: F401 (re-exported)
 from ..app_state.form_text import display_label, display_number, format_number, format_quantity  # noqa: F401 (re-exported)
 from ..app_state.form_text import face_cell_counts_text, face_labels_3d  # noqa: F401 (re-exported)
-from ..app_state.form_text import same_value as _same_value, split_top_level as _split_top_level
+from ..app_state.form_text import same_value as _same_value
+from ..app_state.form_text import (curve_inputs_text, parse_curve_inputs, parse_stored_cuts,
+                                   stored_cuts_check, stored_cuts_text)
 from ..app_state.tree import DERIVED_OPERATION_LABELS, derived_operation_text  # noqa: F401 (re-exported)
-from ..model.analytic import split_curve_input
 from ..model.expressions import is_identifier
-from ..model.schema import check_value, fill_defaults, param_visible
+from ..model.schema import fill_defaults, param_visible
 
 ERROR_COLOR = '#c62828'
 HINT_COLOR = '#616161'
@@ -286,14 +287,6 @@ def error_label(text):
     return label
 
 
-def _cuts_text(value):
-    """Editor text 'axis, position; ...' of a StudySpec.stored_cuts value."""
-    if not isinstance(value, (list, tuple)):
-        return value_text(value)
-    return '; '.join(', '.join(value_text(item) for item in cut) if isinstance(cut, (list, tuple))
-                     else value_text(cut) for cut in value)
-
-
 def _checked_keys(checked):
     """Text keys of a stored name list, duplicates removed (malformed values give [])."""
     if not isinstance(checked, (list, tuple)):
@@ -476,7 +469,7 @@ class CurveInputsEdit(CommitTextEdit):
     """Editor of a derived curve's inputs: one 'alias = physics.feature:sample' line each, committed as a dict."""
 
     def __init__(self, inputs, help_text='', parent=None):
-        super().__init__(_inputs_text(inputs), 'power = em.flux1:power', visible_lines=3, parent=parent)
+        super().__init__(curve_inputs_text(inputs), 'power = em.flux1:power', visible_lines=3, parent=parent)
         self._help = help_text
         self.textChanged.connect(self.refresh_check)
         self.refresh_check()
@@ -485,24 +478,10 @@ class CurveInputsEdit(CommitTextEdit):
         _show_problem(self, self._help, self._parse(self.toPlainText())[1])
 
     def _text_from_value(self, value):
-        return _inputs_text(value)
+        return curve_inputs_text(value)
 
     def _parse(self, text):
-        inputs = {}
-        for number, line in enumerate(text.splitlines(), start=1):
-            if not line.strip():
-                continue
-            alias, separator, reference = (part.strip() for part in line.partition('='))
-            if not separator or not is_identifier(alias):
-                return None, f"line {number}: expected 'alias = physics.feature:sample'"
-            if alias in inputs:
-                return None, f'line {number}: alias {alias!r} is used twice'
-            try:
-                split_curve_input(reference)
-            except ValueError as exc:
-                return None, f'line {number}: {exc}'
-            inputs[alias] = reference
-        return inputs, None
+        return parse_curve_inputs(text)
 
 
 class TableEdit(CommitTextEdit):
@@ -533,13 +512,6 @@ class TableEdit(CommitTextEdit):
     def _parse(self, text):
         rows = parse_table(text)
         return (None if self._param.optional and not rows else rows), None
-
-
-def _inputs_text(inputs):
-    """Editor text of a derived curve's inputs dict: one 'alias = reference' line each."""
-    if not isinstance(inputs, dict):
-        return value_text(inputs)
-    return '\n'.join(f'{alias} = {value_text(reference)}' for alias, reference in inputs.items())
 
 
 class NameEdit(CommitLineEdit):
@@ -685,32 +657,18 @@ class StoredCutsEdit(_ParamLineEdit):
     expression of parameters in m); commits [[axis, position], ...]."""
 
     def __init__(self, param, value, ctx, parent=None):
-        super().__init__(_cuts_text(value), param, ctx, parent)
+        super().__init__(stored_cuts_text(value), param, ctx, parent)
         self.setPlaceholderText('z, 1e-6; x, width/2; ...')
         self.refresh_check()
 
     def _text_from_value(self, value):
-        return _cuts_text(value)
+        return stored_cuts_text(value)
 
     def _parse(self, text):
-        cuts = []
-        for index, cut_text in enumerate(part for part in _split_top_level(text.strip(), ';') if part):
-            parts = _split_top_level(cut_text, ',')
-            if len(parts) != 2 or parts[0].lower() not in ('x', 'y', 'z') or not parts[1]:
-                return None, f'cut {index + 1}: expected "axis, position" with axis x, y or z (cuts separated by ";")'
-            cuts.append([parts[0].lower(), parse_number_or_text(parts[1])])
-        return cuts, None
+        return parse_stored_cuts(text)
 
     def _check(self, text):
-        cuts, problem = self._parse(text)
-        for axis, position in cuts or ():
-            if problem is None:
-                problem = check_value(self._param, position, self._ctx.parameters, frozenset())
-                if problem is not None:
-                    problem = f'cut {axis}: ' + (self._ctx.failed_parameter_problem(position) or problem)
-        if problem is not None:
-            return problem, ''
-        return None, f"{len(cuts)} cut plane{'' if len(cuts) == 1 else 's'}"
+        return stored_cuts_check(self._param, text, self._ctx)
 
 
 # ---- other editors ----

@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-75
-- open_sol/core/: lines 77-119
-- open_sol/coupling/: lines 121-148
-- open_sol/fem/: lines 150-225
-- open_sol/gui/: lines 227-262
-- open_sol/io/: lines 264-268
-- open_sol/materials/: lines 270-288
-- open_sol/mesh_study/: lines 290-300
-- open_sol/model/: lines 302-377
-- open_sol/physics/: lines 379-381
-- open_sol/physics/acoustics/: lines 383-401
-- open_sol/physics/em/: lines 403-528
-- open_sol/physics/em/solvers/: lines 530-554
-- open_sol/physics/em3d/: lines 556-608
-- open_sol/physics/eme/: lines 610-628
-- open_sol/physics/fluid/: lines 630-641
-- open_sol/physics/heat/: lines 643-668
-- open_sol/physics/magnetic/: lines 670-701
-- open_sol/physics/mechanics/: lines 703-799
-- open_sol/physics/membrane/: lines 801-819
-- open_sol/physics/nlfd/: lines 821-841
-- open_sol/physics/potential/: lines 843-860
-- open_sol/physics/semiconductor/: lines 862-875
-- open_sol/solvers/: lines 877-898
-- open_sol/viz/: lines 900-911
-- open_sol/web/: lines 913-931
+- open_sol/app_state/: lines 52-80
+- open_sol/core/: lines 82-124
+- open_sol/coupling/: lines 126-153
+- open_sol/fem/: lines 155-230
+- open_sol/gui/: lines 232-267
+- open_sol/io/: lines 269-273
+- open_sol/materials/: lines 275-293
+- open_sol/mesh_study/: lines 295-305
+- open_sol/model/: lines 307-382
+- open_sol/physics/: lines 384-386
+- open_sol/physics/acoustics/: lines 388-406
+- open_sol/physics/em/: lines 408-533
+- open_sol/physics/em/solvers/: lines 535-559
+- open_sol/physics/em3d/: lines 561-613
+- open_sol/physics/eme/: lines 615-633
+- open_sol/physics/fluid/: lines 635-646
+- open_sol/physics/heat/: lines 648-673
+- open_sol/physics/magnetic/: lines 675-706
+- open_sol/physics/mechanics/: lines 708-804
+- open_sol/physics/membrane/: lines 806-824
+- open_sol/physics/nlfd/: lines 826-846
+- open_sol/physics/potential/: lines 848-865
+- open_sol/physics/semiconductor/: lines 867-880
+- open_sol/solvers/: lines 882-903
+- open_sol/viz/: lines 905-916
+- open_sol/web/: lines 918-940
 
 ## open_sol/
 
@@ -60,18 +60,23 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `canvas_texts.py`: Texts of the model canvas, shared by both GUIs (Qt `gui.canvas.ModelCanvas`, browser `web.scene_api`): titles, banner, legend lines of the geometry / mesh views, the mesh badge, the cursor readouts and the element-mesh status
 - `defaults.py`: Start-up defaults both GUIs share: the template a new window shows when no model file is given (or it fails to open).
 - `document.py`: Model document shared by the Qt and browser GUIs: the edited ModelSpec with undo/redo, file state, the current tree node and node operations
-- `estimation.py`: Parameter estimation node texts and switch (StudySpec.estimation): the switch-on blocker, the on / off edit, the tree label and overview: Qt-free, shared by both GUIs (gui.estimation_form re-exports them).
+- `estimation.py`: Parameter estimation rules (StudySpec.estimation) both GUIs share: the switch-on blocker, the on / off edit, the tree label and overview, the estimation node form's Params, tips and texts, measured data parsing and the estimation edits as ...
 - `examples.py`: Examples menu catalog both GUIs share: one entry per <repo>/examples subfolder (a physics area, 2D / 3D / axisymmetric together); model files read only for title, description, domain and physics types (no load, no validation); thread safe ...
 - `form_text.py`: Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them, web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number and quantity ...
+- `markdown_html.py`: Markdown -> safe HTML for the browser GUI's model texts (the model description), as gui.forms.set_markdown reads them: the source is HTML-escaped before any tag is added (model text cannot inject HTML), single newlines are line breaks, a ...
+- `material_form.py`: Qt-free rules of the material forms both GUIs share (gui.material_form aliases them, web.forms_schema describes its material form with them): property groups and placeholders, dispersion pole and crystal data texts, and the material edits ...
+- `mesh_form.py`: Qt-free rules of the mesh forms both GUIs share (gui.mesh_form aliases them, web.forms_schema describes its mesh forms with them): the refinement, axis, band, segment and memory override Params and tips, the Meshes overview, estimate and ...
 - `mesh_store.py`: Element meshes for display, shared by both GUIs (Qt `gui.mesh_preview` wraps it in Qt signals and a QTimer, the browser server `web.mesh_api` drives it from the worker pump): the worker session's built triangle / tetrahedron meshes and ...
 - `mesh_texts.py`: Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh ...
 - `node_forms.py`: Qt-free rules of the node settings forms both GUIs share (gui.settings_panel / mesh_form import them, web.forms_schema describes its forms with them): node titles, tips, the domain Params, Param rewrites (prism axes, feature channels and ...
 - `result_pages.py`: View in browser rules both GUIs share (Qt gui.main_window, browser web.results_api): the page target of a shown field, the temporary page folder and file name, the mode-page size above which the user picks the kept groups, and the ...
+- `result_settings.py`: Qt-free rules of the result settings forms both GUIs share (gui.result_settings_form aliases them, web.forms_schema describes its forms with them): derived value, analytic curve and derived curve Params, tips and form descriptions, the ...
 - `results_field.py`: Field tab and Derived values rules both GUIs share (Qt gui.results_field / gui.results, browser web.results_api): cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate, export ...
 - `results_plots.py`: Result curve plot rules both GUIs share (Qt gui.plot_view.ResultPlotView, browser web.results_api + static/plot.js): axis texts and the nm wavelength axis, unit-group texts, the Export curve data table (series on other abscissae on one x, ...
 - `results_tabs.py`: Data of the Probes, Spectra, Far field, DFT and Curves & tables result views both GUIs share (Qt gui.results_spectra / gui.results, browser web.results_api): which results each tab lists, their plots as xy dicts ...
 - `results_text.py`: Texts of the results views both GUIs share (Qt gui.results* / gui.helpers, browser web.results_api): display labels, durations, study and build summaries, the out-of-date banner causes, the running sweep value / mesh refinement level ...
 - `signals.py`: Qt-free synchronous signals for the shared model document: `Signal(*types)` as a class attribute gives every instance its own signal with connect / disconnect / emit (the QtCore.Signal call shape the Qt GUI uses); no threads, no queue.
+- `study_form.py`: Qt-free rules of the study form both GUIs share (gui.settings_panel aliases them, web.forms_schema describes its study form with them): the sweep, stored cut plane and mesh refinement Params and texts, the sweep preview, the refinement ...
 - `tree.py`: Model tree and its context menus as data, Qt-free and shared by both GUIs: the nodes in display order (labels, mesh-size texts, plain-text tooltips, mesh colours, disabled state), issue placement on them, and per node the menu entries ...
 
 ## open_sol/core/
@@ -916,7 +921,11 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__main__.py`: (no module docstring)
 - `app.py`: Command line of the browser GUI: start the server (one model, one GPU worker per process), print its URL and open the browser.
 - `app_settings.py`: Qt-free settings of the browser GUI (the QSettings of gui/ in a JSON file).
-- `forms_schema.py`: Declarative settings forms of the browser GUI (Qt-free mirror of gui.settings_panel's `_build_node` forms): GET /api/forms/node?path=<json> describes the form of one tree node from the schema Params and the current spec, POST ...
+- `forms_core.py`: Core of the browser GUI's declarative settings forms (web.forms_schema registers the routes; forms_schema, forms_mesh, forms_material and forms_results hold the node builders): the Form under construction, Param fields, text parsing, and ...
+- `forms_material.py`: Material forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Materials root and the material form with its property groups, crystal data and dispersion poles (mirrors gui.material_form; texts, rules and edits from ...
+- `forms_mesh.py`: Mesh forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Meshes overview and the mesh form with its size, refinement and per-axis editors, Build mesh of element meshes and the estimate (mirrors gui.mesh_form; texts, ...
+- `forms_results.py`: Result settings forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Result settings root, the derived values / analytic curves / derived curves roots, derived plots, the derived value, analytic curve and derived ...
+- `forms_schema.py`: Declarative settings forms of the browser GUI (Qt-free mirror of gui.settings_panel's `_build_node` forms): GET /api/forms/node?path=<json> describes the form of one tree node, POST /api/forms/edit {path, edit, args} applies one field edit ...
 - `jsonify.py`: JSON conversion of backend data for the browser: numpy arrays never become JSON lists, they go to the bounded ArrayStore and the JSON holds {'$array': id, 'shape', 'dtype'} (bytes at GET /array/<id>, little-endian, C order).
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic parameter ...

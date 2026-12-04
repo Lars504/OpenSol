@@ -7,8 +7,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..app_state.canvas_edit import delete_target
 from ..app_state.mesh_texts import MESH_KIND_LABELS  # noqa: F401 (re-exported: mesh_form)
-from ..app_state.tree import (RENAME_OP, issues_by_node, node_actions, run_node_action, set_estimation,
-                              tooltip_paragraphs, tree_mesh_estimates, tree_nodes, worst_issue_level)
+from ..app_state.tree import (RENAME_OP, issues_by_node, node_actions, run_node_action, select_geometry_range,
+                              set_estimation, tooltip_paragraphs, tree_mesh_estimates, tree_nodes, worst_issue_level)
 from ..app_state.tree import (RESULT_SETTING_ADDERS, RESULT_SETTINGS_TIPS,  # noqa: F401 (re-exported)
                               coupling_candidates, solver_candidates)
 from .forms import rich_tooltip
@@ -227,17 +227,7 @@ class ModelTree(QtWidgets.QTreeWidget):
     def _select_object_range(self, name, add=False):
         """Select the objects between the range anchor (else the current object) and `name` in tree order, `name`
         current; add=True keeps the objects already selected."""
-        selected = self.document.selected_geometry()
-        anchor = self._range_anchor if self._range_anchor in selected else (selected[-1] if selected else None)
-        order = [obj.name for obj in self.document.spec.geometry]
-        if anchor not in order:
-            self._range_anchor = name
-            self.document.select(('geometry', name))
-            return
-        self._range_anchor = anchor
-        start, end = sorted((order.index(anchor), order.index(name)))
-        names = [*selected, *order[start:end + 1]] if add else order[start:end + 1]
-        self.document.select_geometry(names, name)
+        self._range_anchor = select_geometry_range(self.document, name, self._range_anchor, add)
 
     def _on_current_item_changed(self, current, previous):
         if current is None:
