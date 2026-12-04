@@ -39,7 +39,8 @@ Extension contract (modules open_sol.web.<name> for name in EXTENSIONS, each imp
       Never call it while holding doc_lock (RuntimeError: the pump needs the lock to deliver the result).
   app.broadcast(event_type, data_dict); app.store_array(ndarray) -> id (served at /array/<id>, LRU-bounded);
   app.bridge_state: results_spec, last_build_summary, last_study_summary (WorkerBridge's meaning and clearing rules).
-  app.static_scripts: list of extra static JS file names (index.html loads them).
+  app.static_scripts: list of the extensions' static JS file names, informational only: index.html lists every
+      script statically (nothing loads this list, so a script is never loaded twice); a new script goes there.
   app.on_event(event_type, fn): fn(data, job) after every broadcast of that type (pump events such as built /
       build_failed / study_finished / study_failed included, whether or not a browser is connected); job = the
       pump's current job kind at the broadcast ('build' | 'run' | None: a run job's Built comes while its study

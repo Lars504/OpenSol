@@ -60,6 +60,7 @@
 
   // OSPlot series of a server xy plot ({x_label, x_unit, y_label, series: [{name, unit, x, y}]}), x scaled to SI prefix
   async function plotSeries(plot) {
+    await loadPlotStyle();   // drawPlot (sync) reads the cached style
     const xs = await Promise.all(plot.series.map((s) => fetchArray(s.x, 'float64')));
     const ys = await Promise.all(plot.series.map((s) => fetchArray(s.y, 'float64')));
     const [scale, unit] = siScale(plot.x_unit, xs.length ? xs[0] : []);
