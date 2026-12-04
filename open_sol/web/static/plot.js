@@ -15,7 +15,8 @@
      plot.viewState() -> {xrange, yrange, y2range, xlog, ylog, series: [{name, label, color, width, dash, marker,
                           markerSize, axis, visible}], labels: {x, y, y2, title}, scales: {x, y, y2},
                           ticks: {x, y, y2} ({major, major_labels, minor, minor_labels} in data units, step: the
-                          major spacing (data units; log10 on a log axis) | null),
+                          major spacing, minor_steps: the spacing of each minor tick's level (data units; log10 on
+                          a log axis, 0 for its 1..9 level) | null),
                           size: {width, height} (CSS px), legend (drawn location | 'none'), style}
      const off = plot.on('change', fn);  fn(viewState) after a view / visibility / option / data change
      plot.resetView();  plot.destroy();
@@ -41,13 +42,14 @@
                         '9': '⁹', '-': '⁻'};
   const MARKERS = ['o', 's', 't', 't1', 't2', 't3', 'd', '+', 'x', 'star'];   // pyqtgraph symbol names (plot_export maps)
   const DASHES = {solid: [], dash: [4, 2], dot: [1, 2], dashdot: [4, 2, 1, 2], dashdotdot: [4, 2, 1, 2, 1, 2],
-                  none: null};   // x line width
+                  none: null};   // x line width; dashed lines get square caps (each dash one width longer, as Qt's default pen)
   const POLAR_RINGS = [0.25, 0.5, 0.75, 1.0];   // polar mode grid (gui.results_spectra._draw_polar): rings at r,
   const POLAR_SPOKE_DEG = 30;                    // spokes every 30 deg, labels at 80 deg / 1.13, view +-1.25
   const POLAR_RANGE = 1.25;
   const LEGEND_LOCATIONS = ['best', 'upper right', 'upper left', 'lower left', 'lower right', 'outside right',
                             'none'];
   const CORNERS = ['upper right', 'upper left', 'lower left', 'lower right'];
+  const BEST_SAMPLES = 400, BEST_SAMPLES_MAX = 20000;   // 'best' legend: points per curve (gui _BEST_SAMPLES; cap: speed)
   // = viz.curve_figure.PlotStyle (names, defaults): the stored style passes as is and viewState().style goes to the
   // export. The screen follows the first group; colours come from the theme, the rest only matter in the file.
   const DEFAULT_STYLE = {font_family: '', title: '', x_label: '', y_label: '', label_size: 10.0, tick_label_size: 9.0,
@@ -63,6 +65,8 @@
                        'legend', 'polar'];
   const SERIES_KEYS = ['name', 'label', 'x', 'y', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis'];
   const MAX_FIXED_TICKS = 50;    // a fixed tick step giving more major ticks than this falls back to automatic
+  const TEXT_FILL_LIMITS = [[0, 0.8], [2, 0.6], [4, 0.4], [6, 0.2]];   // pyqtgraph: [texts drawn, fill]
+  const LINE_HEIGHT = 1.17;   // Qt font line height per pixel size (ascent + descent)
   const PAD = 8;                 // px around the drawing
   const HOVER_RADIUS = 40;       // px: nearest point search radius of the readout
   const MAX_MARKERS = 20000;     // markers drawn per series and frame (strided above)
@@ -168,121 +172,129 @@
     return mantissa === 1 ? decade : `${mantissa}·${decade}`;
   }
 
+  /* pyqtgraph 0.14 AxisItem.tickSpacing (tick density 1, maxTickLevel 2): spacings [major, minor, extra?] of a view
+     range `span` drawn over px pixels */
+  function pgSpacings(span, px) {
+    const majorMax = span / Math.max(2.25, 2.25 * Math.sqrt(px / 300));
+    const exp2 = Math.floor(Math.log2(majorMax)) + 1;   // frexp's exponent
+    let unit = Math.pow(10, Math.floor((exp2 - 1) / 3.32192809488736) - 1), factor = 10;
+    if (100 * unit <= majorMax) unit *= 10;
+    else for (factor of [50, 20, 10]) if (factor * unit <= majorMax) break;
+    const minorMin = 2 * span / px;   // at most one minor tick per two pixels
+    let minor = 0, extra = 0;
+    for (const f of (factor === 10 ? [5, 10] : [10, 20, 50])) { minor = f * unit; if (minor >= minorMin) break; }
+    for (const f of {10: [1, 2, 5, 10], 20: [2, 5, 10, 20], 50: [5, 10, 50]}[factor]) {
+      extra = f * unit;
+      if (extra >= minorMin || extra === minor) break;
+    }
+    return extra < minor ? [factor * unit, minor, extra] : [factor * unit, minor];
+  }
+
   function nextStep(step) {   // 1 -> 2 -> 5 -> 10
     const lead = Math.round(step / Math.pow(10, Math.floor(Math.log10(step) + 1e-9)));
     return step * (lead === 2 ? 2.5 : 2);
   }
 
-  function niceStep(raw) {
-    const decade = Math.pow(10, Math.floor(Math.log10(raw)));
-    const m = raw / decade;
-    return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * decade;
-  }
-
-  /* Ticks of a linear axis: view range lo..hi over px pixels, labels in shown units (x scale); need(texts) = pixels
-     a label needs along the axis. Major step raised along 1-2-5 until the labels fit (gui _ArticleAxis rule). */
-  function linearTicks(lo, hi, px, scale, need, minorTicks, fixedStep) {
-    const ticks = {major: [], majorLabels: [], minor: [], minorLabels: [], step: 0};
-    const span = hi - lo;
-    if (!(span > 0) || !(px > 0)) return ticks;
-    if (fixedStep > 0 && span / fixedStep <= MAX_FIXED_TICKS) {   // the user's step (data units), minor = step / 5
-      ticks.step = fixedStep;
-      for (let k = Math.ceil(lo / fixedStep); k <= Math.floor(hi / fixedStep); k++) {
-        ticks.major.push(k * fixedStep);
-        ticks.majorLabels.push(linearLabel(k * fixedStep * scale, fixedStep * scale));
-      }
-      if (minorTicks) {
-        const minorStep = fixedStep / 5;
-        for (let k = Math.ceil(lo / minorStep); k <= Math.floor(hi / minorStep); k++) {
-          if (k % 5 !== 0) { ticks.minor.push(k * minorStep); ticks.minorLabels.push(''); }
-        }
-      }
-      return ticks;
-    }
-    let step = niceStep(span * 30 / px);
-    let first = 0, last = -1, labels = [];
+  /* gui _ArticleAxis._uncrowded_levels: an automatic linear major step raised along 1-2-5 until its labels sit
+     apart (label width, or the line height on a vertical axis, plus 0.6 line heights); raised -> [step, step / 4|5] */
+  function uncrowded(spacings, lo, hi, px, scale, text) {
+    let step = spacings[0], raised = false;
     for (let attempt = 0; attempt < 64; attempt++) {
-      first = Math.ceil(lo / step); last = Math.floor(hi / step);
-      if (last - first > 100) { step = nextStep(step); continue; }
-      labels = [];
-      for (let k = first; k <= last; k++) labels.push(linearLabel(k * step * scale, step * scale));
-      if (last - first < 1 || step * px / span >= need(labels)) break;
-      step = nextStep(step);
-    }
-    for (let k = first; k <= last; k++) ticks.major.push(k * step);
-    ticks.majorLabels = labels;
-    ticks.step = step;
-    if (minorTicks) {
-      const lead = Math.round(step / Math.pow(10, Math.floor(Math.log10(step) + 1e-9)));
-      const parts = lead === 2 ? 4 : 5;
-      const minorStep = step / parts;
-      if (minorStep * px / span >= 3) {
-        for (let k = Math.ceil(lo / minorStep); k <= Math.floor(hi / minorStep); k++) {
-          if (k % parts !== 0) { ticks.minor.push(k * minorStep); ticks.minorLabels.push(''); }
+      const first = Math.ceil(lo / step), last = Math.floor(hi / step);
+      if (last - first < 1) break;
+      let labelPx = text.line;
+      if (!text.vertical) {
+        labelPx = 0;
+        for (let k = first; k <= last; k++) {
+          labelPx = Math.max(labelPx, text.width(linearLabel(k * step * scale, step * scale)));
         }
       }
+      if (step * px / (hi - lo) >= labelPx + 0.6 * text.line) break;
+      step = nextStep(step);
+      raised = true;
     }
-    return ticks;
+    if (!raised) return spacings;
+    const lead = Math.round(step / Math.pow(10, Math.floor(Math.log10(step) + 1e-9)));
+    return [step, step / (lead === 2 ? 4 : 5)];
   }
 
-  /* Ticks of a log axis (view range in log10): decades labelled 10ⁿ (every d-th decade where crowded), 2..9 minor;
-     under two labelled decades the minor ticks are labelled too where they fit. Values stay log10 here. */
-  function logTicks(lo, hi, px, need, minorTicks) {
-    const ticks = {major: [], majorLabels: [], minor: [], minorLabels: [], step: 0};
+  /* Ticks of an axis as the Qt plots draw them (pyqtgraph AxisItem + gui _ArticleAxis): view range lo..hi (log10 on
+     a log axis) over px pixels; text = {width(text) px, line: line height px, vertical}. Levels: the user's step
+     and a fifth of it (at most MAX_FIXED_TICKS major ticks), else pgSpacings (linear: uncrowded); each level
+     without the values of coarser ones; a log axis keeps the levels of whole decades and, under three of them, adds
+     1..9 per decade. Without minor ticks only the first level. Labels per level with that level's step while the
+     text drawn so far fills less of the axis than TEXT_FILL_LIMITS allow (the first level always). Level 0 is
+     major; the finer levels are minor (positions of major ticks dropped; minorSteps / minorLevels per tick). */
+  function computeTicks(lo, hi, px, log, scale, text, minorTicks, fixedStep) {
+    const ticks = {major: [], majorLabels: [], minor: [], minorLabels: [], minorSteps: [], minorLevels: [], step: 0};
     const span = hi - lo;
     if (!(span > 0) || !(px > 0)) return ticks;
-    let step = 1;
-    for (let attempt = 0; attempt < 32; attempt++) {
-      const labels = [];
-      for (let k = Math.ceil(lo / step); k <= Math.floor(hi / step); k++) labels.push(logLabel(k * step));
-      if (labels.length < 2 || step * px / span >= need(labels)) break;
-      step = nextStep(step);
+    let spacings;
+    if (!log && fixedStep > 0 && span <= MAX_FIXED_TICKS * fixedStep) spacings = [fixedStep, fixedStep / 5];
+    else {
+      spacings = pgSpacings(span, px);
+      if (!log) spacings = uncrowded(spacings, lo, hi, px, scale, text);
     }
-    for (let k = Math.ceil(lo / step); k <= Math.floor(hi / step); k++) {
-      ticks.major.push(k * step); ticks.majorLabels.push(logLabel(k * step));
+    let levels = [];
+    const seen = [];
+    for (const spacing of spacings) {   // pyqtgraph tickValues
+      const values = [];
+      for (let k = Math.ceil(lo / spacing); k * spacing <= hi; k++) {
+        const v = k * spacing;
+        if (!seen.some(old => Math.abs(old - v) <= spacing * 0.01)) values.push(v);
+      }
+      seen.push(...values);
+      levels.push([spacing, values]);
     }
+    if (log) {   // pyqtgraph logTickValues
+      levels = levels.filter(([spacing]) => spacing >= 1);
+      if (levels.length < 3) {
+        const values = [];
+        for (let n = Math.floor(lo); n < Math.ceil(hi); n++) {
+          for (let k = 1; k <= 9; k++) { const v = n + Math.log10(k); if (v > lo && v < hi) values.push(v); }
+        }
+        levels.push([0, values]);
+      }
+    }
+    if (!minorTicks) levels = levels.slice(0, 1);
+    if (!levels.length) return ticks;
+    const texts = [];
+    let fill = 0, drawnCount = 0;
+    for (let i = 0; i < Math.min(levels.length, 3); i++) {   // pyqtgraph generateDrawSpecs (maxTextLevel 2)
+      const [spacing, values] = levels[i];
+      const strings = log ? values.map(logLabel) : values.map(v => linearLabel(v * scale, spacing * scale));
+      if (!strings.length) continue;
+      for (const string of strings) fill += text.vertical ? 0.8 * text.line : text.width(string);
+      if (i > 0 && TEXT_FILL_LIMITS.some(([count, limit]) => drawnCount >= count && fill / px >= limit)) break;
+      texts[i] = strings;
+      drawnCount += strings.length;
+    }
+    const [step, major] = levels[0];
     ticks.step = step;
-    if (!minorTicks && ticks.major.length >= 2) return ticks;
-    if (step > 1) {
-      for (let n = Math.ceil(lo); n <= Math.floor(hi); n++) {
-        if (n % step !== 0) { ticks.minor.push(n); ticks.minorLabels.push(''); }
-      }
-      return ticks;
-    }
-    if (px / span < 25) return ticks;   // too dense for 2..9
-    const minor = [];
-    for (let n = Math.floor(lo); n <= Math.ceil(hi); n++) {
-      for (let k = 2; k <= 9; k++) {
-        const v = n + Math.log10(k);
-        if (v >= lo && v <= hi) minor.push([v, k * Math.pow(10, n), k]);
-      }
-    }
-    let labelled = [];
-    if (ticks.major.length < 2) {   // pyqtgraph labels the minor ticks of a short log axis
-      for (const keep of [[2, 3, 4, 5, 6, 7, 8, 9], [2, 3, 5], [2, 5], [5]]) {
-        const subset = minor.filter(entry => keep.includes(entry[2]));
-        const texts = subset.map(entry => logLabel(entry[0]));
-        let fits = true;
-        const all = subset.map(entry => entry[0]).concat(ticks.major).sort((a, b) => a - b);
-        for (let i = 1; i < all.length; i++) if ((all[i] - all[i - 1]) * px / span < need(texts)) fits = false;
-        if (fits) { labelled = keep; break; }
-      }
-    }
-    if (!minorTicks && !labelled.length) return ticks;
-    for (const [v, value, k] of minor) {
-      ticks.minor.push(v); ticks.minorLabels.push(labelled.includes(k) ? logLabel(v) : '');
+    ticks.major = major;
+    ticks.majorLabels = texts[0] || major.map(() => '');
+    const tolerance = 1e-4 * span;
+    for (let i = 1; i < levels.length; i++) {
+      const [spacing, values] = levels[i];
+      values.forEach((v, j) => {
+        if (major.some(m => Math.abs(m - v) <= tolerance)) return;   // a log 1..9 level repeats the decades
+        ticks.minor.push(v); ticks.minorLabels.push(texts[i] ? texts[i][j] : '');
+        ticks.minorSteps.push(spacing); ticks.minorLevels.push(i);
+      });
     }
     return ticks;
   }
 
-  function padded(bounds, log) {   // auto range: the data plus 2 %, a point gets a unit around it
+  /* auto range: the data plus pyqtgraph's ViewBox.suggestPadding per side (1 / sqrt(view px), within 2..10 %) over
+     px pixels; a point gets a tenth of its value (a unit at 0, a decade on a log axis) around it */
+  function padded(bounds, log, px) {
     if (!bounds) return [0, 1];   // no data: one unit (one decade on a log axis)
     let [lo, hi] = bounds;
     if (hi - lo <= Math.max(Math.abs(lo), Math.abs(hi)) * 1e-12) {
       const half = log ? 0.5 : (lo === 0 ? 1 : Math.abs(lo) * 0.1);
       return [lo - half, hi + half];
     }
-    const pad = 0.02 * (hi - lo);
+    const pad = (px > 0 ? Math.min(0.1, Math.max(0.02, 1 / Math.sqrt(px))) : 0.02) * (hi - lo);
     return [lo - pad, hi + pad];
   }
 
@@ -400,7 +412,8 @@
         if (b) bounds.push(b);
       }
       const merged = bounds.length ? [Math.min(...bounds.map(b => b[0])), Math.max(...bounds.map(b => b[1]))] : null;
-      return padded(merged, axis === 'x' ? opts.xlog : opts.ylog);
+      const px = rect ? (axis === 'x' ? rect.w : rect.h) : (axis === 'x' ? 0.85 * cssW : 0.8 * cssH);   // last layout
+      return padded(merged, axis === 'x' ? opts.xlog : opts.ylog, px);
     }
 
     function dataBounds(axis) {   // bounds of the visible data of x / y (left), view coordinates; null without
@@ -480,12 +493,10 @@
 
     function axisTicks(info, px, vertical, tickFontPx) {
       ctx.font = `${tickFontPx}px ${theme.font}`;
-      const need = vertical ? () => tickFontPx * 1.6
-        : texts => Math.max(0, ...texts.map(t => ctx.measureText(t).width)) + 0.6 * tickFontPx;
+      const text = {width: t => ctx.measureText(t).width, line: LINE_HEIGHT * tickFontPx, vertical};
       const step = fixed.steps[info.axis === 'x' ? 'x' : 'y'];   // shown unit -> data units
-      return info.log ? logTicks(info.range[0], info.range[1], px, need, style.minor_ticks)
-        : linearTicks(info.range[0], info.range[1], px, info.scale, need, style.minor_ticks,
-                      info.axis !== 'y2' && step > 0 ? step / info.scale : 0);
+      return computeTicks(info.range[0], info.range[1], px, info.log, info.log ? 1 : info.scale, text,
+                          style.minor_ticks, !info.log && info.axis !== 'y2' && step > 0 ? step / info.scale : 0);
     }
 
     function legendEntries() { return series.filter(entry => entry.label); }
@@ -565,7 +576,7 @@
       const toData = (ticks, log) => {
         const f = log ? (v => Math.pow(10, v)) : (v => v);
         return {major: ticks.major.map(f), major_labels: ticks.majorLabels.slice(), minor: ticks.minor.map(f),
-                minor_labels: ticks.minorLabels.slice(), step: ticks.step};
+                minor_labels: ticks.minorLabels.slice(), step: ticks.step, minor_steps: ticks.minorSteps.slice()};
       };
       drawn.ticks = {x: toData(xTicks, xa.log), y: toData(yTicks, ya.log), y2: y2a ? toData(y2Ticks, y2a.log) : null};
       drawn.labels = {x: xa.text, y: ya.text, y2: y2a ? y2a.text : '', title};
@@ -649,7 +660,7 @@
       const clamp = v => (v < -1e6 ? -1e6 : v > 1e6 ? 1e6 : v);
       const dash = DASHES[entry.dash];
       ctx.strokeStyle = entry.color; ctx.fillStyle = entry.color;
-      ctx.lineWidth = entry.width; ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
+      ctx.lineWidth = entry.width; ctx.lineJoin = 'round'; ctx.lineCap = dash && dash.length ? 'square' : 'butt';
       if (dash) {
         ctx.setLineDash(dash.map(d => d * entry.width));
         ctx.beginPath();
@@ -681,7 +692,7 @@
           }
         }
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.setLineDash([]); ctx.lineCap = 'butt';
       }
       if (entry.marker) {
         const r = entry.markerSize / 2;
@@ -702,7 +713,7 @@
       const {left, top, w, h} = rect;
       const right = left + w, bottom = top + h;
       const inward = style.tick_direction === 'in' ? 1 : -1;
-      const minorLen = tickLen * 2 / 3;   // viz.curve_figure _MINOR_TICK_LENGTH
+      const levelLen = level => tickLen / (level * 0.5 + 1);   // pyqtgraph: level 1 2/3 (curve_figure minor), 2 1/2
       ctx.strokeStyle = theme.fg; ctx.lineWidth = Math.max(1, style.axis_width * PX_PER_PT); ctx.setLineDash([]);
       ctx.beginPath();
       const sides = {bottom: true, left: true, top: style.boxed, right: style.boxed || !!y2a};
@@ -714,20 +725,24 @@
       ctx.lineWidth = Math.max(1, style.tick_width * PX_PER_PT);
       ctx.beginPath();
       const hTicks = (ticks, y, dir) => {   // dir +1: inward is up (bottom edge)
-        for (const [values, len] of [[ticks.major, tickLen], [ticks.minor, minorLen]]) {
-          for (const v of values) {
-            const p = Math.round(X(v)) + 0.5;
-            ctx.moveTo(p, y); ctx.lineTo(p, y - dir * inward * len);
-          }
-        }
+        ticks.major.forEach(v => {
+          const p = Math.round(X(v)) + 0.5;
+          ctx.moveTo(p, y); ctx.lineTo(p, y - dir * inward * tickLen);
+        });
+        ticks.minor.forEach((v, i) => {
+          const p = Math.round(X(v)) + 0.5;
+          ctx.moveTo(p, y); ctx.lineTo(p, y - dir * inward * levelLen(ticks.minorLevels[i]));
+        });
       };
       const vTicks = (ticks, Y, x, dir) => {   // dir +1: inward is right (left edge)
-        for (const [values, len] of [[ticks.major, tickLen], [ticks.minor, minorLen]]) {
-          for (const v of values) {
-            const p = Math.round(Y(v)) + 0.5;
-            ctx.moveTo(x, p); ctx.lineTo(x + dir * inward * len, p);
-          }
-        }
+        ticks.major.forEach(v => {
+          const p = Math.round(Y(v)) + 0.5;
+          ctx.moveTo(x, p); ctx.lineTo(x + dir * inward * tickLen, p);
+        });
+        ticks.minor.forEach((v, i) => {
+          const p = Math.round(Y(v)) + 0.5;
+          ctx.moveTo(x, p); ctx.lineTo(x + dir * inward * levelLen(ticks.minorLevels[i]), p);
+        });
       };
       hTicks(xTicks, bottom, 1);
       if (style.boxed) hTicks(xTicks, top, -1);
@@ -775,19 +790,33 @@
       return [x, y];
     }
 
-    function bestCorner(size, visible, X, Ys) {   // the corner covering the fewest sampled points
-      const samples = [];
+    function bestCorner(size, visible, X, Ys) {
+      // the corner whose legend box plus gap, from the plot edge, covers the fewest points sampled along the visible
+      // curves (gui plot_controls._best_corner: a long segment through a corner counts too; ties keep CORNERS order)
+      const gap = 10, samples = [];
       for (const entry of visible) {
         const xv = transformed(entry, 'x').values, yv = transformed(entry, 'y').values;
         const Y = Ys[entry.axis] || Ys.left;
-        const stride = Math.max(1, Math.floor(xv.length / 400));
-        for (let i = 0; i < xv.length; i += stride) samples.push([X(xv[i]), Y(yv[i])]);
+        const px = [], py = [];
+        for (let i = 0; i < xv.length; i++) {
+          if (Number.isFinite(xv[i]) && Number.isFinite(yv[i])) { px.push(X(xv[i])); py.push(Y(yv[i])); }
+        }
+        const n = px.length;
+        if (n < 2) { if (n) samples.push([px[0], py[0]]); continue; }
+        const count = Math.max(BEST_SAMPLES, Math.min(n, BEST_SAMPLES_MAX));   // interpolated along the index
+        for (let k = 0; k < count; k++) {
+          const at = k * (n - 1) / (count - 1), i = Math.min(n - 2, Math.floor(at)), f = at - i;
+          samples.push([px[i] + f * (px[i + 1] - px[i]), py[i] + f * (py[i + 1] - py[i])]);
+        }
       }
       let best = CORNERS[0], fewest = Infinity;
       for (const corner of CORNERS) {
-        const [x0, y0] = legendOrigin(corner, size);
+        const x0 = corner.endsWith('left') ? rect.left : rect.left + rect.w - size.w - gap;
+        const y0 = corner.startsWith('upper') ? rect.top : rect.top + rect.h - size.h - gap;
         let count = 0;
-        for (const [px, py] of samples) if (px >= x0 && px <= x0 + size.w && py >= y0 && py <= y0 + size.h) count++;
+        for (const [sx, sy] of samples) {
+          if (sx >= x0 && sx <= x0 + size.w + gap && sy >= y0 && sy <= y0 + size.h + gap) count++;
+        }
         if (count < fewest) { fewest = count; best = corner; }
       }
       return best;
@@ -817,7 +846,9 @@
         ctx.strokeStyle = entry.color; ctx.fillStyle = entry.color;
         if (dash) {
           ctx.lineWidth = entry.width; ctx.setLineDash(dash.map(d => d * entry.width));
+          ctx.lineCap = dash.length ? 'square' : 'butt';
           ctx.beginPath(); ctx.moveTo(ex + 6, y); ctx.lineTo(ex + 30, y); ctx.stroke(); ctx.setLineDash([]);
+          ctx.lineCap = 'butt';
         }
         if (entry.marker) { ctx.beginPath(); markerPath(ctx, entry.marker, ex + 18, y, entry.markerSize / 2); ctx.fill(); }
         ctx.fillStyle = off ? theme.muted : theme.fg;

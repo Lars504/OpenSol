@@ -33,7 +33,7 @@ _VIEW_KEYS = {'xrange', 'yrange', 'y2range', 'xlog', 'ylog', 'series', 'labels',
               'style'}
 _VIEW_SERIES_KEYS = {'name', 'label', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis', 'visible'}
 _DATA_KEYS = {'name', 'x', 'y'}
-_TICK_KEYS = {'major', 'major_labels', 'minor', 'minor_labels', 'step'}
+_TICK_KEYS = {'major', 'major_labels', 'minor', 'minor_labels', 'step', 'minor_steps'}
 _AXIS_PART_KEYS = {'labels': {'x', 'y', 'y2', 'title'}, 'scales': {'x', 'y', 'y2'}, 'ticks': {'x', 'y', 'y2'}}
 _STYLE_FIELDS = {style_field.name: style_field for style_field in fields(PlotStyle)}
 
@@ -200,26 +200,31 @@ def _array(values, name, axis, arrays):
 
 
 def _ticks(data, axis, scale, log):
-    """AxisTicks of a drawn axis with the Python tick texts (results_plots.axis_tick_strings) where plot.js drew a
-    label; a drawn label that differs from the Python rule raises (plot.js mirrors that rule)."""
+    """AxisTicks of a drawn axis with the Python tick texts (results_plots.axis_tick_strings, each tick at the step of
+    its level: `step` for the major ticks, `minor_steps` per minor tick) where plot.js drew a label; a drawn label that
+    differs from the Python rule raises (plot.js mirrors that rule)."""
     if data is None:
         return None
     _check_keys(data, _TICK_KEYS, f'view_state.ticks.{axis}', required=_TICK_KEYS)
-    if len(data['major']) != len(data['major_labels']) or len(data['minor']) != len(data['minor_labels']):
-        raise ValueError(f'view_state.ticks.{axis}: tick and label counts differ')
-    step = float(data['step'])
+    if (len(data['major']) != len(data['major_labels']) or len(data['minor']) != len(data['minor_labels'])
+            or len(data['minor']) != len(data['minor_steps'])):
+        raise ValueError(f'view_state.ticks.{axis}: tick, label and step counts differ')
     levels = []
-    for values, drawn in ((data['major'], data['major_labels']), (data['minor'], data['minor_labels'])):
+    for values, drawn, steps in ((data['major'], data['major_labels'], [data['step']] * len(data['major'])),
+                                 (data['minor'], data['minor_labels'], data['minor_steps'])):
         values = [float(value) for value in values]
-        view_values = [math.log10(value) for value in values] if log else values
-        texts = axis_tick_strings(view_values, 1.0 if log else float(scale), step, log)
         labels = []
-        for value, label, text in zip(values, map(str, drawn), texts):
-            if label and label != text:
+        for value, label, step in zip(values, map(str, drawn), steps):
+            if not label:
+                labels.append('')
+                continue
+            view_value = math.log10(value) if log else value
+            text = axis_tick_strings([view_value], 1.0 if log else float(scale), float(step), log)[0]
+            if label != text:
                 raise ValueError(f'view_state.ticks.{axis}: plot.js drew {label!r} at {value!r}, the Python tick rule '
                                  f'gives {text!r} (static/plot.js and app_state.results_plots.axis_tick_strings '
                                  'must agree)')
-            labels.append(text if label else '')
+            labels.append(text)
         levels.append((tuple(values), tuple(labels)))
     (major, major_labels), (minor, minor_labels) = levels
     return AxisTicks(major=major, major_labels=major_labels, minor=minor, minor_labels=minor_labels)
