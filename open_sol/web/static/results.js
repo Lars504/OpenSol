@@ -131,7 +131,9 @@
     .res-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .res-row select { max-width: 100%; }
     .res-grow { flex: 1; }
-    .res-view { display: flex; flex-direction: column; gap: 3px; flex: 1; min-height: 240px; }
+    /* never shrunk below its content (two views on one page overlapped): the page scrolls instead */
+    .res-view { display: flex; flex-direction: column; gap: 3px; flex: 1 0 auto; min-height: 240px; }
+    .res-tablebox { flex: 0 0 auto; overflow: auto; }   /* a table above a view keeps its rows (up to max-height) */
     .res-plot { flex: 1; min-height: 200px; position: relative; }
     .res-polar { min-height: 260px; height: 300px; position: relative; }
     .res-list { min-height: 3.2em; max-height: 90px; }
@@ -477,6 +479,7 @@
     try { v = await OS.api('/api/results'); await OSPlot.load(); }   // the settings boxes need the plot definitions
     catch (e) { failed('Results: could not list the result views', e); return; }
     if (token !== R.loading) return;
+    if (R.views && v.generation !== R.views.generation) forgetResults();
     R.views = v;
     R.texts = v.texts;
     buildTabs();
@@ -501,9 +504,25 @@
     selectTab(R.tab);
   }
 
+  /* New / Open (a new document generation): every shown result was the old model's (gui ResultsPanel
+     _on_document_replaced) */
+  function forgetResults() {
+    stopReplay();
+    F.shown = null;
+    F.frames = null;
+    F.dft = null;
+    F.cutCentres = null;
+    F.viewRange = null;
+    F.readout.textContent = '';
+    drawField();
+    PR.line = null;
+    PR.field = null;
+    setMessage('');
+  }
+
   /* ================================================================================================= Field */
   const F = { shown: null, symmetric: null, frames: null, playing: null, follow: true, pausedByView: false,
-              cutCentres: null, dft: null };
+              cutCentres: null, dft: null, liveSent: null };   // liveSent: 'physics.component' of set_live_field
   function buildField(page) {
     const T = R.texts;
     F.physics = el('select', { title: 'Physics whose fields the Field list shows', onchange: () => onPhysics() });
@@ -594,6 +613,7 @@
     fillSelect(F.keptSel, v.kept_values.map((k) => [k.index === null ? '' : String(k.index), k.label]), F.keptSel.value);
     F.keptLabel.hidden = F.keptSel.hidden = v.kept_values.length < 2;
     setupSlider();
+    if (selection()) sendLiveField(selection());
     if (v.available && !v.busy && selection() && (!F.shown || (newResults && (F.shown.kind === 'state' || F.shown.kind === 'live')))) {
       showState(true);
     }
@@ -637,9 +657,18 @@
     const s = selection();
     if (!s) return;
     F.symmetric = null;
-    OS.command('set_live_field', s).catch(() => {});   // a refusal is shown by OS.command
+    sendLiveField(s);
     snapshotLabel();
     showState();
+  }
+
+  // the worker's live field follows the chosen field, also when a views load refills the lists (gui _fill_field_list
+  // -> _apply_field_choice): else a new model's run keeps the old model's choice (a 'not available' warning per frame)
+  function sendLiveField(s) {
+    const key = `${s.physics}.${s.component}`;
+    if (key === F.liveSent) return;
+    F.liveSent = key;
+    OS.command('set_live_field', s).catch(() => { F.liveSent = null; });   // a refusal is shown by OS.command
   }
 
   function onPlaneChosen() {
@@ -1230,7 +1259,7 @@
     X.key = el('select', { onchange: () => X.view.requestRedraw() });
     X.column = el('select', { title: R.texts.table_x_tip, onchange: () => X.view.requestRedraw() });
     X.choices = [];
-    X.table = el('div', { style: 'overflow:auto; max-height: 40%' });
+    X.table = el('div', { class: 'res-tablebox', style: 'max-height: 40%' });
     X.view = new PlotView(page, {
       leading: [X.key, X.column], seriesTip: R.texts.xy_series_tip,
       request: () => (X.key.value ? { view: 'xy', key: X.key.value, x_column: X.column.value, x_columns: X.choices } : null),
@@ -1253,7 +1282,7 @@
 
   /* ========================================================================================= Derived values */
   function buildDerived(page) {
-    DV.table = el('div', { style: 'overflow:auto' });
+    DV.table = el('div', { class: 'res-tablebox' });
     page.append(DV.table, el('div', { class: 'res-row' },
       el('button', { text: 'Evaluate', title: "Evaluate the model's derived values on the current results (their current definitions)",
                      onclick: () => evaluateDerived() }),
@@ -1300,13 +1329,13 @@
   const SC = {}, CV = {}, ES = {}, PR = { line: null, field: null, curves: [] };
   function buildSectors(page) {
     SC.info = el('div', { class: 'res-msg' });
-    SC.table = el('div', { style: 'overflow:auto', title: R.texts.sectors_tip });
+    SC.table = el('div', { class: 'res-tablebox', title: R.texts.sectors_tip });
     page.append(SC.info, SC.table);
   }
 
   function buildConvergence(page) {
     CV.info = el('div', { class: 'res-msg' });
-    CV.table = el('div', { style: 'overflow:auto; max-height: 40%', title: R.texts.convergence_table_tip });
+    CV.table = el('div', { class: 'res-tablebox', style: 'max-height: 40%', title: R.texts.convergence_table_tip });
     CV.richardson = el('div', { class: 'res-msg' });
     CV.keep = el('button', { text: 'Keep adapted mesh', title: R.texts.keep_mesh_tip, disabled: true,
                              onclick: () => studyAction('keep_adapted_mesh') });
@@ -1318,8 +1347,8 @@
 
   function buildEstimation(page) {
     ES.info = el('div', { class: 'res-msg' });
-    ES.parameters = el('div', { style: 'overflow:auto', title: R.texts.parameters_table_tip });
-    ES.data = el('div', { style: 'overflow:auto', title: R.texts.data_table_tip });
+    ES.parameters = el('div', { class: 'res-tablebox', title: R.texts.parameters_table_tip });
+    ES.data = el('div', { class: 'res-tablebox', title: R.texts.data_table_tip });
     ES.statistics = el('div', { class: 'res-msg' });
     ES.use = el('button', { text: 'Use fitted values', title: R.texts.use_fitted_tip, disabled: true,
                             onclick: () => studyAction('use_fitted') });
