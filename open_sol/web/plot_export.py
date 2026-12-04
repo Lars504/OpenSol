@@ -2,9 +2,12 @@
 drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
 
 Request {view_state: plot.viewState(), series: [{name, x, y}] (the data of the view_state series; matched by
-position when the names line up, else by unique name), path, format ('pdf' | 'svg' | 'eps' | 'png'; '' = the path's
+position when the names line up, else by unique name; x / y binary as plot.js OSPlot.encodeArray {$base64, dtype}
+(little-endian float64 / float32), a stored array reference {'$array': id} or a JSON list), path, format ('pdf' | 'svg' | 'eps' | 'png'; '' = the path's
 suffix), style: optional PlotStyle fields over the ones the screen used}; reply {ok, path}. Unknown keys, a
 missing series, a right-axis series or a bad path raise ValueError (400)."""
+import base64
+import binascii
 import math
 import os
 from dataclasses import fields
@@ -13,6 +16,7 @@ import numpy as np
 
 from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks,
                                 ColorbarData, CurveData, ImageLayer, PlotStyle, SceneData, save_curve_figure)
+from .jsonify import ARRAY_KEY
 
 CSS_PX_PER_INCH = 96.0                 # plot.js sizes are CSS px
 PX_PER_PT = CSS_PX_PER_INCH / 72.0     # plot.js widths / marker sizes are px, CurveData's pt
@@ -20,11 +24,13 @@ FORMATS = ('pdf', 'svg', 'eps', 'png')   # as gui.plot_view.PLOT_FILE_TYPES
 # plot.js dash -> matplotlib line style ('' = no line), pyqtgraph symbol -> matplotlib marker (gui plot_controls)
 _LINE_STYLES = {'solid': '-', 'dash': '--', 'dot': ':', 'dashdot': '-.',
                 'dashdotdot': (0, (3.7, 1.6, 0.6, 1.6, 0.6, 1.6)), 'none': ''}
-_MARKERS = {'': '', 'o': 'o', 's': 's', 't': 'v', 't1': '^', 't2': '>', 't3': '<', 'd': 'd', '+': 'P', 'x': 'X'}
+_MARKERS = {'': '', 'o': 'o', 's': 's', 't': 'v', 't1': '^', 't2': '>', 't3': '<', 'd': 'd', '+': 'P', 'x': 'X',
+            'star': '*'}
+_BASE64_DTYPES = {'float64': '<f8', 'float32': '<f4'}
 _REQUEST_KEYS = {'view_state', 'series', 'path', 'format', 'style'}
 _VIEW_KEYS = {'xrange', 'yrange', 'y2range', 'xlog', 'ylog', 'series', 'labels', 'scales', 'ticks', 'size', 'legend',
               'style'}
-_VIEW_SERIES_KEYS = {'name', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis', 'visible'}
+_VIEW_SERIES_KEYS = {'name', 'label', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis', 'visible'}
 _DATA_KEYS = {'name', 'x', 'y'}
 _TICK_KEYS = {'major', 'major_labels', 'minor', 'minor_labels'}
 _AXIS_PART_KEYS = {'labels': {'x', 'y', 'y2', 'title'}, 'scales': {'x', 'y', 'y2'}, 'ticks': {'x', 'y', 'y2'}}
@@ -45,7 +51,7 @@ def export(app, req):
     for what, part in (('labels', labels), ('scales', scales), ('ticks', ticks)):
         _check_keys(part, _AXIS_PART_KEYS[what], f'view_state.{what}')
     style = _style(view['style'], body.get('style') or {}, view['legend'], labels.get('title', ''))
-    curves = _curves(view['series'], body['series'])
+    curves = _curves(view['series'], body['series'], app.arrays)
     axes = AxesData(x_label=str(labels.get('x', '')), y_label=str(labels.get('y', '')),
                     x_log=_bool(view['xlog'], 'xlog'), y_log=_bool(view['ylog'], 'ylog'),
                     x_range=_range(view['xrange'], 'xrange'), y_range=_range(view['yrange'], 'yrange'),
@@ -118,12 +124,13 @@ def _style(screen_style, overrides, legend, title):
     return style
 
 
-def _curves(view_series, data_series):
-    """CurveData of the visible view_state series with their data (widths px -> pt)."""
+def _curves(view_series, data_series, arrays):
+    """CurveData of the visible view_state series with their data (widths px -> pt; legend text = label, else
+    the name)."""
     if not isinstance(view_series, list) or not isinstance(data_series, list):
         raise ValueError('view_state.series and series must be lists')
     for entry in view_series:
-        _check_keys(entry, _VIEW_SERIES_KEYS, 'view_state series', required=_VIEW_SERIES_KEYS)
+        _check_keys(entry, _VIEW_SERIES_KEYS, 'view_state series', required=_VIEW_SERIES_KEYS - {'label'})
     for entry in data_series:
         _check_keys(entry, _DATA_KEYS, 'series', required=_DATA_KEYS)
     names = [entry['name'] for entry in view_series]
@@ -142,14 +149,15 @@ def _curves(view_series, data_series):
         data = data_series[index] if by_position else data_by_name.get(name)
         if data is None:
             raise ValueError(f'no data for the visible series {name!r}')
-        x, y = _array(data['x'], name, 'x'), _array(data['y'], name, 'y')
+        x, y = _array(data['x'], name, 'x', arrays), _array(data['y'], name, 'y', arrays)
         if x.shape != y.shape:
             raise ValueError(f'series {name!r}: x has {x.size} values, y {y.size}')
         if entry['dash'] not in _LINE_STYLES or entry['marker'] not in _MARKERS:
             raise ValueError(f'series {name!r}: unknown dash {entry["dash"]!r} or marker {entry["marker"]!r}')
         if not x.size:
             continue
-        curves.append(CurveData(x=x, y=y, label=name or None, color=str(entry['color']),
+        label = entry.get('label', name)
+        curves.append(CurveData(x=x, y=y, label=str(label) if label else None, color=str(entry['color']),
                                 line_style=_LINE_STYLES[entry['dash']], marker=_MARKERS[entry['marker']],
                                 marker_color=str(entry['color']) if entry['marker'] else '',
                                 line_width=_positive(entry['width'], f'{name} width') / PX_PER_PT,
@@ -157,10 +165,29 @@ def _curves(view_series, data_series):
     return curves
 
 
-def _array(values, name, axis):
-    """1-D float64 array of a JSON list (null = NaN: JSON.stringify writes NaN as null)."""
+def _array(values, name, axis, arrays):
+    """1-D float64 array of series data: {$base64, dtype} bytes, a stored {'$array': id} or a JSON list (null = NaN:
+    JSON.stringify writes NaN as null)."""
+    if isinstance(values, dict):
+        if '$base64' in values:
+            dtype = _BASE64_DTYPES.get(values.get('dtype'))
+            if dtype is None or set(values) != {'$base64', 'dtype'}:
+                raise ValueError(f'series {name!r} {axis}: binary data needs {{$base64, dtype: float64 | float32}}')
+            try:
+                raw = base64.b64decode(values['$base64'], validate=True)
+            except (binascii.Error, TypeError) as exc:
+                raise ValueError(f'series {name!r} {axis}: not base64 ({exc})') from exc
+            if len(raw) % np.dtype(dtype).itemsize:
+                raise ValueError(f'series {name!r} {axis}: {len(raw)} bytes are no whole number of {dtype}')
+            return np.frombuffer(raw, dtype=dtype).astype(np.float64)
+        if ARRAY_KEY in values:
+            stored = arrays.get(str(values[ARRAY_KEY]))
+            if stored is None:
+                raise ValueError(f'series {name!r} {axis}: array {values[ARRAY_KEY]} is no longer held (redraw)')
+            return np.asarray(stored, dtype=np.float64).reshape(-1)
+        raise ValueError(f'series {name!r} {axis}: unknown data object (keys {sorted(values)})')
     if not isinstance(values, list):
-        raise ValueError(f'series {name!r} {axis} must be a list')
+        raise ValueError(f'series {name!r} {axis} must be a list or binary data')
     try:
         return np.asarray(values, dtype=np.float64)
     except (TypeError, ValueError):
