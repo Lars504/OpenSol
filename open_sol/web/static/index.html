@@ -10,24 +10,28 @@
 <body>
 <div class="app" id="app">
 
-  <!-- toolbar (main_window toolbar: file, undo, study run) -->
-  <div class="toolbar">
-    <button id="btnNew" title="New model from a template or example (Ctrl+N)">New</button>
-    <button id="btnOpen" title="Open a model file (Ctrl+O)">Open</button>
-    <button id="btnSave" title="Save (Ctrl+S); Shift+click: Save as">Save</button>
-    <span class="sep"></span>
-    <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>Undo</button>
-    <button id="btnRedo" title="Redo (Ctrl+Shift+Z / Ctrl+Y)" disabled>Redo</button>
-    <span class="sep"></span>
-    <button id="btnBuild" title="Build the model">Build</button>
-    <button id="btnCompute" class="primary" title="Run the study">Compute</button>
-    <button id="btnPause" title="Pause / resume the running study" disabled>Pause</button>
-    <button id="btnStop" title="Stop the running study" disabled>Stop</button>
-    <span class="grow"></span>
-    <span class="progress"><progress id="progBar" max="1" value="0" hidden></progress>
-      <span id="progText" class="num"></span></span>
-    <button id="btnTheme" title="Theme: auto / light / dark">Theme</button>
-  </div>
+  <!-- menu bar (main_window menus: entries built when opened, app.js MENUS) and toolbar (main_window toolbar) -->
+  <header class="top">
+    <nav class="menubar" id="menubar" aria-label="Menu bar"></nav>
+    <div class="toolbar" id="toolbar">
+      <button id="btnNew" title="Start a blank model (Alt+N)">New</button>
+      <button id="btnOpen" title="Open a model file (Ctrl+O)">Open</button>
+      <button id="btnSave" title="Save the model (Ctrl+S); Shift+click: Save As (Ctrl+Shift+S)">Save</button>
+      <span class="sep"></span>
+      <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+      <button id="btnRedo" title="Redo (Ctrl+Y)" disabled>Redo</button>
+      <span class="sep"></span>
+      <button id="btnBuild" title="Set up the model on the graphics card without running the study (F7)">Build</button>
+      <button id="btnCompute" class="primary" title="Validate, build and run the study (F8)">Compute</button>
+      <button id="btnPause" title="Pause or resume the running study" disabled>Pause</button>
+      <button id="btnStop" title="Stop the running study" disabled>Stop</button>
+      <span class="grow"></span>
+      <!-- run status texts: app_state.run_status via web/run_api.py -->
+      <span class="progress"><progress id="progBar" max="1" value="0"></progress>
+        <span id="progPct" class="num"></span><span id="progText" class="num"></span></span>
+      <button id="btnTheme" title="Theme: auto / light / dark">Theme</button>
+    </div>
+  </header>
 
   <div id="banner" class="banner" hidden></div>
 
@@ -56,11 +60,12 @@
     <div class="areabody"></div>
   </section>
 
-  <!-- status bar: notices, connection, device / memory, run state, file path and dirty mark -->
+  <!-- status bar: notices, connection, graphics card memory gauge (device in its tooltip), run state, file path
+       and dirty mark -->
   <div class="statusbar">
     <span class="conn" id="conn">connecting</span>
     <span class="grow" id="notice"></span>
-    <span id="device"></span>
+    <span class="gauge" id="memGauge"><span class="fill"></span><span class="pct num"></span></span>
     <span id="memory" class="num"></span>
     <span id="runState"></span>
     <span id="dirty" class="dirty"></span>
@@ -68,7 +73,7 @@
   </div>
 </div>
 
-<!-- modal shell, filled by the file browser / template picker / add form -->
+<!-- modal shell: file browser, questions, Save run, About, shutdown -->
 <div class="modal" id="modal" hidden><div class="dialog" id="dialog"></div></div>
 
 <!-- app.js first (defines window.OS), then the plugin files; a missing file shows in the error banner -->

@@ -1,6 +1,6 @@
 /* Schema-driven settings forms (server: open_sol/web/forms_schema.py, protocol in web/forms_core.py). Sets
-   OS.formRenderer(el, nodePath, state) (always true: the server answers {fallback: true} for nodes it does not
-   describe, then the generic editor draws them) and OS.flushEdits() (commits the focused editor and waits for every
+   OS.formRenderer(el, nodePath, state) (always true: the server answers {fallback: true, reason} for nodes it does
+   not describe, shown as a line saying so) and OS.flushEdits() (commits the focused editor and waits for every
    pending commit: app.js calls it before Build / Compute / Save / discarding the model).
 
    - GET /api/forms/node?path=<json> describes the form; it is refetched when the document version changes and the DOM
@@ -704,9 +704,7 @@
       hoverEntity(null);
       S.root = h('div', { class: 'fs-fallback' });
       host.replaceChildren(S.root);
-      const OS = window.OS;
-      if (OS && typeof OS.genericForm === 'function') OS.genericForm(S.root, S.path, OS.state);
-      else S.root.textContent = `No form for this node in the browser yet (${desc.reason}).`;
+      S.root.textContent = `No form for this node in the browser yet (${desc.reason}).`;
       return;
     }
     const structure = structureOf(desc);
@@ -734,7 +732,7 @@
     });
   }
 
-  /* OS.formRenderer: (el, nodePath, state) -> true (the server's fallback answer draws the generic editor) */
+  /* OS.formRenderer: (el, nodePath, state) -> true (the server's fallback answer shows its reason) */
   function formRenderer(el, nodePath, state) {
     if (!Array.isArray(nodePath) || !nodePath.length) return false;
     injectStyles();

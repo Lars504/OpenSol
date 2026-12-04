@@ -1,44 +1,55 @@
 /* open_sol web GUI core: a thin view over the Python server (open_sol/web). Every decision (validation, expressions,
-   estimates, undo) is the server's: the page sends commands (POST /api/command) and redraws from GET /api/state
-   whenever an /events message says the document changed. Self-contained: no external scripts, fonts or CDNs.
+   estimates, undo, every text of the run status, the menus' rules) is the server's: the page sends commands (POST
+   /api/command) and redraws from GET /api/state whenever an /events message says the document changed.
+   Self-contained: no external scripts, fonts or CDNs.
 
-   PLUGIN CONTRACT (window.OS). index.html loads app.js first, then plot.js, forms.js, canvas.js, mesh.js, results.js
-   (each guarded: a missing file shows in the error banner), then calls OS.start() on DOMContentLoaded. Plugins use
-   only these members:
+   PLUGIN CONTRACT (window.OS). index.html loads app.js first, then plot.js, forms.js, canvas.js, mesh.js, results.js,
+   flow.js (each guarded: a missing file shows in the error banner), then calls OS.start() on DOMContentLoaded.
+   Plugins use only these members:
      OS.api(path)            -> Promise<json>         GET; rejects on HTTP errors (message + server traceback)
      OS.apiBinary(path)      -> Promise<ArrayBuffer>  GET of binary data (e.g. '/array/<id>')
      OS.post(path, obj)      -> Promise<json>         POST of a JSON body; rejects on HTTP errors
      OS.command(op, args)    -> Promise<result>       POST /api/command; resolves reply.result, rejects with the
                                                       refusal message after showing it (status bar + log)
      OS.on(type, fn)         every SSE event type (fn(data); events with current === false, of a job of a replaced
-                             document, are dropped before the bus), plus 'state' (fn(state) after each /api/state
-                             refetch), 'select' (fn(path) when the selected node changes) and 'theme' (fn(theme))
+                             document, are dropped before the bus), plus the local events (OS.emit only, never SSE):
+                             'state' (fn(state) after each /api/state refetch), 'select' (fn(path) when the selected
+                             node changes), 'theme' (fn(theme)), 'field_cut_requested', 'canvas_show' ({mode:
+                             'geometry' | 'mesh' | 'field'}: Study > Show geometry / mesh / results asks the model
+                             canvas for that view)
      OS.state                latest /api/state;  OS.selected: the selected node path
      OS.registerPanel(id, {title, area: 'middle' | 'right' | 'bottom', mount(el), update(state), order})
                              panels of one area show as tabs (lower order first); mount(el) runs once (at OS.start, or
-                             at once when registered later), update(state) after every state refetch. The built-in
-                             settings form ('settings', middle), live-frame heatmap ('live', right) and log /
-                             validation / progress ('log', 'issues', 'progress', bottom) are panels like any other.
-     OS.formRenderer         set by forms.js: fn(el, node_path, state) -> true when it drew the form of that node;
-                             the settings panel falls back to its generic editor otherwise
+                             at once when registered later), update(state) after every state refetch. The area is the
+                             panel's default: the layout puts some elsewhere (PANEL_AREAS: Results beside the canvas,
+                             as the Qt Results dock) and the user moves a tab with its right-click menu (remembered).
+                             Built-in panels: 'settings' (middle), 'log' / 'issues' / 'progress' (bottom).
+     OS.formRenderer         set by forms.js: fn(el, node_path, state) -> true when it drew the form of that node
      OS.showError(message, traceback)   red banner, stays until dismissed (never swallow errors)
      OS.notice(text, bad)    status-bar notice (also logged; bad: shown in red, logged as a warning)
-     OS.showPanel(id)        brings panel `id` to the front of its area (e.g. 'results')
+     OS.showPanel(id)        brings panel `id` to the front of its area (e.g. 'results'; a hidden area is shown)
      OS.flushEdits()         -> Promise: set by forms.js; commits the focused settings editor and waits for every
-                             form commit in flight (the toolbar awaits it before Build / Compute / Save / Undo /
-                             New / Open, which would otherwise race the edit)
+                             form commit in flight (menus / toolbar / shortcuts await it before an operation that
+                             reads or replaces the model)
      OS.theme()              -> 'dark' | 'light' (resolved; redraw canvases on the 'theme' event of OS.on)
      OS.refresh()            coalesced GET /api/state refetch + redraw (then the 'state' event)
-     OS.genericForm(el, path, state)    the built-in generic editor of node `path` drawn into el (forms.js calls it on
-                             a {fallback: true} answer); repeated calls with unchanged data are no-ops (keeps focus)
      OS.nodeMenu(x, y, path) the context menu of node `path` at client (x, y) (the tree's right-click menu: entries
                              and rules from GET /api/tree/actions)
-     OS.fileDialog({mode: 'open' | 'save', title, kind, initialName, filter, startDir}) -> Promise<path | null>
-                             the server-side file browser (paths on the server machine; null = cancelled); start
-                             folder and remembered folder per kind ('model' | 'run' | 'export' | 'import')
+     OS.fileDialog({mode: 'open' | 'save' | 'folder', title, kind, initialName, filter, startDir})
+                             -> Promise<path | null>: the server-side file browser (paths on the server machine; null
+                             = cancelled); start folder and remembered folder per kind ('model' | 'run' | 'export' |
+                             'import')
+     OS.colormap(name)       -> Promise<Uint8Array(768)> a matplotlib colormap table
      OS.start()              called once by index.html
-   Sections below: helpers, state, errors, HTTP, events bus, panels, toolbar, tree, settings form, issues / status,
-   log / progress, server events, live-frame heatmap, modals (file browser, template picker), layout, OS, start. */
+   Menus (gui.main_window._create_menus): File, Edit, Geometry, Study, View, Examples, Help, built when opened from
+   the server's lists (templates, recent files, examples, windows, canvas tools). Shortcuts as Qt, except the keys a
+   browser keeps for itself: New Alt+N (Ctrl+N), New window Alt+Shift+N (Ctrl+Shift+N), Duplicate in new window
+   Alt+Shift+D, Quit Alt+Q (Ctrl+Q); Open Ctrl+O, Save Ctrl+S, Save As Ctrl+Shift+S, Undo Ctrl+Z, Redo Ctrl+Y /
+   Ctrl+Shift+Z, Delete node Del (model tree or canvas focused), Build F7, Compute F8, What's this Shift+F1.
+   Sections below: helpers, state, errors, HTTP, events bus, panels and layout, files / windows / run, menus,
+   shortcuts, tree, settings, issues / status, messages / progress, server events, colormaps, modals (file browser,
+   questions), theme, OS, start. */
+
 'use strict';
 
 /* ====================================================================================================== helpers */
@@ -65,29 +76,7 @@ function el(tag, attrs, ...children) {
 const pathKey = (path) => JSON.stringify(path ?? null);
 const SEVERITY_ORDER = ['error', 'warning', 'info'];
 const worse = (a, b) => (!a ? b : !b ? a : SEVERITY_ORDER.indexOf(a) <= SEVERITY_ORDER.indexOf(b) ? a : b);
-const isScalar = (v) => v === null || ['number', 'string', 'boolean'].includes(typeof v);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const NUMBER_RE = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
-const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
-
-function fmtNumber(v) {
-  if (!Number.isFinite(v)) return String(v);
-  const a = Math.abs(v);
-  if (a !== 0 && (a < 1e-3 || a >= 1e4)) return v.toExponential(2);
-  return String(Number(v.toPrecision(4)));
-}
-function fmtBytes(n) {
-  if (typeof n !== 'number') return String(n);
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (Math.abs(n) >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
-}
-function fmtDuration(s) {
-  if (s < 60) return `${s.toFixed(0)} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
-  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
-}
 const timeStamp = () => new Date().toTimeString().slice(0, 8);
 const baseName = (p) => (p ? String(p).split(/[\\/]/).pop() : '');
 const dirName = (p) => {
@@ -104,15 +93,13 @@ function joinPath(dir, name) {
 const S = {
   state: null,            // last GET /api/state
   selectedKey: undefined, // pathKey of the last 'select' emitted
-  describe: null,         // GET /api/describe (optional: tips / choices only)
   collapsed: new Set(),   // pathKeys the user collapsed in the tree (default: expanded)
-  fieldErrors: {},        // key -> refusal message of the selected node's last failed set
-  rebuilding: false,      // true while the form is rebuilt (blur of removed inputs must not commit)
   undo: { can_undo: false, can_redo: false, undo_text: '', redo_text: '' },
-  startupShown: false,    // state.startup_errors go to the banner once
+  startupShown: false,    // state.startup_errors / startup_notices shown once
   dirty: { dirty: false, path: '' },
-  progress: null,         // last progress payload
-  memory: null,           // last memory payload
+  run: null,              // last run_status payload (app_state.run_status texts, web/run_api.py)
+  layout: {},             // app_settings 'layout': pane sizes, hidden panes, moved panels
+  quitting: false,        // Quit asked: no reconnects, no unload question
   started: false,
 };
 const AREAS = ['middle', 'right', 'bottom'];
@@ -184,7 +171,7 @@ async function run(op, args = {}) {
 
 /* ===================================================================================== event bus (OS.on) */
 const listeners = new Map();      // type -> [fn]
-const LOCAL_EVENTS = new Set(['state', 'select', 'theme', 'field_cut_requested']);   // OS.emit only, no SSE
+const LOCAL_EVENTS = new Set(['state', 'select', 'theme', 'field_cut_requested', 'canvas_show']);   // OS.emit only, no SSE
 function emit(type, data) {
   for (const fn of listeners.get(type) || []) {
     try { fn(data); } catch (err) { showError(`'${type}' listener failed`, err.message, err.stack); }
@@ -209,13 +196,12 @@ async function refresh() {
       S.undo = { can_undo: !!S.state.can_undo, can_redo: !!S.state.can_redo,
                  undo_text: S.state.undo_text || '', redo_text: S.state.redo_text || '' };
       S.dirty = { dirty: !!S.state.dirty, path: S.state.path || '' };
-      if (S.state.memory) showMemory(S.state.memory);
-      if (S.state.device) showDevice(S.state.device);
       if (!S.startupShown && S.started) {
         S.startupShown = true;
         for (const e of S.state.startup_errors || []) {
           showError('Start-up error', typeof e === 'string' ? e : e.message || JSON.stringify(e), e && e.traceback);
         }
+        for (const text of S.state.startup_notices || []) notice(text);
       }
       render();
     } while (fetchAgain);
@@ -230,7 +216,7 @@ function render() {
   if (!S.state || !S.started) return;
   const key = pathKey(S.state.selected);
   const selectionChanged = key !== S.selectedKey;
-  if (selectionChanged) { S.selectedKey = key; S.fieldErrors = {}; formSigs = new WeakMap(); }
+  if (selectionChanged) S.selectedKey = key;
   renderToolbar();
   renderTree();
   renderStatus();
@@ -242,37 +228,54 @@ function render() {
   emit('state', S.state);
 }
 
-async function loadDescribe() {
-  try { S.describe = await getJSON('/api/describe'); formSigs = new WeakMap(); render(); }
-  catch (e) { logLine('warning', `describe unavailable (forms show no tips / choices): ${e.message}`); }
-}
+/* ======================================================================== panels (tabbed areas) and the layout */
+/* Where a panel shows by default when that is not its registered area: Results beside the model canvas, tabbed with
+   Settings, as Qt's Results dock beside the central canvas (both visible: a profile line drawn on the canvas shows in
+   the Results profile plot at once). A tab's right-click menu moves it; the choice is layout 'area_<id>'. */
+const PANEL_AREAS = { results: 'middle' };
+const AREA_TITLES = { middle: 'Settings column', right: 'View column', bottom: 'Output (bottom)' };
+// pane sizes [px] in app_settings 'layout' (CSS variable -> layout key) and the panes View can hide
+const LAYOUT_SIZES = { '--tree-w': 'tree_width', '--settings-w': 'settings_width', '--bottom-h': 'bottom_height' };
+const PANES = [['tree', 'Model tree'], ['middle', 'Settings column'], ['right', 'View column'], ['bottom', 'Output'],
+               ['toolbar', 'Toolbar']];
 
-/* ======================================================================================= panels (tabbed areas) */
+const paneHidden = (pane) => S.layout[`${pane}_hidden`] === 1;
+
+function panelArea(id, registered) {
+  const moved = S.layout[`area_${id}`];
+  if (Number.isInteger(moved) && AREAS[moved]) return AREAS[moved];
+  return PANEL_AREAS[id] || registered;
+}
 
 function registerPanel(id, spec) {
   if (panels.has(id)) throw new Error(`panel '${id}' registered twice`);
   if (!spec || !AREAS.includes(spec.area)) throw new Error(`panel '${id}': area must be one of ${AREAS.join(', ')}`);
-  const panel = { id, title: spec.title || id, area: spec.area, order: spec.order ?? 100,
+  const panel = { id, title: spec.title || id, home: spec.area, area: panelArea(id, spec.area), order: spec.order ?? 100,
                   mount: spec.mount, update: spec.update, el: el('div', { class: 'panel', dataset: { panel: id } }),
                   tab: null, badge: el('span', { class: 'count' }), mounted: false };
-  panel.tab = el('button', { role: 'tab', onclick: () => showPanel(id) }, panel.title, panel.badge);
+  panel.tab = el('button', { role: 'tab', onclick: () => showPanel(id),
+                             oncontextmenu: (e) => { e.preventDefault(); tabMenu(panel, e.clientX, e.clientY); } },
+                 panel.title, panel.badge);
   panels.set(id, panel);
   if (S.started) { placePanel(panel); if (S.state && panel.update) panel.update(S.state); }
 }
 
+/* tab and body of `panel` into its area, in order; mount() once */
 function placePanel(panel) {
   const area = $(`area-${panel.area}`);
   const tabs = area.querySelector('.tabs'), body = area.querySelector('.areabody');
-  const siblings = [...panels.values()].filter((p) => p.area === panel.area && p.mounted)
+  const siblings = [...panels.values()].filter((p) => p.area === panel.area && p.mounted && p !== panel)
     .sort((a, b) => a.order - b.order);
   const next = siblings.find((p) => p.order > panel.order);
   tabs.insertBefore(panel.tab, next ? next.tab : tabs.querySelector('.tabs-end'));
   body.append(panel.el);
-  panel.mounted = true;
-  try { if (panel.mount) panel.mount(panel.el); }
-  catch (err) { showError(`Panel ${panel.id} mount failed`, err.message, err.stack); }
+  if (!panel.mounted) {
+    panel.mounted = true;
+    try { if (panel.mount) panel.mount(panel.el); }
+    catch (err) { showError(`Panel ${panel.id} mount failed`, err.message, err.stack); }
+  }
   const wanted = localStorage.getItem(`open_sol.tab.${panel.area}`);
-  const shown = [...panels.values()].some((p) => p.area === panel.area && p !== panel && p.mounted && !p.el.hidden);
+  const shown = siblings.some((p) => !p.el.hidden);
   if (wanted === panel.id || !shown) showPanel(panel.id, false); else panel.el.hidden = true;
 }
 
@@ -283,36 +286,121 @@ function showPanel(id, remember = true) {
     p.el.hidden = p !== panel;
     p.tab.setAttribute('aria-selected', p === panel ? 'true' : 'false');
   }
-  if (remember) localStorage.setItem(`open_sol.tab.${panel.area}`, id);
+  if (remember) {
+    localStorage.setItem(`open_sol.tab.${panel.area}`, id);
+    if (paneHidden(panel.area)) setLayout({ [`${panel.area}_hidden`]: 0 });   // as raising a hidden Qt dock
+  }
 }
+
+/* move a panel to another area (its tab's right-click menu); the area left shows its next tab */
+function movePanel(panel, area) {
+  const old = panel.area;
+  panel.area = area;
+  panel.tab.remove();
+  panel.el.remove();
+  placePanel(panel);
+  showPanel(panel.id);
+  const rest = [...panels.values()].filter((p) => p.area === old && p.mounted).sort((a, b) => a.order - b.order);
+  if (rest.length && rest.every((p) => p.el.hidden)) showPanel(rest[0].id, false);
+  // the default place is no entry (null removes it from app_settings)
+  setLayout({ [`area_${panel.id}`]: area === panelAreaDefault(panel) ? null : AREAS.indexOf(area) });
+}
+
+function tabMenu(panel, x, y) {
+  const entries = AREAS.filter((area) => area !== panel.area).map((area) => item(`Move to the ${AREA_TITLES[area]}`,
+    () => movePanel(panel, area), { tip: 'Show this panel in another part of the window (remembered)' }));
+  if (panel.area !== panelAreaDefault(panel)) {
+    entries.push(SEP, item('Back to its default place', () => movePanel(panel, panelAreaDefault(panel))));
+  }
+  openMenu(entries, x, y);
+}
+const panelAreaDefault = (panel) => PANEL_AREAS[panel.id] || panel.home;
+
 const setBadge = (id, text) => { const p = panels.get(id); if (p) p.badge.textContent = text ? ` ${text}` : ''; };
+
+/* ---- layout: pane sizes and visibility (app_settings 'layout', shared by the windows of this user) ---- */
+async function loadLayout() {
+  try { S.layout = (await getJSON('/api/settings')).settings.layout || {}; }
+  catch (e) { showError('Window layout not read (defaults used)', e.message, e.traceback); }
+  applyLayout();
+}
+
+function setLayout(change) {
+  Object.assign(S.layout, change);
+  applyLayout();
+  postJSON('/api/settings', { key: 'layout', value: change })
+    .catch((e) => showError('Window layout not saved', e.message, e.traceback));
+}
+
+function applyLayout() {
+  const L = S.layout, root = document.documentElement.style;
+  for (const [cssVar, key] of Object.entries(LAYOUT_SIZES)) {
+    if (typeof L[key] === 'number') root.setProperty(cssVar, `${L[key]}px`);
+  }
+  const tree = !paneHidden('tree'), middle = !paneHidden('middle'), right = !paneHidden('right');
+  const bottom = !paneHidden('bottom');
+  $('treePane').hidden = !tree;
+  $('area-middle').hidden = !middle;
+  $('area-right').hidden = !right;
+  $('area-bottom').hidden = $('splitBottom').hidden = !bottom;
+  $('toolbar').hidden = paneHidden('toolbar');
+  $('splitTree').hidden = !tree || !(middle || right);
+  $('splitSettings').hidden = !(middle && right);
+  // hidden panes take no width; the last shown column takes the rest
+  const columns = [tree ? (middle || right ? 'var(--tree-w)' : 'minmax(0, 1fr)') : '0px', $('splitTree').hidden ? '0px' : '5px',
+                   middle ? (right ? 'var(--settings-w)' : 'minmax(0, 1fr)') : '0px',
+                   $('splitSettings').hidden ? '0px' : '5px', right ? 'minmax(0, 1fr)' : '0px'];
+  $('app').style.gridTemplateColumns = columns.join(' ');
+  $('app').style.gridTemplateRows = `auto auto minmax(0, 1fr) ${bottom ? '5px var(--bottom-h)' : '0px 0px'} auto`;
+}
+
+function wireSplitters() {
+  for (const split of document.querySelectorAll('.split')) {
+    const name = split.dataset.var;
+    const horizontal = split.classList.contains('h');
+    split.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      split.setPointerCapture(e.pointerId);
+      split.classList.add('dragging');
+      const pane = split.previousElementSibling;   // the pane left of a vertical splitter
+      let size = null;
+      const move = (ev) => {
+        size = horizontal ? $('area-bottom').getBoundingClientRect().bottom - ev.clientY
+                          : ev.clientX - pane.getBoundingClientRect().left;
+        size = Math.round(Math.max(80, Math.min(size, horizontal ? innerHeight - 200 : innerWidth - 300)));
+        document.documentElement.style.setProperty(name, `${size}px`);
+      };
+      const up = () => {
+        split.classList.remove('dragging');
+        split.removeEventListener('pointermove', move);
+        if (size !== null) setLayout({ [LAYOUT_SIZES[name]]: size });
+      };
+      split.addEventListener('pointermove', move);
+      split.addEventListener('pointerup', up, { once: true });
+    });
+  }
+}
 
 /* ======================================================================================================= toolbar */
 function renderToolbar() {
   const r = (S.state && S.state.run) || {};
+  const controllable = !!r.running && r.job === 'run';   // a build can be neither paused nor cancelled
   $('btnUndo').disabled = !S.undo.can_undo;
   $('btnRedo').disabled = !S.undo.can_redo;
-  $('btnUndo').title = `Undo${S.undo.undo_text ? ' ' + S.undo.undo_text : ''} (Ctrl+Z)`;
-  $('btnRedo').title = `Redo${S.undo.redo_text ? ' ' + S.undo.redo_text : ''} (Ctrl+Shift+Z / Ctrl+Y)`;
+  $('btnUndo').title = `${S.undo.undo_text ? `Undo ${S.undo.undo_text}` : 'Undo the last model change'} (Ctrl+Z)`;
+  $('btnRedo').title = `${S.undo.redo_text ? `Redo ${S.undo.redo_text}` : 'Redo the undone change'} (Ctrl+Y)`;
   $('btnBuild').disabled = !!r.running;
   $('btnCompute').disabled = !!r.running;
-  $('btnPause').disabled = !r.running;
-  $('btnStop').disabled = !r.running;
+  $('btnPause').disabled = !controllable;
+  $('btnStop').disabled = !controllable;
   $('btnPause').setAttribute('aria-pressed', r.paused ? 'true' : 'false');
   $('btnPause').textContent = r.paused ? 'Resume' : 'Pause';
-}
-
-async function save(asNew) {
-  await flushEdits();
-  if (!asNew && S.dirty.path) return run('save', {});
-  openFileDialog({ mode: 'save', title: 'Save model as', initialName: baseName(S.dirty.path) || 'model.json',
-                   onPick: (file) => run('save', { file }) });
 }
 
 /* commit what the settings form holds before an operation that reads or replaces the model */
 async function flushEdits() {
   const active = document.activeElement;
-  if (active && settingsHost.contains(active) && inTextField(active)) active.blur();   // the generic editor commits on blur
+  if (active && settingsHost.contains(active) && inTextField(active)) active.blur();
   if (typeof OS.flushEdits === 'function') await OS.flushEdits();
 }
 
@@ -324,33 +412,414 @@ async function flushed(op, args) {
 const inTextField = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 
 function wireToolbar() {
-  $('btnNew').onclick = () => openTemplatePicker();
-  $('btnOpen').onclick = () => openFileDialog({ mode: 'open', title: 'Open model', onPick: (file) => flushed('open', { file }) });
+  $('btnNew').onclick = () => newModel(null);
+  $('btnOpen').onclick = () => openDialog();
   $('btnSave').onclick = (e) => save(e.shiftKey);
   $('btnUndo').onclick = () => flushed('undo');
   $('btnRedo').onclick = () => flushed('redo');
   $('btnBuild').onclick = () => flushed('build');
   $('btnCompute').onclick = () => flushed('compute');
-  $('btnPause').onclick = () => run(S.state && S.state.run && S.state.run.paused ? 'resume' : 'pause');
+  $('btnPause').onclick = togglePause;
   $('btnStop').onclick = () => run('stop');
-  document.addEventListener('keydown', (e) => {
-    if (!$('modal').hidden) { if (e.key === 'Escape') closeModal(); return; }
-    const mod = e.ctrlKey || e.metaKey;
-    if (!mod) {
-      if (e.key === 'Escape') closeMenu();
-      if (e.key === 'Delete' && !inTextField(e.target) && $('treePane').contains(e.target) && S.state && S.state.selected) {
-        run('delete', { path: S.state.selected });
-      }
-      return;
+}
+
+const togglePause = () => run(S.state && S.state.run && S.state.run.paused ? 'resume' : 'pause');
+
+/* ================================================================================== files (gui.main_window) */
+/* MainWindow._confirm_discard_changes: true when the model may be replaced (clean, saved, or discarded) */
+async function confirmDiscard() {
+  await flushEdits();
+  const state = await getJSON('/api/state');   // the dirty flag after the flushed edits
+  if (!state.dirty) return true;
+  const answer = await choose('Unsaved changes', 'The model has unsaved changes. Save them first?',
+                              [['save', 'Save', true], ['discard', 'Discard'], ['cancel', 'Cancel']]);
+  if (answer === 'save') return save(false);
+  return answer === 'discard';
+}
+
+/* Save (asNew: Save As…); true when saved (refused or cancelled: false) */
+async function save(asNew) {
+  await flushEdits();
+  let file = null;
+  if (asNew || !S.dirty.path) {
+    file = await fileDialog({ mode: 'save', title: 'Save model', kind: 'model',
+                              initialName: baseName(S.dirty.path) || 'model.json', filter: ['.json'] });
+    if (file === null) return false;
+    if (!/\.[^\\/.]+$/.test(baseName(file))) file += '.json';   // the dialog's default suffix (Qt setDefaultSuffix)
+  }
+  return fileOp('save', file ? { file } : {}, 'Save failed');
+}
+
+/* a file operation: its status text on success; a refusal is an error line in Messages and a notice (Qt
+   _report_file_failure: log + dialog) */
+async function fileOp(op, args, failure) {
+  const reply = await commandReply(op, args);
+  if (!reply) return false;
+  if (!reply.ok) {
+    logLine('error', `${failure}: ${reply.error}`);
+    notice(`${failure}: ${reply.error}`, true);
+    return false;
+  }
+  if (reply.result) notice(reply.result);
+  refresh();
+  return true;
+}
+
+async function newModel(template) {
+  if (await confirmDiscard()) fileOp('new', template ? { template } : {}, 'New model failed');
+}
+
+async function openDialog() {
+  if (!await confirmDiscard()) return;
+  const file = await fileDialog({ mode: 'open', title: 'Open model', kind: 'model', filter: ['.json'] });
+  if (file !== null) fileOp('open', { file }, 'Open failed');
+}
+
+async function openRecent(path) {
+  if (await confirmDiscard()) fileOp('open', { file: path }, 'Open failed');
+}
+
+async function openExample(file) {
+  if (await confirmDiscard()) fileOp('open_example', { file }, 'Open example failed');
+}
+
+async function deleteNode() {
+  // app_state.canvas_edit.delete_target (scene_edit: a refusal is broadcast as a notice)
+  await flushEdits();
+  try { await postJSON('/api/scene/delete', {}); } catch (e) { showError('Delete failed', e.message, e.traceback); }
+}
+
+/* ---- other windows (web/windows_api.py: each its own server process, GPU session and memory budget) ---- */
+async function startWindow(mode, path, title, status) {
+  // the tab is opened now, while the click still counts as a user action (a later window.open is a blocked popup)
+  const tab = window.open('', '_blank');
+  if (tab) tab.document.write('<p style="font:14px sans-serif">Starting open_sol…</p>');
+  notice(status);
+  try {
+    const reply = await postJSON('/api/windows/new', { mode, path });
+    if (tab) tab.location.href = reply.url;
+    else notice(`The new window is at ${reply.url} (the browser blocked the tab: open it by hand)`, true);
+    logLine('info', `${status}: ${reply.url}`);
+  } catch (e) {
+    if (tab) tab.close();
+    logLine('error', `${title}: ${e.message}`);
+    showError(title, e.message, e.traceback);
+  }
+}
+const newWindow = () => startWindow('new', null, 'New window failed', 'Opening a new window');
+async function openInNewWindow() {
+  const file = await fileDialog({ mode: 'open', title: 'Open model in new window', kind: 'model', filter: ['.json'] });
+  if (file !== null) startWindow('open', file, 'Open in new window failed', `Opening ${file} in a new window`);
+}
+async function duplicateWindow() {
+  await flushEdits();
+  startWindow('duplicate', null, 'Duplicate failed', `Opening a copy of ${baseName(S.dirty.path) || 'Untitled'} in a new window`);
+}
+
+/* ---- Quit: stop the job and the worker, then the server (closeEvent; Force quit while a solve finishes) ---- */
+async function quit() {
+  if (!await confirmDiscard()) return;
+  S.quitting = true;
+  try { await postJSON('/api/shutdown', {}); }
+  catch (e) { S.quitting = false; showError('Quit failed', e.message, e.traceback); return; }
+  showShutdown({ state: 'closing', text: 'Closing open_sol…' });
+}
+
+function showShutdown(d) {
+  S.quitting = true;
+  const force = el('button', { text: 'Force quit', class: 'danger', onclick: async () => {
+    try { await postJSON('/api/shutdown', { force: true }); } catch (_) { /* the process may be gone already */ }
+    showShutdown({ state: 'stopped', text: 'open_sol was ended: close this tab.' });
+  } });
+  openModal([el('header', {}, el('span', { text: 'Closing open_sol' })), el('div', { class: 'msg', text: d.text }),
+             d.state === 'stopped' ? null : el('footer', {}, el('span', { class: 'grow' }), force)], null);
+  if (d.state === 'stopped') { setConn(false, 'stopped'); window.close(); }
+}
+
+/* ---- Save run (MainWindow._save_run; folder rules: app_state.file_rules via web/run_api.py) ---- */
+async function saveRun() {
+  let info;
+  try { info = await getJSON('/api/run/save_info'); } catch (e) { showError('Save run failed', e.message, e.traceback); return; }
+  if (!info.enabled) { notice(info.reason, true); return; }
+  const folder = el('input', { type: 'text' }), name = el('input', { type: 'text' });
+  folder.value = info.folder; name.value = info.name;
+  const target = el('div', { class: 'hint' }), err = el('div', { class: 'err', hidden: true });
+  let token = 0;
+  const update = async () => {
+    const mine = ++token;
+    try {
+      const reply = await getJSON(`/api/run/folder?folder=${encodeURIComponent(folder.value)}&name=${encodeURIComponent(name.value)}`);
+      if (mine === token) target.textContent = reply.text;
+    } catch (e) { target.textContent = e.message; }
+  };
+  folder.addEventListener('input', update);
+  name.addEventListener('input', update);
+  const browse = el('button', { text: 'Browse…', onclick: async () => {
+    const picked = await fileDialog({ mode: 'folder', title: 'Save the run folder in', kind: 'run', startDir: folder.value });
+    show();
+    if (picked !== null) { folder.value = picked; update(); }
+  } });
+  const submit = async () => {
+    err.hidden = true;
+    let checked;
+    try { checked = await postJSON('/api/run/check', { folder: folder.value, name: name.value }); }
+    catch (e) { err.textContent = e.message; err.hidden = false; return; }
+    if (checked.problem) { err.textContent = checked.problem; err.hidden = false; return; }
+    let directory = checked.target;
+    if (checked.occupied) {
+      const answer = await choose(checked.title, checked.question, [['overwrite', 'Overwrite', false, 'danger'],
+        ['free', `Save as '${checked.free_name}'`, true], ['cancel', 'Cancel']], checked.info);
+      if (answer === 'cancel') { show(); return; }   // back to the dialog
+      directory = answer === 'overwrite' ? checked.target : checked.free_target;
     }
-    const k = e.key.toLowerCase();
-    if (k === 's') { e.preventDefault(); save(e.shiftKey); }
-    else if (k === 'o') { e.preventDefault(); $('btnOpen').click(); }
-    else if (k === 'n') { e.preventDefault(); openTemplatePicker(); }
-    else if (inTextField(e.target)) return;    // text undo stays the browser's inside a field
-    else if (k === 'z' && !e.shiftKey) { e.preventDefault(); if (S.undo.can_undo) flushed('undo'); }
-    else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); if (S.undo.can_redo) flushed('redo'); }
+    closeModal();
+    try { await postJSON('/api/run/save', { directory }); }   // the end comes as log + status events
+    catch (e) { logLine('error', `Save run failed: ${e.message}`); notice(`Save run failed: ${e.message}`, true); }
+  };
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  const nodes = [el('header', {}, el('span', { text: 'Save run' }), el('span', { class: 'grow' }),
+                    el('button', { text: 'Close', onclick: closeModal })),
+                 el('div', { class: 'form' }, el('div', { class: 'grid' },
+                   el('label', { text: 'Save in' }), el('div', { class: 'field row' }, folder, browse),
+                   el('label', { text: 'Folder name' }), el('div', { class: 'field' }, name)), target, err),
+                 el('footer', {}, el('span', { class: 'grow' }), el('button', { text: 'Cancel', onclick: closeModal }),
+                    el('button', { class: 'primary', text: 'Save', onclick: submit }))];
+  const show = () => { openModal(nodes, null); name.focus(); };
+  show();
+  name.select();
+  update();
+}
+
+/* ========================================================================================== menu bar (Qt menus) */
+const SEP = { separator: true };
+const item = (label, runFn, opts = {}) => ({ label, run: runFn, enabled: opts.enabled ?? !!runFn, reason: opts.tip || '',
+                                             key: opts.key || '', checked: opts.checked ?? null });
+let templatesCache = null;
+async function templateList() {
+  if (!templatesCache) {
+    const reply = await commandReply('list_templates');
+    if (!reply || !reply.ok) throw new Error(reply ? reply.error : 'list_templates failed');
+    templatesCache = reply.result;
+  }
+  return templatesCache;
+}
+
+async function fileMenu() {
+  const [templates, recent, windows] = await Promise.all([templateList(), getJSON('/api/recent'), getJSON('/api/windows')]);
+  const tpl = (t) => item(t.label, () => newModel(t.key), { tip: t.summary });
+  const builtin = templates.filter((t) => t.builtin).map(tpl), registered = templates.filter((t) => !t.builtin).map(tpl);
+  const files = recent.files || [];
+  const recentEntries = files.length
+    ? [...files.map((path, i) => item(i < 9 ? `${i + 1} ${path}` : path, () => openRecent(path))), SEP,
+       item('Clear list', () => postJSON('/api/recent', { clear: true }).catch((e) => showError('Clear list failed', e.message)))]
+    : [item('(no recent files)', null)];
+  const others = windows.windows.filter((w) => !w.current).map((w) => item(
+    `${w.model ? baseName(w.model) : 'Untitled'}  (port ${w.port})`, () => window.open(w.url, '_blank'),
+    { tip: `${w.model || 'untitled model'}: ${w.url}` }));
+  const saveRunState = (S.run && S.run.save_run) || { enabled: false, reason: '' };
+  const tip = windows.window_tip;
+  return [
+    item('New', () => newModel(null), { key: 'Alt+N', tip: 'Start a blank model' }),
+    { label: 'New from template', children: [...builtin, ...(builtin.length && registered.length ? [SEP] : []), ...registered] },
+    item('Open…', openDialog, { key: 'Ctrl+O', tip: 'Open a model file' }),
+    { label: 'Open recent', children: recentEntries },
+    SEP,
+    item('New window', newWindow, { key: 'Alt+Shift+N', tip: `Open another open_sol window on the default template${tip}` }),
+    item('Open in new window…', openInNewWindow, { tip: `Open a model file in another window${tip}` }),
+    item('Duplicate in new window', duplicateWindow, { key: 'Alt+Shift+D',
+      tip: `Open a copy of this model, unsaved edits included, as an untitled model in another window${tip}` }),
+    { label: 'Windows', reason: windows.note,
+      children: others.length ? others : [item('(no other windows)', null, { tip: windows.note })] },
+    SEP,
+    item('Save', () => save(false), { key: 'Ctrl+S', tip: 'Save the model' }),
+    item('Save As…', () => save(true), { key: 'Ctrl+Shift+S', tip: 'Save the model under a new name' }),
+    item('Save run…', saveRun, { enabled: saveRunState.enabled, tip: saveRunState.enabled
+      ? 'Save the last computed run (summary.json, log, model, result arrays) into a folder, as the command-line run does'
+      : saveRunState.reason }),
+    SEP,
+    item('Quit', quit, { key: 'Alt+Q', tip: 'Close open_sol: stops the running study and this window\'s server' }),
+  ];
+}
+
+function editMenu() {
+  return [
+    item(S.undo.undo_text ? `Undo ${S.undo.undo_text}` : 'Undo', () => flushed('undo'),
+         { enabled: S.undo.can_undo, key: 'Ctrl+Z', tip: S.undo.undo_text ? `Undo ${S.undo.undo_text}` : 'Undo the last model change' }),
+    item(S.undo.redo_text ? `Redo ${S.undo.redo_text}` : 'Redo', () => flushed('redo'),
+         { enabled: S.undo.can_redo, key: 'Ctrl+Y', tip: S.undo.redo_text ? `Redo ${S.undo.redo_text}` : 'Redo the undone change' }),
+    SEP,
+    item('Delete node', deleteNode, { key: 'Del', tip: 'Delete the selected model node' }),
+  ];
+}
+
+const canvasReady = () => typeof OS.canvasTools === 'function' && OS.canvasTools().length > 0;
+function toolEntry(t) {
+  return item(t.label, () => { try { OS.canvasTool(t.name); OS.showPanel('model'); } catch (e) { notice(e.message, true); } },
+              { checked: OS.canvasTool() === t.name, tip: `Canvas tool: ${t.label.toLowerCase()}` });
+}
+
+function geometryMenu() {
+  if (!canvasReady()) return [item('(the model canvas is not loaded)', null)];
+  const kinds = OS.canvasAddObjectKinds();
+  const add = [];
+  kinds.forEach((kind, index) => {
+    if (kind.composite && index > 0 && !kinds[index - 1].composite) add.push(SEP);
+    add.push(item(kind.label, () => OS.canvasAddObject(kind.kind).catch(() => {}), { tip: kind.summary }));
   });
+  return [...OS.canvasTools().filter((t) => t.name !== 'profile').map(toolEntry), SEP,
+          { label: 'Add object', children: add }];
+}
+
+function studyMenu() {
+  const r = (S.state && S.state.run) || {};
+  const controllable = !!r.running && r.job === 'run';
+  const profile = canvasReady() ? OS.canvasTools().filter((t) => t.name === 'profile').map(toolEntry) : [];
+  return [
+    item('Build', () => flushed('build'), { enabled: !r.running, key: 'F7',
+      tip: 'Set up the model on the graphics card without running the study, and report any setup errors' }),
+    item('Compute', () => flushed('compute'), { enabled: !r.running, key: 'F8', tip: 'Validate, build and run the study' }),
+    item(r.paused ? 'Resume' : 'Pause', togglePause, { enabled: controllable, tip: 'Pause or resume the running study' }),
+    item('Stop', () => run('stop'), { enabled: controllable, tip: 'Stop the running study' }),
+    SEP,
+    item('Show geometry', () => canvasShow('geometry'), { tip: 'Show the geometry on the canvas' }),
+    item('Show mesh', () => canvasShow('mesh'), { tip: 'Show the mesh cells on the canvas' }),
+    item('Show results', showResults, { tip: 'Show the last result field on the canvas' }),
+    SEP,
+    ...profile,
+  ];
+}
+
+/* Show geometry / mesh / results: the model canvas switches its view on the local event 'canvas_show' */
+function canvasShow(mode) {
+  if (panels.has('model')) showPanel('model');
+  emit('canvas_show', { mode });
+}
+
+/* MainWindow._show_results: the tree's Results node selected, the field view, the Results panel in front */
+function showResults() {
+  if (findTreeNode(['computed_results'])) select(['computed_results']);
+  canvasShow('field');
+  if (panels.has('results')) showPanel('results');
+}
+
+function viewMenu() {
+  return [
+    ...PANES.map(([pane, label]) => item(label, () => setLayout({ [`${pane}_hidden`]: paneHidden(pane) ? 0 : 1 }),
+                                         { checked: !paneHidden(pane), tip: `Show or hide the ${label.toLowerCase()}` })),
+    SEP,
+    item('3D preview', () => showPanel('preview3d'), { enabled: panels.has('preview3d'),
+      tip: 'Perspective picture of a 3D model (drag to turn it)' }),
+    item('Solve flow', () => showPanel('flow'), { enabled: panels.has('flow'),
+      tip: 'The steps of a run of this model with their estimated memory and time' }),
+  ];
+}
+
+async function examplesMenu() {
+  const tree = await getJSON('/api/examples');
+  for (const bad of tree.unreadable || []) logLine('info', `Example ${bad.file} is not listed in the Examples menu: ${bad.reason}`);
+  const convert = (nodes) => (nodes || []).map((node) => {
+    if (node.kind === 'separator') return SEP;
+    if (node.kind === 'menu') return { label: node.label, reason: node.tooltip || '', children: convert(node.children) };
+    if (node.kind === 'example') return item(node.title, () => openExample(node.file), { tip: node.summary || node.status_tip });
+    return item(node.label, null, { tip: node.tooltip });   // placeholder
+  });
+  return convert(tree.children);
+}
+
+function helpMenu() {
+  return [item("What's this?", startWhatsThis, { key: 'Shift+F1', tip: WHATS_THIS_TIP }), SEP,
+          item('About open_sol', showAbout)];
+}
+
+const MENUS = [['File', fileMenu], ['Edit', editMenu], ['Geometry', geometryMenu], ['Study', studyMenu],
+               ['View', viewMenu], ['Examples', examplesMenu], ['Help', helpMenu]];
+let menubarOpen = null;   // index of the menubar menu shown
+
+function wireMenubar() {
+  const bar = $('menubar');
+  MENUS.forEach(([label], index) => {
+    const button = el('button', { text: label, dataset: { index: String(index) } });
+    button.addEventListener('click', () => (menubarOpen === index ? closeMenu() : openMenubarMenu(index)));
+    button.addEventListener('pointerenter', () => { if (menubarOpen !== null && menubarOpen !== index) openMenubarMenu(index); });
+    bar.append(button);
+  });
+}
+
+async function openMenubarMenu(index) {
+  const button = $('menubar').children[index];
+  let entries;
+  closeMenu();
+  const token = menuToken;
+  menubarOpen = index;
+  button.classList.add('open');
+  try { entries = await MENUS[index][1](); }
+  catch (e) { closeMenu(); showError(`${MENUS[index][0]} menu failed`, e.message, e.traceback); return; }
+  if (token !== menuToken) return;
+  const r = button.getBoundingClientRect();
+  openMenu(entries, r.left, r.bottom + 1);
+  menubarOpen = index;
+  button.classList.add('open');
+}
+
+/* ================================================================================== what's this / about */
+const WHATS_THIS_TIP = 'Click a control or a setting\'s label to read its description (Shift+F1; Esc cancels).';
+let whatsThis = false, whatsThisPopup = null;
+function startWhatsThis() {
+  whatsThis = true;
+  document.body.classList.add('whats-this');
+  notice(WHATS_THIS_TIP);
+}
+function endWhatsThis() { whatsThis = false; document.body.classList.remove('whats-this'); }
+function whatsThisClick(e) {
+  if (whatsThisPopup && !whatsThisPopup.contains(e.target)) { whatsThisPopup.remove(); whatsThisPopup = null; }
+  if (!whatsThis) return;
+  e.preventDefault();
+  e.stopPropagation();
+  endWhatsThis();
+  const target = e.target.closest('[title]');
+  whatsThisPopup = el('div', { class: 'whatsthis', text: target ? target.getAttribute('title') : 'No description here.' });
+  document.body.append(whatsThisPopup);
+  whatsThisPopup.style.left = `${Math.min(e.clientX, innerWidth - whatsThisPopup.offsetWidth - 8)}px`;
+  whatsThisPopup.style.top = `${Math.min(e.clientY + 12, innerHeight - whatsThisPopup.offsetHeight - 8)}px`;
+}
+
+async function showAbout() {
+  let about;
+  try { about = await getJSON('/api/about'); } catch (e) { showError('About failed', e.message, e.traceback); return; }
+  const text = el('div', { class: 'msg' });
+  text.innerHTML = about.html;   // app_state.defaults.about_html: fixed rich text of the server
+  openModal([el('header', {}, el('span', { text: about.title })), text,
+             el('footer', {}, el('span', { class: 'grow' }), el('button', { class: 'primary', text: 'OK', onclick: closeModal }))], () => {});
+}
+
+/* ========================================================================== keyboard shortcuts (Qt actions) */
+const deleteScope = (target) => $('treePane').contains(target);   // the canvas handles Del itself (canvas.js)
+function onKeyDown(e) {
+  if (!$('modal').hidden) { if (e.key === 'Escape' && !S.quitting) closeModal(); return; }
+  if (whatsThis && e.key === 'Escape') { endWhatsThis(); return; }
+  const mod = e.ctrlKey || e.metaKey, code = e.code, text = inTextField(e.target);
+  const act = (fn) => { e.preventDefault(); fn(); };
+  if (!mod && !e.altKey) {
+    if (e.key === 'F7') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) flushed('build'); });
+    if (e.key === 'F8') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) flushed('compute'); });
+    if (e.key === 'F1' && e.shiftKey) return act(startWhatsThis);
+    if (e.key === 'Escape') closeMenu();
+    if (e.key === 'Delete' && !text && deleteScope(e.target)) act(deleteNode);
+    return;
+  }
+  if (e.altKey && !mod) {
+    if (code === 'KeyN' && e.shiftKey) return act(newWindow);
+    if (code === 'KeyD' && e.shiftKey) return act(duplicateWindow);
+    if (code === 'KeyN') return act(() => newModel(null));
+    if (code === 'KeyQ') return act(quit);
+    return;
+  }
+  if (e.altKey) return;
+  if (code === 'KeyS') return act(() => save(e.shiftKey));
+  if (code === 'KeyO') return act(openDialog);
+  if (text) return;    // text undo stays the browser's inside a field
+  if (code === 'KeyZ' && !e.shiftKey) return act(() => { if (S.undo.can_undo) flushed('undo'); });
+  if ((code === 'KeyZ' && e.shiftKey) || code === 'KeyY') act(() => { if (S.undo.can_redo) flushed('redo'); });
 }
 
 /* ==================================================================================================== model tree */
@@ -460,7 +929,22 @@ function findTreeNode(path) {
 const RENAME_OP = 'rename_node';
 let menuEl = null;   // the open menu: its layers (the menu and its open submenus) are children of this element
 let menuToken = 0;   // bumped by closeMenu: a menu reply arriving after a close / newer request is dropped
-function closeMenu() { menuToken += 1; if (menuEl) { menuEl.remove(); menuEl = null; } }
+function closeMenu() {
+  menuToken += 1;
+  if (menuEl) { menuEl.remove(); menuEl = null; }
+  if (menubarOpen !== null) { menubarOpen = null; for (const b of $('menubar').children) b.classList.remove('open'); }
+}
+
+/* a menu of `entries` at client (x, y): node menus, the menubar menus, a tab's menu. Entries as the node menus' (an
+   entry may carry run: a function of the page instead of op, and key: its shortcut text) */
+function openMenu(entries, x, y) {
+  entries = visibleEntries(entries);
+  if (!entries.length) return;             // no menu (as an empty QMenu is not shown)
+  if (menuEl) menuEl.remove();
+  menuEl = el('div', { class: 'menu-root' });
+  document.body.append(menuEl);
+  menuLayer(entries, x, y, 0);
+}
 
 async function openNodeMenu(x, y, path) {
   closeMenu();
@@ -469,11 +953,7 @@ async function openNodeMenu(x, y, path) {
   try { reply = await getJSON(`/api/tree/actions?path=${encodeURIComponent(JSON.stringify(path))}`); }
   catch (e) { showError('Could not read the node menu', e.message, e.traceback); return; }
   if (token !== menuToken) return;
-  const entries = visibleEntries(reply && reply.actions);
-  if (!entries.length) return;             // no menu for this node (as an empty QMenu is not shown)
-  menuEl = el('div', { class: 'menu-root' });
-  document.body.append(menuEl);
-  menuLayer(entries, x, y, 0);
+  openMenu(reply && reply.actions, x, y);
 }
 
 /* leading, trailing and repeated separators dropped (QMenu collapses them) */
@@ -504,6 +984,7 @@ function menuLayer(entries, x, y, depth, leftEdge) {
       el('span', { class: 'check', text: entry.checked === true ? '✓' : '' }),
       entry.color ? el('span', { class: 'swatch', style: `background:${entry.color}` }) : null,
       el('span', { class: 'label', text: entry.label }),
+      entry.key ? el('span', { class: 'key', text: entry.key }) : null,
       sub ? el('span', { class: 'sub', text: '▸' }) : null);
     if (sub) {
       const open = () => {
@@ -527,6 +1008,10 @@ function menuLayer(entries, x, y, depth, leftEdge) {
 }
 
 async function runMenuEntry(entry) {
+  if (entry.run) {
+    try { await entry.run(); } catch (e) { showError(`${entry.label} failed`, e.message, e.traceback || e.stack); }
+    return;
+  }
   if (!entry.op) return;
   const args = { ...(entry.args || {}) };
   if (entry.op === RENAME_OP) {
@@ -599,256 +1084,24 @@ function attachRenameInput(row) {
 }
 
 /* ================================================================================================= settings form */
-/* The selected node's dict: state.node when the server sends it (preferred: path resolution is the server's), else
-   resolved here from the spec by the GUI's node paths (gui/document.py: ('physics', name), ('feature', physics,
-   name), ...). */
-const LIST_OF = { selection: 'selections', material: 'materials', physics: 'physics', coupling: 'couplings',
-                  mesh: 'meshes', solver: 'solvers', derived: 'derived_values', curve: 'analytic_curves',
-                  derived_curve: 'derived_curves', parameter: 'parameters', geometry: 'geometry' };
-const ROOT_OF = { study: 'study', parameters: 'parameters' };
-
-function nodeOf(st, path) {
-  if ('node' in st && pathKey(path) === pathKey(st.selected)) return st.node;
-  const spec = st.spec;
-  if (!spec || !Array.isArray(path) || !path.length) return undefined;
-  const byName = (list, name) => (Array.isArray(list) ? list.find((x) => x && x.name === name) : undefined);
-  const [head, a, b] = path;
-  if (head === 'model') {   // title, description and the domain ('domain.size_x'); the sections have their own nodes
-    return Object.fromEntries(Object.entries(spec).filter(([k, v]) => (isScalar(v) && k !== 'version') || k === 'domain'));
-  }
-  if (head === 'estimation') return spec.study ? spec.study.estimation ?? undefined : undefined;
-  if (head === 'feature') return byName((byName(spec.physics, a) || {}).features, b);
-  if (path.length === 1 && head in ROOT_OF) return spec[ROOT_OF[head]];
-  if (path.length === 2 && head in LIST_OF) return byName(spec[LIST_OF[head]], a);
-  // group nodes (Geometry, Materials, Meshes, ...): their items are edited at their own nodes
-  return undefined;
-}
-
-/* Tip / choices / unit of one key from /api/describe when it says anything recognisable (its structure is not fixed:
-   STUB trying a few likely shapes; {} otherwise). */
-function paramInfo(node, key) {
-  const D = S.describe;
-  if (!D || !isPlainObject(node) || !node.type) return {};
-  for (const table of [D.types, D.physics, D.features, D.couplings, D.studies, D]) {
-    const entry = isPlainObject(table) ? table[node.type] : null;
-    if (!isPlainObject(entry)) continue;
-    const params = entry.params || entry.settings || entry.parameters;
-    let p = null;
-    if (Array.isArray(params)) p = params.find((x) => x && (x.name === key || x.key === key));
-    else if (isPlainObject(params)) p = params[key];
-    if (isPlainObject(p)) return { tip: p.tip || p.help || p.description || '', choices: p.choices || null, unit: p.unit || '' };
-  }
-  return {};
-}
-
+/* forms.js draws every node's form from the server's description (web/forms_schema.py); nothing is edited here */
 const settingsHost = el('div', { class: 'settings-host' });
 
-let formSigs = new WeakMap();   // host -> signature of the generic form drawn there (identical redraws skipped: focus)
-let genericDrew = false;       // set by genericForm while OS.formRenderer runs
-
-/* the settings panel: OS.formRenderer first (it may call OS.genericForm itself), the generic editor otherwise; the
-   generic form is drawn at most once per update (the signature makes a repeat call a no-op) */
 function renderSettings(state) {
-  const host = settingsHost;
   const path = state.selected;
-  if (typeof OS.formRenderer === 'function') {
-    let handled = false;
-    genericDrew = false;
-    try { handled = OS.formRenderer(host, path, state); }
-    catch (err) { showError('Form renderer failed', err.message, err.stack); }
-    if (handled) {
-      if (!genericDrew) formSigs.delete(host);   // the renderer drew its own form: a later generic one must rebuild
-      return;
-    }
-  }
-  genericForm(host, path, state);
-}
-
-/* OS.genericForm(el, path, state): the generic editor of node `path` drawn into el */
-function genericForm(host, path, state) {
-  genericDrew = true;
-  const node = nodeOf(state, path);
-  const nodeIssues = (state.issues || []).filter((i) => pathKey(i.path) === pathKey(path));
-  const sig = JSON.stringify([path, node, nodeIssues, S.fieldErrors, !!S.describe, findTreeNode(path)?.label]);
-  if (sig === formSigs.get(host) && host.firstChild) return;
-  formSigs.set(host, sig);
-
-  // keep the field being typed in across the rebuild
-  const active = document.activeElement;
-  let keep = null;
-  if (active && host.contains(active) && active.dataset.key) {
-    keep = { key: active.dataset.key, value: active.value, edited: active.classList.contains('edited'),
-             start: active.selectionStart, end: active.selectionEnd };
-  }
-  S.rebuilding = true;
-  try { host.replaceChildren(buildForm(path, node, nodeIssues)); }
-  finally { S.rebuilding = false; }
-  if (keep) {
-    const input = host.querySelector(`[data-key="${CSS.escape(keep.key)}"]`);
-    if (input) {
-      if (keep.edited) { input.value = keep.value; input.classList.add('edited'); }
-      input.focus();
-      try { input.setSelectionRange(keep.start, keep.end); } catch (_) { /* not a text input */ }
-    }
-  }
-}
-
-function buildForm(path, node, nodeIssues) {
-  if (path === null || path === undefined) return el('div', { class: 'empty', text: 'Select a node in the model tree.' });
-  const treeNode = findTreeNode(path) || { path, label: String(path), kind: '' };
-  const form = el('div', { class: 'form' },
-    el('div', { class: 'title' }, el('span', { text: treeNode.label }), el('span', { class: 'grow' }),
-       el('span', { class: 'hint', text: treeNode.kind || '' })),
-    el('div', { class: 'actions' }, el('button', {
-      text: 'Actions ▾', title: 'The context menu of this node (as a right click in the model tree)',
-      onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openNodeMenu(r.left, r.bottom + 2, path); } })));
-  if (nodeIssues.length) {
-    form.append(el('div', { class: 'issues' }, nodeIssues.map((i) =>
-      el('div', { class: i.severity }, el('b', { text: `${cap(i.severity)}: ` }), i.message))));
-  }
-  if (node === undefined) form.append(el('div', { class: 'hint', text: 'No editable settings for this node.' }));
-  else if (Array.isArray(node) && Array.isArray(path) && path[0] === 'parameters') {
-    for (const p of node) {
-      form.append(el('fieldset', {}, el('legend', { text: String(p.name) }), dictGrid(['parameter', p.name], p, '', p)));
-    }
-    if (!node.length) form.append(el('div', { class: 'hint', text: 'No parameters.' }));
-  }
-  else if (Array.isArray(node)) form.append(listEditor(path, node, '', node));
-  else if (isPlainObject(node)) form.append(dictGrid(path, node, '', node));
-  else form.append(el('div', { class: 'grid' }, fieldRow(path, 'value', node, node, 'value')));
-  if (isPlainObject(node) && node.type && !S.describe) {
-    form.append(el('p', { class: 'hint', text: 'Only stored values are shown (no describe info).' }));
-  }
-  return form;
-}
-
-/* A dict's keys: scalars and scalar lists as rows, nested dicts as fieldsets, lists of named objects at the node's top
-   level are tree children (counted, not edited), other lists of dicts as item fieldsets. Keys sent to `set` are
-   dotted from the node: 'params.width', 'bands.0.size'. */
-function dictGrid(path, dict, prefix, node) {
-  const grid = el('div', { class: 'grid' });
-  const entries = Object.entries(dict);
-  if (!entries.length) grid.append(el('div', { class: 'hint full', text: '(empty)' }));
-  for (const [key, value] of entries) {
-    const full = prefix ? `${prefix}.${key}` : key;
-    if (key.includes('.')) {   // dotted keys are the set protocol's separator: refuse loudly, never send a wrong key
-      grid.append(el('label', { text: key }), el('div', { class: 'field msg', text: 'key holds a dot: not editable here' }));
-    } else if (isPlainObject(value) && '$array' in value) {   // jsonify array reference: bytes at /array/<id>
-      grid.append(el('label', { text: key }),
-                  el('div', { class: 'hint field', text: `array [${value.shape}] ${value.dtype}` }));
-    } else if (isPlainObject(value)) {
-      grid.append(el('fieldset', { class: 'full' }, el('legend', { text: key }), dictGrid(path, value, full, node)));
-    } else if (Array.isArray(value) && value.some((v) => !isScalar(v))) {
-      if (!prefix && value.every((v) => isPlainObject(v) && 'name' in v)) {
-        grid.append(el('label', { text: key }),
-                    el('div', { class: 'hint field', text: `${value.length} item${value.length === 1 ? '' : 's'} (model tree)` }));
-      } else {
-        grid.append(el('fieldset', { class: 'full' }, el('legend', { text: key }), listEditor(path, value, full, node)));
-      }
-    } else {
-      grid.append(...fieldRow(path, full, value, node, key));
-    }
-  }
-  return grid;
-}
-
-function listEditor(path, list, prefix, node) {
-  const box = el('div');
-  if (!list.length) box.append(el('div', { class: 'hint', text: '(empty)' }));
-  list.forEach((item, index) => {
-    const full = prefix ? `${prefix}.${index}` : String(index);
-    if (isPlainObject(item)) {
-      box.append(el('fieldset', {}, el('legend', { text: item.name !== undefined ? String(item.name) : `#${index}` }),
-                    dictGrid(path, item, full, node)));
-    } else {
-      box.append(el('div', { class: 'grid' }, fieldRow(path, full, item, node, `#${index}`)));
-    }
-  });
-  return box;
-}
-
-/* One editable value -> [label, field]. Commit on Enter / blur through `set` (`rename` for the node's own name). */
-function fieldRow(path, key, value, node, labelText) {
-  const info = key.includes('.') ? {} : paramInfo(node, key);
-  const label = el('label', { text: labelText + (info.unit ? ` [${info.unit}]` : ''), title: info.tip || key });
-  const field = el('div', { class: 'field' });
-  const error = S.fieldErrors[key];
-  let input;
-  if (typeof value === 'boolean') {
-    input = el('input', { type: 'checkbox', dataset: { key } });
-    input.checked = value;
-    input.addEventListener('change', () => commit(path, key, input.checked, input, field));
-  } else if (Array.isArray(info.choices) && info.choices.length && isScalar(value)) {
-    input = el('select', { dataset: { key } });
-    const choices = info.choices.map((c) => (Array.isArray(c) ? c : isPlainObject(c) ? [c.value, c.label ?? c.value] : [c, c]));
-    if (!choices.some(([v]) => v === value)) choices.unshift([value, `${value} (not a choice)`]);
-    for (const [v, text] of choices) {
-      const option = el('option', { text: String(text) });
-      option.value = JSON.stringify(v);
-      option.selected = v === value;
-      input.append(option);
-    }
-    input.addEventListener('change', () => commit(path, key, JSON.parse(input.value), input, field));
-  } else {
-    const multiline = typeof value === 'string' && (value.includes('\n') || key === 'description');
-    const text = Array.isArray(value) ? JSON.stringify(value) : value === null ? '' : String(value);
-    input = el(multiline ? 'textarea' : 'input', { dataset: { key, orig: text },
-                                                   placeholder: value === null ? 'none' : null, rows: multiline ? 3 : null });
-    if (!multiline) input.type = 'text';
-    input.value = text;
-    input.addEventListener('input', () => input.classList.toggle('edited', input.value !== input.dataset.orig));
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (!multiline || e.ctrlKey || e.metaKey)) { e.preventDefault(); input.blur(); }
-      else if (e.key === 'Escape') {
-        input.value = input.dataset.orig;
-        input.classList.remove('edited', 'bad');
-        delete S.fieldErrors[key];
-        const msg = field.querySelector('.msg'); if (msg) msg.remove();
-      }
-    });
-    input.addEventListener('blur', () => {
-      if (S.rebuilding || !input.classList.contains('edited')) return;
-      commit(path, key, parseValue(input.value, value), input, field);
-    });
-  }
-  if (error) input.classList.add('bad');
-  if (info.tip) input.title = info.tip;
-  field.append(input);
-  if (error) field.append(el('div', { class: 'msg', text: error }));
-  return [label, field];
-}
-
-/* Text -> JSON value for `set`. Typing is light on purpose: the server parses expressions and refuses bad values. */
-function parseValue(text, original) {
-  const t = text.trim();
-  if (typeof original === 'string') return text;
-  if (Array.isArray(original)) { try { return JSON.parse(t); } catch (_) { return text; } }
-  if (t === '' && original === null) return null;
-  if (NUMBER_RE.test(t)) return Number(t);
-  if (t === 'true' || t === 'false') return t === 'true';
-  return text;    // an expression or a word: the server decides
-}
-
-async function commit(path, key, value, input, field) {
-  const rename = key === 'name' && pathKey(path) !== pathKey(['model']);   // set refuses 'name' (references follow)
-  const reply = rename ? await commandReply('rename', { path, name: value }) : await commandReply('set', { path, key, value });
-  if (!reply) return;
-  const old = field.querySelector('.msg');
-  if (old) old.remove();
-  if (!reply.ok) {
-    S.fieldErrors[key] = String(reply.error);
-    input.classList.add('bad');
-    field.append(el('div', { class: 'msg', text: String(reply.error) }));
-    notice(`${key}: ${reply.error}`, true);
+  if (path === null || path === undefined) {
+    settingsHost.replaceChildren(el('div', { class: 'empty', text: 'Select a node in the model tree.' }));
     return;
   }
-  delete S.fieldErrors[key];
-  input.classList.remove('edited', 'bad');
-  if ('orig' in input.dataset) input.dataset.orig = input.value;
-  refresh();
+  if (typeof OS.formRenderer !== 'function') {
+    settingsHost.replaceChildren(el('div', { class: 'empty', text: 'The settings forms (forms.js) did not load.' }));
+    return;
+  }
+  try { OS.formRenderer(settingsHost, path, state); }
+  catch (err) { showError('Form renderer failed', err.message, err.stack); }
 }
 
-/* ============================================================================================ issues / status bar */
+/* ============================================================================================ validation issues */
 const issuesHost = el('div', { class: 'issuelist' });
 function renderIssues(state) {
   const issues = state.issues || [];
@@ -862,12 +1115,16 @@ function renderIssues(state) {
   }) : [el('div', { class: 'empty', text: 'No validation issues.' })]));
 }
 
+/* ================================================================================== status bar */
 function renderStatus() {
+  const r = (S.state && S.state.run) || {};
   $('dirty').textContent = S.dirty.dirty ? 'modified' : '';
   $('filePath').textContent = S.dirty.path || '(unsaved)';
-  const r = (S.state && S.state.run) || {};
-  $('runState').textContent = r.running ? (r.paused ? 'paused' : 'running') : r.built ? 'built' : '';
-  document.title = `${S.dirty.dirty ? '* ' : ''}${baseName(S.dirty.path) || 'untitled'} – open_sol`;
+  $('filePath').title = S.dirty.path ? `Model file: ${S.dirty.path}` : 'The model has no file yet: Save As names one';
+  $('runState').textContent = r.running ? (r.paused ? 'paused' : r.job === 'build' ? 'building' : 'running')
+    : r.built ? (r.results_current === false ? 'built (out of date)' : 'built') : '';
+  // MainWindow._update_title: '<name>[*] - open_sol' (the mark while modified)
+  document.title = `${baseName(S.dirty.path) || 'Untitled'}${S.dirty.dirty ? '*' : ''} - open_sol`;
 }
 
 let noticeTimer = 0;
@@ -875,76 +1132,76 @@ function notice(text, bad) {
   const n = $('notice');
   if (!n) return;
   n.textContent = text;
+  n.title = text;
   n.style.color = bad ? 'var(--error)' : '';
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { n.textContent = ''; }, bad ? 15000 : 6000);
+  noticeTimer = setTimeout(() => { n.textContent = ''; n.title = ''; }, bad ? 15000 : 6000);
 }
 
-/* ===================================================================================== log / progress (bottom) */
-const LOG_MAX = 2000;
+/* ============================================================================ messages / progress (bottom) */
+const LOG_MAX = 5000;      // lines kept (the Qt Messages view's maximum block count)
 const logEl = el('pre', { class: 'log' });
 let logCount = 0;
+/* 'HH:MM:SS [level] message', coloured by level (MainWindow.log_message); a multi-line message stays one block */
 function logLine(level, message) {
+  level = String(level || 'info').toLowerCase();
   const scroller = logEl.parentElement;
   const atBottom = !scroller || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
-  logEl.append(el('div', { class: String(level || 'info').toLowerCase() },
-    el('span', { class: 'time', text: timeStamp() + ' ' }), String(message)));
+  logEl.append(el('div', { class: level }, el('span', { class: 'time', text: `${timeStamp()} [${level}] ` }),
+                  String(message).trimEnd()));
   while (logEl.childElementCount > LOG_MAX) logEl.firstChild.remove();
   logCount++;
   setBadge('log', logCount);
   if (scroller && atBottom) scroller.scrollTop = scroller.scrollHeight;
 }
+function clearLog() { logEl.replaceChildren(); logCount = 0; setBadge('log', ''); }
 
-/* progress payloads are not fixed yet: a fraction from fraction / progress / value+total, a text from text / message /
-   stage, everything listed in the Progress panel */
-const progressInfo = el('dl', { class: 'kv' });
-function showProgress(p) {
-  S.progress = p;
-  let fraction = p.fraction ?? p.progress;
-  if (fraction === undefined && typeof p.value === 'number' && typeof p.total === 'number' && p.total > 0) fraction = p.value / p.total;
+/* run_status (app_state.run_status.RunStatus via web/run_api.py): toolbar bar and text, Progress tab, memory gauge */
+const progressHost = el('div', { class: 'progress-tab' });
+function showRunStatus(d) {
+  S.run = d;
   const bar = $('progBar');
-  bar.hidden = typeof fraction !== 'number';
-  if (typeof fraction === 'number') bar.value = Math.max(0, Math.min(1, fraction));
-  const stage = Array.isArray(p.stages) && p.stages.length > 1 ? p.stages[p.stage_index ?? 0] : '';
-  const parts = [stage, p.text ?? p.message ?? ''];
-  if (typeof fraction === 'number') parts.push(`${(fraction * 100).toFixed(0)}%`);
-  let eta = p.eta;
-  if (eta === undefined && typeof fraction === 'number' && fraction > 0.01 && typeof p.wall_elapsed === 'number') {
-    eta = p.wall_elapsed * (1 - fraction) / fraction;
+  bar.value = d.overall;
+  bar.title = d.bar_tip;
+  $('progPct').textContent = d.bar_text;
+  $('progText').textContent = d.label;
+  $('progText').title = d.label_tip;
+  const gauge = $('memGauge'), memory = $('memory');
+  if (d.memory) {
+    gauge.querySelector('.fill').style.width = `${(100 * d.memory.fraction).toFixed(1)}%`;
+    gauge.querySelector('.pct').textContent = d.memory.percent;
+    gauge.classList.toggle('warn', !!d.memory.warning);
+    memory.textContent = d.memory.text;
+  } else {
+    memory.textContent = d.memory_starting;
   }
-  if (eta !== undefined && eta !== null) parts.push(`ETA ${typeof eta === 'number' ? fmtDuration(eta) : eta}`);
-  $('progText').textContent = parts.filter(Boolean).join('  ');
-  renderProgressInfo();
+  const tip = [d.memory_tip, d.memory_legend].filter(Boolean).join('\n\n');
+  gauge.title = memory.title = tip;
+  renderProgressPanel();
 }
-function renderProgressInfo() {
-  const rows = [];
-  for (const [title, obj] of [['progress', S.progress], ['memory', S.memory]]) {
-    for (const [k, v] of Object.entries(obj || {})) {
-      rows.push(el('dt', { text: `${title}.${k}` }), el('dd', { class: 'num', text: isScalar(v) ? String(v) : JSON.stringify(v) }));
-    }
+
+function renderProgressPanel() {
+  const d = S.run;
+  if (!d) { progressHost.replaceChildren(el('div', { class: 'empty', text: 'No run status yet.' })); return; }
+  const rows = el('dl', { class: 'kv' });
+  for (const [key, label, text] of d.fields) {
+    rows.append(el('dt', { text: `${label}:` }),
+                el('dd', { class: 'num' }, key === 'stage' ? el('progress', { class: 'stagebar', max: '1', value: String(d.stage_fraction) }) : null,
+                   text));
   }
-  progressInfo.replaceChildren(...(rows.length ? rows : [el('dt', { text: 'No progress yet.' })]));
-}
-function showMemory(m) {
-  S.memory = m;
-  let text = m.text || '';
-  if (!text && typeof m.device_total === 'number' && typeof m.device_free === 'number') {
-    text = `${m.kind === 'cpu' ? 'RAM' : 'GPU'} ${fmtBytes(m.device_total - m.device_free)} / ${fmtBytes(m.device_total)}`;
-    if (m.pool_used) text += ` (pool ${fmtBytes(m.pool_used)})`;
-  }
-  $('memory').textContent = text;
-  renderProgressInfo();
-}
-function showDevice(d) {
-  $('device').textContent = d.name ? `${d.kind === 'cpu' ? 'CPU' : 'GPU'}: ${d.name}` : '';
+  const table = el('table', { class: 'memtable', title: d.build_memory_tip },
+    el('thead', {}, el('tr', {}, d.build_memory_headers.map((h) => el('th', { text: h })))),
+    el('tbody', {}, d.build_memory.map(([stage, size]) => el('tr', {}, el('td', { text: stage }), el('td', { class: 'num', text: size })))));
+  progressHost.replaceChildren(rows, table);
 }
 
 /* ================================================================================================ server events */
-/* built-in reactions; every event is then emitted to OS.on listeners */
+/* built-in reactions; every event is then emitted to OS.on listeners. Build / study texts and their log lines come
+   from the server (run_status, log, status events) */
 const EVENT_HANDLERS = {
   // a selection change comes as section 'selection' (carrying selected) without a new version
   document: (d) => { if (!S.state || d.section === 'selection' || d.version !== S.state.version) refresh(); },
-  notice: (d) => { notice(d.text); logLine('info', d.text); },
+  notice: (d) => { notice(d.text); logLine('info', d.text); },     // a document notice / refused canvas edit
   issues: () => refresh(),
   undo_state: (d) => {
     S.undo = { can_undo: !!d.can_undo, can_redo: !!d.can_redo, undo_text: d.undo_text || '', redo_text: d.redo_text || '' };
@@ -953,27 +1210,16 @@ const EVENT_HANDLERS = {
   run_state: (d) => {
     if (S.state) { S.state.run = { ...(S.state.run || {}), ...d }; renderToolbar(); renderStatus(); }
   },
-  device: (d) => showDevice(d || {}),
-  live_results: () => {},           // results.js draws them (OS.on('live_results'))
-  sweep_step: () => {},
-  sweep_value_done: (d) => logLine('info', `Sweep value done${d.value !== undefined ? ': ' + JSON.stringify(d.value) : ''}.`),
   dirty: (d) => { S.dirty = { dirty: !!d.dirty, path: d.path || '' }; renderStatus(); },
-  built: () => { logLine('info', 'Build finished.'); refresh(); },
-  build_failed: (d) => {
-    showError(d.out_of_memory ? 'Build failed: out of memory' : 'Build failed', d.error, d.traceback);
-    refresh();
-  },
-  progress: (d) => showProgress(d || {}),
+  built: () => refresh(),
+  build_failed: () => refresh(),
+  study_started: () => refresh(),
+  study_finished: () => refresh(),
+  study_failed: () => refresh(),
   log: (d) => logLine(d.level, d.message),
-  study_started: () => { logLine('info', 'Study started.'); refresh(); },
-  study_finished: () => { logLine('info', 'Study finished.'); $('progBar').hidden = true; refresh(); },
-  study_failed: (d) => {
-    showError(d.out_of_memory ? 'Study failed: out of memory' : 'Study failed', d.error, d.traceback);
-    $('progBar').hidden = true;
-    refresh();
-  },
-  live_frame: (d) => liveFrame(d),
-  memory: (d) => showMemory(d || {}),
+  run_status: (d) => showRunStatus(d),
+  status: (d) => { notice(d.text); if (d.tab && panels.has(d.tab)) showPanel(d.tab); },   // MainWindow.show_status
+  shutdown: (d) => showShutdown(d),
   error: (d) => showError('Server error', d.message, d.traceback),
 };
 const sseTypes = new Set(Object.keys(EVENT_HANDLERS));
@@ -987,6 +1233,7 @@ function setConn(up, text) {
 
 function listenSSE(src, type) {
   src.addEventListener(type, (e) => {
+    if (!(e instanceof MessageEvent)) return;   // the connection's own 'error' (onerror reconnects), no server event
     let data;
     try { data = e.data ? JSON.parse(e.data) : {}; }
     catch (err) { showError(`Bad '${type}' event`, `${err.message}: ${String(e.data).slice(0, 300)}`); return; }
@@ -1007,12 +1254,14 @@ function connect() {
     everConnected = true;
     setConn(true, 'connected');
     refresh();           // events may have been missed while disconnected
+    getJSON('/api/run/status').then(showRunStatus).catch((e) => showError('Run status unavailable', e.message, e.traceback));
   };
   src.onerror = () => {
     // EventSource's own retry gives up after some errors: close and retry ourselves with backoff
     src.close();
     if (source !== src) return;
     source = null;
+    if (S.quitting) { setConn(false, 'stopped'); return; }
     setConn(false, `disconnected, retry in ${(backoff / 1000).toFixed(1)} s`);
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 10000);
@@ -1020,7 +1269,7 @@ function connect() {
   for (const type of sseTypes) listenSSE(src, type);
 }
 
-/* ============================================================================ live frame: heatmap panel */
+/* ==================================================================================================== colormaps */
 /* OS.colormap(name) -> Promise<Uint8Array(256 * 3)>: a matplotlib colormap table (GET /api/results/colormap, the
    names pyqtgraph takes, so both GUIs colour alike), fetched once per name */
 const COLORMAPS = new Map();
@@ -1032,180 +1281,14 @@ function colormapTable(name) {
       if (lut.length !== 256 * 3) throw new Error(`colormap ${name}: ${lut.length} bytes, expected 768`);
       return lut;
     });
-    table.catch(() => COLORMAPS.delete(name));   // retried by the next frame
+    table.catch(() => COLORMAPS.delete(name));   // retried by the next request
     COLORMAPS.set(name, table);
   }
   return COLORMAPS.get(name);
 }
-const DTYPES = { float32: Float32Array, f4: Float32Array, float64: Float64Array, f8: Float64Array };
 
-const heatCanvas = el('canvas', { class: 'heat' });
-const heatEmpty = el('div', { class: 'empty', text: 'No live frame yet: pick a live field above, then compute.' });
-const heatTitle = el('div', { class: 'viewtitle' });
-const heatReadout = el('div', { class: 'readout num' });
-let frame = null;                 // {values, nx, ny, meta, vmin, vmax, image}
-let frameBusy = false, framePending = null;
-let plotRect = null;              // CSS px rectangle of the drawn map (readout)
-
-/* newest frame wins: while one is fetched, later ones replace the pending one */
-function liveFrame(d) {
-  if (frameBusy) { framePending = d; return; }
-  frameBusy = true;
-  fetchFrame(d).catch((e) => showError('Live frame failed', e.message, e.traceback)).finally(() => {
-    frameBusy = false;
-    if (framePending) { const next = framePending; framePending = null; liveFrame(next); }
-  });
-}
-
-async function fetchFrame(d) {
-  const dtype = String(d.dtype || '').replace(/^[<=|]/, '');
-  const Typed = DTYPES[dtype];
-  if (!Typed) throw new Error(`unsupported dtype ${d.dtype} (float32 / float64 little-endian only)`);
-  const shape = (d.shape || []).map(Number);
-  if (shape.length < 1 || shape.length > 2) throw new Error(`unsupported shape [${shape}] (1D or 2D (nx, ny) only)`);
-  const buffer = await getBinary(`/array/${encodeURIComponent(d.id)}`);
-  const count = shape.reduce((a, b) => a * b, 1);
-  if (buffer.byteLength !== count * Typed.BYTES_PER_ELEMENT) {
-    throw new Error(`array ${d.id}: ${buffer.byteLength} bytes for shape [${shape}] ${dtype}`);
-  }
-  const values = new Typed(buffer);
-  const nx = shape[0], ny = shape.length > 1 ? shape[1] : 1;
-  const meta = d.meta || {};
-  const cmap = meta.info && meta.info.cmap;   // the field's own colormap (FieldInfo.cmap), as the Qt canvas
-  if (!cmap) throw new Error('live frame without meta.info.cmap');
-  const lut = await colormapTable(cmap);
-  let vmin = meta.vmin, vmax = meta.vmax;
-  if (typeof vmin !== 'number' || typeof vmax !== 'number') {
-    let lo = Infinity, hi = -Infinity;
-    for (let k = 0; k < values.length; k++) { const v = values[k]; if (v < lo) lo = v; if (v > hi) hi = v; }  // NaN fails both
-    if (meta.symmetric) { const m = Math.max(Math.abs(lo), Math.abs(hi)); lo = -m; hi = m; }
-    if (typeof vmin !== 'number') vmin = lo;
-    if (typeof vmax !== 'number') vmax = hi;
-  }
-  if (!Number.isFinite(vmin) || !Number.isFinite(vmax)) { vmin = 0; vmax = 1; }  // all NaN / inf
-  if (vmax === vmin) vmax = vmin + (Math.abs(vmin) || 1) * 1e-6;
-  frame = { values, nx, ny, meta, vmin, vmax, lut, image: frameImage(values, nx, ny, vmin, vmax, lut) };
-  heatEmpty.hidden = true;
-  heatTitle.textContent = [meta.label ?? meta.name ?? meta.quantity ?? '', meta.unit ? `[${meta.unit}]` : '',
-                           meta.time !== undefined ? `t = ${fmtNumber(meta.time)}` : '',
-                           meta.step !== undefined ? `step ${meta.step}` : ''].filter(Boolean).join('  ');
-  drawFrame();
-}
-
-/* (nx, ny) array, i along x, C order (index i * ny + j) -> nx x ny image with y up; NaN transparent */
-function frameImage(values, nx, ny, vmin, vmax, LUT) {
-  const canvas = document.createElement('canvas');
-  canvas.width = nx; canvas.height = ny;
-  const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(nx, ny);
-  const px = img.data, scale = 255 / (vmax - vmin);
-  for (let row = 0; row < ny; row++) {
-    const j = ny - 1 - row;
-    for (let i = 0; i < nx; i++) {
-      const v = values[i * ny + j];
-      const o = 4 * (row * nx + i);
-      if (v !== v) { px[o + 3] = 0; continue; }
-      const k = Math.max(0, Math.min(255, Math.round((v - vmin) * scale))) * 3;
-      px[o] = LUT[k]; px[o + 1] = LUT[k + 1]; px[o + 2] = LUT[k + 2]; px[o + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  return canvas;
-}
-
-function drawFrame() {
-  const canvas = heatCanvas;
-  const dpr = window.devicePixelRatio || 1;
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  if (!w || !h) return;     // hidden tab: redrawn by the ResizeObserver when shown
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-  }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  plotRect = null;
-  if (!frame) return;
-  const css = getComputedStyle(document.documentElement);
-  const ink = css.getPropertyValue('--ink-2').trim() || '#888';
-  const rule = css.getPropertyValue('--rule').trim() || '#888';
-  const pad = 14, top = 26, barW = 14, barGap = 12, tickW = 64;
-  const availW = w - 2 * pad - barGap - barW - tickW, availH = h - top - pad;
-  if (availW < 20 || availH < 20) return;
-  // aspect from meta.extent [x0, x1, y0, y1] when given, else square cells
-  const ext = frame.meta.extent;
-  const aspect = Array.isArray(ext) && ext.length === 4 && ext[3] !== ext[2] && ext[1] !== ext[0]
-    ? Math.abs((ext[1] - ext[0]) / (ext[3] - ext[2])) : frame.nx / frame.ny;
-  let pw = availW, ph = pw / aspect;
-  if (ph > availH) { ph = availH; pw = ph * aspect; }
-  if (frame.ny === 1) ph = Math.min(availH, 40);
-  const x0 = pad + (availW - pw) / 2, y0 = top + (availH - ph) / 2;
-  plotRect = { x: x0, y: y0, w: pw, h: ph };
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(frame.image, x0, y0, pw, ph);
-  ctx.strokeStyle = rule; ctx.lineWidth = 1;
-  ctx.strokeRect(x0 - 0.5, y0 - 0.5, pw + 1, ph + 1);
-  // colour bar with 5 ticks
-  const bx = x0 + pw + barGap, by = y0, bh = Math.max(ph, 60);
-  const LUT = frame.lut;
-  for (let k = 0; k < 256; k++) {
-    ctx.fillStyle = `rgb(${LUT[3 * k]},${LUT[3 * k + 1]},${LUT[3 * k + 2]})`;
-    ctx.fillRect(bx, by + bh * (1 - (k + 1) / 256), barW, bh / 256 + 0.6);
-  }
-  ctx.strokeRect(bx - 0.5, by - 0.5, barW + 1, bh + 1);
-  ctx.fillStyle = ink;
-  ctx.font = '11px ui-sans-serif, system-ui, sans-serif';
-  ctx.textBaseline = 'middle';
-  for (let t = 0; t <= 4; t++) {
-    const v = frame.vmin + (frame.vmax - frame.vmin) * t / 4, y = by + bh * (1 - t / 4);
-    ctx.fillRect(bx + barW, y - 0.5, 4, 1);
-    ctx.fillText(fmtNumber(v), bx + barW + 6, y);
-  }
-}
-
-/* the worker streams live frames only after set_live_field {physics, component}: the panel bar picks them
-   (component as free text: STUB until the server lists each physics' live components) */
-const livePhysics = el('select', { title: 'Physics streamed while a study runs' });
-const liveComponent = el('input', { type: 'text', placeholder: 'component (e.g. Ez)', title: 'Field component streamed' });
-function setLiveField() {
-  const physics = livePhysics.value, component = liveComponent.value.trim();
-  if (!physics || !component) { notice('Live field: choose a physics and a component.', true); return; }
-  localStorage.setItem(`open_sol.live.${physics}`, component);
-  run('set_live_field', { physics, component });
-}
-function updateLiveChoices(state) {
-  const names = ((state.spec && state.spec.physics) || []).map((p) => p.name);
-  const now = [...livePhysics.options].map((o) => o.value);
-  if (JSON.stringify(names) === JSON.stringify(now)) return;
-  const keep = livePhysics.value;
-  livePhysics.replaceChildren(...names.map((n) => el('option', { text: n })));
-  if (names.includes(keep)) livePhysics.value = keep;
-  liveComponent.value = localStorage.getItem(`open_sol.live.${livePhysics.value}`) || '';
-}
-
-function mountHeatmap(host) {
-  host.classList.add('live');
-  livePhysics.addEventListener('change', () => { liveComponent.value = localStorage.getItem(`open_sol.live.${livePhysics.value}`) || ''; });
-  liveComponent.addEventListener('keydown', (e) => { if (e.key === 'Enter') setLiveField(); });
-  const view = el('div', { class: 'view' }, heatCanvas, heatEmpty, heatTitle, heatReadout);
-  host.append(el('div', { class: 'panelbar' }, el('span', { class: 'hint', text: 'Live field' }), livePhysics, liveComponent,
-                 el('button', { text: 'Stream', onclick: setLiveField })), view);
-  host = view;
-  heatCanvas.addEventListener('mousemove', (e) => {
-    if (!frame || !plotRect) { heatReadout.textContent = ''; return; }
-    const r = heatCanvas.getBoundingClientRect();
-    const fx = (e.clientX - r.left - plotRect.x) / plotRect.w, fy = (e.clientY - r.top - plotRect.y) / plotRect.h;
-    if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) { heatReadout.textContent = ''; return; }
-    const i = Math.floor(fx * frame.nx), j = frame.ny - 1 - Math.floor(fy * frame.ny);
-    heatReadout.textContent = `i ${i}  j ${j}  value ${fmtNumber(frame.values[i * frame.ny + j])}`;
-  });
-  heatCanvas.addEventListener('mouseleave', () => { heatReadout.textContent = ''; });
-  new ResizeObserver(() => drawFrame()).observe(host);
-  on('theme', drawFrame);
-}
-
-/* ======================================================================================= modal: file browser */
-let modalCancel = null;   // the open dialog's cancel callback (OS.fileDialog resolves null), run once by closeModal
+/* ============================================================================ modals: questions, file browser */
+let modalCancel = null;   // the open dialog's cancel callback, run once by closeModal (Esc, backdrop, Close)
 function closeModal() {
   $('modal').hidden = true; $('dialog').replaceChildren();
   const cancel = modalCancel;
@@ -1213,21 +1296,32 @@ function closeModal() {
   if (cancel) cancel();
 }
 
-/* listing shapes tolerated until the server fixes one: {dir, parent, entries: [{name, is_dir | kind, path, size}]} */
-function normListing(r, asked) {
-  const raw = r.entries || r.files || r.items || [];
-  return {
-    dir: r.dir ?? r.path ?? asked,
-    parent: r.parent ?? null,
-    entries: raw.map((e) => (typeof e === 'string'
-      ? { name: e.replace(/\/$/, ''), isDir: e.endsWith('/'), path: null }
-      : { name: e.name, isDir: !!(e.is_dir ?? e.dir ?? ['dir', 'directory', 'folder'].includes(e.kind ?? e.type)),
-          path: e.path ?? null, size: e.size })),
-  };
+/* the modal shell with these children; onCancel runs when it is closed without a choice */
+function openModal(children, onCancel) {
+  if (!$('modal').hidden) { modalCancel = null; closeModal(); }
+  $('dialog').replaceChildren(...children.filter(Boolean));
+  $('modal').hidden = false;
+  modalCancel = onCancel;
 }
 
+/* a question: buttons [[key, label, primary, class]] -> Promise<key>; Esc / backdrop answer the last button */
+function choose(title, text, buttons, info = '') {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (key) => { if (done) return; done = true; modalCancel = null; closeModal(); resolve(key); };
+    const row = buttons.map(([key, label, primary, cls]) =>
+      el('button', { class: [primary ? 'primary' : '', cls || ''].join(' ').trim() || null, text: label, onclick: () => finish(key) }));
+    openModal([el('header', {}, el('span', { text: title })),
+               el('div', { class: 'msg' }, el('p', { text }), info ? el('p', { class: 'hint', text: info }) : null),
+               el('footer', {}, el('span', { class: 'grow' }), row)],
+              () => { if (!done) { done = true; resolve(buttons[buttons.length - 1][0]); } });
+    (row.find((b) => b.classList.contains('primary')) || row[0]).focus();
+  });
+}
+
+/* the server-side file browser; mode 'folder' lists folders only and picks the folder shown */
 function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null, startDir = null, filter = null }) {
-  const saving = mode === 'save';
+  const saving = mode === 'save', folders = mode === 'folder';
   const suffixes = Array.isArray(filter) && filter.length ? filter.map((x) => String(x).toLowerCase()) : null;
   let listing = null, chosen = null;
   const dirInput = el('input', { type: 'text' });
@@ -1239,28 +1333,29 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
 
   const go = async (dir) => {
     err.hidden = true;
-    try { listing = normListing(await getJSON(`/api/files?dir=${encodeURIComponent(dir ?? '')}`), dir); }
+    try { listing = await getJSON(`/api/files?dir=${encodeURIComponent(dir ?? '')}`); }
     catch (e) { fail(e.message); return; }
-    localStorage.setItem('open_sol.lastDir', listing.dir || '');
-    dirInput.value = listing.dir || '';
+    dirInput.value = listing.dir;
     chosen = null;
-    const entries = [...listing.entries].filter((e) => e.isDir || !suffixes
-                                                || suffixes.some((x) => e.name.toLowerCase().endsWith(x)))
-      .sort((a, b) => (b.isDir - a.isDir) || a.name.localeCompare(b.name));
+    // the server sorts: folders first, then by name
+    const entries = listing.entries.filter((e) => e.is_dir || (!folders && (!suffixes
+                                              || suffixes.some((x) => e.name.toLowerCase().endsWith(x)))));
     list.replaceChildren(...(entries.length ? entries.map((e) => {
-      const full = e.path ?? joinPath(listing.dir, e.name);
-      const row = el('div', { class: 'entry' }, el('span', { text: (e.isDir ? '\u{1F4C1} ' : '') + e.name }),
-        el('span', { class: 'meta num', text: !e.isDir && e.size !== undefined ? fmtBytes(e.size) : '' }));
+      const full = joinPath(listing.dir, e.name);
+      const row = el('div', { class: 'entry' }, el('span', { text: (e.is_dir ? '\u{1F4C1} ' : '') + e.name }),
+        el('span', { class: 'meta num', text: e.size_text }));
       row.onclick = () => {
-        if (e.isDir) { go(full); return; }
+        if (e.is_dir) { go(full); return; }
         list.querySelectorAll('.sel').forEach((n) => n.classList.remove('sel'));
         row.classList.add('sel'); chosen = full; nameInput.value = e.name;
       };
-      row.ondblclick = () => { if (!e.isDir) { chosen = full; finish(); } };
+      row.ondblclick = () => { if (!e.is_dir) { chosen = full; finish(); } };
       return row;
-    }) : [el('div', { class: 'empty', text: '(empty folder)' })]));
+    }) : [el('div', { class: 'empty', text: folders ? '(no folders here)' : '(empty folder)' })]));
   };
-  const finish = () => {
+  const pick = (path) => { modalCancel = null; closeModal(); onPick(path); };   // a pick, not a cancel
+  const finish = async () => {
+    if (folders) { if (listing) pick(listing.dir); else fail('No folder shown.'); return; }
     let file = chosen;
     const typed = nameInput.value.trim();
     if (saving || (typed && (!chosen || baseName(chosen) !== typed))) {
@@ -1268,139 +1363,51 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
       file = /^([a-zA-Z]:)?[\\/]/.test(typed) ? typed : joinPath(listing ? listing.dir : '', typed);
     }
     if (!file) { fail('Choose a file.'); return; }
-    if (saving && listing && listing.entries.some((e) => !e.isDir && e.name === baseName(file))
-        && !confirm(`${baseName(file)} exists. Replace it?`)) return;
-    modalCancel = null;   // a pick, not a cancel
-    closeModal();
-    onPick(file);
+    if (saving && listing && listing.entries.some((e) => !e.is_dir && e.name === baseName(file))) {
+      const nodes = [...$('dialog').children];
+      const answer = await choose('Replace file', `${baseName(file)} exists. Replace it?`,
+                                  [['replace', 'Replace', false, 'danger'], ['cancel', 'Cancel', true]]);
+      if (answer !== 'replace') { openModal(nodes, onCancel); return; }   // back to the browser
+    }
+    pick(file);
   };
   nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') finish(); });
   dirInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(dirInput.value); });
   const up = el('button', { text: 'Up', onclick: () => go(listing && listing.parent !== null ? listing.parent : dirName(dirInput.value)) });
 
-  $('dialog').replaceChildren(
+  openModal([
     el('header', {}, el('span', { text: title }), el('span', { class: 'grow' }), el('button', { text: 'Close', onclick: closeModal })),
     el('div', { class: 'path' }, up, dirInput),
     list, err,
-    el('footer', {}, el('span', { text: 'File' }), nameInput, el('button', { text: 'Cancel', onclick: closeModal }),
-       el('button', { class: 'primary', text: saving ? 'Save' : 'Open', onclick: finish })));
-  $('modal').hidden = false;
-  modalCancel = onCancel;
-  go(startDir ?? (S.dirty.path ? dirName(S.dirty.path) : (localStorage.getItem('open_sol.lastDir') || '')));
+    el('footer', {}, folders ? el('span', { class: 'grow hint', text: 'Open a folder, then choose it.' }) : el('span', { text: 'File' }),
+       folders ? null : nameInput, el('button', { text: 'Cancel', onclick: closeModal }),
+       el('button', { class: 'primary', text: folders ? 'Choose this folder' : saving ? 'Save' : 'Open', onclick: finish }))], onCancel);
+  go(startDir);
   (saving ? nameInput : dirInput).focus();
 }
 
-/* OS.fileDialog({mode: 'open' | 'save', title, kind, initialName, filter, startDir}) -> Promise<path | null>: the
-   server-side file browser (paths are the server's). The start folder is startDir, else GET /api/start_dir?kind=
-   (app_settings.start_directory: the model's folder, else the last folder of this kind); a pick is remembered for
-   `kind` (POST /api/start_dir). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import').
-   filter: file suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode asks before
-   replacing an existing file. */
+/* OS.fileDialog({mode: 'open' | 'save' | 'folder', title, kind, initialName, filter, startDir}) -> Promise<path |
+   null>: the server-side file browser (paths are the server's). The start folder is startDir, else GET
+   /api/start_dir?kind= (app_settings.start_directory: the model's folder, else the last folder of this kind); a picked
+   file is remembered for `kind` (POST /api/start_dir; a picked folder is remembered by the operation that uses it,
+   e.g. Save run). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import'). filter: file
+   suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode asks before replacing a file. */
+const FILE_DIALOG_MODES = ['open', 'save', 'folder'];
 async function fileDialog({ mode = 'open', title = '', kind = 'model', initialName = '', filter = null,
                             startDir = null } = {}) {
-  if (mode !== 'open' && mode !== 'save') throw new Error(`OS.fileDialog: mode must be 'open' or 'save', got ${mode}`);
-  if (startDir === null) startDir = (await getJSON(`/api/start_dir?kind=${encodeURIComponent(kind)}`)).directory;
+  if (!FILE_DIALOG_MODES.includes(mode)) throw new Error(`OS.fileDialog: mode must be one of ${FILE_DIALOG_MODES.join(', ')}, got ${mode}`);
+  if (!startDir) startDir = (await getJSON(`/api/start_dir?kind=${encodeURIComponent(kind)}`)).directory;
   const path = await new Promise((resolve) => {
-    if (!$('modal').hidden) closeModal();   // one modal at a time: an open one is cancelled
-    openFileDialog({ mode, title: title || (mode === 'save' ? 'Save file' : 'Open file'), initialName, filter,
-                     startDir, onPick: resolve, onCancel: () => resolve(null) });
+    openFileDialog({ mode, title: title || (mode === 'save' ? 'Save file' : mode === 'folder' ? 'Choose folder' : 'Open file'),
+                     initialName, filter, startDir, onPick: resolve, onCancel: () => resolve(null) });
   });
-  if (path !== null) {
+  if (path !== null && mode !== 'folder') {
     postJSON('/api/start_dir', { path, kind }).catch((e) => showError('File dialog folder not remembered', e.message, e.traceback));
   }
   return path;
 }
 
-/* ==================================================================================== modal: template picker */
-/* list_templates: [{key, label, summary, builtin}]; list_examples: [{file (below examples/), folder, title, summary,
-   physics, dimensions, error}] (model_view.templates / examples) */
-/* Examples come as the menu tree of GET /api/examples ({children: menu / example / separator nodes}): flattened to
-   its example entries, group = the menu labels above them. */
-function flattenExampleTree(nodes, labels = [], out = []) {
-  for (const node of nodes || []) {
-    if (node.kind === 'menu') flattenExampleTree(node.children, [...labels, node.label], out);
-    else if (node.kind === 'example') out.push({ ...node, group: labels.join(' / ') });
-  }
-  return out;
-}
-
-function normItems(result) {
-  const raw = Array.isArray(result) ? result
-    : result && Array.isArray(result.children) ? flattenExampleTree(result.children)
-      : (result && (result.templates || result.examples || result.items)) || [];
-  return raw.map((x) => (typeof x === 'string' ? { name: x, label: x, description: '', group: '' } : {
-    name: x.key ?? x.name ?? x.id, label: x.label ?? x.title ?? x.name ?? x.key,
-    description: x.error ? `unreadable: ${x.error}` : (x.summary ?? x.description ?? ''),
-    group: x.group ?? x.folder ?? x.category ?? '', file: x.file ?? x.path ?? null,
-  }));
-}
-
-async function openTemplatePicker() {
-  const [templates, examples] = await Promise.all([commandReply('list_templates'), commandReply('list_examples')]);
-  const sections = [];
-  for (const [title, reply, pick] of [
-    ['Templates', templates, (it) => flushed('new', { template: it.name })],
-    ['Examples', examples, (it) => flushed('open_example', { file: it.file })],   // an untitled copy of the example
-  ]) {
-    if (!reply) continue;
-    sections.push(reply.ok ? { title, items: normItems(reply.result), pick } : { title, error: reply.error });
-  }
-  const search = el('input', { type: 'text', placeholder: 'Filter' });
-  const list = el('div', { class: 'list' });
-  const draw = () => {
-    const q = search.value.trim().toLowerCase();
-    const rows = [];
-    for (const s of sections) {
-      rows.push(el('div', { class: 'group', text: s.title }));
-      if (s.error) { rows.push(el('div', { class: 'err', text: s.error })); continue; }
-      let group = null;
-      for (const it of s.items) {
-        if (q && !`${it.label} ${it.description} ${it.group}`.toLowerCase().includes(q)) continue;
-        if (it.group && it.group !== group) { group = it.group; rows.push(el('div', { class: 'group', text: `${s.title} / ${group}` })); }
-        rows.push(el('div', { class: 'entry', onclick: () => { closeModal(); s.pick(it); } },
-          el('div', {}, el('div', { text: it.label }), it.description ? el('div', { class: 'desc', text: it.description }) : null)));
-      }
-    }
-    list.replaceChildren(...rows);
-  };
-  search.addEventListener('input', draw);
-  $('dialog').replaceChildren(
-    el('header', {}, el('span', { text: 'New model' }), el('span', { class: 'grow' }), el('button', { text: 'Close', onclick: closeModal })),
-    el('div', { class: 'path' }, search), list);
-  draw();
-  $('modal').hidden = false;
-  search.focus();
-}
-
-/* =============================================================================== layout: splitters, theme */
-function wireSplitters() {
-  for (const split of document.querySelectorAll('.split')) {
-    const name = split.dataset.var;
-    const saved = localStorage.getItem(`open_sol.${name}`);
-    if (saved) document.documentElement.style.setProperty(name, saved);
-    const horizontal = split.classList.contains('h');
-    split.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      split.setPointerCapture(e.pointerId);
-      split.classList.add('dragging');
-      const pane = split.previousElementSibling;   // the pane left of a vertical splitter
-      const move = (ev) => {
-        let size = horizontal ? $('area-bottom').getBoundingClientRect().bottom - ev.clientY
-                              : ev.clientX - pane.getBoundingClientRect().left;
-        size = Math.max(80, Math.min(size, horizontal ? innerHeight - 200 : innerWidth - 300));
-        document.documentElement.style.setProperty(name, `${size}px`);
-      };
-      const up = () => {
-        split.classList.remove('dragging');
-        split.removeEventListener('pointermove', move);
-        localStorage.setItem(`open_sol.${name}`, getComputedStyle(document.documentElement).getPropertyValue(name).trim());
-      };
-      split.addEventListener('pointermove', move);
-      split.addEventListener('pointerup', up, { once: true });
-    });
-  }
-}
-
+/* =========================================================================================================== theme */
 const THEMES = ['auto', 'light', 'dark'];
 const darkQuery = matchMedia('(prefers-color-scheme: dark)');
 function resolvedTheme() {
@@ -1428,7 +1435,7 @@ const OS = window.OS = {
     return reply.result;
   },
   on,
-  emit,   // local events between panels (OS.on listeners; never sent to the server)
+  emit,          // OS.emit(type, data): a local event to the OS.on listeners (never sent to the server)
   get state() { return S.state; },
   get selected() { return S.state ? S.state.selected : null; },
   registerPanel,
@@ -1442,10 +1449,8 @@ const OS = window.OS = {
   flushEdits: null,
   theme: resolvedTheme,
   refresh,
-  genericForm,
   nodeMenu: openNodeMenu,
   fileDialog,
-  emit,          // OS.emit(type, data): a front-end event to the OS.on listeners (e.g. 'field_cut_requested')
   colormap: colormapTable,
   start,
 };
@@ -1454,35 +1459,43 @@ const OS = window.OS = {
 registerPanel('settings', { title: 'Settings', area: 'middle', order: 0,
   mount: (host) => { host.classList.add('scroll'); host.append(settingsHost); if (S.state) renderSettings(S.state); },
   update: renderSettings });
-registerPanel('live', { title: 'Live', area: 'right', order: 0, mount: mountHeatmap, update: updateLiveChoices });
 registerPanel('log', { title: 'Messages', area: 'bottom', order: 0,
   mount: (host) => {
     host.classList.add('scroll');
-    host.append(el('div', { class: 'panelbar' }, el('button', { text: 'Clear', onclick: () => {
-      logEl.replaceChildren(); logCount = 0; setBadge('log', '');
-    } })), logEl);
+    host.append(el('div', { class: 'panelbar' }, el('button', { text: 'Clear', title: 'Clear the messages', onclick: clearLog })), logEl);
   } });
 registerPanel('issues', { title: 'Validation', area: 'bottom', order: 10,
   mount: (host) => { host.classList.add('scroll'); host.append(issuesHost); }, update: renderIssues });
 registerPanel('progress', { title: 'Progress', area: 'bottom', order: 20,
-  mount: (host) => { host.classList.add('scroll'); host.append(progressInfo); renderProgressInfo(); } });
+  mount: (host) => { host.classList.add('scroll'); host.append(progressHost); renderProgressPanel(); } });
 
 /* ========================================================================================================= start */
-function start() {
-  if (S.started) throw new Error('OS.start() called twice');
-  S.started = true;
+let startCalled = false;
+async function start() {
+  if (startCalled) throw new Error('OS.start() called twice');
+  startCalled = true;
+  await loadLayout();   // before placing: moved panels and pane sizes come from app_settings 'layout'
+  S.started = true;     // panels registered from now on are placed at once
+  for (const panel of [...panels.values()]) panel.area = panelArea(panel.id, panel.home);
   // mount every panel registered so far, in order per area
   for (const panel of [...panels.values()].sort((a, b) => a.order - b.order)) placePanel(panel);
+  wireMenubar();
   wireToolbar();
   wireSplitters();
-  $('modal').addEventListener('pointerdown', (e) => { if (e.target === $('modal')) closeModal(); });
-  document.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); });
+  document.addEventListener('keydown', onKeyDown);
+  document.addEventListener('click', whatsThisClick, true);
+  $('modal').addEventListener('pointerdown', (e) => { if (e.target === $('modal') && !S.quitting) closeModal(); });
+  document.addEventListener('pointerdown', (e) => {
+    if (menuEl && !menuEl.contains(e.target) && !$('menubar').contains(e.target)) closeMenu();
+  });
+  // a tab / window closed with unsaved changes asks first (the browser's own question: Qt's closeEvent)
+  window.addEventListener('beforeunload', (e) => { if (S.dirty.dirty && !S.quitting) { e.preventDefault(); e.returnValue = ''; } });
   $('btnTheme').onclick = () => {
     const now = localStorage.getItem('open_sol.theme') || 'auto';
     applyTheme(THEMES[(THEMES.indexOf(now) + 1) % THEMES.length]);
   };
   darkQuery.addEventListener('change', () => emit('theme', resolvedTheme()));
   applyTheme(localStorage.getItem('open_sol.theme') || 'auto');
-  connect();          // onopen refetches the state
-  loadDescribe();
+  renderProgressPanel();
+  connect();          // onopen refetches the state and the run status
 }

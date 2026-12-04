@@ -3,7 +3,7 @@ forms_mesh, forms_material and forms_results hold the node builders): the Form u
 text parsing, and the edit / check endpoints' work.
 
 Description: {path, title, summary, details, issues: [{severity, message}], sections: [section]} or
-{path, title, fallback: true, reason} for nodes no builder describes (the generic editor shows them).
+{path, title, fallback: true, reason} for nodes no builder describes (forms.js shows the reason).
 Section: {title, note, fields, key, level, collapsible, collapsed, check, disabled}; level indents a sub-section (a
 refinement, pole, estimation item), collapsible sections remember their state per key in the browser, `check` is a
 'bool' field drawn in the section header (a checkable group: sweep, mesh refinement, estimation), `disabled` a reason
