@@ -29,6 +29,9 @@
                              a {fallback: true} answer); repeated calls with unchanged data are no-ops (keeps focus)
      OS.nodeMenu(x, y, path) the context menu of node `path` at client (x, y) (the tree's right-click menu: entries
                              and rules from GET /api/tree/actions)
+     OS.fileDialog({mode: 'open' | 'save', title, kind, initialName, filter, startDir}) -> Promise<path | null>
+                             the server-side file browser (paths on the server machine; null = cancelled); start
+                             folder and remembered folder per kind ('model' | 'run' | 'export' | 'import')
      OS.start()              called once by index.html
    Sections below: helpers, state, errors, HTTP, events bus, panels, toolbar, tree, settings form, issues / status,
    log / progress, server events, live-frame heatmap, modals (file browser, template picker), layout, OS, start. */
@@ -1092,7 +1095,13 @@ function mountHeatmap(host) {
 }
 
 /* ======================================================================================= modal: file browser */
-function closeModal() { $('modal').hidden = true; $('dialog').replaceChildren(); }
+let modalCancel = null;   // the open dialog's cancel callback (OS.fileDialog resolves null), run once by closeModal
+function closeModal() {
+  $('modal').hidden = true; $('dialog').replaceChildren();
+  const cancel = modalCancel;
+  modalCancel = null;
+  if (cancel) cancel();
+}
 
 /* listing shapes tolerated until the server fixes one: {dir, parent, entries: [{name, is_dir | kind, path, size}]} */
 function normListing(r, asked) {
@@ -1107,8 +1116,9 @@ function normListing(r, asked) {
   };
 }
 
-function openFileDialog({ mode, title, initialName = '', onPick }) {
+function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null, startDir = null, filter = null }) {
   const saving = mode === 'save';
+  const suffixes = Array.isArray(filter) && filter.length ? filter.map((x) => String(x).toLowerCase()) : null;
   let listing = null, chosen = null;
   const dirInput = el('input', { type: 'text' });
   const list = el('div', { class: 'list' });
@@ -1124,7 +1134,9 @@ function openFileDialog({ mode, title, initialName = '', onPick }) {
     localStorage.setItem('open_sol.lastDir', listing.dir || '');
     dirInput.value = listing.dir || '';
     chosen = null;
-    const entries = [...listing.entries].sort((a, b) => (b.isDir - a.isDir) || a.name.localeCompare(b.name));
+    const entries = [...listing.entries].filter((e) => e.isDir || !suffixes
+                                                || suffixes.some((x) => e.name.toLowerCase().endsWith(x)))
+      .sort((a, b) => (b.isDir - a.isDir) || a.name.localeCompare(b.name));
     list.replaceChildren(...(entries.length ? entries.map((e) => {
       const full = e.path ?? joinPath(listing.dir, e.name);
       const row = el('div', { class: 'entry' }, el('span', { text: (e.isDir ? '\u{1F4C1} ' : '') + e.name }),
@@ -1148,6 +1160,7 @@ function openFileDialog({ mode, title, initialName = '', onPick }) {
     if (!file) { fail('Choose a file.'); return; }
     if (saving && listing && listing.entries.some((e) => !e.isDir && e.name === baseName(file))
         && !confirm(`${baseName(file)} exists. Replace it?`)) return;
+    modalCancel = null;   // a pick, not a cancel
     closeModal();
     onPick(file);
   };
@@ -1162,8 +1175,30 @@ function openFileDialog({ mode, title, initialName = '', onPick }) {
     el('footer', {}, el('span', { text: 'File' }), nameInput, el('button', { text: 'Cancel', onclick: closeModal }),
        el('button', { class: 'primary', text: saving ? 'Save' : 'Open', onclick: finish })));
   $('modal').hidden = false;
-  go(S.dirty.path ? dirName(S.dirty.path) : (localStorage.getItem('open_sol.lastDir') || ''));
+  modalCancel = onCancel;
+  go(startDir ?? (S.dirty.path ? dirName(S.dirty.path) : (localStorage.getItem('open_sol.lastDir') || '')));
   (saving ? nameInput : dirInput).focus();
+}
+
+/* OS.fileDialog({mode: 'open' | 'save', title, kind, initialName, filter, startDir}) -> Promise<path | null>: the
+   server-side file browser (paths are the server's). The start folder is startDir, else GET /api/start_dir?kind=
+   (app_settings.start_directory: the model's folder, else the last folder of this kind); a pick is remembered for
+   `kind` (POST /api/start_dir). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import').
+   filter: file suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode asks before
+   replacing an existing file. */
+async function fileDialog({ mode = 'open', title = '', kind = 'model', initialName = '', filter = null,
+                            startDir = null } = {}) {
+  if (mode !== 'open' && mode !== 'save') throw new Error(`OS.fileDialog: mode must be 'open' or 'save', got ${mode}`);
+  if (startDir === null) startDir = (await getJSON(`/api/start_dir?kind=${encodeURIComponent(kind)}`)).directory;
+  const path = await new Promise((resolve) => {
+    if (!$('modal').hidden) closeModal();   // one modal at a time: an open one is cancelled
+    openFileDialog({ mode, title: title || (mode === 'save' ? 'Save file' : 'Open file'), initialName, filter,
+                     startDir, onPick: resolve, onCancel: () => resolve(null) });
+  });
+  if (path !== null) {
+    postJSON('/api/start_dir', { path, kind }).catch((e) => showError('File dialog folder not remembered', e.message, e.traceback));
+  }
+  return path;
 }
 
 /* ==================================================================================== modal: template picker */
@@ -1293,6 +1328,7 @@ const OS = window.OS = {
   refresh,
   genericForm,
   nodeMenu: openNodeMenu,
+  fileDialog,
   start,
 };
 
