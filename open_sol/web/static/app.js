@@ -22,7 +22,11 @@
      OS.formRenderer         set by forms.js: fn(el, node_path, state) -> true when it drew the form of that node;
                              the settings panel falls back to its generic editor otherwise
      OS.showError(message, traceback)   red banner, stays until dismissed (never swallow errors)
-     OS.notice(text)         status-bar notice (also logged)
+     OS.notice(text, bad)    status-bar notice (also logged; bad: shown in red, logged as a warning)
+     OS.showPanel(id)        brings panel `id` to the front of its area (e.g. 'results')
+     OS.flushEdits()         -> Promise: set by forms.js; commits the focused settings editor and waits for every
+                             form commit in flight (the toolbar awaits it before Build / Compute / Save / Undo /
+                             New / Open, which would otherwise race the edit)
      OS.theme()              -> 'dark' | 'light' (resolved; redraw canvases on the 'theme' event of OS.on)
      OS.refresh()            coalesced GET /api/state refetch + redraw (then the 'state' event)
      OS.genericForm(el, path, state)    the built-in generic editor of node `path` drawn into el (forms.js calls it on
@@ -298,22 +302,35 @@ function renderToolbar() {
   $('btnPause').textContent = r.paused ? 'Resume' : 'Pause';
 }
 
-function save(asNew) {
+async function save(asNew) {
+  await flushEdits();
   if (!asNew && S.dirty.path) return run('save', {});
   openFileDialog({ mode: 'save', title: 'Save model as', initialName: baseName(S.dirty.path) || 'model.json',
                    onPick: (file) => run('save', { file }) });
+}
+
+/* commit what the settings form holds before an operation that reads or replaces the model */
+async function flushEdits() {
+  const active = document.activeElement;
+  if (active && settingsHost.contains(active) && inTextField(active)) active.blur();   // the generic editor commits on blur
+  if (typeof OS.flushEdits === 'function') await OS.flushEdits();
+}
+
+async function flushed(op, args) {
+  await flushEdits();
+  return run(op, args);
 }
 
 const inTextField = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 
 function wireToolbar() {
   $('btnNew').onclick = () => openTemplatePicker();
-  $('btnOpen').onclick = () => openFileDialog({ mode: 'open', title: 'Open model', onPick: (file) => run('open', { file }) });
+  $('btnOpen').onclick = () => openFileDialog({ mode: 'open', title: 'Open model', onPick: (file) => flushed('open', { file }) });
   $('btnSave').onclick = (e) => save(e.shiftKey);
-  $('btnUndo').onclick = () => run('undo');
-  $('btnRedo').onclick = () => run('redo');
-  $('btnBuild').onclick = () => run('build');
-  $('btnCompute').onclick = () => run('compute');
+  $('btnUndo').onclick = () => flushed('undo');
+  $('btnRedo').onclick = () => flushed('redo');
+  $('btnBuild').onclick = () => flushed('build');
+  $('btnCompute').onclick = () => flushed('compute');
   $('btnPause').onclick = () => run(S.state && S.state.run && S.state.run.paused ? 'resume' : 'pause');
   $('btnStop').onclick = () => run('stop');
   document.addEventListener('keydown', (e) => {
@@ -331,14 +348,41 @@ function wireToolbar() {
     else if (k === 'o') { e.preventDefault(); $('btnOpen').click(); }
     else if (k === 'n') { e.preventDefault(); openTemplatePicker(); }
     else if (inTextField(e.target)) return;    // text undo stays the browser's inside a field
-    else if (k === 'z' && !e.shiftKey) { e.preventDefault(); if (S.undo.can_undo) run('undo'); }
-    else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); if (S.undo.can_redo) run('redo'); }
+    else if (k === 'z' && !e.shiftKey) { e.preventDefault(); if (S.undo.can_undo) flushed('undo'); }
+    else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); if (S.undo.can_redo) flushed('redo'); }
   });
 }
 
 /* ==================================================================================================== model tree */
+let rangeAnchor = null;   // geometry object a Shift+click range starts from (gui.model_tree's _range_anchor)
+const isObjectPath = (path) => Array.isArray(path) && path.length === 2 && path[0] === 'geometry';
+
+/* Ctrl+click on an object toggles it in the selected objects, Shift+click selects the objects from the anchor to it
+   (Ctrl+Shift: adds them; app_state.tree.select_geometry_range); a right click on a selected object keeps the group
+   (its menu acts on all); a plain click selects one node alone (on the current object it drops the group) */
+async function treeClick(e, path) {
+  const object = isObjectPath(path);
+  const group = (S.state && S.state.geometry_group) || [];
+  if (object && e.shiftKey) {
+    const reply = await commandReply('select_geometry_range', { name: path[1], anchor: rangeAnchor, add: e.ctrlKey || e.metaKey });
+    if (!reply) return;
+    if (!reply.ok) { refused('select', reply.error); return; }
+    rangeAnchor = reply.result;
+    refresh();
+    return;
+  }
+  if (object && (e.ctrlKey || e.metaKey)) {
+    rangeAnchor = path[1];
+    await run('toggle_geometry_group', { name: path[1] });
+    return;
+  }
+  if (object) rangeAnchor = path[1];
+  if (pathKey(path) !== pathKey(S.state.selected) || group.length) select(path);
+}
+
 function renderTree() {
   const selectedKey = pathKey(S.state.selected);
+  const grouped = new Set(((S.state && S.state.geometry_group) || []).map((name) => pathKey(['geometry', name])));
   let selectedRow = null;
   const build = (node) => {
     const key = pathKey(node.path);
@@ -349,20 +393,22 @@ function renderTree() {
       const walk = (n) => { for (const c of n.children || []) { severity = worse(severity, c.level || null); walk(c); } };
       walk(node);
     }
-    const row = el('div', { class: 'row' + (key === selectedKey ? ' selected' : '') + (node.disabled ? ' disabled' : ''),
-                            title: node.tooltip || null, tabindex: '-1' },
+    const row = el('div', { class: 'row' + (key === selectedKey || grouped.has(key) ? ' selected' : '')
+                                   + (node.disabled ? ' disabled' : ''),
+                            title: node.tooltip || null, tabindex: '-1', dataset: { path: key } },
       el('span', { class: 'twist', text: kids.length ? (open ? '▾' : '▸') : '' }),
       node.color ? el('span', { class: 'swatch', style: `background:${node.color}` }) : null,
       severity ? el('span', { class: `dot ${severity}`, title: severity }) : null,
-      el('span', { text: node.label ?? String(node.path) }));
+      el('span', { class: 'label', text: node.label ?? String(node.path) }));
     row.addEventListener('click', (e) => {
+      if (row.querySelector('input.rename')) return;
       if (e.target.classList.contains('twist') && kids.length) { toggle(key); return; }
-      if (key !== pathKey(S.state.selected)) select(node.path);
+      treeClick(e, node.path);
     });
     row.addEventListener('dblclick', () => { if (kids.length) toggle(key); });
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      if (key !== pathKey(S.state.selected)) select(node.path);
+      if (key !== pathKey(S.state.selected) && !grouped.has(key)) select(node.path);
       openNodeMenu(e.clientX, e.clientY, node.path);
     });
     if (key === selectedKey) selectedRow = row;
@@ -370,7 +416,14 @@ function renderTree() {
     if (kids.length) li.append(el('ul', {}, kids.map(build)));
     return li;
   };
+  const previous = $('tree').querySelector('input.rename');
+  if (previous) previous._leave();
   $('tree').replaceChildren(...(S.state.tree || []).map(build));
+  if (renaming) {
+    const row = $('tree').querySelector(`.row[data-path="${CSS.escape(renaming.key)}"]`);
+    if (row) attachRenameInput(row);
+    else renaming.finish(null);   // the node is gone
+  }
   if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });
 }
 
@@ -477,11 +530,11 @@ async function runMenuEntry(entry) {
   if (!entry.op) return;
   const args = { ...(entry.args || {}) };
   if (entry.op === RENAME_OP) {
-    const old = args.path[args.path.length - 1];
-    const name = prompt('New name', old);
-    if (name === null || !name.trim() || name.trim() === old) return;
-    args.new_name = name.trim();
+    const name = await renameInPlace(args.path);
+    if (name === null) return;
+    args.new_name = name;
   }
+  await flushEdits();
   const what = entry.prefix || entry.label;
   let res;
   try {
@@ -496,6 +549,53 @@ async function runMenuEntry(entry) {
   }
   if (!res.ok) { const err = await httpError(res); showError(`${what} failed`, err.message, err.traceback); return; }
   refresh();
+}
+
+/* the tree row of `path` turns into a name editor (as the Qt tree's in-place edit): Enter / leaving it gives the new
+   name, Escape or an unchanged name null */
+let renaming = null;   // {key, old, value, start, end, finish} of the tree row being renamed in place
+
+function renameInPlace(path) {
+  if (renaming) renaming.finish(null);
+  const key = pathKey(path);
+  for (let i = 1; i < path.length; i++) S.collapsed.delete(pathKey(path.slice(0, i)));   // show the row
+  const old = path[path.length - 1];
+  return new Promise((resolve) => {
+    renaming = { key, old, value: old, start: 0, end: old.length, focused: true,
+                 finish: (name) => {
+                   if (!renaming || renaming.key !== key) return;
+                   renaming = null;
+                   renderTree();
+                   resolve(name === null || !name.trim() || name.trim() === old ? null : name.trim());
+                 } };
+    renderTree();
+    if (!$('tree').querySelector('input.rename')) { renaming = null; throw new Error(`rename: no tree row for ${key}`); }
+  });
+}
+
+/* the name editor of `renaming` in its (re)drawn row: a state refetch redraws the tree, the edit goes on */
+function attachRenameInput(row) {
+  const r = renaming;
+  const label = row.querySelector('.label');
+  const input = el('input', { type: 'text', class: 'rename', spellcheck: 'false', autocomplete: 'off' });
+  input.value = r.value;
+  label.hidden = true;
+  label.after(input);
+  let leaving = false;   // the tree is being redrawn: the old input's blur is no commit
+  input.addEventListener('input', () => { r.value = input.value; });
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();   // Delete / Ctrl+Z stay the field's
+    if (e.key === 'Enter') { e.preventDefault(); r.finish(input.value); }
+    else if (e.key === 'Escape') { e.preventDefault(); r.finish(null); }
+  });
+  input.addEventListener('blur', () => { if (!leaving && renaming === r) r.finish(input.value); });
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input._leave = () => { leaving = true; r.start = input.selectionStart; r.end = input.selectionEnd; };
+  requestAnimationFrame(() => {
+    if (!input.isConnected) return;
+    input.focus();
+    input.setSelectionRange(r.start, r.end);
+  });
 }
 
 /* ================================================================================================= settings form */
@@ -1229,8 +1329,8 @@ async function openTemplatePicker() {
   const [templates, examples] = await Promise.all([commandReply('list_templates'), commandReply('list_examples')]);
   const sections = [];
   for (const [title, reply, pick] of [
-    ['Templates', templates, (it) => run('new', { template: it.name })],
-    ['Examples', examples, (it) => run('open_example', { file: it.file })],   // an untitled copy of the example
+    ['Templates', templates, (it) => flushed('new', { template: it.name })],
+    ['Examples', examples, (it) => flushed('open_example', { file: it.file })],   // an untitled copy of the example
   ]) {
     if (!reply) continue;
     sections.push(reply.ok ? { title, items: normItems(reply.result), pick } : { title, error: reply.error });
@@ -1323,7 +1423,12 @@ const OS = window.OS = {
   registerPanel,
   formRenderer: null,
   showError: (message, traceback) => showError('Error', message, traceback),
-  notice: (text) => { notice(text); logLine('info', text); },
+  notice: (text, bad) => { notice(text, bad); logLine(bad ? 'warning' : 'info', text); },
+  showPanel: (id) => {
+    if (!panels.has(id)) throw new Error(`OS.showPanel: no panel '${id}'`);
+    showPanel(id);
+  },
+  flushEdits: null,
   theme: resolvedTheme,
   refresh,
   genericForm,
