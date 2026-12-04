@@ -14,12 +14,12 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import __version__
+from ..app_state.canvas_edit import CANVAS_TOOLS as _CANVAS_TOOLS, TOOLBAR_TOOLS as _TOOLBAR_TOOLS, add_object_kinds
 from ..app_state.result_pages import (MODE_PAGE_ASK_BYTES as _MODE_PAGE_ASK_BYTES, mode_shape_keys, page_path,
                                       page_target)
 from ..core.gpu_memory import format_bytes
 from ..io.model_io import save_model
 from ..model.expressions import error_message
-from ..model.geometry import GEOMETRY_KINDS
 from ..model.schema import ISSUE_LEVELS, Issue, with_gui_run_features
 from ..model.templates import template_entries
 from .canvas import ModelCanvas
@@ -49,10 +49,6 @@ _MEMORY_LEGEND = ('In use: simulation data of this program. Reserved: memory it 
                   'Limit: the most it may reserve, set before each job. Other: graphics driver, libraries and other '
                   'programs.\n\nAvailable processor memory: free main memory (RAM), the limit of the processor-side '
                   'solvers.')
-_CANVAS_TOOLS = (('select', 'Select'), ('rectangle', 'Draw rectangle'), ('circle', 'Draw circle'),
-                 ('ellipse', 'Draw ellipse'), ('polygon', 'Draw polygon'), ('point', 'Add point'),
-                 ('line', 'Draw line'), ('profile', 'Line profile'))
-_TOOLBAR_TOOLS = ('select', 'rectangle', 'circle', 'polygon', 'line', 'point')
 _LEVEL_COLORS = {'error': '#c62828', 'warning': '#a15c00', 'info': '#202020'}
 _MESSAGES_MIN_WRAP_COLUMNS = 80   # Messages lines wrap at the view width, never narrower (then scroll sideways)
 _MESSAGES_HANGING_INDENT_COLUMNS = 9   # wrapped / continuation lines start below the text after 'HH:MM:SS '
@@ -1312,9 +1308,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """Geometry > Add object: the kinds of the model's dimension (box / cylinder_z / sphere only in 3D), as the
         model tree (composite shapes after a separator)."""
         self.add_object_menu.clear()
-        model_dimensions = 3 if self.document.spec.is_3d else 2
-        kinds = [kind for kind in GEOMETRY_KINDS.values() if model_dimensions in kind.dimensions]
-        ordered_kinds = [kind for kind in kinds if not kind.composite] + [kind for kind in kinds if kind.composite]
+        ordered_kinds = add_object_kinds(self.document.spec)
         for index, kind in enumerate(ordered_kinds):
             if kind.composite and index > 0 and not ordered_kinds[index - 1].composite:
                 self.add_object_menu.addSeparator()

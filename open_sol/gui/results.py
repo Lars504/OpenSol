@@ -10,6 +10,7 @@ import os
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
+from ..app_state.canvas_model import preview_cut_planes
 from ..io.model_io import export_result
 from ..model.analytic import (FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots, feature_curve,
                               is_curve_source, is_wavelength_xy, numeric_table_columns, table_xy)
@@ -284,9 +285,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
         if self._bridge.busy:
             return 'Field cut planes: drawn again when the running job has finished.'
         physics, component = selection
-        planes = [chosen if axis == chosen[0] else (axis, centres[len(centres) // 2])
-                  for axis in 'xyz' for centres in (self._plane_centres.get(axis) or [],)
-                  if centres or axis == chosen[0]]
+        planes = preview_cut_planes(chosen, self._plane_centres)
         self._call(lambda session, physics=physics, component=component, planes=planes:
                    [session.display_field(component, physics, max_pixels=max_pixels, plane=plane) for plane in planes],
                    on_result, on_error=on_error)

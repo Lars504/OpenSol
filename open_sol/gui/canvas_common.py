@@ -1,14 +1,9 @@
 """Canvas names shared by ModelCanvas and its mixins (canvas_sweep, canvas_field_image, canvas_interaction): the
-position params of movable objects, the side-view edit hint, the display pixel limit and _PassiveScatter."""
+side-view edit hint, the display pixel limit and _PassiveScatter."""
 import pyqtgraph as pg
 
 from ..app_state.canvas_scene import DISPLAY_PIXELS_MAX as _DISPLAY_PIXELS_MAX  # noqa: F401 (re-exported)
 from ..app_state.canvas_texts import SIDE_VIEW_EDIT_HINT as _SIDE_VIEW_EDIT_HINT  # noqa: F401 (re-exported)
-
-# Params that place an editable object; an expression in any of them locks the ROI
-_POSITION_PARAMS = {'rectangle': ('x0', 'y0', 'x1', 'y1'), 'circle': ('cx', 'cy', 'r'),
-                    'ellipse': ('cx', 'cy', 'a', 'b', 'angle'), 'polygon': ('points',), 'point': ('x', 'y'),
-                    'line': ('x0', 'y0', 'x1', 'y1')}
 
 
 class _PassiveScatter(pg.ScatterPlotItem):
