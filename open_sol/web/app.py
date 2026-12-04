@@ -1,0 +1,61 @@
+"""Command line of the browser GUI: start the server (one model, one GPU worker per process), print its URL and open
+the browser."""
+import argparse
+import sys
+import threading
+import traceback
+import webbrowser
+
+from .server import WebApp, WebServer
+
+_EPILOG = ('The server listens on 127.0.0.1 only, by default. For a remote GPU machine run it there with '
+           "'--port 8765 --no-browser', forward the port with 'ssh -L 8765:127.0.0.1:8765 <host>' and open "
+           'http://localhost:8765/ locally. Each server process holds one model and one GPU worker: open another '
+           'model in a second server.')
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog='python -m open_sol.web', epilog=_EPILOG,
+                                     description='open_sol model editor and GPU solver in the browser')
+    parser.add_argument('model', nargs='?', default=None, help='model file (.json) to open; default: a template')
+    parser.add_argument('--host', default='127.0.0.1',
+                        help='address to listen on (default 127.0.0.1; any other address lets everyone who reaches '
+                             'it open, save and run files as you)')
+    parser.add_argument('--port', type=int, default=0, help='port (default 0: a free one)')
+    parser.add_argument('--no-browser', action='store_true', help='print the URL only')
+    arguments = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+    sys.setswitchinterval(5e-4)          # request threads get the GIL back quickly from the worker thread
+    app = WebApp(arguments.model)
+    _report_uncaught(app)
+    try:
+        server = WebServer(app, arguments.host, arguments.port)
+    except BaseException:
+        app.shutdown()
+        raise
+    if not server.loopback_only:
+        sys.stderr.write(f'warning: listening on {arguments.host}: anyone reaching it can open, save and run '
+                         'models as you\n')
+    print(f'open_sol web GUI: {server.url}  (Ctrl+C stops it)', flush=True)
+    if not arguments.no_browser:
+        threading.Thread(target=webbrowser.open, args=(server.url,), daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.shutdown()
+        server.server_close()
+    return 0
+
+
+def _report_uncaught(app):
+    """Uncaught exceptions (document signal handlers go to sys.excepthook, threads to threading.excepthook) also
+    become `error` events: never only on a terminal nobody watches."""
+    def excepthook(exc_type, exc, tb):
+        app.report_error(f'{exc_type.__name__}: {exc}', ''.join(traceback.format_exception(exc_type, exc, tb)))
+
+    def thread_excepthook(hook_args):
+        if hook_args.exc_type is not SystemExit:
+            excepthook(hook_args.exc_type, hook_args.exc_value, hook_args.exc_traceback)
+    sys.excepthook = excepthook
+    threading.excepthook = thread_excepthook

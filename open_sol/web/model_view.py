@@ -151,6 +151,8 @@ def set_value(document, path, key, value) -> bool:
     """One undoable edit: key (dotted: 'domain.size_x', 'settings.wavelength', 'params.r', list items by index) of
     the spec object at node `path` set to the JSON value; False when nothing changed. KeyError / ValueError for
     unknown nodes / keys (user errors)."""
+    if not isinstance(path, (list, tuple)) or not path:
+        raise ValueError(f'a node path is a non-empty list of strings, got {path!r}')
     path = tuple(str(part) for part in path)
     parts = str(key).split('.')
     if not key or not all(parts):
