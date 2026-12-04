@@ -562,7 +562,7 @@ first bring the background physics (those without the study's hook) to a station
   estimation, run-time estimate rules, solve flow, solve methods); registry / templates / describe; import contracts.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
-  spec and caches, signal order, node paths, node tables.
+  spec and caches, signal order, node paths, node tables, shared front-end logic, model tree and its menus.
 - `open_sol/gui/`: thread rule, bridge state, View in browser, post-processing edits, result plot views and plot
   settings, canvas (display grid, views, sweep sliders, layout, Export plot, interaction, fields), Examples menu,
   windows, documents and node paths, physics menu, memory budget, meshes and mesh refinement / estimation forms,
