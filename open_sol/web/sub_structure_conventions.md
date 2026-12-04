@@ -29,7 +29,6 @@ there and in `static/` together.
   would open the example titled, and Save would overwrite it). `start_directory` falls back to the home folder.
 - Plot styles: ONE PlotStyle per key (`PLOT_STYLE_KEYS`), shared by every plot of that kind (as the Qt GUI's
   `_SharedPlotStyle`), not one per plot.
-- Examples: the only list is `GET /api/examples` (`app_settings.examples_menu_tree`; the `list_examples` op calls
-  that route); `open_example` takes its `file`.
-  `app_settings.ExampleCatalog` is a copy of `gui/examples.py` (gui imports Qt): change both together with
-  examples/README.md "Naming".
+- Examples: the only list is `GET /api/examples` (`app_state.examples.examples_menu_tree`, re-exported by
+  app_settings; the `list_examples` op calls that route); `open_example` takes its `file`. The catalog is the Qt
+  GUI's too: no local copy.

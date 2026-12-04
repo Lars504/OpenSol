@@ -104,6 +104,8 @@ const S = {
   memory: null,           // last memory payload
   started: false,
 };
+const AREAS = ['middle', 'right', 'bottom'];
+const panels = new Map();          // id -> {id, title, area, order, mount, update, el, badge, tab, mounted}
 
 /* ============================================================================ loud errors: banner, never swallowed */
 function showError(title, message, traceback) {
@@ -235,8 +237,6 @@ async function loadDescribe() {
 }
 
 /* ======================================================================================= panels (tabbed areas) */
-const AREAS = ['middle', 'right', 'bottom'];
-const panels = new Map();          // id -> {id, title, area, order, mount, update, el, tab, mounted}
 
 function registerPanel(id, spec) {
   if (panels.has(id)) throw new Error(`panel '${id}' registered twice`);
@@ -352,7 +352,8 @@ function renderTree() {
       const walk = (n) => { for (const c of n.children || []) { severity = worse(severity, severities.get(pathKey(c.path))); walk(c); } };
       walk(node);
     }
-    const row = el('div', { class: 'row' + (key === selectedKey ? ' selected' : ''), title: node.kind || '', tabindex: '-1' },
+    const row = el('div', { class: 'row' + (key === selectedKey ? ' selected' : '') + (node.enabled === false ? ' disabled' : ''),
+                            title: node.kind || '', tabindex: '-1' },
       el('span', { class: 'twist', text: kids.length ? (open ? '▾' : '▸') : '' }),
       severity ? el('span', { class: `dot ${severity}`, title: severity }) : null,
       el('span', { text: node.label ?? String(node.path) }));
@@ -401,22 +402,83 @@ function findTreeNode(path) {
 }
 
 /* ---- node operations (tree context menu and the settings header) ---- */
+// node path head -> the `add` command's `what`; the model node adds physics
+const ADD_WHAT = { model: 'physics', parameters: 'parameter', parameter: 'parameter', geometry: 'geometry',
+                   selections: 'selection', selection: 'selection', materials: 'material', material: 'material',
+                   physics: 'feature', feature: 'feature', couplings: 'coupling', coupling: 'coupling',
+                   meshes: 'mesh', mesh: 'mesh', solvers: 'solver', solver: 'solver', derived_values: 'derived_value',
+                   derived: 'derived_value', analytic_curves: 'analytic_curve', curve: 'analytic_curve',
+                   derived_curves: 'derived_curve', derived_curve: 'derived_curve' };
+// the ModelDocument adders' arguments: [name, required]
+const ADD_ARGS = { parameter: [], geometry: [['kind', true]], selection: [['kind', true]], material: [['library', false]],
+                   physics: [['type_name', true]], feature: [['physics', true], ['type_name', true]],
+                   coupling: [['type_name', true], ['source', true], ['target', true]], solver: [['type_name', true]],
+                   mesh: [['kind', false], ['physics', false]], derived_value: [], analytic_curve: [],
+                   derived_curve: [['plot', false]] };
+const LIST_NODES = new Set(['parameter', 'geometry', 'selection', 'material', 'physics', 'feature', 'coupling', 'mesh',
+                            'solver', 'derived', 'curve', 'derived_curve']);
+
 function nodeActions(node) {
   const path = node.path;
-  return [
-    ['Add…', () => {
-      // STUB: the server decides what can be added under a node; the type is free text until describe (or a
-      // server command) gives the page the choices
-      const type = prompt(`Add under ${node.label}: type (empty for the default)`, '');
-      if (type !== null) run('add', type ? { path, type } : { path });
-    }],
-    ['Rename…', () => {
-      const name = prompt('New name', node.label || '');
-      if (name !== null && name !== node.label) run('rename', { path, name });
-    }],
-    ['Duplicate', () => run('duplicate', { path })],
-    ['Delete', () => run('delete', { path })],
-  ];
+  const head = Array.isArray(path) ? path[0] : null;
+  const actions = [];
+  const what = ADD_WHAT[head];
+  if (what) {
+    const prefill = what === 'feature' ? { physics: path[1] } : {};
+    actions.push([`Add ${what.replace('_', ' ')}…`, () => addNode(what, prefill)]);
+  }
+  if (LIST_NODES.has(head) && path.length >= 2) {
+    actions.push(['Rename…', () => {
+      const name = prompt('New name', path[path.length - 1]);
+      if (name !== null && name !== path[path.length - 1]) run('rename', { path, name });
+    }]);
+    actions.push(['Duplicate', () => run('duplicate', { path })]);
+    actions.push(['Move up', () => run('move', { path, delta: -1 })]);
+    actions.push(['Move down', () => run('move', { path, delta: 1 })]);
+    if (node.enabled !== undefined && (head === 'feature' || head === 'coupling')) {
+      actions.push([node.enabled ? 'Disable' : 'Enable', () => run('enable', { path, enabled: !node.enabled })]);
+    }
+    actions.push(['Delete', () => run('delete', { path })]);
+  }
+  return actions;
+}
+
+/* add {what, ...adder arguments}: a small form of the adder's arguments (free text; STUB until describe choices are
+   wired: the server refuses unknown types with the valid ones in the message) */
+function addNode(what, prefill) {
+  const args = ADD_ARGS[what] || [];
+  if (!args.length) { run('add', { what }); return; }
+  const inputs = args.map(([name, required]) => {
+    const input = el('input', { type: 'text', placeholder: required ? 'required' : 'optional' });
+    input.value = prefill[name] ?? '';
+    return [name, required, input];
+  });
+  const err = el('div', { class: 'err', hidden: true });
+  const submit = async () => {
+    const kwargs = { what };
+    for (const [name, required, input] of inputs) {
+      const v = input.value.trim();
+      if (v) kwargs[name] = v;
+      else if (required) { err.textContent = `${name} is required.`; err.hidden = false; input.focus(); return; }
+    }
+    const reply = await commandReply('add', kwargs);
+    if (!reply) return;
+    if (!reply.ok) { err.textContent = reply.error; err.hidden = false; return; }
+    closeModal();
+    refresh();
+  };
+  $('dialog').replaceChildren(
+    el('header', {}, el('span', { text: `Add ${what.replace('_', ' ')}` }), el('span', { class: 'grow' }),
+       el('button', { text: 'Close', onclick: closeModal })),
+    el('div', { class: 'form' }, el('div', { class: 'grid' }, inputs.map(([name, , input]) => {
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+      return [el('label', { text: name }), input];
+    }))),
+    err,
+    el('footer', {}, el('span', { class: 'grow' }), el('button', { text: 'Cancel', onclick: closeModal }),
+       el('button', { class: 'primary', text: 'Add', onclick: submit })));
+  $('modal').hidden = false;
+  (inputs.find(([, , i]) => !i.value) || inputs[0])[2].focus();
 }
 
 let menuEl = null;
@@ -438,7 +500,7 @@ function nodeMenu(x, y, node) {
 const LIST_OF = { selection: 'selections', material: 'materials', physics: 'physics', coupling: 'couplings',
                   mesh: 'meshes', solver: 'solvers', derived: 'derived_values', curve: 'analytic_curves',
                   derived_curve: 'derived_curves', parameter: 'parameters', geometry: 'geometry' };
-const ROOT_OF = { geometry: 'domain', study: 'study', parameters: 'parameters', solvers: 'solver_defaults' };
+const ROOT_OF = { study: 'study', parameters: 'parameters' };
 
 function selectedNode() {
   const st = S.state;
@@ -447,13 +509,14 @@ function selectedNode() {
   if (!spec || !Array.isArray(path) || !path.length) return undefined;
   const byName = (list, name) => (Array.isArray(list) ? list.find((x) => x && x.name === name) : undefined);
   const [head, a, b] = path;
-  if (head === 'model') {   // top-level scalars only: the sections have their own tree nodes
-    return Object.fromEntries(Object.entries(spec).filter(([k, v]) => isScalar(v) && k !== 'version'));
+  if (head === 'model') {   // title, description and the domain ('domain.size_x'); the sections have their own nodes
+    return Object.fromEntries(Object.entries(spec).filter(([k, v]) => (isScalar(v) && k !== 'version') || k === 'domain'));
   }
+  if (head === 'estimation') return spec.study ? spec.study.estimation ?? undefined : undefined;
   if (head === 'feature') return byName((byName(spec.physics, a) || {}).features, b);
   if (path.length === 1 && head in ROOT_OF) return spec[ROOT_OF[head]];
   if (path.length === 2 && head in LIST_OF) return byName(spec[LIST_OF[head]], a);
-  if (path.length === 1 && head in spec) return spec[head];
+  // group nodes (Geometry, Materials, Meshes, ...): their items are edited at their own nodes
   return undefined;
 }
 
@@ -523,6 +586,12 @@ function buildForm(path, node, nodeIssues) {
       el('div', { class: i.severity }, el('b', { text: `${cap(i.severity)}: ` }), i.message))));
   }
   if (node === undefined) form.append(el('div', { class: 'hint', text: 'No editable settings for this node.' }));
+  else if (Array.isArray(node) && Array.isArray(path) && path[0] === 'parameters') {
+    for (const p of node) {
+      form.append(el('fieldset', {}, el('legend', { text: String(p.name) }), dictGrid(['parameter', p.name], p, '', p)));
+    }
+    if (!node.length) form.append(el('div', { class: 'hint', text: 'No parameters.' }));
+  }
   else if (Array.isArray(node)) form.append(listEditor(path, node, '', node));
   else if (isPlainObject(node)) form.append(dictGrid(path, node, '', node));
   else form.append(el('div', { class: 'grid' }, fieldRow(path, 'value', node, node, 'value')));
@@ -543,6 +612,9 @@ function dictGrid(path, dict, prefix, node) {
     const full = prefix ? `${prefix}.${key}` : key;
     if (key.includes('.')) {   // dotted keys are the set protocol's separator: refuse loudly, never send a wrong key
       grid.append(el('label', { text: key }), el('div', { class: 'field msg', text: 'key holds a dot: not editable here' }));
+    } else if (isPlainObject(value) && '$array' in value) {   // jsonify array reference: bytes at /array/<id>
+      grid.append(el('label', { text: key }),
+                  el('div', { class: 'hint field', text: `array [${value.shape}] ${value.dtype}` }));
     } else if (isPlainObject(value)) {
       grid.append(el('fieldset', { class: 'full' }, el('legend', { text: key }), dictGrid(path, value, full, node)));
     } else if (Array.isArray(value) && value.some((v) => !isScalar(v))) {
@@ -637,8 +709,8 @@ function parseValue(text, original) {
 }
 
 async function commit(path, key, value, input, field) {
-  const reply = key === 'name' ? await commandReply('rename', { path, name: value })
-                               : await commandReply('set', { path, key, value });
+  const rename = key === 'name' && pathKey(path) !== pathKey(['model']);   // set refuses 'name' (references follow)
+  const reply = rename ? await commandReply('rename', { path, name: value }) : await commandReply('set', { path, key, value });
   if (!reply) return;
   const old = field.querySelector('.msg');
   if (old) old.remove();
@@ -841,7 +913,7 @@ const LUT = (() => {   // 256 x rgb, linear between the stops (same stops as viz
 const DTYPES = { float32: Float32Array, f4: Float32Array, float64: Float64Array, f8: Float64Array };
 
 const heatCanvas = el('canvas', { class: 'heat' });
-const heatEmpty = el('div', { class: 'empty', text: 'No live frame yet. Build and compute to see the field here.' });
+const heatEmpty = el('div', { class: 'empty', text: 'No live frame yet: pick a live field above, then compute.' });
 const heatTitle = el('div', { class: 'viewtitle' });
 const heatReadout = el('div', { class: 'readout num' });
 let frame = null;                 // {values, nx, ny, meta, vmin, vmax, image}
@@ -960,9 +1032,34 @@ function drawFrame() {
   }
 }
 
+/* the worker streams live frames only after set_live_field {physics, component}: the panel bar picks them
+   (component as free text: STUB until the server lists each physics' live components) */
+const livePhysics = el('select', { title: 'Physics streamed while a study runs' });
+const liveComponent = el('input', { type: 'text', placeholder: 'component (e.g. Ez)', title: 'Field component streamed' });
+function setLiveField() {
+  const physics = livePhysics.value, component = liveComponent.value.trim();
+  if (!physics || !component) { notice('Live field: choose a physics and a component.', true); return; }
+  localStorage.setItem(`open_sol.live.${physics}`, component);
+  run('set_live_field', { physics, component });
+}
+function updateLiveChoices(state) {
+  const names = ((state.spec && state.spec.physics) || []).map((p) => p.name);
+  const now = [...livePhysics.options].map((o) => o.value);
+  if (JSON.stringify(names) === JSON.stringify(now)) return;
+  const keep = livePhysics.value;
+  livePhysics.replaceChildren(...names.map((n) => el('option', { text: n })));
+  if (names.includes(keep)) livePhysics.value = keep;
+  liveComponent.value = localStorage.getItem(`open_sol.live.${livePhysics.value}`) || '';
+}
+
 function mountHeatmap(host) {
-  host.classList.add('view');
-  host.append(heatCanvas, heatEmpty, heatTitle, heatReadout);
+  host.classList.add('live');
+  livePhysics.addEventListener('change', () => { liveComponent.value = localStorage.getItem(`open_sol.live.${livePhysics.value}`) || ''; });
+  liveComponent.addEventListener('keydown', (e) => { if (e.key === 'Enter') setLiveField(); });
+  const view = el('div', { class: 'view' }, heatCanvas, heatEmpty, heatTitle, heatReadout);
+  host.append(el('div', { class: 'panelbar' }, el('span', { class: 'hint', text: 'Live field' }), livePhysics, liveComponent,
+                 el('button', { text: 'Stream', onclick: setLiveField })), view);
+  host = view;
   heatCanvas.addEventListener('mousemove', (e) => {
     if (!frame || !plotRect) { heatReadout.textContent = ''; return; }
     const r = heatCanvas.getBoundingClientRect();
@@ -1052,14 +1149,14 @@ function openFileDialog({ mode, title, initialName = '', onPick }) {
 }
 
 /* ==================================================================================== modal: template picker */
-/* list_templates / list_examples results tolerated as lists of strings or of {name | id, label | title, description,
-   group | folder, file | path} (or such a list under templates / examples / items) */
+/* list_templates: [{key, label, summary, builtin}]; list_examples: [{file (below examples/), folder, title, summary,
+   physics, dimensions, error}] (model_view.templates / examples) */
 function normItems(result) {
   const raw = Array.isArray(result) ? result : (result && (result.templates || result.examples || result.items)) || [];
   return raw.map((x) => (typeof x === 'string' ? { name: x, label: x, description: '', group: '' } : {
-    name: x.name ?? x.id ?? x.key, label: x.label ?? x.title ?? x.name ?? x.id,
-    description: x.description ?? x.summary ?? '', group: x.group ?? x.folder ?? x.category ?? '',
-    file: x.file ?? x.path ?? null,
+    name: x.key ?? x.name ?? x.id, label: x.label ?? x.title ?? x.name ?? x.key,
+    description: x.error ? `unreadable: ${x.error}` : (x.summary ?? x.description ?? ''),
+    group: x.group ?? x.folder ?? x.category ?? '', file: x.file ?? x.path ?? null,
   }));
 }
 
@@ -1068,7 +1165,7 @@ async function openTemplatePicker() {
   const sections = [];
   for (const [title, reply, pick] of [
     ['Templates', templates, (it) => run('new', { template: it.name })],
-    ['Examples', examples, (it) => run('open', { file: it.file ?? it.name })],
+    ['Examples', examples, (it) => run('open_example', { file: it.file })],   // an untitled copy of the example
   ]) {
     if (!reply) continue;
     sections.push(reply.ok ? { title, items: normItems(reply.result), pick } : { title, error: reply.error });
@@ -1167,9 +1264,9 @@ const OS = window.OS = {
 
 /* built-in panels: registered like plugin panels */
 registerPanel('settings', { title: 'Settings', area: 'middle', order: 0,
-  mount: (host) => { host.classList.add('scroll'); host.append(settingsHost); renderSettings(S.state || {}); },
+  mount: (host) => { host.classList.add('scroll'); host.append(settingsHost); if (S.state) renderSettings(S.state); },
   update: renderSettings });
-registerPanel('live', { title: 'Live', area: 'right', order: 0, mount: mountHeatmap });
+registerPanel('live', { title: 'Live', area: 'right', order: 0, mount: mountHeatmap, update: updateLiveChoices });
 registerPanel('log', { title: 'Messages', area: 'bottom', order: 0,
   mount: (host) => {
     host.classList.add('scroll');

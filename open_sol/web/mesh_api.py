@@ -49,7 +49,8 @@ def register(app):
     app.route('POST', '/api/mesh/preview', _post_preview)
     app.route('POST', '/api/mesh/built_counts', _post_built_counts)
     app.route('POST', '/api/mesh/memory_override', _post_memory_override)
-    app.static_scripts.append('mesh.js')
+    if 'mesh.js' not in app.static_scripts:   # index.html also lists it statically
+        app.static_scripts.append('mesh.js')
 
 
 # ---- estimates ----
@@ -111,11 +112,11 @@ def _mesh_json(document, index, mesh_spec, used) -> dict:
     name = mesh_spec.name
     estimate, error = document.mesh_estimate(name)
     entry = {'name': name, 'index': index, 'used': used, 'error': error or None, 'kind': None, 'kind_text': '',
-             'size_text': '', 'counts_built': False, 'awaits_built': False}
+             'element': False, 'size_text': '', 'counts_built': False, 'awaits_built': False}
     if estimate is None:
         return entry
     kind = estimate.kind
-    entry.update(kind=kind, kind_text=_KIND_TEXTS.get(kind, kind), dx_min=float(estimate.dx_min),
+    entry.update(kind=kind, kind_text=_KIND_TEXTS.get(kind, kind), element=kind in FREE_MESH_KINDS, dx_min=float(estimate.dx_min),
                  dx_max=float(estimate.dx_max), dt=None if estimate.dt is None else float(estimate.dt),
                  note=estimate.note or '', three_d=estimate.dz_cells is not None or kind == TETRAHEDRON_MESH,
                  wavelength_min=(None if getattr(estimate, 'wavelength_min', None) is None
@@ -249,7 +250,7 @@ def _post_preview(app, req):
     text = (f"Mesh '{name}': {result['n_elements']:,} {_ELEMENT_NAMES[kind]}, {result['n_nodes']:,} nodes"
             + (' (reused: made earlier from the same mesh settings and geometry)' if result['reused'] else ''))
     app.broadcast('log', {'level': 'info', 'message': f'{text} ({stage_text})'})
-    return {'mesh': name, 'kind': kind, 'source': 'preview', 'key': key, 'counts_applied': applied, 'text': text,
+    return {'mesh': name, 'kind': kind, 'element': True, 'source': 'preview', 'key': key, 'counts_applied': applied, 'text': text,
             'segments_id': app.store_array(segments), 'n_segments': int(len(segments) // 2),
             'ring_segments_id': app.store_array(ring), 'n_ring_segments': int(len(ring) // 2), **result}
 
@@ -320,7 +321,7 @@ def _tensor_preview(app, name, estimate, axis) -> dict:
         return float(edges[low]), float(edges[len(edges) - 1 - high])
 
     (u0, u1), (v0, v1) = window_of(lines[0], u), window_of(lines[1], v)
-    return {'mesh': name, 'kind': TENSOR_MESH, 'source': 'estimate', 'n_elements': int(estimate.n_cells),
+    return {'mesh': name, 'kind': TENSOR_MESH, 'element': False, 'source': 'estimate', 'n_elements': int(estimate.n_cells),
             'nx': int(estimate.nx), 'ny': int(estimate.ny), 'nz': int(estimate.nz) if three_d else None,
             'x_lines_id': app.store_array(lines[0].astype(np.float32)),
             'y_lines_id': app.store_array(lines[1].astype(np.float32)),

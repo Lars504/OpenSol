@@ -9,6 +9,7 @@ import traceback
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 
+from ..app_state.defaults import DEFAULT_TEMPLATE
 from ..model.expressions import error_message
 from ..model.schema import get_registry
 from ..model.templates import make_template
@@ -16,7 +17,6 @@ from .document import ModelDocument
 from .main_window import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION, MainWindow, window_copy_directory
 from .worker_bridge import WorkerBridge
 
-DEFAULT_TEMPLATE = 'dielectric_cylinder'
 # Light Fusion colours per palette role: (active / inactive, disabled)
 _LIGHT_PALETTE = {
     'Window': ('#efefef', '#efefef'), 'WindowText': ('#000000', '#9e9e9e'),

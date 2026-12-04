@@ -31,3 +31,9 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
 - Node tables: a new node kind is an entry in every table at the top of document.py (SECTIONS, _ROOT_NODES,
   _NAMED_NODES, _TREE_NODE_KINDS, _PARENT_NODES, _SECTION_OF_KIND, _REFERENCED_KINDS) and in `spec_renames` /
   `delete_node`, then in each front end's tree.
+- Shared front-end logic (port_plan.md section 0): Qt-free code both GUIs need moves here and the gui module
+  re-exports it (gui is imported by nothing outside gui); web imports it from here, never a copy. So far:
+  `examples` (Examples menu catalog, raw JSON only; `examples_menu_tree` = the menu as JSON, the same tree
+  `MainWindow._populate_examples_menu` builds: change both with examples/README.md "Naming"; `ExampleModel.summary`
+  uses the regex `markdown_plain_text`, the Qt tooltip passes gui.forms' Qt-rendered one) and `defaults`
+  (`DEFAULT_TEMPLATE`).

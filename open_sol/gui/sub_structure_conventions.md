@@ -53,8 +53,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   through `forms.set_markdown` (never a bare `setMarkdown`: Qt's GitHub dialect strikes single '~' through, and
   descriptions write '~0.3 %' for "about"); a plain-text reader of one (tooltips) flattens it through
   `forms.markdown_plain_text`, never shows the raw markers.
-- Examples menu (`gui/examples.py`, `MainWindow._populate_examples_menu`): menu path and title convention are written
-  up in examples/README.md "Naming": change both together. The catalog reads raw JSON only, never load_model /
+- Examples menu (catalog: `app_state/examples.py`, re-exported by gui/examples; `MainWindow._populate_examples_menu`):
+  menu path and title convention are written up in examples/README.md "Naming": change both together. The catalog reads raw JSON only, never load_model /
   validate (why: `ExampleCatalog.scan`). Menus are rebuilt on every aboutToShow and old submenus deleteLater'd
   (`QMenu.clear()` keeps addMenu's submenus).
 - More windows = more processes, never more documents in one MainWindow: one window owns one document, one

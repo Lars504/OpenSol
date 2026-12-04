@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open_sol</title>
-<!-- Self-contained: only the two sibling files below, no external scripts, fonts or CDNs. -->
-<link rel="stylesheet" href="app.css">
+<!-- Self-contained: only files of open_sol/web/static (served at /static/<name>), no external scripts, fonts or CDNs. -->
+<link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <div class="app" id="app">
@@ -31,47 +31,32 @@
 
   <div id="banner" class="banner" hidden></div>
 
-  <!-- model tree -->
+  <!-- model tree (fixed); the three areas hold tabbed panels (OS.registerPanel) -->
   <section class="pane" id="treePane">
     <h2>Model</h2>
     <div class="body"><ul class="tree" id="tree"></ul></div>
   </section>
   <div class="split v" id="splitTree" data-var="--tree-w"></div>
 
-  <!-- settings form of the selected node -->
-  <section class="pane" id="settingsPane">
-    <h2>Settings</h2>
-    <div class="body" id="settings"><div class="empty">Select a node in the model tree.</div></div>
+  <section class="pane area" id="area-middle">
+    <div class="tabs" role="tablist"><span class="tabs-end"></span></div>
+    <div class="areabody"></div>
   </section>
   <div class="split v" id="splitSettings" data-var="--settings-w"></div>
 
-  <!-- view: latest live frame -->
-  <section class="pane" id="viewPane">
-    <h2>View <span class="hint" id="viewTitle"></span></h2>
-    <div class="view" id="view">
-      <canvas id="heat"></canvas>
-      <div class="empty" id="viewEmpty">No live frame yet. Build and compute to see the field here.</div>
-      <div class="readout num" id="readout"></div>
-    </div>
+  <section class="pane area" id="area-right">
+    <div class="tabs" role="tablist"><span class="tabs-end"></span></div>
+    <div class="areabody"></div>
   </section>
 
   <div class="split h" id="splitBottom" data-var="--bottom-h"></div>
 
-  <!-- messages / validation / progress (main_window bottom tabs) -->
-  <section class="pane" id="bottomPane">
-    <div class="tabs" role="tablist">
-      <button role="tab" data-tab="tabLog" aria-selected="true">Messages<span class="count" id="logCount"></span></button>
-      <button role="tab" data-tab="tabIssues">Validation<span class="count" id="issueCount"></span></button>
-      <button role="tab" data-tab="tabProgress">Progress</button>
-      <span class="grow"></span>
-      <button id="btnClearLog" title="Clear messages">Clear</button>
-    </div>
-    <div class="tabpage" id="tabLog"><pre class="log" id="log"></pre></div>
-    <div class="tabpage issuelist" id="tabIssues" hidden></div>
-    <div class="tabpage" id="tabProgress" hidden><dl class="kv" id="progressInfo"></dl></div>
+  <section class="pane area" id="area-bottom">
+    <div class="tabs" role="tablist"><span class="tabs-end"></span></div>
+    <div class="areabody"></div>
   </section>
 
-  <!-- status bar: notices, connection, file path and dirty mark -->
+  <!-- status bar: notices, connection, device / memory, run state, file path and dirty mark -->
   <div class="statusbar">
     <span class="conn" id="conn">connecting</span>
     <span class="grow" id="notice"></span>
@@ -83,9 +68,22 @@
   </div>
 </div>
 
-<!-- modal shell, filled by the file browser / template picker -->
+<!-- modal shell, filled by the file browser / template picker / add form -->
 <div class="modal" id="modal" hidden><div class="dialog" id="dialog"></div></div>
 
-<script src="app.js"></script>
+<!-- app.js first (defines window.OS), then the plugin files; a missing file shows in the error banner -->
+<script src="/static/app.js"
+        onerror="document.body.prepend(Object.assign(document.createElement('pre'), {textContent: 'app.js failed to load', style: 'color:#e5484d;padding:8px'}))"></script>
+<script src="/static/plot.js" onerror="OS.showError('plot.js failed to load')"></script>
+<script src="/static/forms.js" onerror="OS.showError('forms.js failed to load')"></script>
+<script src="/static/canvas.js" onerror="OS.showError('canvas.js failed to load')"></script>
+<script src="/static/mesh.js" onerror="OS.showError('mesh.js failed to load')"></script>
+<script src="/static/results.js" onerror="OS.showError('results.js failed to load')"></script>
+<script>
+  document.addEventListener('DOMContentLoaded', () => {
+    if (!window.OS) { console.error('app.js did not define window.OS'); return; }
+    OS.start();
+  });
+</script>
 </body>
 </html>
