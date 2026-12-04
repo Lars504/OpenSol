@@ -43,6 +43,7 @@ from ..app_state.results_field import (COLORMAPS, FIELD_DEFAULT_COLORMAP, colorm
                                        frames_range, kept_snapshot_list, kept_snapshots, kept_sweep_values,
                                        plane_centres,
                                        plane_choices, raw_result_problem, replay_frames_text, replay_rate_text,
+                                       results_sweep_value,
                                        snapshot_label, snapshot_plane, snapshot_start, stored_snapshot_problem,
                                        unstored_cut_message, volume_export_text, PLANE_AXIS_LABELS)
 from ..app_state.results_plots import EXPORT_ERRORS, compared_file_choices, curve_data_export
@@ -336,10 +337,22 @@ class _ResultsRoutes:
                  'time': float(field.time), 'time_label': field.time_label,
                  'plane': None if field.plane is None else [field.plane[0], float(field.plane[1])],
                  'native_shape': None if field.native_shape is None else list(field.native_shape),
-                 'resampled': native is not None, 'note': note}
+                 'resampled': native is not None, 'note': note,
+                 'sweep_value': self._sweep_value(bridge, query)}
         if query.mesh:
             reply.update(self._mesh_json(app, field, spec, extent, values.shape))
         return reply
+
+    def _sweep_value(self, bridge, query):
+        """[parameter, value] of a finished sweep's shown results (results_field.results_sweep_value: the kept value,
+        else the session's), None otherwise; the canvas field view draws that value's geometry."""
+        study = bridge.last_study_summary
+        if not (study or {}).get('sweep') or query.live is not None:
+            return None
+        with self._state.lock:
+            parameters = None if self._state.parameters is None else dict(self._state.parameters)
+        shown = results_sweep_value(study, query.kept, parameters)
+        return None if shown is None else [shown[0], shown[1]]
 
     def _mesh_json(self, app, field, spec, extent, shape):
         """Show mesh: {mesh_elements: {origin, length, sets: [{segments: float32 (2k, 2) (p - origin) / length

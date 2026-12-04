@@ -152,8 +152,8 @@ there and in `static/` together.
 - Export plot series go binary (`OSPlot.encodeArray`: base64 little-endian float64), not as JSON number lists.
 - Tick texts: plot.js draws them per frame with a mirror of `app_state.results_plots.axis_tick_strings` (pyqtgraph's
   rule, the Qt axes'); viewState ticks carry the major `step`, plot_export writes the Python texts and refuses (400)
-  an export whose drawn labels differ, so a change to either side shows at the first export. Unitless axes take
-  pyqtgraph's '(x0.001)' factor, also for k / m.
+  an export whose drawn labels differ, so a change to either side shows at the first export. Axis SI prefixes follow pyqtgraph
+  0.14: a unitless axis is scaled ('(x0.001)') only when its largest value is at most 1 or from 1e9.
 - `element.osplot` is the instance of an OSPlot's element (UI checks read `viewState()` through it).
 
 ## Mesh & estimates (`mesh_api`, `static/mesh.js`)

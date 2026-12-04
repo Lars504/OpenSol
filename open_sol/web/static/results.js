@@ -148,6 +148,7 @@
     .res-tabs button[aria-selected="true"] { border-bottom: 2px solid var(--accent); font-weight: 600; }
     .res-msg { font-size: 12px; opacity: 0.9; user-select: text; white-space: pre-wrap; }
     .res-msg.bad, .res-error { color: var(--error, #c62828); opacity: 1; }
+    .res > .res-msg.ok { color: var(--ok, #205020); opacity: 1; }
     .res-error { font-size: 12px; user-select: text; white-space: pre-wrap; }
     .res-banner { background: #fff3cd; color: #664d03; padding: 3px 6px; font-size: 12px; }
     .res-progress { background: #e7f0fb; color: #1a3a66; padding: 3px 6px; font-size: 12px; }
@@ -196,6 +197,7 @@
     if (!R.msg) return;
     R.msg.textContent = text || '';
     R.msg.classList.toggle('bad', !!bad);
+    R.msg.classList.toggle('ok', !bad && !!text);   // the Qt message line: red errors, green reports
   }
 
   /* ============================================================================================== PlotView */
@@ -536,7 +538,11 @@
     F.cmap = el('select', { title: 'Colormap', onchange: () => drawField() });
     F.symmetricBox = el('input', { type: 'checkbox', onchange: () => { F.symmetric = F.symmetricBox.checked; drawField(); } });
     F.unfold = el('input', { type: 'checkbox', title: T.unfold_tip, onchange: () => reshow() });
-    F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => reshow() });
+    F.mesh = el('input', { type: 'checkbox', title: T.show_mesh_tip, onchange: () => {
+      // the canvas field view follows (gui: canvas.set_show_field_mesh), as does this tab's map
+      if (typeof OS.canvasShowFieldMesh === 'function') OS.canvasShowFieldMesh(F.mesh.checked);
+      reshow();
+    } });
     F.keptSel = el('select', { title: T.sweep_value_tip, onchange: () => onKeptValue() });
     F.keptLabel = el('span', { text: 'Sweep value' });
     F.slider = el('input', { type: 'range', min: '0', max: '0', value: '0', step: '1', disabled: true,
@@ -734,7 +740,9 @@
     const reply = shown.reply;
     window.dispatchEvent(new CustomEvent('os:field-shown', { detail: { physics: reply.physics,
       component: reply.component, plane: reply.plane ? `${reply.plane[0]}:${reply.plane[1]}` : null,
-      snapshot: shown.query.snapshot ?? null, unfold: F.unfold.checked, colormap: F.cmap.value === 'auto' ? null : F.cmap.value } }));
+      snapshot: shown.query.snapshot ?? null, kept: shown.query.kept ?? null, live: shown.query.live ?? null,
+      dft: shown.query.dft ?? null, frequency: shown.query.frequency ?? null, intensity: shown.query.intensity ?? null,
+      unfold: F.unfold.checked, colormap: F.cmap.value || null, sweep_value: reply.sweep_value } }));
   }
 
   function showState(quiet) {   // gui show_selected_field: the session state

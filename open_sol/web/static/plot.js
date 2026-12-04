@@ -467,7 +467,9 @@
       const range = view[axis];
       let scale = 1, prefix = '';
       if (!log && style.si_prefix) {
-        [scale, prefix] = siScale(Math.max(Math.abs(range[0]), Math.abs(range[1])));
+        // pyqtgraph getSIPrefixEnableRanges: unitless axes are scaled only at most 1 or from 1e9
+        const largest = Math.max(Math.abs(range[0]), Math.abs(range[1]));
+        if (unit || largest <= 1 || largest >= 1e9) [scale, prefix] = siScale(largest);
       }
       let suffix = '';   // pyqtgraph AxisItem.labelString: '(µV/m)', unitless '(x0.001)'
       if (unit) suffix = `${prefix}${unit}`;
