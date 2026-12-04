@@ -8,7 +8,7 @@ from ..app_state.document import (ANALYTIC_CURVES_NODE, COMPUTED_RESULTS_NODE, D
                                   issue_node_path, parent_node)
 from ..model.geometry import GEOMETRY_KINDS, consumed_objects
 from ..model.templates import template_entries
-from .app_settings import EXAMPLES_DIR
+from ..app_state.examples import EXAMPLES_DIR
 
 _SELECTION_KIND_TEXTS = {'domain': 'domain', 'boundary': 'boundary', 'point': 'point', 'line': 'line',
                          'interface': 'interface'}

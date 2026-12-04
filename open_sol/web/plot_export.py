@@ -11,7 +11,7 @@ from dataclasses import fields
 
 import numpy as np
 
-from ..viz.curve_figure import (LEGEND_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks, CurveData, PlotStyle,
+from ..viz.curve_figure import (LEGEND_LOCATIONS, SCALE_BAR_LOCATIONS, TICK_DIRECTIONS, AxesData, AxisTicks, CurveData, PlotStyle,
                                 save_curve_figure)
 
 CSS_PX_PER_INCH = 96.0                 # plot.js sizes are CSS px
@@ -104,7 +104,8 @@ def _style(screen_style, overrides, legend, title):
                 raise ValueError(f'{what}.{key} must be a {type(default).__name__}, not {value!r}')
             values[key] = type(default)(value)
     style = PlotStyle(**values)
-    for key, choices in (('tick_direction', TICK_DIRECTIONS), ('legend_location', LEGEND_LOCATIONS)):
+    for key, choices in (('tick_direction', TICK_DIRECTIONS), ('legend_location', LEGEND_LOCATIONS),
+                         ('scale_bar_location', SCALE_BAR_LOCATIONS)):
         if getattr(style, key) not in choices:
             raise ValueError(f'style.{key} must be one of {choices}')
     if legend == 'none':

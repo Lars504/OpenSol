@@ -62,6 +62,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from ..app_state.defaults import DEFAULT_TEMPLATE
 from ..app_state.document import ModelDocument
 from ..model.expressions import error_message
 from ..model.schema import get_registry, with_gui_run_features
@@ -73,7 +74,6 @@ from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_export', 'settings_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
-DEFAULT_TEMPLATE = 'dielectric_cylinder'   # as gui.app.DEFAULT_TEMPLATE (that module imports Qt)
 KEEPALIVE_SECONDS = 15.0
 CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag behind before it is dropped
 MAX_BODY_BYTES = 64 * 1024 ** 2
@@ -345,6 +345,7 @@ class WebApp:
                 'spec': document.spec_dict(),
                 'tree': model_view.tree(spec, self.registry, results_available),
                 'selected': list(document.current_node),
+                'node': model_view.node_dict(document.spec_dict(), document.current_node),
                 'geometry_group': list(document.geometry_group),
                 'issues': model_view.issues_json(document.issues(), node_paths),
                 'can_undo': document.can_undo(), 'can_redo': document.can_redo(),

@@ -47,3 +47,19 @@ there and in `static/` together.
 - `/page/<id>` serves only pages this process wrote (id -> path map of export_html), never a path from the request.
 - Debt (port_plan.md section 0): local mirrors of Qt-module code (snapshot reads, sweep plots, derived rows, View in
   browser target / folder / file stem) until they move to a shared Qt-free module; change both copies together.
+
+## Mesh & estimates (`mesh_api`, `static/mesh.js`)
+
+- Element counts reach the estimates only through `document.set_element_counts` with the `element_mesh_key` taken
+  under doc_lock before meshing (copy spec + parameters, release, `worker_call(needs_session=False)`, lock again);
+  skip when `app.document` was replaced. Counts of an older key are kept but apply only while it is current.
+- Built / failed-build / study-end counts are server-side (`app.on_event` hook on built, build_failed,
+  study_finished; `current` False skipped), never a browser call: no tab or several tabs must not change them. The
+  hook runs on the single hook thread and its `worker_call` waits for the worker (a running study delays later hooks).
+- Mesh kinds reach JS as `element` (bool), never a kind string. Preview arrays are float32 `(2k, 2)` segment end
+  points (element meshes; tetrahedra as a plane cut) or grid-line coordinates (tensor); triangles above
+  `MESH_LINES_MAX_EDGES` arrive thinned.
+- The canvas draws one Path2D per data set in normalised coordinates (canvas transforms are float32 in some browsers:
+  metre coordinates x a large scale lose precision); line width `1 / scale` keeps one CSS pixel.
+- 'Override memory warning' is `POST /api/mesh/memory_override` (one 'all' edit of `solver_defaults.memory_check`),
+  offered by the same rule as the mesh form (`memory_verdict` over, or already overridden).

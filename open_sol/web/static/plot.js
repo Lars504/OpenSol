@@ -32,10 +32,17 @@
   const LEGEND_LOCATIONS = ['best', 'upper right', 'upper left', 'lower left', 'lower right', 'outside right',
                             'none'];
   const CORNERS = ['upper right', 'upper left', 'lower left', 'lower right'];
-  // the PlotStyle fields the screen follows (viz.curve_figure.PlotStyle defaults)
-  const DEFAULT_STYLE = {font_family: '', label_size: 10.0, tick_label_size: 9.0, title_size: 11.0,
-                         legend_size: 8.0, si_prefix: true, tick_length: 3.5, tick_direction: 'in',
-                         minor_ticks: true, boxed: true, grid: false, legend_location: 'best'};
+  // = viz.curve_figure.PlotStyle (names, defaults): the stored style passes as is and viewState().style goes to the
+  // export. The screen follows the first group; colours come from the theme, the rest only matter in the file.
+  const DEFAULT_STYLE = {font_family: '', title: '', x_label: '', y_label: '', label_size: 10.0, tick_label_size: 9.0,
+                         title_size: 11.0, si_prefix: true, axis_width: 0.8, tick_width: 0.8, tick_length: 3.5,
+                         tick_direction: 'in', minor_ticks: true, boxed: true, grid: false, legend_location: 'best',
+                         legend_size: 8.0,
+                         grid_alpha: 0.25, foreground: '#000000', background: '#ffffff', legend_frame: false,
+                         legend_columns: 1, scale_bar: true, scale_bar_location: 'lower right',
+                         scale_bar_length: 25.0, scale_bar_width: 2.0, scale_bar_line_color: '',
+                         scale_bar_font_size: 10.0, scale_bar_bold: true, scale_bar_text_color: '#808080',
+                         scale_bar_box: false, dpi: 600, transparent: false};
   const OPTION_KEYS = ['xlabel', 'ylabel', 'y2label', 'xunit', 'yunit', 'y2unit', 'xlog', 'ylog', 'title', 'style',
                        'legend'];
   const SERIES_KEYS = ['name', 'x', 'y', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis'];
@@ -375,7 +382,8 @@
     }
 
     function axisInfo(axis) {   // shown text and data -> shown factor of an axis (pyqtgraph autoSIPrefix rule)
-      const label = opts[`${axis}label`], unit = opts[`${axis}unit`];
+      const label = (axis === 'x' && style.x_label) || (axis === 'y' && style.y_label) || opts[`${axis}label`];
+      const unit = opts[`${axis}unit`];
       const log = axis === 'x' ? opts.xlog : opts.ylog;
       const range = view[axis];
       let scale = 1, prefix = '';
@@ -422,7 +430,7 @@
       const titlePx = style.title_size * PX_PER_PT, legendPx = style.legend_size * PX_PER_PT;
       const tickLen = style.tick_length * PX_PER_PT, out = style.tick_direction === 'out' ? tickLen : 0;
       const xa = axisInfo('x'), ya = axisInfo('y'), y2a = view.y2 ? axisInfo('y2') : null;
-      const title = opts.title;
+      const title = style.title || opts.title;
       const legend = legendSize(legendPx);
       const outside = legend && style.legend_location === 'outside right';
       const top = PAD + (title ? titlePx * 1.5 : tickPx * 0.6);
@@ -554,13 +562,16 @@
       const right = left + w, bottom = top + h;
       const inward = style.tick_direction === 'in' ? 1 : -1;
       const minorLen = tickLen * 2 / 3;   // viz.curve_figure _MINOR_TICK_LENGTH
-      ctx.strokeStyle = theme.fg; ctx.lineWidth = 1; ctx.setLineDash([]);
+      ctx.strokeStyle = theme.fg; ctx.lineWidth = Math.max(1, style.axis_width * PX_PER_PT); ctx.setLineDash([]);
       ctx.beginPath();
       const sides = {bottom: true, left: true, top: style.boxed, right: style.boxed || !!y2a};
       if (sides.bottom) { ctx.moveTo(left, bottom + 0.5); ctx.lineTo(right, bottom + 0.5); }
       if (sides.top) { ctx.moveTo(left, top + 0.5); ctx.lineTo(right, top + 0.5); }
       if (sides.left) { ctx.moveTo(left - 0.5, top); ctx.lineTo(left - 0.5, bottom); }
       if (sides.right) { ctx.moveTo(right + 0.5, top); ctx.lineTo(right + 0.5, bottom); }
+      ctx.stroke();
+      ctx.lineWidth = Math.max(1, style.tick_width * PX_PER_PT);
+      ctx.beginPath();
       const hTicks = (ticks, y, dir) => {   // dir +1: inward is up (bottom edge)
         for (const [values, len] of [[ticks.major, tickLen], [ticks.minor, minorLen]]) {
           for (const v of values) {
