@@ -183,6 +183,8 @@ class RunStatus:
         self._clock = clock
         self.job_kind = None              # 'build' | 'run' of the last request
         self.run_started_at = None
+        self._paused_total = 0.0          # clock seconds paused in this job (taken off the sweep's elapsed time)
+        self._paused_at = None
         self.sweep_position = None        # (index, count) of the running sweep step
         self.sweep_text = ''
         self.build_failed_in_job = False
@@ -201,6 +203,7 @@ class RunStatus:
     def start_job(self, job_kind, label):
         self.job_kind = job_kind
         self.run_started_at = self._clock()
+        self._paused_total, self._paused_at = 0.0, None
         self.build_failed_in_job = False
         self.sweep_position = None
         self.sweep_text = ''
@@ -221,10 +224,24 @@ class RunStatus:
         self.fields['status'] = text
 
     def paused_changed(self, paused, busy):
+        if paused and self._paused_at is None:
+            self._paused_at = self._clock()
+        elif not paused and self._paused_at is not None:
+            self._paused_total += self._clock() - self._paused_at
+            self._paused_at = None
         if paused:
             self.set_text('Paused')
         elif busy:
             self.set_text('Running')
+
+    def _running_seconds(self):
+        """Clock seconds since start_job without the paused ones (None before a job): the elapsed time of the sweep's
+        time remaining, as model.study.run_clock is the one of Progress.wall_elapsed."""
+        if self.run_started_at is None:
+            return None
+        now = self._clock()
+        paused = self._paused_total + (now - self._paused_at if self._paused_at is not None else 0.0)
+        return now - self.run_started_at - paused
 
     # ---- worker events ----
     def progress(self, progress, paused):
@@ -240,7 +257,7 @@ class RunStatus:
         if self.sweep_position is not None:
             index, count = self.sweep_position
             overall = unit_interval((index + fraction) / max(count, 1))
-            elapsed = self._clock() - self.run_started_at if self.run_started_at is not None else None
+            elapsed = self._running_seconds()
             eta = eta_text(overall, elapsed)
             eta_line = f'Time remaining {eta}'
         elif several_stages:
