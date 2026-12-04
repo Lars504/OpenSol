@@ -35,6 +35,7 @@ from ..app_state.canvas_field import colorbar_ticks, colormap_lut, shown_colorma
 from ..app_state.canvas_model import preview_cut_planes, preview_z_stretch
 from ..app_state.canvas_scene import CATEGORY_COLORS, HIGHLIGHT_COLOR, MATERIAL_COLORS, highlight_request
 from ..app_state.canvas_texts import (CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT, PREVIEW_2D_TEXT,
+                                      PREVIEW_EXPORT_TYPES,
                                       cut_planes_failed_text, preview_note)
 from ..model.expressions import error_message
 from ..model.scene_3d import build_scene
@@ -46,7 +47,7 @@ from .plot_export import CSS_PX_PER_INCH, PX_PER_PT, _export_path, _ticks
 
 _RENDER_LOCK = threading.Lock()   # matplotlib figures rendered one at a time
 _SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # gui.preview_3d's (ExpressionError: ValueError)
-_PREVIEW_FORMATS = ('png', 'pdf', 'svg')
+_PREVIEW_FORMATS = tuple(suffix[1:] for _, suffix in PREVIEW_EXPORT_TYPES)
 _PREVIEW_EXPORT_DPI = 200
 _PREVIEW_MAX_PX = 4096
 _PREVIEW_ZOOM = (0.02, 50.0)   # zoom range of the 3D preview (mplot3d: the axis limits / zoom about their centres)

@@ -4,7 +4,7 @@ optionally the Results field on x, y and z cut planes (fetched through the Resul
 from PySide6 import QtCore, QtWidgets
 
 from ..app_state.canvas_model import preview_z_stretch
-from ..app_state.canvas_texts import (PREVIEW_2D_TEXT, PREVIEW_EXPORT_TIP, PREVIEW_NOTHING_TEXT, PREVIEW_PLANES_TIP,
+from ..app_state.canvas_texts import (PREVIEW_2D_TEXT, PREVIEW_EXPORT_TIP, PREVIEW_EXPORT_TYPES, PREVIEW_NOTHING_TEXT, PREVIEW_PLANES_TIP,
                                       PREVIEW_RESET_TIP, PREVIEW_STRETCH_TIP, PREVIEW_TIP, cut_planes_failed_text,
                                       preview_note)
 from ..model.expressions import error_message
@@ -17,7 +17,6 @@ from .helpers import ask_save_path, remember_directory
 _REDRAW_DELAY_MS = 300
 _SCENE_ERRORS = (ValueError, KeyError, TypeError, ArithmeticError)   # ExpressionError is a ValueError
 _EXPORT_ERRORS = (OSError, ValueError, RuntimeError)
-_EXPORT_TYPES = (('PNG image', '.png'), ('PDF document', '.pdf'), ('SVG image', '.svg'))
 
 
 class Preview3DPanel(QtWidgets.QWidget):
@@ -209,7 +208,7 @@ class Preview3DPanel(QtWidgets.QWidget):
         if self._figure is None or self._canvas is None or not self._canvas.isVisible():
             self.message.emit(PREVIEW_NOTHING_TEXT)
             return
-        path = ask_save_path(self, self._document, 'Export 3D preview', '3d_preview.png', _EXPORT_TYPES)
+        path = ask_save_path(self, self._document, 'Export 3D preview', '3d_preview.png', PREVIEW_EXPORT_TYPES)
         if not path:
             return
         remember_directory(path)

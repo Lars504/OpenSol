@@ -48,6 +48,8 @@ PREVIEW_PLANES_TIP = (
 PREVIEW_RESET_TIP = 'Back to the starting viewing direction and zoom.'
 PREVIEW_EXPORT_TIP = 'Save the picture as shown (PNG, PDF or SVG).'
 PREVIEW_NOTHING_TEXT = 'Nothing to export: the 3D preview shows no model'
+CANVAS_NOTHING_TEXT = 'Nothing to export: the canvas shows no model'   # Export plot of an invalid model
+PREVIEW_EXPORT_TYPES = (('PNG image', '.png'), ('PDF document', '.pdf'), ('SVG image', '.svg'))   # Export image
 
 
 # ---- titles ----

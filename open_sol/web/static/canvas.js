@@ -1675,10 +1675,11 @@
   // ---------------------------------------------------------------- Export plot, Build mesh
   async function exportPlot() {
     // the canvas as drawn (WYSIWYG): draw() again into a display list for scene_export.py
-    if (!scene || !scene.valid || !view) { OS.notice('Nothing to export: the canvas shows no model'); return; }
+    if (!scene || !scene.valid || !view) { OS.notice(tools.texts.canvas_nothing_text); return; }
     // the server's file browser (gui helpers.ask_save_path: start folder and remembered export folder)
-    const path = await OS.fileDialog({ mode: 'save', title: 'Export plot', kind: 'export', initialName: 'canvas.png',
-                                       filter: ['.png', '.pdf', '.svg', '.eps'] });
+    // gui.results._ask_figure_path: 'Export figure', <view>.pdf, results_plots.PLOT_FILE_TYPES
+    const path = await OS.fileDialog({ mode: 'save', title: 'Export figure', kind: 'export',
+                                       initialName: `${choices.mode}.pdf`, filter: tools.plot_export_suffixes });
     if (!path) return;
     const items = [];
     rec = items;
@@ -2007,7 +2008,7 @@
   async function exportPreview() {
     if (P3.img.hidden || !P3.img.src) { OS.notice(tools.texts.preview_nothing_text); return; }
     const path = await OS.fileDialog({ mode: 'save', title: 'Export 3D preview', kind: 'export',
-                                       initialName: '3d_preview.png', filter: ['.png', '.pdf', '.svg'] });
+                                       initialName: '3d_preview.png', filter: tools.preview_export_suffixes });
     if (!path) return;
     const box = P3.box.getBoundingClientRect();
     try {
