@@ -125,17 +125,17 @@ class ResultsState:
             with self._app.doc_lock:   # a replaced model's job built after the replace: not this model's session
                 self.stale_build = data['summary']
             return
+        with self._app.doc_lock:   # lock order: doc_lock is never taken while self.lock is held
+            spec = self._app.bridge_state.results_spec
         with self.lock:
             self.fetched_for, self.results, self.result_errors, self.parameters = None, {}, [], None
             self.live_series, self.fft_cache, self.lost_reason, self.derived_values = {}, {}, None, {}
             self.profile_fetched = None
             if self.running and self.refinement_level is not None:   # the next refinement level was built
                 self.refinement_level += 1
-                self.progress_text = self._refinement_text(data['summary'])
+                self.progress_text = self._refinement_text(spec, data['summary'])
 
-    def _refinement_text(self, summary):
-        with self._app.doc_lock:
-            spec = self._app.bridge_state.results_spec
+    def _refinement_text(self, spec, summary):
         adaptation = spec.study.adaptation if spec is not None else None
         if adaptation is None or summary is None:
             return ''
@@ -155,7 +155,7 @@ class ResultsState:
         with self.lock:
             self.running = True
             self.refinement_level = 0 if spec is not None and spec.study.adaptation is not None else None
-            self.progress_text = self._refinement_text(build) if self.refinement_level is not None else ''
+            self.progress_text = self._refinement_text(spec, build) if self.refinement_level is not None else ''
 
     def _on_study_finished(self, data, job):
         if not self._current(data):

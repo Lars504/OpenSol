@@ -158,16 +158,21 @@
     return out;
   }
 
-  function isMonotone(values) {   // non-decreasing and all finite: binary search and column decimation apply
-    for (let i = 0; i < values.length; i++) {
-      if (!Number.isFinite(values[i]) || (i && values[i] < values[i - 1])) return false;
+  function monotoneStart(values) {   // index of the first finite value of a sorted x (binary search and column
+    // decimation apply from it), -1 otherwise: finite and non-decreasing after a prefix of NaN / -inf (a log x of a
+    // spectrum from 0 Hz: log10(0) is NaN)
+    let i = 0;
+    while (i < values.length && (Number.isNaN(values[i]) || values[i] === -Infinity)) i++;
+    const start = i;
+    for (; i < values.length; i++) {
+      if (!Number.isFinite(values[i]) || (i > start && values[i] < values[i - 1])) return -1;
     }
-    return true;
+    return start;
   }
 
-  function lowerBound(values, target) {
+  function lowerBound(values, target) {   // first index whose value >= target (a NaN prefix counts as below)
     let lo = 0, hi = values.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (values[mid] < target) lo = mid + 1; else hi = mid; }
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (!(values[mid] >= target)) lo = mid + 1; else hi = mid; }
     return lo;
   }
 
@@ -443,7 +448,8 @@
       if (!entry.cache[key]) {
         const raw = axis === 'x' ? entry.x : entry.y;
         const values = log ? log10Array(raw) : raw;
-        entry.cache[key] = {values, bounds: null, monotone: axis === 'x' ? isMonotone(values) : false};
+        const start = axis === 'x' ? monotoneStart(values) : -1;
+        entry.cache[key] = {values, bounds: null, monotone: start >= 0, start};
       }
       return entry.cache[key];
     }
@@ -712,7 +718,7 @@
       const n = xv.length;
       let i0 = 0, i1 = n - 1;
       if (xs.monotone && n) {
-        i0 = Math.max(0, lowerBound(xv, xa.range[0]) - 1);
+        i0 = Math.max(xs.start, lowerBound(xv, xa.range[0]) - 1);
         i1 = Math.min(n - 1, lowerBound(xv, xa.range[1]));
       }
       const clamp = v => (v < -1e6 ? -1e6 : v > 1e6 ? 1e6 : v);
