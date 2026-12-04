@@ -104,10 +104,15 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .toolbar { display: flex; align-items: center; gap: 6px; padding: 4px 10px 6px; flex-wrap: wrap; }
 .toolbar .sep { width: 1px; height: 20px; background: var(--rule); margin: 0 4px; }
 .toolbar .grow { flex: 1; }
-.toolbar .progress { display: flex; align-items: center; gap: 8px; min-width: 220px; color: var(--ink-2);
-                     font-size: 12px; }
-.toolbar progress { width: 140px; height: 8px; accent-color: var(--accent); }
-.toolbar #progText { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* menus, then the run status (bar, percent, text eliding: its full text is the tooltip) and the theme button */
+.topline { display: flex; align-items: center; gap: 8px; padding-right: 10px; }
+.topline .menubar { flex: none; }
+.topline .progress { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 0;
+                     min-width: 0; color: var(--ink-2); font-size: 12px; }
+.topline progress { flex: none; width: 140px; height: 8px; accent-color: var(--accent); }
+.topline #progPct { flex: none; }
+.topline #progText { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topline #btnTheme { flex: none; padding: 1px 8px; font-size: 12px; }
 button.danger { color: var(--error); border-color: var(--error); }
 .pane { background: var(--panel); min-height: 0; min-width: 0; display: flex; flex-direction: column;
         overflow: hidden; }
@@ -184,6 +189,10 @@ button.danger { color: var(--error); border-color: var(--error); }
         max-height: calc(100vh - 8px); overflow-y: auto; }
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 5px 10px; }
 .menu button:hover:not(:disabled) { background: var(--panel-2); }
+.menu button:focus { outline: none; }
+.menu button:focus-visible { background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }   /* keys walk it */
+.menu:focus { outline: none; }
+.menubar button:focus-visible { outline: 1px dotted var(--accent); outline-offset: -1px; }
 .menu button { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .menu button.off { opacity: 0.45; cursor: default; }
 .menu button.off:hover { background: none; }

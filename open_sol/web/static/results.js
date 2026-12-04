@@ -62,31 +62,25 @@
   const styleStore = OSPlot.styleStore('curve_plot_style', (text) => setMessage(text, true));
   const loadPlotStyle = () => styleStore.load();
 
-  /* dropdown menu of a button: items() -> [{label, action, disabled} | {label, items: [...]} | 'sep'] */
-  let openMenu = null;
-  function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } }
-  document.addEventListener('pointerdown', (e) => { if (openMenu && !openMenu.contains(e.target)) closeMenu(); }, true);
-  function menuButton(text, title, items) {
-    const button = el('button', { text: `${text} ▾`, title });
-    button.addEventListener('click', () => {
-      if (openMenu) { closeMenu(); return; }
-      const rect = button.getBoundingClientRect();
-      openMenu = el('div', { class: 'res-menu', style: `left:${rect.left}px; top:${rect.bottom + 2}px` },
-        ...menuEntries(items()));
-      document.body.append(openMenu);
-    });
-    return button;
-  }
+  /* dropdown menu of a button: items() -> [{label, action, disabled} | {label, items: [...]} (a submenu, Qt's 'Add
+     plot of this run') | 'sep'], shown as the page's menus (OS.menu: keys, submenus, focus); a second click closes it */
   function menuEntries(items) {
     return items.map((item) => {
-      if (item === 'sep') return el('hr');
-      if (item.items) {
-        return el('div', { class: 'res-sub' }, el('div', { class: 'res-subtitle', text: item.label }),
-          ...(item.items.length ? menuEntries(item.items) : [el('div', { class: 'res-item', disabled: true, text: '(none)' })]));
-      }
-      return el('div', { class: 'res-item', disabled: !!item.disabled, text: item.label,
-        onclick: () => { if (item.disabled) return; closeMenu(); item.action(); } });
+      if (item === 'sep') return { separator: true };
+      if (item.items) return { label: item.label, enabled: item.items.length > 0, children: menuEntries(item.items) };
+      return { label: item.label, enabled: !item.disabled, run: item.action };
     });
+  }
+  function menuButton(text, title, items) {
+    const button = el('button', { text: `${text} ▾`, title });
+    let shown = false;   // this button's menu was open at the press (the press itself closes it)
+    button.addEventListener('pointerdown', () => { shown = OS.menuShownBy(button); });
+    button.addEventListener('click', () => {
+      if (shown) { shown = false; return; }
+      const rect = button.getBoundingClientRect();
+      OS.menu(menuEntries(items()), rect.left, rect.bottom + 2, button);
+    });
+    return button;
   }
 
   /* modal dialog: body nodes + buttons [[text, value]] -> Promise<value> (Escape: null) */
@@ -131,7 +125,7 @@
     .res-note { font-size: 12px; opacity: 0.85; white-space: pre-wrap; }
     .res-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .res-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow: auto; }
-    .res [hidden], .res-menu [hidden] { display: none !important; }
+    .res [hidden] { display: none !important; }
     .res-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .res-row select { max-width: 100%; }
     .res-grow { flex: 1; }
@@ -149,14 +143,9 @@
     .res-table th { position: sticky; top: 0; background: var(--panel); }
     .res-readout { font-size: 12px; min-height: 1.2em; font-variant-numeric: tabular-nums; }
     .res-form { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; align-items: center; }
-    .res-menu { position: fixed; z-index: 1000; background: var(--panel, #fff); border: 1px solid var(--rule);
-                box-shadow: 0 2px 8px rgba(0,0,0,.2); padding: 3px 0; font-size: 13px; min-width: 160px; }
-    .res-menu hr { margin: 3px 0; border: none; border-top: 1px solid var(--rule); }
-    .res-item { padding: 3px 14px; cursor: pointer; white-space: nowrap; }
-    .res-item:hover { background: var(--accent); color: #fff; }
-    .res-item[disabled] { opacity: .45; cursor: default; background: none; color: inherit; }
-    .res-subtitle { padding: 3px 10px; opacity: .7; font-size: 12px; }
-    .res-sub .res-item { padding-left: 24px; }
+    /* a long choice (physics and mesh names) elides inside the pane instead of pushing the page wider */
+    .res-form > * { min-width: 0; }
+    .res-form select { max-width: 100%; }
     .res-dialog { max-width: 560px; }
     .res-dialog label { display: block; margin: 3px 0; }
     .res-buttons { justify-content: flex-end; margin-top: 8px; }

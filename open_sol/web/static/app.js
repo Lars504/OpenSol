@@ -268,6 +268,7 @@ function restorePreviousLog() {
   if (text === null) return;
   sessionStorage.removeItem(RESTART_LOG_KEY);
   for (const [level, line] of JSON.parse(text)) logEl.append(el('div', { class: level, text: line }));
+  logRestored = true;
   logLine('warning', 'The server was restarted: this page was reloaded (the lines above are the previous server\'s; '
                      + 'its unsaved changes and results are gone)');
 }
@@ -311,7 +312,8 @@ function registerPanel(id, spec) {
   if (panels.has(id)) throw new Error(`panel '${id}' registered twice`);
   if (!spec || !AREAS.includes(spec.area)) throw new Error(`panel '${id}': area must be one of ${AREAS.join(', ')}`);
   const panel = { id, title: spec.title || id, home: spec.area, area: panelArea(id, spec.area), order: spec.order ?? 100,
-                  mount: spec.mount, update: spec.update, el: el('div', { class: 'panel', dataset: { panel: id } }),
+                  mount: spec.mount, update: spec.update, shown: spec.shown,
+                  el: el('div', { class: 'panel', dataset: { panel: id } }),
                   tab: null, badge: el('span', { class: 'count' }), mounted: false };
   panel.tab = el('button', { role: 'tab', onclick: () => showPanel(id),
                              oncontextmenu: (e) => { e.preventDefault(); tabMenu(panel, e.clientX, e.clientY); } },
@@ -346,6 +348,7 @@ function showPanel(id, remember = true) {
     p.el.hidden = p !== panel;
     p.tab.setAttribute('aria-selected', p === panel ? 'true' : 'false');
   }
+  if (panel.shown) panel.shown(panel.el);   // e.g. the Messages view back at its newest line
   if (remember) {
     localStorage.setItem(`open_sol.tab.${panel.area}`, id);
     if (paneHidden(panel.area)) setLayout({ [`${panel.area}_hidden`]: 0 });   // as raising a hidden Qt dock
@@ -380,8 +383,11 @@ const setBadge = (id, text) => { const p = panels.get(id); if (p) p.badge.textCo
 
 /* ---- layout: pane sizes and visibility (app_settings 'layout', shared by the windows of this user) ---- */
 async function loadLayout() {
-  try { S.layout = (await getJSON('/api/settings')).settings.layout || {}; }
-  catch (e) { showError('Window layout not read (defaults used)', e.message, e.traceback); }
+  try {
+    const settings = (await getJSON('/api/settings')).settings;
+    S.layout = settings.layout || {};
+    applyTheme(settings.theme, false);   // app_settings 'theme': shared by every window (each its own origin)
+  } catch (e) { showError('Window layout not read (defaults used)', e.message, e.traceback); }
   applyLayout();
 }
 
@@ -839,6 +845,11 @@ function wireMenubar() {
     const button = el('button', { text: label, dataset: { index: String(index) } });
     button.addEventListener('click', () => (menubarOpen === index ? closeMenu() : openMenubarMenu(index)));
     button.addEventListener('pointerenter', () => { if (menubarOpen !== null && menubarOpen !== index) openMenubarMenu(index); });
+    button.addEventListener('keydown', (e) => {   // a focused menubar title (QMenuBar keys)
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (step) { e.preventDefault(); bar.children[(index + step + MENUS.length) % MENUS.length].focus(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); openMenubarMenu(index); }
+    });
     bar.append(button);
   });
 }
@@ -911,6 +922,7 @@ function onKeyDown(e) {
     if (e.key === 'F7') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) flushed('build'); });
     if (e.key === 'F8') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) compute(); });
     if (e.key === 'F1' && e.shiftKey) return act(startWhatsThis);
+    if (e.key === 'F10' && !e.shiftKey) return act(() => openMenubarMenu(0));   // the menu bar by key (Qt: F10 / Alt)
     if (e.key === 'Escape') closeMenu();
     if (e.key === 'Delete' && !text && deleteScope(e.target)) act(deleteNode);
     return;
@@ -987,7 +999,9 @@ function renderTree() {
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       if (key !== pathKey(S.state.selected) && !grouped.has(key)) select(node.path);
-      openNodeMenu(e.clientX, e.clientY, node.path);
+      const r = row.getBoundingClientRect();   // the Menu key / Shift+F10: under the row's label
+      if (keyboardInput) openNodeMenu(r.left + 24, r.bottom, node.path);
+      else openNodeMenu(e.clientX, e.clientY, node.path);
     });
     // gui.model_tree.node_hovered: the canvas highlights the hovered node's entities (canvas.js OS.highlight)
     row.addEventListener('pointerenter', () => { if (OS.highlight) OS.highlight({ node: node.path }); });
@@ -1008,7 +1022,11 @@ function renderTree() {
     if (row) attachRenameInput(row);
     else renaming.finish(null);   // the node is gone
   }
-  if (selectedRow) selectedRow.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (selectedRow) {   // vertically only (QTreeWidget.scrollToItem): a long label never scrolls the tree sideways
+    const scroller = $('tree').parentElement, left = scroller.scrollLeft;
+    selectedRow.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    scroller.scrollLeft = left;
+  }
   if (hadFocus && !renaming) (selectedRow || $('tree')).focus({ preventScroll: true });
 }
 
@@ -1112,8 +1130,10 @@ function findTreeNode(path) {
 const RENAME_OP = 'rename_node';
 let menuEl = null;   // the open menu: its layers (the menu and its open submenus) are children of this element
 let menuToken = 0;   // bumped by closeMenu: a menu reply arriving after a close / newer request is dropped
+let menuOwner = null;   // the element an OS.menu belongs to (its button)
 function closeMenu() {
   menuToken += 1;
+  menuOwner = null;
   if (menuEl) { menuEl.remove(); menuEl = null; }
   if (menubarOpen !== null) { menubarOpen = null; for (const b of $('menubar').children) b.classList.remove('open'); }
 }
@@ -1124,9 +1144,71 @@ function openMenu(entries, x, y) {
   entries = visibleEntries(entries);
   if (!entries.length) return;             // no menu (as an empty QMenu is not shown)
   if (menuEl) menuEl.remove();
+  // the focused element outside any menu (another menubar menu opened from a menu keeps the first one's)
+  const opener = menuReturnTarget(document.activeElement);
+  if (opener && !opener.el.closest('.menu-root')) menuOpener = opener;
   menuEl = el('div', { class: 'menu-root' });
+  menuEl.addEventListener('keydown', menuKey);
   document.body.append(menuEl);
-  menuLayer(entries, x, y, 0);
+  const layer = menuLayer(entries, x, y, 0);
+  if (keyboardInput) focusMenuEntry(layer, 0, 1);   // opened by a key: the keys walk it (QMenu)
+}
+
+/* ---- menu keys (QMenu / QMenuBar): Up / Down / Home / End walk the enabled entries, Right / Enter open a submenu,
+   Left closes it (on a menubar menu: the next menubar menu), Escape closes and gives the focus back; F10 opens the
+   File menu, Left / Right / Down on a focused menubar title */
+let keyboardInput = false;   // the last input was a key (a menu it opens takes the focus)
+let menuOpener = null;       // {el, path}: where the focus returns after a menu closed by a key
+function menuReturnTarget(active) {
+  if (!active || active === document.body) return null;
+  return { el: active, path: active.classList && active.classList.contains('row') ? active.dataset.path : null };
+}
+function restoreMenuFocus() {   // after a menu closed by a key
+  const opener = menuOpener;
+  menuOpener = null;
+  if (!opener) return;
+  // a tree redraw replaced the row the menu was opened on: its row now
+  const target = opener.el.isConnected ? opener.el
+    : opener.path ? [...$('tree').querySelectorAll('.row')].find((r) => r.dataset.path === opener.path) : null;
+  if (target) target.focus({ preventScroll: true });
+}
+const menuButtons = (layer) => [...layer.querySelectorAll(':scope > button')].filter((b) => !b.classList.contains('off'));
+function focusMenuEntry(layer, from, step) {   // the enabled entry from index `from` on, in direction `step`
+  const buttons = menuButtons(layer);
+  if (!buttons.length) { layer.tabIndex = -1; layer.focus(); return; }
+  buttons[((from % buttons.length) + buttons.length) % buttons.length].focus();
+}
+function menuKey(e) {
+  const button = e.target.closest('.menu > button');
+  const layer = e.target.closest('.menu');
+  if (!layer || e.ctrlKey || e.metaKey || e.altKey) return;
+  const depth = Number(layer.dataset.depth);
+  const buttons = menuButtons(layer);
+  const at = buttons.indexOf(button);
+  const act = (fn) => { e.preventDefault(); e.stopPropagation(); fn(); };
+  switch (e.key) {
+    case 'ArrowDown': return act(() => focusMenuEntry(layer, at + 1, 1));
+    case 'ArrowUp': return act(() => focusMenuEntry(layer, at < 0 ? -1 : at - 1, -1));
+    case 'Home': return act(() => focusMenuEntry(layer, 0, 1));
+    case 'End': return act(() => focusMenuEntry(layer, -1, -1));
+    case 'ArrowRight':
+      if (button && button.dataset.sub) return act(() => button.click());
+      if (menubarOpen !== null) return act(() => openMenubarMenu((menubarOpen + 1) % MENUS.length));
+      return;
+    case 'ArrowLeft':
+      if (depth > 0) {
+        return act(() => {
+          const parent = menuEl.querySelector(`.menu[data-depth="${depth - 1}"] > button[data-open="1"]`);
+          closeLayersFrom(depth);
+          if (parent) parent.focus();
+        });
+      }
+      if (menubarOpen !== null) return act(() => openMenubarMenu((menubarOpen + MENUS.length - 1) % MENUS.length));
+      return;
+    case 'Escape': return act(() => { closeMenu(); restoreMenuFocus(); });
+    case 'Tab': return act(() => { closeMenu(); restoreMenuFocus(); });   // QMenu keeps no Tab focus chain
+    default: return;
+  }
 }
 
 async function openNodeMenu(x, y, path) {
@@ -1170,15 +1252,23 @@ function menuLayer(entries, x, y, depth, leftEdge) {
       entry.key ? el('span', { class: 'key', text: entry.key }) : null,
       sub ? el('span', { class: 'sub', text: '▸' }) : null);
     if (sub) {
+      btn.dataset.sub = '1';
       const open = () => {
+        for (const b of layer.children) delete b.dataset.open;
+        btn.dataset.open = '1';   // the entry Left returns to
         const r = btn.getBoundingClientRect();
-        menuLayer(entry.children, r.right - 2, r.top - 5, depth + 1, r.left + 2);
+        return menuLayer(entry.children, r.right - 2, r.top - 5, depth + 1, r.left + 2);
       };
       btn.addEventListener('pointerenter', open);
-      btn.addEventListener('click', open);
+      btn.addEventListener('click', (e) => { const child = open(); if (e.detail === 0) focusMenuEntry(child, 0, 1); });
     } else {
       btn.addEventListener('pointerenter', () => closeLayersFrom(depth + 1));
-      btn.addEventListener('click', () => { if (off) return; closeMenu(); runMenuEntry(entry); });
+      btn.addEventListener('click', (e) => {
+        if (off) return;
+        closeMenu();
+        if (e.detail === 0) restoreMenuFocus(); else menuOpener = null;   // Enter / Space: the focus goes back first
+        runMenuEntry(entry);
+      });
     }
     layer.append(btn);
   }
@@ -1189,6 +1279,7 @@ function menuLayer(entries, x, y, depth, leftEdge) {
   layer.style.left = `${Math.max(4, left)}px`;
   const height = layer.getBoundingClientRect().height;   // after left: a layer squeezed by the window wraps its labels
   layer.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
+  return layer;
 }
 
 async function runMenuEntry(entry) {
@@ -1338,17 +1429,41 @@ function notice(text, bad) {
 const LOG_MAX = 5000;      // lines kept (the Qt Messages view's maximum block count)
 const logEl = el('pre', { class: 'log' });
 let logCount = 0;
+// the view follows new lines while it was at its end when last seen (Qt's text view): judged only while it is
+// shown, so lines added behind another tab or a hidden pane still bring it to the end when it shows again
+let logFollows = true;
+function logToEnd() { const scroller = logEl.parentElement; if (scroller) scroller.scrollTop = scroller.scrollHeight; }
 /* 'HH:MM:SS [level] message', coloured by level (MainWindow.log_message); a multi-line message stays one block */
-function logLine(level, message) {
+function logEntry(level, message, clock) {
   level = String(level || 'info').toLowerCase();
-  const scroller = logEl.parentElement;
-  const atBottom = !scroller || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
-  logEl.append(el('div', { class: level }, el('span', { class: 'time', text: `${timeStamp()} [${level}] ` }),
-                  String(message).trimEnd()));
+  return el('div', { class: level }, el('span', { class: 'time', text: `${clock || timeStamp()} [${level}] ` }),
+            String(message).trimEnd());
+}
+let pageLogStart = null, logRestored = false;   // the first line this page logged; the previous server's lines shown
+function logLine(level, message) {
+  const entry = logEntry(level, message);
+  if (!pageLogStart) pageLogStart = entry;
+  logEl.append(entry);
   while (logEl.childElementCount > LOG_MAX) logEl.firstChild.remove();
   logCount++;
   setBadge('log', logCount);
-  if (scroller && atBottom) scroller.scrollTop = scroller.scrollHeight;
+  if (logFollows) logToEnd();
+}
+/* SSE job_log, first on every connection: the running / last job's messages with their server clocks, shown once per
+   page before its own lines (a reloaded page keeps the job's log; a reconnect already has it), after a restarted
+   server's carried-over lines and notice (its job is newer) */
+let jobLogShown = false;
+function showJobLog(lines) {
+  if (jobLogShown) return;
+  jobLogShown = true;
+  if (!lines.length) return;
+  const entries = lines.map(([clock, level, message]) => logEntry(level, message, clock));
+  if (logRestored || !pageLogStart || !pageLogStart.isConnected) logEl.append(...entries);
+  else pageLogStart.before(...entries);
+  while (logEl.childElementCount > LOG_MAX) logEl.firstChild.remove();
+  logCount += lines.length;
+  setBadge('log', logCount);
+  if (logFollows) logToEnd();
 }
 function clearLog() { logEl.replaceChildren(); logCount = 0; setBadge('log', ''); }
 // the Qt Messages view's context menu: its standard Copy / Select all, then Clear messages
@@ -1430,6 +1545,7 @@ const EVENT_HANDLERS = {
   study_finished: () => refresh(),
   study_failed: () => refresh(),
   log: (d) => logLine(d.level, d.message),
+  job_log: (d) => showJobLog(d.lines),
   run_status: (d) => showRunStatus(d),
   status: (d) => { if (d.text != null) notice(d.text); if (d.tab && panels.has(d.tab)) showPanel(d.tab); },   // MainWindow.show_status
   alert: (d) => alertDialog(d.title, d.text),   // run_api: a failure Qt shows in a message box
@@ -1674,17 +1790,19 @@ async function fileDialog({ mode = 'open', title = '', kind = 'model', initialNa
 }
 
 /* =========================================================================================================== theme */
-const THEMES = ['auto', 'light', 'dark'];
+const THEMES = ['system', 'light', 'dark'];   // app_settings.THEMES; localStorage only keeps it for the first paint
 const darkQuery = matchMedia('(prefers-color-scheme: dark)');
 function resolvedTheme() {
   const set = document.documentElement.dataset.theme;
   return set === 'light' || set === 'dark' ? set : darkQuery.matches ? 'dark' : 'light';
 }
-function applyTheme(theme) {
-  if (theme === 'auto') delete document.documentElement.dataset.theme;
+function applyTheme(theme, save = true) {
+  if (!THEMES.includes(theme)) throw new Error(`unknown theme ${theme}`);
+  if (theme === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
   $('btnTheme').textContent = `Theme: ${theme}`;
   localStorage.setItem('open_sol.theme', theme);
+  if (save) postJSON('/api/settings', { key: 'theme', value: theme }).catch((e) => showError('Theme not saved', e.message, e.traceback));
   emit('theme', resolvedTheme());
 }
 
@@ -1717,6 +1835,10 @@ const OS = window.OS = {
   theme: resolvedTheme,
   refresh,
   nodeMenu: openNodeMenu,
+  // OS.menu(entries, x, y, owner): a menu of node-menu-shaped entries ({label, run, enabled, children, separator,
+  // reason, key}) at client (x, y); OS.menuShownBy(owner): that menu is open (a second press on its button closes it)
+  menu: (entries, x, y, owner = null) => { closeMenu(); openMenu(entries, x, y); menuOwner = menuEl ? owner : null; },
+  menuShownBy: (owner) => !!menuEl && owner !== null && menuOwner === owner,
   fileDialog,
   colormap: colormapTable,
   start,
@@ -1730,7 +1852,11 @@ registerPanel('log', { title: 'Messages', area: 'bottom', order: 0,
   mount: (host) => {
     host.classList.add('scroll');
     host.append(el('div', { class: 'panelbar' }, el('button', { text: 'Clear', title: 'Clear the messages', onclick: clearLog })), logEl);
-  } });
+    host.addEventListener('scroll', () => {   // a user scroll (only while shown: a hidden view has no height)
+      if (host.clientHeight > 0) logFollows = host.scrollTop + host.clientHeight >= host.scrollHeight - 4;
+    });
+  },
+  shown: () => { if (logFollows) logToEnd(); } });
 registerPanel('issues', { title: 'Validation', area: 'bottom', order: 10,
   mount: (host) => { host.classList.add('scroll'); host.append(issuesHost); }, update: renderIssues });
 registerPanel('progress', { title: 'Progress', area: 'bottom', order: 20,
@@ -1741,6 +1867,8 @@ let startCalled = false;
 async function start() {
   if (startCalled) throw new Error('OS.start() called twice');
   startCalled = true;
+  const cached = localStorage.getItem('open_sol.theme');
+  applyTheme(THEMES.includes(cached) ? cached : 'system', false);   // first paint; loadLayout reads app_settings
   await loadLayout();   // before placing: moved panels and pane sizes come from app_settings 'layout'
   S.started = true;     // panels registered from now on are placed at once
   for (const panel of [...panels.values()]) panel.area = panelArea(panel.id, panel.home);
@@ -1756,19 +1884,20 @@ async function start() {
   $('treePane').querySelector('.body').addEventListener('contextmenu', treeBackgroundMenu);
   wireSplitters();
   document.addEventListener('keydown', onKeyDown);
+  document.addEventListener('keydown', () => { keyboardInput = true; }, true);
+  document.addEventListener('pointerdown', () => { keyboardInput = false; }, true);
   document.addEventListener('click', whatsThisClick, true);
   $('modal').addEventListener('pointerdown', (e) => { if (e.target === $('modal') && !S.quitting) closeModal(); });
   document.addEventListener('pointerdown', (e) => {
-    if (menuEl && !menuEl.contains(e.target) && !$('menubar').contains(e.target)) closeMenu();
+    if (menuEl && !menuEl.contains(e.target) && !$('menubar').contains(e.target)) { closeMenu(); menuOpener = null; }
   });
   // a tab / window closed with unsaved changes asks first (the browser's own question: Qt's closeEvent)
   window.addEventListener('beforeunload', (e) => { if (S.dirty.dirty && !S.quitting && !S.reloading) { e.preventDefault(); e.returnValue = ''; } });
   $('btnTheme').onclick = () => {
-    const now = localStorage.getItem('open_sol.theme') || 'auto';
+    const now = localStorage.getItem('open_sol.theme');
     applyTheme(THEMES[(THEMES.indexOf(now) + 1) % THEMES.length]);
   };
   darkQuery.addEventListener('change', () => emit('theme', resolvedTheme()));
-  applyTheme(localStorage.getItem('open_sol.theme') || 'auto');
   renderProgressPanel();
   restorePreviousLog();
   connect();          // onopen refetches the state and the run status
