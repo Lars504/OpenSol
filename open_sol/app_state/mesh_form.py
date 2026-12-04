@@ -2,6 +2,7 @@
 forms with them): the refinement, axis, band, segment and memory override Params and tips, the Meshes overview, estimate
 and automatic sizes texts, the mesh form's placeholders and the mesh edits as document.mutate apply functions (each
 looks its mesh up by name inside the mutate)."""
+import math
 from dataclasses import replace
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
@@ -260,6 +261,7 @@ MESH_AXES_TITLE = 'Per-axis options (graded and automatic modes)'
 BANDS_TIP = 'Bands between two coordinates of this axis with a finer cell size; only this axis is refined there.'
 BANDS_UNUSED_TIP = 'Bands are not used while the cells of this axis are given directly.'
 ADD_REFINEMENT_BLOCKER = 'Add a geometry object first'
+REFINED_MODE_ONLY = 'Used in the Graded and Automatic mesh modes only (Mesh mode above).'
 
 
 def mesh_values(mesh_spec) -> dict:
@@ -513,6 +515,38 @@ def element_build_texts(kind) -> tuple:
            + (' (cut by the shown layer or cut plane).' if kind == TETRAHEDRON_MESH else '.')
            + f'\n\nBuilding the model makes the same {noun} (the mesher gives the same mesh for the same model).')
     return noun.capitalize(), tip, noun
+
+
+def element_mesh_text(kind, n_elements, n_nodes, smallest_quality=None, n_poor=0, min_angle=None, built=False):
+    """Status line of an element mesh made by Build mesh (built: made by building the model): counts and quality
+    (tetrahedra: smallest radius ratio and poor elements; triangles: smallest angle in degrees)."""
+    noun = element_build_texts(kind)[2]
+    if kind == TETRAHEDRON_MESH:
+        quality_text = (f', smallest radius ratio {smallest_quality:.2g}' if smallest_quality is not None else ''
+                        ) + (f' ({n_poor:,} poor elements)' if n_poor else '')
+    else:
+        quality_text = (f', smallest angle {float(min_angle):.1f}°'
+                        if isinstance(min_angle, (int, float)) and math.isfinite(min_angle) else '')
+    source = 'built with the model' if built else 'Build mesh'
+    return f'{n_elements:,} {noun}, {n_nodes:,} nodes{quality_text} ({source}).'
+
+
+def element_build_status(kind, pending=False, failure='', mesh_text='', outdated=False, auto_limit=None) -> str:
+    """Status text under Build mesh: meshing, the failure, the shown mesh (element_mesh_text), outdated, or not
+    meshed yet (auto_limit: the mesh view meshes it when shown up to that many estimated elements)."""
+    noun = element_build_texts(kind)[2]
+    if pending:
+        return 'Meshing…'
+    if failure:
+        return f'Meshing failed: {failure}'
+    if mesh_text:
+        return mesh_text
+    if outdated:
+        return f'The {noun} made earlier no longer match this mesh and model: build the mesh again.'
+    if auto_limit is not None:
+        return (f'Not meshed yet: the mesh view meshes it when shown (up to {auto_limit:,} estimated elements), else '
+                'press Build mesh.')
+    return 'Not meshed yet: press Build mesh.'
 
 
 def refinement_rows(spec, mesh_spec) -> list:

@@ -1,7 +1,6 @@
 """Mesh nodes (ModelSpec.meshes): the Meshes overview and the mesh form (a SettingsPanel mixin) with its size,
 refinement and axis editors, memory override, element mesh build and estimate texts (GUI thread, CPU only)."""
 import html
-import math
 from functools import partial
 
 from PySide6 import QtCore, QtWidgets
@@ -18,7 +17,7 @@ from ..app_state.mesh_form import (
     REFINEMENT_WHERE_TIP as _REFINEMENT_WHERE_TIP, RESET_AUTOMATIC_SIZES_TIP as _RESET_AUTOMATIC_SIZES_TIP,
     SEGMENT_PARAMS as _SEGMENT_PARAMS, SEGMENT_PROFILE_ENTRIES, SEGMENT_PROFILE_TIP as _SEGMENT_PROFILE_TIP,
     add_mesh_axis_edit, add_mesh_band_edit, add_mesh_segment_edit, add_refinement_edit, automatic_sizes_state,
-    axis_cell_mode as _axis_cell_mode, element_build_texts, memory_override_edit, memory_override_offered,
+    axis_cell_mode as _axis_cell_mode, element_build_status, element_build_texts, element_mesh_text, memory_override_edit, memory_override_offered,
     memory_override_value, mesh_adders, mesh_axes_hint, mesh_axes_shown, mesh_axis_adders, mesh_axis_cells_edit,
     mesh_axis_edit, mesh_axis_item_edit, mesh_badge_text, mesh_estimate_text, mesh_form_numbers, mesh_form_params,
     mesh_methods_lines, mesh_user_entries, mesh_users, mesh_users_edit, mesh_value_edit, mesh_values,
@@ -208,7 +207,7 @@ class MeshFormMixin:
         """'Triangles' / 'Tetrahedra' group of an element mesh form: Build mesh (the mesher alone, on the worker;
         the industry-standard build-all step) and the state of the elements the canvas shows (tetrahedra: cut by its
         shown plane)."""
-        title, tip, noun = element_build_texts(kind)
+        title, tip, _noun = element_build_texts(kind)
         auto_limit = AUTO_PREVIEW_MAX_TETRAHEDRA if kind == TETRAHEDRON_MESH else AUTO_PREVIEW_MAX_ELEMENTS
         button = QtWidgets.QPushButton('Build mesh')
         button.setToolTip(rich_tooltip(tip))
@@ -227,28 +226,17 @@ class MeshFormMixin:
             store, mesh_name = self._mesh_store, self._form_mesh(self._document.spec).name
             drawing = store.drawing(mesh_name)
             button.setEnabled(not store.pending(mesh_name))
-            failure = store.failure(mesh_name)
-            if store.pending(mesh_name):
-                text = 'Meshing…'
-            elif failure:
-                text = f'Meshing failed: {failure}'
-            elif drawing is not None:
+            mesh_text = ''
+            if drawing is not None:
                 data = drawing.lines
-                source = 'built with the model' if drawing.source == 'built' else 'Build mesh'
-                if drawing.kind == TETRAHEDRON_MESH:
-                    quality_text = (f', smallest radius ratio {data.smallest_quality:.2g}'
-                                    + (f' ({data.n_poor:,} poor elements)' if data.n_poor else ''))
-                else:
-                    angle = data.quality.get('min_angle')
-                    quality_text = (f', smallest angle {float(angle):.1f}°'
-                                    if isinstance(angle, (int, float)) and math.isfinite(angle) else '')
-                text = f'{data.n_elements:,} {noun}, {data.n_points:,} nodes{quality_text} ({source}).'
-            elif store.outdated(mesh_name):
-                text = f'The {noun} made earlier no longer match this mesh and model: build the mesh again.'
-            else:
-                text = (f'Not meshed yet: the mesh view meshes it when shown (up to {auto_limit:,} estimated '
-                        'elements), else press Build mesh.')
-            status.setText(text)
+                tetrahedra = drawing.kind == TETRAHEDRON_MESH
+                mesh_text = element_mesh_text(
+                    drawing.kind, data.n_elements, data.n_points,
+                    smallest_quality=data.smallest_quality if tetrahedra else None,
+                    n_poor=data.n_poor if tetrahedra else 0,
+                    min_angle=None if tetrahedra else data.quality.get('min_angle'), built=drawing.source == 'built')
+            status.setText(element_build_status(kind, store.pending(mesh_name), store.failure(mesh_name), mesh_text,
+                                                store.outdated(mesh_name), auto_limit))
         _on_click(button, build)
         refresh()
         self._refreshers.append(refresh)
