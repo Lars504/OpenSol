@@ -41,7 +41,7 @@ from ..model.scene_3d import build_scene
 from ..viz.curve_figure import (AxesData, AxisTicks, ColorbarData, CurveData, ImageLayer, SceneData, ScaleBarData,
                                 TextLabel, save_curve_figure)
 from ..viz.scene_figure import DEFAULT_VIEW, PLANE_CELLS, draw_scene_3d, new_scene_axes
-from . import results_api, scene_api
+from . import scene_api
 from .plot_export import CSS_PX_PER_INCH, PX_PER_PT, _export_path, _ticks
 
 _RENDER_LOCK = threading.Lock()   # matplotlib figures rendered one at a time
@@ -157,11 +157,11 @@ def _scene_items(items):
 
 def _colorbar(app, req):
     """ColorbarData of the shown field with the client's colour limits (the field_image query), linear values."""
-    _, field, display, colormap, _ = app.scene_field.snapshot()
+    _, field, display, style, _ = app.scene_field.snapshot()
     if field is None:
         raise ValueError('colorbar: no field is shown')
-    scale = scene_api._color_query(req, field, display)
-    lut = colormap_lut(shown_colormap(field, colormap)).astype(np.float64) / 255.0
+    scale = scene_api._color_query(req, field, display, style)
+    lut = colormap_lut(shown_colormap(field, style.colormap)).astype(np.float64) / 255.0
     lut = np.column_stack((lut, np.ones(len(lut))))
     ticks = colorbar_ticks(scale.low, scale.high, scale.log)
     positions = [10.0 ** position if scale.log else position for position, _ in ticks]
@@ -258,23 +258,22 @@ def _preview_scene(app):
 
 
 def _preview_planes(app):
-    """([FieldData] of the shown field on the x / y / z cuts, note, colormap): read on the worker, cached per shown
-    field (gui.results.fetch_cut_planes)."""
-    field_key, field, _, colormap, _ = app.scene_field.snapshot()
-    state = results_api._bridge_snapshot(app)
-    if field is None or field.plane is None or state.results_spec is None or state.last_build_summary is None:
-        return [], CUT_PLANES_NO_FIELD_TEXT, None
-    if state.busy:
-        return [], CUT_PLANES_BUSY_TEXT, None
-    cache = app.preview3d_cache
+    """([FieldData] of the shown field on the x / y / z cuts, note, FieldStyle): read on the worker, cached per shown
+    field (gui.results.fetch_cut_planes; colours: the Results panel's, gui.results.cut_plane_colors)."""
+    field_key, field, _, style, _ = app.scene_field.snapshot()
     with app.doc_lock:
-        generation = app.document_generation
-    key = (generation, field_key, id(state.last_build_summary))
+        generation, state = app.document_generation, app.bridge_state
+        results_spec, build, busy = state.results_spec, state.last_build_summary, bool(state.busy)
+    if field is None or field.plane is None or results_spec is None or build is None:
+        return [], CUT_PLANES_NO_FIELD_TEXT, style
+    if busy:
+        return [], CUT_PLANES_BUSY_TEXT, style
+    cache = app.preview3d_cache
+    key = (generation, field_key, id(build))
     with cache.lock:
         if cache.planes_key == key:
             planes, note = cache.planes
-            return planes, note, colormap
-    build = state.last_build_summary
+            return planes, note, style
     centres = {axis: list(getattr(build, f'{axis}_centers', ()) or ()) for axis in 'xyz'}
     planes_wanted = preview_cut_planes(tuple(field.plane), centres)
 
@@ -288,7 +287,7 @@ def _preview_planes(app):
         planes, note = [], cut_planes_failed_text(error_message(exc))
     with cache.lock:
         cache.planes_key, cache.planes = key, (planes, note)
-    return planes, note, colormap
+    return planes, note, style
 
 
 def _preview_query(values):
@@ -317,10 +316,11 @@ def _preview_parts(app, stretch, planes_on):
     scene, note = _preview_scene(app)
     if scene is None:
         return None, note, None
-    planes, planes_note, colormap = _preview_planes(app) if planes_on else ([], '', None)
+    planes, planes_note, style = _preview_planes(app) if planes_on else ([], '', None)
     options = {'material_colors': MATERIAL_COLORS, 'category_colors': CATEGORY_COLORS,
                'highlight_color': HIGHLIGHT_COLOR, 'z_stretch': preview_z_stretch(scene.size, stretch),
-               'field_planes': planes, 'cmap': colormap if planes else None}
+               'field_planes': planes, 'cmap': style.colormap if planes else None,
+               'symmetric': style.symmetric if planes else None}
     return scene, preview_note(scene.problems, planes_note if planes_on else ''), options
 
 
