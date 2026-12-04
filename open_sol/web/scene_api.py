@@ -35,8 +35,9 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
   POST /api/scene/build_mesh (view query) {}: Build mesh of the view's active mesh at its shown sweep values
                              (mesh_api's ElementMeshStore) -> {refusal}
 Edit routes (tools, ROI commit, clicks, draw tools): scene_edit; Export plot and the 3D preview: scene_export (both
-registered from here). SSE added: scene_field {key}, scene_field_style {key}, scene_sweep {running: [parameter, value] | null} (a running
-sweep's value: on_event sweep_step, cleared by study_finished / study_failed and a document replace).
+registered from here). SSE added: scene_field {key}, scene_field_style {key}, scene_sweep {running: [parameter, value]
+| null} (a running sweep's value: on_event sweep_step, cleared by study_finished / study_failed and a document
+replace).
 
 Thread rule (gui sub file): request threads run only spec / schema / expressions / numpy geometry / estimates. The
 document is read under `app.doc_lock`; the evaluation runs on a private spec copy outside it and is cached per

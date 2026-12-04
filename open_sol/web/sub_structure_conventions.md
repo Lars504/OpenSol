@@ -94,9 +94,23 @@ there and in `static/` together.
 - Colormaps reach the page as a 255-entry lookup table with uint8 colour indices (255 = not finite), never as JS
   colormap copies; the field view's style (colour limits, log) is a query of the field image / detail GETs.
 - The canvas field shows what the Results panel shows: results.js dispatches the DOM event `os:field-shown` with its
-  whole GET /api/results/field query (snapshot, kept, live, dft included), canvas.js posts it to `/api/scene/field`
-  (one post in flight, the latest next), read again by `app.read_results_field`; SSE `scene_field` switches every page
-  to the field view. The server keeps ONE shown field per process (`app.scene_field`, cleared on document replace).
+  whole GET /api/results/field query (snapshot, kept, live, dft included) plus its colours (colormap, symmetric, the
+  fixed replay range as color_range), canvas.js posts it to `/api/scene/field`, read again by
+  `app.read_results_field`; SSE `scene_field` switches every page to the field view. A later colour change is
+  `os:field-style` -> `/api/scene/field_style` (no re-read; SSE `scene_field_style`). Posts go one at a time in
+  dispatch order (a style after a waiting field joins it). The server keeps ONE shown field + style per process
+  (`app.scene_field`, cleared on document replace).
+- The scene carries the document `generation`: a new one (New / Open / a copy) makes canvas.js drop every view choice,
+  tool state, profile and 3D view (gui: the canvas is reset on document replace).
+- View in browser has ONE handler (results.js `viewInBrowser`): the canvas button emits the local event
+  `view_in_browser_requested` synchronously inside its click, so window.open still runs before any await.
+- Export plot / Export 3D preview ask through `OS.fileDialog` (kind 'export'), never `window.prompt`.
+- Mouse (pyqtgraph ViewBox, never aspect-locked): left drag pans, right drag zooms about the press point (1.02 per
+  px), the wheel zooms 1.02 per 1/8 notch; over the left / bottom axis margin (Axes shown) each acts on that axis
+  alone. The browser context menu is suppressed over the plot (no ViewBox menu: Fit and Export plot are buttons).
+  Polygon ROI (pg.PolyLineROI): a click on an edge inserts a vertex, a vertex's right click offers 'Remove handle'
+  (off at 3 vertices), both commit at once; a right press during a handle drag puts it back. A chorded press arrives
+  as `pointermove` with `button` 2, not as `pointerdown`.
 - Fit decisions: the server sends `fit` keys (`canvas_model.fit_state` as JSON strings) and the box; canvas.js only
   compares strings (another sweep value keeps the zoom).
 - Edits mutate `document.spec` in place: read under doc_lock into `spec.copy()`, evaluate outside it; evaluated
@@ -134,8 +148,8 @@ there and in `static/` together.
 - A running sweep's value is server state (`app.scene_running`, set by the `sweep_step` hook, cleared on study end /
   document replace): the hook broadcasts `scene_sweep` itself after setting it (hooks run after the broadcast that
   triggered them). A finished sweep's results value comes with the shown field (`POST /api/scene/field`
-  `sweep_value`, else from its `kept` index); the session's own field of a finished sweep shows the model values (Qt:
-  the session parameters).
+  `sweep_value`, else its `kept` index, else the session's own: `results_sweep_value` with
+  `model.analytic.built_parameters(results_spec, last_study_summary)`, the parameters the session was built at).
 - Cross-panel canvas events are local OS events (`OS.emit`): `profile_line`, `field_cut_requested`, `canvas_tool`
   out; `profile_line_set` ({p0: null, p1: null}: start the profile tool), `results_meshes`, `highlight` in (canvas.js
   header). The 3D preview panel (`preview3d`) renders on the

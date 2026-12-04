@@ -1,12 +1,15 @@
 /* Model canvas panel: the geometry, mesh and field views of gui.canvas.ModelCanvas on a 2D canvas, drawn from the
    server's scene (open_sol/web/scene_api.py: every rule, text, colour, colour scale and readout is Python). This file
-   keeps the view choices (mode, 3D view / layer / cut, sweep slider choice), pans / zooms (equal aspect, drag pans,
-   wheel zooms, double click fits; 'Stretch z' unlocks the aspect of side views), draws and asks the server. Tools
+   keeps the view choices (mode, 3D view / layer / cut, sweep slider choice), pans / zooms (pyqtgraph's: drag pans,
+   right drag and wheel zoom, over an axis that axis alone; double click fits), draws and asks the server. Tools
    (scene_edit.py, canvas_edit rules): Select (click: /api/scene/click selects / toggles; side views: double click picks
    the Top view's layer), rectangle / circle / ellipse / line rubber bands (preview and shape from the server), polygon
    (clicks, double click / Enter closes, Esc cancels), point; Del deletes the selection (/api/scene/delete); the
-   current object's ROI handles are dragged here and committed once on release (/api/scene/roi_commit). Line profile
-   tool: a segment over the field, OS event 'profile_line'. A shown field comes from the Results panel (POST /api/scene/field; SSE scene_field). The scale bar
+   current object's ROI handles are dragged here and committed once on release (/api/scene/roi_commit; polygon: an
+   edge click inserts a vertex, a vertex's right click offers Remove handle). Line profile tool: a segment over the
+   field, OS event 'profile_line'. A shown field and its colours come from the Results panel (DOM events
+   os:field-shown / os:field-style -> POST /api/scene/field / field_style; SSE scene_field / scene_field_style); View
+   in browser emits 'view_in_browser_requested' (results.js answers). The scale bar
    replaces the axes by default ('Axes' shows them). Export plot redraws into a display list for scene_export.py.
    The '3d' panel is the 3D preview (server PNG, drag to turn, right-drag to zoom).
    OS API (added here): OS.canvasTool(name?) -> tool, OS.canvasTools(), OS.canvasAddObjectKinds(),

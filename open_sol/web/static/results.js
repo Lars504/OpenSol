@@ -747,7 +747,7 @@
     // set_symmetric, show_field's color_range: the fixed replay limits); canvas.js listens to 'os:field-style' too
     const reply = F.shown && F.shown.reply;
     const fixed = F.shown && F.shown.kind === 'frame' && F.fixed.checked && reply && reply.fixed_levels;
-    return { colormap: F.cmap.value === 'auto' ? null : F.cmap.value, symmetric: F.symmetricBox.checked,
+    return { colormap: F.cmap.value || null, symmetric: F.symmetricBox.checked,   // '': the field's own
              color_range: fixed ? reply.fixed_levels.plain : null };
   }
 
