@@ -20,8 +20,10 @@ there and in `static/` together.
 - Errors: `server.USER_ERRORS` -> `{ok: false, error}`; anything else -> HTTP 500 + an `error` SSE event + stderr.
 - Loopback hosts only by default; the Host / Origin / JSON content-type checks (`_Handler._origin_allowed`) guard against
   other web pages driving the server (it can open, save and run files). Remote use: SSH tunnel.
-- `model_view.tree` repeats `gui.model_tree._tree_nodes`'s node order with plainer labels (that one needs Qt helpers):
-  a new tree node goes into both.
+- Model tree: `model_view.tree` is `app_state.tree.tree_nodes` as JSON (the Qt tree's nodes, labels and tooltips) and
+  its context menus are `app_state.tree.node_actions` (`GET /api/tree/actions`, run by `POST /api/tree/action`;
+  model_view is an extension for these routes): a node or menu rule changes there, never in app.js, which only draws
+  the entries (separators collapsed as QMenu does; `rename_node` asks for `new_name` first).
 - Settings (`app_settings.AppSettings`, one per process: `app.app_settings`, made before the extensions register and
   reused by `settings_api`): one JSON file shared by every server process; each write is read-modify-write of its own
   key under an inter-process file lock (atomic replace), so never cache and write back the whole object. Open / Save

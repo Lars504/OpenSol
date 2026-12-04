@@ -169,6 +169,14 @@ input[type="checkbox"] { accent-color: var(--accent); }
         box-shadow: var(--shadow); padding: 4px; min-width: 150px; }
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 5px 10px; }
 .menu button:hover:not(:disabled) { background: var(--panel-2); }
+.menu button { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.menu button.off { opacity: 0.45; cursor: default; }
+.menu button.off:hover { background: none; }
+.menu button .check { width: 1em; flex: none; }
+.menu button .label { flex: 1; }
+.menu button .sub { flex: none; opacity: 0.7; }
+.menu hr { border: 0; border-top: 1px solid var(--rule); margin: 4px 2px; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 
 /* ---- settings form ---- */
 .form { padding: 8px 10px 16px; }

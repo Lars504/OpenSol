@@ -85,8 +85,8 @@ def register(app):
 
     def action(app, req):
         body = req.json
-        if not isinstance(body, dict) or not isinstance(body.get('op'), str) or not isinstance(body.get('args', {}),
-                                                                                                dict):
+        if not (isinstance(body, dict) and isinstance(body.get('op'), str)
+                and isinstance(body.get('args') or {}, dict)):
             raise ValueError('expected a JSON object {"op": ..., "args": {...}}')
         with app.doc_lock:
             result = run_node_action(app.document, body['op'], body.get('args'))

@@ -30,7 +30,7 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   plot of its curves). Issues are placed on nodes only through `issue_node_path`; mutate fns look nodes up by name.
 - Node tables: a new node kind is an entry in every table at the top of document.py (SECTIONS, _ROOT_NODES,
   _NAMED_NODES, _TREE_NODE_KINDS, _PARENT_NODES, _SECTION_OF_KIND, _REFERENCED_KINDS) and in `spec_renames` /
-  `delete_node`, then in each front end's tree.
+  `delete_node`, then in `tree.tree_nodes` / `node_actions` (both front ends draw them).
 - Shared front-end logic (port_plan.md section 0): Qt-free code both GUIs need moves here and the gui module
   re-exports it (gui is imported by nothing outside gui); web imports it from here, never a copy. So far:
   `examples` (Examples menu catalog, raw JSON only; `examples_menu_tree` = the menu as JSON, the same tree
@@ -45,6 +45,14 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   (`pixel`; Qt: `_tolerance(1)`); results are plain floats / tuples / numpy arrays, never Qt symbols or pens (the
   front end maps style names: gui.canvas `_PG_SYMBOLS` / `_GLYPH_PEN_STYLES`). A rule change there changes both
   canvases: keep the Qt behaviour the reference.
+- Model tree (`tree`): node order, labels (mesh sizes from `tree_mesh_estimates`), plain-text tooltips
+  (`tooltip_paragraphs`: Qt passes them to `rich_tooltip`, web joins them), mesh colours, disabled state, issue
+  placement (`issues_by_node`) and the context menus (`node_actions` -> entries with op / args / enabled / reason, run
+  by `run_node_action`: ModelDocument methods plus `set_estimation`). gui.model_tree only draws them (QTreeWidget,
+  QMenu, in-place rename for `RENAME_OP`); web.model_view sends them as JSON. A menu rule (what fits, why not, which
+  node offers what) is changed there only; the Qt menu is the reference. Helpers it needs: `mesh_texts` (mesh colours
+  by index, kind / size / summary texts, `physics_mesh_name`, `coupling_mesh_text`; gui.helpers re-exports them) and
+  `estimation` (blocker, on / off edit, tree label, overview; gui.estimation_form re-exports them).
 - Settings forms: `form_text` (editor texts and parse rules, number / quantity texts, Param label / tooltip / readback,
   `FormContext` with `problem` / `readback`, `selection_entries`; gui.forms re-exports them) and `node_forms` (node
   titles, tips, `DOMAIN_PARAMS`, Param rewrites `axis_params` / `feature_params` / `coupling_params` /

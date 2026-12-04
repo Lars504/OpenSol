@@ -27,6 +27,8 @@
      OS.refresh()            coalesced GET /api/state refetch + redraw (then the 'state' event)
      OS.genericForm(el, path, state)    the built-in generic editor of node `path` drawn into el (forms.js calls it on
                              a {fallback: true} answer); repeated calls with unchanged data are no-ops (keeps focus)
+     OS.nodeMenu(x, y, path) the context menu of node `path` at client (x, y) (the tree's right-click menu: entries
+                             and rules from GET /api/tree/actions)
      OS.start()              called once by index.html
    Sections below: helpers, state, errors, HTTP, events bus, panels, toolbar, tree, settings form, issues / status,
    log / progress, server events, live-frame heatmap, modals (file browser, template picker), layout, OS, start. */
@@ -332,31 +334,22 @@ function wireToolbar() {
 }
 
 /* ==================================================================================================== model tree */
-function issuesByPath() {
-  const map = new Map();
-  for (const issue of (S.state.issues || [])) {
-    const key = pathKey(issue.path);
-    map.set(key, worse(map.get(key), issue.severity));
-  }
-  return map;
-}
-
 function renderTree() {
-  const severities = issuesByPath();
   const selectedKey = pathKey(S.state.selected);
   let selectedRow = null;
   const build = (node) => {
     const key = pathKey(node.path);
     const kids = node.children || [];
     const open = kids.length && !S.collapsed.has(key);
-    let severity = severities.get(key);
+    let severity = node.level || null;   // issues shown at this node (app_state.tree.issues_by_node)
     if (kids.length && !open) {   // a collapsed node shows the worst issue below it
-      const walk = (n) => { for (const c of n.children || []) { severity = worse(severity, severities.get(pathKey(c.path))); walk(c); } };
+      const walk = (n) => { for (const c of n.children || []) { severity = worse(severity, c.level || null); walk(c); } };
       walk(node);
     }
-    const row = el('div', { class: 'row' + (key === selectedKey ? ' selected' : '') + (node.enabled === false ? ' disabled' : ''),
-                            title: node.kind || '', tabindex: '-1' },
+    const row = el('div', { class: 'row' + (key === selectedKey ? ' selected' : '') + (node.disabled ? ' disabled' : ''),
+                            title: node.tooltip || null, tabindex: '-1' },
       el('span', { class: 'twist', text: kids.length ? (open ? '▾' : '▸') : '' }),
+      node.color ? el('span', { class: 'swatch', style: `background:${node.color}` }) : null,
       severity ? el('span', { class: `dot ${severity}`, title: severity }) : null,
       el('span', { text: node.label ?? String(node.path) }));
     row.addEventListener('click', (e) => {
@@ -367,7 +360,7 @@ function renderTree() {
     row.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       if (key !== pathKey(S.state.selected)) select(node.path);
-      nodeMenu(e.clientX, e.clientY, node);
+      openNodeMenu(e.clientX, e.clientY, node.path);
     });
     if (key === selectedKey) selectedRow = row;
     const li = el('li', { class: open || !kids.length ? '' : 'collapsed' }, row);
@@ -403,96 +396,103 @@ function findTreeNode(path) {
   return walk(S.state && S.state.tree);
 }
 
-/* ---- node operations (tree context menu and the settings header) ---- */
-// node path head -> the `add` command's `what`; the model node adds physics
-const ADD_WHAT = { model: 'physics', parameters: 'parameter', parameter: 'parameter', geometry: 'geometry',
-                   selections: 'selection', selection: 'selection', materials: 'material', material: 'material',
-                   physics: 'feature', feature: 'feature', couplings: 'coupling', coupling: 'coupling',
-                   meshes: 'mesh', mesh: 'mesh', solvers: 'solver', solver: 'solver', derived_values: 'derived_value',
-                   derived: 'derived_value', analytic_curves: 'analytic_curve', curve: 'analytic_curve',
-                   derived_curves: 'derived_curve', derived_curve: 'derived_curve' };
-// the ModelDocument adders' arguments: [name, required]
-const ADD_ARGS = { parameter: [], geometry: [['kind', true]], selection: [['kind', true]], material: [['library', false]],
-                   physics: [['type_name', true]], feature: [['physics', true], ['type_name', true]],
-                   coupling: [['type_name', true], ['source', true], ['target', true]], solver: [['type_name', true]],
-                   mesh: [['kind', false], ['physics', false]], derived_value: [], analytic_curve: [],
-                   derived_curve: [['plot', false]] };
-const LIST_NODES = new Set(['parameter', 'geometry', 'selection', 'material', 'physics', 'feature', 'coupling', 'mesh',
-                            'solver', 'derived', 'curve', 'derived_curve']);
+/* ---- node context menus (tree right click, the settings header's Actions button) ----
+   GET /api/tree/actions?path=<JSON> -> {actions}: app_state.tree.node_actions, the Qt tree's menus as data; entries
+   {label, op, args, enabled, reason (tooltip), prefix (of a refusal), checked (null: no check mark), color (mesh
+   swatch), children (non-empty: a submenu)} or {separator: true}. An entry runs through POST /api/tree/action {op,
+   args}; 'rename_node' asks for args.new_name first. Every rule (what fits, why not) is the server's. */
+const RENAME_OP = 'rename_node';
+let menuEl = null;   // the open menu: its layers (the menu and its open submenus) are children of this element
+let menuToken = 0;   // bumped by closeMenu: a menu reply arriving after a close / newer request is dropped
+function closeMenu() { menuToken += 1; if (menuEl) { menuEl.remove(); menuEl = null; } }
 
-function nodeActions(node) {
-  const path = node.path;
-  const head = Array.isArray(path) ? path[0] : null;
-  const actions = [];
-  const what = ADD_WHAT[head];
-  if (what) {
-    const prefill = what === 'feature' ? { physics: path[1] } : {};
-    actions.push([`Add ${what.replace('_', ' ')}…`, () => addNode(what, prefill)]);
-  }
-  if (LIST_NODES.has(head) && path.length >= 2) {
-    actions.push(['Rename…', () => {
-      const name = prompt('New name', path[path.length - 1]);
-      if (name !== null && name !== path[path.length - 1]) run('rename', { path, name });
-    }]);
-    actions.push(['Duplicate', () => run('duplicate', { path })]);
-    actions.push(['Move up', () => run('move', { path, delta: -1 })]);
-    actions.push(['Move down', () => run('move', { path, delta: 1 })]);
-    if (node.enabled !== undefined && (head === 'feature' || head === 'coupling')) {
-      actions.push([node.enabled ? 'Disable' : 'Enable', () => run('enable', { path, enabled: !node.enabled })]);
-    }
-    actions.push(['Delete', () => run('delete', { path })]);
-  }
-  return actions;
-}
-
-/* add {what, ...adder arguments}: a small form of the adder's arguments (free text; STUB until describe choices are
-   wired: the server refuses unknown types with the valid ones in the message) */
-function addNode(what, prefill) {
-  const args = ADD_ARGS[what] || [];
-  if (!args.length) { run('add', { what }); return; }
-  const inputs = args.map(([name, required]) => {
-    const input = el('input', { type: 'text', placeholder: required ? 'required' : 'optional' });
-    input.value = prefill[name] ?? '';
-    return [name, required, input];
-  });
-  const err = el('div', { class: 'err', hidden: true });
-  const submit = async () => {
-    const kwargs = { what };
-    for (const [name, required, input] of inputs) {
-      const v = input.value.trim();
-      if (v) kwargs[name] = v;
-      else if (required) { err.textContent = `${name} is required.`; err.hidden = false; input.focus(); return; }
-    }
-    const reply = await commandReply('add', kwargs);
-    if (!reply) return;
-    if (!reply.ok) { err.textContent = reply.error; err.hidden = false; return; }
-    closeModal();
-    refresh();
-  };
-  $('dialog').replaceChildren(
-    el('header', {}, el('span', { text: `Add ${what.replace('_', ' ')}` }), el('span', { class: 'grow' }),
-       el('button', { text: 'Close', onclick: closeModal })),
-    el('div', { class: 'form' }, el('div', { class: 'grid' }, inputs.map(([name, , input]) => {
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-      return [el('label', { text: name }), input];
-    }))),
-    err,
-    el('footer', {}, el('span', { class: 'grow' }), el('button', { text: 'Cancel', onclick: closeModal }),
-       el('button', { class: 'primary', text: 'Add', onclick: submit })));
-  $('modal').hidden = false;
-  (inputs.find(([, , i]) => !i.value) || inputs[0])[2].focus();
-}
-
-let menuEl = null;
-function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
-function nodeMenu(x, y, node) {
+async function openNodeMenu(x, y, path) {
   closeMenu();
-  menuEl = el('div', { class: 'menu' }, nodeActions(node).map(([label, action]) =>
-    el('button', { text: label, onclick: () => { closeMenu(); action(); } })));
+  const token = menuToken;
+  let reply;
+  try { reply = await getJSON(`/api/tree/actions?path=${encodeURIComponent(JSON.stringify(path))}`); }
+  catch (e) { showError('Could not read the node menu', e.message, e.traceback); return; }
+  if (token !== menuToken) return;
+  const entries = visibleEntries(reply && reply.actions);
+  if (!entries.length) return;             // no menu for this node (as an empty QMenu is not shown)
+  menuEl = el('div', { class: 'menu-root' });
   document.body.append(menuEl);
-  const r = menuEl.getBoundingClientRect();
-  menuEl.style.left = `${Math.min(x, innerWidth - r.width - 4)}px`;
-  menuEl.style.top = `${Math.min(y, innerHeight - r.height - 4)}px`;
+  menuLayer(entries, x, y, 0);
+}
+
+/* leading, trailing and repeated separators dropped (QMenu collapses them) */
+function visibleEntries(entries) {
+  const out = [];
+  for (const entry of entries || []) {
+    if (!entry.separator) out.push(entry);
+    else if (out.length && !out[out.length - 1].separator) out.push(entry);
+  }
+  while (out.length && out[out.length - 1].separator) out.pop();
+  return out;
+}
+
+function closeLayersFrom(depth) {
+  if (!menuEl) return;
+  for (const layer of [...menuEl.children]) if (Number(layer.dataset.depth) >= depth) layer.remove();
+}
+
+/* one menu layer at (x, y); a submenu opens on hover / click to the right of its entry (left when no room) */
+function menuLayer(entries, x, y, depth, leftEdge) {
+  closeLayersFrom(depth);
+  const layer = el('div', { class: 'menu', dataset: { depth: String(depth) } });
+  for (const entry of visibleEntries(entries)) {
+    if (entry.separator) { layer.append(el('hr')); continue; }
+    const sub = Array.isArray(entry.children) && entry.children.length > 0;
+    const off = !sub && !entry.enabled;
+    const btn = el('button', { class: off ? 'off' : null, title: entry.reason || null, 'aria-disabled': off ? 'true' : null },
+      el('span', { class: 'check', text: entry.checked === true ? '✓' : '' }),
+      entry.color ? el('span', { class: 'swatch', style: `background:${entry.color}` }) : null,
+      el('span', { class: 'label', text: entry.label }),
+      sub ? el('span', { class: 'sub', text: '▸' }) : null);
+    if (sub) {
+      const open = () => {
+        const r = btn.getBoundingClientRect();
+        menuLayer(entry.children, r.right - 2, r.top - 5, depth + 1, r.left + 2);
+      };
+      btn.addEventListener('pointerenter', open);
+      btn.addEventListener('click', open);
+    } else {
+      btn.addEventListener('pointerenter', () => closeLayersFrom(depth + 1));
+      btn.addEventListener('click', () => { if (off) return; closeMenu(); runMenuEntry(entry); });
+    }
+    layer.append(btn);
+  }
+  menuEl.append(layer);
+  const r = layer.getBoundingClientRect();
+  let left = x;
+  if (left + r.width > innerWidth - 4) left = leftEdge !== undefined ? leftEdge - r.width : innerWidth - r.width - 4;
+  layer.style.left = `${Math.max(4, left)}px`;
+  layer.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+}
+
+async function runMenuEntry(entry) {
+  if (!entry.op) return;
+  const args = { ...(entry.args || {}) };
+  if (entry.op === RENAME_OP) {
+    const old = args.path[args.path.length - 1];
+    const name = prompt('New name', old);
+    if (name === null || !name.trim() || name.trim() === old) return;
+    args.new_name = name.trim();
+  }
+  const what = entry.prefix || entry.label;
+  let res;
+  try {
+    res = await fetch('/api/tree/action', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                             body: JSON.stringify({ op: entry.op, args }) });
+  } catch (e) { showError(`${what} failed`, e.message); return; }
+  if (res.status === 400) {                // a refused edit (server USER_ERRORS)
+    let error = res.statusText;
+    try { error = (await res.json()).error || error; } catch (_) { /* no JSON body */ }
+    refused(what, error);
+    return;
+  }
+  if (!res.ok) { const err = await httpError(res); showError(`${what} failed`, err.message, err.traceback); return; }
+  refresh();
 }
 
 /* ================================================================================================= settings form */
@@ -596,7 +596,9 @@ function buildForm(path, node, nodeIssues) {
   const form = el('div', { class: 'form' },
     el('div', { class: 'title' }, el('span', { text: treeNode.label }), el('span', { class: 'grow' }),
        el('span', { class: 'hint', text: treeNode.kind || '' })),
-    el('div', { class: 'actions' }, nodeActions(treeNode).map(([label, action]) => el('button', { text: label, onclick: action }))));
+    el('div', { class: 'actions' }, el('button', {
+      text: 'Actions ▾', title: 'The context menu of this node (as a right click in the model tree)',
+      onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openNodeMenu(r.left, r.bottom + 2, path); } })));
   if (nodeIssues.length) {
     form.append(el('div', { class: 'issues' }, nodeIssues.map((i) =>
       el('div', { class: i.severity }, el('b', { text: `${cap(i.severity)}: ` }), i.message))));
@@ -1290,6 +1292,7 @@ const OS = window.OS = {
   theme: resolvedTheme,
   refresh,
   genericForm,
+  nodeMenu: openNodeMenu,
   start,
 };
 

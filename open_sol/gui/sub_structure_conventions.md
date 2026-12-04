@@ -79,7 +79,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   handler that edits the document defers with `QTimer.singleShot(0)`.
 - Node paths: tree, forms and issue placement use the node constants and helpers of app_state/document (app_state
   sub file), never a local copy.
-- Add physics menu (`ModelTree._add_physics_menu`, rebuilt on every context menu): one submenu per
+- Add physics menu (`app_state.tree._physics_menu`, rebuilt on every context menu; every tree menu is
+  `app_state.tree.node_actions`, ModelTree only draws it): one submenu per
   `schema.PHYSICS_GROUPS` entry; misfits (`physics_type_misfit`, also a missing `solver_backend`) disabled under 'Not
   available in this model' with the reason as tooltip. Only the physics present restrict it: `add_physics` switches
   2D <-> 3D in the same edit when the picked space needs it.
@@ -93,7 +94,8 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
 - Meshes (it must always be clear which mesh a physics uses): `MESHES_NODE` between Couplings and Solvers, one
   ('mesh', name) child per ModelSpec.meshes entry (rename / delete / move are 'all' edits; meshes[0] is the default, so
   `set_physics_mesh` stores '' for it and a move names the default mesh in the physics on it). Every view names and
-  colours meshes through the mesh helpers of gui/helpers (`mesh_color`: by index in spec.meshes), never its own text.
+  colours meshes through the mesh helpers (`app_state.mesh_texts`, re-exported by gui/helpers; `mesh_color`: by index
+  in spec.meshes), never its own text.
   The mesh form addresses its MeshSpec by the form's node name inside every mutate (`_form_mesh`). Canvas
   `_active_mesh_name` = the shown field's mesh in the field view, else `document.mesh_of_node(current node)`, else the
   default; 'Show mesh' draws the document's current estimate (triangles: the built ones; after mesh refinement the
@@ -102,7 +104,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   meshes exist only as summary 'convergence' adapted_meshes, so code showing the results' meshes takes them from there
   (`ResultsPanel._adapted_mesh_estimates` -> `canvas.set_results_meshes`). A run emits Built per level
   (`_refinement_level` counts them).
-- Switch-on blockers (`settings_panel._adaptation_blocker`, `estimation_form.estimation_blocker`) repeat validation's
+- Switch-on blockers (`settings_panel._adaptation_blocker`, app_state `estimation_blocker`) repeat validation's
   rules (`validate._check_adaptation` / `_check_estimation`): a new refusal there goes into the blocker too. The
   off-state groups re-check them in a refresher (a sweep or parity-sector edit only refreshes). AdaptationSpec.delta_s
   (scattering-parameter stop): a check box + number row; switching it changes the target choices (a 'None' target
@@ -156,7 +158,7 @@ Sub file of the root `structure_conventions.md`. GUI gotchas.
   `bridge.call`, and keep no solutions. With SweepSpec.reuse_build a sweep emits one Built only: views must not
   assume one per value.
 - GUI texts: shared wordings and formatters live in gui/forms (labels, `display_label`, `format_quantity`),
-  `helpers.format_duration` and `model_tree.RESULT_SETTINGS_TIPS`: grep there before writing a local one.
+  `helpers.format_duration` and `app_state.tree.RESULT_SETTINGS_TIPS`: grep there before writing a local one.
   `display_label` turns ASCII 'lambda = <nm> nm' into 'λ = <nm> nm' for display only: match and write raw labels.
   Tooltips show `Param.tip` (else help) / `summary` (else description) through `forms.rich_tooltip` (Qt wraps only
   rich-text tooltips). Text a user may want to copy (hints, errors, issues, estimates, banners, notes) is a

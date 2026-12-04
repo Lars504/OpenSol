@@ -17,7 +17,7 @@ Built-in protocol (the front end in static/ is written against it):
                          live_results {results, current}, memory {MemoryStatus fields}, device {DeviceInfo fields},
                          run_state {built, running, paused, job}, sweep_step / sweep_value_done {event fields,
                          current}, error {message, traceback}. current = False: a job of a replaced document.
-  GET  /api/state        {spec, tree, selected, node (model_view.node_dict: null for groups), geometry_group, issues,
+  GET  /api/state        {spec, tree (model_view.tree nodes), selected, node (model_view.node_dict: null for groups), geometry_group, issues,
                          can_undo, can_redo, undo_text, redo_text, dirty, path, version, run: {built, running, paused, job, results_current}, device, memory,
                          startup_errors}
   GET  /api/describe     model.describe.describe(as_dict=True) (?topic=<describe topic> for one topic)
@@ -80,7 +80,8 @@ from .app_settings import AppSettings
 from .jsonify import ArrayStore, to_jsonable
 from .worker_pump import WorkerPump
 
-EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_export', 'settings_api')
+EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'mesh_api', 'plot_export', 'settings_api',
+              'model_view')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 CLIENT_QUEUE_SIZE = 4000                    # SSE messages a slow client may lag behind before it is dropped
@@ -370,14 +371,13 @@ class WebApp:
     def state(self) -> dict:
         with self.doc_lock:
             document, pump = self.document, self.pump
-            spec = document.spec
             results_available = pump.results_spec is not None
-            node_paths = model_view.tree_paths(spec, self.registry, results_available)
+            tree, node_paths = model_view.tree(document, self.registry, results_available)
             run = pump.run_state()
             run['results_current'] = document.results_current(pump.results_spec)
             return to_jsonable({
                 'spec': document.spec_dict(),
-                'tree': model_view.tree(spec, self.registry, results_available),
+                'tree': tree,
                 'selected': list(document.current_node),
                 'node': model_view.node_dict(document.spec_dict(), document.current_node),
                 'geometry_group': list(document.geometry_group),
