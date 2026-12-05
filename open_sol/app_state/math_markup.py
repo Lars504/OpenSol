@@ -376,29 +376,31 @@ def _mathml_node(node, display, previous, cell_start) -> str:
 
 @lru_cache(maxsize=4096)
 def tex_to_mathml(tex, display=True) -> str:
-    """One <math> element (MathML Core) of an equation of the subset; ValueError naming the offending token."""
+    """The equation as MathML Core (display: display style, a block); ValueError naming the offending token. One
+    <math> element, but for lines aligned at '&': a grid <span class="math-aligned"> of one <math> per cell, the cells
+    alternating right / left aligned (Chromium lays out <mtd> content from the left whatever its text-align)."""
     lines = _parse(tex)
-    mode = 'block' if display else 'inline'
-    if len(lines) == 1 and len(lines[0]) == 1:
-        body = f'<mrow>{_mathml_row(lines[0][0], display)}</mrow>'
-    else:
-        aligned = any(len(line) > 1 for line in lines)
-        width = max(len(line) for line in lines)
-        rows = []
-        for line in lines:
-            cells = []
-            for column in range(width):
-                nodes = line[column] if column < len(line) else ()
-                if aligned:
-                    align = 'right' if column % 2 == 0 else 'left'
-                    pad = '0 0 0 1em' if column % 2 == 0 and column else '0'
-                    cell_style = f' style="text-align:{align};padding:{pad}"'
-                else:
-                    cell_style = ' style="text-align:center;padding:0"'
-                cells.append(f'<mtd{cell_style}>{_mathml_row(nodes, display, cell_start=column > 0)}</mtd>')
-            rows.append(f'<mtr>{"".join(cells)}</mtr>')
-        body = f'<mtable style="border-spacing:0 0.35em">{"".join(rows)}</mtable>'
-    return f'<math display="{mode}">{body}</math>'
+    style = ' displaystyle="true"' if display else ''
+    if not any(len(line) > 1 for line in lines):
+        if len(lines) == 1:
+            body = f'<mrow>{_mathml_row(lines[0][0], display)}</mrow>'
+        else:   # centred lines
+            body = ('<mtable style="border-spacing:0 0.35em">'
+                    + ''.join(f'<mtr><mtd style="padding:0">{_mathml_row(line[0], display)}</mtd></mtr>'
+                              for line in lines) + '</mtable>')
+        return f'<math display="{"block" if display else "inline"}"{style}>{body}</math>'
+    width = max(len(line) for line in lines)
+    cells = []
+    for line in lines:
+        for column in range(width):
+            nodes = line[column] if column < len(line) else ()
+            align = 'right' if column % 2 == 0 else 'left'
+            pad = ';padding-left:1.5em' if column % 2 == 0 and column else ''
+            cells.append(f'<span style="text-align:{align}{pad}"><math{style}>'
+                         f'{_mathml_row(nodes, display, cell_start=column > 0)}</math></span>')
+    grid = 'grid' if display else 'inline-grid'
+    return (f'<span class="math-aligned" style="display:{grid};grid-template-columns:repeat({width},auto);'
+            f'justify-content:center;align-items:baseline;row-gap:0.4em">{"".join(cells)}</span>')
 
 
 # ---- plain Unicode text ---------------------------------------------------------------------------------------------

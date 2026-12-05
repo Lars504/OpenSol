@@ -216,6 +216,11 @@ class FlowStep:
     reported_factors: tuple = ()         # cuDSS permanent bytes of each factor its physics' solvers keep (reported)
     study_rest: tuple | None = None      # the only physics' work box: _Builder.place_study_rest (untimed study time)
     actions: tuple = ()                  # a set-up box: _Builder.place_set_up_actions
+    # teaching fields of the model-level boxes (model, mesh, materials, couplings, output; core.solve_method
+    # docstring: TeX subset, (symbol, meaning) pairs, app_state.flow_diagrams spec): _MODEL_TEACHING
+    equation: str = ''
+    symbols: tuple = ()
+    diagram: str = ''
 
     def measured_phase(self, phase):
         """The summary phase_memory record of run phase `phase` (MemoryEntry.phase) of this step, None when the run
@@ -444,6 +449,25 @@ class SolveFlow:
     methods: tuple = ()
     stages: tuple = ()
     study_rest: tuple | None = None
+    contexts: tuple = ()      # (('mesh:<m>' | 'physics:<p>', dict), ...): the model numbers of the teaching diagrams
+
+    def context_of(self, key) -> dict:
+        """The diagram context (app_state.flow_diagrams docstring) of a box: a physics' boxes (set-up, work, its
+        solver jobs) that of the physics, a mesh / materials box that of its mesh, any other box that of the first
+        mesh ({} without one)."""
+        contexts = dict(self.contexts)
+        kind, _, rest = key.partition(':')
+        if kind in ('physics', 'work'):
+            name = rest
+        elif kind == 'solver':
+            name = rest.rsplit(':', 1)[0]
+        else:
+            name = ''
+        if name and f'physics:{name}' in contexts:
+            return contexts[f'physics:{name}']
+        if kind in ('mesh', 'materials') and f'mesh:{rest}' in contexts:
+            return contexts[f'mesh:{rest}']
+        return next((context for owner, context in self.contexts if owner.startswith('mesh:')), {})
 
     def method_of(self, step):
         """The FlowMethod shown in the box `step` (a study box of its physics), None for any other box or when the
@@ -545,9 +569,14 @@ def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=froz
     loops = _loops(spec, builder)
     totals = _totals(spec, backend, memory, run_time, overheads, study_time, build_record, study_summary,
                      study_overheads, noun)
+    contexts = dict(builder.contexts)
+    for name, (_start, _end, _roles) in physics_lanes.items():
+        mesh_name = builder.mesh_of_physics.get(name)
+        contexts[f'physics:{name}'] = physics_context(contexts.get(f'mesh:{mesh_name}', {}), builder.study_counts,
+                                                      backend, builder.tolerances.get(name), study_summary, name)
     return SolveFlow(builder.finished_steps(), tuple(builder.rows), lanes, loops, links, totals, tuple(notes), backend,
                      measured, _model_memory(backend, memory, study_summary), noun[0], builder.repeat_labels, methods,
-                     tuple(builder.stages), study_rest)
+                     tuple(builder.stages), study_rest, tuple(contexts.items()))
 
 
 def op_text(op) -> str:
@@ -594,6 +623,9 @@ class _Builder:
         self.study_tail = ('model',)    # the last study step, or the last boxes below it
         self.bad_times = []     # labels of time items whose seconds are not finite (an estimate bug)
         self.repeat_labels = ()   # pass labels of a repeated study (place_repeats, then the measured ones)
+        self.contexts = {}        # 'mesh:<m>' / 'physics:<p>' -> diagram context (mesh_context, physics_context)
+        self.tolerances = {}      # physics -> the tolerance of its first solver job that has one
+        self.study_counts = None  # time_estimate.StudyCounts of the study (add_study_steps), None when unknown
 
     def _row(self, kind, label=None):
         if kind not in self.row_of_kind or kind in _STUDY_ROW_KINDS:
@@ -611,7 +643,7 @@ class _Builder:
                            'after': tuple(after), 'memory': [], 'time': [], 'not_estimated': [],
                            'measured_stages': [], 'measured_study_seconds': None, 'timed_estimate_seconds': None,
                            'measured_study_repeats': [], 'measured_phases': (), 'reported_factors': (),
-                           'study_rest': None, 'actions': ()}
+                           'study_rest': None, 'actions': (), **_MODEL_TEACHING.get(kind, _NO_TEACHING)}
         self.order.append(key)
 
     def finished_steps(self):
@@ -633,6 +665,8 @@ class _Builder:
         dimensions = getattr(spec, 'dimensions', None)
         subtitle = f'{dimensions}D model' if dimensions else ''
         self._add('model', 'model', self._row('model'), (0.0, 1.0), 'Check and prepare the model', subtitle, facts)
+        if solver_backend(spec) == 'cpu':
+            self.steps['model']['equation'] = r'\text{memory the run needs} \le \text{free main memory}'
 
     def add_mesh_steps(self, mesh_name, estimate, start, end):
         mesh_spec = next((mesh for mesh in self.spec.meshes if mesh.name == mesh_name), None)
@@ -642,8 +676,12 @@ class _Builder:
         facts.append(('Used by', ', '.join(users) or 'nothing'))
         self._add(f'mesh:{mesh_name}', 'mesh', self._row('mesh'), (start, end), f"Mesh '{mesh_name}'",
                   _mesh_subtitle(kind, estimate), facts, after=('model',))
+        self.steps[f'mesh:{mesh_name}'].update(_mesh_teaching(kind, self.spec.dimensions))
         self._add(f'materials:{mesh_name}', 'materials', self._row('materials'), (start, end),
                   f"Materials on '{mesh_name}'", f'{len(self.spec.materials)} materials', after=(f'mesh:{mesh_name}',))
+        if kind != TENSOR_MESH:
+            self.steps[f'materials:{mesh_name}'].update(_ELEMENT_MATERIALS_TEACHING)
+        self.contexts[f'mesh:{mesh_name}'] = mesh_context(estimate, self.spec.dimensions)
 
     def add_physics_steps(self, physics_spec, mesh_name, start, end, roles, plain_roles):
         name = physics_spec.name
@@ -656,6 +694,9 @@ class _Builder:
             solver_type = resolved.solver_type
             self.solver_types[(name, role)] = solver_type
             precision = resolved_precision(solver_type, resolved.values)
+            tolerance = resolved.values.get('tolerance')
+            if isinstance(tolerance, (int, float)) and not isinstance(tolerance, bool) and 0.0 < tolerance < 1.0:
+                self.tolerances.setdefault(name, float(tolerance))
             grid = solver_grid(self.spec, physics_spec)
             chosen_by = f"solver node '{resolved.node}'" if resolved.node else 'Automatic'
             chosen.append(f'{SOLVER_ROLES.get(role, role)}: {solver_type.label} ({chosen_by})')
@@ -720,6 +761,7 @@ class _Builder:
             study_type, counts, problem = None, None, str(exc)
         else:
             problem = ''
+        self.study_counts = counts
         label = study_type.label if study_type is not None else str(spec.study.type)
         count_facts = [(name, f'{value:.6g}' if isinstance(value, float) else str(value))
                        for name, value in sorted((counts.counts if counts is not None else {}).items())]
@@ -1567,6 +1609,103 @@ def _mesh_facts(estimate):
         facts.append(('Counts', 'from the built mesh' if getattr(estimate, 'counts_built', False)
                       else 'estimated from the element sizes (build the mesh for exact counts)'))
     return facts
+
+
+# --- teaching fields and diagram contexts ---------------------------------------------------------------------------
+
+_NO_TEACHING = {'equation': '', 'symbols': (), 'diagram': ''}
+# box kind -> its teaching fields (FlowStep.equation / symbols / diagram); a mesh's depend on its kind (_mesh_teaching)
+_MODEL_TEACHING = {
+    'model': {'equation': r'\text{memory the run needs} \le \text{memory free on the graphics card}',
+              'symbols': (), 'diagram': ''},
+    'materials': {'equation': r'p_{c} = p(\text{material painted on cell } c)',
+                  'symbols': (('p_{c}', 'a material property stored for cell c: thermal conductivity, permittivity, '
+                                        'density, ... (one array per property and field)'),),
+                  'diagram': ''},
+}
+_ELEMENT_MATERIALS_TEACHING = {
+    'equation': r'p_{e} = p(\text{material painted on element } e)',
+    'symbols': (('p_{e}', 'a material property stored for element e: thermal conductivity, permittivity, density, '
+                          '... (one value per element)'),)}
+
+
+def _mesh_teaching(kind, dimensions) -> dict:
+    """Teaching fields of a mesh box: how a field becomes numbers on this kind of mesh."""
+    if kind == TENSOR_MESH:
+        axes = ('x', 'y', 'z')[:max(int(dimensions), 1)]
+        index = ','.join('ijk'[:len(axes)])
+        count = r'\,'.join(f'n_{axis}' for axis in axes)
+        return {'equation': rf'u(\mathbf{{x}}) &\approx u_{{{index}}} \quad \text{{inside cell }} ({index}) \\ '
+                            rf'N &= {count} \quad \text{{numbers per field}}',
+                'symbols': ((rf'u_{{{index}}}', 'the value of a field (temperature, potential, ...) in that cell'),
+                            (', '.join(f'n_{axis}' for axis in axes), 'the number of cells along '
+                             + ', '.join(axes)),
+                            ('N', 'the unknowns of one field: one per cell')),
+                'diagram': 'mesh_patch'}
+    tetrahedra = kind == 'tetrahedra'
+    return {'equation': r'u(\mathbf{x}) \approx \sum_{i} u_i\, \varphi_i(\mathbf{x})',
+            'symbols': (('u_i', 'the value of the field at node i: these are the unknowns'),
+                        (r'\varphi_i', 'the basis function of node i: 1 at node i, 0 at every other node, a simple '
+                                       'polynomial inside each ' + ('tetrahedron' if tetrahedra else 'triangle'))),
+            'diagram': 'fem_tet' if tetrahedra else 'fem_p1'}
+
+
+def mesh_context(estimate, dimensions) -> dict:
+    """The diagram context of a mesh (app_state.flow_diagrams docstring lists the keys) from its estimate (None: the
+    dimension only)."""
+    context = {'dimension': int(dimensions)}
+    if estimate is None:
+        return context
+    context['mesh_kind'] = estimate.kind
+    if estimate.kind == TENSOR_MESH:
+        sides = estimate.npml_sides
+        widths = {'x': estimate.dx_cells, 'y': estimate.dy_cells, 'z': estimate.dz_cells}
+        for axis, count in zip('xyz', estimate.window_axis_cells):
+            context[f'n{axis}'] = int(count)
+            cells, low = widths[axis], int(sides.get(f'{axis}_lo', 0))
+            window = cells[low:len(cells) - int(sides.get(f'{axis}_hi', 0))]
+            if len(window):
+                context[f'd{axis}'] = float(min(window))
+            context[f'{axis}_widths'] = tuple(float(width) for width in cells[:16])
+            context[f'padding_{axis}'] = low
+        context['cells'] = int(estimate.n_cells)
+        if estimate.dt is not None:
+            context['dt'] = float(estimate.dt)
+    else:
+        for key, name in (('elements', 'n_elements'), ('nodes', 'n_nodes'), ('edges', 'n_edges'),
+                          ('faces', 'n_faces')):
+            value = getattr(estimate, name, None)
+            if isinstance(value, (int, float)) and value > 0:
+                context[key] = int(value)
+        context['h_min'], context['h_max'] = float(estimate.dx_min), float(estimate.dx_max)
+        context['cells'] = int(estimate.n_elements)
+    return context
+
+
+def physics_context(mesh, counts, backend, tolerance, study_summary, physics) -> dict:
+    """The diagram context of a physics: its mesh's (mesh_context) and the study's numbers (counts: a
+    time_estimate.StudyCounts or None), the run backend, its first solver tolerance and, after a run, the residual
+    history its summary records (nonlinear_solve)."""
+    context = dict(mesh)
+    context['backend'] = backend
+    if counts is not None:
+        context['study'] = counts.type
+        values = counts.counts
+        for key, name in (('duration', 'duration'), ('frequencies', 'harmonic_points'), ('wanted', 'eigenpairs'),
+                          ('iterations', 'iterations')):
+            if isinstance(values.get(name), (int, float)) and values[name] > 0:
+                context[key] = values[name]
+        if 'dt' in context and 'duration' in context:
+            context['steps'] = int(math.ceil(context['duration'] / context['dt']))
+    if tolerance is not None:
+        context['tolerance'] = tolerance
+    record = ((study_summary or {}).get('nonlinear_solve') or {}).get(physics) if isinstance(study_summary,
+                                                                                             dict) else None
+    if isinstance(record, dict) and record.get('residual_history'):
+        context['residuals'] = tuple(float(value) for value in record['residual_history'])
+        if isinstance(record.get('tolerance'), (int, float)):
+            context['tolerance'] = float(record['tolerance'])
+    return context
 
 
 # --- study steps ----------------------------------------------------------------------------------------------------
