@@ -304,6 +304,14 @@ there and in `static/` together.
   results objects); a click fetches only the details.
 - Save picture: `.svg` is the server's `picture.svg`; `.png` is that SVG rendered by the page at twice its size and
   written by the server (it checks the PNG signature).
+- The reading path (numbered cards beside the chart) is `app_state.flow_story.story`, sent with the chart (same
+  cache) as server HTML (MathML, inline SVG, every model text escaped there); flow.js only places it, keeps the
+  scroll position and open expanders across a redraw, and links cards and boxes through `story.box_cards` (a box
+  click scrolls to its first card, a card click selects its box and pans it into view). Diagram SVGs use the page's
+  CSS variables, so they follow the theme; the chart SVG keeps its fixed light palette (shared with the Qt window).
+- Running step: on each change of the `run_status` event's `flow_stage` (phase, progress stage: `RunStatus`) the
+  page fetches `/api/flow/running` (`flow_story.running_boxes`) and marks those boxes / cards, with the run status'
+  memory gauge text in a banner; an unknown progress stage is an HTTP 400 shown as an error, never a silent blank.
 
 ## Run status, Save run, windows, Quit (`run_api`, `windows_api`)
 

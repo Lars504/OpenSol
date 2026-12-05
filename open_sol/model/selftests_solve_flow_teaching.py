@@ -229,7 +229,7 @@ def _flow_errors(errors, name, flow, stage_names):
 
 
 def _example_checks(add, stage_names):
-    from ..api.common import load
+    from ..io.model_io import load_model
     from ..app_state.document import ModelDocument
     from ..app_state.flow_view import document_flow
     from .schema import get_registry
@@ -239,7 +239,7 @@ def _example_checks(add, stage_names):
     for path in examples:
         name = str(path.relative_to(_EXAMPLES))
         try:
-            flow = document_flow(ModelDocument(registry, load(str(path))))
+            flow = document_flow(ModelDocument(registry, load_model(str(path))))
         except Exception as error:   # noqa: BLE001
             errors.at(f'{name} · solve flow', error)
             continue
