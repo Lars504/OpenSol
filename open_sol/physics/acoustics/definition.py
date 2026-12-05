@@ -1201,8 +1201,53 @@ _ELASTIC_UPDATE_SYMBOLS = (
     (r'v_{a}, v_{b}', 'update factors of a cell face, from its density and damping (rho: the mean of the two cells)'),
     (r'S', 'Courant factor (the courant setting, at most 1)'),
     (r'c_{\mathrm{max}}', 'the fastest wave speed the stiffness and density of any cell allow'))
-_AXISYMMETRIC_SYMBOL = ((r'x, y', 'here r and z; the ring geometry adds the hoop stress sigma_theta theta and 1 / r '
-                                  'terms, not written out'),)
+# axisymmetric (r, z) (kernels.py header, axisymmetric.kernel_rows / density_shares / radial_stability_factor): the
+# hoop stress at the cell centres, conservative (1/r) d(r s)/dr forces, c_tt = c11 and c_rt = c_zt = c12
+_AXISYMMETRIC_EQUATION = (
+    r'\rho \frac{\partial v_{r}}{\partial t} &= \frac{1}{r} \frac{\partial (r \sigma_{rr})}{\partial r} + '
+    r'\frac{\partial \sigma_{rz}}{\partial z} - \frac{\sigma_{\theta\theta}}{r} - \rho \gamma v_{r}, '
+    r'\qquad \rho \frac{\partial v_{z}}{\partial t} = \frac{1}{r} \frac{\partial (r '
+    r'\sigma_{rz})}{\partial r} + \frac{\partial \sigma_{zz}}{\partial z} - \rho \gamma v_{z} \\ '
+    r'\frac{\partial \sigma_{rr}}{\partial t} &= c_{11} \frac{\partial v_{r}}{\partial r} + c_{12} \left( '
+    r'\frac{\partial v_{z}}{\partial z} + \frac{v_{r}}{r} \right), \qquad \frac{\partial '
+    r'\sigma_{zz}}{\partial t} = c_{12} \left( \frac{\partial v_{r}}{\partial r} + \frac{v_{r}}{r} '
+    r'\right) + c_{22} \frac{\partial v_{z}}{\partial z} \\ \frac{\partial '
+    r'\sigma_{\theta\theta}}{\partial t} &= c_{12} \left( \frac{\partial v_{r}}{\partial r} + '
+    r'\frac{\partial v_{z}}{\partial z} \right) + c_{11} \frac{v_{r}}{r}, \qquad \frac{\partial '
+    r'\sigma_{rz}}{\partial t} = c_{66} \left( \frac{\partial v_{r}}{\partial z} + \frac{\partial '
+    r'v_{z}}{\partial r} \right)')
+_AXISYMMETRIC_SYMBOLS = (
+    (r'v_{r}, v_{z}', 'velocity of the material along the radius and along the axis [m/s]'),
+    (r'\sigma_{rr}, \sigma_{zz}, \sigma_{rz}', 'stresses in the drawn half-plane [Pa]'),
+    (r'\sigma_{\theta\theta}', 'hoop stress [Pa]: the pull around the ring that a radial motion stretches'),
+    (r'\rho', 'density [kg/m^3]'),
+    (r'c_{11}, c_{12}, c_{22}, c_{66}', 'stiffness [Pa]; the hoop terms take c_11 and c_12, exact for isotropic '
+                                        'solids and fluids (c_11 = c_22 = rho c_p^2, c_66 = rho c_s^2, c_12 = c_11 - 2 '
+                                        'c_66), an approximation for other materials'),
+    (r'\gamma', 'damping rate of the material [1/s] (acoustic_damping)'))
+_AXISYMMETRIC_UPDATES = (r'v_{r}^{n+1/2} &= v_{a} v_{r}^{n-1/2} + v_{b} \left( \frac{1}{r} D_{r} (r \sigma_{rr}) + '
+                         r'D_{z} \sigma_{rz} - \frac{\bar{\sigma}_{\theta\theta}}{r} \right)^{n}, \qquad v_{z}^{n+1/2} '
+                         r'= v_{a} v_{z}^{n-1/2} + v_{b} \left( \frac{1}{r} D_{r} (r \sigma_{rz}) + D_{z} \sigma_{zz} '
+                         r'\right)^{n} \\ \sigma_{rr}^{n+1} &= \sigma_{rr}^{n} + \Delta t \left( c_{11} D_{r} v_{r} + '
+                         r'c_{12} \left( D_{z} v_{z} + \frac{\bar{v}_{r}}{r} \right) \right)^{n+1/2} \quad \text{(}'
+                         r'\sigma_{zz}\text{ alike)} \\ \sigma_{\theta\theta}^{n+1} &= \sigma_{\theta\theta}^{n} + '
+                         r'\Delta t \left( c_{12} \left( D_{r} v_{r} + D_{z} v_{z} \right) + c_{11} \frac{\bar{v}_{r}}'
+                         r'{r} \right)^{n+1/2}, \qquad \sigma_{rz}^{n+1} = \sigma_{rz}^{n} + \Delta t \, c_{66} \left( '
+                         r'D_{z} v_{r} + D_{r} v_{z} \right)^{n+1/2} \\ v_{a} &= \frac{1 - k}{1 + k}, \quad v_{b} = '
+                         r'\frac{\Delta t}{\rho (1 + k)}, \quad k = \frac{\gamma \Delta t}{2} \\ \Delta t &= '
+                         r'\frac{S}{c_{\mathrm{max}} \sqrt{F / \Delta r_{\mathrm{min}}^{2} + 1 / \Delta '
+                         r'z_{\mathrm{min}}^{2}}}')
+_AXISYMMETRIC_UPDATE_SYMBOLS = (
+    (r'D_{r}, D_{z}', 'difference of the two neighbouring values divided by their distance'),
+    (r'n', 'time step number: velocities live half a step between the stresses'),
+    (r'\bar{v}_{r}', 'mean of the two radial velocities of a cell, at its centre radius'),
+    (r'\bar{\sigma}_{\theta\theta}', 'hoop stress of the two cells either side of the face, weighted by their widths'),
+    (r'v_{a}, v_{b}', 'update factors of a cell face, from its density and damping (rho: the two half cells weighted '
+                      'by their ring volumes)'),
+    (r'S', 'Courant factor (the courant setting, at most 1)'),
+    (r'F', 'radial stability factor, at least 1 (about 1.05 on even cells): the hoop terms stiffen the cells near '
+           'the axis'),
+    (r'c_{\mathrm{max}}', 'the fastest wave speed the stiffness and density of any cell allow'))
 _ACOUSTIC_CPML_EQUATION = (r'\frac{\partial F}{\partial x} &\to \frac{\partial F}{\partial x} + \psi, \qquad '
                            r'\psi^{n+1} = b \psi^{n} + a \frac{\partial F}{\partial x} \\ b &= e^{-d \Delta t}, \quad '
                            r'a = b - 1, \quad d = d_{0} \, \delta^{2}, \quad d_{0} = \frac{3 c \, \mathrm{ln}(1 / R)}'
@@ -1236,7 +1281,8 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
     optical = any(coupling.enabled and coupling.source == name and coupling.type == ACOUSTO_OPTIC_COUPLING_TYPE_NAME
                   for coupling in context.spec.couplings)
     duration = _study_duration(context)
-    speed = courant / (dt * _cell_weights(mesh, is_axisymmetric(settings_values))[2]) if dt else 0.0
+    axisymmetric = is_axisymmetric(settings_values)
+    speed = courant / (dt * _cell_weights(mesh, axisymmetric)[2]) if dt else 0.0
     if dt:
         count = (f'The {_seconds_text(duration)} are covered in {math.ceil(duration / dt - 1e-9):,} steps of '
                  f'{_seconds_text(dt)}' if duration else f'Steps of {_seconds_text(dt)}')
@@ -1248,8 +1294,9 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
         'fields', 'Advance the waves by one time step (velocity-stress leap-frog)',
         f'{count}: {limit}. Each step updates the velocities on the cell faces from the stresses around them, then the '
         f'stresses in the cell centres from the new velocities, in all {cells:,} cells.',
-        terms=('velocity_stress', 'courant'), work=(TIME_STEP_ITEM,), equation=_ELASTIC_UPDATES,
-        symbols=_ELASTIC_UPDATE_SYMBOLS,
+        terms=('velocity_stress', 'courant'), work=(TIME_STEP_ITEM,),
+        equation=_AXISYMMETRIC_UPDATES if axisymmetric else _ELASTIC_UPDATES,
+        symbols=_AXISYMMETRIC_UPDATE_SYMBOLS if axisymmetric else _ELASTIC_UPDATE_SYMBOLS,
         diagram=f'leapfrog:fields=elastic,dt={dt:.4g}' if dt else 'leapfrog:fields=elastic')]
     pushes = []
     if velocity_sources:
@@ -1269,7 +1316,9 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
         steps.append(MethodStep(
             'layers', 'Absorb the outgoing waves (perfectly matched layer)',
             f"In the outermost {settings_values['pml_cells']} cells at the {', '.join(absorbing)} the waves are "
-            'damped as they update, more strongly the deeper they go, so they leave the model without reflecting.',
+            'damped as they update, more strongly the deeper they go, so they leave the model without reflecting.'
+            + (' Around the axis the layers stretch the derivatives only, not the 1 / r hoop terms.' if axisymmetric
+               else ''),
             terms=('pml',), equation=_ACOUSTIC_CPML_EQUATION, symbols=_ACOUSTIC_CPML_SYMBOLS,
             diagram=f"pml:cells={int(settings_values['pml_cells'])},order=2"))
     trace_run, trace_host = (tuple(labels_) for labels_ in traces)
@@ -1292,8 +1341,9 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
     set_up = (f'The velocities and stresses sit on the {nx} x {ny} = {cells:,} cells, absorbing layers included. The '
               'build computes the density and stiffness of every cell and from them the time step: nothing is '
               'solved, the study only steps.')
-    return SolveMethod(tuple(steps), set_up=set_up, equation=_ELASTIC_EQUATION,
-                       symbols=_ELASTIC_SYMBOLS + (_AXISYMMETRIC_SYMBOL if is_axisymmetric(settings_values) else ()),
+    return SolveMethod(tuple(steps), set_up=set_up,
+                       equation=_AXISYMMETRIC_EQUATION if axisymmetric else _ELASTIC_EQUATION,
+                       symbols=_AXISYMMETRIC_SYMBOLS if axisymmetric else _ELASTIC_SYMBOLS,
                        diagram='velocity_stress_grid')
 
 
