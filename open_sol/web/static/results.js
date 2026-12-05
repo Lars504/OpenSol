@@ -255,20 +255,21 @@
       const request = this.request();
       const token = ++this.token;
       if (!request) { this.payload = null; this.fill(); return; }
-      let reply;
       this.inflight = true;
-      try { reply = await OS.post(`${this.api}/view`, { ...request, compared: this.compared }); }
-      catch (e) { if (token === this.token) { this.error.textContent = e.message; } return; }
-      finally {
+      try {   // the reply in hand is drawn first, then (finally) the latest request is asked
+        let reply;
+        try { reply = await OS.post(`${this.api}/view`, { ...request, compared: this.compared }); }
+        catch (e) { if (token === this.token) { this.error.textContent = e.message; } return; }
+        if (token !== this.token) return;
+        if (!reply.available) { this.payload = null; this.fill(); this.error.textContent = reply.message || ''; return; }
+        this.payload = reply;
+        this.arrays = new Map();
+        if (this.onPayload) this.onPayload(reply);
+        this.fill();
+      } finally {
         this.inflight = false;
         if (this.again) { this.again = false; this.refresh(); }
       }
-      if (token !== this.token) return;
-      if (!reply.available) { this.payload = null; this.fill(); this.error.textContent = reply.message || ''; return; }
-      this.payload = reply;
-      this.arrays = new Map();
-      if (this.onPayload) this.onPayload(reply);
-      this.fill();
     }
 
     fill() {   // plot choices (kept by name), then units and series
@@ -665,6 +666,8 @@
     F.frames = null;
     F.dft = null;
     F.cutCentres = null;
+    ++cutToken;          // a cut_centres reply of the old model is dropped
+    F.sliderKey = null;  // the slider is set up again
     F.viewRange = null;
     F.readout.textContent = '';
     F.tools.forget();
@@ -759,6 +762,9 @@
     fillSelect(F.physics, v.physics.map((p) => [p.name, p.text, p.tip]), had);
     if (!had && v.primary_physics) F.physics.value = v.primary_physics;
     fillComponents(true);
+    // the physics' own cut positions again for new results (a rebuild can change its mesh: gui _on_built) or another
+    // physics (the first one included); a document edit keeps them
+    if (newResults || F.physics.value !== had) fetchCutCentres();
     fillSelect(F.cmap, v.colormaps.map((name, i) => [i ? name : '', name]), F.cmap.value);
     const planes = planeChoices();
     F.planeLabel.hidden = F.planeRow.hidden = F.exportVolume.hidden = !planes;
@@ -768,7 +774,8 @@
     }
     fillSelect(F.keptSel, v.kept_values.map((k) => [k.index === null ? '' : String(k.index), k.label]), F.keptSel.value);
     F.keptLabel.hidden = F.keptSel.hidden = v.kept_values.length < 2;
-    setupSlider();
+    // only when the snapshots it addresses changed: a reload after an edit keeps the slider, the replay and its frames
+    if (newResults || sliderKey() !== F.sliderKey) setupSlider();
     if (selection()) sendLiveField(selection());
     if (v.available && !v.busy && selection() && (!F.shown || (newResults && (F.shown.kind === 'state' || F.shown.kind === 'live')))) {
       showState(true);
@@ -799,14 +806,24 @@
 
   async function onPhysics() {
     fillComponents(false);
+    const physics = F.physics.value;
+    await fetchCutCentres();
+    if (F.physics.value === physics) onFieldChosen();   // else the newer choice shows its own field
+  }
+
+  // 3D, several meshes (a physics tip names its mesh): the shown physics' own cut positions (gui
+  // _fetch_mesh_cut_centres); until they land, and when refused, the views' planes. The latest request wins.
+  let cutToken = 0;
+  async function fetchCutCentres() {
+    const token = ++cutToken, physics = F.physics.value;
     F.cutCentres = null;
-    if (R.views.planes && R.views.physics.some((p) => p.tip)) {   // several meshes: the physics' own cut positions
-      try {
-        const reply = await OS.api(`/api/results/cut_centres?${qs({ physics: F.physics.value })}`);
-        if (reply.available) { F.cutCentres = reply.planes; fillPositions(true); }
-      } catch (e) { failed('Results: cut positions not fetched', e); }
-    }
-    onFieldChosen();
+    if (!R.views.planes || !physics || !R.views.physics.some((p) => p.tip)) return;
+    let reply;
+    try { reply = await OS.api(`/api/results/cut_centres?${qs({ physics })}`); }
+    catch (e) { if (token === cutToken) failed('Results: cut positions not fetched', e); return; }
+    if (token !== cutToken || !reply.available) return;
+    F.cutCentres = reply.planes;
+    fillPositions(true);
   }
 
   function onFieldChosen() {   // gui _apply_field_choice: symmetric default, live field; then show
@@ -862,6 +879,9 @@
   let fieldToken = 0;
   async function readField(query, kind, retried = false) {   // GET /api/results/field -> shown
     const token = ++fieldToken;
+    // another view replaces the replay: a frame still in flight is dropped (else it would land over this read)
+    stopReplay();
+    ++frameToken;
     let reply;
     try { reply = await OS.api(`/api/results/field?${qs(query)}`); }
     catch (e) { setMessage(`Field not read: ${e.message}`, true); return null; }
@@ -971,9 +991,12 @@
     return entry ? entry.snapshots : null;
   }
 
+  // what the slider addresses: the kept sweep value and its snapshots (count, start)
+  const sliderKey = () => JSON.stringify([keptIndex(), snapshotInfo() || null]);
   function setupSlider() {
     stopReplay();
     F.frames = null;
+    F.sliderKey = sliderKey();
     const info = snapshotInfo();
     const count = info ? info.count : 0;
     F.slider.max = String(Math.max(0, count - 1));
@@ -1050,7 +1073,10 @@
     if (index > 0 && index >= Number(F.slider.max)) index = 0;
     F.slider.value = String(index);
     snapshotLabel();
-    if (!(await showFrame(index)) || F.playing !== playing) return;
+    await showFrame(index);
+    // paused, failed or replaced by another view meanwhile: F.playing changed; a false return with this replay still
+    // playing is a newer frame on its way (a dragged slider): the replay goes on from it (advance waits for it)
+    if (F.playing !== playing) return;
     startTimer();
   }
 
@@ -1118,6 +1144,7 @@
     if (!frames || !(index >= 0 && index < frames.count)) return false;
     const token = ++frameToken;
     ++fieldToken;   // a field read still in flight would replace the frame
+    const query = fieldQuery({ snapshot: index, kept: keptIndex() });   // the frame's own (exports, cut plot, pins)
     prefetch(frames, index);
     F.frameLoading = true;
     let frame;
@@ -1134,7 +1161,7 @@
     F.frameLoading = false;
     if (F.frames !== frames) return false;
     pauseFollow();
-    showField({ ...frame, kind: 'frame', query: fieldQuery({ snapshot: index, kept: keptIndex() }) });
+    showField({ ...frame, kind: 'frame', query });
     return true;
   }
 
@@ -1384,10 +1411,9 @@
   }
 
   /* ---- exports / View in browser ---- */
-  function shownBody(path) {
+  function shownBody(path) {   // the drawn field's own query (a replay frame's names its snapshot, not the slider's)
     const query = { ...F.shown.query, unfold: F.unfold.checked, path };
     delete query.mesh;
-    if (F.shown.kind === 'frame') query.snapshot = Number(F.slider.value);
     return query;
   }
 
@@ -1835,8 +1861,13 @@
 
   OS.registerPanel('results', {
     title: 'Results', area: 'right', order: 50, mount,
-    update() {   // document edits: banner, analytic curves, derived rows and tab visibility follow (debounced)
-      if (R.root && R.views) scheduleReload(300, false);
+    // document edits: banner, analytic curves, derived rows and tab visibility follow (debounced); only when the
+    // document revision or the run state changed (a bare selection, an issues refresh: nothing to reload)
+    update(state) {
+      const key = JSON.stringify([state.version, state.run]);
+      if (!R.root || !R.views || key === R.stateKey) return;
+      R.stateKey = key;
+      scheduleReload(300, false);
     },
   });
 

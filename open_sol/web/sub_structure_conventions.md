@@ -89,6 +89,10 @@ there and in `static/` together.
   same field/cut/sweep value are served from it) and answers only `{count, frame_bytes}`; results.js reads frames one
   by one (`GET frame?index`) and keeps a bounded window ahead (`REPLAY_WINDOW_BYTES`, 2..16), never every frame: all
   frames at once would exceed the ArrayStore's byte cap on fine fields (early ids evicted before being fetched).
+  The slider (and the replay's frames) is set up again only for new results or when what it addresses changed (kept
+  value, snapshot count / start), never by an edit reload. A shown frame's query is built when it is asked (its
+  snapshot = the frame's index): exports name the drawn frame, never the slider's. Any field read ends the replay
+  and drops a frame in flight.
 - `window.open` for View in browser must run inside the click, before any await (popup blockers).
 - Study tabs (Parity sectors, Convergence, Estimation) arrive whole in the `GET /api/results` reply (`_study_views`:
   texts, colours, table rows from `app_state.results_study` / `results_text`); Keep adapted mesh / Use fitted values
@@ -108,9 +112,11 @@ there and in `static/` together.
   box: it also sets the canvas field view's (`OS.canvasShowFieldMesh`; the canvas has no box of its own, as Qt).
 - No number formatting in results.js: colour bar tick texts come with the levels (`levels.ticks`,
   canvas_field.colorbar_ticks), the hover line from `GET /api/results/readout?id=<array_id>` (the canvas readout
-  rule over the last `_DISPLAYS_KEPT` field replies; one request in flight), slider label and replay rate from
-  `snapshot_label` (also one in flight). The views reply carries no per-snapshot lists (count and start only): it
-  is refetched after every document edit.
+  rule over the last `_DISPLAYS_KEPT` field replies within `_DISPLAYS_BYTES`, the newest always, all dropped on a
+  document replace; one request in flight), slider label and replay rate from `snapshot_label` (also one in
+  flight). The views reply carries no per-snapshot lists (count and start only): it is refetched after every
+  document edit, i.e. when a state refetch brings another `version` or `run` (a bare selection reloads nothing).
+- `export_html` takes no `path` (refused): the page goes to `result_pages.page_path`, as the Qt GUI's.
 - ONE drawn line: the Field tab's cut line (`static/field_tools.js`), the Line profile tab's drawn line (`PR.line`)
   and the canvas profile line are the same line. A canvas `profile_line` moves the cut line; a cut drag re-plots
   live (its PlotView: one request in flight, the latest line next) and on release sends `profile_line_set` {p0, p1}
