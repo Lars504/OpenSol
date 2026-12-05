@@ -6,6 +6,7 @@ import math
 from ...core.constants import FACE_LABELS, FACE_LABELS_3D
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...core.time_estimate import explicit_step_label
+from ...model.definition_resonance import FEATURE_NAME as RESONANCE_FEATURE
 from ...model.schema import FREQUENCY_DOMAIN_STUDY
 
 # recipe labels of the explicit Yee engines (core.time_estimate.explicit_step_estimate) and the run-time items it
@@ -64,8 +65,25 @@ _UPDATES = {
     '3d': (r'\mathbf{H}^{n+1/2} &= d_{a} \mathbf{H}^{n-1/2} - d_{b} \, \nabla_{h} \times \mathbf{E}^{n} \\'
            r' \mathbf{E}^{n+1} &= c_{a} \mathbf{E}^{n} + c_{b} \, \nabla_{h} \times \mathbf{H}^{n+1/2}'),
 }
-_COEFFICIENTS = (r'c_{a} &= \frac{1 - k}{1 + k}, \quad c_{b} = \frac{\Delta t}{\varepsilon_{0} \varepsilon_{r} '
-                 r'(1 + k)}, \quad k = \frac{\sigma \Delta t}{2 \varepsilon_{0} \varepsilon_{r}}')
+# E_z (ez) sits at the cell centre and takes its cell's eps_r / sigma_e; E_x / E_y (hz, 3d) sit on the face between
+# two cells and take the width-weighted mean of both (yee_grid.face_shares: fdtd_hz_2d_kernels e_face_coefficients,
+# kernels3d _face_coefficients), which subpixel smoothing replaces on the interface faces
+_CELL_COEFFICIENTS = (r'c_{a} &= \frac{1 - k}{1 + k}, \quad c_{b} = \frac{\Delta t}{\varepsilon_{0} \varepsilon_{r} '
+                      r'(1 + k)}, \quad k = \frac{\sigma \Delta t}{2 \varepsilon_{0} \varepsilon_{r}}')
+_FACE_COEFFICIENTS = (r'c_{a} &= \frac{1 - k}{1 + k}, \quad c_{b} = \frac{\Delta t}{\varepsilon_{0} \varepsilon_{f} '
+                      r'(1 + k)}, \quad k = \frac{\sigma_{f} \Delta t}{2 \varepsilon_{0} \varepsilon_{f}} \\'
+                      r' \varepsilon_{f} &= \frac{w_{1} \varepsilon_{1} + w_{2} \varepsilon_{2}}{w_{1} + w_{2}}, '
+                      r'\quad \sigma_{f} = \frac{w_{1} \sigma_{1} + w_{2} \sigma_{2}}{w_{1} + w_{2}}')
+_COEFFICIENTS = {'ez': _CELL_COEFFICIENTS, 'hz': _FACE_COEFFICIENTS, '3d': _FACE_COEFFICIENTS}
+_FACE_MEAN_SYMBOL = (r'w_{1}, w_{2}', 'widths of the two cells the face separates, which weigh their values 1 and 2 '
+                                      '(subpixel smoothing, when on, replaces this mean on the faces of a material '
+                                      'boundary)')
+_COEFFICIENT_SYMBOLS = {
+    'ez': (),
+    'hz': ((r'\varepsilon_{f}, \sigma_{f}', 'permittivity (epsilon_xx for E_x, epsilon_yy for E_y) and conductivity '
+                                           'on the face where the E component sits'), _FACE_MEAN_SYMBOL),
+    '3d': ((r'\varepsilon_{f}, \sigma_{f}', 'permittivity of that E component and conductivity on the face where it '
+                                           'sits'), _FACE_MEAN_SYMBOL)}
 _STEP_RULE = {2: (r'\Delta t &= \frac{S}{c_{0} \sqrt{1 / \Delta x_{\mathrm{min}}^{2} + 1 / '
                   r'\Delta y_{\mathrm{min}}^{2}}}'),
               3: r'\Delta t &= \frac{S}{c_{0} \sqrt{1 / \Delta x_{\mathrm{min}}^{2} + 1 / \Delta y_{\mathrm{min}}^{2} '
@@ -99,17 +117,51 @@ _POLES_SYMBOLS = (
 # solvers/fdtd_nonlinear (its notes above _correction_kernel): the implicit E correction of a nonlinear_medium cell
 _NONLINEAR_EQUATION = (r'\varepsilon_{0} \varepsilon_{r} \frac{E^{n+1} - E^{n}}{\Delta t} + \frac{P(E^{n+1}) - '
                        r'P(E^{n})}{\Delta t} + g \bar{E} &= \nabla_{h} \times H^{n+1/2} \quad \text{(+ the linear '
-                       r'terms)} \\ P(E) &= \varepsilon_{0} \left( \chi^{(2)} E + \chi^{(3)} E^{2} \right) E, \qquad '
-                       r'\chi^{(3)} = \frac{4}{3} \varepsilon_{0} c_{0} n_{2} n_{0}^{2}, \qquad \chi^{(2)} = 2 '
-                       r'd_{\mathrm{eff}} \\ g &= c_{\mathrm{TPA}} \bar{E}^{2} + g_{\mathrm{FC}}(N), \qquad \bar{E} = '
-                       r'\frac{E^{n+1} + E^{n}}{2}')
+                       r'terms)} \\ P(E) &= \varepsilon_{0} \left( \chi^{(2)} E + \chi^{(3)} E^{2} + '
+                       r'\delta\varepsilon_{\mathrm{FC}} N \right) E, \qquad \chi^{(3)} = \frac{4}{3} \varepsilon_{0} '
+                       r'c_{0} n_{2} n_{0}^{2}, \qquad \chi^{(2)} = 2 d_{\mathrm{eff}} \\ g &= c_{\mathrm{TPA}} '
+                       r'\bar{E}^{2} + \sigma_{\mathrm{FC}} N, \qquad \bar{E} = \frac{E^{n+1} + E^{n}}{2} \\'
+                       r' N^{n+1/2} &= \frac{N^{n-1/2} + \Delta t \, c_{\mathrm{TPA}} (E^{n})^{4} / (2 h \nu)}{1 + '
+                       r'\Delta t / \tau}')
 _NONLINEAR_SYMBOLS = (
-    (r'P(E)', 'instantaneous nonlinear polarisation: frequency doubling (chi2) and the Kerr effect (chi3)'),
+    (r'P(E)', 'instantaneous nonlinear polarisation: frequency doubling (chi2), the Kerr effect (chi3) and the index '
+              'change of the free carriers'),
     (r'n_{2}, n_{0}', 'Kerr index [m^2/W] and the linear index of the cell'),
-    (r'c_{\mathrm{TPA}}', 'two-photon absorption: a conductivity growing with E^2, from the TPA coefficient beta'),
-    (r'g_{\mathrm{FC}}(N)', 'absorption by the free carriers N that two-photon absorption creates (N decays with '
-                            'the carrier lifetime)'),
+    (r'c_{\mathrm{TPA}}', 'two-photon absorption: a conductivity growing with E^2, 2/3 beta (c0 eps0 n0)^2 from the '
+                          'TPA coefficient beta'),
+    (r'N, \tau', 'density of the free carriers two-photon absorption creates, and their lifetime'),
+    (r'h \nu', 'photon energy at the pump wavelength: two absorbed photons make one carrier pair'),
+    (r'\sigma_{\mathrm{FC}}, \delta\varepsilon_{\mathrm{FC}}', 'absorption and (negative) permittivity change per '
+                                                                'carrier'),
     (r'E^{n+1}', 'the unknown: a cubic equation per cell, solved by three Newton steps from the old value'))
+# hz: fdtd_nonlinear / fdtd_gain correct each in-plane E component from its own value on its own faces, with the face
+# weight w = face_average of the region's cell mask
+_HZ_MEDIA_SYMBOL = (r'E', 'with H_z out of the plane, each in-plane component is corrected on its own faces from its own '
+                          'value (E_x^2 on the E_x faces, not E_x^2 + E_y^2): exact for a field along one axis, an '
+                          'approximation dropping the cross terms when both components are present. A face half '
+                          'inside the medium gets half its response')
+# solvers/fdtd_gain (its notes above _polarization_update): four-level two-electron gain medium, the Lorentz pole form
+# driven by the population difference, explicit rate equations from the old populations
+_GAIN_EQUATION = (r'\frac{\partial^{2} P}{\partial t^{2}} + \gamma \frac{\partial P}{\partial t} + \omega_{a}^{2} P &= '
+                  r'\kappa (N_{1} - N_{2}) E, \qquad \kappa = \frac{6 \pi \varepsilon_{0} c_{0}^{3}}{\omega_{a}^{2} '
+                  r'\tau_{21}} \\ \frac{\partial N_{3}}{\partial t} &= W_{p} N_{0} - \frac{N_{3}}{\tau_{32}}, \qquad '
+                  r'\frac{\partial N_{2}}{\partial t} = \frac{N_{3}}{\tau_{32}} - \frac{N_{2}}{\tau_{21}} + '
+                  r'\frac{E}{h \nu_{a}} \frac{\partial P}{\partial t} \\ \frac{\partial N_{1}}{\partial t} &= '
+                  r'\frac{N_{2}}{\tau_{21}} - \frac{N_{1}}{\tau_{10}} - \frac{E}{h \nu_{a}} \frac{\partial P}{\partial '
+                  r't}, \qquad \frac{\partial N_{0}}{\partial t} = \frac{N_{1}}{\tau_{10}} - W_{p} N_{0} \\'
+                  r' E^{n+1} &\leftarrow E^{n+1} - c_{b} \frac{P^{n+1} - P^{n}}{\Delta t}')
+_GAIN_SYMBOLS = (
+    (r'P', 'polarisation of the gain atoms [C/m^2], a resonance at the lasing transition'),
+    (r'\omega_{a}, \gamma', 'angular frequency of the transition (from its wavelength) and its linewidth'),
+    (r'N_{0} \ldots N_{3}', 'densities of the electrons in the four levels: the pump lifts 0 to 3, 3 drops fast to '
+                            '2, light is amplified between 2 and 1, 1 drops fast to 0'),
+    (r'N_{1} - N_{2}', 'population difference: positive absorbs like an ordinary material, negative (inversion) '
+                       'amplifies'),
+    (r'\tau_{32}, \tau_{21}, \tau_{10}', 'lifetimes of the transitions (tau_21 radiative: it sets the coupling '
+                                         'kappa)'),
+    (r'W_{p}', 'pump rate [1/s]'),
+    (r'h \nu_{a}', 'photon energy of the transition: the work on P moves electrons between levels 1 and 2'),
+    (r'c_{b}', 'the E update factor (fields step)'))
 # CPML (boundaries.cpml_axis_profiles, _cpml_recursion): d = relative depth into the layer
 CPML_EQUATION = (r'\frac{\partial F}{\partial x} &\to \frac{1}{\kappa} \frac{\partial F}{\partial x} + \psi, '
                  r'\qquad \psi^{n+1} = b \psi^{n} + a \frac{\partial F}{\partial x} \\'
@@ -178,7 +230,9 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
     features = _enabled_features(context)
     sources = _labels(features, lambda feature_type: feature_type.category == 'source')
     recorders = _labels(features, lambda feature_type: feature_type.category in ('probe', 'monitor'))
-    monitors = _labels(features, lambda feature_type: feature_type.category == 'monitor')
+    # the spectrum monitors (a resonance finder keeps a time trace instead: the resonances step)
+    monitors = _labels(features, lambda feature_type: feature_type.category == 'monitor'
+                       and feature_type.name != RESONANCE_FEATURE)
     media = sorted({_MEDIA_TEXTS[feature.type] for feature, _ in features if feature.type in _MEDIA_TEXTS})
     face_labels = FACE_LABELS_3D if three_d else FACE_LABELS
     absorbing = {face: int(cells_) for face, cells_ in mesh.npml_sides.items()
@@ -197,14 +251,17 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
         corrected = ' and '.join(media + ['dispersive'] * bool(poles))
         steps.append(MethodStep(
             'materials',
-            'Let the currents inside the materials follow the field' + (' (Drude, Lorentz)' if poles else ''),
-            f'In the cells of the {corrected} materials a current follows the field every step and corrects the '
-            'electric field there.' + (' Each kind of response is one small equation of its own per cell.'
-                                       if poles else ''),
+            'Let the materials respond to the field' + (' (Drude, Lorentz)' if poles else ''),
+            f'In the cells of the {corrected} materials the response of the material (a current or a polarisation) '
+            'is stepped with the field and corrects the electric field there.'
+            + (' Each kind of response is one small equation of its own per cell.' if poles else ''),
             terms=('drude_lorentz',) if poles else (),
             equation=r' \\ '.join(([_POLES_EQUATION] if poles else [])
-                                  + ([_NONLINEAR_EQUATION] if 'nonlinear' in media else [])),
-            symbols=(_POLES_SYMBOLS if poles else ()) + (_NONLINEAR_SYMBOLS if 'nonlinear' in media else ()),
+                                  + ([_NONLINEAR_EQUATION] if 'nonlinear' in media else [])
+                                  + ([_GAIN_EQUATION] if 'gain' in media else [])),
+            symbols=((_POLES_SYMBOLS if poles else ()) + (_NONLINEAR_SYMBOLS if 'nonlinear' in media else ())
+                     + (_GAIN_SYMBOLS if 'gain' in media else ())
+                     + ((_HZ_MEDIA_SYMBOL,) if media and polarisation == 'hz' else ())),
             diagram=_poles_diagram(context) if poles else ''))
     if absorbing:
         thinnest, thickest = min(absorbing.values()), max(absorbing.values())
@@ -222,8 +279,9 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
     if recorders or trace_run or trace_host[:1]:
         steps.append(MethodStep(
             'record', 'Record the probes and monitors',
-            f'After each step {recorders or "the probes"} take their values: a probe keeps the field over time, a '
-            'monitor adds it to its spectra at its wavelengths.',
+            f'After each step these take their values: {recorders or "the probes"}. A probe or a resonance finder '
+            'keeps the field over time'
+            + (', a monitor adds it to its spectra at its wavelengths.' if monitors else '.'),
             terms=('dft',) if recorders else (),
             creates=trace_run + trace_host[:1],
             equation=DFT_EQUATION if monitors else '', symbols=DFT_SYMBOLS if monitors else ()))
@@ -271,8 +329,9 @@ def _fields_step(pulsed, study_values, step_item, cells, dt, dx_min, courant_fac
         update += ' With the Bloch phase a second, imaginary copy of the fields is updated too.'
     terms = ('yee', 'courant') + (('bloch',) if bloch else ())
     dimension = 3 if polarisation == '3d' else 2
-    teaching = dict(equation=rf'{_UPDATES[polarisation]} \\ {_COEFFICIENTS} \\ {_STEP_RULE[dimension]}',
-                    symbols=_UPDATE_SYMBOLS[dimension] + _COMMON_UPDATE_SYMBOLS,
+    teaching = dict(equation=(rf'{_UPDATES[polarisation]} \\ {_COEFFICIENTS[polarisation]} \\ '
+                              rf'{_STEP_RULE[dimension]}'),
+                    symbols=_UPDATE_SYMBOLS[dimension] + _COMMON_UPDATE_SYMBOLS + _COEFFICIENT_SYMBOLS[polarisation],
                     diagram='leapfrog' + (f':dt={dt:.4g}' if dt else ''))
     if pulsed:
         max_duration = _number(study_values.get('max_duration'))

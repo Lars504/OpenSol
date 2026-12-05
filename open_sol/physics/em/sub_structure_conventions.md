@@ -348,8 +348,11 @@ type's vocabulary and refusals are in its help texts and validation.
   `solve_methods_fdfd.driven_direct_method`, eigen searches from `resonance_search_method` (tensor FDFD passes its
   own `polished`: solve_eigenfrequencies' Rayleigh symmetrizer polishes any factor of a complex, eps_xy-free D A).
   Run-time labels the steps name are `solve_methods_fdfd` constants the recipes import. Only the em_fdfd_ez / _hz
-  types get one (nlfd reuses `fdfd_memory_estimate` per channel); a line_block solver, the BOR eigen search (one per
-  order) and the FEM resonance types (`_fem_resonance_memory_estimate`) declare none yet.
+  types get one (nlfd reuses `fdfd_memory_estimate` per channel); the BOR eigen search (`_bor_resonance_method`, one
+  search per order, Yee cells and triangles) and the FEM conical search pass theirs through
+  `_fem_resonance_memory_estimate(method=)` / `resonance_search_method`; a line_block solver declares none yet. An
+  LDL^T of D A names its D (`symmetrizer=`: `CELL_AREAS`, `DUAL_AREAS`, `DUAL_VOLUMES`); the own eigen factor's
+  shift is eigenfrequency.SHIFT_RELATIVE_OFFSET (a power of ten, checked at import).
 - Solve-flow teaching fields (equation / symbols / diagram) state what the code discretises: `solve_methods_fdfd.
   Formulation` per operator (`helmholtz_formulation`, `curl_curl_formulation`; mode_methods / eme / nlfd constants)
   from the solver headers, `fdtd_solve_methods` constants from the Yee / CPML / pole updates. A change of an operator,
