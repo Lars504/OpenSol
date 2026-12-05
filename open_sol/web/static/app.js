@@ -473,6 +473,7 @@ function renderToolbar() {
   $('btnStop').disabled = !controllable;
   $('btnPause').setAttribute('aria-pressed', r.paused ? 'true' : 'false');
   $('btnPause').textContent = r.paused ? 'Resume' : 'Pause';
+  $('btnPause').dataset.icon = r.paused ? 'resume' : 'pause';
   renderToolButtons();
 }
 
@@ -521,7 +522,9 @@ function renderToolButtons() {
   if (!host) return;
   if (!host.childElementCount && canvasReady()) {
     host.replaceChildren(...OS.canvasTools().filter((t) => t.toolbar).map((t) => el('button', {
-      text: t.label, title: `Canvas tool: ${t.label.toLowerCase()}`, dataset: { tool: t.name },
+      // short names ('Rectangle'); narrow windows show the glyph only (app.css), the full name stays the tooltip
+      text: t.label.replace(/^(Draw|Add) (.)/, (_, verb, first) => first.toUpperCase()), 'aria-label': t.label,
+      title: `Canvas tool: ${t.label.toLowerCase()}`, dataset: { tool: t.name, icon: t.name },
       onclick: () => { try { OS.canvasTool(t.name); } catch (e) { notice(e.message, true); } } })));
     host.hidden = !host.childElementCount;
     $('toolButtonsSep').hidden = host.hidden;
@@ -981,6 +984,15 @@ async function treeClick(e, path) {
   if (pathKey(path) !== pathKey(S.state.selected) || group.length) select(path);
 }
 
+/* tree glyph per node kind (the first part of its path: app_state.tree); kinds not listed get none */
+const TREE_ICONS = {
+  model: 't-model', parameters: 't-parameters', geometry: 't-geometry', selections: 't-selection',
+  selection: 't-selection', materials: 't-material', material: 't-material', physics: 't-physics',
+  feature: 't-feature', couplings: 't-coupling', coupling: 't-coupling', meshes: 't-mesh', mesh: 't-mesh',
+  solvers: 't-solver', solver: 't-solver', study: 't-study', results: 't-results', computed_results: 't-results',
+  derived_values: 't-derived', derived: 't-derived', analytic_curves: 't-curve', curve: 't-curve',
+  derived_curves: 't-curve', derived_curve: 't-curve', derived_plot: 't-curve',
+};
 function renderTree() {
   const selectedKey = pathKey(S.state.selected);
   const grouped = new Set(((S.state && S.state.geometry_group) || []).map((name) => pathKey(['geometry', name])));
@@ -998,6 +1010,7 @@ function renderTree() {
                                    + (node.disabled ? ' disabled' : ''),
                             title: node.tooltip || null, tabindex: '-1', dataset: { path: key } },
       el('span', { class: 'twist', text: kids.length ? (open ? '▾' : '▸') : '' }),
+      TREE_ICONS[node.path[0]] ? el('span', { class: 'ticon', dataset: { icon: TREE_ICONS[node.path[0]] } }) : null,
       node.color ? el('span', { class: 'swatch', style: `background:${node.color}` }) : null,
       severity ? el('span', { class: `dot ${severity}`, title: severity }) : null,
       el('span', { class: 'label', text: node.label ?? String(node.path) }));
@@ -1504,6 +1517,8 @@ function showRunStatus(d) {
   bar.value = d.overall;
   bar.title = d.bar_tip;
   $('progPct').textContent = d.bar_text;
+  // the bar and percent show once a job has started (before: only the 'Idle' text)
+  bar.parentElement.classList.toggle('idle', !d.overall && !(S.state && S.state.run && S.state.run.running));
   $('progText').textContent = d.label;
   $('progText').title = d.label_tip;
   const gauge = $('memGauge'), memory = $('memory');
@@ -1812,7 +1827,8 @@ function applyTheme(theme, save = true) {
   if (!THEMES.includes(theme)) throw new Error(`unknown theme ${theme}`);
   if (theme === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
-  $('btnTheme').textContent = `Theme: ${theme}`;
+  $('btnTheme').textContent = theme[0].toUpperCase() + theme.slice(1);
+  $('btnTheme').dataset.icon = theme;
   localStorage.setItem('open_sol.theme', theme);
   if (save) postJSON('/api/settings', { key: 'theme', value: theme }).catch((e) => showError('Theme not saved', e.message, e.traceback));
   emit('theme', resolvedTheme());
@@ -1863,7 +1879,7 @@ registerPanel('settings', { title: 'Settings', area: 'middle', order: 0,
 registerPanel('log', { title: 'Messages', area: 'bottom', order: 0,
   mount: (host) => {
     host.classList.add('scroll');
-    host.append(el('div', { class: 'panelbar' }, el('button', { text: 'Clear', title: 'Clear the messages', onclick: clearLog })), logEl);
+    host.append(el('div', { class: 'floatbar' }, el('button', { text: 'Clear', title: 'Clear the messages', dataset: { icon: 'clear' }, onclick: clearLog })), logEl);
     host.addEventListener('scroll', () => {   // a user scroll (only while shown: a hidden view has no height)
       if (host.clientHeight > 0) logFollows = host.scrollTop + host.clientHeight >= host.scrollHeight - 4;
     });

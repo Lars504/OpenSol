@@ -88,7 +88,7 @@
 .fs-issue-row.error { color: var(--error); background: var(--error-bg); }
 .fs-issue-row.warning { color: var(--warning); }
 .fs-issue-row.info { color: var(--info); }
-.fs-section { border: 1px solid var(--rule); border-radius: 6px; padding: 8px; display: flex; flex-direction: column;
+.fs-section { border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px 10px; background: var(--panel); display: flex; flex-direction: column;
   gap: 6px; }
 .fs-section.untitled { border: none; padding: 0; }
 .fs-section.disabled > .fs-body { opacity: 0.55; }
@@ -99,7 +99,8 @@
 .fs-row { display: grid; grid-template-columns: minmax(90px, 38%) 1fr; gap: 2px 8px; align-items: start; }
 .fs-row.wide { grid-template-columns: 1fr; }
 .fs-label { padding-top: 4px; color: var(--ink-2); overflow-wrap: anywhere; display: flex; gap: 5px; align-items: center; }
-.fs-label[title] { text-decoration: underline dotted var(--ink-3); cursor: help; }
+.fs-label[title] { cursor: help; }
+.fs-label[title]:hover { text-decoration: underline dotted var(--ink-3); }
 .fs-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fs-inputwrap { position: relative; display: flex; align-items: center; gap: 5px; }
 .fs-inputwrap input, .fs-inputwrap select { flex: 1; min-width: 0; }
@@ -139,7 +140,8 @@
 .fs-md h1, .fs-md h2, .fs-md h3, .fs-md h4 { margin: 6px 0 4px; font-size: 1.05em; }
 .fs-grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .fs-grid th { text-align: left; font-weight: normal; color: var(--ink-2); font-size: 0.9em; padding: 2px 3px; }
-.fs-grid th[title] { text-decoration: underline dotted var(--ink-3); cursor: help; }
+.fs-grid th[title] { cursor: help; }
+.fs-grid th[title]:hover { text-decoration: underline dotted var(--ink-3); }
 .fs-grid td { padding: 1px 3px; vertical-align: top; }
 .fs-grid td.fs-pick, .fs-grid th.fs-pick { width: 1.8em; }
 .fs-grid .fs-row { display: block; }

@@ -112,16 +112,24 @@
 
   /* ------------------------------------------------------------------------------------------------ styles */
   document.head.append(el('style', { text: `
-    .res { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 4px; }
+    .res { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 6px; padding: 0 10px 8px; }
+    .res-empty { margin: auto; max-width: 340px; text-align: center; color: var(--ink-2); padding: 24px 12px; }
+    .res-empty b { display: block; color: var(--ink); font-size: 15px; margin-bottom: 6px; }
+    .res-empty p { margin: 0 0 14px; white-space: pre-wrap; }
     .res-tabs { display: flex; gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--rule); }
-    .res-tabs button { border: none; background: none; padding: 4px 8px; cursor: pointer; color: inherit; }
-    .res-tabs button[aria-selected="true"] { border-bottom: 2px solid var(--accent); font-weight: 600; }
+    .res-tabs { margin: 0 -10px; padding: 2px 6px 0; }
+    .res-tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none;
+                       padding: 4px 8px; cursor: pointer; color: var(--ink-2); margin-bottom: -1px; }
+    .res-tabs button:hover { color: var(--ink); background: none; }
+    .res-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink); font-weight: 600; }
     .res-msg { font-size: 12px; opacity: 0.9; user-select: text; white-space: pre-wrap; }
     .res-msg.bad, .res-error { color: var(--error, #c62828); opacity: 1; }
-    .res > .res-msg.ok { color: var(--ok, #205020); opacity: 1; }
+    .res > .res-msg.ok { color: #30a46c; opacity: 1; }
     .res-error { font-size: 12px; user-select: text; white-space: pre-wrap; }
-    .res-banner { background: #fff3cd; color: #664d03; padding: 3px 6px; font-size: 12px; }
-    .res-progress { background: #e7f0fb; color: #1a3a66; padding: 3px 6px; font-size: 12px; }
+    .res-banner { background: color-mix(in srgb, var(--warning) 16%, var(--panel)); color: var(--ink);
+                  border-left: 3px solid var(--warning); border-radius: 4px; padding: 4px 8px; font-size: 12px; margin-top: 6px; }
+    .res-progress { background: color-mix(in srgb, var(--info) 12%, var(--panel)); color: var(--ink);
+                    border-left: 3px solid var(--info); border-radius: 4px; padding: 4px 8px; font-size: 12px; margin-top: 6px; }
     .res-note { font-size: 12px; opacity: 0.85; white-space: pre-wrap; }
     .res-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .res-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow: auto; }
@@ -440,7 +448,14 @@
       bar.append(R.tabs[id]);
       body.append(R.pages[id]);
     }
-    root.replaceChildren(el('div', { class: 'res' }, R.banner, R.progress, R.level, bar, body, R.msg));
+    // no results yet (no run, or New / Open): one line saying so and how to get them, instead of empty pages
+    R.empty = el('div', { class: 'res-empty', hidden: true }, el('b', { text: 'No results yet' }), el('p'),
+                 el('button', { class: 'primary', 'data-icon': 'compute', text: 'Compute',
+                                title: 'Validate, build and run the study (F8)',
+                                onclick: () => document.getElementById('btnCompute').click() }));
+    R.bar = bar;
+    R.body = body;
+    root.replaceChildren(el('div', { class: 'res' }, R.banner, R.progress, R.level, bar, body, R.empty, R.msg));
     loadViews(true, true);
   }
 
@@ -489,6 +504,12 @@
     R.progress.hidden = !v.progress;
     R.level.textContent = v.level_label;
     R.level.hidden = !v.level_label;
+    const none = !v.available && !v.busy;   // the Field / Line profile pages have nothing to choose from either
+    R.empty.hidden = !none;
+    R.bar.hidden = R.body.hidden = R.msg.hidden = none;
+    const why = (v.message || '').replace(/^No results yet:\s*/, '');   // the heading already says it
+    R.empty.querySelector('p').textContent = why ? why[0].toUpperCase() + why.slice(1)
+      : 'Run the study to see fields, curves and derived values here.';
     // an edit reload keeps the last export / error message; failed results replace the report, in red
     if (first || newResults) setMessage(v.message, v.message_error);
     for (const [id] of TABS) R.tabs[id].hidden = !ALWAYS_SHOWN.has(id) && !v.tabs[id] && !(id === 'derived_values' && v.derived_series);

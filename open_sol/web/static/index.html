@@ -18,23 +18,29 @@
       <nav class="menubar" id="menubar" aria-label="Menu bar"></nav>
       <span class="progress"><progress id="progBar" max="1" value="0"></progress>
         <span id="progPct" class="num"></span><span id="progText" class="num"></span></span>
-      <button id="btnTheme" title="Theme: system / light / dark (all windows)">Theme</button>
+      <button id="btnTheme" data-icon="system" title="Theme: system / light / dark (all windows)">System</button>
     </div>
     <div class="toolbar" id="toolbar">
-      <button id="btnNew" title="Start a blank model (Alt+N)">New</button>
-      <button id="btnOpen" title="Open a model file (Ctrl+O)">Open</button>
-      <button id="btnSave" title="Save the model (Ctrl+S); Shift+click: Save As (Ctrl+Shift+S)">Save</button>
+      <span class="group" role="group" aria-label="File">
+        <button id="btnNew" data-icon="new" title="Start a blank model (Alt+N)">New</button>
+        <button id="btnOpen" data-icon="open" title="Open a model file (Ctrl+O)">Open</button>
+        <button id="btnSave" data-icon="save" title="Save the model (Ctrl+S); Shift+click: Save As (Ctrl+Shift+S)">Save</button>
+      </span>
+      <span class="group" role="group" aria-label="Edit">
+        <button id="btnUndo" data-icon="undo" class="icon-only" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>Undo</button>
+        <button id="btnRedo" data-icon="redo" class="icon-only" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>Redo</button>
+      </span>
       <span class="sep"></span>
-      <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>Undo</button>
-      <button id="btnRedo" title="Redo (Ctrl+Y)" disabled>Redo</button>
-      <span class="sep"></span>
-      <!-- canvas tools (OS.canvasTools entries with toolbar: true; app.js renderToolButtons) -->
-      <span class="tools" id="toolButtons" hidden></span>
+      <!-- canvas tools (OS.canvasTools entries with toolbar: true; app.js renderToolButtons): one segmented group -->
+      <span class="tools group" id="toolButtons" role="group" aria-label="Canvas tools" hidden></span>
       <span class="sep" id="toolButtonsSep" hidden></span>
-      <button id="btnBuild" title="Set up the model on the graphics card without running the study (F7)">Build</button>
-      <button id="btnCompute" class="primary" title="Validate, build and run the study (F8)">Compute</button>
-      <button id="btnPause" title="Pause or resume the running study" disabled>Pause</button>
-      <button id="btnStop" title="Stop the running study" disabled>Stop</button>
+      <span class="grow"></span>
+      <span class="group run" role="group" aria-label="Run">
+        <button id="btnBuild" data-icon="build" title="Set up the model on the graphics card without running the study (F7)">Build</button>
+        <button id="btnCompute" data-icon="compute" class="primary" title="Validate, build and run the study (F8)">Compute</button>
+        <button id="btnPause" data-icon="pause" title="Pause or resume the running study" disabled>Pause</button>
+        <button id="btnStop" data-icon="stop" class="stop" title="Stop the running study" disabled>Stop</button>
+      </span>
     </div>
   </header>
 

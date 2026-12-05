@@ -1986,8 +1986,8 @@
     el.style.flexDirection = 'column';
     el.style.minHeight = '0';
     el.innerHTML = `
-      <div class="scene-bar" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:2px 4px">
-        <span role="group" data-role="modes" style="display:inline-flex;gap:2px"></span>
+      <div class="scene-bar" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px 2px">
+        <span role="group" data-role="modes" class="group" aria-label="Canvas view"></span>
         <button type="button" data-act="fit" title="Fit the model in view (double-click the plot)">Fit</button>
         <label title="Axes with ticks instead of the scale bar (the Figure style's 'Scale bar instead of axes')"><input type="checkbox" data-act="axes"> Axes</label>
         <select data-act="tool" title="Canvas tool (Esc: back to Select; polygon: double click or Enter closes)"></select>

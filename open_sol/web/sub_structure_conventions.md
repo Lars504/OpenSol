@@ -370,3 +370,13 @@ there and in `static/` together.
 - What's this prefers `data-whatsthis` (a Param's `help`, sent as field `help`) over `title` (the tooltip).
 - An EventSource connection failure dispatches a plain `error` Event on the source: listenSSE ignores non-
   MessageEvents, or every disconnect would show as a server `error` event.
+- Icons: `data-icon="<name>"` on a button gives it a currentColor glyph from app.css (a CSS mask over an inline SVG
+  data URI: self-contained, and a script setting the button's `textContent` keeps it; Pause / Resume and the theme
+  button swap `dataset.icon` with their text). `class="icon-only"` hides the text (keep `aria-label` / `title`). Tree
+  rows get a `.ticon` from app.js `TREE_ICONS`, keyed by the first part of the node's path; a new node kind without
+  an entry shows none.
+- Segmented controls: `.group` around buttons (toolbar groups, the canvas tools, the canvas view switch) joins their
+  borders; `aria-pressed="true"` marks the chosen one. The tree's selection is a soft tint, solid while the tree holds
+  the keyboard focus.
+- Results with nothing to show (no run, or after New / Open: `available` false and not `busy`) hide the tab bar and
+  pages behind one empty state (`R.empty`: the server's reason and a Compute button that clicks `#btnCompute`).
