@@ -7,7 +7,8 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
   last: a summary.json present vouches for every file its 'files' lists, and `load_results` reads only those.
 - Writers and readers are pairs: `export_result` / `export_curve_plots` with `read_curve_data` (`_result_plots` draws
   a read result through `analytic.result_curves`, as the GUI result views do), `_results_arrays` with `_read_arrays`,
-  `_snapshot_field_entries` with `_snapshot_fields`; each lists the saved entries (FieldData attributes, result kinds,
+  `_snapshot_field_entries` with `_snapshot_fields` (`ResultsArchive` reads single field / result entries of
+  results.npz through the same `_field_record` / `_join_result`); each lists the saved entries (FieldData attributes, result kinds,
   CSV metadata keys) explicitly, so a new one is added on both sides. Text metadata that must not be JSON-decoded is a `_CSV_TEXT_KEYS` key.
 - A snapshot field's display image (`FieldData.display`, model sub file "Analysis values vs display images") is saved as
   `<field>/display` with metadata 'display' {'reduction'} (`_display_entry`; only uniform pixels over the field's own
@@ -20,5 +21,6 @@ Sub file of the root `structure_conventions.md` (read that first). File formats 
 - Non-finite floats: `json_safe` writes 'nan' / 'inf' / '-inf'; loading maps them back to floats only in the numeric
   slots `load_summary` names (whole slots of numeric records: `_NUMERIC_SUMMARY_TREES`; and result scalars / table
   cells, `_restore_nonfinite`), so those match live while digests keep the strings. A new non-finite numeric summary
-  slot is added to `load_summary`, else loaded runs differ from live ones. Export metadata (.npz / .csv '#' lines) is
+  slot is added to `load_summary` (`loaded_summary`: the same on a live run's summary dict), else loaded runs differ
+  from live ones. Export metadata (.npz / .csv '#' lines) is
   Python JSON: NaN / Infinity tokens, read back by json.loads.

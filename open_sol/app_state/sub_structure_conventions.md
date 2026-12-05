@@ -130,3 +130,7 @@ Sub file of the root `structure_conventions.md`. The model document both GUIs sh
   (`flow_story.measured_context`, from its time entries: needs a machine profile) and a solver job's box context the
   role counters of the summary (`model.solve_flow.solver_counts_context`: iterations, solves); diagrams draw them as
   measured (`iteration`: the measured rounds per solve, `time_steps`: the steps run).
+- `run_compare` (browser Compare runs) works on load_summary dicts and ModelSpecs only, so saved runs and 'This run'
+  read alike; every per-run list is in run order with a slot for each run (NO_VALUE, an all-NaN curve, None), so
+  columns and curve colours stay aligned. The model diff walks the spec itself (`_flatten`: a new spec section or
+  item kind needs its entry there, else its changes go unlisted); runs without model.json never make a difference.

@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-93
-- open_sol/core/: lines 95-137
-- open_sol/coupling/: lines 139-166
-- open_sol/fem/: lines 168-243
-- open_sol/gui/: lines 245-280
-- open_sol/io/: lines 282-286
-- open_sol/materials/: lines 288-306
-- open_sol/mesh_study/: lines 308-318
-- open_sol/model/: lines 320-399
-- open_sol/physics/: lines 401-403
-- open_sol/physics/acoustics/: lines 405-423
-- open_sol/physics/em/: lines 425-550
-- open_sol/physics/em/solvers/: lines 552-576
-- open_sol/physics/em3d/: lines 578-630
-- open_sol/physics/eme/: lines 632-650
-- open_sol/physics/fluid/: lines 652-663
-- open_sol/physics/heat/: lines 665-690
-- open_sol/physics/magnetic/: lines 692-723
-- open_sol/physics/mechanics/: lines 725-821
-- open_sol/physics/membrane/: lines 823-841
-- open_sol/physics/nlfd/: lines 843-863
-- open_sol/physics/potential/: lines 865-882
-- open_sol/physics/semiconductor/: lines 884-897
-- open_sol/solvers/: lines 899-920
-- open_sol/viz/: lines 922-934
-- open_sol/web/: lines 936-962
+- open_sol/app_state/: lines 52-94
+- open_sol/core/: lines 96-138
+- open_sol/coupling/: lines 140-167
+- open_sol/fem/: lines 169-244
+- open_sol/gui/: lines 246-281
+- open_sol/io/: lines 283-287
+- open_sol/materials/: lines 289-307
+- open_sol/mesh_study/: lines 309-319
+- open_sol/model/: lines 321-401
+- open_sol/physics/: lines 403-405
+- open_sol/physics/acoustics/: lines 407-425
+- open_sol/physics/em/: lines 427-552
+- open_sol/physics/em/solvers/: lines 554-578
+- open_sol/physics/em3d/: lines 580-632
+- open_sol/physics/eme/: lines 634-652
+- open_sol/physics/fluid/: lines 654-665
+- open_sol/physics/heat/: lines 667-692
+- open_sol/physics/magnetic/: lines 694-725
+- open_sol/physics/mechanics/: lines 727-823
+- open_sol/physics/membrane/: lines 825-843
+- open_sol/physics/nlfd/: lines 845-865
+- open_sol/physics/potential/: lines 867-884
+- open_sol/physics/semiconductor/: lines 886-899
+- open_sol/solvers/: lines 901-922
+- open_sol/viz/: lines 924-936
+- open_sol/web/: lines 938-965
 
 ## open_sol/
 
@@ -86,6 +86,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `results_study.py`: Convergence (mesh refinement levels, summary 'convergence') and Estimation (summary 'estimation') result views both GUIs share (Qt gui.results_convergence / gui.estimation_results, browser web.results_api): table rows, info and Richardson ...
 - `results_tabs.py`: Data of the Probes, Spectra, Far field, DFT and Curves & tables result views both GUIs share (Qt gui.results_spectra / gui.results, browser web.results_api): which results each tab lists, their plots as xy dicts ...
 - `results_text.py`: Texts of the results views both GUIs share (Qt gui.results* / gui.helpers, browser web.results_api): display labels, durations, study and build summaries, the out-of-date banner causes, the running sweep value / mesh refinement level ...
+- `run_compare.py`: Compare runs rules (the browser's Compare runs view: web.compare_api, static/compare.js), Qt-free: what differs between the runs' models (labelled rows, only where they differ) and their solver choices, what each run cost (times, memory, ...
 - `run_status.py`: Run status texts both GUIs show (Qt gui.main_window, browser web.server -> `run_status` event): the toolbar progress line and bar, the Progress tab rows (`PROGRESS_FIELDS`) and build-memory table, the memory gauge text and tooltip, and the ...
 - `signals.py`: Qt-free synchronous signals for the shared model document: `Signal(*types)` as a class attribute gives every instance its own signal with connect / disconnect / emit (the QtCore.Signal call shape the Qt GUI uses); no threads, no queue.
 - `study_form.py`: Qt-free rules of the study form both GUIs share (gui.settings_panel aliases them, web.forms_schema describes its study form with them): the sweep, stored cut plane and mesh refinement Params and texts, the sweep preview, the refinement ...
@@ -366,6 +367,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_mesh.py`: CPU self-tests of the mesh spec: the S7.1 tensor-grid options (anisotropic refinements, coordinate bands, per-axis max_ratio, custom edges / segment profiles (2D and z), outer grading) and the S7.2 / S7.5 / S7.7 spec (named meshes per ...
 - `selftests_per_mesh.py`: Per-physics mesh Session / results self-test (S7.2): the currents strip of coupling/selftests with heat on its own coarse mesh (cpu run): fields and snapshots on their own meshes, derived values per mesh (D3) and across meshes, the D3 ...
 - `selftests_progress.py`: CPU self-tests of run progress across a pause: study.run_clock leaves out the time a thread waits paused in RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates count running time ...
+- `selftests_run_compare.py`: CPU self-test of the Compare runs rules (app_state.run_compare, the browser's Compare runs view) on synthetic runs: the model diff lists exactly the settings that differ, cost ratios and bars, derived differences, curves keep a run's ...
 - `selftests_snapshot_solutions.py`: Snapshot solutions self-test (GUI runs: RunControl.keep_solutions): the em_fdtd_3d dipole template with snapshots every 10 fs keeps a solution per snapshot, a restored snapshot renders its stored field bit for bit, an unstored field on a ...
 - `selftests_solve_flow_teaching.py`: Self-test of the solve flow's teaching content (no model run, no GPU): the gate the content of core.solve_method TERMS, the physics' SolveMethod / MethodStep teaching fields (equation, symbols, diagram) and app_state.flow_diagrams pass
 - `selftests_subpixel.py`: Self-tests of subpixel smoothing: interface geometry, the averaged eps of the FDTD / FDFD / em_modes / em_fdtd_3d engines and of the mode ports (builds only, on the cpu backend and the gpu, cpu vs gpu), and the translation invariance of a ...
@@ -939,6 +941,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__main__.py`: (no module docstring)
 - `app.py`: Command line of the browser GUI: start the server (one model, one GPU worker per process), print its URL and open the browser.
 - `app_settings.py`: Qt-free settings of the browser GUI (the QSettings of gui/ in a JSON file).
+- `compare_api.py`: Compare runs routes of the browser GUI (static/compare.js; every rule and text: app_state.run_compare): saved run folders and 'This run' (the worker's last finished run, as Save run would write it) side by side, the first run the reference
 - `flow_api.py`: Solve flow routes of the browser GUI (gui.solve_flow_view's window): the chart of app_state.flow_view as SVG (box texts elided here by a character-count estimate, the full texts in each box's <title>) and the details HTML of the clicked ...
 - `forms_core.py`: Core of the browser GUI's declarative settings forms (web.forms_schema registers the routes; forms_schema, forms_mesh, forms_material and forms_results hold the node builders): the Form under construction, Param fields, text parsing, and ...
 - `forms_material.py`: Material forms of the browser GUI (web.forms_schema's protocol, web.forms_core): the Materials root and the material form with its property groups, crystal data and dispersion poles (mirrors gui.material_form; texts, rules and edits from ...

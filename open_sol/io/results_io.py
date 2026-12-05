@@ -288,7 +288,13 @@ def load_summary(directory):
     summary_path = Path(directory) / SUMMARY_FILE
     if not summary_path.is_file():
         raise FileNotFoundError(f'{summary_path} not found: {directory} is not an open_sol results directory')
-    summary = read_json(summary_path)
+    return loaded_summary(read_json(summary_path))
+
+
+def loaded_summary(summary):
+    """The summary dict as load_summary returns it, of a parsed summary.json or of a live run's summary (a json_safe
+    copy first: lists, not arrays), so a run held in memory reads like a saved one."""
+    summary = json_safe(summary)
     for key in ('derived', 'derived_reference', 'derived_error'):
         if isinstance(summary.get(key), dict):
             summary[key] = {name: _nonfinite_float(value) for name, value in summary[key].items()}
@@ -626,13 +632,7 @@ def _read_arrays(path, data):
             raise ValueError(f"{path}: format {metadata.get('format')!r} version {metadata.get('version')!r} is not "
                              f"{RESULTS_FORMAT!r} version {RESULTS_FORMAT_VERSION}")
         for key, field_entries in metadata['fields'].items():
-            prefix = f'field/{key}/'
-            data.fields[key] = FieldRecord(
-                field_entries['physics'], field_entries['component'], npz[prefix + 'values'],
-                npz[prefix + 'x_edges'], npz[prefix + 'y_edges'], FieldInfo(**field_entries['info']),
-                float(field_entries['time']), field_entries['time_label'], _plane(field_entries),
-                mesh=str(field_entries['mesh']),
-                triangulation=_read_triangulation(field_entries['triangulation'], prefix, npz))
+            data.fields[key] = _field_record(key, field_entries, npz)
         buckets = _result_array_buckets(npz.files)
         data.results = {key: _restore_nonfinite(_join_result(entries, f'result/{key}/', buckets, npz))
                         for key, entries in metadata['results'].items()}
@@ -652,6 +652,58 @@ def _read_arrays(path, data):
         data.sweep_snapshots = [[_read_snapshot(entries, f'sweep_snapshot/{value}/{index}/', npz, array_names)
                                  for index, entries in enumerate(value_entries)]
                                 for value, value_entries in enumerate(metadata['sweep_snapshots'])]
+
+
+def _field_record(key, field_entries, npz):
+    """FieldRecord of one results.npz 'fields' metadata entry and its arrays."""
+    prefix = f'field/{key}/'
+    return FieldRecord(field_entries['physics'], field_entries['component'], npz[prefix + 'values'],
+                       npz[prefix + 'x_edges'], npz[prefix + 'y_edges'], FieldInfo(**field_entries['info']),
+                       float(field_entries['time']), field_entries['time_label'], _plane(field_entries),
+                       mesh=str(field_entries['mesh']),
+                       triangulation=_read_triangulation(field_entries['triangulation'], prefix, npz))
+
+
+class ResultsArchive:
+    """Lazy reads of one results.npz (the reader twin of _read_arrays for viewers that need a few entries, e.g. the
+    browser's Compare runs): the metadata is read once at construction, then each call opens the archive and
+    decompresses only the arrays of the field / result it returns. ValueError for another format or version."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        with np.load(self.path, allow_pickle=False) as npz:
+            metadata = json.loads(str(npz['metadata']))
+            self._buckets = _result_array_buckets(npz.files)
+        if metadata.get('format') != RESULTS_FORMAT or metadata.get('version') != RESULTS_FORMAT_VERSION:
+            raise ValueError(f"{path}: format {metadata.get('format')!r} version {metadata.get('version')!r} is not "
+                             f"{RESULTS_FORMAT!r} version {RESULTS_FORMAT_VERSION}")
+        self._metadata = metadata
+
+    @property
+    def field_keys(self) -> list:
+        """'physics.component' keys of the saved fields."""
+        return list(self._metadata['fields'])
+
+    @property
+    def result_keys(self) -> list:
+        """'physics.feature' keys of the saved feature results."""
+        return list(self._metadata['results'])
+
+    def field(self, key) -> FieldRecord:
+        """FieldRecord of saved field `key`; KeyError when the archive holds none."""
+        entries = self._metadata['fields'].get(key)
+        if entries is None:
+            raise KeyError(f"{self.path} holds no field {key!r} (it has {', '.join(self.field_keys) or 'none'})")
+        with np.load(self.path, allow_pickle=False) as npz:
+            return _field_record(key, entries, npz)
+
+    def result(self, key) -> dict:
+        """Result dict of feature result `key` (as load_results' ResultsData.results); KeyError when absent."""
+        entries = self._metadata['results'].get(key)
+        if entries is None:
+            raise KeyError(f"{self.path} holds no result {key!r} (it has {', '.join(self.result_keys) or 'none'})")
+        with np.load(self.path, allow_pickle=False) as npz:
+            return _restore_nonfinite(_join_result(entries, f'result/{key}/', self._buckets, npz))
 
 
 def _read_snapshot(snapshot_entries, prefix, npz, array_names):
