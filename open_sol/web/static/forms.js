@@ -3,7 +3,8 @@
    not describe, shown as a line saying so) and OS.flushEdits() (commits the focused editor and waits for every
    pending commit: app.js calls it before Build / Compute / Save / discarding the model).
 
-   - GET /api/forms/node?path=<json> describes the form; it is refetched when the document version changes and the DOM
+   - GET /api/forms/node?path=<json> describes the form; it is refetched when the document version changes (and on
+     the 'issues' event, the open mesh form's 'mesh_store'; a button's commit holds every button until then) and the DOM
      is touched only when the description changed: same structure (keys, kinds, choices, sections) -> values patched
      in place, else rebuilt. A focused or edited-but-uncommitted input keeps its text, caret and focus across both.
    - Text-like fields commit their text on Enter / blur (textareas: Ctrl+Enter / blur) when it differs from the last
@@ -29,6 +30,8 @@
     fetching: null, refetch: false, host: null, swapping: false, detailsOpen: false,
     hovered: null,           // JSON [entity, fill] of the selection entry highlighted in the model view
     meshChanged: false,      // the open mesh form's ElementMeshStore state changed: refetch on the next 'state'
+    buttonHold: false,       // a button's commit waits for its refetched description: every button is held
+    nextWaiters: [],         // resolve functions of nextFetch(): called when the next fetch to start has finished
   };
 
   const pathKey = (path) => JSON.stringify(path ?? null);
@@ -387,6 +390,9 @@
       list._hover = true;
       list.addEventListener('mouseleave', () => hoverEntity(null));
     }
+    // the list's own checked keys (gui.forms.CheckList._checked: earlier order kept, new keys appended): a toggle
+    // commits these, never the description's value, which is stale until the refetch after the last commit lands
+    list._checked = (field.value || []).slice();
     if (!field.choices.length) {   // a selection's hint from Python (form_text.EMPTY_SELECTION_HINTS)
       list.replaceChildren(h('span', { class: 'empty', text: field.empty_text || '(nothing to select)' }));
       return;
@@ -397,10 +403,26 @@
       if (fieldDisabled(field)) box.disabled = true;
       box.addEventListener('change', () => {
         const current = currentField(field.key) || field;
-        let value = (current.value || []).slice();
-        if (box.checked) value = current.single ? [choice.value] : value.concat([choice.value]);
-        else value = value.filter((v) => v !== choice.value);
-        commit(current, { value }).then((ok) => { if (!ok) revert(list); });
+        if (box.checked && current.single) {
+          list._checked = [choice.value];
+          for (const other of list.querySelectorAll('input[type=checkbox]')) if (other !== box) other.checked = false;
+        } else if (box.checked) {
+          if (!list._checked.includes(choice.value)) list._checked.push(choice.value);
+        } else {
+          list._checked = list._checked.filter((v) => v !== choice.value);
+        }
+        const formKey = S.key;
+        list._inflight = (list._inflight || 0) + 1;   // patch() leaves the boxes alone meanwhile (list._stale)
+        commit(current, { value: list._checked.slice() }).then((ok) => {
+          list._inflight -= 1;
+          if (list._inflight) { if (!ok) list._stale = true; return; }
+          if (!ok) revert(list);
+          if (list._stale && formKey === S.key) {   // a description skipped meanwhile: apply the next one whatever
+            list._stale = false;
+            S.descText = '';
+            scheduleFetch();
+          }
+        });
       });
       const label = h('label', { class: choice.missing ? 'missing' : null, title: choice.tip || null }, box, choice.label);
       if (field.kind === 'selection' && !choice.missing) {
@@ -434,34 +456,51 @@
                                  title: [reason, field.tip].filter(Boolean).join('\n\n') || null });
     if (fieldDisabled(field) || reason) button.disabled = true;
     button.addEventListener('click', async () => {
-      if (button.disabled) return;
-      button.disabled = true;
-      try { await pressButton(currentField(field.key) || field); }
-      finally { if (button.isConnected) button.disabled = fieldDisabled(field) || Boolean(field.reason); }
+      if (button.disabled || S.buttonHold) return;
+      // Button setters are often index-keyed (Remove pole, estimation items, axis bands): until the description
+      // refetched after the commit lands, every button of the form is held (a second click would act on the item
+      // now at that index). Text and value edits are not held: fast typing across fields keeps working.
+      S.buttonHold = true;
+      setButtonsDisabled(true);
+      try {
+        if (await pressButton(currentField(field.key) || field)) await nextFetch();
+      } finally {
+        S.buttonHold = false;
+        setButtonsDisabled(false);
+      }
     });
     return button;
   }
 
+  // every button of the mounted form: disabled (hold), else enabled as its current description says
+  function setButtonsDisabled(hold) {
+    if (!S.root) return;
+    for (const wrap of S.root.querySelectorAll('.fs-buttons > span[data-key]')) {
+      const button = wrap.querySelector('button');
+      const field = wrap._field;
+      if (button && field) button.disabled = hold || fieldDisabled(field) || Boolean(field.reason);
+    }
+  }
+
+  // -> true when a commit was accepted (the form changes), false when nothing was committed or it was refused
   async function pressButton(field) {
     const OS = os();
-    if (field.action === 'show_results') { OS.showPanel('results'); return; }
-    if (field.action === 'show_panel') { OS.showPanel(field.panel); return; }
+    if (field.action === 'show_results') { OS.showPanel('results'); return false; }
+    if (field.action === 'show_panel') { OS.showPanel(field.panel); return false; }
     if (field.action === 'file') {
       const file = field.file || {};
       const path = await OS.fileDialog({ mode: 'open', title: file.title || field.text, kind: file.kind || 'import',
                                         filter: file.filter });
-      if (path) await commit(field, { value: path });
-      return;
+      return path ? commit(field, { value: path }) : false;
     }
     if (field.action === 'selection') {
       const grid = S.root.querySelector(`table[data-grid="${CSS.escape(field.grid)}"]`);
       if (!grid) throw new Error(`forms.js: button ${field.key} names no grid ${field.grid}`);
       const ids = [...grid.querySelectorAll('input.fs-pick:checked')].map((box) => box.closest('tr').dataset.row);
-      await commit(field, { value: ids });
-      return;
+      return commit(field, { value: ids });
     }
     if (field.action) throw new Error(`forms.js: unknown button action '${field.action}' (${field.key})`);
-    await commit(field, { value: field.value ?? true });
+    return commit(field, { value: field.value ?? true });
   }
 
   function gridEditor(field) {
@@ -670,7 +709,9 @@
       } else if (field.kind === 'bool') {
         row.querySelector('input[type=checkbox]').checked = field.value === true;
       } else if (field.kind === 'names' || field.kind === 'selection') {
-        fillChecks(row.querySelector('.fs-checks'), field);
+        const list = row.querySelector('.fs-checks');
+        if (list._inflight) list._stale = true;   // may predate the toggles in flight: refilled after the last
+        else fillChecks(list, field);
       } else if (field.kind === 'readonly') {
         row.querySelector('.fs-readonly').textContent = field.text ?? '';
       } else if (field.kind === 'note') {
@@ -699,6 +740,7 @@
       S.root = root;
       fillIssues(desc);
       for (const field of allFields(desc)) showFieldError(field.key);
+      if (S.buttonHold) setButtonsDisabled(true);   // a refetch other than the held one rebuilt the form
       restoreInputs(kept);
     } finally {
       S.swapping = false;
@@ -727,6 +769,8 @@
     if (S.fetching) { S.refetch = true; return; }
     const key = S.key;
     const host = S.host;
+    const waiters = S.nextWaiters;   // this fetch starts after their request: it answers them
+    S.nextWaiters = [];
     S.fetching = fetchDescription(S.path).then((text) => {
       if (key !== S.key || host !== S.host) return;
       if (text !== S.descText || !S.root || !S.root.isConnected) show(host, text);
@@ -736,8 +780,14 @@
       reportError('Settings form failed', e.message, e.traceback);
     }).finally(() => {
       S.fetching = null;
+      for (const resolve of waiters) resolve();
       if (S.refetch) { S.refetch = false; scheduleFetch(); }
     });
+  }
+
+  /* a promise settled once a description fetch that starts after this call has finished (shown or not) */
+  function nextFetch() {
+    return new Promise((resolve) => { S.nextWaiters.push(resolve); scheduleFetch(); });
   }
 
   /* OS.formRenderer: (el, nodePath, state) -> true (the server's fallback answer shows its reason) */
@@ -773,6 +823,13 @@
     os().refresh();
   }
 
+  /* 'issues': element counts / memory budgets changed the issues and estimates without a revision (no state.version
+     change); the refetch touches the DOM only when the description changed */
+  function onIssues() {
+    if (!S.root || !S.root.isConnected) return;
+    scheduleFetch();
+  }
+
   /* OS.flushEdits(): commit the focused editor's text (as its blur would) and wait for every commit in flight */
   async function flushEdits() {
     const active = document.activeElement;
@@ -789,6 +846,7 @@
     if (typeof OS.on === 'function') {
       OS.on('state', onState);
       OS.on('mesh_store', onMeshStore);   // Build mesh status (meshing, done, failed): no state.version change
+      OS.on('issues', onIssues);          // set_element_counts / set_memory_budget: no state.version change
     }
     OS.forms = { refresh: scheduleFetch };
   }

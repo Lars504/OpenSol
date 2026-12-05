@@ -92,8 +92,10 @@ def _build_derived(form):
         form.add(fields, choice_field('point', 'Point', described['point_entries'], derived.point,
                                       DERIVED_POINT_TIP), set_attribute('point'))
     values = form.section('Value', described['hint'])
-    form.param_fields(values, described['params'], derived_values(spec, name),
-                      form.context(expression_names=described['expression_names']), 'value.', set_attribute)
+    stored = derived_values(spec, name)   # every attribute, also those this source type does not show (Qt: ignored)
+    form.param_fields(values, described['params'], stored,
+                      form.context(expression_names=described['expression_names']), 'value.', set_attribute,
+                      declared=stored)
     if described['earlier']:
         form.note(values, 'earlier', described['earlier'])
     mesh_name = described['evaluation_mesh']
@@ -128,8 +130,10 @@ def _build_curve(form):
                                       CURVE_INTERFACE_TIP), set_attribute('interface'))
         form.add(fields, choice_field('projection', 'Projection', CURVE_PROJECTION_CHOICES, curve.projection,
                                       CURVE_PROJECTION_TIP), set_attribute('projection'))
-    form.param_fields(form.section('Curve', described['hint']), described['params'], curve_values(spec, name),
-                      form.context(expression_names=described['expression_names']), 'curve.', set_attribute)
+    stored = curve_values(spec, name)   # every attribute, also those this target does not show (Qt: ignored)
+    form.param_fields(form.section('Curve', described['hint']), described['params'], stored,
+                      form.context(expression_names=described['expression_names']), 'curve.', set_attribute,
+                      declared=stored)
 
 
 def _build_derived_curve(form):
