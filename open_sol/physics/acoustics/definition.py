@@ -1249,7 +1249,8 @@ def _time_loop_method(settings_values, mesh, context, dt, *, strain, shear, piez
         f'{count}: {limit}. Each step updates the velocities on the cell faces from the stresses around them, then the '
         f'stresses in the cell centres from the new velocities, in all {cells:,} cells.',
         terms=('velocity_stress', 'courant'), work=(TIME_STEP_ITEM,), equation=_ELASTIC_UPDATES,
-        symbols=_ELASTIC_UPDATE_SYMBOLS, diagram=f'leapfrog:dt={dt:.4g}' if dt else 'leapfrog')]
+        symbols=_ELASTIC_UPDATE_SYMBOLS,
+        diagram=f'leapfrog:fields=elastic,dt={dt:.4g}' if dt else 'leapfrog:fields=elastic')]
     pushes = []
     if velocity_sources:
         pushes.append(f"{', '.join(velocity_sources)} push the velocities")
