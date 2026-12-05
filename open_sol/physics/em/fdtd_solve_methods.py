@@ -6,6 +6,7 @@ import math
 from ...core.constants import FACE_LABELS, FACE_LABELS_3D
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...core.time_estimate import explicit_step_label
+from ...model.definition_resonance import FEATURE_NAME as RESONANCE_FEATURE
 from ...model.schema import FREQUENCY_DOMAIN_STUDY
 
 # recipe labels of the explicit Yee engines (core.time_estimate.explicit_step_estimate) and the run-time items it
@@ -229,7 +230,9 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
     features = _enabled_features(context)
     sources = _labels(features, lambda feature_type: feature_type.category == 'source')
     recorders = _labels(features, lambda feature_type: feature_type.category in ('probe', 'monitor'))
-    monitors = _labels(features, lambda feature_type: feature_type.category == 'monitor')
+    # the spectrum monitors (a resonance finder keeps a time trace instead: the resonances step)
+    monitors = _labels(features, lambda feature_type: feature_type.category == 'monitor'
+                       and feature_type.name != RESONANCE_FEATURE)
     media = sorted({_MEDIA_TEXTS[feature.type] for feature, _ in features if feature.type in _MEDIA_TEXTS})
     face_labels = FACE_LABELS_3D if three_d else FACE_LABELS
     absorbing = {face: int(cells_) for face, cells_ in mesh.npml_sides.items()
@@ -248,9 +251,9 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
         corrected = ' and '.join(media + ['dispersive'] * bool(poles))
         steps.append(MethodStep(
             'materials',
-            'Let the currents inside the materials follow the field' + (' (Drude, Lorentz)' if poles else ''),
+            'Let the materials respond to the field' + (' (Drude, Lorentz)' if poles else ''),
             f'In the cells of the {corrected} materials the response of the material (a current or a polarisation) '
-            'follows the field every step and corrects the electric field there.'
+            'is stepped with the field and corrects the electric field there.'
             + (' Each kind of response is one small equation of its own per cell.' if poles else ''),
             terms=('drude_lorentz',) if poles else (),
             equation=r' \\ '.join(([_POLES_EQUATION] if poles else [])
@@ -276,8 +279,9 @@ def fdtd_solve_method(context, settings_values, mesh, *, study_values, step_item
     if recorders or trace_run or trace_host[:1]:
         steps.append(MethodStep(
             'record', 'Record the probes and monitors',
-            f'After each step {recorders or "the probes"} take their values: a probe keeps the field over time, a '
-            'monitor adds it to its spectra at its wavelengths.',
+            f'After each step these take their values: {recorders or "the probes"}. A probe or a resonance finder '
+            'keeps the field over time'
+            + (', a monitor adds it to its spectra at its wavelengths.' if monitors else '.'),
             terms=('dft',) if recorders else (),
             creates=trace_run + trace_host[:1],
             equation=DFT_EQUATION if monitors else '', symbols=DFT_SYMBOLS if monitors else ()))

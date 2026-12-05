@@ -478,8 +478,9 @@ def sphere_resonance_method(*, n_shells, nodes, n_terms, target_wavelength, n_re
                    equation=_SPHERE_MATRIX.replace('f_{i}', '0'), symbols=_SPHERE_MATRIX_SYMBOLS[:3],
                    diagram=f'multipoles:shells={int(n_shells)},terms={int(n_terms)}'),
         MethodStep('transform', f'What is searched: resonances near {wavelength}',
-                   f'For each term, the {int(n_resonances)} resonances nearest {wavelength}. The solver looks for '
-                   f'{int(n_wanted)} candidates per term.'
+                   (f'For each term, the {int(n_resonances)} resonances nearest {wavelength}.'
+                    if int(n_resonances) != 1 else f'For each term, the resonance nearest {wavelength}.')
+                   + f' The solver looks for {int(n_wanted)} candidates per term.'
                    + (' The open boundary in K is taken at the target wavenumber here; the last step corrects it.'
                       if radiation else ''), role='eigen', terms=('eigenvector', 'shift_invert'),
                    equation=_SHIFT_INVERT_EQUATION, symbols=_SHIFT_INVERT_SYMBOLS, diagram='eigen_spectrum'),
