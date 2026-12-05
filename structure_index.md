@@ -6,32 +6,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 36-40
 - open_sol/api/: lines 42-50
-- open_sol/app_state/: lines 52-95
-- open_sol/core/: lines 97-140
-- open_sol/coupling/: lines 142-169
-- open_sol/fem/: lines 171-246
-- open_sol/gui/: lines 248-283
-- open_sol/io/: lines 285-289
-- open_sol/materials/: lines 291-309
-- open_sol/mesh_study/: lines 311-321
-- open_sol/model/: lines 323-403
-- open_sol/physics/: lines 405-407
-- open_sol/physics/acoustics/: lines 409-427
-- open_sol/physics/em/: lines 429-554
-- open_sol/physics/em/solvers/: lines 556-580
-- open_sol/physics/em3d/: lines 582-634
-- open_sol/physics/eme/: lines 636-654
-- open_sol/physics/fluid/: lines 656-667
-- open_sol/physics/heat/: lines 669-694
-- open_sol/physics/magnetic/: lines 696-727
-- open_sol/physics/mechanics/: lines 729-825
-- open_sol/physics/membrane/: lines 827-845
-- open_sol/physics/nlfd/: lines 847-867
-- open_sol/physics/potential/: lines 869-886
-- open_sol/physics/semiconductor/: lines 888-901
-- open_sol/solvers/: lines 903-924
-- open_sol/viz/: lines 926-938
-- open_sol/web/: lines 940-968
+- open_sol/app_state/: lines 52-96
+- open_sol/core/: lines 98-141
+- open_sol/coupling/: lines 143-170
+- open_sol/fem/: lines 172-248
+- open_sol/gui/: lines 250-285
+- open_sol/io/: lines 287-291
+- open_sol/materials/: lines 293-311
+- open_sol/mesh_study/: lines 313-323
+- open_sol/model/: lines 325-405
+- open_sol/physics/: lines 407-409
+- open_sol/physics/acoustics/: lines 411-429
+- open_sol/physics/em/: lines 431-556
+- open_sol/physics/em/solvers/: lines 558-582
+- open_sol/physics/em3d/: lines 584-636
+- open_sol/physics/eme/: lines 638-656
+- open_sol/physics/fluid/: lines 658-669
+- open_sol/physics/heat/: lines 671-696
+- open_sol/physics/magnetic/: lines 698-729
+- open_sol/physics/mechanics/: lines 731-827
+- open_sol/physics/membrane/: lines 829-847
+- open_sol/physics/nlfd/: lines 849-869
+- open_sol/physics/potential/: lines 871-888
+- open_sol/physics/semiconductor/: lines 890-903
+- open_sol/solvers/: lines 905-926
+- open_sol/viz/: lines 928-940
+- open_sol/web/: lines 942-970
 
 ## open_sol/
 
@@ -74,6 +74,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `material_form.py`: Qt-free rules of the material forms both GUIs share (gui.material_form aliases them, web.forms_schema describes its material form with them): property groups and placeholders, dispersion pole and crystal data texts, and the material edits ...
 - `math_markup.py`: Equations of the solve flow (core.solve_method teaching fields) from the TeX subset its module docstring defines to MathML Core (`tex_to_mathml`: the browser renders it natively, no script library) and to one readable Unicode text ...
 - `mesh_form.py`: Qt-free rules of the mesh forms both GUIs share (gui.mesh_form aliases them, web.forms_schema describes its mesh forms with them): the refinement, axis, band, segment and memory override Params and tips, the Meshes overview, estimate and ...
+- `mesh_quality.py`: Mesh quality colouring of the mesh view ('Colour by quality'): the quality measures offered per mesh kind (triangles: smallest angle, radius ratio; tetrahedra: radius ratio over the shown cut; tensor grids: cell aspect ratio, neighbour ...
 - `mesh_store.py`: Element meshes for display, shared by both GUIs (Qt `gui.mesh_preview` wraps it in Qt signals and a QTimer, the browser server `web.mesh_api` drives it from the worker pump): the worker session's built triangle / tetrahedron meshes and ...
 - `mesh_texts.py`: Mesh colours and texts naming the mesh of a physics, coupling or mesh node (which mesh a physics uses must always be clear) and the memory line of an estimate: Qt-free, shared by both GUIs (gui.helpers re-exports them; the model tree, mesh ...
 - `node_forms.py`: Qt-free rules of the node settings forms both GUIs share (gui.settings_panel / mesh_form import them, web.forms_schema describes its forms with them): node titles, tips, the domain Params, Param rewrites (prism axes, feature channels and ...
@@ -205,7 +206,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `prism_layers.py`: Swept prism layers: a triangle mesh extruded through z layers, each prism split into 3 tetrahedra by the minimum-vertex rule (conforming between prisms, periodic sides matched by an order key)
 - `quadrature.py`: Quadrature of the FEM path: Dunavant rules of degree 2 / 4 / 5 / 6 on the reference triangle (0, 0), (1, 0), (0, 1), their s x s subdivisions (transfers), and Gauss-Legendre on [0, 1] (edges)
 - `quadrature3d.py`: Quadrature on the reference tetrahedron (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1): the centroid (degree 1), the symmetric 4-point rule (degree 2), symmetric positive rules of 14 points (degree 5: requests 4-5) and 24 points (degree 6) and ...
-- `quality.py`: Triangle quality measures: element angles, aspect ratios and the MeshQuality record (check.json / self-tests).
+- `quality.py`: Triangle quality measures: element angles, aspect ratios and the MeshQuality record (check.json / self-tests); the per-element measures the mesh view colours by (smallest angle, radius ratio) and the per-cell ones of tensor grids ...
 - `reduced_harmonic.py`: Reduced-order frequency sweeps of a linear harmonic system A(omega) x = b(omega) on its solved unknowns: ReducedHarmonicModel = a Galerkin projection on an orthonormal basis grown by greedy moment matching at expansion frequencies ...
 - `reduced_outputs.py`: Cheap outputs of reduced frequency sweeps: the field policy of a sweep (fields published only for stored snapshots and the last frequency) and ReducedRows, chosen rows of x = P V y + x0 and of A_s x precomputed as small dense blocks, so a ...
 - `renderer.py`: Shared renderer of triangle-mesh physics: fem_field(component) -> (Lagrange DofMap, host float64 coefficients) from the physics' own fem_field (nodal P1 / P2 unknowns, P0 element fields); Session rasterises and samples them. device_field ...
@@ -231,6 +232,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_nedelec_faces3d.py`: Self-tests of the Nedelec surface terms on tetrahedra (fem.nedelec_faces3d; CPU, specs() empty, check({}) on a graded Kuhn box, no gmsh): face selections and normals, the tangential mass / load of a constant field, traces against the ...
 - `selftests_periodic_mesh.py`: Self-tests of periodic / Bloch triangle meshes (CPU, specs() empty, check({}) meshes directly): matching opposite window sides (built-in mesher, mirror + periodic, gmsh when installed), P1 / P2 periodic dof partners and Bloch masters, and ...
 - `selftests_prestress.py`: Self-tests of the prestress pieces of fem.elasticity / fem.elasticity3d (CPU, specs() empty, check({}) on structured meshes, no gmsh): geometric stiffness identities, initial-stress force patch tests, stress sampling, Green-Lagrange ...
+- `selftests_quality_measures.py`: Self-test of the mesh quality formulas the mesh view's "Colour by" quality draws (app_state.mesh_quality; CPU, no runs: specs() empty, check({}) works directly): triangle smallest angle and radius ratio, tetrahedron radius ratio, neighbour ...
 - `selftests_reduced_harmonic.py`: Self-tests of fem.reduced_harmonic (CPU, specs() empty, check({})): a synthetic lossy P1 string pencil (complex tension, mass damping, loads in omega^0, omega^1 and omega^-1): adaptive model vs direct solves, the sketched residual ...
 - `selftests_refinement_places.py`: Self-tests of RefinementSpec.where 'edges' / 'surface' on gmsh tetrahedra (CPU, specs() empty, check({}) directly), the ramped size field of a sized cylinder and the sliver count that spares graded orthoschemes; gmsh meshes (skipped ...
 - `selftests_resonance_search.py`: Self-tests of fem.resonance_search (CPU, specs() empty, check({})): two nearly equal P1 strings in one pencil (pairs of resonances 1e-7 apart: one merge cluster, both kept) against their closed-form discrete frequencies: a counted band, a ...

@@ -3,8 +3,12 @@
    through /array/<id>. This file only lays out the controls, draws (field map, OSPlot curves, the far-field polar
    plot) and keeps the choices. Tabs (hidden without content, Field and Line profile always): Field, Probes, Spectra,
    Far field, DFT, Curves & tables, Derived values, Derived curves, Sweep, Parity sectors, Convergence, Estimation,
-   Iterations (a tab plugin: iterations.js), Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView: plot / unit / series choice, Export
-   curve data, Compare data, Export plot, the settings box OSPlot.createControls over the shared 'curve_plot_style').
+   Iterations (a tab plugin: iterations.js), Line profile. Each curve plot is a PlotView (gui.plot_view.ResultPlotView:
+   plot / unit / series choice, Export curve data, Compare data, Export plot, the settings box OSPlot.createControls over
+   the shared 'curve_plot_style'; All units (stacked): one plot per unit group; Link x axes: zoom / pan / hover tied
+   across plots of one x quantity).
+   The Field tab's map carries field_tools.js (OSFieldTools): the cut line (the shared drawn profile line, plotted
+   under the map) and pinned points (POST /api/results/pins).
    OS events: listens to 'field_cut_requested' {axis, position} (a cut chosen in another view, gui
    ResultsPanel._on_canvas_cut_requested) and 'profile_line' {p0: [u, v], p1: [u, v], z?} (the canvas profile line,
    metres in the shown field's axes: a drawn-line profile of the shown field); emits 'profile_line_set' {p0: null,
@@ -146,6 +150,18 @@
     .res-map { display: flex; gap: 6px; flex: 1; min-height: 240px; }
     .res-map canvas.img { flex: 1; min-width: 0; width: 100%; height: 100%; }
     .res-map canvas.bar { width: 74px; height: 100%; }
+    /* Field tab tools (field_tools.js): the overlay canvas over the map, the cut line's plot, the pinned points */
+    .res-mapbox { flex: 1; min-width: 0; position: relative; }
+    .res-mapbox canvas.img { display: block; }
+    .res-cut { min-height: 220px; }
+    .res-pins { flex: 0 0 auto; max-height: 160px; overflow: auto; }
+    .res-pin-table td:first-child { font-weight: 600; text-align: center; }
+    .res-pin-table td:nth-child(2), .res-pin-table td:nth-child(3) { text-align: left; }
+    .res-pin-table td:last-child { border: none; padding: 0 2px; }
+    .res-pin-remove { padding: 0 6px; line-height: 1.2; }
+    /* All units (stacked): one plot per unit group, one above the other */
+    .res-stack { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+    .res-stack > .res-plot { flex: 0 0 auto; height: 230px; min-height: 0; }
     .res-table { border-collapse: collapse; font-size: 12px; user-select: text; }
     .res-table th, .res-table td { border: 1px solid var(--rule); padding: 2px 6px; text-align: right; }
     .res-table th { position: sticky; top: 0; background: var(--panel); }
@@ -178,15 +194,18 @@
 
   /* ============================================================================================== PlotView */
   class PlotView {
-    /* request(): the view request ({view, ...choices}) or null; onPayload(reply): the owner's extra data; api: the
-       route prefix of its view / export_curves (OS.ResultsPlotView users: '/api/compare'), say(text, bad): its
-       message line */
-    constructor(host, { request, leading = [], onPayload = null, plotTip = '', seriesTip = '', api = '/api/results',
-                        say = null }) {
+    /* request(): the view request ({view, ...choices}) or null; onPayload(reply): the owner's extra data;
+       onPlotCreated(plot): each OSPlot this view creates (e.g. its 'hover' events); api: the route prefix of its
+       view / export_curves (OS.ResultsPlotView users: '/api/compare'), say(text, bad): its message line */
+    constructor(host, { request, leading = [], onPayload = null, onPlotCreated = null, plotTip = '', seriesTip = '',
+                        api = '/api/results', say = null }) {
       this.request = request;
       this.onPayload = onPayload;
+      this.onPlotCreated = onPlotCreated;
       this.api = api;
       this.say = say || setMessage;
+      this.stacked = false;         // All units (stacked): one plot per unit group in this.stack [{host, holder}]
+      this.stack = [];
       this.compared = [];           // [{kind: 'file' | 'run', tag, path?, plot}]
       this.payload = null;
       this.arrays = new Map();      // array id -> Promise<Float64Array> of this payload
@@ -208,7 +227,7 @@
       this.controlsHost = el('div');
       this.root = el('div', { class: 'res-view' },
         el('div', { class: 'res-row' }, ...leading, this.plotSel, this.unitSel, this.seriesSel,
-          el('span', { class: 'res-grow' }), exportData, compare, exportPlot),
+          el('span', { class: 'res-grow' }), linkXBox(), exportData, compare, exportPlot),
         this.plotHost, this.note, this.error, this.controlsHost);
       host.append(this.root);
       this.logModesKey = null;      // [plot name, log_x, log_y] last put on the Log boxes (the plot's own choice)
@@ -268,16 +287,19 @@
       if (plot) this.shownName = plot.name;
       const groups = plot ? plot.groups : [];
       const unit = this.unitSel.value !== '' ? this.shownUnit : null;
-      fillSelect(this.unitSel, groups.map((g, i) => [String(i), g.text]), undefined);
+      const stack = groups.length > 1 ? [[STACKED, 'All units (stacked)', STACKED_TIP]] : [];
+      fillSelect(this.unitSel, [...groups.map((g, i) => [String(i), g.text]), ...stack], undefined);
       const index = groups.findIndex((g) => g.unit === unit);
-      this.unitSel.value = String(index >= 0 ? index : 0);
+      this.unitSel.value = this.stacked && stack.length ? STACKED : String(index >= 0 ? index : 0);
       this.unitSel.hidden = groups.length < 2;
       this.onUnit();
     }
 
     onUnit() {
       const plot = this.shownPlot();
-      const group = plot && plot.groups[Number(this.unitSel.value) || 0];
+      if (plot && plot.groups.length > 1) this.stacked = this.unitSel.value === STACKED;
+      const stacked = this.stacked && plot && plot.groups.length > 1;
+      const group = plot && !stacked ? plot.groups[Number(this.unitSel.value) || 0] : null;
       if (group) this.shownUnit = group.unit;
       const names = group ? group.series : [];
       const chosen = this.seriesSel.value;
@@ -296,33 +318,24 @@
       const errors = payload ? [...payload.errors] : [];
       this.note.textContent = plot ? plot.note || '' : '';
       if (!plot || plot.empty) {
-        if (this.holder.plot) this.holder.plot.destroy();
+        this.clearStack();
+        if (this.holder.plot) { unlinkPlot(this.holder.plot); this.holder.plot.destroy(); }
         this.holder = {};
         const empty = payload ? `No plot yet: ${payload.empty_text}.` : '';
         this.plotHost.replaceChildren(el('div', { class: 'res-msg', text: empty }));
         this.error.textContent = errors.join('; ');
         return;
       }
+      if (this.stacked && plot.groups.length > 1) { this.drawStacked(plot, errors); return; }
+      this.clearStack();
       const groupIndex = Number(this.unitSel.value) || 0, group = plot.groups[groupIndex];
-      const chosen = this.seriesSel.value || null;
-      const drawn = plot.series.filter((s) => s.group === groupIndex && (!chosen || s.name === chosen) && !s.empty);
-      const names = new Set(drawn.map((s) => s.name));
-      const shows = (o) => (o.series !== null ? names.has(o.series) : o.group !== null ? o.group === groupIndex : true);
-      const overlays = plot.overlays.filter(shows);
-      for (const e of plot.overlay_errors) if (shows(e) && !errors.includes(e.text)) errors.push(e.text);
-      const compared = plot.compared.filter((c) => c.group === groupIndex);
-      if (plot.compared_errors[groupIndex]) errors.push(plot.compared_errors[groupIndex]);
+      const entries = this.groupEntries(plot, groupIndex, this.seriesSel.value || null, errors);
       this.error.textContent = errors.join('; ');
       const token = ++this.drawToken;
       let series;
       try {
         await loadPlotStyle();
-        const entries = [
-          ...drawn.map((s) => ({ name: s.name, x: s.x, y: s.y, color: s.color, width: s.width, dash: s.dash,
-                                 marker: s.marker || undefined, markerSize: s.markerSize })),
-          ...overlays.map((o) => ({ name: o.name || '', x: o.x, y: o.y, color: o.color, width: o.width, dash: o.dash })),
-          ...compared.map((c) => ({ name: c.name, x: c.x, y: c.y, color: c.color, width: 1.5, dash: c.dash }))];
-        series = await Promise.all(entries.map(async (e) => ({ ...e, x: await this.array(e.x), y: await this.array(e.y) })));
+        series = await this.fetched(entries);
       } catch (e) {
         if (token !== this.drawToken) return;
         if (e instanceof ArrayEvicted && !this.evictedRetry) { this.evictedRetry = true; this.refresh(); return; }   // new ids
@@ -338,7 +351,74 @@
       const logs = this.controls.logModes();
       const options = { xlabel: plot.x_label, xunit: plot.x_units || '', ylabel: group.y_label,
                         yunit: group.y_units || '', xlog: logs.x, ylog: logs.y, title: '' };
+      const before = this.holder.plot;
       drawPlot(this.plotHost, this.holder, options, series, this.controls, plot.name);
+      if (this.onPlotCreated && this.holder.plot !== before) this.onPlotCreated(this.holder.plot);
+    }
+
+    // the series entries (array ids) of one unit group: its series (one when chosen), the overlays they show, the
+    // compared data; their errors join `errors`
+    groupEntries(plot, groupIndex, chosen, errors) {
+      const drawn = plot.series.filter((s) => s.group === groupIndex && (!chosen || s.name === chosen) && !s.empty);
+      const names = new Set(drawn.map((s) => s.name));
+      const shows = (o) => (o.series !== null ? names.has(o.series) : o.group !== null ? o.group === groupIndex : true);
+      const overlays = plot.overlays.filter(shows);
+      for (const e of plot.overlay_errors) if (shows(e) && !errors.includes(e.text)) errors.push(e.text);
+      const compared = plot.compared.filter((c) => c.group === groupIndex);
+      const comparedError = plot.compared_errors[groupIndex];
+      if (comparedError && !errors.includes(comparedError)) errors.push(comparedError);
+      return [
+        ...drawn.map((s) => ({ name: s.name, x: s.x, y: s.y, color: s.color, width: s.width, dash: s.dash,
+                               marker: s.marker || undefined, markerSize: s.markerSize })),
+        ...overlays.map((o) => ({ name: o.name || '', x: o.x, y: o.y, color: o.color, width: o.width, dash: o.dash })),
+        ...compared.map((c) => ({ name: c.name, x: c.x, y: c.y, color: c.color, width: 1.5, dash: c.dash }))];
+    }
+
+    fetched(entries) {   // the entries with their x / y arrays fetched (this payload's)
+      return Promise.all(entries.map(async (e) => ({ ...e, x: await this.array(e.x), y: await this.array(e.y) })));
+    }
+
+    /* ---- All units (stacked): one plot per unit group (all its series), one above the other; the settings box
+       applies to the first; Link x axes ties their zoom and hover. Export plot writes one plot: refused here. ---- */
+    async drawStacked(plot, errors) {
+      const groups = plot.groups;
+      const entries = groups.map((g, k) => this.groupEntries(plot, k, null, errors));
+      this.error.textContent = errors.join('; ');
+      const token = ++this.drawToken;
+      let series;
+      try {
+        await loadPlotStyle();
+        series = await Promise.all(entries.map((e) => this.fetched(e)));
+      } catch (e) {
+        if (token !== this.drawToken) return;
+        if (e instanceof ArrayEvicted && !this.evictedRetry) { this.evictedRetry = true; this.refresh(); return; }
+        failed('Results: curves not fetched', e);
+        return;
+      }
+      this.evictedRetry = false;
+      if (token !== this.drawToken || plot !== this.shownPlot()) return;
+      if (this.holder.plot) { unlinkPlot(this.holder.plot); this.holder.plot.destroy(); }
+      this.holder = {};
+      if (this.stack.length !== groups.length) {
+        this.clearStack();
+        this.stack = groups.map(() => ({ host: el('div', { class: 'res-plot' }), holder: {} }));
+        this.plotHost.replaceChildren(el('div', { class: 'res-stack' }, ...this.stack.map((entry) => entry.host)));
+      }
+      const logs = this.controls.logModes();
+      groups.forEach((group, k) => {
+        const entry = this.stack[k], before = entry.holder.plot;
+        const options = { xlabel: plot.x_label, xunit: plot.x_units || '', ylabel: group.y_label,
+                          yunit: group.y_units || '', xlog: logs.x, ylog: logs.y, title: '' };
+        drawPlot(entry.host, entry.holder, options, series[k], k === 0 ? this.controls : null, plot.name);
+        if (this.onPlotCreated && entry.holder.plot !== before) this.onPlotCreated(entry.holder.plot);
+      });
+    }
+
+    clearStack() {   // back to one plot (or none): the stacked plots go
+      if (!this.stack.length) return;
+      for (const entry of this.stack) if (entry.holder.plot) { unlinkPlot(entry.holder.plot); entry.holder.plot.destroy(); }
+      this.stack = [];
+      this.plotHost.replaceChildren();
     }
 
     exportItems() {
@@ -403,6 +483,10 @@
 
     async exportPlot() {   // the Exports tab's file when set (overwritten without asking), else a dialog
       const holder = this.holder, plot = this.shownPlot();
+      if (this.stack.length) {
+        this.say('Export plot writes one plot: choose one unit instead of All units (stacked).', true);
+        return;
+      }
       if (!holder.plot || !holder.series) { this.say(`No plot to export yet: ${this.payload ? this.payload.empty_text : 'compute first'}.`, true); return; }
       const path = this.controls.exportPath()
         || await saveDialog('Export plot', `${plot ? plot.export_stem : 'plot'}.pdf`, PLOT_SUFFIXES);
@@ -417,10 +501,11 @@
     const { xlabel, ylabel, xunit, yunit, xlog, ylog } = options;
     const key = JSON.stringify({ xlabel, ylabel, xunit, yunit, xlog, ylog });
     if (!holder.plot || holder.key !== key) {
-      if (holder.plot) holder.plot.destroy();
+      if (holder.plot) { unlinkPlot(holder.plot); holder.plot.destroy(); }
       host.replaceChildren();
       holder.plot = OSPlot.create(host, { ...options, style: styleStore.style || {} });
       holder.key = key;
+      linkPlot(holder.plot, options);
     } else {
       holder.plot.setOptions(options);
     }
@@ -438,6 +523,48 @@
     catch (e) { say(`Export failed: ${e.message}`, true); return; }
     say(`Plot written to ${reply.path}`);
   }
+
+  /* ========================================================================================= linked x axes
+     "Link x axes" (one box in every PlotView row, all in step): a user zoom / pan / reset of x on one curve plot
+     sets every other plot with the same x quantity (x label, unit and log mode: plot.js setXRange, which never echoes)
+     and hovering one marks the same x on the others (setCursor). A plot created while linked takes its group's last
+     linked range (another tab, unit or All units (stacked)). */
+  const STACKED = 'stacked';   // the unit choice drawing every unit group, one plot each
+  const STACKED_TIP = 'Every unit in its own plot, one above the other (tick Link x axes to zoom them together)';
+  const LINK = { on: false, plots: new Map(), ranges: new Map(), boxes: [] };   // plot -> x key; x key -> range
+
+  const linkKey = (options) => JSON.stringify([options.xlabel, options.xunit || '', !!options.xlog]);
+
+  function linkXBox() {
+    const box = el('input', { type: 'checkbox', checked: LINK.on, onchange: () => setLinkX(box.checked) });
+    LINK.boxes.push(box);
+    return el('label', { title: 'Zoom, pan and hover every curve plot with the same x quantity together (other '
+      + 'tabs, units and All units (stacked) included)' }, box, ' Link x axes');
+  }
+
+  function setLinkX(on) {
+    LINK.on = on;
+    for (const box of LINK.boxes) box.checked = on;
+    LINK.ranges.clear();
+    if (!on) for (const plot of LINK.plots.keys()) plot.setCursor(null);
+  }
+
+  function linkPlot(plot, options) {
+    const key = linkKey(options);
+    LINK.plots.set(plot, key);
+    plot.on('xrange', (range) => {
+      if (!LINK.on) return;
+      LINK.ranges.set(key, range);
+      for (const [other, otherKey] of LINK.plots) if (other !== plot && otherKey === key) other.setXRange(range);
+    });
+    plot.on('hover', (point) => {
+      if (!LINK.on) return;
+      for (const [other, otherKey] of LINK.plots) if (other !== plot && otherKey === key) other.setCursor(point ? point.x : null);
+    });
+    if (LINK.on && LINK.ranges.get(key)) plot.setXRange(LINK.ranges.get(key));
+  }
+
+  function unlinkPlot(plot) { LINK.plots.delete(plot); }
 
   /* ------------------------------------------------------------------------------------------------- mount */
   function mount(root) {
@@ -540,6 +667,8 @@
     F.cutCentres = null;
     F.viewRange = null;
     F.readout.textContent = '';
+    F.tools.forget();
+    F.cutView.root.hidden = true;
     drawField();
     PR.line = null;
     PR.field = null;
@@ -586,10 +715,10 @@
     F.readout = el('div', { class: 'res-readout' });
     F.image.title = 'Wheel: zoom about the pointer; drag: pan; double-click: the whole field';
     F.image.style.cursor = 'grab';
-    F.image.addEventListener('mousemove', hover);
-    F.image.addEventListener('mouseleave', () => { readoutNext = null; F.readout.textContent = ''; });
+    F.image.addEventListener('mousemove', (event) => { hover(event); F.tools.hover(event); });
+    F.image.addEventListener('mouseleave', () => { readoutNext = null; F.readout.textContent = ''; F.tools.leave(); });
     F.image.addEventListener('wheel', zoomField, { passive: false });
-    F.image.addEventListener('pointerdown', startPan);
+    F.image.addEventListener('pointerdown', (event) => { if (!F.tools.pointerDown(event)) startPan(event); });
     F.image.addEventListener('dblclick', () => { F.viewRange = null; drawField(); });
     new ResizeObserver(() => drawField()).observe(F.image);
     const label = (text, ...nodes) => [el('span', { text }), el('span', { class: 'res-row' }, ...nodes)];
@@ -611,7 +740,8 @@
         el('button', { text: 'View in browser', title: T.view_in_browser_tip, onclick: () => viewInBrowser() }),
         el('button', { text: 'Export figure…', title: 'Write the field map as shown (PDF, SVG, EPS or PNG)',
                        onclick: () => exportFigure() })),
-      F.title, el('div', { class: 'res-map' }, F.image, F.bar), F.readout);
+      F.title, el('div', { class: 'res-map' }, el('div', { class: 'res-mapbox' }, F.image), F.bar), F.readout);
+    buildFieldTools(page);
     // the canvas Figure box (Axes / Labels / Exports of 'canvas_plot_style'; its Export plot writes the canvas), as
     // the Qt Field tab embeds the canvas PlotPanel
     if (typeof OS.canvasFigureBox === 'function') OS.canvasFigureBox(page);
@@ -778,6 +908,7 @@
     if (shown.reply.note) setMessage(shown.reply.note, true);
     if (F.symmetric === null) F.symmetricBox.checked = shown.reply.levels.default_symmetric;
     drawField();
+    fieldToolsShown(shown);
     // the canvas field view shows the same field (canvas.js posts it to /api/scene/field)
     const reply = shown.reply;
     window.dispatchEvent(new CustomEvent('os:field-shown', { detail: { physics: reply.physics,
@@ -1027,7 +1158,7 @@
     const ctx = canvas.getContext('2d'), bctx = bar.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     bctx.clearRect(0, 0, bar.width, bar.height);
-    if (!shown) { F.title.textContent = ''; return; }
+    if (!shown) { F.title.textContent = ''; F.tools.redraw(); return; }
     const reply = shown.reply;
     const token = ++lutToken;
     let table;
@@ -1086,6 +1217,7 @@
       bctx.fillRect(2 * dpr + gw, Math.round(y), 3 * dpr, Math.max(1, dpr));
       bctx.fillText(text, gw + 7 * dpr, y);
     }
+    F.tools.redraw();   // the cut line and pins over the map (their own overlay canvas)
   }
 
   function shownLevels(reply) {   // {limits, ticks}: the fixed replay limits when ticked, symmetric or plain by the box
@@ -1194,6 +1326,61 @@
     } catch (e) { failed('Results: readout', e); }
     finally { readoutBusy = false; }
     nextReadout();
+  }
+
+  /* ---- cut line and pinned points (field_tools.js) ----
+     ONE drawn line: the cut line here is the Line profile tab's drawn line (PR.line) and the canvas profile line.
+     A canvas 'profile_line' moves it here; a drag here re-plots live (PlotView: one request in flight, the latest
+     line next) and, on release, moves the canvas line when its profile tool is on (OS.canvasProfileLine() not null:
+     never switches the canvas tool). The cut plot reads the shown field's query, so it follows snapshots, replay and
+     live frames; pins are read again on every shown field and cleared when the field's axes change. */
+  function buildFieldTools(page) {
+    F.tools = OSFieldTools.create({
+      image: F.image,
+      geometry: () => {
+        if (!F.shown) return null;
+        const view = fieldView(F.shown.reply);
+        return { view, box: imageBox(F.image, view), dpr: window.devicePixelRatio || 1 };
+      },
+      reply: () => (F.shown ? F.shown.reply : null),
+      color: () => getComputedStyle(R.root).getPropertyValue('--accent').trim() || '#2f6feb',
+      onLine: (line, final) => cutLineMoved(line, final),
+      onLineHover: (distance) => { const plot = F.cutView.holder.plot; if (plot) plot.setCursor(distance); },
+      onShow: (shown) => { F.cutView.root.hidden = !shown; if (shown) F.cutView.requestRedraw(); },
+      message: (text, bad) => setMessage(text, bad),
+    });
+    page.append(F.tools.controls, F.tools.pins);
+    F.cutView = new PlotView(page, {
+      request: () => (F.tools.shown() && F.tools.line() && F.shown
+        ? { view: 'profile', line: F.tools.line(), field: shownFieldQuery() } : null),
+      onPayload: (reply) => { F.cutInfo.textContent = reply.info; },
+      onPlotCreated: (plot) => plot.on('hover', (point) => F.tools.setMarker(point ? point.x : null)),
+    });
+    F.cutView.root.classList.add('res-cut');
+    F.cutInfo = el('div', { class: 'res-msg' });
+    F.cutView.root.prepend(F.cutInfo);
+    F.cutView.root.hidden = true;
+  }
+
+  function cutLineMoved(line, final) {
+    PR.line = line;
+    if (line) {
+      PR.field = shownFieldQuery();
+      PR.choice.value = '';   // as a canvas line: the drawn line replaces the chosen line curve
+    }
+    F.cutView.requestRedraw();
+    PR.view.requestRedraw();   // hidden: when its tab is shown
+    if (final && line && typeof OS.canvasProfileLine === 'function' && OS.canvasProfileLine()) {
+      OS.emit('profile_line_set', { p0: line.p0, p1: line.p1 });
+    }
+  }
+
+  function fieldToolsShown(shown) {   // a new field / frame: pins read again (cleared on other axes), the cut re-plots
+    const axes = JSON.stringify(shown.reply.axes);
+    if (F.toolAxes !== undefined && F.toolAxes !== axes) F.tools.clearPins();
+    F.toolAxes = axes;
+    F.tools.fieldShown();
+    if (F.tools.shown()) F.cutView.requestRedraw();
   }
 
   /* ---- exports / View in browser ---- */
@@ -1566,6 +1753,8 @@
     PR.field = field;
     PR.choice.value = '';   // a drawn line replaces the chosen curve's line
     PR.view.requestRedraw();
+    F.tools.setLine(PR.line, false);   // the one drawn line: the Field tab's cut line too (shown when ticked)
+    F.cutView.requestRedraw();
   });
 
   /* lists / choices of the result tabs after a views load (selections kept by key) */

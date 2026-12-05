@@ -111,6 +111,15 @@ there and in `static/` together.
   rule over the last `_DISPLAYS_KEPT` field replies; one request in flight), slider label and replay rate from
   `snapshot_label` (also one in flight). The views reply carries no per-snapshot lists (count and start only): it
   is refetched after every document edit.
+- ONE drawn line: the Field tab's cut line (`static/field_tools.js`), the Line profile tab's drawn line (`PR.line`)
+  and the canvas profile line are the same line. A canvas `profile_line` moves the cut line; a cut drag re-plots
+  live (its PlotView: one request in flight, the latest line next) and on release sends `profile_line_set` {p0, p1}
+  only while `OS.canvasProfileLine()` is not null (the canvas profile tool is on: never switch its tool from here).
+  The cut plot reads the shown field's query, so it follows snapshots, replay and live frames; the drawn-line read
+  is cached with its `display_grid` (`results_views.line_profile`), not redone per drag move.
+- Pinned points (`POST /api/results/pins {id, points}`) read the shown reply by its `array_id` through the hover
+  readout's rule (`position_text`, `field_readout`), one request in flight, again on every shown field / frame;
+  cleared when the field's axes change. A dropped reply is refused (the shown one never is: it is the newest).
 
 ## Iterations tab (`iterations_api`, `static/iterations.js`)
 
@@ -198,6 +207,11 @@ there and in `static/` together.
   sizes are metres per CSS pixel per axis (`px`, `py`: they differ with 'Stretch z'); canvas_edit wants scene units
   (divide by `model.scale`). canvas.js drags ROI handles / rubber bands / the profile line locally and commits ONCE on
   release; the rubber band preview is one request in flight (latest position next).
+- Mesh "Colour by" quality (`app_state.mesh_quality`, `&quality=<measure>` on the mesh view GET, mesh mode only):
+  per-element values are cached per mesh object (`app.mesh_quality`, keyed by identity: a new evaluation is a new
+  mesh), the view block follows the mesh view rules (visible range + VIEW_MARGIN, elements at least
+  QUALITY_FILL_MIN_PX as polygons per colour level, smaller ones as a worst-per-block image). It is an on-screen
+  overlay (skipped while `rec` records an export), as the Qt canvas has no quality view.
 - Stretch z: the view has two scales (`view.s`, `view.t` px per metre); mesh Path2Ds are transformed with a DOMMatrix
   into device pixels and stroked untransformed (an anisotropic canvas transform would distort line widths).
 - Server-event reloads (`scheduleReload`: scene_sweep, mesh_store, issues, results_meshes) never cancel a scene load
@@ -260,6 +274,11 @@ there and in `static/` together.
   logTickValues, generateDrawSpecs' textFillLimits labelling finer levels while they fit) plus gui `_ArticleAxis`'s
   uncrowded major step; a change to the Qt axes' tick rule belongs in both.
 - `element.osplot` is the instance of an OSPlot's element (UI checks read `viewState()` through it).
+- Linked plots: `on('xrange')` fires only on a USER zoom / pan / reset of x and `setXRange` never fires it (so
+  linking cannot loop); `on('hover')` / `setCursor` likewise. results.js links by (x label, x unit, x log) through
+  one registry (`linkPlot` on create, `unlinkPlot` before every `destroy()`: a destroyed plot left in it leaks).
+  All units (stacked) draws one OSPlot per unit group; the settings box applies to the first and Export plot is
+  refused there (one view_state per export).
 
 ## Mesh & estimates (`mesh_api`, `static/mesh.js`)
 

@@ -36,7 +36,13 @@ stretch=1 (side views: 'Stretch z', aspect unlocked), field_mesh=1 (field view: 
                              (its reduction)
   GET  /api/scene/mesh_view  (view query) ?u0=&u1=&v0=&v1= [m] &nu=&nv= (the plot's CSS pixels): the scene mesh's lines
                              in this view (canvas_model.mesh_view: lines at least MESH_LINE_MIN_PX apart, a density
-                             shade for the closer ones; the scene's `mesh.viewed` says whether to ask)
+                             shade for the closer ones; the scene's `mesh.viewed` says whether to ask); &quality=<measure>
+                             (mesh view, a name of the scene's `mesh.quality_measures`): adds `quality`
+                             (app_state.mesh_quality: this view's element fills as `polygons` float32 (k, 4, 2)
+                             normalised like the segments + uint8 `levels`, the smaller elements as a worst-per-block
+                             `image` uint8 levels (255 = none) over `extent`, `worst` outlines (w, 4, 2) normalised,
+                             `lut` (QUALITY_LEVELS, 3) uint8, `legend`: title / summary / explanation / colour bar
+                             ticks / histogram texts)
   GET  /api/scene/figure_style the Figure style (app_settings 'canvas_plot_style', the Figure box edits it): {style:
                              every PlotStyle field, scale_bar: the bar's style and layout constants (_scale_bar_style)}
   POST /api/scene/build_mesh (view query) {}: Build mesh of the view's active mesh at its shown sweep values
@@ -84,6 +90,8 @@ from ..app_state.canvas_sweep import (BUILD_MESH_TIP, MODEL_VALUES_TIP, SLIDER_T
                                       value_estimates)
 from ..app_state.document import mesh_of_node
 from ..app_state.mesh_texts import field_mesh_name
+from ..app_state.mesh_quality import (WORST_COLOR, MeshQualityCache, measures_for, quality_legend, quality_lut,
+                                      quality_view, tensor_quality)
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.analytic import built_parameters
 from ..model.expressions import error_message
@@ -102,6 +110,7 @@ def register(app):
     app.scene_running = _RunningSweep()  # a running sweep's value (gui.canvas.set_sweep_value)
     app.scene_adapted = _AdaptedMeshes()
     app.tetrahedron_cuts = TetrahedronCutCache()
+    app.mesh_quality = MeshQualityCache()   # per-element quality of the mesh view's drawings (Colour by quality)
     app.route('GET', '/api/scene', _get_scene, exact=True)
     app.route('GET', '/api/scene/selection', _get_selection, exact=True)
     app.route('GET', '/api/scene/hover', _get_hover, exact=True)
@@ -718,23 +727,65 @@ def _mesh_frame(model):
 
 def _mesh_json(shown, source, polylines, lines):
     """The scene's mesh drawing: {frame, window: [u0, u1, v0, v1] dashed | null, polylines: run (polar / spherical
-    meshes) | null, viewed: GET /api/scene/mesh_view draws the lines per view}."""
+    meshes) | null, viewed: GET /api/scene/mesh_view draws the lines per view, quality_measures: [{name, label, tip}]
+    the mesh view can colour by (mesh_quality.measures_for its kind; [] elsewhere)}."""
+    kind = _quality_kind(shown, source)
     return {'frame': _mesh_frame(shown.model), 'viewed': source is not None,
             'window': None if source is None else [float(value) for value in source.window],
-            'polylines': None if polylines is None else lines.add(polylines)}
+            'polylines': None if polylines is None else lines.add(polylines),
+            'quality_measures': [{'name': measure.name, 'label': measure.label, 'tip': measure.explanation}
+                                 for measure in (measures_for(kind) if kind is not None else ())]}
+
+
+def _quality_kind(shown, source):
+    """Mesh kind the mesh view colours by quality (a drawn element mesh, a tensor grid), None otherwise."""
+    if shown.view.mode != 'mesh' or source is None:
+        return None
+    if source.u_edges is not None:
+        return TENSOR_MESH
+    return shown.drawing.kind if shown.drawing is not None else None
+
+
+def _quality_json(app, shown, source, name, view_range, pixels, frame):
+    """The mesh view's `quality` block (mesh_quality.quality_view / quality_legend) of measure `name`."""
+    kind = _quality_kind(shown, source)
+    if kind is None:
+        raise ValueError('Colour by quality needs the mesh view of a drawn triangle, tetrahedron or tensor mesh')
+    if kind == TENSOR_MESH:
+        quality = tensor_quality(name, source.u_edges, source.v_edges)
+    else:
+        cut = None
+        if kind == TETRAHEDRON_MESH:
+            axis, position = tetrahedron_cut_plane(shown.model, shown.view.mode, shown.field)
+            cut = (axis, position, tuple(shown.model.scene_axes))
+        quality = app.mesh_quality.elements(shown.drawing.lines, kind, name, cut)
+    drawn = quality_view(quality, view_range, pixels)
+    origin, length = np.asarray(frame['origin']), frame['length']
+
+    def normalised(polygons):
+        return _array_ref(app, ((polygons - origin) / length).astype(np.float32))
+    return {'measure': name, 'polygons': normalised(drawn.polygons), 'levels': _array_ref(app, drawn.levels),
+            'image': None if drawn.image is None else _array_ref(app, drawn.image),
+            'extent': None if drawn.image_extent is None else [float(value) for value in drawn.image_extent],
+            'worst': normalised(drawn.worst), 'worst_color': WORST_COLOR, 'lut': _array_ref(app, quality_lut()),
+            'legend': quality_legend(quality)}
 
 
 def _get_mesh_view(app, req):
     """The view's mesh lines (canvas_model.mesh_view: lines at least MESH_LINE_MIN_PX apart, a shade for the rest) at
     the query's view (u0..v1 [m], nu / nv: the plot's CSS pixels) -> {frame, sets: [{segments (float32 (2k, 2)
-    normalised: (p - origin) / length), alpha}], shade: {image uint8 alpha (n_u, n_v), extent} | null}."""
+    normalised: (p - origin) / length), alpha}], shade: {image uint8 alpha (n_u, n_v), extent} | null, quality:
+    _quality_json | null (asked by ?quality=<measure>)}."""
     view_range, pixels = _view_pixels(req)
     shown = _shown(app, _view_query(req))
     found = _shown_mesh_source(app, shown)
     frame = _mesh_frame(shown.model)
-    result = {'frame': frame, 'sets': [], 'shade': None}
+    result = {'frame': frame, 'sets': [], 'shade': None, 'quality': None}
     if found is None or found[0] is None:
         return result
+    measure = (req.query or {}).get('quality')
+    if measure:
+        result['quality'] = _quality_json(app, shown, found[0], measure, view_range, pixels, frame)
     drawn = mesh_view(found[0], view_range, pixels)
     origin, length = np.asarray(frame['origin']), frame['length']
     for segments, alpha in drawn.sets:

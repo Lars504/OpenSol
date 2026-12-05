@@ -188,7 +188,7 @@
         const p = g.per_solve;
         b.subTitle.textContent = p.title;
         b.sub.title = p.tip;
-        draw(b.subPlot, b.holders.sub, { xlabel: p.x_label, xunit: '', ylabel: p.y_label, ylog: false },
+        draw(b.subPlot, b.holders.sub, { xlabel: p.x_label, xunit: '', ylabel: p.y_label, ylog: false, xinteger: true },
              [{ name: 'per_solve', label: '', x: part(p.x), y: part(p.y), ...style.per_solve }]);
       } else if (b.holders.sub.plot) {
         b.holders.sub.plot.destroy();

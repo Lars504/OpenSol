@@ -14,6 +14,7 @@ import types
 
 import numpy as np
 
+from ..app_state.canvas_scene import display_grid
 from ..app_state.result_pages import file_stem
 from ..app_state.mesh_texts import field_mesh_name, several_meshes
 from ..app_state.results_field import curves_by_name, derived_definition
@@ -580,10 +581,14 @@ def line_profile(context, request):
         if not isinstance(query, dict):
             raise ValueError('a drawn line profile needs field= (the query of the field it was drawn on)')
         start, end = (tuple(float(value) for value in line[point]) for point in ('p0', 'p1'))
-        key = json.dumps(query, sort_keys=True)
-        field_data = _fetched(context, key, lambda: context.read_field(query))
+        key = 'drawn line: ' + json.dumps(query, sort_keys=True)
+
+        def read():   # the field and its display grid (costly on graded cells): once per field, not per drag move
+            field_data = context.read_field(query)
+            return field_data, display_grid(field_data)
+        field_data, display = _fetched(context, key, read)
         return drawn_line_profile(field_data, start, end, mid_run=bool(query.get('live')),
-                                  mesh=_field_mesh(context, field_data))
+                                  mesh=_field_mesh(context, field_data), display=display)
     return None
 
 

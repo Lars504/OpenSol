@@ -12,6 +12,7 @@ worker through app.worker_call; every rule is app_state's (results_field / resul
   GET  /api/results/cut_centres?physics     3D, several meshes: the physics' own cut positions
   GET  /api/results/colormap?name           (256, 3) uint8 table (binary)
   GET  /api/results/readout?id&u&v          hover line of a field image reply (id = its array_id) at (u, v) [m]
+  POST /api/results/pins {id, points: [[u, v], ...]}   pinned probes of the Field tab: {rows: [{position, value}]}
   GET  /api/results/derived                 Derived values rows of the stored values
   POST /api/results/evaluate                evaluate the derived values (current definitions) -> rows
   POST /api/results/view {view, ...}        a curve view (results_views.VIEWS)
@@ -76,6 +77,7 @@ FPS_RANGE = (1, 60)   # replay frame rates offered (the Qt spin box range)
 _NO_BUILD = 'No results yet: build or compute the model first.'
 _BUSY = 'A job is running: results are fetched when it has finished.'
 _TABLE_SUFFIXES = ('.npz', '.csv')
+_PINS_MAX = 64        # pinned probes of one POST /api/results/pins
 _DISPLAYS_KEPT = 64   # field replies whose hover readout is served (a replay holds one per frame)
 _PLOT_SUFFIXES = ('.pdf', '.svg', '.eps', '.png')
 # tooltips and fixed texts of the Results tabs (the Qt panel's; JS shows them as given)
@@ -159,6 +161,7 @@ class _ResultsRoutes:
                     '/export_result': self._export_result, '/export_derived': self._export_derived,
                     '/export_html': self._export_html, '/export_profile': self._export_profile,
                     '/keep_adapted_mesh': self._keep_adapted_mesh, '/use_fitted': self._use_fitted}
+        handlers['/pins'] = self._pins   # Field tab pinned probes (field_tools.js)
         return self._dispatch(app, req, handlers, 'POST')
 
     @staticmethod
@@ -505,6 +508,26 @@ class _ResultsRoutes:
         x0, x1, y0, y1 = extent
         scale, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
         return {'text': f'{position_text(*field.axes, u, v, scale, unit)}   {detail}'}
+
+    def _pins(self, app, req):
+        """Pinned probes of the Field tab (field_tools.js): each point's position and value texts, by the hover
+        readout's rule (position_text, field_readout; value '' outside the field). Refused once the reply was dropped
+        (the shown one never is: it is the newest)."""
+        from ..viz.common import length_unit
+        body = req.json or {}
+        points = np.asarray(body.get('points') or [], dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] != 2 or len(points) > _PINS_MAX:
+            raise ValueError(f'POST /api/results/pins needs points: [[u, v], ...] (at most {_PINS_MAX})')
+        with self._displays_lock:
+            entry = self._displays.get(str(body.get('id') or ''))
+        if entry is None:
+            raise _Refused('The pinned field is no longer held: show it again.')
+        field, values, extent, native = entry
+        x0, x1, y0, y1 = extent
+        scale, unit = length_unit(max(abs(x1 - x0), abs(y1 - y0)) or 1e-6)
+        return {'available': True, 'rows': [
+            {'position': position_text(*field.axes, u, v, scale, unit),
+             'value': field_readout(field, values, extent, native, u, v)} for u, v in points.tolist()]}
 
     def _colormap(self, app, req):
         name = _query(req, 'name')
