@@ -444,7 +444,9 @@ _WORDS_3D = DiffusionWords(
                      r'\mu_{0} \mu_{r, c}}'),
     fields_symbols=((r'\mathbf{H}', 'magnetic field'),
                     ('w', 'magnetic energy density, per axis with that axis\' permeability (a saturating cell: its '
-                          'present value); summed over the cells it gives the field energy')))
+                          'present value); summed over the cells it gives the field energy. Exact for linear '
+                          'materials, only an approximation with a magnet (the energy of B alone, not the magnet '
+                          'co-energy) or saturation (the secant value, not the area under the B-H curve)')))
 
 
 def _memory_estimate(settings_values, mesh, context):

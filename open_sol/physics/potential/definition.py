@@ -1013,13 +1013,25 @@ _POTENTIAL_WORDS = {
 # their linearisation about the bulk potential (screening coefficient kappa)
 _ION_CHARGE = {
     'nonlinear': (r'\rho_{\text{ion}} &= \sum_{i} z_{i} e n_{i} \, '
-                  r'\mathrm{e}^{-z_{i} \left( V - V_{b} \right) / V_{T}}',
+                  r'\mathrm{e}^{-z_{i} \left( V - V_{\text{bulk}} \right) / V_{T}}',
                   (('z_{i}', 'valence of ion species i'), ('e', 'elementary charge'),
-                   ('n_{i}', 'bulk number density of ion species i'), ('V_{b}', 'bulk potential of the electrolyte'),
+                   ('n_{i}', 'bulk number density of ion species i'),
+                   (r'V_{\text{bulk}}', 'bulk potential of the electrolyte'),
                    ('V_{T}', 'thermal voltage: Boltzmann constant times temperature over e'))),
-    'linear': (r'\rho_{\text{ion}} &= -\kappa \left( V - V_{b} \right)',
+    'linear': (r'\rho_{\text{ion}} &= -\kappa \left( V - V_{\text{bulk}} \right)',
                ((r'\kappa', 'screening coefficient of the electrolyte, from its ions, valences and temperature'),
-                ('V_{b}', 'bulk potential of the electrolyte'))),
+                (r'V_{\text{bulk}}', 'bulk potential of the electrolyte'))),
+}
+# ... and the diagonal term it puts in the cell / element rows (solver._write_ionic_diagonal, solver_fem._ionic_loss:
+# a loss kappa (V - V_ext) on the electrolyte; nonlinear: the tangent at the last Newton round)
+_ION_LOSS = {
+    'nonlinear': dict(loss=r'\kappa_{m}',
+                      loss_text='how fast the ion charge falls as the potential rises, at the last round (0 off the '
+                                'electrolyte): the linearised ion charge moved to the left side',
+                      loss_drive=r'\left( \kappa_{m} V_{m} + \rho_{\text{ion}}\left( V_{m} \right) \right)'),
+    'linear': dict(loss=r'\kappa', loss_text='screening coefficient (0 off the electrolyte): the ion charge -kappa (V '
+                                             '- V_bulk) moved to the left side',
+                   loss_drive=r'\kappa V_{\text{bulk}}'),
 }
 
 
@@ -1044,7 +1056,8 @@ def _with_potential_method(estimate, kind, settings_values, context, refactorize
         first, _, rest = words.equation.partition(r' \\ ')
         words = replace(words, equation=rf'{first} + \rho_{{\text{{ion}}}} \\ {ions} \\ {rest}',
                         symbols=words.symbols + ((r'\rho_{\text{ion}}', 'charge of the electrolyte ions, which follow '
-                                                                        'the potential'),) + ion_symbols)
+                                                                        'the potential'),) + ion_symbols,
+                        **_ION_LOSS['nonlinear' if nonlinear else 'linear'])
     if driven_waveforms:
         solve_text = (f'One solve per driving waveform ({driven_waveforms}) and one for the fixed voltages and '
                       'sources give the basis fields; they are solved again only when the matrix changes.')

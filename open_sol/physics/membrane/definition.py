@@ -1417,8 +1417,8 @@ def _assemble_teaching(settings_values, mesh, plate) -> dict:
                 + symbols)
 
 
-def _pencil_teaching(asked) -> dict:
-    """Teaching fields of the eigen 'transform' step (asked: the search in words)."""
+def _pencil_teaching(asked, lowest) -> dict:
+    """Teaching fields of the eigen 'transform' step (asked: the search in words; lowest: the shift is 0)."""
     return dict(equation=(r'\mathbf{K} \mathbf{w} &= \omega^{2} \mathbf{M} \mathbf{w} \\ \left( \mathbf{K} - s '
                           r'\mathbf{M} \right)^{-1} \mathbf{M} \mathbf{w} &= \frac{1}{\omega^{2} - s} \mathbf{w}'),
                 symbols=((r'\mathbf{K}, \mathbf{M}', 'stiffness and mass matrices of the previous step'),
@@ -1426,7 +1426,7 @@ def _pencil_teaching(asked) -> dict:
                          ('s', f'the shift, (2 pi f)^2 at a target frequency f, 0 for the lowest ({asked})'),
                          (r'\frac{1}{\omega^{2} - s}', 'largest for the resonances nearest the shift: the iteration '
                                                      'finds those first')),
-                diagram='eigen_spectrum')
+                diagram='eigen_spectrum:symbols=stiffness_mass' + (',target=lowest' if lowest else ''))
 
 
 _HARMONIC_FIELD = r'w\left( t \right) = \mathrm{Re} \left[ \hat{w} \, \mathrm{e}^{\mathrm{j} \omega t} \right]'
@@ -1574,6 +1574,7 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
         asked = f'the {n_resonances} nearest {target:.6g} Hz' if target > 0.0 else f'the {n_resonances} lowest'
     last = 'filter' if pml else 'iterate'
     eigen = (context.solvers or {}).get('eigen')
+    lowest = kind not in ('targets', 'band') and target <= 0.0   # the shift at 0 (as the shift_invert_steps call)
     factorise, iterate = shift_invert_steps(
         'eigen', eigen_factorization(context.solvers), unknowns=dofs, symmetric=True,
         wanted='the vibrations near the target', n_wanted=search['n_wanted'], n_basis=search['n_basis'],
@@ -1589,7 +1590,7 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
         factorise = replace(factorise, title=factorise.title.replace('once', 'at each target of the band', 1))
     steps = [_assemble_step(settings_values, mesh, context, names, 'At the start of the study'),
              MethodStep('transform', f'What is searched: {asked}', searched, role='eigen',
-                        terms=('eigenvector', 'shift_invert'), **_pencil_teaching(asked)),
+                        terms=('eigenvector', 'shift_invert'), **_pencil_teaching(asked, lowest)),
              factorise, iterate]
     if pml:
         steps.append(MethodStep('filter', 'Check the candidates',

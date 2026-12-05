@@ -168,7 +168,10 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   volumes: series face conductance, Robin / Dirichlet half cells, the storage term) or Galerkin matrices (fem_order >
   0) with. `flux_text=''` drops the set-flux term (magnetostatics has none); a repeat's teaching dict rides as the third
   item of the physics' `repeat` tuple (`coupled_repeat_teaching` for coupled rounds). A new boundary condition or
-  discretisation changes the equations here.
+  discretisation changes the equations here. Every enabled feature that adds a term to the matrix must show in the
+  equations: a volumetric loss (`add_loss` / `add_diagonal_loss`: heat out_of_plane_convection, the potential
+  electrolyte) sets `loss` / `loss_text` / `loss_drive` and its term in the governing equation (both or neither of
+  loss and loss_drive, else ValueError).
 
 ## Factor entry count (`dissection.py`)
 - Method and why: module header (cut at the elements wholly above the plane, never by centroid: a centroid split tears

@@ -742,7 +742,9 @@ def _words_2d(axisymmetric, triangles=False) -> DiffusionWords:
                    (r'A_{\varphi}', 'the vector potential around the axis'), ('r', 'distance from the axis'),
                    (r'J_{\varphi}', 'current density around the axis (coils, current sources)')) + common
         teach = dict(unknown=r'\psi', unknown_text='flux function', coefficient='c',
-                     coefficient_text='reluctivity over the radius of the cell, nu / r')
+                     coefficient_text='reluctivity over the radius of the cell, nu / r',
+                     depth=' in the drawn (r, z) plane: the radius is already in c = nu / r, so the cells are '
+                           'flat (per radian around the axis)')
     return DiffusionWords(
         field=potential, equations="Ampere's law with the permeability of each cell",
         sources_title='Add the currents and magnets',
@@ -755,8 +757,12 @@ def _words_2d(axisymmetric, triangles=False) -> DiffusionWords:
         fields_equation=(r'\mathbf{H} = \nu \left( \mathbf{B} - \mathbf{B}_{r} \right), \quad w = \frac{1}{2} \nu '
                          r'\left| \mathbf{B} \right|^{2}'),
         fields_symbols=((r'\mathbf{H}', 'magnetic field'),
-                        ('w', 'magnetic energy density' + (' (a B-H curve: the area under the curve up to B)'
-                                                           if triangles else ''))))
+                        ('w', 'magnetic energy density'
+                         + (' (a B-H curve: the area under the curve up to B, not the formula; with a magnet the '
+                            'energy of B alone, not the magnet co-energy)' if triangles else
+                            ', computed as written with the present reluctivity: exact for linear materials, only an '
+                            'approximation with a magnet (B includes the remanence; not the magnet co-energy) or a '
+                            'saturating material (the secant value, not the area under the B-H curve)'))))
 
 
 def with_solve_method(estimate, method) -> MemoryEstimate:
