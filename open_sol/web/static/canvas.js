@@ -156,8 +156,10 @@
   async function loadScene() {
     const token = ++sceneToken;
     sceneLoading = true;
+    let sentSweep = null;   // the sweep choice this reply answers (adoptChoices)
     try {
       const data = await readReply(async () => {
+        sentSweep = JSON.stringify(choices.sweep);
         const reply = await OS.api('/api/scene' + viewQuery());
         if (reply.valid) {
           reply.points = await fetchArray(reply.lines.points);
@@ -178,7 +180,7 @@
       scene = data;
       style = data.style;
       if (dimensionsChanged) loadTools();   // Add object kinds follow the model's dimension
-      adoptChoices(data);
+      adoptChoices(data, sentSweep);
       materialImage = data.valid && data.preview ? indexImage(data.materialIndex, data.preview) : null;
       const shownMesh = meshDrawing && meshDrawing.view;
       meshDrawing = data.valid && data.mesh ? { ...data.mesh, view: data.mesh.viewed ? shownMesh : null } : null;
@@ -216,9 +218,10 @@
     schedulePreview(0);
   }
 
-  function adoptChoices(data) {
-    // the server's normalised choices: gone sweep parameters dropped, the evaluated view / layer kept
-    if (data.sweep) choices.sweep = data.sweep.choice;
+  function adoptChoices(data, sentSweep) {
+    // the server's normalised choices: gone sweep parameters dropped, the evaluated view / layer kept; a sweep choice
+    // the user moved since this load was sent stays (its slider's load follows and is normalised then)
+    if (data.sweep && JSON.stringify(choices.sweep) === sentSweep) choices.sweep = data.sweep.choice;
     if (!data.view) { choices.view = 'xy'; return; }
     if (data.mode !== 'field') {
       choices.view = data.view.view;
@@ -387,7 +390,8 @@
     const color = (level) => `rgb(${lut[3 * level]},${lut[3 * level + 1]},${lut[3 * level + 2]})`;
     return { measure: q.measure, fills: [...paths].map(([level, path]) => ({ path, color: color(level) })),
              image: arrays.image ? lutImage(arrays.image, q.image.shape, lut) : null, extent: q.extent,
-             worst: arrays.worst, worstColor: q.worst_color, legend: q.legend, color };
+             worst: arrays.worst, worstColor: q.worst_color, legend: q.legend, color,
+             levelCount: q.lut.shape[0] };   // mesh_quality.QUALITY_LEVELS: the lut's rows
   }
 
   function drawQuality(quality, matrix, dpr) {
@@ -501,7 +505,7 @@
     const dpr = window.devicePixelRatio || 1;
     const bar = ui.qualityBar, histogram = ui.qualityHistogram;
     for (const c of [bar, histogram]) { c.width = Math.round(220 * dpr); c.height = Math.round(Number(c.getAttribute('height')) * dpr); }
-    const bctx = bar.getContext('2d'), levels = 32;
+    const bctx = bar.getContext('2d'), levels = quality.levelCount;
     for (let x = 0; x < bar.width; x++) {
       bctx.fillStyle = quality.color(Math.round((x / Math.max(1, bar.width - 1)) * (levels - 1)));
       bctx.fillRect(x, 0, 1, bar.height);
@@ -1813,7 +1817,6 @@
 
   function onPointerDown(event) {
     if (!view) return;
-    closeHandleMenu();
     if (event.button === 2) {
       if (pointer) return;   // a chorded press (onPointerMove)
       const [px, py] = eventPoint(event);
@@ -1827,8 +1830,9 @@
     if (event.button !== 0) return;
     wrap.focus({ preventScroll: true });
     const [px, py] = eventPoint(event);
+    // clicks: the press's click count (pointer events carry none: the canvas' mousedown, fired after this, sets it)
     pointer = { id: event.pointerId, x: px, y: py, cx: view.cx, cy: view.cy, dragged: false, kind: 'pan',
-                world: toWorld(px, py), axis: marginAxis(px, py) };
+                world: toWorld(px, py), axis: marginAxis(px, py), clicks: 1 };
     const dragTool = tools && tools.drag_tools.includes(tool);
     let grip;
     if (nearCutLine(px, py)) {
@@ -1927,7 +1931,7 @@
       if (band && moved >= tools.min_drag_px) {
         postDraw({ kind: band.kind, start: band.start, end: world, free: event.shiftKey });
       }
-    } else if (!dragged && inPlot(px, py) && event.detail < 2) {   // the second click of a double click: dblclick
+    } else if (!dragged && inPlot(px, py) && start.clicks < 2) {   // the second click of a double click: dblclick
       clickAt(world, event.ctrlKey || event.metaKey, event.shiftKey);
     }
   }
@@ -1946,7 +1950,7 @@
 
   function onKeyDown(event) {
     if (event.key === 'Escape') {   // gui.canvas_interaction._on_escape
-      if (handleMenu) closeHandleMenu();
+      if (OS.menuShownBy(canvas)) { /* the handle menu: app.js closes it on Escape, nothing else */ }
       else if (polygon.length || rubber) { cancelDrawing(); draw(); } else if (tool !== 'select') setTool('select');
       event.preventDefault();
     } else if (event.key === 'Enter' && tool === 'polygon') {
@@ -1982,32 +1986,19 @@
   }
 
   // ---- the handle menu of a polygon vertex (pg.Handle.buildMenu: 'Remove handle', a closed polygon keeps 3)
-  let handleMenu = null;
-  function closeHandleMenu() { if (handleMenu) { handleMenu.remove(); handleMenu = null; } }
-
+  // the app's popup menu (OS.menu, owner: the canvas); a press anywhere or Escape closes it (app.js). The entry checks
+  // that the ROI is still the one it was opened on (a scene reload meanwhile replaces it: nothing happens)
   function openHandleMenu(event, vertex) {
     const roi = activeRoi();
     if (!roi || roi.kind !== 'polygon') return;
-    closeHandleMenu();
-    const enabled = roi.geometry.points.length > 3;
-    const button = document.createElement('button');
-    button.innerHTML = '<span class="check"></span><span class="label">Remove handle</span>';
-    if (!enabled) { button.className = 'off'; button.setAttribute('aria-disabled', 'true'); }
-    button.addEventListener('click', () => {
-      closeHandleMenu();
-      const current = activeRoi();
-      if (!enabled || current !== roi || roi.geometry.points.length <= 3) return;
+    const run = () => {
+      if (activeRoi() !== roi || roi.geometry.points.length <= 3) return;
       roi.geometry.points.splice(vertex, 1);   // pg.PolyLineROI.removeHandle: stateChanged(finish=True) commits
       draw();
       commitRoi(false);
-    });
-    handleMenu = document.createElement('div');
-    handleMenu.className = 'menu';
-    handleMenu.append(button);
-    document.body.append(handleMenu);
-    const box = handleMenu.getBoundingClientRect();
-    handleMenu.style.left = `${Math.max(4, Math.min(event.clientX, innerWidth - box.width - 4))}px`;
-    handleMenu.style.top = `${Math.max(4, Math.min(event.clientY, innerHeight - box.height - 4))}px`;
+    };
+    OS.menu([{ label: 'Remove handle', enabled: roi.geometry.points.length > 3, run }], event.clientX, event.clientY,
+            canvas);
   }
 
   function onContextMenu(event) {
@@ -2089,7 +2080,10 @@
     try {
       const reply = await OS.post('/api/scene/roi_commit' + viewQuery(),
                                   { name: roi.name, kind: roi.kind, geometry: roi.geometry, ...pixelSize(), free });
-      if (reply.ok) setHint(''); else { setHint(reply.error); loadSelection(); }   // refused: back to the model's
+      // the ROI from the model either way (gui._commit_roi's refresh): an edit that changed nothing (the handles kept
+      // within half a pixel, a line end snapped back) sends no state event, and a refusal goes back to the model's
+      setHint(reply.ok ? '' : reply.error);
+      loadSelection();
     } catch (error) {
       OS.showError(`Edit ${roi.name}: ${error.message || error}`);
       loadSelection();
@@ -2284,14 +2278,16 @@
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', () => { cancelRoiDrag(); pointer = null; });
-    document.addEventListener('pointerdown', (event) => {
-      if (handleMenu && !handleMenu.contains(event.target) && event.target !== canvas) closeHandleMenu();
-    });
     canvas.addEventListener('pointerleave', () => requestReadout(null));
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('dblclick', onDoubleClick);
-    // a double click (closing a polygon) selected the page text beside the canvas (legend, tabs)
-    canvas.addEventListener('mousedown', (event) => { if (event.detail > 1) event.preventDefault(); });
+    // the press's click count for onPointerUp (pointer events carry none: `detail` is 0 there; a touch press has no
+    // mousedown before its pointerup and stays a single click); a double click (closing a polygon) selected the page
+    // text beside the canvas (legend, tabs)
+    canvas.addEventListener('mousedown', (event) => {
+      if (pointer && event.button === 0) pointer.clicks = event.detail;
+      if (event.detail > 1) event.preventDefault();
+    });
     wrap.addEventListener('keydown', onKeyDown);
     ui.tool.addEventListener('change', () => {
       try { setTool(ui.tool.value); } catch (error) { OS.showError(error.message); }
@@ -2483,7 +2479,8 @@
     // cancelled (frames faster than a load showed none and lagged the Results panel); it reloads once it ends
     OS.on('scene_field', () => {
       if (!el) return;
-      if (choices.mode !== 'field') { choices.mode = 'field'; loadScene(); return; }
+      // gui.canvas.show_field -> _set_mode('field'): the node view, draw tools and a shape in progress end there too
+      if (choices.mode !== 'field') { setMode('field'); return; }
       if (sceneLoading) reloadAgain = true; else loadScene();
     });
     // gui.canvas._on_mesh_store_changed: the shown mesh's drawings / preview state moved its sweep status line, and
