@@ -275,7 +275,7 @@ def estimation_plots(report) -> list:
         lowest = np.fmin.accumulate(finite_cost)
         positive = bool(np.all(finite_cost[np.isfinite(finite_cost)] > 0.0))
     plots = [('Misfit', curve_xy([('misfit', runs, finite_cost, '1'), ('lowest so far', runs, lowest, '1')],
-                                 RUN_AXIS, '', 'misfit (half the sum of squared residual / sigma)', log_y=positive))]
+                                 RUN_AXIS, '', 'misfit ½Σ(residual/σ)²', log_y=positive))]
     fitted = report.get('fitted') or {}
     for name, values in (history.get('parameters') or {}).items():
         values = np.asarray(values, dtype=np.float64)

@@ -44,6 +44,8 @@ class EstimationTab(QtWidgets.QWidget):
         for widget in (self._parameters_table, self._data_table, plot_view):
             splitter.addWidget(widget)
         splitter.setStretchFactor(2, 2)
+        # the tables hold a few rows: the plot gets most of the height at first (its rotated y label fits)
+        splitter.setSizes([100, 100, 400])
         button_row = QtWidgets.QHBoxLayout()
         button_row.addWidget(self._use_button)
         button_row.addStretch(1)
