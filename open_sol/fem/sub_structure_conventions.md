@@ -163,6 +163,12 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   part (what repeats: time steps, fixed point, Newton) is the physics' `repeat`; the linear job's steps come from
   `solvers.solve_steps` (`diffusion_solver_steps`: cuDSS / PARDISO double are Cholesky as DiffusionDirectSolver
   factors them).
+- Solve-flow teaching of the diffusion physics (heat, potential, 2D / 3D magnetostatics) is one `DiffusionWords` per
+  physics: governing equation and symbols, and the letters `diffusion_teaching` writes the cell balance (finite
+  volumes: series face conductance, Robin / Dirichlet half cells, the storage term) or Galerkin matrices (fem_order >
+  0) with. `flux_text=''` drops the set-flux term (magnetostatics has none); a repeat's teaching dict rides as the third
+  item of the physics' `repeat` tuple (`coupled_repeat_teaching` for coupled rounds). A new boundary condition or
+  discretisation changes the equations here.
 
 ## Factor entry count (`dissection.py`)
 - Method and why: module header (cut at the elements wholly above the plane, never by centroid: a centroid split tears

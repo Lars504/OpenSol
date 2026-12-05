@@ -1780,6 +1780,7 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
     study = context.spec.study.type
     piezoelectric = bool(settings_values.get('piezoelectric'))
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
+    element = 'tet2' if order == 'quadratic' else 'tet1'   # the elastic_element picture
     where = (f'The displacements sit on the {scalar_dofs:,} nodes of the {order} tetrahedra: {unknowns:,} unknowns'
              + (' with the electric potential' if piezoelectric else '') + '. The build assembles the stiffness matrix '
              'on the processor.')
@@ -1815,7 +1816,8 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             factor=item_labels(parts['factor'], device_host, device_factors) + device_factor,
             applied=device_applied, basis=() if eigen['basis_on_device'] else item_labels([basis_item]),
             eigenvectors=item_labels([basis_item]) if eigen['basis_on_device'] else (),
-            mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM,), set_up=where)
+            mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM,), set_up=where,
+            element=element)
     if study == FREQUENCY_RESPONSE_STUDY:
         text = ' Mixed formulation: the pressure joins the unknowns.' if viscoelastic.mixed else ''
         if viscoelastic.active:
@@ -1826,7 +1828,7 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             factor=item_labels(parts['factor']) + tuple(viscoelastic_steps['factorise']),
             factor_also=VISCOELASTIC_WORK['factorise'], solve=item_labels(parts['solve']),
             reduced=item_labels(parts['reduced'][:3]), modes=item_labels(parts['reduced'][3:]), outputs=outputs,
-            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where)
+            outputs_also=VISCOELASTIC_WORK['fields'], set_up=where, element=element)
     refactorised = stiffness_follows_state(context)
     if nonlinear:
         solve_steps = newton_steps(back_end, load_steps=int(settings_values.get('load_steps') or 1),
@@ -1838,7 +1840,8 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
         solve_steps = direct_static_steps(back_end, factor=item_labels(parts['factor']),
                                           solve=item_labels(parts['solve']), refactorised=refactorised)
     return static_method(unknowns=unknowns, row_entries=entries // max(unknowns, 1), solve_steps=solve_steps,
-                         assembled=assembled, coupled=coupled_solid(context), outputs=outputs, set_up=where)
+                         assembled=assembled, coupled=coupled_solid(context), outputs=outputs, set_up=where,
+                         element=element)
 
 
 def _zero_hold(value) -> bool:
@@ -1992,7 +1995,8 @@ def _tensor_method(context, parts, *, dofs, nodes, block):
     return static_method(unknowns=dofs, row_entries=0, matrix_free=True,
                          solve_steps=cg_steps(values, unknowns=dofs, matrix_free=True,
                                               multigrid_setup=item_labels(parts['setup']), dimensions=3),
-                         assembled=item_labels(parts['assembled']), coupled=coupled_solid(context), set_up=set_up)
+                         assembled=item_labels(parts['assembled']), coupled=coupled_solid(context), set_up=set_up,
+                         element='brick')
 
 
 def _block_eigen_values(context):
