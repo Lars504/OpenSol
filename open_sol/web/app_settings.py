@@ -5,7 +5,8 @@ AppSettings: one JSON object in the user config directory (<config>/<SETTINGS_OR
 window, as the Qt GUI) share the file: every write takes an inter-process lock (<file>.lock), re-reads the file,
 changes only its own key and replaces the file atomically (temp file + os.replace), so concurrent windows never drop
 each other's keys. Keys and their rules: SETTINGS (unknown keys raise; keys of a newer version found in the file are
-kept, not shown). Dict-valued keys (directories, plot styles, layout) merge per entry; a None entry / value resets it.
+kept, not shown). Dict-valued keys (directories, plot styles, layout, front tabs) merge per entry; a None entry /
+value resets it.
 
 The Examples menu catalog (ExampleCatalog, examples_menu_tree) lives in app_state.examples (shared with the Qt GUI);
 it and EXAMPLES_DIR are re-exported here (settings_api, model_view)."""
@@ -35,6 +36,7 @@ DIRECTORY_KINDS = ('model', 'run', 'export', 'import')
 PLOT_STYLE_KEYS = ('curve_plot_style', 'canvas_plot_style')   # gui PlotPanel settings keys: ONE PlotStyle each
 LAYOUT = 'layout'                             # {panel or splitter name: size or [sizes]} (front-end units)
 THEME = 'theme'
+FRONT_TABS = 'front_tabs'                     # {area: id of the panel last brought to the front there}
 WINDOWS = 'web_windows'                       # {pid: {url, port, model, started}} of the running browser-GUI servers
 QT_SETTINGS_IMPORTED = 'qt_settings_imported'  # True once qt_settings.import_qt_settings ran for this file
 THEMES = ('system', 'light', 'dark')
@@ -124,6 +126,14 @@ def _check_theme(key, value):
     return value
 
 
+def _check_front_tabs(key, value):
+    if not isinstance(value, dict):
+        raise ValueError(f'setting {key!r} must be an object {{area: panel id}}')
+    for area, panel in value.items():
+        _check_str(f'{key}.{area}', panel)
+    return dict(value)
+
+
 def _check_style_entries(key, value):
     """Strict check of PlotStyle fields (a POST): unknown field, wrong type, non-finite number or a value outside the
     field's choices raise (PlotStyle.from_dict would silently keep the default)."""
@@ -165,6 +175,7 @@ SETTINGS = {RECENT_FILES: Setting([], _check_recent_files),
             DIRECTORIES: Setting({}, _check_directories, merge=True),
             LAYOUT: Setting({}, _check_layout, merge=True),
             THEME: Setting('system', _check_theme),
+            FRONT_TABS: Setting({}, _check_front_tabs, merge=True),
             WINDOWS: Setting({}, _check_windows, merge=True),
             QT_SETTINGS_IMPORTED: Setting(False, _check_bool),
             **{key: Setting({}, _check_style_entries, merge=True) for key in PLOT_STYLE_KEYS}}

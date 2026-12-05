@@ -103,6 +103,7 @@ const S = {
   dirty: { dirty: false, path: '' },
   run: null,              // last run_status payload (app_state.run_status texts, web/run_api.py)
   layout: {},             // app_settings 'layout': pane sizes, hidden panes, moved panels
+  frontTabs: {},          // app_settings 'front_tabs': {area: panel id last brought to the front there}
   quitting: false,        // Quit asked: no reconnects, no unload question
   instance: null,         // /api/state instance of the server process this page shows (another one: reload)
   reloading: false,       // reloading for another server process: no unload question
@@ -340,7 +341,7 @@ function placePanel(panel) {
     try { if (panel.mount) panel.mount(panel.el); }
     catch (err) { showError(`Panel ${panel.id} mount failed`, err.message, err.stack); }
   }
-  const wanted = localStorage.getItem(`open_sol.tab.${panel.area}`);
+  const wanted = S.frontTabs[panel.area];
   const shown = siblings.some((p) => !p.el.hidden);
   if (wanted === panel.id || !shown) showPanel(panel.id, false); else panel.el.hidden = true;
 }
@@ -354,7 +355,12 @@ function showPanel(id, remember = true) {
   }
   if (panel.shown) panel.shown(panel.el);   // e.g. the Messages view back at its newest line
   if (remember) {
-    localStorage.setItem(`open_sol.tab.${panel.area}`, id);
+    // app_settings, not localStorage: every window is its own origin (port), the choice is shared by all of them
+    if (S.frontTabs[panel.area] !== id) {
+      S.frontTabs[panel.area] = id;
+      postJSON('/api/settings', { key: 'front_tabs', value: { [panel.area]: id } })
+        .catch((e) => showError('Front tab not saved', e.message, e.traceback));
+    }
     if (paneHidden(panel.area)) setLayout({ [`${panel.area}_hidden`]: 0 });   // as raising a hidden Qt dock
   }
 }
@@ -385,11 +391,13 @@ const panelAreaDefault = (panel) => PANEL_AREAS[panel.id] || panel.home;
 
 const setBadge = (id, text) => { const p = panels.get(id); if (p) p.badge.textContent = text ? ` ${text}` : ''; };
 
-/* ---- layout: pane sizes and visibility (app_settings 'layout', shared by the windows of this user) ---- */
+/* ---- layout: pane sizes, visibility and front tabs (app_settings 'layout' / 'front_tabs', shared by the windows
+   of this user) ---- */
 async function loadLayout() {
   try {
     const settings = (await getJSON('/api/settings')).settings;
     S.layout = settings.layout || {};
+    S.frontTabs = settings.front_tabs || {};
     applyTheme(settings.theme, false);   // app_settings 'theme': shared by every window (each its own origin)
   } catch (e) { showError('Window layout not read (defaults used)', e.message, e.traceback); }
   applyLayout();

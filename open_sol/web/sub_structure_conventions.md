@@ -351,7 +351,8 @@ there and in `static/` together.
   `bottom_height`, `<pane>_hidden`, `area_<panel>` = index into AREAS; a null entry removes the key: the default).
   `PANEL_AREAS` puts Results in the middle column beside the right column's model canvas (Qt's Results dock beside
   the central canvas: a profile line drawn on the canvas shows in the profile plot at once). The front tab per area
-  is localStorage (per browser, not a setting).
+  is app_settings `front_tabs` ({area: panel id}; not localStorage: every window is its own origin), shared by every
+  window.
 - `OS.fileDialog` mode 'open_many' resolves to a list of paths (Ctrl / Shift+click, typed names `"a" "b"`); the other
   modes to one path. `OS.alert(title, text)` is the OK message box (QMessageBox.warning / critical).
 - The tree redraws on every state refetch: keyboard focus is put back on the selected row when the tree had it, so
