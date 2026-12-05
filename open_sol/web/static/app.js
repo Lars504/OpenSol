@@ -204,9 +204,10 @@ function refused(op, error) { notice(`${op}: ${error}`, true); logLine('warning'
 
 /* A command from the toolbar / a menu: a refusal goes to the status bar and the log; success refetches the state. */
 async function run(op, args = {}) {
+  const sent = stateRequests;
   const reply = await commandReply(op, args);
   if (!reply) return null;
-  if (!reply.ok) refused(op, reply.error); else refresh();
+  if (!reply.ok) refused(op, reply.error); else refreshAfter(sent);
   return reply;
 }
 
@@ -227,12 +228,18 @@ function on(type, fn) {
 
 /* ============================================================================================ state refetch (coalesced) */
 let fetching = false, fetchAgain = false;
+let stateRequests = 0;   // GET /api/state requests sent so far (refreshAfter)
+/* the refetch after a successful request that changed the server's state (`sent`: stateRequests when it was sent):
+   skipped when a refetch was sent since, i.e. the SSE event the change caused (document, issues, built...) arrived
+   first and refetched already; with the SSE connection down no event comes, so this one refetches */
+function refreshAfter(sent) { if (stateRequests === sent) refresh(); }
 async function refresh() {
   if (fetching) { fetchAgain = true; return; }
   fetching = true;
   try {
     do {
       fetchAgain = false;
+      stateRequests += 1;
       const state = await getJSON('/api/state');
       if (S.instance && state.instance !== S.instance) { serverReplaced(); return; }
       S.instance = state.instance;
@@ -508,9 +515,10 @@ function wireToolbar() {
 const VALIDATION_REFUSAL = /^\d+ validation errors?: /;   // server._cmd_compute's text
 async function compute() {
   await flushEdits();
+  const sent = stateRequests;
   const reply = await commandReply('compute');
   if (!reply) return;
-  if (reply.ok) { refresh(); return; }
+  if (reply.ok) { refreshAfter(sent); return; }
   if (!VALIDATION_REFUSAL.test(reply.error)) { refused('compute', reply.error); return; }
   notice(reply.error, true);
   refresh();
@@ -553,10 +561,10 @@ async function save(asNew) {
   await flushEdits();
   let file = null;
   if (asNew || !S.dirty.path) {
+    // the dialog adds '.json' to a name typed without a suffix (its default suffix) before asking about replacing
     file = await fileDialog({ mode: 'save', title: 'Save model', kind: 'model',
                               initialName: baseName(S.dirty.path) || 'model.json', filter: ['.json'] });
     if (file === null) return false;
-    if (!/\.[^\\/.]+$/.test(baseName(file))) file += '.json';   // the dialog's default suffix (Qt setDefaultSuffix)
   }
   return fileOp('save', file ? { file } : {}, 'Save failed');
 }
@@ -570,6 +578,7 @@ function reportFileFailure(title, text) {
 /* a file operation: its status text on success; a refusal goes to reportFileFailure (the server composes Qt's texts:
    'Could not open <path>:\n<reason>') */
 async function fileOp(op, args, failure) {
+  const sent = stateRequests;
   const reply = await commandReply(op, args);
   if (!reply) return false;
   if (!reply.ok) {
@@ -577,7 +586,7 @@ async function fileOp(op, args, failure) {
     return false;
   }
   if (reply.result) notice(reply.result);
-  refresh();
+  refreshAfter(sent);
   return true;
 }
 
@@ -638,14 +647,16 @@ async function quit() {
   showShutdown({ state: 'closing', text: 'Closing open_sol…' });
 }
 
+let shutdownDialog = null;   // the 'Closing open_sol' dialog: each shutdown state replaces it
 function showShutdown(d) {
   S.quitting = true;
   const force = el('button', { text: 'Force quit', class: 'danger', onclick: async () => {
     try { await postJSON('/api/shutdown', { force: true }); } catch (_) { /* the process may be gone already */ }
     showShutdown({ state: 'stopped', text: 'open_sol was ended: close this tab.' });
   } });
-  openModal([el('header', {}, el('span', { text: 'Closing open_sol' })), el('div', { class: 'msg', text: d.text }),
-             d.state === 'stopped' ? null : el('footer', {}, el('span', { class: 'grow' }), force)], null);
+  if (shutdownDialog) shutdownDialog.close();
+  shutdownDialog = openModal([el('header', {}, el('span', { text: 'Closing open_sol' })), el('div', { class: 'msg', text: d.text }),
+                              d.state === 'stopped' ? null : el('footer', {}, el('span', { class: 'grow' }), force)], null);
   if (d.state === 'stopped') { setConn(false, 'stopped'); window.close(); }
 }
 
@@ -674,8 +685,8 @@ async function saveRun() {
   folder.addEventListener('input', update);
   name.addEventListener('input', update);
   const browse = el('button', { text: 'Browse…', onclick: async () => {
+    // the browser stacks over this dialog, which shows again when it closes
     const picked = await fileDialog({ mode: 'folder', title: 'Save the run folder in', kind: 'run', startDir: folder.value });
-    show();
     if (picked !== null) { folder.value = picked; update(); }
   } });
   const submit = async () => {
@@ -688,10 +699,11 @@ async function saveRun() {
     if (checked.occupied) {
       const answer = await choose(checked.title, checked.question, [['overwrite', 'Overwrite', false, 'danger'],
         ['free', `Save as '${checked.free_name}'`, true], ['cancel', 'Cancel']], checked.info);
-      if (answer === 'cancel') { show(); return; }   // back to the dialog
+      if (answer === 'cancel') return;   // the question was stacked over this dialog: it shows again
       directory = answer === 'overwrite' ? checked.target : checked.free_target;
     }
-    closeModal();
+    if (!dialog.open) return;   // closed while checking
+    dialog.close();
     try { await postJSON('/api/run/save', { directory }); }   // the end comes as log + status events
     catch (e) { logLine('error', `Save run failed: ${e.message}`); notice(`Save run failed: ${e.message}`, true); }
   };
@@ -703,8 +715,8 @@ async function saveRun() {
                    el('label', { text: 'Folder name' }), el('div', { class: 'field' }, name)), target, err),
                  el('footer', {}, el('span', { class: 'grow' }), el('button', { text: 'Cancel', onclick: closeModal }),
                     el('button', { class: 'primary', text: 'Save', onclick: submit }))];
-  const show = () => { openModal(nodes, null); name.focus(); };
-  show();
+  const dialog = openModal(nodes, null);
+  name.focus();
   name.select();
   update();
 }
@@ -932,9 +944,14 @@ async function showAbout() {
 
 /* ========================================================================== keyboard shortcuts (Qt actions) */
 const deleteScope = (target) => $('treePane').contains(target);   // the canvas handles Del itself (canvas.js)
+/* An Escape used here (closing a dialog, What's this or a menu) is defaultPrevented: flow.js / compare.js leave Focus
+   only on an Escape nobody used. This listener is added before any panel mounts (start), so it runs before theirs. */
 function onKeyDown(e) {
-  if (!$('modal').hidden) { if (e.key === 'Escape' && !S.quitting) closeModal(); return; }
-  if (whatsThis && e.key === 'Escape') { endWhatsThis(); return; }
+  if (!$('modal').hidden) {   // a dialog: its Escape never reaches the page behind it
+    if (e.key === 'Escape') { e.preventDefault(); if (!S.quitting) closeModal(); }
+    return;
+  }
+  if (whatsThis && e.key === 'Escape') { e.preventDefault(); endWhatsThis(); return; }
   const mod = e.ctrlKey || e.metaKey, code = e.code, text = inTextField(e.target);
   const act = (fn) => { e.preventDefault(); fn(); };
   if (!mod && !e.altKey) {
@@ -942,7 +959,7 @@ function onKeyDown(e) {
     if (e.key === 'F8') return act(() => { if (!(S.state && S.state.run && S.state.run.running)) compute(); });
     if (e.key === 'F1' && e.shiftKey) return act(startWhatsThis);
     if (e.key === 'F10' && !e.shiftKey) return act(() => openMenubarMenu(0));   // the menu bar by key (Qt: F10 / Alt)
-    if (e.key === 'Escape') closeMenu();
+    if (e.key === 'Escape') { if (menuEl || menubarOpen !== null) e.preventDefault(); closeMenu(); }   // also a menu still loading
     if (e.key === 'Delete' && !text && deleteScope(e.target)) act(deleteNode);
     return;
   }
@@ -954,11 +971,14 @@ function onKeyDown(e) {
     return;
   }
   if (e.altKey) return;
-  if (code === 'KeyS') return act(() => save(e.shiftKey));
-  if (code === 'KeyO') return act(openDialog);
+  // Ctrl / Cmd keys by the letter typed (Qt: Ctrl+Z is the key labelled Z on QWERTZ / AZERTY too); a layout typing no
+  // Latin letter (Cyrillic, Greek...) falls back to the key's QWERTY position
+  const letter = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : /^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase() : '';
+  if (letter === 's') return act(() => save(e.shiftKey));
+  if (letter === 'o') return act(openDialog);
   if (text) return;    // text undo stays the browser's inside a field
-  if (code === 'KeyZ' && !e.shiftKey) return act(() => { if (S.undo.can_undo) flushed('undo'); });
-  if ((code === 'KeyZ' && e.shiftKey) || code === 'KeyY') act(() => { if (S.undo.can_redo) flushed('redo'); });
+  if (letter === 'z' && !e.shiftKey) return act(() => { if (S.undo.can_undo) flushed('undo'); });
+  if ((letter === 'z' && e.shiftKey) || letter === 'y') act(() => { if (S.undo.can_redo) flushed('redo'); });
 }
 
 /* ==================================================================================================== model tree */
@@ -972,11 +992,12 @@ async function treeClick(e, path) {
   const object = isObjectPath(path);
   const group = (S.state && S.state.geometry_group) || [];
   if (object && e.shiftKey) {
+    const sent = stateRequests;
     const reply = await commandReply('select_geometry_range', { name: path[1], anchor: rangeAnchor, add: e.ctrlKey || e.metaKey });
     if (!reply) return;
     if (!reply.ok) { refused('select', reply.error); return; }
     rangeAnchor = reply.result;
-    refresh();
+    refreshAfter(sent);
     return;
   }
   if (object && (e.ctrlKey || e.metaKey)) {
@@ -997,6 +1018,7 @@ const TREE_ICONS = {
   derived_values: 't-derived', derived: 't-derived', analytic_curves: 't-curve', curve: 't-curve',
   derived_curves: 't-curve', derived_curve: 't-curve', derived_plot: 't-curve',
 };
+let treeScrolledKey;   // pathKey of the selection the tree last scrolled to
 function renderTree() {
   const selectedKey = pathKey(S.state.selected);
   const grouped = new Set(((S.state && S.state.geometry_group) || []).map((name) => pathKey(['geometry', name])));
@@ -1051,7 +1073,11 @@ function renderTree() {
     if (row) attachRenameInput(row);
     else renaming.finish(null);   // the node is gone
   }
-  if (selectedRow) {   // vertically only (QTreeWidget.scrollToItem): a long label never scrolls the tree sideways
+  // a new selection is scrolled to (by click, key, issue or the server), never on a redraw alone (a toggle, a state
+  // refetch): the user's scroll position stays; vertically only (QTreeWidget.scrollToItem), a long label never
+  // scrolls the tree sideways
+  if (selectedRow && selectedKey !== treeScrolledKey) {
+    treeScrolledKey = selectedKey;
     const scroller = $('tree').parentElement, left = scroller.scrollLeft;
     selectedRow.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     scroller.scrollLeft = left;
@@ -1132,10 +1158,11 @@ function toggle(key) {
 }
 
 async function select(path) {
+  const sent = stateRequests;
   const reply = await commandReply('select', { path });
   if (!reply) return;
   if (!reply.ok) { refused('select', reply.error); return; }
-  refresh();
+  refreshAfter(sent);
 }
 
 function findTreeNode(path) {
@@ -1325,6 +1352,7 @@ async function runMenuEntry(entry) {
   }
   await flushEdits();
   const what = entry.prefix || entry.label;
+  const sent = stateRequests;
   let res;
   try {
     res = await fetch('/api/tree/action', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1337,7 +1365,7 @@ async function runMenuEntry(entry) {
     return;
   }
   if (!res.ok) { const err = await httpError(res); showError(`${what} failed`, err.message, err.traceback); return; }
-  refresh();
+  refreshAfter(sent);
 }
 
 /* the tree row of `path` turns into a name editor (as the Qt tree's in-place edit): Enter / leaving it gives the new
@@ -1478,19 +1506,44 @@ function logLine(level, message) {
   setBadge('log', logCount);
   if (logFollows) logToEnd();
 }
-/* SSE job_log, first on every connection: the running / last job's messages with their server clocks, shown once per
-   page before its own lines (a reloaded page keeps the job's log; a reconnect already has it), after a restarted
-   server's carried-over lines and notice (its job is newer) */
+/* The server's job lines this page received (job_log lines, log and error events), as app.job_log keeps them (level,
+   message right-stripped), the last LOG_MAX: a reconnect's job_log is matched against them. */
+const heardLines = [];
+const heardKey = (level, message) => `${String(level || 'info').toLowerCase()}\n${String(message ?? '').trimEnd()}`;
+function heard(keys) {
+  for (const key of keys) heardLines.push(key);
+  if (heardLines.length > LOG_MAX) heardLines.splice(0, heardLines.length - LOG_MAX);
+}
+/* how many leading lines of a replay (keys) this page received already: the longest start of the replay that is the
+   end of the lines heard (events arrive in app.job_log's order; 0 when the job log was restarted meanwhile). A run
+   of identical lines at the seam can still be matched one way only (the longest). */
+function replayHeard(keys) {
+  const n0 = heardLines.length;
+  for (let n = Math.min(keys.length, n0); n > 0; n--) {
+    if (keys[n - 1] !== heardLines[n0 - 1]) continue;
+    let i = 0;
+    while (i < n && keys[i] === heardLines[n0 - n + i]) i++;
+    if (i === n) return n;
+  }
+  return 0;
+}
+/* SSE job_log, first on every connection: the running / last job's messages with their server clocks (the server's
+   replay is the authoritative list of the job's lines). The first one is shown before the page's own lines (a reloaded
+   page keeps the job's log), after a restarted server's carried-over lines and notice (its job is newer); a
+   reconnect's adds the lines logged while disconnected (those after the ones heard) at the end. */
 let jobLogShown = false;
 function showJobLog(lines) {
-  if (jobLogShown) return;
+  const keys = lines.map(([, level, message]) => heardKey(level, message));
+  const reconnect = jobLogShown;
+  const known = reconnect ? replayHeard(keys) : 0;
   jobLogShown = true;
-  if (!lines.length) return;
-  const entries = lines.map(([clock, level, message]) => logEntry(level, message, clock));
-  if (logRestored || !pageLogStart || !pageLogStart.isConnected) logEl.append(...entries);
+  heard(keys.slice(known));
+  if (known === lines.length) return;
+  const entries = lines.slice(known).map(([clock, level, message]) => logEntry(level, message, clock));
+  if (reconnect || logRestored || !pageLogStart || !pageLogStart.isConnected) logEl.append(...entries);
   else pageLogStart.before(...entries);
   while (logEl.childElementCount > LOG_MAX) logEl.firstChild.remove();
-  logCount += lines.length;
+  logCount += entries.length;
   setBadge('log', logCount);
   if (logFollows) logToEnd();
 }
@@ -1575,13 +1628,13 @@ const EVENT_HANDLERS = {
   study_started: () => refresh(),
   study_finished: () => refresh(),
   study_failed: () => refresh(),
-  log: (d) => logLine(d.level, d.message),
+  log: (d) => { heard([heardKey(d.level, d.message)]); logLine(d.level, d.message); },
   job_log: (d) => showJobLog(d.lines),
   run_status: (d) => showRunStatus(d),
   status: (d) => { if (d.text != null) notice(d.text); if (d.tab && panels.has(d.tab)) showPanel(d.tab); },   // MainWindow.show_status
   alert: (d) => alertDialog(d.title, d.text),   // run_api: a failure Qt shows in a message box
   shutdown: (d) => showShutdown(d),
-  error: (d) => showError('Server error', d.message, d.traceback),
+  error: (d) => { heard([heardKey('error', d.message)]); showError('Server error', d.message, d.traceback); },
 };
 const sseTypes = new Set(Object.keys(EVENT_HANDLERS));
 let source = null, backoff = 500, everConnected = false;
@@ -1649,33 +1702,49 @@ function colormapTable(name) {
 }
 
 /* ============================================================================ modals: questions, file browser */
-let modalCancel = null;   // the open dialog's cancel callback, run once by closeModal (Esc, backdrop, Close)
-function closeModal() {
-  $('modal').hidden = true; $('dialog').replaceChildren();
-  const cancel = modalCancel;
-  modalCancel = null;
-  if (cancel) cancel();
-}
-
-/* the modal shell with these children; onCancel runs when it is closed without a choice */
-function openModal(children, onCancel) {
-  if (!$('modal').hidden) { modalCancel = null; closeModal(); }
-  $('dialog').replaceChildren(...children.filter(Boolean));
+/* Dialogs stack: one opened over another (a question over the file browser, the browser over Save run, an SSE alert
+   or shutdown over anything) covers it, and the covered one shows again, with its focus, when the top one closes;
+   no dialog is dropped unanswered (its promise would never settle). */
+const modals = [];   // open dialogs, the last one shown: {nodes, cancel, focus (its focused element while covered)}
+function showTopModal() {
+  const top = modals[modals.length - 1];
+  if (!top) { $('modal').hidden = true; $('dialog').replaceChildren(); return; }
+  $('dialog').replaceChildren(...top.nodes);
   $('modal').hidden = false;
-  modalCancel = onCancel;
+  if (top.focus && top.focus.isConnected) top.focus.focus();
+}
+function dropModal(entry, cancelled) {
+  const at = modals.indexOf(entry);
+  if (at < 0) return;                       // closed already
+  modals.splice(at, 1);
+  if (at === modals.length) showTopModal(); // it was the one shown
+  if (cancelled && entry.cancel) entry.cancel();
+}
+/* closes the dialog shown, as cancelled (Esc, backdrop, Close / Cancel / OK buttons): its onCancel runs */
+function closeModal() { if (modals.length) dropModal(modals[modals.length - 1], true); }
+
+/* the modal shell with these children over any open dialog; onCancel runs when it is closed without a choice.
+   Returns {close() (closes this dialog, wherever in the stack, without onCancel: a choice was made), open} */
+function openModal(children, onCancel) {
+  const covered = modals[modals.length - 1];
+  if (covered) covered.focus = $('dialog').contains(document.activeElement) ? document.activeElement : null;
+  const entry = { nodes: children.filter(Boolean), cancel: onCancel || null, focus: null };
+  modals.push(entry);
+  showTopModal();
+  return { close: () => dropModal(entry, false), get open() { return modals.includes(entry); } };
 }
 
 /* a question: buttons [[key, label, primary, class]] -> Promise<key>; Esc / backdrop answer the last button */
 function choose(title, text, buttons, info = '') {
   return new Promise((resolve) => {
-    let done = false;
-    const finish = (key) => { if (done) return; done = true; modalCancel = null; closeModal(); resolve(key); };
+    let done = false, dialog = null;
+    const finish = (key) => { if (done) return; done = true; dialog.close(); resolve(key); };
     const row = buttons.map(([key, label, primary, cls]) =>
       el('button', { class: [primary ? 'primary' : '', cls || ''].join(' ').trim() || null, text: label, onclick: () => finish(key) }));
-    openModal([el('header', {}, el('span', { text: title })),
-               el('div', { class: 'msg' }, el('p', { text }), info ? el('p', { class: 'hint', text: info }) : null),
-               el('footer', {}, el('span', { class: 'grow' }), row)],
-              () => { if (!done) { done = true; resolve(buttons[buttons.length - 1][0]); } });
+    dialog = openModal([el('header', {}, el('span', { text: title })),
+                        el('div', { class: 'msg' }, el('p', { text }), info ? el('p', { class: 'hint', text: info }) : null),
+                        el('footer', {}, el('span', { class: 'grow' }), row)],
+                       () => { if (!done) { done = true; resolve(buttons[buttons.length - 1][0]); } });
     (row.find((b) => b.classList.contains('primary')) || row[0]).focus();
   });
 }
@@ -1702,11 +1771,27 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
   const nameInput = el('input', { type: 'text', placeholder: 'file name' });
   nameInput.value = initialName;
   const fail = (text) => { err.textContent = text; err.hidden = false; };
+  // save: a name typed without a suffix gets the first filter suffix before the existence check (Qt setDefaultSuffix,
+  // gui.helpers.ask_save_path), so the Replace question asks about the file really written
+  const defaultSuffix = saving && suffixes ? String(filter[0]) : '';
+  let goToken = 0;          // the latest folder asked for: a slower listing landing after it is dropped
+  let checking = false;     // save: the target's existence check is in flight (a second Enter / click waits)
+  let dialog = null;        // openModal's handle
 
   const go = async (dir) => {
+    const mine = ++goToken;
     err.hidden = true;
-    try { listing = await getJSON(`/api/files?dir=${pathQuery(dir)}`); }
-    catch (e) { fail(e.message); return; }
+    let reply;
+    try { reply = await getJSON(`/api/files?dir=${pathQuery(dir)}`); }
+    catch (e) {
+      if (mine !== goToken) return;
+      // the listed folder stays the one Save / Open / Choose use: the path field shows it again, the error says why
+      dirInput.value = listing ? listing.dir : dir || '';   // none listed yet: the folder asked for, to correct it
+      fail(e.message);
+      return;
+    }
+    if (mine !== goToken) return;
+    listing = reply;
     dirInput.value = listing.dir;
     chosen = null; picked = []; anchor = null;
     // the server sorts: folders first, then by name
@@ -1752,18 +1837,36 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
     rows.forEach((r) => r.classList.toggle('sel', picked.includes(r.dataset.path)));
     nameInput.value = pickedText();
   };
-  // typed names of open_many: "a.csv" "b.csv" (Qt's form) or one bare name; relative to the shown folder
+  // a typed name: a full path as it is, else relative to the listed folder (null: no folder listed, never a path
+  // relative to the server's working folder)
+  const isFullPath = (name) => /^([a-zA-Z]:)?[\\/]/.test(name);
+  const typedPath = (name) => isFullPath(name) ? name : listing ? joinPath(listing.dir, name) : null;
+  const NO_FOLDER = 'No folder is shown: open a folder or type the full path.';
+  // typed names of open_many: "a.csv" "b.csv" (Qt's form) or one bare name
   const typedPaths = (typed) => {
     const quoted = [...typed.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    const names = quoted.length ? quoted : [typed];
-    return names.map((name) => /^([a-zA-Z]:)?[\\/]/.test(name) ? name : joinPath(listing ? listing.dir : '', name));
+    return (quoted.length ? quoted : [typed]).map(typedPath);
   };
-  const pick = (path) => { modalCancel = null; closeModal(); onPick(path); };   // a pick, not a cancel
+  // whether `file` exists, read from its own folder (a typed sub/name or full path is not in the listed one). A folder
+  // that cannot be listed (400: missing, not a folder, not readable) holds no file to replace: the operation itself
+  // then reports why it cannot write there. Names starting with '.' are not listed (GET /api/files), so not checked.
+  const targetExists = async (file) => {
+    const k = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
+    if (k < 0) throw new Error(`file dialog: no folder in ${file}`);
+    const res = await fetch(`/api/files?dir=${pathQuery(file.slice(0, k + 1))}`, { cache: 'no-store' });
+    if (res.status === 400) return false;
+    if (!res.ok) throw await httpError(res);
+    const name = file.slice(k + 1);
+    return (await res.json()).entries.some((e) => !e.is_dir && e.name === name);
+  };
+  const pick = (path) => { if (!dialog.open) return; dialog.close(); onPick(path); };   // a pick, not a cancel
   const finish = async () => {
+    if (checking) return;
     if (folders) { if (listing) pick(listing.dir); else fail('No folder shown.'); return; }
     if (many) {
       const typed = nameInput.value.trim();
       const paths = typed && typed !== pickedText() ? typedPaths(typed) : picked;
+      if (paths.includes(null)) { fail(NO_FOLDER); return; }
       if (!paths.length) { fail('Choose a file.'); return; }
       pick(paths);
       return;
@@ -1772,14 +1875,23 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
     const typed = nameInput.value.trim();
     if (saving || (typed && (!chosen || baseName(chosen) !== typed))) {
       if (!typed) { fail('Give a file name.'); return; }
-      file = /^([a-zA-Z]:)?[\\/]/.test(typed) ? typed : joinPath(listing ? listing.dir : '', typed);
+      file = typedPath(typed);
+      if (file === null) { fail(NO_FOLDER); return; }
     }
     if (!file) { fail('Choose a file.'); return; }
-    if (saving && listing && listing.entries.some((e) => !e.is_dir && e.name === baseName(file))) {
-      const nodes = [...$('dialog').children];
+    if (!saving) { pick(file); return; }
+    if (defaultSuffix && !/\.[^\\/.]+$/.test(baseName(file))) file += defaultSuffix;
+    err.hidden = true;
+    checking = true;
+    let exists;
+    try { exists = await targetExists(file); }
+    catch (e) { fail(e.message); return; }
+    finally { checking = false; }
+    if (!dialog.open) return;   // closed while asking
+    if (exists) {
       const answer = await choose('Replace file', `${baseName(file)} exists. Replace it?`,
                                   [['replace', 'Replace', false, 'danger'], ['cancel', 'Cancel', true]]);
-      if (answer !== 'replace') { openModal(nodes, onCancel); return; }   // back to the browser
+      if (answer !== 'replace') return;   // the browser shows again (the question was stacked over it)
     }
     pick(file);
   };
@@ -1787,7 +1899,7 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
   dirInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(dirInput.value); });
   const up = el('button', { text: 'Up', onclick: () => go(listing && listing.parent !== null ? listing.parent : dirName(dirInput.value)) });
 
-  openModal([
+  dialog = openModal([
     el('header', {}, el('span', { text: title }), el('span', { class: 'grow' }), el('button', { text: 'Close', onclick: closeModal })),
     el('div', { class: 'path' }, up, dirInput),
     list, err,
@@ -1804,7 +1916,8 @@ function openFileDialog({ mode, title, initialName = '', onPick, onCancel = null
    /api/start_dir?kind= (app_settings.start_directory: the model's folder, else the last folder of this kind); a picked
    file is remembered for `kind` (POST /api/start_dir; a picked folder is remembered by the operation that uses it,
    e.g. Save run). kind: an app_settings DIRECTORY_KINDS entry ('model', 'run', 'export', 'import'). filter: file
-   suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode asks before replacing a file. */
+   suffixes shown (['.csv', '.txt']; folders always). null when cancelled. Save mode adds the first filter suffix to a
+   name typed without one (Qt setDefaultSuffix) and asks before replacing the file it resolves to. */
 const FILE_DIALOG_MODES = ['open', 'open_many', 'save', 'folder'];
 async function fileDialog({ mode = 'open', title = '', kind = 'model', initialName = '', filter = null,
                             startDir = null } = {}) {
@@ -1844,10 +1957,11 @@ const OS = window.OS = {
   apiBinary: getBinary,
   post: postJSON,
   async command(op, args = {}) {
+    const sent = stateRequests;
     const reply = await commandReply(op, args);
     if (!reply) throw new Error(`command ${op} failed (see the error banner)`);
     if (!reply.ok) { refused(op, reply.error); throw new Error(String(reply.error)); }
-    refresh();
+    refreshAfter(sent);
     return reply.result;
   },
   on,
@@ -1903,6 +2017,9 @@ async function start() {
   applyTheme(THEMES.includes(cached) ? cached : 'system', false);   // first paint; loadLayout reads app_settings
   await loadLayout();   // before placing: moved panels and pane sizes come from app_settings 'layout'
   S.started = true;     // panels registered from now on are placed at once
+  // before any panel mounts: listeners of one target run in the order added, and the plugins' Escape (leave Focus)
+  // checks defaultPrevented, which onKeyDown sets for an Escape it used
+  document.addEventListener('keydown', onKeyDown);
   for (const panel of [...panels.values()]) panel.area = panelArea(panel.id, panel.home);
   // mount every panel registered so far, in order per area
   for (const panel of [...panels.values()].sort((a, b) => a.order - b.order)) placePanel(panel);
@@ -1915,7 +2032,6 @@ async function start() {
   document.addEventListener('focusin', (e) => { S.treeActive = $('tree').contains(e.target); });
   $('treePane').querySelector('.body').addEventListener('contextmenu', treeBackgroundMenu);
   wireSplitters();
-  document.addEventListener('keydown', onKeyDown);
   document.addEventListener('keydown', () => { keyboardInput = true; }, true);
   document.addEventListener('pointerdown', () => { keyboardInput = false; }, true);
   document.addEventListener('click', whatsThisClick, true);

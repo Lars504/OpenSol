@@ -36,6 +36,7 @@ from ..core.gpu_memory import format_bytes
 from ..core.time_estimate import format_seconds, item_text
 from ..model.meshing import awaits_built_mesh, backend_memory, memory_by_owner, memory_owner_text
 from ..model.schema import FREE_MESH_KINDS, memory_check_level, solver_backend
+from .jsonify import to_jsonable
 
 _KIND_TEXTS = {TENSOR_MESH: 'rectangular cells', TRIANGLE_MESH: 'triangles', TETRAHEDRON_MESH: 'tetrahedra'}
 _LARGEST_OWNERS = 12          # memory owners listed per device / host table
@@ -51,11 +52,11 @@ def register(app):
         store.changed.connect(lambda name: app.broadcast('mesh_store', {'mesh': name}))
         store.message.connect(lambda text: app.broadcast('notice', {'text': text}))
         store.log.connect(lambda level, text: app.broadcast('log', {'level': level, 'message': text}))
-    app.on_event('built', lambda data, job: _on_current(app, data, store.on_built))
-    app.on_event('build_failed', lambda data, job: _on_current(app, data, store.on_build_failed))
+    app.on_event('built', lambda data, job: _on_current(app, data, store.on_built, True))
+    app.on_event('build_failed', lambda data, job: _on_current(app, data, store.on_build_failed, False))
     app.on_event('study_finished', lambda data, job: _on_current(
-        app, data, lambda: store.on_study_finished(data.get('summary'))))
-    app.on_event('study_failed', lambda data, job: _on_current(app, data, store.on_study_failed))
+        app, data, lambda: store.on_study_finished(data.get('summary')), True))
+    app.on_event('study_failed', lambda data, job: _on_current(app, data, store.on_study_failed, True))
     app.route('GET', '/api/estimates', _get_estimates)
     app.route('POST', '/api/mesh/build', _post_build)
     app.route('GET', '/api/mesh/status', _get_status)
@@ -91,12 +92,18 @@ class _AutoPreviewTimer:
             self.store.run_auto_previews()
 
 
-def _on_current(app, data, handler):
+def _on_current(app, data, handler, reads_session):
     """Hook thread: a worker event of the current document's job reaches the store under doc_lock (gui.mesh_preview:
-    bridge.event_is_current)."""
+    bridge.event_is_current). `current` is the broadcast's; the hook runs later, so a New / Open in between is checked
+    again under doc_lock: handlers that read the session (reads_session: on_built / on_study_finished /
+    on_study_failed act on the pump's results_spec) skip while it is a replaced document's (WorkerJobs.results_stale;
+    a session the new document built since is its own, so acting on it is right). on_build_failed reads no session:
+    its kept counts are keyed by mesh inputs (set_element_counts applies them only to a mesh with those inputs)."""
     if isinstance(data, dict) and data.get('current') is False:
         return
     with app.doc_lock:
+        if reads_session and app.pump.results_stale:
+            return
         handler()
 
 
@@ -122,14 +129,18 @@ def _get_status(app, req):
         estimate = document.mesh_estimate(name)[0]
         element = estimate is not None and estimate.kind in FREE_MESH_KINDS
         store = app.mesh_store
-        return {'mesh': name, 'element': element, 'pending': element and store.pending(name),
-                'text': store.form_status(name, estimate.kind) if element else ''}
+        reply = {'mesh': name, 'element': element, 'pending': element and store.pending(name),
+                 'text': store.form_status(name, estimate.kind) if element else ''}
+    return to_jsonable(reply, app.arrays)
 
 
 # ---- estimates ----
 def _get_estimates(app, _req):
+    """Through to_jsonable (route replies are dumped with allow_nan=False): a non-finite estimate becomes null instead
+    of failing the whole reply."""
     with app.doc_lock:
-        return estimates_json(app.document)
+        reply = estimates_json(app.document)
+    return to_jsonable(reply, app.arrays)
 
 
 def estimates_json(document) -> dict:
@@ -317,8 +328,8 @@ def _get_adapted(app, _req):
     report, results_spec, registry = _convergence_report(app)
     level = last_level(report)
     estimates, level_text = adapted_mesh_estimates(results_spec, report, registry)
-    return {'level': level, 'level_text': level_text, 'meshes': sorted(estimates),
-            'can_keep': bool(report and level > 0 and report.get('adapted_meshes'))}
+    return to_jsonable({'level': level, 'level_text': level_text, 'meshes': sorted(estimates),
+                        'can_keep': bool(report and level > 0 and report.get('adapted_meshes'))}, app.arrays)
 
 
 def _post_keep_adapted(app, _req):
