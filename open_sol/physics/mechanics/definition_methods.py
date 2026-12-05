@@ -631,7 +631,7 @@ def modal_method(context, *, unknowns, row_entries, target_frequency, n_resonanc
              factorise, iterate,
              MethodStep('sort', 'Sort the candidates', sorted_text, creates=_held(eigenvectors, until='fields'),
                         also_work=tuple(sort_work), equation=_SORT_EQUATION, symbols=_SORT_SYMBOLS,
-                        diagram='eigen_spectrum'),
+                        diagram=_spectrum_diagram(wanted == 'the lowest modes')),
              MethodStep('fields', 'Write the mode shapes back to the mesh',
                         'The chosen mode becomes the displacement, strain and stress on the mesh: the result you '
                         'plot. Choosing another mode repeats only this step.',
@@ -671,7 +671,12 @@ def _shift_teaching(wanted) -> dict:
                 symbols=_PENCIL_SYMBOLS + (('s', shift_text),
                                            (r'\frac{1}{\omega^{2} - s}', 'largest for the modes nearest the shift: '
                                                                        'the iteration finds those first')),
-                diagram='eigen_spectrum')
+                diagram=_spectrum_diagram(wanted == 'the lowest modes'))
+
+
+def _spectrum_diagram(lowest) -> str:
+    """The eigen_spectrum picture in the K u = omega^2 M u notation (s, omega^2), its shift at 0 when lowest."""
+    return 'eigen_spectrum:symbols=stiffness_mass' + (',target=lowest' if lowest else '')
 
 
 def _eigen_tolerance(context) -> float:
@@ -687,7 +692,8 @@ def lowest_modes_method(context, *, unknowns, n_resonances, n_wanted, n_basis, l
     from ...solvers.arpack_shift_invert import APPLICATIONS_ITEM
     prepare, solve = cg_steps(linear_values, unknowns=unknowns, matrix_free=True, multigrid_setup=multigrid_setup,
                               dimensions=3, keys=('prepare', 'inner'))
-    accuracy = _eigen_tolerance(context) or 2.220446049250313e-16
+    tolerance = _eigen_tolerance(context)
+    stops = (f'at the relative tolerance {tolerance:.3g}' if tolerance > 0.0 else 'at machine precision')
     steps = (MethodStep('assemble', 'Keep the stiffness and mass of every cell (no matrix)',
                         f'No matrix is stored: each product with the stiffness or the mass of the {int(unknowns):,} '
                         'displacements is computed cell by cell from the materials.', creates=_held(assembled),
@@ -700,8 +706,8 @@ def lowest_modes_method(context, *, unknowns, n_resonances, n_wanted, n_basis, l
              MethodStep('iterate', 'Iterate towards the lowest modes (Lanczos, ARPACK)',
                         'Start from a random field; each round solves the static problem once with it as the load '
                         f'(the next step) and brings the lowest modes out more clearly. Up to {int(n_basis)} fields '
-                        f'are kept on the processor as the basis; it stops when the {int(n_wanted)} candidates are '
-                        f'accurate to {accuracy:.3g}.',
+                        f'are kept on the processor as the basis; it stops when the {int(n_wanted)} candidates pass '
+                        f'the residual test {stops}.',
                         role='eigen', terms=('lanczos',), creates=_held(tuple(applied) + tuple(basis), until='sort'),
                         work=(APPLICATIONS_ITEM,), **_LANCZOS_TEACHING),
              replace(solve, title='Solve the static problem of every round (CG)',
@@ -711,7 +717,7 @@ def lowest_modes_method(context, *, unknowns, n_resonances, n_wanted, n_basis, l
                                              'independent of the earlier ones'))),
              MethodStep('sort', 'Sort the candidates',
                         f'The {int(n_resonances)} lowest are kept, lowest first.', equation=_SORT_EQUATION,
-                        symbols=_SORT_SYMBOLS, diagram='eigen_spectrum'),
+                        symbols=_SORT_SYMBOLS, diagram=_spectrum_diagram(True)),
              MethodStep('fields', 'Write the mode shapes back to the mesh',
                         'The chosen mode becomes the displacement, strain and stress on the mesh: the result you '
                         'plot. Choosing another mode repeats only this step.', creates=_held(mode_shapes),
