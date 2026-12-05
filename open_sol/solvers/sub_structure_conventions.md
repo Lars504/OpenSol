@@ -88,6 +88,10 @@ Root rules: structure_conventions.md "Solver roles".
   `arpack_shift_invert.*_ITEM`, `direct_estimates.time_item_labels`; a reduced sweep's `REDUCED_*_ITEM` live in
   `solve_steps.py` itself, the model's recipe imports them): a recipe item is never a bare literal, and a renamed or
   new item changes its builder in the same edit (else the solve flow notes a missing item).
+- `shift_invert_steps` writes the pencil in the caller's notation (`notation=`: `GENERAL_PENCIL` A, B, σ, λ;
+  `STIFFNESS_MASS_PENCIL` K, M, s, ω² for mechanics and membrane, whose own steps write it so; σ is stress there)
+  and `lowest=True` draws the shift at 0 in its spectrum picture: a caller whose steps use other symbols passes
+  them rather than mixing two notations in one solve.
 
 ## pcg (`PCGSolver`)
 - `factorize` options after (operator, preconditioner, n_unknowns) exist only on PCGSolver (sparse_direct, banded and

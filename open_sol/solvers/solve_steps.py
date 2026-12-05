@@ -1,6 +1,8 @@
 """Solve-method steps of the solver jobs (core.solve_method.MethodStep), worded once for every physics: a memory
 estimator puts them between its own steps (assembly before, fields after), so the same solver reads the same in every
 solve flow. Pure Python (CPU, GUI-thread safe); core is imported inside the functions, as every solvers module does."""
+from dataclasses import dataclass
+
 from .direct_estimates import time_item_labels
 from .host_direct import factor_label
 from .sparse_direct import CUDSS_BACK_ENDS, MIXED_BACK_ENDS
@@ -154,16 +156,42 @@ def frequency_sweep_steps(role, back_end, *, study, solution, factor=(), solve=(
     return found + (reduce, evaluate)
 
 
+@dataclass(frozen=True)
+class PencilNotation:
+    """How shift_invert_steps writes its eigenproblem, so it reads like the physics' own steps around it: TeX of the
+    two matrices (a, b; matrices: them in words), of the shift and of the eigenvalue (with their words), and the
+    eigen_spectrum diagram's symbols= choice."""
+    a: str
+    b: str
+    matrices: str
+    shift: str
+    shift_text: str
+    eigenvalue: str
+    eigenvalue_text: str
+    spectrum: str
+
+
+GENERAL_PENCIL = PencilNotation(r'\mathbf{A}', r'\mathbf{B}', 'the two matrices of the eigenproblem A x = λ B x',
+                                r'\sigma', 'the target: the eigenvalues nearest it are wanted', r'\lambda',
+                                'the eigenvalue of the model it gives', 'sigma')
+# vibrations: K u = ω² M u with the shift s, as mechanics and membrane write their pencil
+STIFFNESS_MASS_PENCIL = PencilNotation(r'\mathbf{K}', r'\mathbf{M}', 'the stiffness and mass matrices',
+                                       's', 'the shift: the modes nearest it are wanted', r'\omega^{2}',
+                                       'the squared angular frequency of the mode it gives', 'stiffness_mass')
+
+
 def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wanted, n_basis, lanczos,
                        basis_on_device=False, krylov_schur=False, tolerance=0.0, shifts=1, factor=(), applied=(),
-                       basis=(), until='', keys=('factorise', 'iterate')) -> tuple:
+                       basis=(), until='', keys=('factorise', 'iterate'), notation=GENERAL_PENCIL,
+                       lowest=False) -> tuple:
     """(factorise, iterate) MethodSteps of a shift-invert eigen search (arpack_shift_invert) by the solver job `role`
     on its `factorization`, worded as em's resonance_search_method: unknowns of the shifted matrix, symmetric = a real
     or Hermitian pencil (LDL^T where the library has one), wanted = what each round brings out ('the vibration modes
     near 2.5 MHz'), n_wanted eigenpairs on n_basis basis vectors; lanczos = eigsh (ARPACK's symmetric iteration), else
     eigs on the device Krylov-Schur (krylov_schur; basis_on_device) or host ARPACK; tolerance 0 = machine precision;
     shifts: one factorisation per target; factor / applied / basis = labels of the memory items of the factor, of one
-    operator application and of the basis, held through step `until`."""
+    operator application and of the basis, held through step `until`; notation: how the equations write the pencil
+    (PencilNotation); lowest: the shift is 0 and the lowest eigenvalues are wanted (the spectrum picture)."""
     from ..core.solve_method import MethodStep
     from .arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
                                       LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS,
@@ -174,6 +202,7 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
     on_device = factorization in CUDSS_FACTORIZATIONS
     where = 'on the graphics card' if on_device else 'on the processor'
     shifts = max(int(shifts), 1)
+    pencil = notation.a + ' - ' + notation.shift + r'\,' + notation.b
     factorise = MethodStep(
         keys[0], f"Factorise the matrix {'once' if shifts == 1 else f'at each of the {shifts} targets'} "
                  f"({'LDL^T' if ldlt else 'LU'}, {library})",
@@ -182,11 +211,10 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
         role=role, terms=('ldlt' if ldlt else 'lu',) + (('nested_dissection',) if on_device else ())
         + (('mixed_precision',) if mixed else ()),
         creates=_held(factor, until), work=(FACTORISATIONS_ITEM,), also_work=(PLAN_ITEM, PENCIL_SETUP_ITEM),
-        equation=(r'\mathbf{A} - \sigma\,\mathbf{B} = \mathbf{L}\,\mathbf{D}\,\mathbf{L}^{T}' if ldlt
-                  else r'\mathbf{A} - \sigma\,\mathbf{B} = \mathbf{L}\,\mathbf{U}'),
-        symbols=((r'\mathbf{A}, \mathbf{B}', 'the two matrices of the eigenproblem A x = λ B x (for example '
-                                             'stiffness and mass)'),
-                 (r'\sigma', 'the target: the eigenvalues nearest it are wanted'),
+        equation=f'{pencil} = ' + (r'\mathbf{L}\,\mathbf{D}\,\mathbf{L}^{T}' if ldlt
+                                   else r'\mathbf{L}\,\mathbf{U}'),
+        symbols=((f'{notation.a}, {notation.b}', notation.matrices),
+                 (notation.shift, notation.shift_text),
                  (r'\mathbf{L}, \mathbf{D}' if ldlt else r'\mathbf{L}, \mathbf{U}',
                   'its triangular (and diagonal) factors')),
         diagram=f"factorisation:kind={'ldlt' if ldlt else 'lu'}")
@@ -196,21 +224,25 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
         method, term = 'Krylov-Schur', 'krylov_schur'
     else:
         method, term = 'Arnoldi, ARPACK', 'arnoldi'
-    accuracy = float(tolerance) or 2.220446049250313e-16
+    if float(tolerance) > 0.0:
+        stops = (f'It stops when the {int(n_wanted)} candidates pass the residual test at the relative tolerance '
+                 f'{float(tolerance):.3g}.')
+    else:
+        stops = f'It stops when the {int(n_wanted)} candidates pass the residual test at machine precision.'
     iterate = MethodStep(
         keys[1], f'Iterate towards the eigenvalues ({method})',
         f'Start from a random field and solve with the factors, again and again (one solve per round): each round '
         f"brings {wanted} out more clearly. Up to {int(n_basis)} fields are kept "
-        f"{'on the graphics card' if basis_on_device else 'on the processor'} as the basis. It stops when the "
-        f'{int(n_wanted)} candidates are accurate to {accuracy:.3g}.',
+        f"{'on the graphics card' if basis_on_device else 'on the processor'} as the basis. " + stops,
         role=role, terms=(term,), creates=_held(tuple(applied) + tuple(basis), until), work=(APPLICATIONS_ITEM,),
-        equation=(r'\mathbf{w} &= (\mathbf{A} - \sigma\,\mathbf{B})^{-1}\,\mathbf{B}\,\mathbf{v} \\ '
-                  r'\lambda &\approx \sigma + \frac{1}{\theta}'),
-        symbols=((r'\mathbf{v}', 'the latest field of the basis'),
-                 (r'\mathbf{w}', 'the next one: one solve with the factors'),
+        equation=(r'\mathbf{v}_{k+1} &= (' + pencil + r')^{-1}\,' + notation.b + r'\,\mathbf{v}_{k} \\ '
+                  + notation.eigenvalue + r' &\approx ' + notation.shift + r' + \frac{1}{\theta}'),
+        symbols=((r'\mathbf{v}_{k}', 'the latest field of the basis'),
+                 (r'\mathbf{v}_{k+1}', 'the next one: one solve with the factors'),
                  (r'\theta', 'an eigenvalue of the small problem on the basis (largest first)'),
-                 (r'\lambda', 'the eigenvalue of the model it gives')),
-        diagram=f'eigen_spectrum:count={int(n_wanted)}')
+                 (notation.eigenvalue, notation.eigenvalue_text)),
+        diagram=(f'eigen_spectrum:count={int(n_wanted)},symbols={notation.spectrum}'
+                 + (',target=lowest' if lowest else '')))
     return factorise, iterate
 
 

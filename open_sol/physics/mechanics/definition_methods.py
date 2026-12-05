@@ -8,7 +8,8 @@ from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import frequency_response_values, study_frequencies
 from ...model.schema import EIGENFREQUENCY_STUDY
 from ...solvers.block_eigen import ITERATIONS_ITEMS as BLOCK_EIGEN_ITEMS
-from ...solvers.solve_steps import direct_solve_steps, frequency_sweep_steps, pcg_solve_steps, shift_invert_steps
+from ...solvers.solve_steps import (STIFFNESS_MASS_PENCIL, direct_solve_steps, frequency_sweep_steps,
+                                    pcg_solve_steps, shift_invert_steps)
 from .definition_common import _study_values, stiffness_follows_state
 
 # run-time item labels of the solid recipes (definition.py, definition3d.py), named by the steps of their solve
@@ -599,7 +600,8 @@ def modal_method(context, *, unknowns, row_entries, target_frequency, n_resonanc
                                             wanted=wanted, n_wanted=n_wanted, n_basis=n_basis, lanczos=lanczos,
                                             basis_on_device=basis_on_device, krylov_schur=krylov_schur,
                                             tolerance=_eigen_tolerance(context), shifts=shifts, factor=factor,
-                                            applied=applied, basis=basis, until='sort')
+                                            applied=applied, basis=basis, until='sort',
+                                            notation=STIFFNESS_MASS_PENCIL, lowest=wanted == 'the lowest modes')
     band = wanted.startswith('the modes of ')
     if band:   # one factorisation per shift of the march (and per repair shift)
         factorise = replace(factorise, title=factorise.title.replace('once', 'at each shift of the march'))
