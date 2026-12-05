@@ -902,7 +902,7 @@ def _operator_follows_state(context, transient) -> bool:
 def _active_fraction(context, mesh, transient) -> float:
     """Element share of the materials joining the FEM heat system (k > 0; transient: rho and cp set; an out-of-plane
     convection loss: all), fem.diffusion.painted_fraction (1 without material_elements)."""
-    if any(feature.enabled and feature.type == 'out_of_plane_convection' for feature in context.physics_spec.features):
+    if _has_out_of_plane_loss(context.physics_spec):
         return 1.0
     return painted_fraction(mesh, possible_material_names(context.spec, lambda properties: (
         conducts(properties, context.parameters, 'k') or (transient and 'rho' in properties and 'cp' in properties))))
@@ -1002,6 +1002,32 @@ _HEAT_WORDS = DiffusionWords(
     robin_text='heat transfer coefficient', flux_text='heat',
     fields_equation=r'\mathbf{q} = -k \nabla T',
     fields_symbols=((r'\mathbf{q}', 'heat flux density [W/m^2], from the temperature differences across the faces'),))
+# an enabled out_of_plane_convection: the loss h sides / thickness (T - T_ext) per volume
+# (_apply_out_of_plane_convection -> add_volumetric_loss: a diagonal term), in the governing equation and the cell /
+# element rows
+_OUT_OF_PLANE_LOSS = r' + \frac{n h_{z}}{d} \left( T - T_{\infty} \right)'
+_OUT_OF_PLANE_SYMBOLS = (
+    (r'\frac{n h_{z}}{d}', 'out-of-plane convection: the 2D model stands for a layer of thickness d whose n cooled '
+                           'faces (1 or 2) each lose h_z (T - T_inf) per area; spread over the thickness it is a loss '
+                           'per volume'),)
+
+
+def _has_out_of_plane_loss(physics_spec) -> bool:
+    return any(feature.enabled and feature.type == 'out_of_plane_convection' for feature in physics_spec.features)
+
+
+def _with_out_of_plane_loss(words, physics_spec):
+    """`words` with the volumetric loss of an enabled out_of_plane_convection feature (unchanged without one)."""
+    if not _has_out_of_plane_loss(physics_spec):
+        return words
+    first, separator, rest = words.equation.partition(' &= Q')
+    if not separator:
+        raise ValueError(f"heat teaching: no ' &= Q' row to add the out-of-plane loss to in {words.equation!r}")
+    return replace(words, equation=first + _OUT_OF_PLANE_LOSS + separator + rest,
+                   symbols=words.symbols + _OUT_OF_PLANE_SYMBOLS, loss='h_{v}',
+                   loss_text='out-of-plane loss per volume and kelvin, n h_z / d, on the cells of an out-of-plane '
+                             'convection (0 elsewhere)',
+                   loss_drive=r'h_{v} T_{\infty}')
 
 
 def _with_heat_method(estimate, settings_values, mesh, context, transient, refactorizes, unknowns, unknowns_text,
@@ -1015,9 +1041,10 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
         return estimate
     radiation = any(feature.enabled and feature.type == 'radiation' for feature in context.physics_spec.features)
     steady_radiation = radiation and not transient
-    words = _HEAT_WORDS
+    words = _with_out_of_plane_loss(replace(_HEAT_WORDS, equation=_HEAT_TRANSIENT,
+                                            symbols=_HEAT_SYMBOLS + _HEAT_CAPACITY_SYMBOLS) if transient
+                                    else _HEAT_WORDS, context.physics_spec)
     if transient:
-        words = replace(words, equation=_HEAT_TRANSIENT, symbols=_HEAT_SYMBOLS + _HEAT_CAPACITY_SYMBOLS)
         time_step = float(settings_values['time_step'])
         study_settings = context.spec.study.settings if isinstance(context.spec.study.settings, dict) else {}
         duration = plain_number(study_settings.get('duration'), context.parameters)
@@ -1036,7 +1063,7 @@ def _with_heat_method(estimate, settings_values, mesh, context, transient, refac
                                 (capacity, 'the heat capacities: ' + ('the capacity (mass) matrix of the elements'
                                                                       if fem_order else
                                                                       'one per cell, on the diagonal')),
-                                (r'\mathbf{K}', 'the conduction matrix of the first step'),
+                                (r'\mathbf{K}', 'the conduction matrix built in the assemble step above'),
                                 (r'\mathbf{b}^{n+1}', 'the sources and boundary values at the end of the step'),
                                 (r'\Delta t', f'time step, {time_step:.3g} s')),
                        diagram='time_steps:scheme=implicit_euler'))
@@ -1141,14 +1168,15 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
                    f'neighbours: one large, mostly empty matrix with {int(row_entries)} entries per row. The build '
                    'also prepares the steady solver, which this study does not use.',
                    creates=built, terms=('finite_volume_balance',),
-                   **diffusion_teaching(_HEAT_WORDS, 0, 2, False)['assemble']),
+                   **diffusion_teaching(_with_out_of_plane_loss(_HEAT_WORDS, context.physics_spec), 0, 2,
+                                         False)['assemble']),
         MethodStep('noise', 'Set up the noise equations (fluctuation-dissipation)',
                    'At a frequency f the temperature fluctuations obey the same conduction matrix plus j 2 pi f times '
                    'the heat capacity of each cell (and the conduction along the waveguide per axial sample). Held '
                    'cells do not fluctuate.'
                    + (' A particle monitor counts the particles diffusing in and out of its cells instead, with '
                       'their diffusivity in place of the conduction.' if particles else ''),
-                   **_noise_operator_teaching(particles)),
+                   **_noise_operator_teaching(particles, _has_out_of_plane_loss(context.physics_spec))),
         *solve_steps,
         MethodStep('spectra', 'Add up the noise spectra',
                    f'At each of the {n_frequencies:,} frequencies the response is weighed with the readout and '
@@ -1174,15 +1202,19 @@ _NOISE_EQUATIONS = dict(
              (r'\rho c_{p}', 'density times specific heat')))
 
 
-def _noise_operator_teaching(particles) -> dict:
+def _noise_operator_teaching(particles, loss=False) -> dict:
     """Teaching fields of the noise operator step (thermal_noise.py header): the harmonic heat equation per axial
-    wavenumber; particles: also the number-density diffusion of a particle_noise monitor on its cells."""
-    equation = (r'\left( \mathrm{j} 2 \pi f \rho c_{p} + k_{zz} q^{2} - \nabla \cdot k \nabla \right) \tilde{u} &= '
-                r'w')
+    wavenumber (loss: with the out-of-plane loss the steady matrix holds); particles: also the number-density diffusion
+    of a particle_noise monitor on its cells."""
+    equation = (r'\left( \mathrm{j} 2 \pi f \rho c_{p} + k_{zz} q^{2}' + (r' + h_{v}' if loss else '')
+                + r' - \nabla \cdot k \nabla \right) \tilde{u} &= w')
     symbols = ((r'\tilde{u}', 'temperature response of every cell to the readout weighting'),
                ('w', 'readout weighting: how strongly a temperature change in each cell moves the measured signal'),
                ('f', 'frequency of the spectrum'), ('q', 'wavenumber along the waveguide (one solve per axial sample)'),
                ('k_{zz}', 'thermal conductivity along the waveguide'), (r'\rho c_{p}', 'density times specific heat'))
+    if loss:
+        symbols += (('h_{v}', 'out-of-plane loss per volume and kelvin of an out-of-plane convection, n h_z / d (0 '
+                              'elsewhere)'),)
     if particles:
         equation += (r' \\ \left( \mathrm{j} 2 \pi f + D q^{2} - \nabla \cdot D \nabla \right) \tilde{u}_{c} &= '
                      r'w_{c}')

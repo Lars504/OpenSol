@@ -479,7 +479,7 @@ def _newton_method(settings_values, context, sites, back_end, labels, priced) ->
                    symbols=((r'\mathbf{x}_{m}', f'potential, electron and hole density of every one of the '
                                                 f'{int(count):,} {where} after Newton step m'),
                             (r'\mathbf{F}', 'the residual: per cell the charge balance of Poisson and the electron '
-                                            'and hole balance (flux out minus recombination and generation); zero at '
+                                            'and hole balance (flux out plus recombination minus generation); zero at '
                                             'the solution'),
                             (r'\mathcal{J}', 'the Jacobian: how every residual changes with every unknown'),
                             ('F_{n,f}', 'electrons crossing face f from cell L to cell R per second (holes alike '

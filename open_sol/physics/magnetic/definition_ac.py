@@ -398,7 +398,8 @@ def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
                (r'\omega', f'angular frequency: 2 pi times {frequency:.6g} Hz'),
                (r'\mathrm{j}', 'imaginary unit: the fields are complex amplitudes (peak values) of exp(j omega t)'),
                ('J_{s}', 'current density of the stranded coils'),
-               ('v_{k}', 'applied voltage per length of solid conductor k (0 elsewhere)'
+               ('v_{k}', ('loop voltage of solid conductor k per radian around the axis: its ring voltage over 2 pi '
+                          if axisymmetric else 'applied voltage per length of solid conductor k ') + '(0 elsewhere)'
                          + ('; a set current makes it one more unknown' if rows else '')))
     method = dict(equation=governing + rf' \\ \mathbf{{B}} &= {curl}, \quad \delta = '
                                        r'\sqrt{\frac{2}{\omega \mu \sigma}}',
@@ -420,9 +421,11 @@ def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
                                                                                     'the angle'))
     assemble = {} if not cell else dict(
         equation=cell, diagram='balance_cell:u=A,c=nu',
-        symbols=cell_symbols + (('V_{P}', 'area of cell P in the drawn plane (times 1 m of depth)'),
+        symbols=cell_symbols + (('V_{P}', 'area of cell P in the drawn plane ' + (
+            '(per radian around the axis)' if axisymmetric else '(times 1 m of depth)')),
                                 ('J_{P}', 'coil current density in cell P')))
-    fields = dict(equation=(rf'\mathbf{{J}}_{{e}} = -{eddy} \mathbf{{A}} + \sigma v_{{k}}, \quad p = '
+    applied = r'\frac{v_{k}}{r}' if axisymmetric else 'v_{k}'
+    fields = dict(equation=(rf'\mathbf{{J}}_{{e}} = -{eddy} \mathbf{{A}} + \sigma {applied}, \quad p = '
                             r'\frac{\left| \mathbf{J}_{e} \right|^{2}}{2 \sigma} + \frac{\omega}{2} '
                             r'\mathrm{Im}\left( \nu \right) \left| \mathbf{B} \right|^{2}'),
                   symbols=((r'\mathbf{J}_{e}', 'eddy current density (plus the applied part in solid conductors)'),

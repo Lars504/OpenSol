@@ -1134,8 +1134,11 @@ class DiffusionWords:
     unknown / coefficient / source (TeX of one symbol each, subscripts are appended: 'T', 'k', 'Q') and their meanings
     (*_text: 'temperature', ...) build the discrete cell / element equations; capacity_density (TeX, '\\rho c_{p}')
     and capacity_text the transient storage; robin (TeX of a surface transfer coefficient, 'h') and robin_text when the
-    physics has a convective (Robin) face; flux_text ('heat') what crosses a face; fields_equation / fields_symbols the
-    write-back's derived fields."""
+    physics has a convective (Robin) face; flux_text ('heat') what crosses a face; loss (TeX of a per-volume diagonal
+    coefficient a of add_loss / add_diagonal_loss, 'h_{v}'), loss_text and loss_drive (TeX of what it adds to the
+    right-hand side per volume, 'h_{v} T_{\\infty}') when a feature adds a volumetric loss a (u - u_ext); depth: the
+    words after a 2D cell area / volume ('' the default: per metre of depth or the whole ring); fields_equation /
+    fields_symbols the write-back's derived fields."""
     field: str
     equations: str
     sources_title: str
@@ -1156,6 +1159,10 @@ class DiffusionWords:
     robin: str = ''
     robin_text: str = ''
     flux_text: str = 'flux'
+    loss: str = ''
+    loss_text: str = ''
+    loss_drive: str = ''
+    depth: str = ''
     fields_equation: str = ''
     fields_symbols: tuple = ()
 
@@ -1185,12 +1192,19 @@ def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
     u, c, s = words.unknown, words.coefficient, words.source
     measure = r'\, dV' if dimensions == 3 else r'\, dA'
     storing = transient and words.capacity_density
+    if bool(words.loss) != bool(words.loss_drive):
+        raise ValueError(f'DiffusionWords of {words.field}: loss and loss_drive go together, got {words.loss!r} and '
+                         f'{words.loss_drive!r}')
+    loss = words.loss
+    volume = r'\mathcal{V}_{P}' if u == 'V' else 'V_{P}'   # a potential V_P is the unknown of cell P
     if not fem_order:
         storage = (rf'\frac{{C_{{P}}}}{{\Delta t}} \left( {u}_{{P}} - {u}_{{P}}^{{n}} \right) + ' if storing else '')
-        assemble = (rf'{storage}\sum_{{f}} g_{{f}} \left( {u}_{{P}} - {u}_{{N}} \right) &= {s}_{{P}} V_{{P}} \\ '
-                    rf'g_{{f}} &= \frac{{S_{{f}}}}{{\frac{{w_{{P}}}}{{2 {c}_{{P}}}} + '
+        lost = rf' + {loss} {volume} {u}_{{P}}' if loss else ''
+        assemble = (rf'{storage}\sum_{{f}} g_{{f}} \left( {u}_{{P}} - {u}_{{N}} \right) + \sum_{{b}} g_{{b}} {u}_{{P}}'
+                    rf'{lost} &= b_{{P}} \\ g_{{f}} &= \frac{{S_{{f}}}}{{\frac{{w_{{P}}}}{{2 {c}_{{P}}}} + '
                     rf'\frac{{w_{{N}}}}{{2 {c}_{{N}}}}}}')
-        depth = '' if dimensions == 3 else ' (in 2D per metre of depth, or the whole ring around an axis)'
+        depth = words.depth or ('' if dimensions == 3 else ' (in 2D per metre of depth, or the whole ring around an '
+                                                           'axis)')
         assemble_symbols = (
             (f'{u}_{{P}}', f'{words.unknown_text} of cell P (the unknown of its row)'),
             (f'{u}_{{N}}', f'{words.unknown_text} of the neighbour N across face f'),
@@ -1199,19 +1213,29 @@ def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
             ('S_{f}', f'area of face f{depth}'),
             ('w_{P}', 'width of cell P across the face'),
             (f'{c}_{{P}}', f'{words.coefficient_text} of cell P'),
-            (f'{s}_{{P}}', f'{words.source_text} in cell P'),
-            ('V_{P}', f'volume of cell P{depth}'))
+            ('g_{b}', f'conductance of a face b of cell P to a held {words.unknown_text}'
+                      + (' or to the outside of a convective face' if words.robin else '')
+                      + ' (0 on an insulated face): it adds to the diagonal, its other side to the right-hand side'),
+            ('b_{P}', 'right-hand side of the row of cell P (next step)'))
+        if loss:
+            assemble_symbols += ((loss, words.loss_text), (volume, f'volume of cell P{depth}'))
         if storing:
             assemble_symbols += (('C_{P}', words.capacity_text), (f'{u}_{{P}}^{{n}}', f'{words.unknown_text} of cell P '
                                                                                       'at the last time step'),
                                  (r'\Delta t', 'time step'))
-        sources = rf'b_{{P}} &= {s}_{{P}} V_{{P}} + \sum_{{b}} g_{{b}} {u}_{{b}}'
+        drive = rf' + {words.loss_drive} {volume}' if loss else ''
+        sources = rf'b_{{P}} &= {s}_{{P}} {volume}{drive} + \sum_{{b}} g_{{b}} {u}_{{b}}'
         sources_symbols = (
             ('b_{P}', 'right-hand side of the row of cell P'),
+            (f'{s}_{{P}}', f'{words.source_text} in cell P'),
+            (volume, f'volume of cell P{depth}'),
             (f'{u}_{{b}}', f'the {words.unknown_text} across face b: a held value'
                            + (', a fixed boundary value or the outside value of a convective face' if words.robin
                               else ' or a fixed boundary value')),
             ('g_{b}', 'conductance between the centre of cell P and that value'))
+        if loss:
+            sources_symbols += ((words.loss_drive, f'the loss {_plain(loss)} times the outside value it pulls '
+                                                   'toward'),)
         if words.flux_text:
             sources += r' + \sum_{b} q_{b} S_{b}'
             sources_symbols += (('q_{b}', f'a set inward {words.flux_text} flux density on an outer face'),
@@ -1219,7 +1243,8 @@ def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
         if words.robin:
             sources += (rf' \\ g_{{b}} &= \frac{{S_{{b}}}}{{\frac{{w_{{P}}}}{{2 {c}_{{P}}}} + '
                         rf'\frac{{1}}{{{words.robin}}}}}')
-            sources_symbols += ((words.robin, f'{words.robin_text} (a fixed value: 1 / {words.robin} = 0)'),)
+            sources_symbols += ((words.robin, f'{words.robin_text} (a held value is the limit {_plain(words.robin)} '
+                                              '-> infinity)'),)
         return {'assemble': dict(equation=assemble, symbols=assemble_symbols,
                                  diagram=f'balance_cell:u={_plain(u)},c={_plain(c)}'
                                          + (',storage=1' if storing else '')),
@@ -1230,6 +1255,8 @@ def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
                rf'\nabla \varphi_{{j}} {measure}'
     if words.robin:
         assemble += rf' + \int_{{\Gamma}} {words.robin} \, \varphi_{{i}} \varphi_{{j}} \, ds'
+    if loss:
+        assemble += rf' + {domain} {loss} \, \varphi_{{i}} \varphi_{{j}} {measure}'
     if storing:
         assemble += rf' \\ M_{{ij}} &= {domain} {words.capacity_density} \, \varphi_{{i}} \varphi_{{j}} {measure}'
     shape = {1: 'linear', 2: 'quadratic'}[int(fem_order)]
@@ -1240,17 +1267,24 @@ def diffusion_teaching(words, fem_order, dimensions, transient) -> dict:
                          f'each {cell}'),
         ('K_{ij}', 'stiffness matrix: nonzero only when nodes i and j share an element'),
         (c, f'{words.coefficient_text} (a tensor for an anisotropic material)'),
-        (r'\Omega', 'the elements that ' + ('conduct' if not storing else 'conduct or store')),
+        (r'\Omega', 'the elements that ' + ('conduct' if not storing else 'conduct or store')
+                    + (' or carry the loss' if loss else '')),
         ('b_{i}', 'right-hand side (next step)'))
     if words.robin:
         assemble_symbols += ((words.robin, f'{words.robin_text} on the boundary edges'),
                              (r'\Gamma', 'the convective boundary'))
+    if loss:
+        assemble_symbols += ((loss, words.loss_text),)
     if storing:
         assemble_symbols += (('M_{ij}', f'capacity (mass) matrix: {words.capacity_text}, spread over the shape '
                                         'functions'),)
     flux = r' + \int_{\Gamma} q \, \varphi_{i} \, ds' if words.flux_text else ''
-    sources = rf'b_{{i}} = {domain} {s} \, \varphi_{{i}} {measure}{flux} - \sum_{{j \text{{ held}}}} K_{{ij}} {u}_{{j}}'
+    drive = rf' + {domain} {words.loss_drive} \, \varphi_{{i}} {measure}' if loss else ''
+    sources = (rf'b_{{i}} = {domain} {s} \, \varphi_{{i}} {measure}{drive}{flux} - \sum_{{j \text{{ held}}}} K_{{ij}} '
+               rf'{u}_{{j}}')
     sources_symbols = ((s, words.source_text),)
+    if loss:
+        sources_symbols += ((words.loss_drive, f'the loss {_plain(loss)} times the outside value it pulls toward'),)
     if flux:
         sources_symbols += (('q', f'inward {words.flux_text} flux density set on a boundary'
                                   + (f', or {words.robin} times the outside value' if words.robin else '')),)

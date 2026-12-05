@@ -585,9 +585,12 @@ def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> 
                        f"{lattice} About {plan['march_steps']:,} steps are expected, at most {plan['max_steps']:,}.",
                        terms=('lattice_boltzmann',), work=(LATTICE_STEP_ITEM,), **lattice_step),
             MethodStep('check', 'Check whether the flow still changes',
-                       f"Every {plan['first_interval']:,} steps (later up to {plan['largest_interval']:,}) the "
-                       'velocity is compared with the last check. The march stops when the remaining change is below '
-                       f"{float(settings_values['tolerance']):g} of the peak speed on two checks in a row." + repeat,
+                       f"Every {plan['first_interval']:,} steps"
+                       + (f" (later up to {plan['largest_interval']:,})"
+                          if plan['largest_interval'] > plan['first_interval'] else '')
+                       + ' the velocity is compared with the last check. The march stops when the remaining change '
+                       f"is below {float(settings_values['tolerance']):g} of the peak speed on two checks in a "
+                       'row.' + repeat,
                        equation=(r'\Delta_{k} &= \left| \mathbf{u}^{\left( k \right)} - '
                                  r'\mathbf{u}^{\left( k-1 \right)} \right|_{\mathrm{max}}, \quad q = '
                                  r'\frac{\Delta_{k}}{\Delta_{k-1}} \\ \Delta_{k} \frac{q}{1 - q} &\le '
@@ -611,10 +614,13 @@ def _flow_method(settings_values, context, plan, conformal, vorticity_label) -> 
 # number, and the lattice step of lattice.py (D2Q9, TRT with the magic 3/16, He-Luo equilibrium, Guo forcing) ----
 _FLOW_EQUATIONS = dict(
     equation=(r'\nabla \cdot \mathbf{u} &= 0 \\ \rho \left( \frac{\partial \mathbf{u}}{\partial t} + \mathbf{u} \cdot '
-              r'\nabla \mathbf{u} \right) &= -\nabla p + \nabla \cdot \left( \mu \nabla \mathbf{u} \right) + '
-              r'\mathbf{f}'),
+              r'\nabla \mathbf{u} \right) &= -\nabla p + \nabla \cdot \left[ \mu \left( \nabla \mathbf{u} + '
+              r'\nabla \mathbf{u}^{T} \right) \right] + \mathbf{f}'),
     symbols=((r'\mathbf{u}', 'flow velocity'), ('p', 'pressure'), (r'\rho', 'density'),
-             (r'\mu', 'dynamic viscosity (kinematic viscosity nu times rho)'),
+             (r'\mu', 'dynamic viscosity (kinematic viscosity nu times rho); it may change from cell to cell'),
+             (r'\nabla \mathbf{u}^{T}', 'the transposed velocity gradient: with one viscosity everywhere it drops out '
+                                        '(its divergence is the gradient of div u = 0), between two fluids it '
+                                        'carries the shear across the interface'),
              (r'\mathbf{f}', 'body force per volume. The lattice recovers these equations up to errors of order Ma^2 '
                              '(Ma: the flow speed over the lattice sound speed): nearly incompressible flow')),
     diagram='lbm_d2q9')
